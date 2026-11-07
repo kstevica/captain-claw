@@ -373,12 +373,16 @@ one small PR before recording starts.
 
 ### What each chapter folder holds
 
-`docs/tutorial/user/NN-slug/`:
+`docs/tutorial/user/NN-slug/` (in git):
 
 - `synopsis.md`: title, a one-paragraph synopsis, goals, prerequisites, length, and the "if you don't see it" lines.
 - `script.md`: a beat table with columns **# · on screen · action (click / type) · narration · seconds · callout**.
-- `shots/`: PNG stills at each key beat. They also serve the thumbnail and a written guide.
-- `clips/`: screen recordings, one per beat group, as `.webm` from the recorder converted to `.mp4`.
+
+`flight-deck/e2e/tutorial/.out/NN-slug/` (git-ignored, because the media is too big for the repo):
+
+- `clip.mp4`: the chapter's screen recording, 1920×1080 H.264 at 30 fps.
+- `beats.json`: when each script row starts, for timing the narration.
+- `shots/`: PNG stills at the beats that ask for one.
 - Later: `voice.wav`, `captions.srt`, and the cut `chapter.mp4`.
 
 ### The recording rig

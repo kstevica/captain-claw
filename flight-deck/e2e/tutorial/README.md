@@ -1,0 +1,65 @@
+# Tutorial recording rig
+
+Records the chapters of the Captain user tutorial video
+([docs/tutorial/user-video-plan.md](../../../docs/tutorial/user-video-plan.md)).
+Each chapter's script is in `docs/tutorial/user/NN-slug/script.md`. Its scene
+here, `scenes/NN-slug.cjs`, plays the script's beats on a demo deck and records them.
+
+## What it runs
+
+- **A throwaway Flight Deck** (`run.sh`), with sign-in on, set up as Northwind Advisory's admin would set it up:
+  - kiosk mode for selected users;
+  - **Maya Novak**, a kiosk user on the premium plan;
+  - placeholder Google and Microsoft OAuth clients;
+  - a team Telegram bot.
+- **Real Captain agents** for Maya:
+  - Research Assistant, Inbox Assistant and Proposal Writer;
+  - spawned through `/fd/spawn-process` with `provider: openai` and `base_url` pointing at `fake_model.py`.
+- **`fake_model.py`**, a scripted OpenAI-compatible model:
+  - The person's newest message picks a rule in `replies/*.json`.
+  - The rule's steps answer one model call at a time, with a tool call or with text streamed at reading speed.
+  - Because the agents are real, everything on screen is the real thing: the Activity panel, the files and tables they make, the tool-call register.
+  - Only the model's words are scripted, so every take is the same.
+  - Each request is logged to `.run/model-requests.jsonl`.
+- **`seed.cjs`** sends the conversations the agents "already had" through the kiosk, unrecorded.
+- **`record.cjs NN`** runs a scene and records it:
+  - a CDP screencast (JPEG frames at quality 92) made into H.264 at 30 fps by ffmpeg;
+  - a cursor drawn into the page, with a ripple on each click;
+  - callout rings;
+  - `beats.json`, which says where each script beat starts, for timing the narration.
+
+## Run
+
+```bash
+cd flight-deck && npm run build && cd ..          # the deck serves the built static/
+export UV_NO_SYNC=1 UV_PROJECT_ENVIRONMENT="$PWD/.venv"
+export PLAYWRIGHT_MODULE=/path/to/node_modules/playwright   # e.g. npm i playwright@1.59.0 in a scratch dir
+SCENES=03 flight-deck/e2e/tutorial/run.sh         # boot, seed, record chapter 3, stop
+flight-deck/e2e/tutorial/run.sh                   # boot and seed, then stay up (Ctrl-C)
+NO_SEED=1 flight-deck/e2e/tutorial/run.sh         # stay up without the seed conversations
+```
+
+With the deck up, `node flight-deck/e2e/tutorial/record.cjs 03` records a scene again without rebooting. For a clean take, reboot: each take adds messages to the agents' chats.
+
+**Output** (git-ignored): `.out/NN-slug/clip.mp4`, `beats.json`, and `shots/`.
+
+**Needs:**
+- `uv`: the repo's Python env.
+- Node 22+.
+- Playwright with a cached Chromium.
+- `ffmpeg` on the PATH, or set `FFMPEG`.
+
+**Ports:**
+- `FD_PORT` (25291)
+- `MODEL_PORT` (26990)
+- The agents take the deck's next free agent ports.
+
+## Writing a scene
+
+- `scenes/NN-slug.cjs` exports `{ title, settings?, form?, theme?, setup?, before?, run }`.
+- `before` runs off camera, after sign-in.
+- `run` gets `{ page, rec, lib }`:
+  - Call `rec.beat(n, note)` at the start of each script row.
+  - Use `lib.click`, `lib.moveTo`, `lib.type` and `lib.callout` for anything on camera, so the cursor moves like a person's.
+- Select buttons by `title` when the kiosk gives them one. A button with text inside has that text as its accessible name, not its title, so `getByRole('button', { name })` misses it.
+- Put the agents' words for the scene in `replies/NN-*.json`.

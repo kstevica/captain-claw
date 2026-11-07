@@ -1,0 +1,17 @@
+{
+  "about": "Chapter 3 (Finding your way around): two prompts sent just before the take, so the tour shows one agent working (amber) and one with a new reply (blue).",
+  "turns": [
+    {
+      "match": "two-line intro for the Lindqvist proposal",
+      "steps": [
+        {"think": 2.5, "text": "Here's a two-line intro:\n\n> Lindqvist Logistics wants to cut empty return trips without adding headcount. Northwind proposes a twelve-week route review that pays for itself within the first quarter.\n\nWant me to carry on with the scope section?"}
+      ]
+    },
+    {
+      "match": "anything urgent in this morning's mail",
+      "steps": [
+        {"think": 75, "text": "Two things need you today: Lindqvist asked to move Thursday's call to Friday at 10:00, and the October invoice from Brightline is overdue. I've drafted replies to both; they're waiting in your drafts."}
+      ]
+    }
+  ]
+}
