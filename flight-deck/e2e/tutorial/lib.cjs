@@ -170,11 +170,13 @@ async function record(page, dir, { width = 1920, height = 1080 } = {}) {
   const cdp = await page.context().newCDPSession(page)
   const frames = []
   let t0 = 0
+  let stopped = false  // a frame can still arrive after stop() cleared the folder
   cdp.on('Page.screencastFrame', async ({ data, sessionId }) => {
+    if (stopped) return
     const now = Date.now() / 1000
     if (!t0) t0 = now
     const file = path.join(framesDir, `f${String(frames.length).padStart(6, '0')}.jpg`)
-    fs.writeFileSync(file, Buffer.from(data, 'base64'))
+    try { fs.writeFileSync(file, Buffer.from(data, 'base64')) } catch { return }
     frames.push({ file, t: now })
     cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
   })
@@ -190,6 +192,7 @@ async function record(page, dir, { width = 1920, height = 1080 } = {}) {
     async stop(name = 'clip') {
       await sleep(600)
       await cdp.send('Page.stopScreencast').catch(() => {})
+      stopped = true
       const end = Date.now() / 1000
       if (!frames.length) throw new Error('no frames recorded')
       const list = frames.map((f, i) => {
