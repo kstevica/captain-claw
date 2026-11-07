@@ -1,0 +1,46 @@
+{
+  "about": "Chapter 13 (Files, data and shared folders): turns sent off camera so the libraries hold a few believable files and tables; and the agent reading a shared folder's file on camera.",
+  "turns": [
+    {
+      "match": "draft the lindqvist proposal outline and keep the open tenders in a table",
+      "steps": [
+        {
+          "tool": "write",
+          "args": {
+            "path": "saved/lindqvist-proposal-outline.md",
+            "content": "# Lindqvist Logistics: route review proposal\n\n## 1. The problem\nEmpty return trips on 40% of routes; no headcount for a manual review.\n\n## 2. What we propose\nA twelve-week route review: data pull, three workshops, a new routing plan.\n\n## 3. Team and timeline\nTwo Northwind consultants, weeks 1-12, steering every second Friday.\n\n## 4. Price\nFixed fee of €48,000, paid in three milestones.\n\n## 5. Why Northwind\nWe did the same for two Nordic hauliers in 2025; both cut empty runs by a third.\n"
+          },
+          "think": 1.0
+        },
+        {
+          "tool": "datastore",
+          "args": {
+            "action": "create_table",
+            "table": "open_tenders",
+            "columns": "[{\"name\": \"client\", \"type\": \"text\"}, {\"name\": \"deadline\", \"type\": \"date\"}, {\"name\": \"value_eur\", \"type\": \"integer\"}, {\"name\": \"status\", \"type\": \"text\"}]"
+          }
+        },
+        {
+          "tool": "datastore",
+          "args": {
+            "action": "insert",
+            "table": "open_tenders",
+            "rows": "[{\"client\": \"Lindqvist Logistics\", \"deadline\": \"2026-11-21\", \"value_eur\": 48000, \"status\": \"drafting\"}, {\"client\": \"City of Aarhus\", \"deadline\": \"2026-12-05\", \"value_eur\": 120000, \"status\": \"go / no-go\"}, {\"client\": \"Brightline Retail\", \"deadline\": \"2026-11-28\", \"value_eur\": 36000, \"status\": \"questions sent\"}, {\"client\": \"Hollis & Grey\", \"deadline\": \"2026-12-12\", \"value_eur\": 64000, \"status\": \"new\"}]"
+          }
+        },
+        {
+          "text": "The outline is in your files, and the four open tenders are in the open_tenders table, with deadlines and value."
+        }
+      ]
+    },
+    {
+      "match": "read vfs.*price-list",
+      "steps": [
+        {
+          "think": 2.0,
+          "text": "Got it: three providers in that price list. Swapfiets is the only one with a one-month minimum, and Rebike is the cheapest on paper at €59."
+        }
+      ]
+    }
+  ]
+}
