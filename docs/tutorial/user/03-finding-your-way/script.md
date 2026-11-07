@@ -27,4 +27,8 @@ in bold, spelled as on screen.
 ## Notes for the edit
 
 - Beats 3 and 8 carry the most callouts. Keep each ring on screen while its word is spoken.
-- Beat 6: the Line holds only one demo item. Keep the shot short so it doesn't look empty.
+- Beat 6: on a fresh deck the Line holds only the three "joined the fleet" items. Keep the shot short. Chapter 16 shows a full Line.
+
+## Recorded
+
+`.out/03-finding-your-way/` (`TUTORIAL_KEY_FILE=… SCENES=03 run.sh`), 1:56. Re-shot after the Escape fixes (PR #475), and it replaces the rig-test take.
