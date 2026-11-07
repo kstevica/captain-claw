@@ -61,14 +61,14 @@ module.exports = {
     await callout(page, line, 2500)
     await click(page, line)
     await S(5)
-    // Its close button, not Escape: after Escape the bell needs two clicks (a deck bug, noted).
+    // Its close button: on camera, a click reads better than a key press.
     await click(page, page.getByRole('dialog').getByRole('button', { name: /close/i }).first()); await S(1)
 
     rec.beat(7, 'the bell')
     const bell = page.locator('button[title="Notifications"]').first()
     await click(page, bell)
     await S(5)
-    await click(page, bell); await S(1)  // Escape doesn't close the bell (a deck bug, noted)
+    await click(page, bell); await S(1)  // a second click closes it
 
     rec.beat(8, 'the tiles')
     for (const label of ['Taskboard', 'Scheduled tasks', 'File library', 'Data library', 'Shared folders']) {

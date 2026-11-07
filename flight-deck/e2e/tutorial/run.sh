@@ -75,6 +75,26 @@ db.execute("INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, d
 db.commit()
 EOF
 
+# ── The team's models (only when a real key is given) ──
+# TUTORIAL_KEY_FILE: a file holding an Anthropic key, kept outside the repo.
+# Published as the team tier set, so what Captain writes itself (Forge plans,
+# a new agent from the picker) runs on a real model. Maya's three demo agents
+# keep the scripted model. The key goes in on stdin, never on a command line.
+if [ -n "${TUTORIAL_KEY_FILE:-}" ]; then
+  python3 - "$TUTORIAL_KEY_FILE" <<'EOF' | curl -fsS -X PUT "$FD/fd/admin/shared-tier-sets" \
+      -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' --data-binary @- >/dev/null
+import json, sys
+key = open(sys.argv[1]).read().strip()
+tier = lambda model, out: {"provider": "anthropic", "model": model, "api_key": key, "base_url": "",
+                           "input_ctx": 200000, "output_ctx": out}
+print(json.dumps({"defaultSetId": "northwind", "sets": [{
+    "id": "northwind", "name": "Northwind", "forgeTier": "reason", "envVars": [],
+    "tiers": {"reason": tier("claude-sonnet-5-5", 16000), "balanced": tier("claude-sonnet-5-5", 16000),
+              "fast": tier("claude-haiku-5-5", 8000), "longctx": tier("claude-sonnet-5-5", 16000)}}]}))
+EOF
+  echo "team tier set published (anthropic)"
+fi
+
 # ── Maya and her agents: real agents on the scripted model ──
 # NO_MAYA=1 leaves her out: chapter 2 has her join through an invitation.
 if [ -z "${NO_MAYA:-}" ]; then

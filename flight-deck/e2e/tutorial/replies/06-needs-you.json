@@ -1,0 +1,31 @@
+{
+  "about": "Chapter 6 (When the agent needs you): the Inbox Assistant asks which time to offer; the Research Assistant runs a slow turn to write into; the Proposal Writer answers after waking.",
+  "turns": [
+    {
+      "match": "reply to the lindqvist email about thursday",
+      "steps": [
+        {"tool": "ask_user", "args": {"question": "Which time should I offer Lindqvist instead of Thursday?",
+                                       "choices": ["Thursday 15:00", "Friday 10:00", "Monday 9:30"]}, "think": 1.5},
+        {"think": 1.5, "text": "Here's the draft, waiting in your drafts to check and send:\n\n> Dear Ms Lindqvist,\n>\n> Thursday doesn't work on our side after all. Would **Friday at 10:00** suit you instead? Same video link as before.\n>\n> Best regards,\n> Maya"}
+      ]
+    },
+    {
+      "match": "every price change our competitors announced this year",
+      "steps": [
+        {"think": 14, "text": "Three competitors changed prices this year:\n\n| When | Who | Change |\n|---|---|---|\n| March | Swapfiets | €75 → €79 |\n| June | Rebike | €62 → €59 |\n| September | Dance | six-month minimum introduced |"}
+      ]
+    },
+    {
+      "match": "which ones were temporary offers",
+      "steps": [
+        {"think": 2, "text": "Of those, only Rebike's €59 started as a summer offer; it became their standard price in September. The other two are permanent."}
+      ]
+    },
+    {
+      "match": "send me the lindqvist intro again",
+      "steps": [
+        {"think": 1.5, "text": "Here it is again:\n\n> Lindqvist Logistics wants to cut empty return trips without adding headcount. Northwind proposes a twelve-week route review that pays for itself within the first quarter."}
+      ]
+    }
+  ]
+}

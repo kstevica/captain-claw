@@ -1,0 +1,70 @@
+{
+  "about": "Chapter 8 (The queue): short research tasks for the Research Assistant, with replies of different lengths; the Bikeshare one fails once (for Try again).",
+  "turns": [
+    {
+      "match": "summarise swapfiets' terms",
+      "steps": [
+        {
+          "think": 4,
+          "text": "**Swapfiets Power 7**\n\n- €79 a month, cancel monthly.\n- Repairs within 48 hours, or a replacement bike.\n- Theft cover with a €60 excess."
+        }
+      ]
+    },
+    {
+      "match": "summarise dance's terms",
+      "steps": [
+        {
+          "think": 9,
+          "text": "**Dance**\n\n- €69 a month on a six-month minimum.\n- Servicing and insurance included.\n- App-based booking for repairs."
+        }
+      ]
+    },
+    {
+      "match": "summarise rebike's terms",
+      "steps": [
+        {
+          "think": 4,
+          "text": "**Rebike**\n\n- €59 a month, but only on a 12-month contract.\n- Insurance and one service a year included."
+        }
+      ]
+    },
+    {
+      "match": "list two risks for our €72 price",
+      "steps": [
+        {
+          "think": 4,
+          "text": "Two risks:\n\n1. Dance answers with a shorter minimum term and takes away our flexibility edge.\n2. Swapfiets cuts to €75, and the gap that justifies us shrinks to €3."
+        }
+      ]
+    },
+    {
+      "match": "check bikeshare's price page",
+      "steps": [
+        {
+          "think": 2,
+          "text": "Bikeshare doesn't sell subscriptions in Germany yet: their page lists Amsterdam and Rotterdam only."
+        }
+      ],
+      "fail": 400,
+      "fail_times": 1
+    },
+    {
+      "match": "add the student discount to the dance summary",
+      "steps": [
+        {
+          "think": 2,
+          "text": "Added: Dance gives students 15% off, which brings them to about €59, level with Rebike."
+        }
+      ]
+    },
+    {
+      "match": "which provider has the best repair promise",
+      "steps": [
+        {
+          "think": 2,
+          "text": "Swapfiets: repairs within 48 hours or a replacement bike. Neither Dance nor Rebike promises a time."
+        }
+      ]
+    }
+  ]
+}

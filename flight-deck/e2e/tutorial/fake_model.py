@@ -43,6 +43,8 @@ CHUNK = int(os.environ.get("FAKE_CHUNK", "18"))
 PAUSE = float(os.environ.get("FAKE_PAUSE", "0.035"))
 
 _lock = threading.Lock()
+# How many calls each failing rule has failed so far ("fail_times").
+_failed: dict[str, int] = {}
 
 
 def load_rules() -> tuple[list[dict], list[dict]]:
@@ -104,12 +106,23 @@ def decide(body: dict) -> dict:
     for rule in turns:
         if not rule["_re"].search(said):
             continue
+        # A rule can fail its first calls ("fail": HTTP status, "fail_times": how
+        # many), for a scene that shows an error and Try again. The agent retries
+        # a failed call by itself, so it takes several in a row to fail a turn.
+        key = rule["_file"] + ":" + rule["match"]
+        if rule.get("fail") and _failed.get(key, 0) < int(rule.get("fail_times", 1)):
+            _failed[key] = _failed.get(key, 0) + 1
+            return {"fail": int(rule["fail"]), "_rule": key[:60]}
         done = tool_results_since(messages, at)
         steps = [s for s in rule["steps"] if "text" in s or s.get("tool") in tools]
         if done < len(steps):
             return dict(steps[done], _rule=rule["_file"] + ":" + rule["match"][:40])
         return {"text": "Done."}
-    return {"text": "I can help with that. Tell me a little more about what you need."}
+    # A prompt no rule knows (a skill card Captain wrote, a stray message): a short,
+    # neutral answer, so it never hangs and never pretends to have done work.
+    # It ends on a question: an answer that only promises work ("I'll…") reads
+    # as a stall to the agent, which then nudges the model again.
+    return {"text": "Happy to help with that. Is there anything specific you'd like me to focus on?"}
 
 
 def completion(answer: dict) -> dict:
@@ -156,10 +169,14 @@ class Handler(BaseHTTPRequestHandler):
             os.makedirs(os.path.dirname(LOG), exist_ok=True)
             with open(LOG, "a", encoding="utf-8") as f:
                 f.write(json.dumps({"t": time.strftime("%H:%M:%S"), "stream": bool(body.get("stream")),
-                                    "tools": len(body.get("tools") or []), "said": said[-200:],
+                                    "tools": sorted(offered(body)), "said": said[-200:],
                                     "answer": {k: v for k, v in answer.items() if k != "text"} | (
                                         {"text": answer["text"][:80]} if "text" in answer else {})}) + "\n")
         time.sleep(float(answer.get("think", 0.6)))
+        if "fail" in answer:
+            self._json(answer["fail"], {"error": {"message": "The model couldn't handle this request right now.",
+                                                  "type": "invalid_request_error", "code": answer["fail"]}})
+            return
         if not body.get("stream"):
             self._json(200, completion(answer))
             return

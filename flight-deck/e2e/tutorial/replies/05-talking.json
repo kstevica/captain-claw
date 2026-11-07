@@ -1,0 +1,85 @@
+{
+  "about": "Chapter 5 (Talking to your agent): the Research Assistant's turns, using only tools that work offline (its table, a chart, a file), and the Proposal Writer receiving the forwarded research.",
+  "turns": [
+    {
+      "match": "chart our monthly price against dance and swapfiets",
+      "steps": [
+        {
+          "tool": "datastore",
+          "args": {
+            "action": "query",
+            "table": "competitors"
+          },
+          "think": 1.2
+        },
+        {
+          "tool": "visualize",
+          "args": {
+            "title": "Monthly price, standard city e-bike",
+            "width": 900,
+            "height": 420,
+            "html": "<div style=\"font-family:Inter,Arial,sans-serif;padding:28px 36px;background:#fff;color:#111\"><h2 style=\"margin:0 0 18px;font-size:22px\">Monthly price, standard city e-bike</h2><div style=\"display:grid;grid-template-columns:150px 1fr;gap:12px 14px;align-items:center;font-size:16px\"><span>Swapfiets Power 7</span><div style=\"background:#94a3b8;height:30px;width:79%;border-radius:6px;color:#fff;padding-left:10px;line-height:30px\">€79</div><span><b>Northwind plan</b></span><div style=\"background:#7c3aed;height:30px;width:72%;border-radius:6px;color:#fff;padding-left:10px;line-height:30px\">€72</div><span>Dance</span><div style=\"background:#94a3b8;height:30px;width:69%;border-radius:6px;color:#fff;padding-left:10px;line-height:30px\">€69</div><span>Rebike</span><div style=\"background:#94a3b8;height:30px;width:59%;border-radius:6px;color:#fff;padding-left:10px;line-height:30px\">€59</div></div><p style=\"margin:18px 0 0;color:#555;font-size:13px\">Source: competitors table, prices checked 18 Oct 2026</p></div>"
+          },
+          "think": 1.5
+        },
+        {
+          "tool": "write",
+          "args": {
+            "path": "saved/where-we-stand.md",
+            "content": "# Where we stand on price\n\n- At €72 a month, Northwind sits between Dance (€69, 6-month minimum) and Swapfiets (€79, 1 month).\n- Our edge is the one-month minimum at a lower price than Swapfiets.\n- Rebike stays cheapest (€59) but locks people in for 12 months.\n\n## Recommendation\n\nKeep €72 with a one-month minimum, and lead with flexibility in the pitch.\n"
+          },
+          "think": 1.0
+        },
+        {
+          "text": "Here's where we stand:\n\n- **€72 a month** puts us between Dance (€69, six-month minimum) and Swapfiets (€79, one month).\n- Our edge is a **one-month minimum** for less than Swapfiets charges.\n- Rebike is still cheapest at €59, but only on a 12-month contract.\n\nI've drawn the chart above and saved a one-page note in your files.\n\nWould you like me to:\n- add a slide with this chart for the pricing review,\n- check whether Dance has changed its minimum term this month,\n- or draft the paragraph for the Lindqvist proposal?"
+        }
+      ]
+    },
+    {
+      "match": "full market scan of every e-bike subscription",
+      "steps": [
+        {
+          "think": 6,
+          "text": "Here is the national picture first; the city schemes follow below."
+        }
+      ]
+    },
+    {
+      "match": "which of these prices changed since last month",
+      "steps": [
+        {
+          "think": 2.0,
+          "text": "Comparing the price list you attached with last month's numbers:\n\n| Service | Last month | Now | Change |\n|---|---|---|---|\n| Swapfiets Power 7 | €75 | €79 | **+€4** |\n| Dance | €69 | €69 | — |\n| Rebike | €62 | €59 | **−€3** |\n\nTwo changed: Swapfiets went up and Rebike came down. Dance is the same."
+        }
+      ]
+    },
+    {
+      "match": "check whether dance changed its minimum term",
+      "steps": [
+        {
+          "think": 2.0,
+          "text": "Dance hasn't changed it: still a **six-month minimum** at €69 a month. Their October offer only waives the first month's fee for new sign-ups."
+        }
+      ]
+    },
+    {
+      "match": "context from \"research assistant\"",
+      "steps": [
+        {
+          "think": 1.5,
+          "text": "Thanks, that's what the pricing section of the Lindqvist proposal needed: €72 with a one-month minimum, positioned against Dance."
+        }
+      ]
+    }
+  ],
+  "side": [
+    {
+      "match": "Extract the suggested next steps.*add a slide with this chart",
+      "text": "[{\"label\": \"Add a slide\", \"action\": \"Add a slide with the price chart for the pricing review\", \"description\": \"Turns the chart into a slide.\"}, {\"label\": \"Check Dance's terms\", \"action\": \"Check whether Dance changed its minimum term this month\", \"description\": \"Looks for a change in Dance's contract length.\"}, {\"label\": \"Draft the paragraph\", \"action\": \"Draft the pricing paragraph for the Lindqvist proposal\", \"description\": \"Writes the proposal paragraph.\"}]"
+    },
+    {
+      "match": "Extract the suggested next steps",
+      "text": "[]"
+    }
+  ]
+}

@@ -60,7 +60,8 @@ async function settings(api, { theme = 'dark', guide = false, queue = false, ext
 // ripple on each press. pointer-events: none, so it never takes a click.
 const CURSOR = `
 (() => {
-  if (window.__tutorialCursor) return; window.__tutorialCursor = true
+  // The top page only: a file viewer's iframe would draw a second, stuck cursor.
+  if (window.top !== window || window.__tutorialCursor) return; window.__tutorialCursor = true
   const css = document.createElement('style')
   css.textContent = \`
     #tc-cursor{position:fixed;left:0;top:0;width:26px;height:26px;z-index:2147483647;pointer-events:none;

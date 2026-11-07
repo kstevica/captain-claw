@@ -4,21 +4,41 @@
     {
       "match": "compare the three main e-bike subscription services",
       "steps": [
-        {"tool": "web_search", "args": {"query": "e-bike subscription Germany Swapfiets Dance Rebike price minimum term"}, "think": 0.8},
-        {"tool": "write", "args": {"path": "saved/ebike-subscriptions.md", "content": "# E-bike subscriptions in Germany\n\n| Service | From / month | Minimum term | Included |\n|---|---|---|---|\n| Swapfiets Power 7 | €79 | 1 month | Repairs in 48 h, theft cover |\n| Dance | €69 | 6 months | Servicing, insurance, app |\n| Rebike | €59 | 12 months | Insurance, annual service |\n\n## Recommendation\n\nPrice against Dance: same audience, monthly flexibility is our edge.\n"}},
-        {"tool": "datastore", "args": {"action": "create_table", "table": "competitors", "columns": "[{\"name\": \"service\", \"type\": \"text\"}, {\"name\": \"monthly_eur\", \"type\": \"integer\"}, {\"name\": \"min_term_months\", \"type\": \"integer\"}]"}},
-        {"tool": "datastore", "args": {"action": "insert", "table": "competitors", "rows": "[{\"service\": \"Swapfiets Power 7\", \"monthly_eur\": 79, \"min_term_months\": 1}, {\"service\": \"Dance\", \"monthly_eur\": 69, \"min_term_months\": 6}, {\"service\": \"Rebike\", \"monthly_eur\": 59, \"min_term_months\": 12}]"}},
-        {"text": "Here's how they compare (prices for a standard city e-bike, checked today):\n\n| Service | From / month | Minimum term | Included |\n|---|---|---|---|\n| Swapfiets Power 7 | €79 | 1 month | Repairs in 48 h, theft cover |\n| Dance | €69 | 6 months | Servicing, insurance, app |\n| Rebike | €59 | 12 months | Insurance, annual service |\n\n**Recommendation:** position against **Dance**. It targets the same city commuters, and a one-month minimum at **€72** would undercut its flexibility without starting a price war with Rebike's annual deal.\n\nI saved the full comparison to `saved/ebike-subscriptions.md` and the numbers to the *competitors* table."}
+        {
+          "tool": "write",
+          "args": {
+            "path": "saved/ebike-subscriptions.md",
+            "content": "# E-bike subscriptions in Germany\n\n| Service | From / month | Minimum term | Included |\n|---|---|---|---|\n| Swapfiets Power 7 | €79 | 1 month | Repairs in 48 h, theft cover |\n| Dance | €69 | 6 months | Servicing, insurance, app |\n| Rebike | €59 | 12 months | Insurance, annual service |\n\n## Recommendation\n\nPrice against Dance: same audience, monthly flexibility is our edge.\n"
+          }
+        },
+        {
+          "tool": "datastore",
+          "args": {
+            "action": "create_table",
+            "table": "competitors",
+            "columns": "[{\"name\": \"service\", \"type\": \"text\"}, {\"name\": \"monthly_eur\", \"type\": \"integer\"}, {\"name\": \"min_term_months\", \"type\": \"integer\"}]"
+          }
+        },
+        {
+          "tool": "datastore",
+          "args": {
+            "action": "insert",
+            "table": "competitors",
+            "rows": "[{\"service\": \"Swapfiets Power 7\", \"monthly_eur\": 79, \"min_term_months\": 1}, {\"service\": \"Dance\", \"monthly_eur\": 69, \"min_term_months\": 6}, {\"service\": \"Rebike\", \"monthly_eur\": 59, \"min_term_months\": 12}]"
+          }
+        },
+        {
+          "text": "Here's how they compare (prices for a standard city e-bike, checked today):\n\n| Service | From / month | Minimum term | Included |\n|---|---|---|---|\n| Swapfiets Power 7 | €79 | 1 month | Repairs in 48 h, theft cover |\n| Dance | €69 | 6 months | Servicing, insurance, app |\n| Rebike | €59 | 12 months | Insurance, annual service |\n\n**Recommendation:** position against **Dance**. It targets the same city commuters, and a one-month minimum at **€72** would undercut its flexibility without starting a price war with Rebike's annual deal.\n\nI saved the full comparison in your files and the numbers to the *competitors* table."
+        }
       ]
     },
     {
       "match": "every morning, summarize what came in overnight",
       "steps": [
-        {"text": "Will do. Every weekday at 8:00 I'll put a summary of what came in overnight here, with drafts for anything urgent waiting for you to check and send."}
+        {
+          "text": "Will do. Every weekday at 8:00 I'll put a summary of what came in overnight here, with drafts for anything urgent waiting for you to check and send."
+        }
       ]
     }
-  ],
-  "side": [
-    {"match": "title", "text": "E-bike subscriptions"}
   ]
 }

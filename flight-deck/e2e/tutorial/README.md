@@ -39,6 +39,14 @@ flight-deck/e2e/tutorial/run.sh                   # boot and seed, then stay up 
 NO_SEED=1 flight-deck/e2e/tutorial/run.sh         # stay up without the seed conversations
 ```
 
+Options for `run.sh`:
+
+- **`TUTORIAL_KEY_FILE=/path/outside/the/repo`:** a file holding an Anthropic key. It's published as the team's tier set (Sonnet / Haiku). What Captain writes itself then runs on a real model: Forge plans, new agents from the picker, skill cards, library summaries. Maya's three demo agents keep the scripted model. The key goes in on stdin and never into a file here.
+- **`NO_MAYA=1`:** no Maya and no agents. Chapter 2 has her join through an invitation.
+- **`FD_REGISTRATION_OPEN=true`:** open sign-up (Chapter 2's Create account shot).
+
+`sleep_agent.py RUN_DIR SLUG` puts one agent to sleep the way the idle controller does (Chapter 6). A rule in `replies/*.json` can fail its first calls with `"fail": 400, "fail_times": 1`, for an error card and Try again. The agent retries 5xx by itself, so use a 4xx.
+
 With the deck up, `node flight-deck/e2e/tutorial/record.cjs 03` records a scene again without rebooting. For a clean take, reboot: each take adds messages to the agents' chats.
 
 **Output** (git-ignored): `.out/NN-slug/clip.mp4`, `beats.json`, and `shots/`.
