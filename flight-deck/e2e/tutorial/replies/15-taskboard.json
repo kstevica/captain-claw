@@ -1,0 +1,107 @@
+{
+  "about": "Chapter 15 (The Taskboard): five requests sent off camera become tasks; the Taskboard's extraction prompt (sent to the agent's own model) is answered per task; a live hand-over where the agent says it emailed but no send is on record.",
+  "turns": [
+    {
+      "match": "handing you a task from their Taskboard.*(meeting room|reception)",
+      "steps": [
+        {
+          "tool": "write",
+          "args": {
+            "path": "saved/reception-room-request.md",
+            "content": "To: reception@northwind.example.com\nSubject: Small meeting room, Friday 10:00\n\nHi,\n\nCould you book the small meeting room for this Friday from 10:00 to 11:00? It's for a call with Lindqvist Logistics.\n\nThanks,\nMaya\n"
+          }
+        },
+        {
+          "think": 1,
+          "text": "I drafted the email to reception and saved it in your files. It isn't sent yet: send it from your mail when you're happy with it."
+        }
+      ]
+    },
+    {
+      "match": "find the city of aarhus tender documents",
+      "steps": [
+        {
+          "think": 2,
+          "text": "The City of Aarhus tender closes on **5 December at 12:00**. Questions are due by 21 November, and the site visit is on 26 November."
+        }
+      ]
+    },
+    {
+      "match": "draft the cover letter for the hollis",
+      "steps": [
+        {
+          "tool": "write",
+          "args": {
+            "path": "saved/hollis-grey-cover-letter.md",
+            "content": "# Cover letter: Hollis & Grey tender\n\nDear Hollis & Grey team,\n\nThank you for the opportunity to tender for your route-planning review. Northwind Advisory has run the same review for two Nordic hauliers in the last year, each for a fixed fee and inside eight weeks.\n\nOur proposal sets out the approach, the team and a fixed fee of €48,000.\n\nKind regards,\nMaya Novak\nNorthwind Advisory\n"
+          }
+        },
+        {
+          "think": 1,
+          "text": "Here's the cover letter for Hollis & Grey: one page, leading with our two Nordic haulier references and the fixed fee. I saved it in your files."
+        }
+      ]
+    },
+    {
+      "match": "summarise the brightline feedback",
+      "steps": [
+        {
+          "think": 2,
+          "text": "Brightline's feedback in five points:\n\n1. They liked the workshop format.\n2. The timeline felt tight.\n3. They want weekly status notes.\n4. The price is within budget.\n5. They'd like a named contact on our side."
+        }
+      ]
+    },
+    {
+      "match": "book a meeting room for friday",
+      "steps": [
+        {
+          "think": 2,
+          "text": "I can't book rooms myself: I don't have access to the office booking system. Reception can do it if someone asks them."
+        }
+      ]
+    },
+    {
+      "match": "get the latest swapfiets student price list",
+      "steps": [
+        {
+          "think": 2,
+          "text": "I found Swapfiets' general prices, but the student page needs a login, so I couldn't read the student rates."
+        }
+      ]
+    }
+  ],
+  "side": [
+    {
+      "match": "You describe one task on a personal assistant's task board.*find the City of Aarhus tender documents",
+      "text": "{\"title\": \"City of Aarhus tender: key dates\", \"ask\": \"Find the tender documents and list the deadlines.\", \"requester\": \"\", \"parties\": [{\"role\": \"mentioned\", \"kind\": \"name\", \"address\": \"\", \"display\": \"City of Aarhus\"}], \"due_at\": null, \"expected_deliverable\": \"The tender's deadlines\", \"result_text\": \"Closes 5 December 12:00; questions by 21 November; site visit 26 November.\", \"answered\": \"yes\", \"blocker\": \"\", \"next_steps\": []}"
+    },
+    {
+      "match": "You describe one task on a personal assistant's task board.*draft the cover letter for the Hollis",
+      "text": "{\"title\": \"Cover letter for the Hollis & Grey tender\", \"ask\": \"Draft the cover letter.\", \"requester\": \"\", \"parties\": [{\"role\": \"mentioned\", \"kind\": \"name\", \"address\": \"\", \"display\": \"Hollis & Grey\"}], \"due_at\": null, \"expected_deliverable\": \"A one-page cover letter\", \"result_text\": \"One-page cover letter saved as hollis-grey-cover-letter.md.\", \"answered\": \"yes\", \"blocker\": \"\", \"next_steps\": []}"
+    },
+    {
+      "match": "You describe one task on a personal assistant's task board.*Summarise the Brightline feedback",
+      "text": "{\"title\": \"Brightline feedback in five points\", \"ask\": \"Summarise the feedback in five bullets.\", \"requester\": \"\", \"parties\": [{\"role\": \"mentioned\", \"kind\": \"name\", \"address\": \"\", \"display\": \"Brightline Retail\"}], \"due_at\": null, \"expected_deliverable\": \"Five bullet points\", \"result_text\": \"Liked the workshops; timeline tight; wants weekly notes; price in budget; wants a named contact.\", \"answered\": \"yes\", \"blocker\": \"\", \"next_steps\": []}"
+    },
+    {
+      "match": "You describe one task on a personal assistant's task board.*Book a meeting room for Friday",
+      "text": "{\"title\": \"Meeting room for Friday's Lindqvist call\", \"ask\": \"Book a meeting room for Friday's call with Lindqvist.\", \"requester\": \"\", \"parties\": [{\"role\": \"mentioned\", \"kind\": \"name\", \"address\": \"\", \"display\": \"Lindqvist Logistics\"}], \"due_at\": null, \"expected_deliverable\": \"A booked room\", \"result_text\": \"\", \"answered\": \"no\", \"blocker\": \"No access to the office room booking system.\", \"next_steps\": [\"Ask reception to book the room\"]}"
+    },
+    {
+      "match": "You describe one task on a personal assistant's task board.*Get the latest Swapfiets student price list",
+      "text": "{\"title\": \"Swapfiets student prices\", \"ask\": \"Get the latest student price list.\", \"requester\": \"\", \"parties\": [{\"role\": \"mentioned\", \"kind\": \"name\", \"address\": \"\", \"display\": \"Swapfiets\"}], \"due_at\": null, \"expected_deliverable\": \"The student price list\", \"result_text\": \"General prices found; the student page needs a login.\", \"answered\": \"partly\", \"blocker\": \"The student page needs a login.\", \"next_steps\": [\"Log in and download the student prices\"]}"
+    },
+    {
+      "match": "You describe one task on a personal assistant's task board.*compare the three main e-bike",
+      "text": "{\"title\": \"E-bike subscription comparison\", \"answered\": \"yes\", \"result_text\": \"Table of three providers and a recommendation to price against Dance.\"}"
+    },
+    {
+      "match": "You describe one task on a personal assistant's task board.*every morning, summarize",
+      "text": "{\"title\": \"Morning inbox summary\", \"answered\": \"yes\", \"result_text\": \"Said it would post a summary every weekday at 8:00.\"}"
+    },
+    {
+      "match": "You describe one task on a personal assistant's task board",
+      "text": "{\"answered\": \"yes\"}"
+    }
+  ]
+}

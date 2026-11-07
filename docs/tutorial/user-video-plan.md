@@ -196,6 +196,7 @@ don't see it** (the narration line for admin-gated features).
   - **What the agent did**;
   - the keys (j/k, x, e, ?).
 - **Demo state:** a real model; ~15 tasks across lanes from chats, scheduled runs and the demo Gmail; Jev on for drafts.
+- **As filmed:** ten tasks, with no Gmail and no Jev. The batch beat is Snooze with Undo. **Open bigger** is on the handed-over task. Drafted next steps and **Not proven** are narrated: the agent's own guard stops a false "sent" before the board sees it. See `user/15-the-taskboard/script.md`.
 
 **16 ★ The Line and notifications** (3.5 min)
 - **Goal:** stay on top of what agents did on their own.
@@ -421,6 +422,20 @@ one small PR before recording starts.
    1. synopsis and script for your review;
    2. record clips and stills against the approved script;
    3. you review and we re-shoot.
+
+### Progress (Essentials, 2026-11-07)
+
+| Ch | Script | Take | Waiting on |
+|---|---|---|---|
+| 1 | — | — | The montage, cut last from the other takes |
+| 2 | ✓ | ✓ (and the Create account shot) | — |
+| 3 | ✓ | ✓ | — |
+| 4, 5, 6, 8 | ✓ | ✓ | — |
+| 13 | ✓ | ✓ | — |
+| 15 | ✓ | ✓ | Drafted next steps need Jev (narrated) |
+| 16 | ✓ | ✓ | — |
+| 17 | ✓ | Not yet | D6 (the demo Google account) and an IMAP test inbox |
+| 21 | ✓ | ✓ | — |
 
 ## Not in this plan
 
