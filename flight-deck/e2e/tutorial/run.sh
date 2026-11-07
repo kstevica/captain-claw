@@ -34,6 +34,10 @@ cleanup() {
 trap cleanup EXIT
 
 stop_agents   # a previous run's, if it was killed hard
+# A deck that just stopped can still hold its ports for a moment.
+for _ in $(seq 1 40); do
+  lsof -nP -iTCP:"$FD_PORT" -iTCP:"$MODEL_PORT" -sTCP:LISTEN >/dev/null 2>&1 || break; sleep 0.5
+done
 rm -rf "$RUN"; mkdir -p "$RUN/fd-data"
 cd "$REPO"
 uv run python "$HERE/fake_model.py" "$MODEL_PORT" "$RUN/model-requests.jsonl" >"$RUN/model.log" 2>&1 & PIDS+=($!)
@@ -56,11 +60,6 @@ api() { curl -fsS -X "$1" "$FD$2" -H "Authorization: Bearer $ADMIN" -H 'Content-
 # Kiosk mode for the users marked for it. The deck keeps its default name,
 # "Captain": the videos are about Captain, not Northwind's branding.
 api PUT /fd/admin/config '{"kiosk_mode":"selected"}' >/dev/null
-MAYA_ID=$(api POST /fd/admin/users "$(body email maya@northwind.example.com password "$PASSWORD" display_name 'Maya Novak' \
-  role user kiosk true must_change_password false)" | field user.id)
-# Premium: the free plan stops at 2 agents and 5 new ones an hour, too few for
-# re-takes. Its daily allowance (300 messages) still shows the allowance bar.
-api PUT "/fd/admin/users/$MAYA_ID" '{"plan":"premium"}' >/dev/null
 # Placeholder OAuth clients: enough for "set up by your admin, press Connect".
 api POST /fd/google/config '{"client_id":"demo.apps.googleusercontent.com","client_secret":"demo-secret"}' >/dev/null
 api POST /fd/microsoft/config '{"client_id":"00000000-0000-0000-0000-000000000000","client_secret":"demo-secret","tenant":"common"}' >/dev/null
@@ -76,7 +75,14 @@ db.execute("INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, d
 db.commit()
 EOF
 
-# ── Maya's agents: real agents on the scripted model ──
+# ── Maya and her agents: real agents on the scripted model ──
+# NO_MAYA=1 leaves her out: chapter 2 has her join through an invitation.
+if [ -z "${NO_MAYA:-}" ]; then
+MAYA_ID=$(api POST /fd/admin/users "$(body email maya@northwind.example.com password "$PASSWORD" display_name 'Maya Novak' \
+  role user kiosk true must_change_password false)" | field user.id)
+# Premium: the free plan stops at 2 agents and 5 new ones an hour, too few for
+# re-takes. Its daily allowance (300 messages) still shows the allowance bar.
+api PUT "/fd/admin/users/$MAYA_ID" '{"plan":"premium"}' >/dev/null
 MAYA=$(login maya@northwind.example.com)
 spawn() {  # name, description
   curl -fsS -X POST "$FD/fd/spawn-process" -H "Authorization: Bearer $MAYA" -H 'Content-Type: application/json' \
@@ -96,6 +102,7 @@ for _ in $(seq 1 120); do [ "$(running)" -ge 3 ] && break; sleep 1; done
 echo "agents running: $(running)"
 
 [ -z "${NO_SEED:-}" ] && node "$HERE/seed.cjs"
+fi
 
 if [ -n "${SCENES:-}" ]; then
   node "$HERE/record.cjs" "$SCENES"

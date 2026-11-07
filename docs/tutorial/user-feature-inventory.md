@@ -85,11 +85,11 @@ out of scope.
 | Compact cards | In replies | "Automatic", "You asked", "Rephrased task": open the full text, jump to the task | Ch 5 |
 | Copy / Send to another agent | Hover a message | Copy text; forward it with context to another agent | Ch 5 ⚠ F4 |
 | Pin message / Add to shared clipboard | Hover a message | Saves to panels the kiosk can't show | ⚠ F3 (don't film) |
-| Approval card | In the stream | Approve / Deny an action the agent asked about | Ch 6 |
+| Approval card | In the stream | Approve / Deny, for playbooks and peer consults only | — (too niche to film) |
 | "‹Agent› asks" dialog | Pops up | Answer the agent's question (text, yes/no, choice), or "Don't answer" | Ch 6 |
 | Waiting message | Send while the agent is busy or asleep | "Sends when ‹agent› is free"; **Send at next step**; **Don't send** | Ch 6 |
 | Asleep → Wake up now | Banner | Wakes an idle agent; what you write waits for it | Ch 6 |
-| Reasoning effort | Brain button | Auto or a level, per agent (only when the model offers levels) | Ch 6 |
+| Reasoning effort | Brain button | Auto or a level, per agent (only when the model offers levels) | Ch 11 (real model) |
 | Daily allowance bar | Above the composer, when limited | Messages and AI use left, reset time, **Use a free reset**, **Use my own keys** | Ch 6 ⚙ |
 | Agent disclaimer | Under the chat | Fixed note for legal and health agents | — |
 | Slash commands (/new, /clear…) | Typed | Work, but there's no menu for them | — |

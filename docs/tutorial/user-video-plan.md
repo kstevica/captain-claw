@@ -84,16 +84,16 @@ don't see it** (the narration line for admin-gated features).
 - **Demo state:** a mock agent with skill cards, a reply that makes a file, a reply with a picture.
 
 **6 ★ When the agent needs you** (3 min)
-- **Goal:** handle questions, approvals and limits without losing work.
+- **Goal:** handle questions, busy agents, sleep and limits without losing work.
 - **Shows:**
-  - an approval card (Approve / Deny);
-  - the "‹Agent› asks" dialog;
+  - the "‹Agent› asks" window (answer, or **Don't answer**);
   - a message sent while busy: "Sends when ‹agent› is free", **Send at next step**, **Don't send**;
   - waking an asleep agent;
-  - the reasoning-effort picker;
   - the daily allowance bar, **Use a free reset** and **Use my own keys**.
-- **Demo state:** a mock agent that asks and asks for approval; Maya on a plan with daily limits, near the limit, with one free reset.
-- **If you don't see it:** the allowance bar shows only on decks with daily limits.
+- **Demo state:** a scripted `ask_user` turn; a deck boot with a short idle time; Maya's allowance set low, with one free reset.
+- **Moved out:**
+  - The approval card appears only for playbooks and peer consults. It's too niche to film.
+  - The reasoning-effort picker shows only for models Captain knows. It moves to Chapter 11, which is recorded on the real model.
 
 **7 Topics and lanes** (2.5 min)
 - **Goal:** keep separate conversations with one agent apart.
@@ -147,6 +147,7 @@ don't see it** (the narration line for admin-gated features).
 - **Shows:**
   - ⋯ → **Instructions, insights & skills**: edit instructions; Teach it something; Correct it / Forget an insight; switch a skill off;
   - ⋯ → **Settings**: model, Vision, How it thinks, reasoning effort per source, "Restart now";
+  - the **reasoning-effort** picker in the composer (moved here from Ch 6; recorded on the real model);
   - ⋯ → **Identity & email**: role, names it answers to, colleagues it may hand work to, its own inbox.
 - **Demo state:** an agent with a few insights and skills; an IMAP test inbox for the identity part.
 

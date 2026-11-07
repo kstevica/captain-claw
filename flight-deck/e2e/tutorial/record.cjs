@@ -26,8 +26,9 @@ const OUT = path.join(__dirname, '.out')
     const form = scene.form || 'wide'
     const theme = scene.theme || 'dark'
     console.log(`── ${slug}: ${scene.title} (${form}, ${theme})`)
-    const api = await lib.apiAs('maya')
-    await lib.settings(api, { theme, ...(scene.settings || {}) })
+    // A scene that starts signed out (Chapter 2) may run before Maya exists.
+    const api = scene.signedIn === false ? null : await lib.apiAs('maya')
+    if (api) await lib.settings(api, { theme, ...(scene.settings || {}) })
     if (scene.setup) await scene.setup({ api, lib })
     const { browser, page } = await lib.open({ form, theme })
     try {
