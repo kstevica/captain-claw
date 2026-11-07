@@ -167,10 +167,10 @@ module.exports = {
     await callout(page, share, 1500, 10)
     await click(page, share)
     await S(3)
-    // Back to the folder: close the share sheet and the folder menu, keep Shared folders.
-    for (let i = 0; i < 3 && (await page.getByText('Download as .zip').count() || await page.getByRole('dialog').filter({ hasText: /^Share/ }).count()); i++) {
-      await page.keyboard.press('Escape'); await S(0.6)
-    }
+    // Back to the folder: the share dialog's own Close (Shared folders stays open).
+    await click(page, page.locator('button[aria-label="Close"][title="Close"]').last())
+    await S(0.8)
+    if (await page.getByText('Download as .zip').count()) { await page.keyboard.press('Escape'); await S(0.6) }
 
     rec.beat(15, 'its address')
     const addr = page.getByText(/vfs:Pricing-review/).first()

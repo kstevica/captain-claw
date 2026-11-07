@@ -32,3 +32,12 @@ the **narration** (about 140 words a minute). UI labels in bold, as on screen.
 - Beat 7: the deck's public links must be on (the default).
 - Beat 13: the scene uses the file picker. Dragging works too, as narrated.
 - Beat 17: the Drive buttons route to Connections; the scene doesn't press them.
+
+## Recorded
+
+`.out/13-files-data-folders/` (`TUTORIAL_KEY_FILE=… SCENES=13 run.sh`), 2:05.
+
+- **Summaries:** the libraries' titles, summaries, tags and key facts are written by the deck's real model, so their wording differs from take to take.
+- **The picture card** says "Not described: its agent's model doesn't see pictures". That's true of the demo model.
+- **The public link** shows Captain's amber note that a `127.0.0.1` link only works on this computer. A real deck with a public address doesn't show that note.
+- **A fix this chapter needed:** the Share dialog didn't close on Escape and its ✕ had no label. That's fixed in PR #475 (`ShareModal`).
