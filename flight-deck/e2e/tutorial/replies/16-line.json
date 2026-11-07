@@ -1,0 +1,23 @@
+{
+  "about": "Chapter 16 (The Line): the Inbox Assistant looks into the failed scheduled task handed over from the Line; the Proposal Writer carries out the approved proposal.",
+  "turns": [
+    {
+      "match": "from my Line in Flight Deck.*Weekly invoice check",
+      "steps": [
+        {"think": 2.5, "text": "It timed out: I was asleep when it ran at 18:00, so it never got an answer. If you move it to 08:30, right after the morning digest, I'll be awake for it. Want me to change the time?"}
+      ]
+    },
+    {
+      "match": "\\[Autonomous task\\] Update the open tenders table",
+      "steps": [
+        {"think": 3, "text": "Updated the open tenders table: Brightline's deadline moved to 28 November and the City of Aarhus to 5 December, as their emails said."}
+      ]
+    },
+    {
+      "match": "asked on their Line",
+      "steps": [
+        {"think": 2, "text": "Two things wait for you: the weekly invoice check failed last night, and there's a proposal to update the open tenders table."}
+      ]
+    }
+  ]
+}
