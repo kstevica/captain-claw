@@ -329,6 +329,7 @@ tools switched on for the deck. Each opens with one line saying so.
   - the **Terminal**, shown with the line that an admin turns it on.
 - **Demo state:** the Ch 23 project with a static page in it; a process agent whose model can call the `crew` tool; the terminal on for Maya.
 - **If you don't see it:** starting an *app* (rather than a page) and the terminal both need your admin.
+- **As filmed:** on Ch 23's project: the project page and Environment, the terminal, Publish a site → the live page → Stop / Remove, Tidy up. Crew from a chat isn't filmed. See `user/24-crew-projects-sites/script.md`.
 
 **25 Custom tools** (5 min)
 - **Goal:** get a small tool built for a job a model does badly, use tools others made, and share yours.
@@ -459,6 +460,7 @@ one small PR before recording starts.
 | 22 | ✓ | ✓ | — |
 | 18 | ✓ | ✓ (the deck's side) | Phone shots of the bot chat, WhatsApp pairing (D7) |
 | 23 | ✓ | ✓ | — (real Claude Code; steering, PR and Discard narrated) |
+| 24 | ✓ | ✓ | Crew from a chat (narrated) |
 | 20 | ✓ | ✓ (the deck's side) | The extension, Mac app, Claude and a voice device on camera |
 | 19 | ✓ | ✓ (phone layout) | The Android app's own shots (a device or emulator) |
 
