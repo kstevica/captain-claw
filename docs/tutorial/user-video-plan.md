@@ -239,6 +239,7 @@ don't see it** (the narration line for admin-gated features).
   - "via WhatsApp" bubbles in the deck.
 - **Demo state:** the demo Telegram bot; WhatsApp Web allowed on the deck, with a demo phone.
 - **If you don't see it:** both need your admin first. WhatsApp Web is marked experimental.
+- **As filmed:** the deck's side only: the team bot → pick an agent → Connect → Approved; the read-only Telegram inbox; WhatsApp Web's admin note. The Telegram chat and WhatsApp pairing need real phones. See `user/18-telegram-whatsapp/script.md`.
 
 **19 Captain on your phone** (3 min)
 - **Goal:** do the same work from a phone.
@@ -454,6 +455,7 @@ one small PR before recording starts.
 | 12 | ✓ | ✓ | — |
 | 14 | ✓ | ✓ | — (email delivery shown as Connect) |
 | 22 | ✓ | ✓ | — |
+| 18 | ✓ | ✓ (the deck's side) | Phone shots of the bot chat, WhatsApp pairing (D7) |
 | 19 | ✓ | ✓ (phone layout) | The Android app's own shots (a device or emulator) |
 
 ## Not in this plan
