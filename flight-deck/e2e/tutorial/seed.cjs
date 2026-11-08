@@ -33,6 +33,8 @@ async function waitIdle(page, ms = 90000) {
     // The guide opens on a first visit unless the settings already opted out.
     if (await page.getByText('Getting started').first().isVisible().catch(() => false)) await page.keyboard.press('Escape')
     for (const [agent, prompt] of SEED) {
+      // On the real model for Chapter 17 (run.sh): not given a scripted past.
+      if (process.env.REAL_INBOX && agent === 'Inbox Assistant') continue
       // A row stays disabled until its agent answers its first probe.
       const row = page.locator(`button[title="Chat with ${agent}"]`).first()
       const end = Date.now() + 120000

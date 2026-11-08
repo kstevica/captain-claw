@@ -189,6 +189,7 @@ async function record(page, dir, { width = 1920, height = 1080 } = {}) {
   const beats = []
   const since = () => (t0 ? Date.now() / 1000 - t0 : 0)
   return {
+    dir,
     /** Mark where a script beat starts (seconds into the clip), for the narration timing. */
     beat(id, note = '') { beats.push({ id, at: +since().toFixed(2), note }) },
     async still(name) { await page.screenshot({ path: path.join(dir, 'shots', name + '.png') }) },

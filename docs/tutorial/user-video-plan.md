@@ -450,7 +450,7 @@ one small PR before recording starts.
 | 13 | ✓ | ✓ | — |
 | 15 | ✓ | ✓ | Drafted next steps need Jev (narrated) |
 | 16 | ✓ | ✓ | — |
-| 17 | ✓ | Not yet | D6 (the demo Google account) and an IMAP test inbox |
+| 17 | ✓ (two takes) | Rig ready; Microsoft, IMAP and Notifications rehearsed | D6: the demo Google account and its OAuth client. The IMAP inbox is now a local test server |
 | 21 | ✓ | ✓ | — |
 | 7 | ✓ | ✓ | — |
 | 9 | ✓ | ✓ | — (real model) |
@@ -486,7 +486,7 @@ Product bugs found on camera, each fixed in its own PR (all merged):
 - the Environment card shows the machine's full folder path (Ch 24; blur in the edit).
 
 **Still to record:**
-- Ch 17 (D6: a demo Google account on a real OAuth client in Testing mode, and an IMAP inbox);
+- Ch 17 (D6: a demo Google account on a real OAuth client in Testing mode; the rig and the IMAP test server are ready);
 - phone shots for Ch 18;
 - the Android app for Ch 19;
 - the Chrome extension, Mac app, Claude and a voice device for Ch 20.

@@ -2,32 +2,54 @@
 
 Each row is one beat: what's **on screen**, what the recording **does**, and
 the **narration** (about 140 words a minute). UI labels in bold, as on screen.
-Beats marked **D6** need the demo Google account. The others can be filmed on the demo deck as it is.
 
-| # | On screen | Action | Narration | ~s | Callout | Needs |
-|---|---|---|---|---|---|---|
-| 1 | The user view; **Settings** → **Connections** ("Google, Microsoft, MCP and Jev") | Click, click | Your agents can work in your mail and calendar too. You let them in from **Settings**, **Connections**. | 7 | Connections | — |
-| 2 | The tabs: **Google**, **Microsoft**, **Email (IMAP)**, **Telegram**, **WhatsApp Web**, … **Notifications** | Hover down the tabs | Each account you can connect has a tab. They're yours: other people's agents never see them. | 6 | The tabs | — |
-| 3 | **Google** → **Connect Google** → Google's consent screen (Gmail, Calendar, Drive) → back, connected: **Granted access** | Click; consent; return | Connect Google once, and your agents get Gmail, Calendar and Drive. Google asks you to agree, then you're back. | 12 | Connect Google | D6 |
-| 4 | **Email sending**: **Drafts only** on; then **Let my agents send email from this account**; **Only to these recipients** (`@northwind.example.com`); **Daily limit** 20 | Click; type; set | Then decide what they may do. Keep it to **drafts**, and nothing leaves without you. Or let them send, only to the people you list, and only so many a day. | 14 | Email sending | D6 |
-| 5 | The **signature** your agents add to what they send | Scroll; type | And how they sign off. | 4 | — | D6 |
-| 6 | **Recently sent by your agents** (empty) | Scroll | Everything they send is listed here. | 4 | — | D6 |
-| 7 | **Microsoft**: **Connect** for Outlook, Calendar and OneDrive | Click tab | Microsoft works the same way, for Outlook, Calendar and OneDrive. | 5 | — | — |
-| 8 | **Email (IMAP)**: email address, **Incoming mail (IMAP)** server and port, **Outgoing mail (SMTP)**; **Connect inbox**; the inbox listed, **Receive only** | Click; type; save | Any other inbox works through IMAP: its address, its servers and an app password. It gets the same sending rules, and you choose which agents may use it. | 14 | Connect inbox | IMAP inbox |
-| 9 | **Notifications**: WhatsApp, Telegram, Devices, each at **Off / Needs you / Everything** | Click tab; set Telegram to **Needs you** | Here you choose where the deck reaches you, and for what: only when something needs you, or for everything. | 9 | Needs you | — |
-| 10 | Close; chat with the Inbox Assistant: "What's on my calendar today, and is there anything in my inbox I should answer?" → it lists today's events and drafts a reply | Type; wait | Now try it. Ask what's on today. It reads your calendar and inbox and drafts the reply you need. | 14 | — | D6 |
-| 11 | The draft in Gmail's Drafts (the reply open in the chat's link) | Click the draft link | The draft is in your Gmail, waiting for you. With **Drafts only**, nothing is sent without you. | 8 | — | D6 |
-| 12 | The user view | Close | Next: talking to your agents from Telegram and WhatsApp. | 4 | — | — |
+Two takes, joined by Google's own sign-in:
+- **Part A** (`scenes/17-connecting-accounts.cjs`): up to **Connect Google**.
+- **The insert:** Google's consent screen. You record it yourself while connecting the demo account, or use the still part A keeps.
+- **Part B** (`scenes/17b-connected-accounts.cjs`): from **Granted access** to the end.
 
-**Total:** about 1 minute 45 seconds of narration, within 5 minutes once the consent and the agent's answer play out.
+## Part A
+
+| # | On screen | Action | Narration | ~s | Callout |
+|---|---|---|---|---|---|
+| A1 | The user view | — | Your agents can work in your mail and calendar too. | 4 | — |
+| A2 | **Settings** → **Connections** | Click, click | You let them in from **Settings**, **Connections**. | 5 | Connections |
+| A3 | The tabs: **Google**, **Microsoft**, **Email (IMAP)**, **Telegram**, … **Notifications** | Hover along the tabs | Each account you can connect has a tab. They're yours: other people's agents never see them. | 6 | The tabs |
+| A4 | **Google** → **Connect Google** → Google's sign-in opens | Click | Connect Google once, and your agents get Gmail, Calendar and Drive. | 6 | Connect Google |
+
+**The insert:** Google's sign-in and consent for **Captain** in the demo account, then back. Narration: "Google asks you to agree, then you're back." (5 s)
+
+## Part B
+
+| # | On screen | Action | Narration | ~s | Callout |
+|---|---|---|---|---|---|
+| B1 | The user view → **Connections** → **Google**: the demo account, **Granted access** | Click | You're connected, and you can see what you allowed. | 6 | Granted access |
+| B2 | **Email sending** (**Drafts only**) → **Let my agents send email from this account**; **Only to these recipients** `@northwind.example.com`, `@aarhus-kommune.example`; **Daily limit** 20 | Click; type | Then decide what they may do. Keep it to **drafts**, and nothing leaves without you. Or let them send, but only to the people you list, and only so many a day. | 14 | Email sending |
+| B3 | **Agentic signature**: "Maya Novak / Northwind Advisory"; **Save** | Type; click | And how they sign off. | 4 | — |
+| B4 | **Recently sent by your agents** | Scroll | Everything they send is listed here. | 4 | Recently sent |
+| B5 | **Microsoft**: **Connect Microsoft** | Click tab | Microsoft works the same way, for Outlook, Calendar and OneDrive. | 5 | Connect Microsoft |
+| B6 | **Email (IMAP)** → **Connect an inbox**: `tenders@northwind.example.com`, **Tenders**, the password (dots); the suggested servers; **Connect inbox**; the inbox listed, **Drafts only**; opened: the same sending rules, **Which agents can use this inbox** | Click; type; save; open | Any other inbox works through IMAP: its address, an app password, and its servers. Captain suggests them, and checks the login before saving. It gets the same sending rules, and you choose which agents may use it. | 18 | Incoming mail; the inbox; Which agents |
+| B7 | **Notifications** → Telegram set to **Needs you** | Click tab; choose | Here you choose where the deck reaches you, and for what: only when something needs you, or everything. | 8 | Telegram |
+| B8 | Close; the Inbox Assistant's chat: "What's on my calendar today? And if anything in my inbox needs an answer from me, draft the reply." | Type; send | Now try it. Ask what's on today. | 5 | — |
+| B8x | _(cut the wait)_ The answer: today's three events, the emails, a reply to Anna Holm drafted | — | It reads your calendar and your inbox, and drafts the reply you need. | 8 | — |
+| B9 | The draft in the answer | Point | The draft waits in your Gmail. It sends only when you tell it to, and only within your rules. | 7 | The draft |
+| B10 | The user view | — | Next: talking to your agents from Telegram and WhatsApp. | 4 | — |
+
+**Total:** about 2 minutes of narration with the insert.
 
 ## Notes for the build and the edit
 
-- **Beat 3:** Google's consent screen is Google's own page. Film it in the demo account only, never a real one. The deck's placeholder OAuth client can't finish the flow, so D6 also means a real OAuth client in Testing mode with the demo account as a test user.
-- **Beat 8:** the password field is a test fixture. Type it off camera, or blur it in the edit.
-- **Beats 10–11:** the Inbox Assistant runs on the scripted model, so its calls to `google_mail` and `google_calendar` are scripted. They run for real against the demo account, so the events and the draft must exist there. Script them once D6 is in place.
-- **Without D6:** record beats 1, 2, 7 and 9, and the Google tab before connecting ("Connect Google", with sending **Off on this deck** until connected). Then film 3–6 and 10–11 when the account is ready.
+- **The demo account:**
+  - Only Maya Novak's demo Google account appears, never a real one.
+  - Its contents come from `google_demo.py`, put there by Gmail's import, so nothing is sent:
+    - three emails: Anna Holm asking to move a call, a procurement notice, a note from Jonas;
+    - three events today: 09:30, 11:00, 15:00.
+  - The chat runs on the team's real model and really reads them.
+- **B6:** the inbox is the local test server (README: Chapter 17). The password is that server's fixture and shows only as dots. The servers read `mail.northwind.localhost`, because a real host can't point at a test server. Blur them if that looks odd.
+- **B8x:** the answer is the real model's, so the wording changes from take to take. Check it names the three events and drafts the reply to Anna Holm before using a take.
+- **Gmail itself isn't shown:** opening Gmail would need a Google sign-in in the recorder. If the edit should show the draft in Gmail, take it from the demo account in your own browser.
+- **Rehearsal without Google:** `NO_GOOGLE=1 SCENES=17b` records B5–B7 on any deck.
 
 ## Recorded
 
-_Not yet: waiting for D6 and an IMAP test inbox._
+_Not yet. The rig is ready and B5–B7 are rehearsed. Waiting for the demo Google account and its OAuth client._

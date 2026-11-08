@@ -35,7 +35,8 @@ Chapter 5 (talking to an agent).
 
 ## Demo state (for the recording)
 
-- **Needs D6:** a dedicated demo Google account. The OAuth clients on the demo deck are placeholders, so **Connect Google** can't finish there. Without D6, only the screens before connecting can be filmed.
-  - **What D6 needs:** the demo account added as a **test user** on a Google OAuth client (Testing mode) that the deck uses, and a little mail and a few calendar events in it.
-- **Needs:** an IMAP test inbox (server, username, app password) for the **Email (IMAP)** beat.
+- **A demo Google account** (Maya Novak) on a real OAuth client in Testing, connected off camera between the two takes. Its emails and today's events are put there by `google_demo.py`.
+- **The IMAP inbox:** a local test mail server (GreenMail), `tenders@northwind.example.com`.
 - **Microsoft:** the tab is only shown, not connected.
+- **The Inbox Assistant** runs on the team's real model.
+- How to set it all up: `flight-deck/e2e/tutorial/README.md`, "Chapter 17: real accounts".

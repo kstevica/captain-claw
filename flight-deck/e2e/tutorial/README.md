@@ -46,6 +46,27 @@ Options for `run.sh`:
 - **`FD_REGISTRATION_OPEN=true`:** open sign-up (Chapter 2's Create account shot).
 - **`FD_AGENT_SHARING=true`:** agent sharing on, for Chapter 12's shared agent (`team.cjs` makes Jonas Berg and his agent).
 - **`KEEP_RUN=1`:** the last run's deck again, as it was left: no wipe, no setup, no seed. Its agents start again with it. Use it to explore state that takes long to build, such as a read or an exam. Takes still want a fresh deck.
+- **`TUTORIAL_GOOGLE_FILE=/path/outside/the/repo`:** a real Google OAuth client's JSON, in place of the placeholder client (Chapter 17). With `TUTORIAL_KEY_FILE` too, the Inbox Assistant runs on the team's real model, and the seed leaves it alone.
+
+### Chapter 17: real accounts
+
+Chapter 17 connects a real Google account and an IMAP inbox, so it needs three things the other chapters don't:
+
+1. **A demo Google account** and an OAuth client for it, in a Google Cloud project with the Gmail, Calendar and Drive APIs on. The consent screen is External and in **Testing**, named **Captain**, with the demo account as a test user. The client is a **Web application** with the redirect URI `http://127.0.0.1:25291/fd/google/callback`. Its JSON goes outside the repo, as `TUTORIAL_GOOGLE_FILE`.
+2. **The local test mail server** for the IMAP inbox, a GreenMail container. `mail.northwind.localhost` resolves to this machine, and the deck allows a local server's own certificate. The password is this server's fixture only:
+
+   ```bash
+   docker run -d --name cc-tutorial-mail -p 127.0.0.1:993:3993 -p 127.0.0.1:465:3465 \
+     -e GREENMAIL_OPTS='-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=tenders:northwind-mail-2026@northwind.example.com -Dgreenmail.users.login=email' \
+     greenmail/standalone:2.1.3
+   ```
+
+3. **Two takes, with the connect between them:**
+   - `TUTORIAL_KEY_FILE=… TUTORIAL_GOOGLE_FILE=… SCENES=17 run.sh` is part A, up to **Connect Google**. It keeps a still of Google's page in `shots/`.
+   - Then `KEEP_RUN=1 TUTORIAL_KEY_FILE=… TUTORIAL_GOOGLE_FILE=… run.sh` brings the deck up again. In a private browser window at `http://127.0.0.1:25291` (that exact host: it's the redirect URI), sign in as Maya and go to **Settings → Connections → Google → Connect Google**. Sign in with the demo account and allow everything. Screen-record this part if the edit should show Google's consent screen.
+   - Then stop the deck. `KEEP_RUN=1 … SCENES=17b run.sh` is part B. Its setup puts today's events and three emails in the demo account (`google_demo.py`, by Gmail's import, so nothing is sent). It also undoes an earlier take of part B.
+
+`NO_GOOGLE=1 SCENES=17b` rehearses part B's Microsoft, IMAP and Notifications beats on any deck.
 
 `sleep_agent.py RUN_DIR SLUG` puts one agent to sleep the way the idle controller does (Chapter 6). A rule in `replies/*.json` can fail its first calls with `"fail": 400, "fail_times": 1`, for an error card and Try again. The agent retries 5xx by itself, so use a 4xx.
 
