@@ -1,7 +1,7 @@
 # Captain admin video: plan
 
-Status: **approved** (2026-11-08), with the defaults below. F1–F11 get fixed
-first. Phase 2 then writes each chapter's synopsis and narration and records
+Status: **approved** (2026-11-08), with the defaults below. F1–F11 are fixed
+(#484, merged). Phase 2 then writes each chapter's synopsis and narration and records
 it, the same way as the [user video](user-video-plan.md).
 
 The source of truth for features is [admin-feature-inventory.md](admin-feature-inventory.md).
