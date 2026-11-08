@@ -103,9 +103,11 @@ async function open({ form = 'wide', theme = 'dark' } = {}) {
   return { browser, context, page, form }
 }
 
-async function signIn(page, who = 'maya') {
+// `app`: the tab acts as the desktop app (?app=desktop, services/desktopShell.ts):
+// the Admin console and the user view, nothing else — admin kiosk mode.
+async function signIn(page, who = 'maya', { app = false } = {}) {
   const p = PEOPLE[who]
-  await page.goto(BASE + '/')
+  await page.goto(BASE + (app ? '/?app=desktop' : '/'))
   await page.fill('input[type=email]', p.email)
   await page.fill('input[type=password]', p.password)
   await page.click('button[type=submit]')
