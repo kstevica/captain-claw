@@ -6,6 +6,7 @@
 #
 #   flight-deck/e2e/tutorial/run.sh                 # deck up and seeded; Ctrl-C stops it
 #   SCENES=03 flight-deck/e2e/tutorial/run.sh       # record scenes (comma list), then stop
+#   KEEP_RUN=1 flight-deck/e2e/tutorial/run.sh      # the last run's deck again, as it was left
 #
 # Needs: uv (the repo's env), node 22+, Playwright (PLAYWRIGHT_MODULE), ffmpeg.
 set -euo pipefail
@@ -38,7 +39,9 @@ stop_agents   # a previous run's, if it was killed hard
 for _ in $(seq 1 40); do
   lsof -nP -iTCP:"$FD_PORT" -iTCP:"$MODEL_PORT" -sTCP:LISTEN >/dev/null 2>&1 || break; sleep 0.5
 done
-rm -rf "$RUN"; mkdir -p "$RUN/fd-data"
+# KEEP_RUN=1: the last run's deck as it was left (its agents start again with
+# it), for scenes that build on state made once, like a read or an exam.
+if [ -n "${KEEP_RUN:-}" ] && [ -d "$RUN/fd-data" ]; then KEEP=1; else KEEP=; rm -rf "$RUN"; mkdir -p "$RUN/fd-data"; fi
 cd "$REPO"
 uv run python "$HERE/fake_model.py" "$MODEL_PORT" "$RUN/model-requests.jsonl" >"$RUN/model.log" 2>&1 & PIDS+=($!)
 FD_DATA_DIR="$RUN/fd-data" FD_AUTH_ENABLED=true FD_JWT_SECRET=tutorial-only-not-a-secret \
@@ -53,6 +56,7 @@ print(d)' "$1"; }
 post() { curl -fsS -X POST "$FD$1" -H 'Content-Type: application/json' -d "$2"; }
 login() { post /fd/auth/login "$(body email "$1" password "$PASSWORD")" | field access_token; }
 
+if [ -z "$KEEP" ]; then
 # ── The admin's setup ──
 post /fd/auth/register "$(body email admin@northwind.example.com password "$PASSWORD" display_name Admin)" >/dev/null
 ADMIN=$(login admin@northwind.example.com)
@@ -123,6 +127,7 @@ echo "agents running: $(running)"
 
 [ -z "${NO_SEED:-}" ] && node "$HERE/seed.cjs"
 fi
+fi   # not KEEP
 
 if [ -n "${SCENES:-}" ]; then
   node "$HERE/record.cjs" "$SCENES"
