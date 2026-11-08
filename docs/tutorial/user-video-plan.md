@@ -247,6 +247,7 @@ don't see it** (the narration line for admin-gated features).
   - Back closing things in order;
   - the Android app and Settings → Switch deck.
 - **Demo state:** the same deck at 390×844, plus an Android emulator or device recording.
+- **As filmed:** the phone layout only: header tools, agent cards and their sheet, a chat with an answer, the Files sheet, the queue full screen, a tool full screen. The Android app (Back in order, Switch deck) is narrated; it needs a device recording. See `user/19-captain-on-your-phone/script.md`.
 
 **20 Captain beyond the deck** (4 min, optional)
 - **Goal:** know what else can reach your agents.
@@ -453,6 +454,7 @@ one small PR before recording starts.
 | 12 | ✓ | ✓ | — |
 | 14 | ✓ | ✓ | — (email delivery shown as Connect) |
 | 22 | ✓ | ✓ | — |
+| 19 | ✓ | ✓ (phone layout) | The Android app's own shots (a device or emulator) |
 
 ## Not in this plan
 
