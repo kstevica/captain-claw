@@ -37,17 +37,19 @@ module.exports = {
 
   async setup({ api }) {
     if (!(await reachable(993))) throw new Error('the test mail server is not running (README: Chapter 17)')
+    // The deck first: the seeding below runs long enough for the deck to close
+    // this process's idle connection, and a request after it can hit that.
+    const acc = await api('GET', '/fd/imap/accounts')
+    for (const a of (acc.accounts || acc || [])) await api('DELETE', `/fd/imap/accounts/${encodeURIComponent(a.id)}`)
     if (GOOGLE) {
       const st = await api('GET', '/fd/google/status')
       if (!st.connected) throw new Error('connect the demo Google account first (README: Chapter 17)')
       if (!process.env.TUTORIAL_GOOGLE_FILE) throw new Error('TUTORIAL_GOOGLE_FILE is needed')
+      await api('PUT', '/fd/google/gmail-send', { enabled: false, allowed_recipients: [], daily_limit: 50, signature: '' })
       execFileSync('uv', ['run', 'python', path.join(HERE, 'google_demo.py'),
         path.join(HERE, '.run', 'fd-data', 'flight-deck.db'), process.env.TUTORIAL_GOOGLE_FILE],
       { cwd: REPO, stdio: 'inherit' })
-      await api('PUT', '/fd/google/gmail-send', { enabled: false, allowed_recipients: [], daily_limit: 50, signature: '' })
     }
-    const acc = await api('GET', '/fd/imap/accounts')
-    for (const a of (acc.accounts || acc || [])) await api('DELETE', `/fd/imap/accounts/${encodeURIComponent(a.id)}`)
   },
 
   async before({ page }) {

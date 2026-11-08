@@ -4,10 +4,19 @@
 
 Uses the token the demo deck stored when Maya connected the demo account
 (Connections → Google) and the OAuth client's JSON (TUTORIAL_GOOGLE_FILE), so
-it needs the gmail.modify and calendar scopes run.sh asks for. Inserts three
-emails into the inbox (Gmail's import, nothing is sent) and three events into
-today's calendar. Run again, it adds nothing twice: emails by Message-ID, events
-by their fixed ids. Prints what it did, never a token.
+it needs the gmail.modify and calendar scopes run.sh asks for:
+
+- three emails into the inbox, by Gmail's import (nothing is sent);
+- three events today and Anna Holm's call on Thursday, the one her email asks
+  to move, in the calendar's own time zone (a new account's is UTC; its
+  settings are left alone);
+- tidying from a take before: its draft replies to these emails go to Trash,
+  its stale events are removed, and Google's own account emails (security
+  alerts, recovery contacts) are archived, out of the agent's way.
+
+Run again, it adds nothing twice: emails by Message-ID, events by their fixed
+ids. Everything it removes can be restored (Trash, All Mail). Prints what it
+did, never a token.
 """
 
 from __future__ import annotations
@@ -24,7 +33,7 @@ from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
-TZ = "Europe/Berlin"  # the recordings' time zone (lib.cjs)
+TZ = "Europe/Berlin"  # the recordings' time zone (lib.cjs), for the emails' dates
 
 EMAILS = [
     {
@@ -67,13 +76,19 @@ EMAILS = [
     },
 ]
 
-# (fixed id, start, minutes, title, description). Ids: base32hex, a-v and 0-9 only.
+# (fixed id, day, start, minutes, title, description). Ids: base32hex, a-v and
+# 0-9 only, and the date is added. day: "today", or "thursday" (the next one).
 EVENTS = [
-    ("tutorialstandup", "09:30", 30, "Stand-up with Jonas", "The week's tenders."),
-    ("tutorialbidnobid", "11:00", 60, "Fleet study: bid or no bid",
+    ("tutorialstandup", "today", "09:30", 30, "Stand-up with Jonas", "The week's tenders."),
+    ("tutorialbidnobid", "today", "11:00", 60, "Fleet study: bid or no bid",
      "Region Midtjylland fleet study. Deadline 4 December."),
-    ("tutorialannaholm", "15:00", 30, "Call with Anna Holm (Aarhus Kommune)", "Route planning tender."),
+    ("tutoriallindqvist", "today", "15:00", 60, "Lindqvist warehouse review: kick-off",
+     "With Jonas. Day rates are in the shared folder."),
+    ("tutorialannaholm", "thursday", "10:00", 30, "Call with Anna Holm (Aarhus Kommune)",
+     "Route planning tender."),
 ]
+# Google's own account emails, which a new account gets on its first day.
+GOOGLE_SENDERS = ("no-reply@accounts.google.com",)
 
 
 def _call(method: str, url: str, token: str, body: dict | None = None) -> dict:
@@ -129,24 +144,55 @@ def seed_mail(token: str) -> None:
 
 
 def seed_calendar(token: str) -> None:
-    cal = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
-    today = datetime.now(ZoneInfo(TZ)).date()
-    for base_id, hhmm, minutes, title, desc in EVENTS:
-        event_id = base_id + today.strftime("%Y%m%d")
+    cal = "https://www.googleapis.com/calendar/v3/calendars/primary"
+    tz = _call("GET", cal, token).get("timeZone") or "UTC"
+    today = datetime.now(ZoneInfo(tz)).date()
+    thursday = today + timedelta(days=(3 - today.weekday()) % 7 or 7)
+    wanted: set[str] = set()
+    for base_id, day, hhmm, minutes, title, desc in EVENTS:
+        date = today if day == "today" else thursday
+        event_id = base_id + date.strftime("%Y%m%d")
+        wanted.add(event_id)
         h, m = map(int, hhmm.split(":"))
-        start = datetime(today.year, today.month, today.day, h, m, tzinfo=ZoneInfo(TZ))
+        start = datetime(date.year, date.month, date.day, h, m, tzinfo=ZoneInfo(tz))
         body = {
-            "id": event_id, "summary": title, "description": desc,
-            "start": {"dateTime": start.isoformat(), "timeZone": TZ},
-            "end": {"dateTime": (start + timedelta(minutes=minutes)).isoformat(), "timeZone": TZ},
+            "id": event_id, "summary": title, "description": desc, "status": "confirmed",
+            "start": {"dateTime": start.isoformat(), "timeZone": tz},
+            "end": {"dateTime": (start + timedelta(minutes=minutes)).isoformat(), "timeZone": tz},
         }
         try:
-            _call("POST", cal, token, body)
-            print("event added:", hhmm, title)
+            _call("POST", f"{cal}/events", token, body)
+            print("event added:", date, hhmm, title)
         except HTTPError as exc:
             if exc.code != 409:
                 raise
-            print("event already there:", hhmm, title)
+            # There already, or removed by an earlier run (an id is never free again).
+            _call("PUT", f"{cal}/events/{event_id}", token, body)
+            print("event set:", date, hhmm, title)
+    # A take before may have left events this list no longer has.
+    lo = datetime(today.year, today.month, today.day, tzinfo=ZoneInfo(tz))
+    q = urlencode({"timeMin": lo.isoformat(), "timeMax": (lo + timedelta(days=9)).isoformat(),
+                   "singleEvents": "true", "maxResults": 100})
+    for ev in _call("GET", f"{cal}/events?{q}", token).get("items", []):
+        if ev["id"].startswith("tutorial") and ev["id"] not in wanted:
+            _call("DELETE", f"{cal}/events/{ev['id']}", token)
+            print("stale event removed:", ev.get("summary"))
+
+
+def tidy_mail(token: str) -> None:
+    gm = "https://gmail.googleapis.com/gmail/v1/users/me"
+    replies = {"re: " + e["subject"].lower() for e in EMAILS}
+    for d in _call("GET", f"{gm}/drafts", token).get("drafts", []):
+        msg = _call("GET", f"{gm}/messages/{d['message']['id']}?format=metadata&metadataHeaders=Subject", token)
+        subject = next((h["value"] for h in msg["payload"]["headers"] if h["name"] == "Subject"), "")
+        if subject.lower() in replies:
+            _call("POST", f"{gm}/messages/{d['message']['id']}/trash", token)
+            print("draft from an earlier take to Trash:", subject)
+    for sender in GOOGLE_SENDERS:
+        q = quote(f"in:inbox from:{sender}")
+        for x in _call("GET", f"{gm}/messages?q={q}", token).get("messages", []):
+            _call("POST", f"{gm}/messages/{x['id']}/modify", token, {"removeLabelIds": ["INBOX"]})
+            print("Google's own email archived")
 
 
 def main() -> None:
@@ -155,6 +201,7 @@ def main() -> None:
     email = sys.argv[3] if len(sys.argv) > 3 else "maya@northwind.example.com"
     token = access_token(sys.argv[1], sys.argv[2], email)
     seed_mail(token)
+    tidy_mail(token)
     seed_calendar(token)
 
 

@@ -135,12 +135,14 @@ spawn() {  # name, description
 }
 spawn "Research Assistant" "Market and competitor research"
 # Chapter 17 (both files given): the Inbox Assistant runs on the team's real
-# model, since it reads the demo account's real calendar and inbox. The seed
+# model, since it reads the demo account's real calendar and inbox. Made from
+# an archetype: only that resolves the team's tier (a bare spawn takes this
+# machine's own default model). The seed
 # leaves it alone (REAL_INBOX).
 if [ -n "${TUTORIAL_GOOGLE_FILE:-}" ] && [ -n "${TUTORIAL_KEY_FILE:-}" ]; then
   export REAL_INBOX=1
   curl -fsS -X POST "$FD/fd/spawn-process" -H "Authorization: Bearer $MAYA" -H 'Content-Type: application/json' \
-    -d "$(body name "Inbox Assistant" description "Morning email summaries and reply drafts")" >/dev/null
+    -d "$(body name "Inbox Assistant" description "Morning email summaries and reply drafts" archetype inbox-manager)" >/dev/null
 else
   spawn "Inbox Assistant" "Morning email summaries and reply drafts"
 fi

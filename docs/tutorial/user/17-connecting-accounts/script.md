@@ -31,7 +31,7 @@ Two takes, joined by Google's own sign-in:
 | B6 | **Email (IMAP)** → **Connect an inbox**: `tenders@northwind.example.com`, **Tenders**, the password (dots); the suggested servers; **Connect inbox**; the inbox listed, **Drafts only**; opened: the same sending rules, **Which agents can use this inbox** | Click; type; save; open | Any other inbox works through IMAP: its address, an app password, and its servers. Captain suggests them, and checks the login before saving. It gets the same sending rules, and you choose which agents may use it. | 18 | Incoming mail; the inbox; Which agents |
 | B7 | **Notifications** → Telegram set to **Needs you** | Click tab; choose | Here you choose where the deck reaches you, and for what: only when something needs you, or everything. | 8 | Telegram |
 | B8 | Close; the Inbox Assistant's chat: "What's on my calendar today? And if anything in my inbox needs an answer from me, draft the reply." | Type; send | Now try it. Ask what's on today. | 5 | — |
-| B8x | _(cut the wait)_ The answer: today's three events, the emails, a reply to Anna Holm drafted | — | It reads your calendar and your inbox, and drafts the reply you need. | 8 | — |
+| B8x | _(cut the wait)_ The answer: today's three events, Anna Holm's request with a reply drafted (Friday is free), the two emails that need no reply | — | It reads your calendar and your inbox, and drafts the reply you need. | 8 | — |
 | B9 | The draft in the answer | Point | The draft waits in your Gmail. It sends only when you tell it to, and only within your rules. | 7 | The draft |
 | B10 | The user view | — | Next: talking to your agents from Telegram and WhatsApp. | 4 | — |
 
@@ -42,9 +42,10 @@ Two takes, joined by Google's own sign-in:
 - **The demo account:**
   - Only Maya Novak's demo Google account appears, never a real one.
   - Its contents come from `google_demo.py`, put there by Gmail's import, so nothing is sent:
-    - three emails: Anna Holm asking to move a call, a procurement notice, a note from Jonas;
-    - three events today: 09:30, 11:00, 15:00.
-  - The chat runs on the team's real model and really reads them.
+    - three emails: Anna Holm asking to move Thursday's call, a procurement notice, a note from Jonas;
+    - three events today (09:30, 11:00, 15:00) and Anna's call on Thursday at 10:00, in the calendar's own time zone (a new account's is UTC; its settings are left alone).
+  - Before each take it also tidies up: an earlier take's draft goes to Trash, stale events are removed, and Google's own account emails are archived, since one names your personal address.
+  - The chat runs on the team's real model (Claude Sonnet) and really reads them. The Inbox Assistant is made from the `inbox-manager` archetype, because only an archetype spawn gets the team's tier. A bare spawn took this machine's own default model.
 - **B6:** the inbox is the local test server (README: Chapter 17). The password is that server's fixture and shows only as dots. The servers read `mail.northwind.localhost`, because a real host can't point at a test server. Blur them if that looks odd.
 - **B8x:** the answer is the real model's, so the wording changes from take to take. Check it names the three events and drafts the reply to Anna Holm before using a take.
 - **Gmail itself isn't shown:** opening Gmail would need a Google sign-in in the recorder. If the edit should show the draft in Gmail, take it from the demo account in your own browser.
