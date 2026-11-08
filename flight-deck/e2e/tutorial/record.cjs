@@ -27,12 +27,14 @@ const OUT = path.join(__dirname, '.out')
     const theme = scene.theme || 'dark'
     console.log(`── ${slug}: ${scene.title} (${form}, ${theme})`)
     // A scene that starts signed out (Chapter 2) may run before Maya exists.
-    const api = scene.signedIn === false ? null : await lib.apiAs('maya')
+    // Who the scene is filmed as: Maya, or `as: 'admin'` (Lena, the admin video).
+    const who = scene.as || 'maya'
+    const api = scene.signedIn === false ? null : await lib.apiAs(who)
     if (api) await lib.settings(api, { theme, ...(scene.settings || {}) })
     if (scene.setup) await scene.setup({ api, lib })
     const { browser, page } = await lib.open({ form, theme })
     try {
-      if (scene.signedIn !== false) await lib.signIn(page)
+      if (scene.signedIn !== false) await lib.signIn(page, who)
       if (scene.before) await scene.before({ page, api, lib })
       const size = form === 'phone' ? { width: 1170, height: 2532 } : { width: 1920, height: 1080 }
       const rec = await lib.record(page, path.join(OUT, slug), size)

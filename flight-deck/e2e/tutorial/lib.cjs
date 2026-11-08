@@ -20,7 +20,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 // The demo deck's people. Passwords are the deck's own test fixtures (run.sh).
 const PEOPLE = {
   maya: { email: 'maya@northwind.example.com', password: 'northwind-demo-2026', name: 'Maya Novak' },
-  admin: { email: 'admin@northwind.example.com', password: 'northwind-demo-2026', name: 'Admin' },
+  // The deck's admin: Northwind's operations lead (the admin video's presenter).
+  admin: { email: 'lena@northwind.example.com', password: 'northwind-demo-2026', name: 'Lena Park' },
   // Maya's colleague, made by the scenes that need a second member (Chapter 12).
   jonas: { email: 'jonas@northwind.example.com', password: 'northwind-demo-2026', name: 'Jonas Berg' },
 }

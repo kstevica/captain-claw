@@ -60,8 +60,9 @@ login() { post /fd/auth/login "$(body email "$1" password "$PASSWORD")" | field 
 
 if [ -z "$KEEP" ]; then
 # ── The admin's setup ──
-post /fd/auth/register "$(body email admin@northwind.example.com password "$PASSWORD" display_name Admin)" >/dev/null
-ADMIN=$(login admin@northwind.example.com)
+# The admin: Lena Park, Northwind's operations lead (lib.cjs PEOPLE.admin).
+post /fd/auth/register "$(body email lena@northwind.example.com password "$PASSWORD" display_name 'Lena Park')" >/dev/null
+ADMIN=$(login lena@northwind.example.com)
 api() { curl -fsS -X "$1" "$FD$2" -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' -d "$3"; }
 # Kiosk mode for the users marked for it. The deck keeps its default name,
 # "Captain": the videos are about Captain, not Northwind's branding.
@@ -157,6 +158,11 @@ for _ in $(seq 1 120); do [ "$(running)" -ge 3 ] && break; sleep 1; done
 echo "agents running: $(running)"
 
 [ -z "${NO_SEED:-}" ] && node "$HERE/seed.cjs"
+fi
+# ADMIN_SEED=1 (the admin video): Northwind's other members, a month of
+# history, invites, waitlist applications (seed_admin.py).
+if [ -n "${ADMIN_SEED:-}" ]; then
+  uv run python "$HERE/seed_admin.py" "$FD" "$RUN/fd-data/flight-deck.db"
 fi
 fi   # not KEEP
 
