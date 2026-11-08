@@ -168,6 +168,7 @@ don't see it** (the narration line for admin-gated features).
   - **Remove agent**, saving its files first;
   - **Leave** on a shared agent.
 - **Demo state:** 7+ agents, so that Search appears; one shared agent.
+- **As filmed:** eight agents (four more on the scripted model) plus Jonas Berg's shared **Partner Desk**. New group, a drag into it, Edit group → Pin to the top, an agent pinned, Search, power off and on, Info, Remove agent, **Leave**. See `user/12-keeping-agents-tidy/script.md`.
 
 ### Part 4: Your work in one place
 
@@ -447,6 +448,7 @@ one small PR before recording starts.
 | 9 | ✓ | ✓ | — (real model) |
 | 10 | ✓ | ✓ (10 and 10b) | — (real model) |
 | 11 | ✓ | ✓ | — (real model; its own inbox narrated) |
+| 12 | ✓ | ✓ | — |
 
 ## Not in this plan
 

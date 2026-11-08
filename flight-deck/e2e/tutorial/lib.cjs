@@ -21,6 +21,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const PEOPLE = {
   maya: { email: 'maya@northwind.example.com', password: 'northwind-demo-2026', name: 'Maya Novak' },
   admin: { email: 'admin@northwind.example.com', password: 'northwind-demo-2026', name: 'Admin' },
+  // Maya's colleague, made by the scenes that need a second member (Chapter 12).
+  jonas: { email: 'jonas@northwind.example.com', password: 'northwind-demo-2026', name: 'Jonas Berg' },
 }
 
 // ── The deck's API (for a scene's setup, never on camera) ──────────────────

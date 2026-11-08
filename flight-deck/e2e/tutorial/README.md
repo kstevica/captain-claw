@@ -44,6 +44,7 @@ Options for `run.sh`:
 - **`TUTORIAL_KEY_FILE=/path/outside/the/repo`:** a file holding an Anthropic key. It's published as the team's tier set (Sonnet / Haiku). What Captain writes itself then runs on a real model: Forge plans, new agents from the picker, skill cards, library summaries. Maya's three demo agents keep the scripted model. The key goes in on stdin and never into a file here.
 - **`NO_MAYA=1`:** no Maya and no agents. Chapter 2 has her join through an invitation.
 - **`FD_REGISTRATION_OPEN=true`:** open sign-up (Chapter 2's Create account shot).
+- **`FD_AGENT_SHARING=true`:** agent sharing on, for Chapter 12's shared agent (`team.cjs` makes Jonas Berg and his agent).
 - **`KEEP_RUN=1`:** the last run's deck again, as it was left: no wipe, no setup, no seed. Its agents start again with it. Use it to explore state that takes long to build, such as a read or an exam. Takes still want a fresh deck.
 
 `sleep_agent.py RUN_DIR SLUG` puts one agent to sleep the way the idle controller does (Chapter 6). A rule in `replies/*.json` can fail its first calls with `"fail": 400, "fail_times": 1`, for an error card and Try again. The agent retries 5xx by itself, so use a 4xx.
