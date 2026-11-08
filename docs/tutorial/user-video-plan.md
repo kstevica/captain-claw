@@ -260,6 +260,7 @@ don't see it** (the narration line for admin-gated features).
   - Systems (agent links);
   - a voice device using the same token.
 - **Demo state:** the extension and the Mac app installed on the recording machine.
+- **As filmed:** the deck's side of each: Captain for Chrome and Mac setup, Agent access for Claude with a generated token, the MCP server form, a system's link. The apps themselves are added in the edit. See `user/20-beyond-the-deck/script.md`.
 
 ### Part 6: You, and checking the work
 
@@ -456,6 +457,7 @@ one small PR before recording starts.
 | 14 | ✓ | ✓ | — (email delivery shown as Connect) |
 | 22 | ✓ | ✓ | — |
 | 18 | ✓ | ✓ (the deck's side) | Phone shots of the bot chat, WhatsApp pairing (D7) |
+| 20 | ✓ | ✓ (the deck's side) | The extension, Mac app, Claude and a voice device on camera |
 | 19 | ✓ | ✓ (phone layout) | The Android app's own shots (a device or emulator) |
 
 ## Not in this plan
