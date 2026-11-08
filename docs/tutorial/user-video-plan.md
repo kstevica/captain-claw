@@ -282,6 +282,7 @@ don't see it** (the narration line for admin-gated features).
   - ⋯ → **Back up / export** (Template / Trained / Full);
   - New agent → **From a file**.
 - **Demo state:** an agent with a varied tool-call history, including one refused call; one backup already made.
+- **As filmed:** Activity filtered to the Research Assistant; Agent backups (schedule, Back up now, Download, Restore) and the signing fingerprint; one agent's Back up / export; New agent → From a file (to the preview). Without a refused call or the Taskboard card (Ch 15 has it). See `user/22-activity-backups/script.md`.
 
 ### Part 7: Building with Crew and custom tools
 
@@ -451,6 +452,7 @@ one small PR before recording starts.
 | 11 | ✓ | ✓ | — (real model; its own inbox narrated) |
 | 12 | ✓ | ✓ | — |
 | 14 | ✓ | ✓ | — (email delivery shown as Connect) |
+| 22 | ✓ | ✓ | — |
 
 ## Not in this plan
 
