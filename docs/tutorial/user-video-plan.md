@@ -498,6 +498,6 @@ Product bugs found on camera, each fixed in its own PR (all merged):
 
 ## Not in this plan
 
-- The admin video. It comes next, from the same inventory's 🚫 items plus the Admin console.
+- The admin video: [admin-video-plan.md](admin-video-plan.md), from [admin-feature-inventory.md](admin-feature-inventory.md).
 - The full Flight Deck pages for non-kiosk members (inventory §14).
 - Final editing, music and voice-over production.
