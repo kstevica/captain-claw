@@ -156,6 +156,7 @@ don't see it** (the narration line for admin-gated features).
   - the **reasoning-effort** picker in the composer (moved here from Ch 6; recorded on the real model);
   - ⋯ → **Identity & email**: role, names it answers to, colleagues it may hand work to, its own inbox.
 - **Demo state:** an agent with a few insights and skills; an IMAP test inbox for the identity part.
+- **As filmed:** the Tender Writer from Ch 10 (two insights it noted, eight skills from its setup). Insights → Teach it something; a skill off and on; a line added to its instructions; the effort picker at Low with a real answer; Settings (both tabs) → Haiku → **Restart now**; Identity & email with a role, names and **Only these** colleagues. Its own inbox is shown as None (no IMAP inbox on the demo deck). See `user/11-instructions-model-identity/script.md`.
 
 **12 Keeping your agents tidy** (2.5 min)
 - **Goal:** organise many agents.
@@ -445,6 +446,7 @@ one small PR before recording starts.
 | 7 | ✓ | ✓ | — |
 | 9 | ✓ | ✓ | — (real model) |
 | 10 | ✓ | ✓ (10 and 10b) | — (real model) |
+| 11 | ✓ | ✓ | — (real model; its own inbox narrated) |
 
 ## Not in this plan
 
