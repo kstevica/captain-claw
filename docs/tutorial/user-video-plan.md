@@ -131,6 +131,7 @@ don't see it** (the narration line for admin-gated features).
   - a spreadsheet becoming a table;
   - the **Materials** tab.
 - **Demo state:** a real model; 3 fictional documents (a style guide, a price list xlsx, a process PDF). Pre-read once so the review screen is ready, with one fresh read filmed short.
+- **As filmed:** the Tender Writer from Ch 4, a fresh real read (about 30 s, cut), the bell, the review, Apply, Materials, then a question only the documents answer. The reading budget and Focus on only show over 60k tokens, so they're narrated in the synopsis, not filmed. See `user/09-your-way-of-working/script.md`.
 
 **10 Lessons, practice and exams** (5 min)
 - **Goal:** correct an agent once and have it stick, then prove it learned.
@@ -438,6 +439,7 @@ one small PR before recording starts.
 | 17 | ✓ | Not yet | D6 (the demo Google account) and an IMAP test inbox |
 | 21 | ✓ | ✓ | — |
 | 7 | ✓ | ✓ | — |
+| 9 | ✓ | ✓ | — (real model) |
 
 ## Not in this plan
 
