@@ -468,7 +468,7 @@ one small PR before recording starts.
 
 ### Fixes made while filming
 
-- **#482** (Chapter 17, open): Granted access names Google's long-form email and profile scopes, and a draft in Trash no longer blocks a new reply.
+- **#482** (Chapter 17, merged): Granted access names Google's long-form email and profile scopes, and a draft in Trash no longer blocks a new reply.
 - **Product questions from Chapter 17** (not changed):
   - Deleting an agent keeps its folder and the deck's copy of its chat. A new agent made later with the same name takes both over, memory included. Is that meant as an undo, or should a new agent start fresh?
   - A spawn without an archetype or a model takes the deck host's own default model and key: this Mac's Ollama key here, not the team's tier set. Is that right on a multi-user deck?
