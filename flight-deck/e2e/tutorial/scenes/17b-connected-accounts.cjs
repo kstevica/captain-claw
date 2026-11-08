@@ -8,6 +8,7 @@
 // previous take: Gmail sending off, no signature, no IMAP inbox. The Inbox
 // Assistant runs on the team's real model and really reads the demo account.
 
+const fs = require('fs')
 const net = require('net')
 const path = require('path')
 const { execFileSync } = require('child_process')
@@ -25,6 +26,25 @@ const ASK = "What's on my calendar today? And if anything in my inbox needs an a
 // NO_GOOGLE=1: a rehearsal of the beats that don't need the demo account
 // (Microsoft, IMAP, Notifications), on any deck.
 const GOOGLE = !process.env.NO_GOOGLE
+
+const SLUG = 'inbox-assistant'
+const SETTLE_MS = 210000
+
+// A new Inbox Assistant on the team's real model, with no memory of a take
+// before. Deleting an agent keeps its folder and the deck's copy of its chat
+// (session proc-<slug>), and a new agent of the same name takes both over, so
+// both go first.
+async function freshAgent(api) {
+  const procs = await api('GET', '/fd/processes')
+  const list = Array.isArray(procs) ? procs : (procs.processes || [])
+  if (list.some((p) => p.slug === SLUG)) await api('DELETE', `/fd/processes/${SLUG}`)
+  fs.rmSync(path.join(HERE, '.run', 'fd-data', SLUG), { recursive: true, force: true })
+  await api('DELETE', `/fd/chat/sessions/proc-${SLUG}`).catch(() => {})  // none yet: fine
+  await api('POST', '/fd/spawn-process', {
+    name: AGENT, description: 'Morning email summaries and reply drafts', archetype: 'inbox-manager',
+  })
+  return Date.now()
+}
 
 const reachable = (port) => new Promise((ok) => {
   const s = net.connect(port, '127.0.0.1', () => { s.end(); ok(true) })
@@ -46,9 +66,13 @@ module.exports = {
       if (!st.connected) throw new Error('connect the demo Google account first (README: Chapter 17)')
       if (!process.env.TUTORIAL_GOOGLE_FILE) throw new Error('TUTORIAL_GOOGLE_FILE is needed')
       await api('PUT', '/fd/google/gmail-send', { enabled: false, allowed_recipients: [], daily_limit: 50, signature: '' })
+      const madeAt = await freshAgent(api)
       execFileSync('uv', ['run', 'python', path.join(HERE, 'google_demo.py'),
         path.join(HERE, '.run', 'fd-data', 'flight-deck.db'), process.env.TUTORIAL_GOOGLE_FILE],
       { cwd: REPO, stdio: 'inherit' })
+      // A new agent's own first model call comes ~2½ minutes in (tender_writer.cjs).
+      const wait = SETTLE_MS - (Date.now() - madeAt)
+      if (wait > 0) { console.log(`   letting the new ${AGENT} settle (${Math.round(wait / 1000)} s)`); await lib.sleep(wait) }
     }
   },
 
@@ -192,7 +216,7 @@ module.exports = {
     await S(2)
 
     rec.beat(10, 'the answer and the draft')
-    const draft = page.getByText(/draft/i).last()
+    const draft = page.getByText(/drafted/i).last()
     if (await draft.count()) {
       await draft.scrollIntoViewIfNeeded()
       await moveTo(page, draft); await callout(page, draft.locator('xpath=..'), 2600, 6)

@@ -25,6 +25,7 @@ import base64
 import json
 import sqlite3
 import sys
+import time
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 from email.utils import format_datetime
@@ -38,6 +39,9 @@ TZ = "Europe/Berlin"  # the recordings' time zone (lib.cjs), for the emails' dat
 EMAILS = [
     {
         "id": "route-planning-call",
+        # The email the agent answers: a new copy each run, its old thread (with
+        # an earlier take's reply) to Trash, so no take sees another's draft.
+        "fresh": True,
         "from": "Anna Holm <anna.holm@aarhus-kommune.example>",
         "subject": "Route planning tender: can we move Thursday's call?",
         "hours_ago": 2,
@@ -124,12 +128,20 @@ def seed_mail(token: str) -> None:
     gm = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
     me = _call("GET", "https://gmail.googleapis.com/gmail/v1/users/me/profile", token)["emailAddress"]
     now = datetime.now(ZoneInfo(TZ))
+    threads = "https://gmail.googleapis.com/gmail/v1/users/me/threads"
     for e in EMAILS:
-        mid = f"<{e['id']}@tutorial.northwind.example>"
-        found = _call("GET", f"{gm}?q={quote('rfc822msgid:' + mid)}", token)
-        if found.get("messages"):
-            print("email already there:", e["subject"])
-            continue
+        if e.get("fresh"):
+            q = quote(f'subject:"{e["subject"]}"')
+            for t in _call("GET", f"{threads}?q={q}", token).get("threads", []):
+                _call("POST", f"{threads}/{t['id']}/trash", token)
+                print("earlier copy to Trash:", e["subject"])
+            mid = f"<{e['id']}-{int(time.time())}@tutorial.northwind.example>"
+        else:
+            mid = f"<{e['id']}@tutorial.northwind.example>"
+            found = _call("GET", f"{gm}?q={quote('rfc822msgid:' + mid)}", token)
+            if found.get("messages"):
+                print("email already there:", e["subject"])
+                continue
         m = EmailMessage()
         m["From"] = e["from"]
         m["To"] = f"Maya Novak <{me}>"
