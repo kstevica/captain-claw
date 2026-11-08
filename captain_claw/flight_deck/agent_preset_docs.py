@@ -14,11 +14,9 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import re
 import secrets
 import shutil
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -160,20 +158,13 @@ def html_markdown(html: str) -> str:
     return md
 
 
-def extract_bytes(raw: bytes, suffix: str) -> tuple[str, str]:
-    """``extract`` for an upload."""
-    tmp = None
-    try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix or ".txt") as fh:
-            fh.write(raw)
-            tmp = Path(fh.name)
-        return extract(tmp)
-    finally:
-        if tmp is not None:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+def extract_bytes(raw: bytes, suffix: str, name: str = "") -> tuple[str, str]:
+    """``extract`` for an upload, read under its own file *name* when that is
+    given — a Word file, a deck, a sheet or a PDF starts with its name as a
+    heading, which the model and the section map see — else a temporary one."""
+    from captain_claw.tools import document_extract as dx
+    with dx.named_copy(raw, suffix or ".txt", name) as path:
+        return extract(path)
 
 
 def pages_of(text: str) -> tuple[int, bool]:
