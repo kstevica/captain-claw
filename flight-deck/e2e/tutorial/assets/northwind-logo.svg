@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Northwind Advisory: a made-up firm's mark for the tutorial videos. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f766e"/>
+      <stop offset="1" stop-color="#155e75"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#g)"/>
+  <path d="M70 186V70h22l58 82V70h22v116h-22l-58-82v82z" fill="#ecfeff"/>
+  <path d="M186 58l14-14 2 20z" fill="#5eead4"/>
+</svg>
