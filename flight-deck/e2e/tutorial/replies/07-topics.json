@@ -1,0 +1,70 @@
+{
+  "about": "Chapter 7, Topics and lanes: the Research Assistant's second topic (off camera), the morning check its scheduled task runs in the Auto lane, a request in lane B, a new topic in lane A, and a follow-up after resuming the Aarhus topic.",
+  "turns": [
+    {
+      "match": "check the e-bike subscription sites for price changes",
+      "steps": [
+        {
+          "think": 2.5,
+          "tool": "read",
+          "args": {
+            "path": "saved/ebike-subscriptions.md"
+          }
+        },
+        {
+          "think": 3,
+          "text": "**Morning price check**\n\nOne change overnight: **Dance** added a three-month plan at €79 a month. Swapfiets and Rebike are unchanged."
+        }
+      ]
+    },
+    {
+      "match": "five interview questions for the brightline customer survey",
+      "steps": [
+        {
+          "think": 6,
+          "text": "Five questions for the Brightline survey:\n\n1. How do you get to work today, and what would make you switch?\n2. What would you pay a month for an e-bike with repairs included?\n3. How long would you commit for: one month, three, or a year?\n4. What worries you most about subscribing rather than buying?\n5. Who else at your workplace would use one?"
+        }
+      ]
+    },
+    {
+      "match": "checklist for next week's lindqvist workshop",
+      "steps": [
+        {
+          "think": 1.5,
+          "text": "For the Lindqvist workshop next week:\n\n- Confirm the date, room and who's coming.\n- Send the agenda two days before.\n- Bring the route-cost figures from their last quarter.\n- Prepare three questions on their peak-season planning.\n- Book 30 minutes afterwards to write up the actions."
+        }
+      ]
+    },
+    {
+      "match": "which of those deadlines comes first",
+      "steps": [
+        {
+          "think": 1.5,
+          "text": "The **questions deadline on 21 November** comes first. By then we need our list of questions for the city, so the scope and the site visit on 26 November are clear before we write the bid."
+        }
+      ]
+    }
+  ],
+  "side": [
+    {
+      "match": "Compare the three main e-bike subscription services.*Reply with the title only",
+      "text": "<title>E-bike subscription comparison</title>"
+    },
+    {
+      "match": "Aarhus tender documents.*Reply with the title only",
+      "text": "<title>Aarhus tender deadlines</title>"
+    },
+    {
+      "match": "lindqvist workshop.*Reply with the title only",
+      "text": "<title>Lindqvist workshop checklist</title>"
+    },
+    {
+      "match": "brightline customer survey.*Reply with the title only",
+      "text": "<title>Brightline survey questions</title>"
+    },
+    {
+      "match": "morning price check.*Reply with the title only",
+      "text": "<title>Morning price check</title>"
+    }
+  ]
+}

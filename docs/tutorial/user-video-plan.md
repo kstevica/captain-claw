@@ -103,6 +103,7 @@ don't see it** (the narration line for admin-gated features).
   - **Topics**: jump to a topic, rename it, resume it;
   - Earlier messages.
 - **Demo state:** an agent with three topics in lane A and a scheduled result in Auto.
+- **As filmed:** lanes B and Auto run beside A, then New topic, rename, jump and Resume. **Earlier messages** isn't shown: it appears only past 500 messages. Auto shows automatic work while it runs; afterwards the result is the Automatic card in lane A. See `user/07-topics-and-lanes/script.md`.
 
 **8 ★ The queue: line up work** (5 min)
 - **Goal:** hand an agent a list of tasks and let it work through them.
@@ -423,7 +424,7 @@ one small PR before recording starts.
    2. record clips and stills against the approved script;
    3. you review and we re-shoot.
 
-### Progress (Essentials, 2026-11-07)
+### Progress (2026-11-08)
 
 | Ch | Script | Take | Waiting on |
 |---|---|---|---|
@@ -436,6 +437,7 @@ one small PR before recording starts.
 | 16 | ✓ | ✓ | — |
 | 17 | ✓ | Not yet | D6 (the demo Google account) and an IMAP test inbox |
 | 21 | ✓ | ✓ | — |
+| 7 | ✓ | ✓ | — |
 
 ## Not in this plan
 

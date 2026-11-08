@@ -146,10 +146,11 @@ async function type(page, text, { cps = 14 } = {}) {
   }
 }
 
-/** Draw attention to an element: dim the rest and ring it, for `ms`. */
+/** Draw attention to an element (or a box {x, y, width, height}): dim the rest and ring it, for `ms`. */
 async function callout(page, target, ms = 1800, pad = 8) {
-  const loc = typeof target === 'string' ? page.locator(target).first() : target
-  const b = await loc.boundingBox()
+  const isBox = target && typeof target.x === 'number' && typeof target.width === 'number'
+  const loc = isBox ? null : typeof target === 'string' ? page.locator(target).first() : target
+  const b = isBox ? target : await loc.boundingBox()
   if (!b) return
   await page.evaluate(({ b, pad }) => {
     const d = document.createElement('div'); d.className = 'tc-callout'; d.id = 'tc-callout'
