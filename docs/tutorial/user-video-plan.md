@@ -190,6 +190,7 @@ don't see it** (the narration line for admin-gated features).
   - **Run now** and the run history; the result landing in the Auto lane;
   - the daily **Summary of your Line**.
 - **Demo state:** one existing task with a few runs; email connected.
+- **As filmed:** the Morning price check with two runs; New task (weekday tenders check) → Create & run now → Continue in chat; then **Daily summary** in the Line's channels and its task in the list. Email isn't connected on the demo deck, so its **Connect** is shown. See `user/14-scheduled-tasks/script.md`.
 
 **15 ★ The Taskboard** (5 min)
 - **Goal:** see everything your agents were asked and owe, and act on it.
@@ -449,6 +450,7 @@ one small PR before recording starts.
 | 10 | ✓ | ✓ (10 and 10b) | — (real model) |
 | 11 | ✓ | ✓ | — (real model; its own inbox narrated) |
 | 12 | ✓ | ✓ | — |
+| 14 | ✓ | ✓ | — (email delivery shown as Connect) |
 
 ## Not in this plan
 

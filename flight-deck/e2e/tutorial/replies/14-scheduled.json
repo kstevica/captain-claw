@@ -1,0 +1,20 @@
+{
+  "about": "Chapter 14, Scheduled tasks: the Research Assistant's new weekday task (new logistics tenders) when it runs.",
+  "turns": [
+    {
+      "match": "new public tenders for logistics consulting",
+      "steps": [
+        {
+          "think": 3,
+          "text": "**New tenders this morning: 2**\n\n1. **Aarhus Kommune**: route planning for home care, closes 21 November. A close match to our Lindqvist work.\n2. **Region Midtjylland**: fleet electrification study, closes 4 December. Needs a data specialist.\n\nNothing new on the other portals since yesterday."
+        }
+      ]
+    }
+  ],
+  "sides": [
+    {
+      "match": "new public tenders for logistics consulting.*Reply with the title only",
+      "text": "<title>New logistics tenders</title>"
+    }
+  ]
+}
