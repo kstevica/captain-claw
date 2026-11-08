@@ -352,6 +352,7 @@ tools switched on for the deck. Each opens with one line saying so.
   - Custom tools on; Maya approved for Crew;
   - a second member account that offers one tool to Maya;
   - one tool already built and live, one agent suggestion waiting, one build filmed short.
+- **As filmed:** a new tool from a sentence: Check it (the spec), Build it (a real Crew build, about 3 minutes, cut), the merge in Crew, Live, Try it (8 working days), Versions, Change it, Offer it. Without agent suggestions, a second member's offer, or an agent using it in chat. See `user/25-custom-tools/script.md`.
 - **If you don't see it:** "Custom tools are off on this deck" means an admin turns them on. Without Crew you can still add tools others offer you, but you can't make your own.
 
 ### Bonus (deck-dependent)
@@ -461,6 +462,7 @@ one small PR before recording starts.
 | 18 | ✓ | ✓ (the deck's side) | Phone shots of the bot chat, WhatsApp pairing (D7) |
 | 23 | ✓ | ✓ | — (real Claude Code; steering, PR and Discard narrated) |
 | 24 | ✓ | ✓ | Crew from a chat (narrated) |
+| 25 | ✓ | ✓ | A second member's offer, an agent using the tool (narrated) |
 | 20 | ✓ | ✓ (the deck's side) | The extension, Mac app, Claude and a voice device on camera |
 | 19 | ✓ | ✓ (phone layout) | The Android app's own shots (a device or emulator) |
 
