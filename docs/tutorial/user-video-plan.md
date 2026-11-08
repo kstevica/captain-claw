@@ -315,6 +315,7 @@ tools switched on for the deck. Each opens with one line saying so.
   - a small demo repository;
   - 3 tasks done beforehand (ready, merged, a report), plus one live run filmed short.
 - **If you don't see it:** "Crew needs an admin's approval" means just that. A coding agent marked "not installed" needs your admin.
+- **As filmed:** Claude Code on Haiku, for real: the overview, Logins, a new task run live, its Changes and Files, Merge into main, and a look-and-report task. Without steering, a pasted screenshot, a pull request (no GitHub token) or Discard. See `user/23-crew/script.md`.
 
 **24 Crew: projects, chat and live sites** (4 min)
 - **Goal:** run Crew from chat, keep projects in order, and put a page on the web.
@@ -457,6 +458,7 @@ one small PR before recording starts.
 | 14 | ✓ | ✓ | — (email delivery shown as Connect) |
 | 22 | ✓ | ✓ | — |
 | 18 | ✓ | ✓ (the deck's side) | Phone shots of the bot chat, WhatsApp pairing (D7) |
+| 23 | ✓ | ✓ | — (real Claude Code; steering, PR and Discard narrated) |
 | 20 | ✓ | ✓ (the deck's side) | The extension, Mac app, Claude and a voice device on camera |
 | 19 | ✓ | ✓ (phone layout) | The Android app's own shots (a device or emulator) |
 
