@@ -443,7 +443,7 @@ one small PR before recording starts.
 
 | Ch | Script | Take | Waiting on |
 |---|---|---|---|
-| 1 | — | — | The montage, cut last from the other takes |
+| 1 | ✓ | ✓ (montage, `make_montage.sh`) | — |
 | 2 | ✓ | ✓ (and the Create account shot) | — |
 | 3 | ✓ | ✓ | — |
 | 4, 5, 6, 8 | ✓ | ✓ | — |
@@ -465,6 +465,31 @@ one small PR before recording starts.
 | 25 | ✓ | ✓ | A second member's offer, an agent using the tool (narrated) |
 | 20 | ✓ | ✓ (the deck's side) | The extension, Mac app, Claude and a voice device on camera |
 | 19 | ✓ | ✓ (phone layout) | The Android app's own shots (a device or emulator) |
+
+### Fixes made while filming
+
+Product bugs found on camera, each fixed in its own PR (all merged):
+
+- [kstevica/captain-claw#475](https://github.com/kstevica/captain-claw/pull/475): attachments as chips; Escape closes the Line, the bell and Custom tools; the share dialog's close button has a name.
+- [kstevica/captain-claw#476](https://github.com/kstevica/captain-claw/pull/476) and [kstevica/captain-claw#477](https://github.com/kstevica/captain-claw/pull/477): an uploaded document is read under its own name, not a temp one (Ch 9's Materials). #477 also covers the queue planner and Drive.
+- [kstevica/captain-claw#478](https://github.com/kstevica/captain-claw/pull/478) and [kstevica/captain-claw#479](https://github.com/kstevica/captain-claw/pull/479): the exam grader (Ch 10b):
+  - "1,850" matches "1850";
+  - its "why" stays in the question's language;
+  - a figure the question gives isn't made up;
+  - situations stay true to the documents.
+- [kstevica/captain-claw#480](https://github.com/kstevica/captain-claw/pull/480): the bell's accessible name; the review's "Keep this" label; "Always in mind" in Lessons to approve; the Daily summary card follows the Line's agent at once. Ch 14's take still shows the Line reopened; a re-take wouldn't need it.
+- [kstevica/captain-claw#481](https://github.com/kstevica/captain-claw/pull/481): a custom tool's builder is told tool.json's title and description limits (Ch 25).
+
+**Still open as product notes:**
+- a new agent's first model call can hang for the whole 300-second timeout (Ch 9 and 10; the scenes settle for 3½ minutes first);
+- the Try it form shows optional booleans unticked whatever their default (Ch 25);
+- the Environment card shows the machine's full folder path (Ch 24; blur in the edit).
+
+**Still to record:**
+- Ch 17 (D6: a demo Google account on a real OAuth client in Testing mode, and an IMAP inbox);
+- phone shots for Ch 18;
+- the Android app for Ch 19;
+- the Chrome extension, Mac app, Claude and a voice device for Ch 20.
 
 ## Not in this plan
 
