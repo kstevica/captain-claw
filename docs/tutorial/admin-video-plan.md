@@ -1,8 +1,8 @@
 # Captain admin video: plan
 
-Status: **draft for review** (2026-11-08). Approving the plan accepts the
-decisions below. Phase 2 then writes each chapter's synopsis and narration and
-records it, the same way as the [user video](user-video-plan.md).
+Status: **approved** (2026-11-08), with the defaults below. F1–F11 get fixed
+first. Phase 2 then writes each chapter's synopsis and narration and records
+it, the same way as the [user video](user-video-plan.md).
 
 The source of truth for features is [admin-feature-inventory.md](admin-feature-inventory.md).
 It marks everything an admin can do in **admin kiosk mode**: the Admin console,
