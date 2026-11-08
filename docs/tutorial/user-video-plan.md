@@ -145,7 +145,7 @@ don't see it** (the narration line for admin-gated features).
 - **Demo state:** the Ch 9 agent; a real model; one exam already graded with a wrong answer.
 - **As filmed:** two recordings.
   - `10` covers lessons and practice: the chip after "From now on, write amounts as EUR…", **Lessons to approve** for "Going forward, keep your checks out of my drafts", the **Lessons** tab and its pins, and **Practice** with an analyst's day-rate reply fixed to sign with Maya's direct line.
-  - `10b` covers exams, and waits for a grader fix: in a trial exam, right answers were marked "made things up" (EUR 1,850 vs 1850 in a sheet), and two explanations came back in Spanish and German. The demo documents were lengthened so the exam has 10 sections to ask about.
+  - `10b` covers exams: a real Quick exam (95%), **Teach it this** on the red team question, and **Ask the same again**. Filmed after grader fixes #478 and #479. The demo documents were lengthened so the exam has 10 sections to ask about.
   - See `user/10-lessons-practice-exams/script.md`.
 
 **11 Its instructions, model and identity** (4 min)
@@ -444,7 +444,7 @@ one small PR before recording starts.
 | 21 | ✓ | ✓ | — |
 | 7 | ✓ | ✓ | — |
 | 9 | ✓ | ✓ | — (real model) |
-| 10 | ✓ | Lessons and practice; exams not yet | The exam grader fix (made-up numbers, language) |
+| 10 | ✓ | ✓ (10 and 10b) | — (real model) |
 
 ## Not in this plan
 

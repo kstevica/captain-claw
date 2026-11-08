@@ -20,14 +20,14 @@ Two recordings: `10-lessons-and-practice` (beats 1–12) and `10b-exams`
 | 10 | **Fix it**: "Sign replies to buyers as Maya Novak, with her direct line: +44 7700 900123." → **Make it a lesson** → the drafted rule → **Teach it** | Click; type; click; click | When an answer isn't right, say what it should have done. That becomes a lesson too. | 7 | The drafted lesson |
 | 11 | **Try again** → try 2, signed with Maya's name and line → **Good** | Click; wait; click | Try again, and it does. | 4 | — |
 | 12 | Close: the chat | Cursor rests | Corrections in chat, lessons it notices, and practice: that's how it learns. Exams check how well. | 6 | — |
-| 13 | ⋯ → **Onboarding** → **Exams**: the materials, **Quick** · 10 questions, the token cost, **Focus**, **Start the exam** | Click ×2 | An exam writes questions from the agent's own documents, asks them in private, and grades each answer against the section it came from. **Quick** asks ten. | 9 | Quick |
-| 14 | **Start the exam** → Writing, Asking, Grading, live | Click; wait (cut) | It takes a couple of minutes. | 3 | — |
-| 15 | The score: "N of 10 right"; **Not right** | Click the filter | Here's how it did. Let's look at what it got wrong. | 4 | The score |
-| 16 | A question it got wrong: its answer, what the document says, what it looked up, **Why it went wrong** | Click the question | Each wrong answer says why: it didn't look, looked in the wrong place, found it and still got it wrong, or made something up. | 8 | Why it went wrong |
-| 17 | **Teach it this** → "Taught"; **Ask the same again** → (cut) → **Since last time**: better | Click; click; wait (cut) | **Teach it this** turns the right answer into a lesson. Ask the same questions again, and see what changed. | 8 | Since last time |
-| 18 | The new score | Cursor rests | That's onboarding: your documents, your corrections, and a way to check. Next: its instructions, model and identity. | 6 | — |
+| 13 | ⋯ → **Onboarding** → **Exams**: **A new exam**: the 3 documents ticked, **Quick** · 10 questions, its token estimate, **Focus**, **Start the exam** | Click ×3 | **Exams** check how well it knows all this. Questions are written from its own documents, asked in private, the way your users would ask them, and each answer is graded against the section it came from. **Quick** asks ten. | 12 | Quick |
+| 14 | **Start the exam** → **Writing the questions**, then asking, then grading | Click; wait (cut) | It takes a couple of minutes. You can close the window: the bell tells you when it's done. | 6 | — |
+| 15 | **Excellent · 9 of 10 right**, 95%; questions and situations; by document | Callout | Nine of ten, and a breakdown: plain questions, situations where a rule decides, and each document. | 7 | The score |
+| 16 | **Not right** → "In our tender process, what is a red team and when does it read the draft?" (**Partly right**, **Looked elsewhere**): its answer, what its documents say, what it looked up, **Why it went wrong** | Click; click the question | One was only partly right. You see its answer next to what the document says, what it looked up, and why: it found the process instead of the glossary, and mixed in details from there. | 12 | Why it went wrong |
+| 17 | **Teach it this** → "Taught — a lesson from its next message"; **Ask the same again** → (cut) → **8 of 10 right**, **Since last time**: 1 better, 2 worse, 7 the same; the question it was taught: **Right**, "was partly right" | Click; click; wait (cut); click the question | **Teach it this** makes the right answer a lesson. Then ask the same questions again. The one it was taught is right now. Two others slipped: with ten questions, some change is chance, so for a steadier picture, use a bigger exam. | 14 | Since last time |
+| 18 | The results | Cursor rests | That's onboarding: your documents, your corrections, and a way to check what stuck. Next: its instructions, model and identity. | 7 | — |
 
-**Total:** about 2 minutes 40 seconds of narration, a 5-minute chapter with the answers, the exam and its re-run playing out.
+**Total:** about 2 minutes 50 seconds of narration, a 5½-minute chapter with the answers, the exam and its re-run playing out.
 
 ## Notes for the build and the edit
 
@@ -38,10 +38,16 @@ Two recordings: `10-lessons-and-practice` (beats 1–12) and `10b-exams`
 - **No duplicate:** the agent drafted a lesson from the EUR correction as well, but the chip had taught the same one, so it never reaches **Lessons to approve**. If it ever does, beat 7 dismisses it first.
 - **Beats 2, 5, 6, 9, 11:** real answers, so the words differ from take to take.
 - **Beat 10's fix:** something the model can't guess: Maya's direct line, a UK number from the range set aside for drama. A fix like "say it's excluding VAT" sometimes came unasked.
-- **Exams (beats 13–18) wait for a grader fix.** In a trial Quick exam (10 questions, 110 seconds, about 382k tokens, 80%), all four "partly right" answers were actually right:
+- **Exams (beats 13–18) needed grader fixes first.** In a trial Quick exam, all four "partly right" answers were actually right:
   - a figure written "EUR 1,850" didn't match "1850" in the spreadsheet's table, so the grader called it made up;
   - two of the grader's explanations came back in Spanish and German.
-  Filming **Teach it this** on those would teach the wrong thing. `10b-exams` is recorded after the fix.
+
+  Both fixed in [kstevica/captain-claw#478](https://github.com/kstevica/captain-claw/pull/478). A second trial found two more:
+  - a figure the question itself gave counted as made up;
+  - a situation question set a discount the documents contradict.
+
+  Both fixed in [kstevica/captain-claw#479](https://github.com/kstevica/captain-claw/pull/479).
+- **Beat 16 picks itself:** the scene opens a "not right" answer it can explain (a point missed, or a wrong place looked, before "made things up"). If none is wrong, it shows how a right one was graded. The narration follows the take.
 - **Not shown:** **Suggest tasks from its documents** in Practice, **Read the parts it missed** in Exams (it needs material too big to read in full), **Pass it on**.
 
 ## Recorded
@@ -62,3 +68,12 @@ Two recordings: `10-lessons-and-practice` (beats 1–12) and `10b-exams`
 - **Small things on screen:**
   - **Lessons to approve** calls it **Every chat**, while the lesson dialogs and the Lessons tab say **Always in mind**;
   - in Practice, the signature's line breaks run together ("Kind regards, Maya Novak Direct line: …").
+
+`.out/10b-exams/` (`KEEP_RUN=1 TUTORIAL_KEY_FILE=… SCENES=10b run.sh`, on the deck scene 10 left), 4:13. Cut two waits:
+- the exam, from about 0:24 to `14x` at 2:02;
+- the second run, from about 2:27 to `17x` at 3:52.
+
+That leaves about 2:20.
+
+- **The exam:** 10 questions, 95%, about 480k tokens. "Partly right · Looked elsewhere" was the red team question. It answered from the tender process ("three working days"), while the question came from the glossary ("three days before submission"). The demo documents word it two ways, and the exam caught it.
+- **Asked again:** 90%, "1 better · 2 worse · 7 the same". The taught question is now right ("was partly right"). The panel's own note says with few questions some change is chance, and the narration says so too.

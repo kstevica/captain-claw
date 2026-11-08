@@ -5,20 +5,11 @@
 // 9's documents (make_docs.py) and reads them, unfilmed. A fresh deck for
 // every take: the agent also keeps what it's told in its own memory.
 
-const path = require('path')
-const { execFileSync } = require('child_process')
+const tw = require('../tender_writer.cjs')
 
-const HERE = path.join(__dirname, '..')
-const REPO = path.join(HERE, '..', '..', '..')
-const DOCS = path.join(HERE, '.run', 'docs')
-const AGENT = 'Tender Writer'
-const CHAT_INPUT = 'textarea[placeholder^="Ask anything"], textarea[placeholder^="Message"]'
-const FILES = ['Northwind writing guide.docx', 'Northwind day rates 2026.xlsx', 'Tender process.pdf'].map((f) => path.join(DOCS, f))
-// A new agent makes its own first model call ("first waking") about 2½ minutes
-// in. A read sent alongside it has hung for the whole 300-second timeout, twice:
-// read after it, and try once more if it fails.
-let spawnedAt = 0
-const SETTLE_MS = 210000
+const AGENT = tw.NAME
+const CHAT_INPUT = tw.CHAT_INPUT
+let madeAt = 0
 
 async function waitIdle(page, lib, ms = 180000) {
   const end = Date.now() + ms
@@ -35,56 +26,13 @@ module.exports = {
   settings: { guide: false },
 
   async setup({ api }) {
-    execFileSync('uv', ['run', 'python', path.join(HERE, 'make_docs.py'), DOCS], { cwd: REPO, stdio: 'inherit' })
-    const procs = await api('GET', '/fd/processes')
-    const list = Array.isArray(procs) ? procs : (procs.processes || [])
-    if (!list.some((p) => p.name === AGENT)) {
-      spawnedAt = Date.now()
-      await api('POST', '/fd/spawn-process', {
-        name: AGENT, description: 'Tender responses in the Northwind style', archetype: 'rfp-responder',
-        botport_enabled: false, web_enabled: true, web_port: 0,
-      })
-    }
+    madeAt = await tw.ensure(api)
   },
 
   // Where Chapter 9 left it: the three documents read and applied (unfilmed).
-  async before({ page, lib }) {
-    await page.getByRole('button', { name: 'New agent' }).first().waitFor()
-    const row = page.locator(`button[title="Chat with ${AGENT}"]`).first()
-    const end = Date.now() + 180000
-    while (!(await row.isEnabled().catch(() => false))) {
-      if (Date.now() > end) throw new Error(AGENT + ' never became ready')
-      await lib.sleep(1000)
-    }
-    await row.click()
-    await page.locator(CHAT_INPUT).first().waitFor()
-    await lib.sleep(Math.max(8000, SETTLE_MS - (Date.now() - spawnedAt)))
-    await row.hover()
-    await lib.sleep(500)
-    await page.getByRole('button', { name: `More for ${AGENT}` }).click()
-    await lib.sleep(800)
-    await page.getByRole('menuitem', { name: /^Onboarding/ }).or(page.getByRole('button', { name: /^Onboarding/ })).first().click()
-    await page.getByRole('button', { name: 'Add documents' }).click()
-    await lib.sleep(2000)
-    await page.locator('input[type=file]').last().setInputFiles(FILES)
-    await page.getByText('Tender process.pdf').first().waitFor()
-    await lib.sleep(2000)
-    await page.locator('#setup-instructions').fill('Write in British English. Never promise a start date.')
-    // Watched, the review opens in the dialog when the read is done.
-    const apply = page.getByRole('button', { name: new RegExp('^Apply to ' + AGENT) })
-    const failed = page.getByText(/^Couldn't read the material/)
-    for (let tries = 1; ; tries++) {
-      await page.getByRole('button', { name: /^Read 3 documents/ }).click()
-      await apply.or(failed).first().waitFor({ timeout: 400000 })
-      if (await apply.isVisible()) break
-      if (tries >= 2) throw new Error('the read failed twice: ' + (await failed.textContent()))
-      console.log('   the read failed; reading again')
-      await lib.sleep(3000)
-    }
-    await apply.click()
-    await page.getByText(/now works your way/).first().waitFor({ timeout: 60000 })
-    await page.getByRole('button', { name: /^Done$/ }).last().click()
-    await lib.sleep(1500)
+  async before({ page, lib, api }) {
+    await tw.ready(page, lib, madeAt)
+    await tw.giveDocuments(page, lib, api)
     await page.reload()
     await page.locator(`button[title="Chat with ${AGENT}"]`).first().click()
     await page.locator(CHAT_INPUT).first().waitFor()
