@@ -53,4 +53,12 @@ Two takes, joined by Google's own sign-in:
 
 ## Recorded
 
-_Not yet. The rig is ready and B5–B7 are rehearsed. Waiting for the demo Google account and its OAuth client._
+Recorded on 8 November 2026, with the demo account `maya.novak.captain@gmail.com` on the project's existing OAuth client:
+
+- **Part A** (`.out/17-connecting-accounts/clip.mp4`, 0:33):
+  - beats A1 0:00, A2 0:04, A3 0:13, A4 0:19, end 0:30.
+  - `shots/google-sign-in.png` was taken before the redirect URI was added, so it shows Google's error. Use your own recording of the consent screen for the insert.
+- **Part B** (`.out/17b-connected-accounts/clip.mp4`, 2:01): beats B1 0:03, B2 0:16, B3 0:26, B4 0:32, B5 0:34, B6 0:39, B7 1:08, B8 1:15, B8x 1:47, B9 1:49, B10 1:56.
+  - **Cut** the agent's wait between 1:16 and 1:47 to about 3 s. Part B is then about 1:33.
+  - **The answer:** today's three events at 09:30, 11:00 and 15:00; Anna's request, with the reply drafted and not sent, and her Thursday call still on the calendar; the two emails that need no reply.
+- **Retakes:** `KEEP_RUN=1 TUTORIAL_KEY_FILE=… TUTORIAL_GOOGLE_FILE=… SCENES=17b run.sh`, on a deck where the demo account is connected. Setup makes a fresh Inbox Assistant and a fresh copy of Anna's email each time, so the chat and the answer never show an earlier take. Allow about 6 minutes, most of it the new agent settling.

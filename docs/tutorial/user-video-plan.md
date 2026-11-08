@@ -450,7 +450,7 @@ one small PR before recording starts.
 | 13 | ✓ | ✓ | — |
 | 15 | ✓ | ✓ | Drafted next steps need Jev (narrated) |
 | 16 | ✓ | ✓ | — |
-| 17 | ✓ (two takes) | Rig ready; Microsoft, IMAP and Notifications rehearsed | D6: the demo Google account and its OAuth client. The IMAP inbox is now a local test server |
+| 17 | ✓ (two takes) | ✓ part A 0:33, part B 2:01 (1:33 after the cut) | Your own recording of Google's consent screen, for the insert between the takes |
 | 21 | ✓ | ✓ | — |
 | 7 | ✓ | ✓ | — |
 | 9 | ✓ | ✓ | — (real model) |
@@ -467,6 +467,11 @@ one small PR before recording starts.
 | 19 | ✓ | ✓ (phone layout) | The Android app's own shots (a device or emulator) |
 
 ### Fixes made while filming
+
+- **#482** (Chapter 17, open): Granted access names Google's long-form email and profile scopes, and a draft in Trash no longer blocks a new reply.
+- **Product questions from Chapter 17** (not changed):
+  - Deleting an agent keeps its folder and the deck's copy of its chat. A new agent made later with the same name takes both over, memory included. Is that meant as an undo, or should a new agent start fresh?
+  - A spawn without an archetype or a model takes the deck host's own default model and key: this Mac's Ollama key here, not the team's tier set. Is that right on a multi-user deck?
 
 Product bugs found on camera, each fixed in its own PR (all merged):
 
@@ -486,7 +491,7 @@ Product bugs found on camera, each fixed in its own PR (all merged):
 - the Environment card shows the machine's full folder path (Ch 24; blur in the edit).
 
 **Still to record:**
-- Ch 17 (D6: a demo Google account on a real OAuth client in Testing mode; the rig and the IMAP test server are ready);
+- Ch 17: only the consent-screen insert (Google's own page, recorded while connecting the demo account);
 - phone shots for Ch 18;
 - the Android app for Ch 19;
 - the Chrome extension, Mac app, Claude and a voice device for Ch 20.
