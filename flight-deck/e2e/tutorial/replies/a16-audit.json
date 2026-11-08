@@ -1,0 +1,58 @@
+{
+  "about": "Admin video, Chapter 16 (the audit register): turns sent off camera so the register holds real tool calls from two people's agents, of several kinds, one of which fails.",
+  "turns": [
+    {
+      "match": "note the three biggest e-bike subscription providers for the pricing review",
+      "steps": [
+        {
+          "tool": "write",
+          "args": {
+            "path": "saved/e-bike-providers.md",
+            "content": "# E-bike subscriptions in Germany\n\n| Provider | Monthly | Minimum term |\n|---|---|---|\n| Swapfiets | €29.90 | 1 month |\n| Dance | €79 | 3 months |\n| Upway Plus | €59 | 12 months |\n"
+          },
+          "think": 1.0
+        },
+        { "tool": "read", "args": { "path": "saved/e-bike-providers.md" } },
+        { "text": "Saved the three providers to saved/e-bike-providers.md: Swapfiets, Dance and Upway Plus, with price and minimum term." }
+      ]
+    },
+    {
+      "match": "check the lindqvist outline and list what is missing",
+      "steps": [
+        { "tool": "glob", "args": { "pattern": "saved/*.md" }, "think": 0.8 },
+        { "tool": "read", "args": { "path": "saved/lindqvist-proposal-outline.md" } },
+        {
+          "tool": "write",
+          "args": {
+            "path": "saved/lindqvist-gaps.md",
+            "content": "# What the Lindqvist outline still needs\n\n- The data we need from Lindqvist, and by when.\n- Who steers on their side.\n- A risk section: what happens if the route data is late.\n"
+          }
+        },
+        { "text": "The outline isn't in the folder yet, so I listed what a route-review proposal needs in saved/lindqvist-gaps.md." }
+      ]
+    },
+    {
+      "match": "keep the tender deadlines in a table",
+      "steps": [
+        {
+          "tool": "datastore",
+          "args": {
+            "action": "create_table",
+            "table": "tender_deadlines",
+            "columns": "[{\"name\": \"client\", \"type\": \"text\"}, {\"name\": \"deadline\", \"type\": \"date\"}]"
+          },
+          "think": 0.8
+        },
+        {
+          "tool": "datastore",
+          "args": {
+            "action": "insert",
+            "table": "tender_deadlines",
+            "rows": "[{\"client\": \"Aarhus Kommune\", \"deadline\": \"2026-11-21\"}, {\"client\": \"Region Midtjylland\", \"deadline\": \"2026-12-04\"}, {\"client\": \"Lindqvist Logistics\", \"deadline\": \"2026-11-28\"}]"
+          }
+        },
+        { "text": "The three deadlines are in the tender_deadlines table." }
+      ]
+    }
+  ]
+}
