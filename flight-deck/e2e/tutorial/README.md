@@ -112,6 +112,15 @@ With the deck up, `node flight-deck/e2e/tutorial/record.cjs 03` records a scene 
 - `MCP_PORT` (26993)
 - The agents take the deck's next free agent ports.
 
+## Voice-over
+
+`SONIOX_KEY_FILE=/path/outside/the/repo python voice_over.py [clip …]` speaks each script's **Narration** column with Soniox (`VOICE`, default Adrian) and lays it onto the clips.
+- **Timing:** each line comes in a moment after its beat in `beats.json`. A line that would run into the next one is sped up a little (at most 1.2×). If it still runs long, the next line waits for it, and the voice drifts behind the picture.
+- **Long narration:** when the voice outlasts the picture, the last frame is held.
+- **Output:** voiced copies in `.out/voiced/<clip>.mp4`, with `report.txt` (lines, speed-ups, drift). The originals are never touched.
+- **Caching:** spoken lines are kept in `.out/voiced/.tts/`, so a second run only speaks what changed.
+- **Soniox limits:** the account allows one speech request at a time, and the tool retries while Soniox is busy.
+
 ## Writing a scene
 
 - `scenes/NN-slug.cjs` exports `{ title, settings?, form?, theme?, setup?, before?, run }`.
