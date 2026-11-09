@@ -36,7 +36,7 @@ const OUT = path.join(__dirname, '.out')
     try {
       if (scene.signedIn !== false) await lib.signIn(page, who, { app: !!scene.app })
       if (scene.before) await scene.before({ page, api, lib })
-      const size = form === 'phone' ? { width: 1170, height: 2532 } : { width: 1920, height: 1080 }
+      const size = form === 'phone' || form === 'android' ? { width: 1170, height: 2532 } : { width: 1920, height: 1080 }
       const rec = await lib.record(page, path.join(OUT, slug), size)
       await scene.run({ page, api, rec, lib })
       const out = await rec.stop('clip')

@@ -92,6 +92,12 @@ const CURSOR = `
 const FORMS = {
   wide: { viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 },
   phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true },
+  // The Captain Android app: the phone, with the token its WebView adds to the user
+  // agent (services/desktopShell.ts), so the deck shows what the app shows.
+  android: {
+    viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true,
+    userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36 CaptainClawHUD/0.8.11',
+  },
 }
 
 async function open({ form = 'wide', theme = 'dark' } = {}) {
