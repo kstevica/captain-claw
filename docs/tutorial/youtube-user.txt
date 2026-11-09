@@ -1,0 +1,33 @@
+Captain: the complete guide for your team
+
+Captain gives everyone on your team AI agents that do real work: research, documents, email, calendars, scheduled jobs and more, on a deck your company runs itself. This series follows Maya, a consultant at Northwind Advisory, from her first sign-in to coding agents and custom tools. Each chapter stands on its own: jump to the one you need.
+
+Chapters:
+0:00 Welcome to Captain
+0:30 Getting in
+2:19 Finding your way around
+4:25 Your first agent
+7:13 Talking to your agent
+9:45 When the agent needs you
+11:47 Topics and lanes
+13:50 The queue: line up work
+16:17 Teach it your way of working
+19:29 Lessons, practice and exams
+27:37 Its instructions, model and identity
+30:17 Keeping your agents tidy
+31:56 Files, data and shared folders
+34:18 Scheduled tasks
+36:07 The Taskboard
+39:19 The Line and notifications
+41:00 Connecting your accounts
+43:39 Talk to your agents from Telegram and WhatsApp
+44:37 Captain on your phone
+45:48 Captain beyond the deck (optional)
+47:09 Your profile and account
+48:51 Checking the work: Activity, backups and restore
+50:39 Crew: coding agents working for you
+52:31 Crew: projects, live sites and the terminal
+53:57 Custom tools
+
+Captain is open source: https://github.com/kstevica/captain-claw
+The people, companies and data in these videos are made up for the demo.

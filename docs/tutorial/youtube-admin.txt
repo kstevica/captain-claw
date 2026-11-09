@@ -1,0 +1,27 @@
+Captain for admins: setting up and running your team's deck
+
+Everything the person who runs a team's Captain deck does, from the first install to updates. Lena, Northwind Advisory's operations lead, sets up the models and keys, brings the team in, gives their agents a common start, connects Google, Microsoft, Telegram and shared tools, and keeps the deck safe and current. Each chapter stands on its own: jump to the one you need.
+
+Chapters:
+0:00 What an admin does
+0:36 Starting a deck
+2:15 The admin console
+3:12 The team's models
+4:18 Naming the deck, and what every agent knows
+5:31 Bringing in your team
+6:57 Looking after accounts
+8:01 The user view, and the team's agents
+8:40 Plans, limits and spend
+10:03 Keeping in touch
+11:01 Archetypes for your team
+13:25 Google and Microsoft for the team
+14:22 The team Telegram bot and WhatsApp
+15:03 Shared tools and keys
+15:59 Crew and custom tools for the team
+16:55 The audit register
+17:35 Updating the deck
+19:09 Bonus: Connecting decks with BotPort
+20:05 Bonus: Admin-only extras in the user view
+
+Captain is open source: https://github.com/kstevica/captain-claw
+The people, companies and data in these videos are made up for the demo.

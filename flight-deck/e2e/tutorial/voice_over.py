@@ -82,7 +82,8 @@ def narration(script: Path) -> dict[str, str]:
         if not row.startswith("|"):
             col = None  # the table ended; the next one has its own header
             continue
-        cells = [c.strip() for c in row.strip().strip("|").split("|")]
+        # Split on the table's pipes, not on an escaped one inside a cell ("Auto \\| Step by step").
+        cells = [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", row.strip().strip("|"))]
         if col is None:
             if "Narration" in cells:
                 col = cells.index("Narration")
@@ -205,6 +206,12 @@ async def voice_clip(key: str, clip: str, sem: asyncio.Semaphore) -> str:
         cmd += ["-filter_complex", graph, "-map", "0:v", "-c:v", "copy"]
     cmd += ["-map", "[voice]", "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-t", f"{total:.2f}", str(out)]
     subprocess.run(cmd, check=True)
+    # A voice track that doesn't start at 0, or barely exists, is a broken file: say so.
+    probe = run("ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=start_time,duration",
+                "-of", "csv=p=0", str(out)).strip().split(",")
+    if len(probe) < 2 or float(probe[0] or 0) > 0.5 or float(probe[1] or 0) < 1.0:
+        out.unlink(missing_ok=True)
+        raise RuntimeError(f"the voice track came out broken ({probe}); nothing written")
     sped = sum(1 for _s, t, _w in placed if t > 1.0)
     held = sum(h for _t, h in holds)
     return (f"{clip}: {len(placed)} lines from {script.parent.name}, {length:.1f}s → {total:.1f}s"
@@ -232,7 +239,11 @@ async def main() -> None:
             line = f"{clip}: FAILED ({type(exc).__name__}: {str(exc)[:200]})"
         print(line, flush=True)
         report.append(line)
-    (VOICED / "report.txt").write_text("\n".join(report) + "\n")
+    # Merge into the report: a run for a few clips keeps the others' lines.
+    path = VOICED / "report.txt"
+    lines = {ln.split(":", 1)[0]: ln for ln in (path.read_text().splitlines() if path.exists() else []) if ln}
+    lines.update({ln.split(":", 1)[0]: ln for ln in report})
+    path.write_text("\n".join(lines[k] for k in sorted(lines)) + "\n")
 
 
 if __name__ == "__main__":

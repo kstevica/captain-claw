@@ -121,6 +121,14 @@ With the deck up, `node flight-deck/e2e/tutorial/record.cjs 03` records a scene 
 - **Caching:** spoken lines are kept in `.out/voiced/.tts/`, so a second run only speaks what changed.
 - **Soniox limits:** the account allows one speech request at a time, and the tool retries while Soniox is busy.
 
+## The series
+
+- **`make_montage.sh`** cuts the user video's Chapter 1 montage. **`make_montage.sh admin`** cuts the admin video's.
+- **`python make_streams.py [user|admin]`** joins the voiced clips in chapter order into `.out/streams/user.mp4` and `.out/streams/admin.mp4`.
+  - Every clip is brought to one format first: 1920×1080 at 30 fps, phone takes centred.
+  - It writes each video's YouTube description, `.out/streams/<video>.txt`, with a chapter list timed from the files themselves.
+  - A chapter filmed in several takes is one chapter.
+
 ## Writing a scene
 
 - `scenes/NN-slug.cjs` exports `{ title, settings?, form?, theme?, setup?, before?, run }`.
