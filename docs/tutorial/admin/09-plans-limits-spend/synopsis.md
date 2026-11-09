@@ -17,7 +17,7 @@ On **Users**, a member's row has:
 - **Free resets:** **Give 1** and **Take 1**. A member spends a free reset themselves, from the chat's usage bar, when they run out.
 - **Give free resets…** gives resets to the selected people or to everyone. **Most a user can hold** caps them, so repeated grants don't pile up.
 
-**Recent activity** lists sign-ins, new agents, resets and other events, newest first.
+**Recent activity** lists what happened on the deck in plain words, newest first: agents started, resets, own keys, deck-wide changes, and what an admin did for someone.
 
 ## By the end, you can
 

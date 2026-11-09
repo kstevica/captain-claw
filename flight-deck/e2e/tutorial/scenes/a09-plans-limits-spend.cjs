@@ -21,7 +21,9 @@ module.exports = {
     await api('PUT', '/fd/admin/plans/premium', { messages_per_day: 300 })
     const { users } = await api('GET', '/fd/admin/users?limit=1000')
     const tomas = users.find((u) => u.email === TOMAS)
-    await api('PUT', `/fd/admin/users/${tomas.id}/usage/resets`, { balance: 0 })
+    // Only when a take gave him some: setting it writes a row in Recent activity (a09b).
+    const { resets } = await api('GET', '/fd/admin/usage/today')
+    if (resets[tomas.id]) await api('PUT', `/fd/admin/users/${tomas.id}/usage/resets`, { balance: 0 })
     // A new deck can't spend a day's messages on camera, so his day is written back (as the seed does).
     execFileSync('sqlite3', [DB, `INSERT INTO daily_usage (user_id, day, messages, tokens, updated_at)
       VALUES ('${tomas.id}', date('now'), 30, 371000, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
