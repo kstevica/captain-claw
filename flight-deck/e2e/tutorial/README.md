@@ -89,6 +89,7 @@ The admin video ([docs/tutorial/admin-video-plan.md](../../../docs/tutorial/admi
   - Lindqvist Logistics' deck on :25292, with its Route Planner on the scripted model, connected and shared.
 
   Northwind's join code goes to `.run/botport/northwind.join`.
+- **`web_terminal.py <port> <home> [<bin>]`** (Chapter 2): a real bash in a browser page, so the terminal take is recorded like any scene (`a02`, on :26994). It runs in a throwaway home, with the prompt `lena@northwind:~/captain$`. Put a Python 3.11+ `python3` in `<bin>`, and pass `PIP_CACHE_DIR` so the install is quick. `TERM_REDACT="from=>to;…"` swaps text on its way to the screen: the deck's start-up lines print the machine's name. `a02b` then needs a brand-new deck of this checkout on `localhost:25080`.
 - **`TUTORIAL_FILMING_KEY_FILE=/path/outside/the/repo`:** a filming-only Anthropic key that Chapter 4 types into Quick start's masked field (decision A5). Revoke it after the shoot.
 - **The staged update (Chapter 17):** the deck runs from a throwaway clone on a `main` branch, two commits behind a local upstream that `git daemon --base-path=<dir> --export-all --listen=127.0.0.1` serves as `git://localhost/northwind/captain.git`, so the page shows a neutral address. Stop `run.sh` first, then start the deck from the clone on the rig's data folder, with `PYTHONPATH` and `FD_UPDATE_REPO` set to the clone and `FD_UPDATE_COUNTDOWN_S=30`. The finished update emails the admins through the deck's mail.
 
