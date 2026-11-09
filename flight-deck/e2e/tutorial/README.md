@@ -131,6 +131,12 @@ With the deck up, `node flight-deck/e2e/tutorial/record.cjs 03` records a scene 
   - It writes English captions, `<video>.srt` (same two places), from each clip's `.lines.json`: at most two lines of 42 characters, long lines cut at a sentence or clause. Upload them in YouTube Studio → Subtitles → Add language → Upload file → With timing.
   - A chapter filmed in several takes is one chapter.
   - The videos are joined again only when a clip changed, so redoing the text and captions takes seconds.
+- **`python youtube_graphics.py`** draws the channel's graphics in HTML (the Captain icon, Sora and Inter, the website's colours; gold for the admin video) and renders them at YouTube's sizes into `.out/graphics/`:
+  - the channel banner (2560×1440, everything that matters in the 1546×423 middle);
+  - the profile picture (800×800) and the video watermark (150×150);
+  - a thumbnail per video (1280×720), with a screenshot cut from the joined video.
+  - `check-*.png` show the banner as desktop, phone and TV crop it, and the profile picture in its circle.
+  - Screenshots come only from demo-data regions: never a deck's "This machine" card, which shows the recording computer.
 
 ## Writing a scene
 
