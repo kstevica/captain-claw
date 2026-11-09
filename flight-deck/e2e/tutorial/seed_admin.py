@@ -167,6 +167,9 @@ def main() -> None:
         if typed_days:
             last = now - timedelta(days=12 if profile == "quiet" else 0, hours=rnd.randint(1, 6))
             db.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (iso(last), uid))
+        # Joined before their month of history (Activity's Details shows both).
+        joined = now - timedelta(days=9 if profile == "new" else rnd.randint(40, 50), hours=rnd.randint(0, 8))
+        db.execute("UPDATE users SET created_at = ? WHERE id = ?", (iso(joined), uid))
         # Model spend: the kinds of run the deck prices (Bat, Crew, Basna).
         for _ in range(rnd.randint(2, 6) if typed_days else 0):
             kind = rnd.choice(["bat", "code", "basna"])
@@ -176,12 +179,13 @@ def main() -> None:
                 " elapsed_seconds, at) VALUES (?, ?, 'user', '', ?, ?, '{}', ?, ?, ?)",
                 (uuid.uuid4().hex, uid, kind, uuid.uuid4().hex[:12], round(rnd.uniform(0.08, 2.4), 4),
                  rnd.randint(40, 900), iso(at)))
+    db.execute("UPDATE users SET created_at = ? WHERE id = ?", (iso(now - timedelta(days=60)), users[ADMIN]["id"]))
     print("history: 30 days")
 
     # ── The admin's contact notes ──
     lena = users[ADMIN]["id"]
     for email, kind, channel, subject, note, days_ago in [
-        ("ahmed@northwind.example.com", "noted", "phone", "", "Asked how the proposal work is going", 9),
+        ("ahmed@northwind.example.com", "noted", "Phone call", "", "Asked how the proposal work is going", 9),
         ("jonas@northwind.example.com", "feedback", "google", "How is Captain working for you?", "", 5),
     ]:
         db.execute(
