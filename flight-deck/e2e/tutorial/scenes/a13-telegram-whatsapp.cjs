@@ -1,7 +1,7 @@
 // Admin video · Chapter 13 · The team Telegram bot and WhatsApp. Beats follow
 // docs/tutorial/admin/13-telegram-whatsapp/script.md.
 //
-// The team bot's token is a placeholder; the deck talks to fake_telegram.py
+// The team bot's token is a placeholder; the deck talks to fake_apis.py
 // (run.sh), so the card says the bot is listening. Maya's request for the bot
 // waits for approval (seed_admin.py). setup puts back what a take changes: her
 // request waiting again, WhatsApp Web off. The two WhatsApp confirm boxes are

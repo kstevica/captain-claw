@@ -34,4 +34,4 @@ Chapter 3 (the admin console).
 
 ## Demo state (for the recording)
 
-The admin deck after Chapter 10. The team bot's token is a placeholder. `run.sh` points the deck at `fake_telegram.py`, a stand-in for Telegram's Bot API, so the bot reads as @NorthwindTeamBot, listening, with Secretary Mode on and group privacy off. Maya's request with her Inbox Assistant waits for approval (`seed_admin.py`). The scene's setup puts back what a take changes: Maya's request waiting again, WhatsApp Web off.
+The admin deck after Chapter 10. The team bot's token is a placeholder. `run.sh` points the deck at `fake_apis.py`, a stand-in for Telegram's Bot API, so the bot reads as @NorthwindTeamBot, listening, with Secretary Mode on and group privacy off. Maya's request with her Inbox Assistant waits for approval (`seed_admin.py`). The scene's setup puts back what a take changes: Maya's request waiting again, WhatsApp Web off.

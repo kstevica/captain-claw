@@ -1,13 +1,19 @@
-"""A stand-in for Telegram's Bot API, for the demo deck's team bot.
+"""A stand-in for the outside APIs the demo deck's team keys and bot reach.
 
-    python fake_telegram.py <port>
+    python fake_apis.py <port>
 
-run.sh points the deck at it (FD_TELEGRAM_API_BASE): the team bot's token is a
-placeholder, and against the real Telegram the Connections card said "Telegram
-rejected the bot token" on camera. Here the bot is @NorthwindTeamBot, with
-Secretary Mode on and group privacy off, and nobody ever writes to it:
-getUpdates waits out its long poll and comes back empty. Every other method
-says ok. Nothing leaves this machine.
+run.sh points the deck at it, so nothing leaves this machine:
+
+- Telegram's Bot API (FD_TELEGRAM_API_BASE, /bot<token>/<method>): the team
+  bot's token is a placeholder, and against the real Telegram the Connections
+  card said "Telegram rejected the bot token" on camera. Here the bot is
+  @NorthwindTeamBot, with Secretary Mode on and group privacy off, and nobody
+  ever writes to it: getUpdates waits out its long poll and comes back empty.
+- Jev (FD_JEV_BASE_URL, /jev/...) and Soniox (SONIOX_API_BASE, /soniox/...):
+  the deck checks a key by listing the models before it saves it, so the team
+  keys typed on camera (Chapter 14) are demo values that pass.
+
+Every other call says ok.
 """
 
 from __future__ import annotations
@@ -26,9 +32,19 @@ ME = {
 LONGEST_POLL = 20  # seconds; the deck asks for longer and simply polls again
 
 
+JEV_MODELS = {"models": [{"name": "systemone"}]}
+SONIOX_MODELS = {"models": [{"id": "stt-async-v3"}, {"id": "stt-rt-v3"}, {"id": "tts-rt-v1"}]}
+
+
 class Bot(BaseHTTPRequestHandler):
     def _answer(self) -> None:
         url = urlparse(self.path)
+        if url.path.startswith(("/jev/", "/soniox/")):
+            if url.path.endswith("/v1/models"):
+                self._send(200, JEV_MODELS if url.path.startswith("/jev/") else SONIOX_MODELS)
+            else:
+                self._send(200, {"ok": True})
+            return
         m = re.match(r"^/bot[^/]+/(\w+)$", url.path)
         if not m:
             self._send(404, {"ok": False, "error_code": 404, "description": "Not Found"})

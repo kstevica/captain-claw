@@ -21,7 +21,12 @@ here, `scenes/NN-slug.cjs`, plays the script's beats on a demo deck and records 
   - Because the agents are real, everything on screen is the real thing: the Activity panel, the files and tables they make, the tool-call register.
   - Only the model's words are scripted, so every take is the same.
   - Each request is logged to `.run/model-requests.jsonl`.
-- **`fake_telegram.py`**, a stand-in for Telegram's Bot API. The team bot's token is a placeholder, so `run.sh` points the deck at this (`FD_TELEGRAM_API_BASE`, port 26991). The bot then reads as @NorthwindTeamBot, listening, and nobody ever writes to it.
+- **`fake_apis.py`**, a stand-in for the outside APIs the deck's bot and team keys reach. `run.sh` points the deck at it, on port 26991, so nothing leaves this machine:
+  - **Telegram** (`FD_TELEGRAM_API_BASE`): the team bot's token is a placeholder. The bot reads as @NorthwindTeamBot, listening, and nobody ever writes to it.
+  - **Jev** (`FD_JEV_BASE_URL`) and **Soniox** (`SONIOX_API_BASE`): they accept the demo team keys Chapter 14 types.
+- **`demo_mcp.py`**, two small MCP servers made up for Northwind (Chapter 14):
+  - the tender portal over HTTP, which `run.sh` serves at `http://tenders.northwind.localhost:26993/mcp`;
+  - the company handbook over stdio, the command `northwind-handbook-mcp` (`bin/`, which `run.sh` puts on the deck's PATH).
 - **`seed.cjs`** sends the conversations the agents "already had" through the kiosk, unrecorded.
 - **`record.cjs NN`** runs a scene and records it:
   - a CDP screencast (JPEG frames at quality 92) made into H.264 at 30 fps by ffmpeg;
@@ -94,7 +99,8 @@ With the deck up, `node flight-deck/e2e/tutorial/record.cjs 03` records a scene 
 **Ports:**
 - `FD_PORT` (25291)
 - `MODEL_PORT` (26990)
-- `TELEGRAM_PORT` (26991)
+- `APIS_PORT` (26991)
+- `MCP_PORT` (26993)
 - The agents take the deck's next free agent ports.
 
 ## Writing a scene

@@ -15,7 +15,8 @@ REPO="$(cd "$HERE/../../.." && pwd)"
 RUN="${TUTORIAL_RUN_DIR:-$HERE/.run}"
 FD_PORT=${FD_PORT:-25291}
 MODEL_PORT=${MODEL_PORT:-26990}
-TELEGRAM_PORT=${TELEGRAM_PORT:-26991}   # fake_telegram.py: the team bot's Telegram
+APIS_PORT=${APIS_PORT:-26991}   # fake_apis.py: Telegram, Jev and Soniox, as the deck sees them
+MCP_PORT=${MCP_PORT:-26993}     # demo_mcp.py: the tender portal's MCP server (Chapter 14)
 FD="http://127.0.0.1:$FD_PORT"
 MODEL_URL="http://127.0.0.1:$MODEL_PORT/v1"
 PASSWORD=northwind-demo-2026   # a test fixture of this throwaway deck, nothing else
@@ -38,7 +39,7 @@ trap cleanup EXIT
 stop_agents   # a previous run's, if it was killed hard
 # A deck that just stopped can still hold its ports for a moment.
 for _ in $(seq 1 40); do
-  lsof -nP -iTCP:"$FD_PORT" -iTCP:"$MODEL_PORT" -iTCP:"$TELEGRAM_PORT" -sTCP:LISTEN >/dev/null 2>&1 || break; sleep 0.5
+  lsof -nP -iTCP:"$FD_PORT" -iTCP:"$MODEL_PORT" -iTCP:"$APIS_PORT" -iTCP:"$MCP_PORT" -sTCP:LISTEN >/dev/null 2>&1 || break; sleep 0.5
 done
 # KEEP_RUN=1: the last run's deck as it was left (its agents start again with
 # it), for scenes that build on state made once, like a read or an exam.
@@ -47,8 +48,11 @@ if [ -n "${KEEP_RUN:-}" ] && [ -d "$RUN/fd-data" ]; then KEEP=1; else
   KEEP=; [ -d "$RUN" ] && chmod -R u+w "$RUN"; rm -rf "$RUN"; mkdir -p "$RUN/fd-data"; fi
 cd "$REPO"
 uv run python "$HERE/fake_model.py" "$MODEL_PORT" "$RUN/model-requests.jsonl" >"$RUN/model.log" 2>&1 & PIDS+=($!)
-python3 "$HERE/fake_telegram.py" "$TELEGRAM_PORT" >"$RUN/telegram.log" 2>&1 & PIDS+=($!)
-FD_TELEGRAM_API_BASE="http://127.0.0.1:$TELEGRAM_PORT" \
+python3 "$HERE/fake_apis.py" "$APIS_PORT" >"$RUN/apis.log" 2>&1 & PIDS+=($!)
+python3 "$HERE/demo_mcp.py" http "$MCP_PORT" >"$RUN/mcp.log" 2>&1 & PIDS+=($!)
+# bin/: northwind-handbook-mcp, the stdio MCP server Chapter 14 adds by name.
+PATH="$HERE/bin:$PATH" FD_TELEGRAM_API_BASE="http://127.0.0.1:$APIS_PORT" \
+FD_JEV_BASE_URL="http://127.0.0.1:$APIS_PORT/jev" SONIOX_API_BASE="http://127.0.0.1:$APIS_PORT/soniox" \
 FD_DATA_DIR="$RUN/fd-data" FD_AUTH_ENABLED=true FD_JWT_SECRET=tutorial-only-not-a-secret \
   uv run python -m captain_claw.flight_deck.server --host 127.0.0.1 --port "$FD_PORT" >"$RUN/fd.log" 2>&1 & PIDS+=($!)
 for _ in $(seq 1 120); do curl -fsS "$FD/fd/auth/status" >/dev/null 2>&1 && break; sleep 0.5; done
@@ -92,7 +96,7 @@ else
 fi
 api POST /fd/microsoft/config '{"client_id":"00000000-0000-0000-0000-000000000000","client_secret":"demo-secret","tenant":"common"}' >/dev/null
 # The team Telegram bot, written straight to the deck's settings. Its token is a
-# placeholder: the deck talks to fake_telegram.py, never to Telegram.
+# placeholder: the deck talks to fake_apis.py, never to Telegram.
 python3 - "$RUN/fd-data/flight-deck.db" <<'EOF'
 import json, sqlite3, sys
 db = sqlite3.connect(sys.argv[1])

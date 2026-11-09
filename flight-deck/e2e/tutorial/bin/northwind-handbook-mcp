@@ -1,0 +1,4 @@
+#!/bin/sh
+# Northwind's company handbook as a stdio MCP server (demo_mcp.py). run.sh puts
+# this folder on the demo deck's PATH, so Chapter 14 adds it by this name.
+exec python3 "$(dirname "$0")/../demo_mcp.py" stdio
