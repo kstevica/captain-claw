@@ -68,6 +68,15 @@ Chapter 17 connects a real Google account and an IMAP inbox, so it needs three t
 
 `NO_GOOGLE=1 SCENES=17b` rehearses part B's Microsoft, IMAP and Notifications beats on any deck.
 
+### Admin video
+
+The admin video ([docs/tutorial/admin-video-plan.md](../../../docs/tutorial/admin-video-plan.md)) is filmed as **Lena Park**, the deck's admin (`as: 'admin'` in a scene, `PEOPLE.admin`). Its scenes are `scenes/aNN-slug.cjs`, and `record.cjs a09` records one. `app: true` signs in the way the desktop and Android apps do (`?app=desktop`), so an admin lands in the Admin console.
+
+- **`ADMIN_SEED=1 run.sh`:** `seed_admin.py` adds Northwind's other members on mixed plans, two invitations (one expired), two waitlist applications, a Telegram request, and a month of usage, spend, sign-ins and contact notes, written straight into the throwaway deck's database.
+- **`shift_history.py .run/fd-data/flight-deck.db`:** the seeded month ends on the day it was seeded. On a later day, this moves it forward so it ends today; otherwise Usage says nobody used the deck today. Safe with the deck up.
+- **`TUTORIAL_FILMING_KEY_FILE=/path/outside/the/repo`:** a filming-only Anthropic key that Chapter 4 types into Quick start's masked field (decision A5). Revoke it after the shoot.
+- **The staged update (Chapter 17):** the deck runs from a throwaway clone on a `main` branch, two commits behind a local upstream that `git daemon --base-path=<dir> --export-all --listen=127.0.0.1` serves as `git://localhost/northwind/captain.git`, so the page shows a neutral address. Stop `run.sh` first, then start the deck from the clone on the rig's data folder, with `PYTHONPATH` and `FD_UPDATE_REPO` set to the clone and `FD_UPDATE_COUNTDOWN_S=30`. The finished update emails the admins through the deck's mail.
+
 `sleep_agent.py RUN_DIR SLUG` puts one agent to sleep the way the idle controller does (Chapter 6). A rule in `replies/*.json` can fail its first calls with `"fail": 400, "fail_times": 1`, for an error card and Try again. The agent retries 5xx by itself, so use a 4xx.
 
 With the deck up, `node flight-deck/e2e/tutorial/record.cjs 03` records a scene again without rebooting. For a clean take, reboot: each take adds messages to the agents' chats.
