@@ -1,11 +1,19 @@
-=== CHANNEL DESCRIPTION (YouTube Studio → Customisation → Profile → Description) ===
-Captain: open-source, self-hosted AI agents for your team. Agents that research, write documents, handle email and calendars, run scheduled jobs and write code, on a server your company runs itself, and you can check every step they took. Works with Claude, GPT, Gemini, DeepSeek or 100% local models through Ollama.
+=== CHANNEL DESCRIPTION (YouTube Studio → Customisation → Profile → Description; max 1000 characters) ===
+Captain is open-source software that gives everyone on your team their own AI agents, on a server your company runs itself. The agents research, write documents, handle email and calendars, run scheduled jobs and write code, and every step they take is there for you to check.
 
-Step-by-step guides for the people who use Captain, and for the admins who run it.
+On this channel: step-by-step tutorials for the people who use Captain and for the admins who set it up, from the first sign-in to coding agents and custom tools.
 
+Works with Claude, GPT, Gemini, DeepSeek and OpenRouter, or 100% local models through Ollama. Self-hosted, MIT licensed, no lock-in.
+
+▶ Website: https://captain-claw.com
+▶ Download for Mac and Windows: https://captain-claw.com/download
+▶ Docs: https://captain-claw.com/docs
+▶ Source code: https://github.com/kstevica/captain-claw
+
+=== CHANNEL LINKS (Customisation → Profile → Links; the first shows on the channel page) ===
 Website: https://captain-claw.com
+GitHub: https://github.com/kstevica/captain-claw
 Download: https://captain-claw.com/download
-Source code (MIT licence): https://github.com/kstevica/captain-claw
 
 === CHANNEL KEYWORDS (YouTube Studio → Settings → Channel → Keywords) ===
 self-hosted AI agents, AI agents for teams, open source AI agents, AI agent platform, Ollama, local LLM, AI automation, AI for small business, Captain Claw
