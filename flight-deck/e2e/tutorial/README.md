@@ -84,6 +84,11 @@ The admin video ([docs/tutorial/admin-video-plan.md](../../../docs/tutorial/admi
 - **`seed_custom_tool.py <deck url> .run/fd-data`:** Chapter 15's custom tool, run by the scene's setup. It does off camera what Crew would. Jonas makes "Working days left", its code is committed, and the deck publishes it. Jonas then offers it to everybody, so it waits on Custom tools → Approvals. Custom tools are left off for the take to turn on.
 - **`form: 'android'`:** a scene filmed as the Captain Android app (the phone, with the token its WebView adds to the user agent). B2's Captain Swarm needs it, because the desktop app leaves Swarm out.
 - **`/Users/Shared/Northwind`** (Templates, Tender archive): B2 links it as a folder from the server. It's a neutral path, so no home folder shows. Make it before the take, and remove it after filming.
+- **`partner.sh`** (bonus B1), run beside `run.sh`, starts two things. Ctrl-C stops both:
+  - this repository's own BotPort hub at `ws://botport.northwind.localhost:23181/ws`, with `northwind` and `lindqvist` added the way its dashboard adds them;
+  - Lindqvist Logistics' deck on :25292, with its Route Planner on the scripted model, connected and shared.
+
+  Northwind's join code goes to `.run/botport/northwind.join`.
 - **`TUTORIAL_FILMING_KEY_FILE=/path/outside/the/repo`:** a filming-only Anthropic key that Chapter 4 types into Quick start's masked field (decision A5). Revoke it after the shoot.
 - **The staged update (Chapter 17):** the deck runs from a throwaway clone on a `main` branch, two commits behind a local upstream that `git daemon --base-path=<dir> --export-all --listen=127.0.0.1` serves as `git://localhost/northwind/captain.git`, so the page shows a neutral address. Stop `run.sh` first, then start the deck from the clone on the rig's data folder, with `PYTHONPATH` and `FD_UPDATE_REPO` set to the clone and `FD_UPDATE_COUNTDOWN_S=30`. The finished update emails the admins through the deck's mail.
 
