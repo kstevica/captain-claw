@@ -21,6 +21,7 @@ here, `scenes/NN-slug.cjs`, plays the script's beats on a demo deck and records 
   - Because the agents are real, everything on screen is the real thing: the Activity panel, the files and tables they make, the tool-call register.
   - Only the model's words are scripted, so every take is the same.
   - Each request is logged to `.run/model-requests.jsonl`.
+- **`fake_telegram.py`**, a stand-in for Telegram's Bot API. The team bot's token is a placeholder, so `run.sh` points the deck at this (`FD_TELEGRAM_API_BASE`, port 26991). The bot then reads as @NorthwindTeamBot, listening, and nobody ever writes to it.
 - **`seed.cjs`** sends the conversations the agents "already had" through the kiosk, unrecorded.
 - **`record.cjs NN`** runs a scene and records it:
   - a CDP screencast (JPEG frames at quality 92) made into H.264 at 30 fps by ffmpeg;
@@ -93,6 +94,7 @@ With the deck up, `node flight-deck/e2e/tutorial/record.cjs 03` records a scene 
 **Ports:**
 - `FD_PORT` (25291)
 - `MODEL_PORT` (26990)
+- `TELEGRAM_PORT` (26991)
 - The agents take the deck's next free agent ports.
 
 ## Writing a scene
