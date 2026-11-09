@@ -7,8 +7,10 @@ brought to one format first, 1920×1080 at 30 fps (a phone take centred on a dar
 frame), AAC 48 kHz stereo, so the joined file plays straight through. Writes:
 
     .out/streams/<video>.mp4        the whole series
-    .out/streams/<video>.txt        the YouTube description, with a chapter list
-                                    whose times come from the files themselves
+    .out/streams/<video>.txt        what YouTube needs: title options, the description
+                                    (its chapter times come from the files themselves,
+                                    then links and hashtags) and the tags; copied to
+                                    docs/tutorial/youtube-<video>.txt
 
 A chapter recorded in several takes (02 and 02b, 17 and 17b…) is one chapter,
 starting at its first take. Titles are the first line of each chapter's
@@ -17,6 +19,7 @@ synopsis.md. The voiced clips are left as they are.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -31,26 +34,115 @@ STREAMS = HERE / ".out" / "streams"
 VF = ("scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=0x0a0a0b,"
       "fps=30,format=yuv420p,setsar=1")
 
-INTRO = {
-    "user": (
-        "Captain: the complete guide for your team",
-        "Captain gives everyone on your team AI agents that do real work: research, documents, email, "
-        "calendars, scheduled jobs and more, on a deck your company runs itself. This series follows Maya, a "
-        "consultant at Northwind Advisory, from her first sign-in to coding agents and custom tools. Each "
-        "chapter stands on its own: jump to the one you need.",
-    ),
-    "admin": (
-        "Captain for admins: setting up and running your team's deck",
-        "Everything the person who runs a team's Captain deck does, from the first install to updates. "
-        "Lena, Northwind Advisory's operations lead, sets up the models and keys, brings the team in, gives "
-        "their agents a common start, connects Google, Microsoft, Telegram and shared tools, and keeps the deck "
-        "safe and current. Each chapter stands on its own: jump to the one you need.",
-    ),
-}
-OUTRO = (
-    "Captain is open source: https://github.com/kstevica/captain-claw\n"
-    "The people, companies and data in these videos are made up for the demo."
+# What YouTube uses to find a video: the title (≤100 characters, about 60 show in
+# search), the description's first two lines (shown before "more", so they carry the
+# words people search for), the chapters, the tags (≤500 characters) and hashtags
+# (the first three show above the title; more than 15 and YouTube ignores them all).
+# The other video's link: YT_USER_URL / YT_ADMIN_URL, once it's uploaded.
+LINKS = (
+    "▶ Try Captain\n"
+    "Website: https://captain-claw.com\n"
+    "Desktop app for Mac and Windows: https://captain-claw.com/download\n"
+    "On a server: pip install captain-claw\n"
+    "Docs: https://captain-claw.com/docs\n"
+    "Source code (MIT licence): https://github.com/kstevica/captain-claw"
 )
+DEMO = "The people, companies and data in this video are made up for the demo."
+JUMP = "Each chapter stands on its own: click a timestamp to jump to the part you need."
+
+META = {
+    "user": {
+        "titles": [
+            "Self-Hosted AI Agents for Your Team: Full Captain Tutorial",
+            "AI Agents That Do Real Work: The Complete Captain Guide",
+            "Open-Source AI Agent Platform for Teams: Captain Step by Step",
+        ],
+        "lead": (
+            "Self-hosted AI agents for your whole team: the complete, hands-on guide to Captain, the open-source "
+            "agent platform. Agents that research, write documents, handle email and calendars and run scheduled "
+            "jobs, and you can check every step they took. Works with Claude, GPT, Gemini, DeepSeek, OpenRouter "
+            "or 100% local models through Ollama."
+        ),
+        "body": (
+            "Follow Maya, a consultant at Northwind Advisory, from her first sign-in to a team of agents she can "
+            "rely on. She creates an agent and talks to it, lines up work in the queue, teaches it her way of "
+            "working and gives it an exam on her own documents, connects Gmail, Google Calendar or Outlook, "
+            "reaches her agents from Telegram, WhatsApp, her phone, Chrome and Claude Desktop, and checks every "
+            "task on the Taskboard and in Activity. At the end, real coding agents like Claude Code and Codex "
+            "build her a custom tool through Crew."
+        ),
+        "other": ("admin", "Running Captain for your team? The admin guide: {url}"),
+        "hashtags": ["AIAgents", "SelfHosted", "OpenSource", "Ollama", "LocalLLM", "AIAutomation",
+                     "ClaudeCode", "CaptainClaw"],
+        "tags": [
+            "self-hosted AI agents", "AI agents for teams", "open source AI agents", "AI agent platform",
+            "AI agent tutorial", "multi-agent", "AI assistant for business", "self-hosted ChatGPT alternative",
+            "Ollama", "local LLM", "Claude", "GPT", "Gemini", "DeepSeek", "AI email assistant",
+            "AI automation", "Claude Code", "Codex", "MCP", "Telegram bot", "AI agents", "AI for consultants",
+            "Gmail AI agent", "WhatsApp AI", "agent memory", "Captain AI agents", "Captain Claw",
+        ],
+    },
+    "admin": {
+        "titles": [
+            "Set Up Self-Hosted AI Agents for Your Team: Captain Admin Guide",
+            "Run Your Team's Own AI Agent Platform: The Captain Admin Tutorial",
+            "Self-Hosted AI for Small Business: Users, Limits, Keys and Audit",
+        ],
+        "lead": (
+            "Set up and run self-hosted AI agents for your whole team: the complete admin guide to Captain, the "
+            "open-source agent platform. Install the deck, share your AI model keys, invite people, set usage "
+            "limits and spending, connect Google Workspace, Microsoft 365, Telegram and MCP tools, and audit "
+            "everything the agents do."
+        ),
+        "body": (
+            "Lena, the operations lead at Northwind Advisory, a small consulting firm, runs the deck from the first "
+            "install to the first update. She starts the deck, picks the team's models in one place, brings people "
+            "in by email and looks after their accounts, sets plans and daily limits, gives every agent a common "
+            "start with company archetypes, shares tools and keys, decides who may use coding agents, checks the "
+            "tamper-evident audit register and updates the deck from the console. Two bonus chapters connect "
+            "decks with BotPort and show the admin-only extras."
+        ),
+        "other": ("user", "For the people on your team, the user guide: {url}"),
+        "hashtags": ["AIAgents", "SelfHosted", "AIForBusiness", "OpenSource", "SysAdmin", "Ollama",
+                     "GoogleWorkspace", "CaptainClaw"],
+        "tags": [
+            "self-hosted AI", "AI agents for business", "deploy AI agents", "AI agent platform",
+            "open source AI agents", "AI for small business", "AI admin guide", "multi-user AI",
+            "AI usage limits", "Google Workspace", "Microsoft 365", "Telegram bot", "MCP server", "audit log",
+            "Ollama", "Claude", "OpenAI", "self-hosted ChatGPT alternative", "AI governance", "AI cost control",
+            "team AI deployment", "Google OAuth setup", "AI for consultancies", "Captain AI agents", "Captain Claw",
+        ],
+    },
+}
+
+
+def tags_length(tags: list[str]) -> int:
+    """As YouTube counts the Tags box: a tag with a space is quoted, and commas count."""
+    return sum(len(t) + (2 if " " in t else 0) for t in tags) + len(tags) - 1
+
+
+def youtube_text(video: str, chapters: list[tuple[float, str]], total: float) -> str:
+    """Title options, the description to paste (chapters included) and the tags."""
+    meta = META[video]
+    long = total >= 3600
+    other, line = meta["other"]
+    url = os.environ.get(f"YT_{other.upper()}_URL") or f"[paste the {other} video's link here]"
+    description = "\n".join([
+        meta["lead"], "", meta["body"], "", JUMP, "", "Chapters:",
+        *(f"{stamp(at, long)} {name}" for at, name in chapters),
+        "", LINKS, "", line.format(url=url), "", DEMO, "",
+        " ".join(f"#{h}" for h in meta["hashtags"]),
+    ])
+    for title in meta["titles"]:
+        assert len(title) <= 100, title
+    assert len(description) <= 5000, f"{video}: description is {len(description)} characters"
+    assert tags_length(meta["tags"]) <= 500, f"{video}: tags are {tags_length(meta['tags'])} characters"
+    assert len(meta["hashtags"]) <= 15
+    return "\n".join([
+        "=== TITLE ===", meta["titles"][0], "", "Other options:", *(f"- {t}" for t in meta["titles"][1:]), "",
+        "=== DESCRIPTION ===", description, "",
+        "=== TAGS (the Tags box, under Show more) ===", ", ".join(meta["tags"]), "",
+    ])
 
 
 def run(*cmd: str) -> str:
@@ -124,18 +216,19 @@ def build(video: str) -> str:
             chapters.append((t, title_of(folder, video)))
         t += duration(part)
     listing = work / "parts.txt"
-    listing.write_text("".join(f"file '{p}'\n" for p in parts))
+    names = "".join(f"file '{p}'\n" for p in parts)
+    if not listing.exists() or listing.read_text() != names:
+        listing.write_text(names)
     out = STREAMS / f"{video}.mp4"
-    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing),
-                    "-c", "copy", "-movflags", "+faststart", str(out)], check=True)
+    # Join again only when a part changed (or the list did): the text alone is quick to redo.
+    if not out.exists() or any(p.stat().st_mtime > out.stat().st_mtime for p in [*parts, listing]):
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i",
+                        str(listing), "-c", "copy", "-movflags", "+faststart", str(out)], check=True)
     total = duration(out)
 
-    long = total >= 3600
-    title, intro = INTRO[video]
-    lines = [title, "", intro, "", "Chapters:"]
-    lines += [f"{stamp(at, long)} {name}" for at, name in chapters]
-    lines += ["", OUTRO, ""]
-    (STREAMS / f"{video}.txt").write_text("\n".join(lines))
+    text = youtube_text(video, chapters, total)
+    (STREAMS / f"{video}.txt").write_text(text)
+    (DOCS / f"youtube-{video}.txt").write_text(text)
     return f"{video}: {len(parts)} clips, {len(chapters)} chapters, {stamp(total, True)} → {out}"
 
 

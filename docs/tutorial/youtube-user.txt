@@ -1,6 +1,16 @@
-Captain: the complete guide for your team
+=== TITLE ===
+Self-Hosted AI Agents for Your Team: Full Captain Tutorial
 
-Captain gives everyone on your team AI agents that do real work: research, documents, email, calendars, scheduled jobs and more, on a deck your company runs itself. This series follows Maya, a consultant at Northwind Advisory, from her first sign-in to coding agents and custom tools. Each chapter stands on its own: jump to the one you need.
+Other options:
+- AI Agents That Do Real Work: The Complete Captain Guide
+- Open-Source AI Agent Platform for Teams: Captain Step by Step
+
+=== DESCRIPTION ===
+Self-hosted AI agents for your whole team: the complete, hands-on guide to Captain, the open-source agent platform. Agents that research, write documents, handle email and calendars and run scheduled jobs, and you can check every step they took. Works with Claude, GPT, Gemini, DeepSeek, OpenRouter or 100% local models through Ollama.
+
+Follow Maya, a consultant at Northwind Advisory, from her first sign-in to a team of agents she can rely on. She creates an agent and talks to it, lines up work in the queue, teaches it her way of working and gives it an exam on her own documents, connects Gmail, Google Calendar or Outlook, reaches her agents from Telegram, WhatsApp, her phone, Chrome and Claude Desktop, and checks every task on the Taskboard and in Activity. At the end, real coding agents like Claude Code and Codex build her a custom tool through Crew.
+
+Each chapter stands on its own: click a timestamp to jump to the part you need.
 
 Chapters:
 0:00 Welcome to Captain
@@ -29,5 +39,18 @@ Chapters:
 52:31 Crew: projects, live sites and the terminal
 53:57 Custom tools
 
-Captain is open source: https://github.com/kstevica/captain-claw
-The people, companies and data in these videos are made up for the demo.
+▶ Try Captain
+Website: https://captain-claw.com
+Desktop app for Mac and Windows: https://captain-claw.com/download
+On a server: pip install captain-claw
+Docs: https://captain-claw.com/docs
+Source code (MIT licence): https://github.com/kstevica/captain-claw
+
+Running Captain for your team? The admin guide: [paste the admin video's link here]
+
+The people, companies and data in this video are made up for the demo.
+
+#AIAgents #SelfHosted #OpenSource #Ollama #LocalLLM #AIAutomation #ClaudeCode #CaptainClaw
+
+=== TAGS (the Tags box, under Show more) ===
+self-hosted AI agents, AI agents for teams, open source AI agents, AI agent platform, AI agent tutorial, multi-agent, AI assistant for business, self-hosted ChatGPT alternative, Ollama, local LLM, Claude, GPT, Gemini, DeepSeek, AI email assistant, AI automation, Claude Code, Codex, MCP, Telegram bot, AI agents, AI for consultants, Gmail AI agent, WhatsApp AI, agent memory, Captain AI agents, Captain Claw

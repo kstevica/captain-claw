@@ -1,6 +1,16 @@
-Captain for admins: setting up and running your team's deck
+=== TITLE ===
+Set Up Self-Hosted AI Agents for Your Team: Captain Admin Guide
 
-Everything the person who runs a team's Captain deck does, from the first install to updates. Lena, Northwind Advisory's operations lead, sets up the models and keys, brings the team in, gives their agents a common start, connects Google, Microsoft, Telegram and shared tools, and keeps the deck safe and current. Each chapter stands on its own: jump to the one you need.
+Other options:
+- Run Your Team's Own AI Agent Platform: The Captain Admin Tutorial
+- Self-Hosted AI for Small Business: Users, Limits, Keys and Audit
+
+=== DESCRIPTION ===
+Set up and run self-hosted AI agents for your whole team: the complete admin guide to Captain, the open-source agent platform. Install the deck, share your AI model keys, invite people, set usage limits and spending, connect Google Workspace, Microsoft 365, Telegram and MCP tools, and audit everything the agents do.
+
+Lena, the operations lead at Northwind Advisory, a small consulting firm, runs the deck from the first install to the first update. She starts the deck, picks the team's models in one place, brings people in by email and looks after their accounts, sets plans and daily limits, gives every agent a common start with company archetypes, shares tools and keys, decides who may use coding agents, checks the tamper-evident audit register and updates the deck from the console. Two bonus chapters connect decks with BotPort and show the admin-only extras.
+
+Each chapter stands on its own: click a timestamp to jump to the part you need.
 
 Chapters:
 0:00 What an admin does
@@ -23,5 +33,18 @@ Chapters:
 19:09 Bonus: Connecting decks with BotPort
 20:05 Bonus: Admin-only extras in the user view
 
-Captain is open source: https://github.com/kstevica/captain-claw
-The people, companies and data in these videos are made up for the demo.
+▶ Try Captain
+Website: https://captain-claw.com
+Desktop app for Mac and Windows: https://captain-claw.com/download
+On a server: pip install captain-claw
+Docs: https://captain-claw.com/docs
+Source code (MIT licence): https://github.com/kstevica/captain-claw
+
+For the people on your team, the user guide: [paste the user video's link here]
+
+The people, companies and data in this video are made up for the demo.
+
+#AIAgents #SelfHosted #AIForBusiness #OpenSource #SysAdmin #Ollama #GoogleWorkspace #CaptainClaw
+
+=== TAGS (the Tags box, under Show more) ===
+self-hosted AI, AI agents for business, deploy AI agents, AI agent platform, open source AI agents, AI for small business, AI admin guide, multi-user AI, AI usage limits, Google Workspace, Microsoft 365, Telegram bot, MCP server, audit log, Ollama, Claude, OpenAI, self-hosted ChatGPT alternative, AI governance, AI cost control, team AI deployment, Google OAuth setup, AI for consultancies, Captain AI agents, Captain Claw
