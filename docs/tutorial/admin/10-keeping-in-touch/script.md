@@ -13,8 +13,8 @@
 
 ## Recorded
 
-Recorded on 9 November 2026 (`.out/a10-keeping-in-touch/clip.mp4`, 0:53): beats 1 0:00, 2 0:06, 3 0:09, 4 0:19, 5 0:34, 6 0:48. "Not written to" goes from 5 to 4 when Ingrid's call is marked.
+Recorded on 9 November 2026 (`.out/a10-keeping-in-touch/clip.mp4`, 0:52): beats 1 0:00, 2 0:06, 3 0:09, 4 0:19, 5 0:34, 6 0:48. "Not written to" goes from 5 to 4 when Ingrid's call is marked.
 
 Beat 4 stops short of **Send email**: the members' addresses are made up. Cut on the Send email callout.
 
-The feedback draft greets Ahmed by his full name ("Hi Ahmed Karimi,") and puts it in the subject, while a plain message says "Hi Ahmed," (finding F13). Re-shoot beat 4 if that changes.
+The first take's feedback draft greeted Ahmed by his full name ("Hi Ahmed Karimi,", also in the subject), while a plain message says "Hi Ahmed," (finding F13). Fixed in [kstevica/captain-claw#487](https://github.com/kstevica/captain-claw/pull/487); the rig carries the fix as a cherry-pick, and this take shows "Ahmed, how is Northwind Advisory working for you?" and "Hi Ahmed,".
