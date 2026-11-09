@@ -1,0 +1,919 @@
+1
+00:00:00,300 --> 00:00:04,481
+This is Captain's admin side,
+where you run your team's deck.
+
+2
+00:00:06,300 --> 00:00:09,628
+Give the team its models and keys,
+in one place.
+
+3
+00:00:12,300 --> 00:00:15,116
+Bring people in,
+and look after their accounts.
+
+4
+00:00:18,300 --> 00:00:20,263
+Decide what their agents start from.
+
+5
+00:00:24,300 --> 00:00:27,969
+See everything the agents did,
+and prove nothing was removed.
+
+6
+00:00:30,300 --> 00:00:33,969
+And keep the deck up to date.
+Let's start a deck.
+
+7
+00:00:36,300 --> 00:00:39,429
+A team deck runs on a server,
+in a folder of its own.
+
+8
+00:00:39,779 --> 00:00:43,022
+Make a Python environment for it,
+and turn it on.
+
+9
+00:00:46,600 --> 00:00:47,880
+Install Captain.
+
+10
+00:01:20,630 --> 00:01:25,196
+Three settings go in a .env file:
+the deck's public address,
+
+11
+00:01:25,197 --> 00:01:31,211
+a secret that keeps people signed in
+across restarts, and where its data lives.
+
+12
+00:01:39,560 --> 00:01:44,509
+Start it with flight-deck.
+It listens on port 25080.
+
+13
+00:01:47,770 --> 00:01:51,866
+Put HTTPS in front of it,
+and open it in a browser.
+
+14
+00:01:52,967 --> 00:01:55,612
+An empty deck asks for its admin account.
+
+15
+00:01:56,037 --> 00:01:58,170
+The first account becomes the admin.
+
+16
+00:02:03,407 --> 00:02:05,201
+You land in the admin console,
+
+17
+00:02:05,202 --> 00:02:08,612
+and it starts you on the team's models:
+that's Chapter 4.
+
+18
+00:02:16,234 --> 00:02:17,815
+This is the admin console.
+
+19
+00:02:17,816 --> 00:02:21,710
+It opens on Overview: what needs you,
+and how the deck is doing.
+
+20
+00:02:22,060 --> 00:02:24,060
+Each part of the job has a page.
+
+21
+00:02:24,061 --> 00:02:26,686
+A badge means something's waiting: Models,
+
+22
+00:02:26,687 --> 00:02:30,877
+because there are no models yet,
+and Users, because people want in.
+
+23
+00:02:31,227 --> 00:02:35,238
+Anything that needs you comes first,
+with a button to deal with it.
+
+24
+00:02:35,597 --> 00:02:38,869
+Then the numbers:
+how many people, what's running,
+
+25
+00:02:38,870 --> 00:02:41,357
+today's messages, and a month's spend.
+
+26
+00:02:41,707 --> 00:02:44,942
+And what's left to set up.
+Each step opens its page.
+
+27
+00:02:44,943 --> 00:02:47,681
+The rest of this series
+follows these steps.
+
+28
+00:02:48,031 --> 00:02:51,444
+The machine's health,
+and shortcuts for what you'll do most.
+
+29
+00:02:52,331 --> 00:02:54,041
+This is the admin view.
+
+30
+00:02:54,042 --> 00:02:58,356
+Switch to the user view to see
+the deck as your team does,
+
+31
+00:02:58,357 --> 00:03:00,364
+with your own agents in it.
+
+32
+00:03:00,365 --> 00:03:01,035
+And back.
+
+33
+00:03:03,111 --> 00:03:05,244
+Next: the team's models.
+
+34
+00:03:12,834 --> 00:03:16,461
+First, models.
+Agents can't do anything without one.
+
+35
+00:03:16,811 --> 00:03:19,934
+A tier set gives each
+kind of work a model.
+
+36
+00:03:19,935 --> 00:03:22,841
+The quickest way: pick your AI provider…
+
+37
+00:03:23,191 --> 00:03:24,347
+…and paste its key.
+
+38
+00:03:24,348 --> 00:03:29,097
+Captain checks it with the provider,
+and fills every tier with current models:
+
+39
+00:03:29,098 --> 00:03:33,360
+the strongest for reasoning and code,
+an everyday one, and a fast one.
+
+40
+00:03:33,710 --> 00:03:35,736
+Each card is a kind of work.
+
+41
+00:03:35,737 --> 00:03:40,878
+Open one to change its model,
+how much it reads and writes, or its key.
+
+42
+00:03:41,680 --> 00:03:43,747
+Here's the tier that plans teams.
+
+43
+00:03:43,748 --> 00:03:48,008
+And keys for other services,
+like web search, that every agent gets.
+
+44
+00:03:48,358 --> 00:03:50,987
+The set's key is now the
+team's key for Anthropic:
+
+45
+00:03:50,988 --> 00:03:53,407
+people's agents use it
+without ever seeing it.
+
+46
+00:03:53,757 --> 00:03:58,357
+Then publish. Everyone who hasn't set up
+models of their own now runs on this set.
+
+47
+00:03:58,707 --> 00:04:03,742
+Change something, and publish again.
+The confirm says what goes to the team.
+
+48
+00:04:09,217 --> 00:04:11,095
+Next: naming the deck.
+
+49
+00:04:18,701 --> 00:04:21,432
+Next on the list: naming the deck.
+
+50
+00:04:22,911 --> 00:04:26,528
+Add your logo, your firm's name
+and a line about the deck.
+
+51
+00:04:26,529 --> 00:04:30,335
+They show at the top of every panel,
+and on the sign-in page.
+
+52
+00:04:35,991 --> 00:04:38,551
+Here's what your team
+sees when they sign in.
+
+53
+00:04:48,391 --> 00:04:50,815
+Then tell every agent who you are.
+
+54
+00:04:50,816 --> 00:04:55,165
+What the company does and how it writes,
+and the house rules.
+
+55
+00:04:55,166 --> 00:04:57,948
+Every agent gets them on its next turn.
+
+56
+00:05:02,641 --> 00:05:08,444
+Your team sees them under Profile,
+read-only. Only an admin changes them.
+
+57
+00:05:21,601 --> 00:05:23,905
+Next: bringing in your team.
+
+58
+00:05:31,434 --> 00:05:34,847
+People come in three ways,
+and Users shows each:
+
+59
+00:05:34,848 --> 00:05:37,621
+accounts, invitations and the waitlist.
+
+60
+00:05:37,971 --> 00:05:43,364
+Invite someone by email: their address,
+a role, kiosk mode, a note.
+
+61
+00:05:43,365 --> 00:05:46,504
+It goes from your own Gmail or Outlook.
+
+62
+00:05:58,831 --> 00:06:03,780
+Or make a link and send it yourself.
+It works once, for seven days.
+
+63
+00:06:09,841 --> 00:06:13,766
+Expired ones wait here.
+A new link brings one back.
+
+64
+00:06:18,251 --> 00:06:20,377
+You can also make an account yourself.
+
+65
+00:06:20,378 --> 00:06:23,456
+They choose their own password
+when they first sign in.
+
+66
+00:06:32,931 --> 00:06:39,416
+When sign-up is closed, people apply, and
+say who sent them. You approve, or reject.
+
+67
+00:06:48,441 --> 00:06:51,001
+Next: looking after accounts.
+
+68
+00:06:58,001 --> 00:07:03,588
+Each row says when someone last signed in,
+what they used, and how they're set up.
+
+69
+00:07:03,589 --> 00:07:07,473
+Filters find who needs you,
+like who's hit today's limit.
+
+70
+00:07:09,101 --> 00:07:13,880
+Open a row to change someone's
+plan or role. It applies at once.
+
+71
+00:07:16,941 --> 00:07:19,618
+Set a new password,
+and sign them out everywhere.
+
+72
+00:07:19,619 --> 00:07:21,805
+They choose their own when they're back.
+
+73
+00:07:27,531 --> 00:07:32,310
+And when someone's agent needs a hand,
+start, stop or set it up for them.
+
+74
+00:07:45,681 --> 00:07:49,265
+Deleting an account stops
+and removes its agents too.
+
+75
+00:07:52,091 --> 00:07:55,504
+Next: the user view,
+and your team's agents.
+
+76
+00:08:01,568 --> 00:08:05,266
+Settings decides what your team sees,
+and how their agents run.
+
+77
+00:08:05,616 --> 00:08:09,598
+Kiosk mode gives people the user view:
+their agents,
+
+78
+00:08:09,599 --> 00:08:12,508
+their chats, and nothing to trip over.
+
+79
+00:08:12,509 --> 00:08:18,330
+For everyone, or just the people you
+choose. And new people can start there.
+
+80
+00:08:18,796 --> 00:08:20,600
+Agents can run as containers.
+
+81
+00:08:20,601 --> 00:08:24,022
+And quiet ones go to sleep
+to free the server's memory,
+
+82
+00:08:24,023 --> 00:08:26,076
+waking as soon as they're needed.
+
+83
+00:08:26,426 --> 00:08:28,723
+Agent files exported from here are signed.
+
+84
+00:08:28,724 --> 00:08:31,404
+Choose which decks' files
+your team may bring in.
+
+85
+00:08:31,754 --> 00:08:34,996
+Next: plans, limits and spend.
+
+86
+00:08:41,168 --> 00:08:44,601
+Usage and limits shows today at a glance:
+messages,
+
+87
+00:08:44,602 --> 00:08:47,497
+tokens, who's active,
+and what models cost.
+
+88
+00:08:47,847 --> 00:08:50,337
+Tomás has reached his
+plan's limit for today.
+
+89
+00:08:50,687 --> 00:08:56,324
+Model spend shows what runs cost,
+by person and by kind of run,
+
+90
+00:08:56,325 --> 00:08:59,277
+over a week, a month or all time.
+
+91
+00:08:59,627 --> 00:09:05,856
+Each plan has its daily limits.
+Give Premium 400 messages a day, and save.
+
+92
+00:09:07,737 --> 00:09:09,935
+Let people bring their own API keys:
+
+93
+00:09:09,936 --> 00:09:13,355
+their provider bills them,
+and their limits don't apply.
+
+94
+00:09:13,705 --> 00:09:17,886
+On Users,
+Reset today gives Tomás his day back.
+
+95
+00:09:22,445 --> 00:09:26,285
+Or give him a free reset,
+to spend himself when he runs out.
+
+96
+00:09:27,585 --> 00:09:31,851
+Or give everyone one,
+with a cap on how many anyone can hold.
+
+97
+00:09:37,365 --> 00:09:39,925
+Limits keep the deck's
+spend where you want it.
+
+98
+00:09:46,835 --> 00:09:50,624
+Recent activity lists what happened
+on the deck, newest first:
+
+99
+00:09:50,625 --> 00:09:53,804
+resets, agents started,
+and what you did for people.
+
+100
+00:09:54,154 --> 00:09:56,714
+Next: keeping in touch with your team.
+
+101
+00:10:03,435 --> 00:10:06,626
+Activity shows who's using Captain:
+active this week,
+
+102
+00:10:06,627 --> 00:10:10,119
+gone quiet, never started,
+and who you haven't written to.
+
+103
+00:10:10,469 --> 00:10:15,305
+Your own Gmail counts too: just the date
+and subject of the newest email each way.
+
+104
+00:10:15,655 --> 00:10:21,628
+Each row shows the days they typed and
+when you last wrote. Details has the rest.
+
+105
+00:10:24,965 --> 00:10:26,295
+Ahmed's gone quiet.
+
+106
+00:10:26,296 --> 00:10:29,937
+Ask him for feedback:
+it goes from your own mailbox,
+
+107
+00:10:29,938 --> 00:10:32,389
+so his reply comes straight to you.
+
+108
+00:10:40,105 --> 00:10:41,548
+Called someone instead?
+
+109
+00:10:41,549 --> 00:10:45,566
+Mark as written keeps it on the deck,
+where every admin sees it.
+
+110
+00:10:54,005 --> 00:10:56,394
+Next: archetypes for your team.
+
+111
+00:11:01,802 --> 00:11:05,207
+Archetypes are the ready-made
+agents your team picks from.
+
+112
+00:11:05,208 --> 00:11:08,202
+Let's give them some made
+for Northwind's own work.
+
+113
+00:11:08,552 --> 00:11:13,501
+Say who they're for, attach something
+about your work, and choose how many.
+
+114
+00:11:33,762 --> 00:11:37,610
+The model drafts a company group and
+an archetype for each kind of work.
+
+115
+00:11:37,611 --> 00:11:41,940
+Change anything here first: these names
+and descriptions shape what gets written.
+
+116
+00:11:42,290 --> 00:11:46,556
+Then each one's instructions are
+written on your team's reasoning model.
+
+117
+00:12:17,850 --> 00:12:20,239
+Publish, and it's there for everyone.
+
+118
+00:12:26,700 --> 00:12:31,564
+Here's what your team sees when they
+start a new agent: Northwind's own.
+
+119
+00:12:52,169 --> 00:12:57,204
+Your groups live under Company. Removing
+one takes it away for the whole team.
+
+120
+00:12:58,829 --> 00:13:01,730
+Edit one, and the change reaches everyone.
+
+121
+00:13:09,259 --> 00:13:14,379
+Forge from documents drafts archetypes
+for your own list the same way.
+
+122
+00:13:16,119 --> 00:13:19,703
+Next: Google and Microsoft for everyone.
+
+123
+00:13:25,769 --> 00:13:30,633
+Connections: what you set up for everyone,
+and what belongs to this deck.
+
+124
+00:13:31,159 --> 00:13:34,810
+For Google, make an OAuth
+client in Google Cloud Console,
+
+125
+00:13:34,811 --> 00:13:38,910
+give it this redirect address,
+and paste its ID and secret here.
+
+126
+00:13:39,260 --> 00:13:42,565
+Then choose what agents may do:
+read Gmail,
+
+127
+00:13:42,566 --> 00:13:45,716
+write drafts, send, and use the calendar.
+
+128
+00:13:45,717 --> 00:13:48,561
+Google marks some of these sensitive.
+
+129
+00:13:51,129 --> 00:13:54,372
+Now everyone connects their
+own account in one click.
+
+130
+00:14:08,359 --> 00:14:11,772
+Microsoft works the same way,
+with an app registration.
+
+131
+00:14:13,649 --> 00:14:16,294
+Next: the team's Telegram bot.
+
+132
+00:14:23,136 --> 00:14:27,906
+Telegram gives the whole team one bot.
+Here it's on and listening.
+
+133
+00:14:28,256 --> 00:14:32,025
+Approve each request yourself,
+or let them through automatically.
+
+134
+00:14:32,375 --> 00:14:35,302
+Maya asked for it with
+her Inbox Assistant.
+
+135
+00:14:35,303 --> 00:14:38,434
+Approve,
+and she can talk to it from Telegram.
+
+136
+00:14:39,175 --> 00:14:42,659
+With the inbox on, people can let
+their agents read their Telegram too.
+
+137
+00:14:43,009 --> 00:14:45,569
+To change bots, replace the token here.
+
+138
+00:14:46,005 --> 00:14:50,467
+WhatsApp Web is different: an unofficial
+client, against WhatsApp's terms.
+
+139
+00:14:50,468 --> 00:14:53,543
+Allow it if your team accepts that,
+or keep it off.
+
+140
+00:14:53,893 --> 00:14:57,050
+Next: shared tools and keys.
+
+141
+00:15:03,436 --> 00:15:06,055
+Everyone's MCP servers are their own.
+
+142
+00:15:06,056 --> 00:15:10,092
+Share one, and every agent on
+the deck can use its tools.
+
+143
+00:15:12,446 --> 00:15:15,717
+It's deck-wide now,
+and only admins can change it.
+
+144
+00:15:16,067 --> 00:15:22,156
+Only an admin can add a stdio server: it
+runs a command on the deck's own machine.
+
+145
+00:15:22,157 --> 00:15:25,795
+Name it, give the command,
+share it, and test it.
+
+146
+00:15:32,797 --> 00:15:34,877
+Team keys work the same way.
+
+147
+00:15:34,878 --> 00:15:39,709
+Share a Jev key, and everyone
+without a key of their own uses it.
+
+148
+00:15:41,607 --> 00:15:47,836
+And Soniox, for voice notes and speech.
+A member's own key always wins.
+
+149
+00:15:50,687 --> 00:15:54,015
+Next: Crew and custom tools for the team.
+
+150
+00:16:00,270 --> 00:16:02,572
+Crew runs coding agents for people.
+
+151
+00:16:02,573 --> 00:16:07,113
+Choose which ones, how many at once,
+and whether they get a terminal.
+
+152
+00:16:07,114 --> 00:16:09,812
+Their agents run commands on this server,
+
+153
+00:16:09,813 --> 00:16:12,643
+so approve only people
+you'd trust with it.
+
+154
+00:16:14,850 --> 00:16:19,743
+Custom tools are small programs Crew
+builds for agents. Turn them on.
+
+155
+00:16:19,744 --> 00:16:22,580
+Tools offered to everybody wait for you,
+
+156
+00:16:22,581 --> 00:16:26,199
+and on Linux every tool can
+be held to the sandbox.
+
+157
+00:16:27,810 --> 00:16:30,210
+Jonas offered his tool to everybody.
+
+158
+00:16:30,211 --> 00:16:33,613
+See what it does and what it needs,
+and approve it.
+
+159
+00:16:45,650 --> 00:16:47,783
+Next: the audit register.
+
+160
+00:16:55,303 --> 00:16:59,001
+Every tool call every agent on
+your deck makes lands here.
+
+161
+00:16:59,351 --> 00:17:01,796
+Each row is sealed to the one before it.
+
+162
+00:17:01,797 --> 00:17:05,221
+One check shows nothing was changed,
+added or taken out.
+
+163
+00:17:05,571 --> 00:17:11,226
+Filter by person, agent, tool or outcome:
+here's the one call that failed.
+
+164
+00:17:11,227 --> 00:17:14,360
+And export what you see as a spreadsheet.
+
+165
+00:17:20,741 --> 00:17:25,861
+Choose how long calls are kept. Every
+removal, check and export is recorded too.
+
+166
+00:17:26,211 --> 00:17:28,088
+Next: updating the deck.
+
+167
+00:17:35,803 --> 00:17:39,131
+Updates keeps the deck on the
+newest version of its branch.
+
+168
+00:17:41,203 --> 00:17:43,678
+Check, and it shows what's new.
+
+169
+00:17:46,413 --> 00:17:52,193
+Update now. It tries the new version
+first, so a broken one never goes live.
+
+170
+00:17:52,543 --> 00:17:56,980
+Everyone gets a countdown, then the
+agents stop and the deck restarts.
+
+171
+00:18:50,593 --> 00:18:52,040
+Back, on the new version.
+
+172
+00:18:52,041 --> 00:18:55,286
+If it hadn't come up,
+it would have gone back by itself.
+
+173
+00:18:55,636 --> 00:19:00,259
+Or let it look by itself: tell you,
+or install when no one's mid-turn.
+
+174
+00:19:00,609 --> 00:19:02,913
+That's the deck, end to end.
+
+175
+00:19:10,136 --> 00:19:14,439
+BotPort connects Flight Decks, so agents
+on one can work with agents on another.
+
+176
+00:19:14,440 --> 00:19:16,323
+This deck isn't on the network yet.
+
+177
+00:19:16,673 --> 00:19:19,463
+The hub's admin gives you a join code.
+
+178
+00:19:19,464 --> 00:19:25,193
+Paste it, and the address, name, key and
+secret fill in. Turn it on, and save.
+
+179
+00:19:25,543 --> 00:19:26,396
+Connected.
+
+180
+00:19:28,513 --> 00:19:33,366
+Choose what other decks may use:
+only the Research Assistant,
+
+181
+00:19:33,367 --> 00:19:36,708
+only from Lindqvist's deck, two at a time,
+
+182
+00:19:36,709 --> 00:19:40,289
+ten minutes at most,
+and no shell or scripts.
+
+183
+00:19:46,563 --> 00:19:49,956
+Network shows the other decks
+and the agents they share:
+
+184
+00:19:49,957 --> 00:19:51,896
+here, Lindqvist's Route Planner.
+
+185
+00:19:52,246 --> 00:19:55,526
+Activity counts the work done for others,
+and asked of them.
+
+186
+00:19:55,876 --> 00:19:58,812
+A remote request always
+runs in its own lane,
+
+187
+00:19:58,813 --> 00:20:02,532
+never sends email,
+and can't reach back into the network.
+
+188
+00:20:05,536 --> 00:20:09,163
+As an admin, the user view has
+a few things members don't.
+
+189
+00:20:09,513 --> 00:20:13,007
+Link a folder from the
+computer the deck runs on.
+
+190
+00:20:13,008 --> 00:20:17,286
+Its files stay where they are;
+your agents reach it by name,
+
+191
+00:20:17,287 --> 00:20:19,497
+read-only or able to change it.
+
+192
+00:20:31,113 --> 00:20:35,573
+Your own Crew uses this computer's
+logins for every coding agent,
+
+193
+00:20:35,574 --> 00:20:37,769
+and can work in any folder here.
+
+194
+00:20:42,953 --> 00:20:46,451
+And it can put an app that runs
+on the web, not just a page.
+
+195
+00:20:59,313 --> 00:21:05,369
+Captain Swarm is admin-only while it's
+tested: many attempts at a document,
+
+196
+00:21:05,370 --> 00:21:10,457
+a task or your habits, each measured,
+and only real gains kept.
+
+197
+00:21:10,458 --> 00:21:12,881
+The desktop app leaves it out.
+
+198
+00:21:14,903 --> 00:21:17,122
+That's the admin's side of Captain.

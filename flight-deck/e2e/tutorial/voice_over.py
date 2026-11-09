@@ -7,7 +7,14 @@ with none, every filmed clip that has a clip.mp4 and a beats.json. Each one's
 narration is the Narration column of its chapter's script.md
 (docs/tutorial/user/NN-*/ or docs/tutorial/admin/NN-*/), matched to beats.json by
 the beat's number. The originals are never touched: the voiced copy is
-.out/voiced/<clip>.mp4, with report.txt beside them.
+.out/voiced/<clip>.mp4, with report.txt beside them, and <clip>.lines.json:
+when each line is heard, for the captions make_streams.py writes.
+
+    python voice_over.py --lines [clip ...]
+
+only works out that timing again for clips already voiced, from the spoken
+lines kept in the cache (no Soniox call), and only where it gives the voiced
+file's exact length.
 
 Each line starts a moment after its beat. One that would run into the next
 line is sped up a little (at most MAX_TEMPO, pitch kept); if it still doesn't
@@ -97,11 +104,13 @@ def narration(script: Path) -> dict[str, str]:
     return lines
 
 
-async def speak(key: str, text: str, sem: asyncio.Semaphore) -> Path:
+async def speak(key: str, text: str, sem: asyncio.Semaphore, cached_only: bool = False) -> Path:
     name = hashlib.sha1(f"{VOICE}\n{text}".encode()).hexdigest()[:16]
     wav = CACHE / f"{name}.wav"
     if wav.exists():
         return wav
+    if cached_only:
+        raise LookupError(f"a line that was never spoken: {text[:60]!r} (voice the clip again)")
     async with sem:
         for attempt in range(6):
             try:
@@ -140,7 +149,16 @@ def beats_of(folder: Path) -> list[tuple[float, str]]:
     return out
 
 
-async def voice_clip(key: str, clip: str, sem: asyncio.Semaphore) -> str:
+def write_lines(clip: str, total: float, spans: list[tuple[float, float]], events: list[tuple[float, str]]) -> None:
+    """When each line is heard in the voiced clip, for captions (make_streams.py)."""
+    (VOICED / f"{clip}.lines.json").write_text(json.dumps({
+        "length": round(total, 3),
+        "lines": [{"start": round(s, 3), "end": round(e, 3), "text": text}
+                  for (s, e), (_at, text) in zip(spans, events)],
+    }, indent=1) + "\n")
+
+
+async def voice_clip(key: str, clip: str, sem: asyncio.Semaphore, lines_only: bool = False) -> str:
     folder = OUT / clip
     video = folder / "clip.mp4"
     script = script_for(clip)
@@ -152,13 +170,14 @@ async def voice_clip(key: str, clip: str, sem: asyncio.Semaphore) -> str:
     events = [(at, lines[rename(b)]) for at, b in beats if rename(b) in lines]
     if not events:
         return f"{clip}: skipped (no narration for its beats in {script.parent.name})"
-    wavs = await asyncio.gather(*(speak(key, text, sem) for _at, text in events))
+    wavs = await asyncio.gather(*(speak(key, text, sem, cached_only=lines_only) for _at, text in events))
     length = duration(video)
 
     # Lay the lines on the output's timeline. A line that still overruns the next
     # beat after speeding up holds the picture just before that beat (holds), so
     # the voice never drifts from what's on screen.
     placed: list[tuple[float, float, Path]] = []   # start, tempo, wav
+    spans: list[tuple[float, float]] = []          # when each line is heard
     holds: list[tuple[float, float]] = []          # (time in the original, seconds held)
     shift, end = 0.0, 0.0
     for i, ((at, _text), wav) in enumerate(zip(events, wavs)):
@@ -177,11 +196,20 @@ async def voice_clip(key: str, clip: str, sem: asyncio.Semaphore) -> str:
             tempo = 1.0
         placed.append((start, tempo, wav))
         end = start + d / tempo
+        spans.append((start, end))
     total = max(length + shift, end + 0.8)
     tail = total - (length + shift)
 
     VOICED.mkdir(parents=True, exist_ok=True)
     out = VOICED / f"{clip}.mp4"
+    if lines_only:
+        # The timing of a clip voiced earlier: only if the voiced file is the one this
+        # script and these lines make (same length), or captions would be off.
+        made = duration(out) if out.exists() else 0.0
+        if abs(made - total) > 0.15:
+            return f"{clip}: timing NOT written (voiced clip is {made:.1f}s, the script makes {total:.1f}s: voice it again)"
+        write_lines(clip, total, spans, events)
+        return f"{clip}: timing of {len(spans)} lines"
     cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(video)]
     parts = []
     for n, (start, tempo, wav) in enumerate(placed, start=1):
@@ -212,7 +240,8 @@ async def voice_clip(key: str, clip: str, sem: asyncio.Semaphore) -> str:
     if len(probe) < 2 or float(probe[0] or 0) > 0.5 or float(probe[1] or 0) < 1.0:
         out.unlink(missing_ok=True)
         raise RuntimeError(f"the voice track came out broken ({probe}); nothing written")
-    sped = sum(1 for _s, t, _w in placed if t > 1.0)
+    write_lines(clip, total, spans, events)
+    sped =sum(1 for _s, t, _w in placed if t > 1.0)
     held = sum(h for _t, h in holds)
     return (f"{clip}: {len(placed)} lines from {script.parent.name}, {length:.1f}s → {total:.1f}s"
             + (f", picture held {len(holds)}× ({held:.1f}s)" if holds else "")
@@ -225,7 +254,10 @@ async def main() -> None:
     if not key_file:
         sys.exit("SONIOX_KEY_FILE: a file holding the Soniox key")
     key = Path(key_file).read_text().strip()
-    clips = sys.argv[1:] or sorted(
+    args = sys.argv[1:]
+    lines_only = "--lines" in args
+    args = [a for a in args if a != "--lines"]
+    clips = args or sorted(
         p.name for p in OUT.iterdir()
         if p.is_dir() and (p / "clip.mp4").exists() and ((p / "beats.json").exists() or (p / "parts.txt").exists())
         and p.name != "voiced" and not SKIP.search(p.name))
@@ -234,11 +266,13 @@ async def main() -> None:
     report = []
     for clip in clips:
         try:
-            line = await voice_clip(key, clip, sem)
+            line = await voice_clip(key, clip, sem, lines_only)
         except Exception as exc:  # one clip failing doesn't stop the rest
             line = f"{clip}: FAILED ({type(exc).__name__}: {str(exc)[:200]})"
         print(line, flush=True)
         report.append(line)
+    if lines_only:
+        return  # the report is about voicing: leave it as it is
     # Merge into the report: a run for a few clips keeps the others' lines.
     path = VOICED / "report.txt"
     lines = {ln.split(":", 1)[0]: ln for ln in (path.read_text().splitlines() if path.exists() else []) if ln}

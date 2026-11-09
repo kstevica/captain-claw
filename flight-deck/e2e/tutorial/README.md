@@ -115,9 +115,10 @@ With the deck up, `node flight-deck/e2e/tutorial/record.cjs 03` records a scene 
 ## Voice-over
 
 `SONIOX_KEY_FILE=/path/outside/the/repo python voice_over.py [clip …]` speaks each script's **Narration** column with Soniox (`VOICE`, default Adrian) and lays it onto the clips.
-- **Timing:** each line comes in a moment after its beat in `beats.json`. A line that would run into the next one is sped up a little (at most 1.2×). If it still runs long, the next line waits for it, and the voice drifts behind the picture.
+- **Timing:** each line comes in a moment after its beat in `beats.json`. A line that would run into the next one is sped up a little (at most 1.2×). If it still runs long, the picture holds just before the next beat until the voice catches up, so the voice never drifts from the picture.
 - **Long narration:** when the voice outlasts the picture, the last frame is held.
-- **Output:** voiced copies in `.out/voiced/<clip>.mp4`, with `report.txt` (lines, speed-ups, drift). The originals are never touched.
+- **Output:** voiced copies in `.out/voiced/<clip>.mp4`, with `report.txt` (lines, speed-ups, holds) and `<clip>.lines.json` (when each line is heard, for the captions). The originals are never touched.
+- **`--lines`** works out `<clip>.lines.json` again for clips already voiced, from the cache, without Soniox. It writes nothing for a clip whose voiced file doesn't match its script; voice that one again.
 - **Caching:** spoken lines are kept in `.out/voiced/.tts/`, so a second run only speaks what changed.
 - **Soniox limits:** the account allows one speech request at a time, and the tool retries while Soniox is busy.
 
@@ -126,8 +127,10 @@ With the deck up, `node flight-deck/e2e/tutorial/record.cjs 03` records a scene 
 - **`make_montage.sh`** cuts the user video's Chapter 1 montage. **`make_montage.sh admin`** cuts the admin video's.
 - **`python make_streams.py [user|admin]`** joins the voiced clips in chapter order into `.out/streams/user.mp4` and `.out/streams/admin.mp4`.
   - Every clip is brought to one format first: 1920×1080 at 30 fps, phone takes centred.
-  - It writes each video's YouTube description, `.out/streams/<video>.txt`, with a chapter list timed from the files themselves.
+  - It writes what YouTube needs into `.out/streams/<video>.txt` and `docs/tutorial/youtube-<video>.txt`: title options, the description (chapters timed from the files themselves, links, hashtags) and the tags, checked against YouTube's limits. `YT_USER_URL` and `YT_ADMIN_URL` fill in each video's link to the other.
+  - It writes English captions, `<video>.srt` (same two places), from each clip's `.lines.json`: at most two lines of 42 characters, long lines cut at a sentence or clause. Upload them in YouTube Studio → Subtitles → Add language → Upload file → With timing.
   - A chapter filmed in several takes is one chapter.
+  - The videos are joined again only when a clip changed, so redoing the text and captions takes seconds.
 
 ## Writing a scene
 

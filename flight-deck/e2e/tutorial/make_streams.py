@@ -11,6 +11,9 @@ frame), AAC 48 kHz stereo, so the joined file plays straight through. Writes:
                                     (its chapter times come from the files themselves,
                                     then links and hashtags) and the tags; copied to
                                     docs/tutorial/youtube-<video>.txt
+    .out/streams/<video>.srt        English captions of the narration, timed from each
+                                    clip's .lines.json (voice_over.py); copied to
+                                    docs/tutorial/youtube-<video>.srt
 
 A chapter recorded in several takes (02 and 02b, 17 and 17b…) is one chapter,
 starting at its first take. Titles are the first line of each chapter's
@@ -19,6 +22,7 @@ synopsis.md. The voiced clips are left as they are.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -181,6 +185,72 @@ def stamp(seconds: float, long: bool) -> str:
     return f"{h}:{m:02d}:{sec:02d}" if long else f"{m}:{sec:02d}"
 
 
+# Captions: at most two lines of LINE characters on screen at once, as the usual
+# subtitle guidelines have it. A narration line that doesn't fit is cut in two, at
+# the end of a sentence nearest its middle, else at a comma or colon, else at a
+# space, and again until every piece fits; its time is shared out by length.
+LINE = 42
+
+
+def fits(text: str) -> bool:
+    return len(text) <= LINE or any(
+        ch == " " and i <= LINE and len(text) - i - 1 <= LINE for i, ch in enumerate(text))
+
+
+def pieces(text: str) -> list[str]:
+    if fits(text):
+        return [text]
+    for pattern in (r"(?<=[.!?…])\s+", r"(?<=[,;:])\s+", r"\s+"):
+        cuts = list(re.finditer(pattern, text))
+        if cuts:
+            cut = min(cuts, key=lambda m: abs(m.start() - len(text) / 2))
+            return pieces(text[:cut.start()]) + pieces(text[cut.end():])
+    return [text]  # one very long word
+
+
+def two_lines(text: str) -> str:
+    """Break where both lines fit, after a full stop or comma if there's one, else nearest the middle."""
+    if len(text) <= LINE or " " not in text:
+        return text
+    spaces = [i for i, ch in enumerate(text) if ch == " "]
+    fits = [i for i in spaces if i <= LINE and len(text) - i - 1 <= LINE] or spaces
+    after_mark = [i for i in fits if text[i - 1] in ".!?,;:"]
+    best = min(after_mark or fits, key=lambda i: abs(i - len(text) / 2))
+    return text[:best] + "\n" + text[best + 1:]
+
+
+def srt_time(seconds: float) -> str:
+    ms = round(seconds * 1000)
+    return f"{ms // 3_600_000:02d}:{ms // 60_000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def captions(parts: list[Path], offsets: list[float]) -> str | None:
+    """The whole video's narration as SRT, from each voiced clip's <clip>.lines.json."""
+    cues: list[tuple[float, float, str]] = []
+    missing = []
+    for part, offset in zip(parts, offsets):
+        timing = VOICED / f"{part.stem}.lines.json"
+        if not timing.exists():
+            missing.append(part.stem)
+            continue
+        for line in json.loads(timing.read_text())["lines"]:
+            at, chunks = line["start"], pieces(line["text"])
+            per_char = (line["end"] - line["start"]) / sum(len(c) for c in chunks)
+            for chunk in chunks:
+                cues.append((offset + at, offset + at + per_char * len(chunk), chunk))
+                at += per_char * len(chunk)
+    if missing:
+        print(f"  no captions: no timing for {', '.join(missing)} (python voice_over.py --lines)", flush=True)
+        return None
+    cues.sort()
+    out = []
+    for n, (start, end, text) in enumerate(cues, start=1):
+        if n < len(cues):
+            end = min(end, cues[n][0] - 0.001)  # never two cues on screen at once
+        out.append(f"{n}\n{srt_time(start)} --> {srt_time(end)}\n{two_lines(text)}\n")
+    return "\n".join(out)
+
+
 def normalize(src: Path, dst: Path) -> Path:
     if not dst.exists() or dst.stat().st_mtime < src.stat().st_mtime:
         # The voice ends with its last line: pad it with silence to exactly the picture's
@@ -209,11 +279,12 @@ def build(video: str) -> str:
         parts = list(pool.map(lambda c: normalize(c[2], work / c[2].name), clips))
 
     # Chapters: where each chapter's first take starts in the joined file.
-    t, chapters, seen = 0.0, [], set()
+    t, chapters, seen, offsets = 0.0, [], set(), []
     for (_key, folder, _path), part in zip(clips, parts):
         if folder not in seen:
             seen.add(folder)
             chapters.append((t, title_of(folder, video)))
+        offsets.append(t)
         t += duration(part)
     listing = work / "parts.txt"
     names = "".join(f"file '{p}'\n" for p in parts)
@@ -229,6 +300,10 @@ def build(video: str) -> str:
     text = youtube_text(video, chapters, total)
     (STREAMS / f"{video}.txt").write_text(text)
     (DOCS / f"youtube-{video}.txt").write_text(text)
+    srt = captions(parts, offsets)
+    if srt:
+        (STREAMS / f"{video}.srt").write_text(srt)
+        (DOCS / f"youtube-{video}.srt").write_text(srt)
     return f"{video}: {len(parts)} clips, {len(chapters)} chapters, {stamp(total, True)} → {out}"
 
 
