@@ -137,6 +137,11 @@ With the deck up, `node flight-deck/e2e/tutorial/record.cjs 03` records a scene 
   - a thumbnail per video (1280×720), with a screenshot cut from the joined video.
   - `check-*.png` show the banner as desktop, phone and TV crop it, and the profile picture in its circle.
   - Screenshots come only from demo-data regions: never a deck's "This machine" card, which shows the recording computer.
+- **`python x_posts.py`** writes `docs/tutorial/x-posts.md`: a post for X per clip of `.out/streams/<video>/`, and how to post them for reach.
+  - Each post is checked against X's 280 characters as X counts them (a link is 23; an emoji or a symbol like € is 2), with one or two hashtags.
+  - Clips too short to stand alone go as a reply under the one before.
+  - Each post's first reply links to that clip's minute of the full video, timed from `parts.txt`. `YT_USER_URL` and `YT_ADMIN_URL` fill in the links. Run it again after `make_streams.py` whenever a chapter changes.
+  - Captions per clip go to `.out/x/<clip>.srt`, for the video's Edit → captions on x.com.
 
 ## Writing a scene
 
