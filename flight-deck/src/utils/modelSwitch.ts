@@ -78,3 +78,12 @@ export function priceText(price: ModelChoice['price']): string {
   if (!price) return ''
   return `${usd(price.input)} in · ${usd(price.output)} out per 1M tokens`
 }
+
+/** The model now running, as the run menu's button and row name it. */
+export function modelNow(info: ModelSwitchInfo): { name: string; onDefault: boolean } {
+  const current = info.choices.find((c) => isModel(info.current, c.model)) ?? null
+  return {
+    name: current?.name || info.current || 'Model',
+    onDefault: current ? current.default : isModel(info.current, info.default),
+  }
+}
