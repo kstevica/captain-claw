@@ -156,6 +156,19 @@ html.light .crew-md a:hover { color: #5b21b6; }
 .crew-md blockquote { border-left-color: #8b5cf6; background: rgba(139,92,246,0.06); }
 html.light .crew-md blockquote { border-left-color: #8b5cf6; background: rgba(139,92,246,0.06); }
 .crew-md-table { margin: 0.75em 0; overflow-x: auto; }
+
+/* Team up: what a helper wrote, at the Team panel's small size. */
+.fd-file-markdown.team-md { font-size: 0.75rem; line-height: 1.6; }
+.team-md p { margin: 0.45em 0; }
+.team-md h1, .team-md h2 { font-size: 1.1em; margin: 0.9em 0 0.35em; padding-bottom: 0; border-bottom: none; }
+.team-md h3, .team-md h4 { font-size: 1.02em; margin: 0.8em 0 0.3em; }
+.team-md ul, .team-md ol { padding-left: 1.3em; }
+.team-md ul { list-style: disc; }
+.team-md ol { list-style: decimal; }
+.team-md li::marker { color: #71717a; }
+.team-md .crew-md-table { margin: 0.6em 0; }
+.team-md table { font-size: 0.95em; }
+.team-md th, .team-md td { padding: 0.35em 0.55em; vertical-align: top; }
 .crew-md-table table { margin: 0; overflow-wrap: normal; }
 .crew-md-table code { white-space: nowrap; }
 

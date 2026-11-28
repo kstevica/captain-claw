@@ -80,6 +80,10 @@ export interface ChatMessage {
   /** A Team up card (captain_claw/team_up.py): the team's id; `content` is
    *  its title. The card reads the live team from the team store. */
   team?: string
+  /** A follow-up sent to that team from the chat box (Send to team): what
+   *  was asked, and which follow-up of the team it is. */
+  teamFollowUp?: string
+  teamRound?: number
 }
 
 export interface TaskMark {
