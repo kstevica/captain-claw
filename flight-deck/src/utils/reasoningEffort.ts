@@ -87,3 +87,15 @@ export function effectiveLevel(pick: EffortPick, profile: ReasoningProfile): Rea
 export function sortLevels(levels: ReasoningLevel[]): ReasoningLevel[] {
   return [...levels].sort((a, b) => (a === 'on' ? 3.5 : ORDER.indexOf(a)) - (b === 'on' ? 3.5 : ORDER.indexOf(b)))
 }
+
+export const EFFORT_SHORT: Record<ReasoningLevel, string> = {
+  off: 'Off', minimal: 'Min', low: 'Low', medium: 'Med', high: 'High', xhigh: 'X-High', max: 'Max', on: 'On',
+}
+
+/** The pick as it applies to this model (a pick made for an earlier model
+ *  shows as what this one will run at), and the level it runs at. */
+export function effortNow(stored: EffortPick | undefined, profile: ReasoningProfile): { pick: EffortPick; running: ReasoningLevel } {
+  const raw = stored ?? 'auto'
+  const pick: EffortPick = raw === 'auto' ? 'auto' : clampLevel(raw, profile)
+  return { pick, running: effectiveLevel(pick, profile) }
+}

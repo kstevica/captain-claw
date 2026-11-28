@@ -52,9 +52,7 @@ import {
 } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { ChatGreeting, SkillInputDialog, SkillsDialog, SkillsMenu } from './AgentSkills'
-import { EffortMenu } from './EffortMenu'
-import { DriveMenu } from './DriveMenu'
-import { ModelMenu } from './ModelMenu'
+import { RunMenu } from './RunMenu'
 import { ChatFilesMenu } from './ChatFilesMenu'
 import { SaveLessonDialog, SuggestLessonDialog } from '../layout/LessonDraft'
 import { saidKey } from '../../services/agentLessons'
@@ -1409,25 +1407,12 @@ function ChatContent({
                 onMore={() => setSkillsDialog(true)}
                 compact={isMobile}
               />
-              {!shared && session.modelSwitch && (
-                <ModelMenu
-                  containerId={session.containerId}
-                  info={session.modelSwitch}
-                  disabled={!session.connected || closed}
-                  compact={isMobile}
-                />
-              )}
-              {!shared && session.reasoning && (
-                <EffortMenu
-                  agentId={session.containerId}
-                  profile={session.reasoning}
-                  disabled={!session.connected || closed}
-                  compact={isMobile}
-                />
-              )}
+              {/* The model, reasoning effort and Drive: one button, three submenus. */}
               {!shared && (
-                <DriveMenu
+                <RunMenu
                   agentId={session.containerId}
+                  modelSwitch={session.modelSwitch}
+                  reasoning={session.reasoning}
                   disabled={!session.connected || closed}
                   compact={isMobile}
                 />
