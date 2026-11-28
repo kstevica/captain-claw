@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import Markdown, { type Components } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import {
   AlertTriangle, ArrowLeft, Bookmark, Check, ChevronDown, ChevronRight, CircleDot, CircleStop, CornerDownRight,
   FileText, Globe, History, Info, Loader2, Megaphone, MessageCircleQuestion, MessageSquareText, PanelRightOpen,
@@ -7,11 +9,12 @@ import {
 import { useShallow } from 'zustand/react/shallow'
 import { useChatStore } from '../../../stores/chatStore'
 import {
-  LIVE_HELPER, LIVE_TEAM, channelName, currentTeam, fmtAgo, fmtElapsed, fmtTokens, helperTone, teamRuns,
-  transcriptKey, useTeamStore,
+  LIVE_HELPER, LIVE_TEAM, channelName, continuableTeam, currentTeam, fmtAgo, fmtElapsed, fmtTokens, helperTone,
+  teamRuns, transcriptKey, useTeamStore,
   type BoardEntry, type HelperState, type TeamHelper, type TeamRun, type TeamStep, type TranscriptItem,
 } from '../../../stores/teamStore'
 import { AgentPicture } from '../AgentPicture'
+import { untrustedUrlTransform } from '../../../utils/untrustedContent'
 import { FOCUS } from '../queue/QueueButton'
 
 // Team up (captain_claw/team_up.py) in the chat: the card in the transcript
@@ -20,6 +23,30 @@ import { FOCUS } from '../queue/QueueButton'
 // the person still talking to the agent in the composer next to it.
 
 // ── Small pieces ───────────────────────────────────────────────────────────
+
+/** react-markdown's props without its `node` (not a DOM attribute). */
+function domProps<T extends { node?: unknown }>(props: T): Omit<T, 'node'> {
+  const rest = { ...props }
+  delete rest.node
+  return rest
+}
+
+const TEAM_MD: Components = {
+  a: (props) => <a {...domProps(props)} target="_blank" rel="noreferrer" />,
+  // A wide table scrolls inside its card instead of widening the panel.
+  table: (props) => <div className="crew-md-table"><table {...domProps(props)} /></div>,
+}
+
+/** What a helper wrote, as markdown (tables too). Helpers read the web and
+ *  files, so their text is treated as someone else's: links open in a new
+ *  tab, and nothing in it makes this browser fetch anything. */
+const TeamMarkdown = memo(function TeamMarkdown({ text }: { text: string }) {
+  return (
+    <div className="fd-file-markdown crew-md team-md min-w-0">
+      <Markdown remarkPlugins={[remarkGfm]} urlTransform={untrustedUrlTransform} components={TEAM_MD}>{text}</Markdown>
+    </div>
+  )
+})
 
 function useNow(on: boolean, ms = 1000): number {
   const [now, setNow] = useState(() => Date.now())
@@ -342,6 +369,77 @@ export function TeamCard({ sessionKey, teamId, title, agentId, agentName }: {
 
 // ── The pill in the conversation bar ───────────────────────────────────────
 
+// ── Sending a finished team more work (Send to team) ───────────────────────
+
+/** The composer's second send button: shown while the Team panel shows a
+ *  finished team. What is written goes to that team, and the same helpers
+ *  take it on (team_up.continue_team). */
+export function SendToTeamButton({ sessionKey, onSend, disabled = false, variant = 'simple' }: {
+  sessionKey: string; onSend: () => void; disabled?: boolean; variant?: 'simple' | 'classic'
+}) {
+  const team = useTeamStore((s) => continuableTeam(s, sessionKey))
+  if (!team) return null
+  const sending = team.pending === 'continue'
+  const title = `Send to the team “${team.title}”: the same ${team.helpers.length} helpers continue (⌥Enter)`
+  return (
+    <button
+      onClick={onSend}
+      disabled={disabled || sending}
+      title={title}
+      aria-label={title}
+      data-send-to-team={team.id}
+      className={`flex shrink-0 items-center gap-1.5 border font-medium transition-colors ${FOCUS} ${
+        variant === 'simple' ? 'h-9 rounded-xl px-2.5 text-sm' : 'h-[38px] rounded-lg px-2.5 text-xs'} ${
+        'border-violet-500/50 bg-violet-500/10 text-violet-700 hover:bg-violet-500/20 dark:text-violet-200 disabled:border-zinc-700 disabled:bg-transparent disabled:text-zinc-500'}`}
+    >
+      {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Users className="h-4 w-4" />}
+      <span className={variant === 'simple' ? 'hidden sm:inline' : ''}>To team</span>
+    </button>
+  )
+}
+
+/** A follow-up sent to a team, where it was sent in the chat: what was
+ *  asked, and how that round is going. */
+export function TeamFollowUp({ sessionKey, teamId, title, text, round, agentName }: {
+  sessionKey: string; teamId: string; title: string; text: string; round: number; agentName: string
+}) {
+  const team = useTeamStore((s) => s.byKey[sessionKey]?.[teamId])
+  const openPanel = useTeamStore((s) => s.openPanel)
+  const current = !!team && team.rounds.length === round
+  const live = current && (team!.state === 'running' || team!.state === 'finishing')
+  const working = team ? team.helpers.filter((h) => LIVE_HELPER.includes(h.state)).length : 0
+  const status = !team ? 'This team is no longer in the history.'
+    : !current ? 'Done'
+    : team.state === 'finishing' ? `Handing the results to ${agentName}`
+    : live ? `${working} helper${working === 1 ? '' : 's'} working`
+    : team.state === 'done' ? `Done · results went to ${agentName}`
+    : teamNote(team, agentName) || TEAM_LOOK[team.state].label
+  return (
+    <div className="my-3 flex justify-end" data-team-follow-up={teamId}>
+      <div className="max-w-[85%] rounded-2xl rounded-br-md border border-violet-500/30 bg-violet-500/[0.07] px-4 py-3">
+        <div className="mb-1 flex min-w-0 items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-violet-700 dark:text-violet-300">
+          <Users className="h-3.5 w-3.5 shrink-0" />
+          <span className="shrink-0">To the team</span>
+          <span className="truncate font-medium normal-case tracking-normal text-zinc-400">· {team?.title || title}</span>
+        </div>
+        <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-zinc-200">{text}</p>
+        <div className="mt-2 flex items-center gap-2 text-[11px] text-zinc-500">
+          {live && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-violet-500" />}
+          <span className="min-w-0 truncate">{status}</span>
+          {team && (
+            <button
+              onClick={() => openPanel(sessionKey, teamId)}
+              className={`ml-auto flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 ${FOCUS}`}
+            >
+              <PanelRightOpen className="h-3 w-3" /> {live ? 'Watch' : 'Details'}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function TeamPill({ sessionKey, compact = false }: { sessionKey: string; compact?: boolean }) {
   const team = useTeamStore((s) => currentTeam(s.byKey[sessionKey]))
   const runs = useTeamStore(useShallow((s) => teamRuns(s.byKey[sessionKey])))
@@ -641,6 +739,24 @@ export function TeamPanel({ sessionKey, agentId, agentName, phone = false }: {
           <BoardView team={team} live={live} agentName={agentName} />
         ) : tab === 'helpers' ? (
           <div className="space-y-3 p-3">
+            {team.rounds.length > 0 && (() => {
+              const last = team.rounds[team.rounds.length - 1]
+              return (
+                <div className="rounded-xl border border-violet-500/25 bg-violet-500/[0.06] px-3 py-2.5" data-team-round={last.n}>
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-violet-700 dark:text-violet-300">
+                    <CornerDownRight className="h-3 w-3" />
+                    Follow-up {last.n} · from {last.by === 'person' ? 'you' : agentName}
+                    <span className="ml-auto font-normal text-zinc-500">{fmtAgo(last.at)}</span>
+                  </div>
+                  <p className="mt-1 line-clamp-4 whitespace-pre-wrap text-xs leading-relaxed text-zinc-300">{last.text}</p>
+                  {team.rounds.length > 1 && (
+                    <p className="mt-1 text-[10px] text-zinc-500">
+                      {team.rounds.length - 1} earlier follow-up{team.rounds.length > 2 ? 's' : ''} — each helper’s transcript has them all.
+                    </p>
+                  )}
+                </div>
+              )
+            })()}
             {team.helpers.map((h, i) => (
               <HelperCard key={h.id} team={team} helper={h} index={i} sessionKey={sessionKey}
                 agentId={agentId} agentName={agentName}
@@ -667,8 +783,57 @@ export function TeamPanel({ sessionKey, agentId, agentName, phone = false }: {
           : team.from_record ? <>Rebuilt from {agentName}’s record of this team. Each helper’s transcript is still here.</>
           : channelName(team.channel) && team.state === 'done' ? <>{agentName}’s reply went to {channelName(team.channel)} and is in this chat too.</>
           : <>Helpers changed nothing outside {agentName}; anything to send or book is up to {agentName}, with you.</>}
+        {['done', 'stopped', 'failed'].includes(team.state) && !phone && (
+          <p className="mt-1 flex items-center gap-1 text-violet-700 dark:text-violet-300" data-team-continue-hint>
+            <Users className="h-3 w-3 shrink-0" />
+            <span>More for this team? Write in the box and press <b className="font-semibold">To team</b> (⌥Enter): the same helpers continue.</span>
+          </p>
+        )}
       </div>
+      {/* On a phone the panel covers the chat box: its own, to send this team more. */}
+      {phone && ['done', 'stopped', 'failed'].includes(team.state) && (
+        <TeamContinueBox sessionKey={sessionKey} team={team} />
+      )}
     </aside>
+  )
+}
+
+function TeamContinueBox({ sessionKey, team }: { sessionKey: string; team: TeamRun }) {
+  const teamContinue = useChatStore((s) => s.teamContinue)
+  const [text, setText] = useState('')
+  const sending = team.pending === 'continue'
+  const send = () => {
+    if (!text.trim() || sending) return
+    teamContinue(sessionKey, team.id, text.trim())
+    setText('')
+  }
+  return (
+    <div className="flex items-end gap-2 border-t border-zinc-800 px-3 py-2.5" data-team-continue-box>
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        rows={1}
+        placeholder="More for this team…"
+        aria-label={`More work for the team ${team.title}`}
+        className="block max-h-28 min-h-[38px] min-w-0 flex-1 resize-none rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-base text-zinc-200 placeholder-zinc-600 focus:border-violet-500/50 focus:outline-none"
+        style={{ height: 'auto', overflow: 'hidden' }}
+        onInput={(e) => {
+          const el = e.currentTarget
+          el.style.height = 'auto'
+          el.style.height = Math.min(el.scrollHeight, 112) + 'px'
+        }}
+      />
+      <button
+        onClick={send}
+        disabled={!text.trim() || sending}
+        data-send-to-team={team.id}
+        aria-label={`Send to the team ${team.title}`}
+        className={`flex h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-violet-500/50 bg-violet-500/10 px-3 text-sm font-medium text-violet-700 hover:bg-violet-500/20 disabled:border-zinc-700 disabled:bg-transparent disabled:text-zinc-500 dark:text-violet-200 ${FOCUS}`}
+      >
+        {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Users className="h-4 w-4" />}
+        To team
+      </button>
+    </div>
   )
 }
 
@@ -776,10 +941,14 @@ function HelperCard({ team, helper: h, index, sessionKey, agentId, agentName, on
             {resultOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
             Result
           </button>
-          <div className={`mt-1 whitespace-pre-wrap rounded-lg bg-zinc-800/40 px-2.5 py-2 text-xs leading-relaxed text-zinc-300 ${
-            resultOpen ? 'max-h-[50vh] overflow-y-auto' : 'fd-fade-bottom line-clamp-4'
-          }`}>
-            {h.result}
+          <div
+            onClick={resultOpen ? undefined : () => setResultOpen(true)}
+            data-helper-result
+            className={`mt-1 rounded-lg bg-zinc-800/40 px-2.5 py-2 ${
+              resultOpen ? 'max-h-[60vh] overflow-y-auto' : 'fd-fade-bottom max-h-32 cursor-pointer overflow-hidden'
+            }`}
+          >
+            <TeamMarkdown text={h.result} />
           </div>
         </div>
       )}
@@ -927,7 +1096,7 @@ function TranscriptLine({ item, name, toneText }: { item: TranscriptItem; name: 
       {item.text && (
         <div className="rounded-lg bg-zinc-800/40 px-2.5 py-2">
           <div className={`mb-0.5 text-[10px] font-semibold uppercase tracking-wider ${toneText}`}>{name}</div>
-          <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-zinc-300">{item.text}</p>
+          <TeamMarkdown text={item.text} />
         </div>
       )}
       {(item.calls ?? []).map((c, i) => (
@@ -1010,13 +1179,12 @@ function BoardItem({ entry: e, answers, indexOf, agentName, since }: {
   const long = e.text.length > 280
   const when = <span className="font-mono text-[10px] tabular-nums text-zinc-600">{fmtElapsed(Math.max(0, e.t - since))}</span>
   const body = (
-    <p
+    <div
       onClick={() => long && setOpen((o) => !o)}
-      className={`mt-1 whitespace-pre-wrap text-xs leading-relaxed text-zinc-300 ${long ? 'cursor-pointer' : ''} ${
-        long && !open ? 'fd-fade-bottom line-clamp-4' : ''}`}
+      className={`mt-1 ${long ? 'cursor-pointer' : ''} ${long && !open ? 'fd-fade-bottom max-h-24 overflow-hidden' : ''}`}
     >
-      {e.text}
-    </p>
+      <TeamMarkdown text={e.text} />
+    </div>
   )
 
   if (e.kind === 'remember') {
@@ -1062,7 +1230,7 @@ function BoardItem({ entry: e, answers, indexOf, agentName, since }: {
                   <Author who={a.who} name={a.who_name} index={indexOf(a.who)} agentName={agentName} />
                   <span className="ml-auto font-mono text-[10px] tabular-nums text-zinc-600">{fmtElapsed(Math.max(0, a.t - since))}</span>
                 </div>
-                <p className="mt-0.5 whitespace-pre-wrap text-xs leading-relaxed text-zinc-300">{a.text}</p>
+                <div className="mt-0.5"><TeamMarkdown text={a.text} /></div>
               </div>
             ))}
           </div>
