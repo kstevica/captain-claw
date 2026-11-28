@@ -253,6 +253,7 @@ class Helper:
     usage: dict[str, int] = field(default_factory=dict)
     result: str = ""
     partial: str = ""  # a stopped or failed helper's work so far (partial_result)
+    round_start: int = 0  # where this round's own work starts in its session
     error: str = ""
     draft: str = ""
     tells: list[str] = field(default_factory=list)
@@ -324,6 +325,7 @@ class Team:
     learned_at: float = 0.0    # when post-turn learning ran over the team's work
     channel: str = "web"       # where the person talks to the lead: web, telegram or whatsapp
     reply_to: dict = field(default_factory=dict)  # telegram {chat_id, user_id} / whatsapp {waid}
+    rounds: list = field(default_factory=list)  # follow-ups sent to the team: {n, text, at, by}
 
     def used(self) -> int:
         return sum(h.tokens for h in self.helpers) + self.lead_tokens
@@ -368,6 +370,7 @@ class Team:
             "note": self.note,
             "lead_tokens": self.lead_tokens,
             "channel": self.channel,
+            "rounds": [dict(r) for r in self.rounds],
             "usd": self.usd(),
             "helpers": [h.snapshot(steps=steps) for h in self.helpers],
             "board": self.board.snapshot(),
@@ -820,17 +823,7 @@ async def start(team: Team, *, by: str = "person", from_tap: bool = False) -> st
             )
             session.messages = copy.deepcopy(base)
             await sm.save_session(session)
-            agent = await server._build_scoped_agent(
-                session, _helper_send(team, h), register_tools=False, warm_owner_caches=True)
-            if provider is not None:
-                try:
-                    agent.provider = copy.copy(provider)
-                except Exception:
-                    agent.provider = provider
-            agent._team_helper = (team.id, h.id)  # type: ignore[attr-defined]
-            agent._team_note_fn = (lambda t=team, hh=h: helper_note(t, hh))  # type: ignore[attr-defined]
-            agent._suppress_rephrase = True  # type: ignore[attr-defined]
-            h.agent = agent
+            await _attach_helper_agent(team, h, session, server, provider)
             h.session_id = session.id
             h.model = model
     except Exception as exc:  # noqa: BLE001 — nothing started: tell the lead, keep the card honest
@@ -844,12 +837,29 @@ async def start(team: Team, *, by: str = "person", from_tap: bool = False) -> st
     for h in team.helpers:
         h.state = "working"
         h.started_at = _now()
+        h.round_start = team.fork_len
         h.task = asyncio.create_task(_run_helper(team, h), name=f"team-{team.id}-{h.id}")
     team.watch = asyncio.create_task(_watch(team), name=f"team-{team.id}-watch")
     _emit_team(team, "started")
     _save_record(team)
     log.info("Team up: started", team=team.id, helpers=len(team.helpers), budget=team.budget, lane=team.lane)
     return ""
+
+
+async def _attach_helper_agent(team: Team, h: Helper, session: Any, server: Any, provider: Any) -> None:
+    """The helper's scoped agent on its own session (a copy of the lead's
+    provider, the team note, no rephrase)."""
+    agent = await server._build_scoped_agent(
+        session, _helper_send(team, h), register_tools=False, warm_owner_caches=True)
+    if provider is not None:
+        try:
+            agent.provider = copy.copy(provider)
+        except Exception:
+            agent.provider = provider
+    agent._team_helper = (team.id, h.id)  # type: ignore[attr-defined]
+    agent._team_note_fn = (lambda t=team, hh=h: helper_note(t, hh))  # type: ignore[attr-defined]
+    agent._suppress_rephrase = True  # type: ignore[attr-defined]
+    h.agent = agent
 
 
 def dismiss(team: Team) -> str:
@@ -859,6 +869,150 @@ def dismiss(team: Team) -> str:
     team.ended_at = _now()
     _clear_lead_note(team)
     _emit_team(team)
+    return ""
+
+
+# ── A follow-up for a finished team ──────────────────────────────────────
+
+FOLLOW_UP_CHARS = 4000
+
+
+def follow_up_note(team: Team, h: Helper, text: str) -> str:
+    """What one helper is given when the person sends the team more work."""
+    return (
+        "[Team up — a follow-up the user sent to the team, through the lead; not a message to split] "
+        f"The user read the team's results for '{team.title}' and wants more:\n\n«{text}»\n\n"
+        f"Your part is still: {h.goal}\n"
+        "Do what this asks of your part, building on your work above: don't redo what you already "
+        "found unless it asks you to. If it doesn't concern your part at all, reply in one line: "
+        "\"Nothing for my part.\" The board and the other helpers are there as before. When you're done, "
+        "reply with your result for this follow-up — complete and concrete, as before."
+    )
+
+
+def _team_from_record(lane: str, team_id: str) -> Team | None:
+    """A finished team rebuilt from its record on the lane's open session
+    (after a restart, or once it left memory), to take a follow-up."""
+    agent = _lane_agent(lane)
+    record = next((r for r in records_for_lane(lane) if r.get("id") == team_id), None)
+    if agent is None or record is None:
+        return None
+    helpers = []
+    for row in _helper_rows(record):
+        h = Helper(id=str(row.get("id") or ""), name=str(row.get("name") or "Helper"),
+                   goal=str(row.get("goal") or ""), produces=str(row.get("produces") or ""))
+        state = str(row.get("state") or "stopped")
+        h.state = "stopped" if state in _LIVE_HELPER else state
+        h.session_id = str(row.get("session_id") or "")
+        h.tokens = int(row.get("tokens") or 0)
+        h.usage = dict(row.get("usage") or {})
+        h.model = str(row.get("model") or "")
+        h.step_count = int(row.get("step_count") or 0)
+        h.tool_count = int(row.get("tool_count") or 0)
+        h.started_at = float(row.get("started_at") or 0)
+        h.ended_at = float(row.get("ended_at") or 0)
+        h.stopped_by = str(row.get("stopped_by") or "")
+        h.error = str(row.get("error") or "")
+        h.result = str(row.get("result") or "")
+        h.partial = str(row.get("partial") or "")
+        h.files = list(row.get("files") or [])
+        helpers.append(h)
+    state = str(record.get("state") or "done")
+    board = team_board.Board()
+    entries = [dict(e) for e in record.get("board") or [] if isinstance(e, dict) and e.get("id")]
+    board.entries = entries
+    board.next_id = max((int(e["id"]) for e in entries), default=0) + 1
+    team = Team(
+        id=team_id, title=str(record.get("title") or "Team"), lead=agent, lane=lane,
+        lead_session_id=str(getattr(getattr(agent, "session", None), "id", "") or ""),
+        helpers=helpers, mode=str(record.get("mode") or "ask"),
+        state="stopped" if state in ("proposed", "running", "finishing") else state,
+        created_at=float(record.get("created_at") or 0) or _now(),
+        started_at=float(record.get("started_at") or 0), ended_at=float(record.get("ended_at") or 0),
+        budget=int(record.get("budget") or 0), delivered=bool(record.get("delivered")),
+        note=str(record.get("note") or ""), board=board, lead_tokens=int(record.get("lead_tokens") or 0),
+        fork_len=int(record.get("fork_len") or 0), learned_at=float(record.get("learned_at") or 0),
+        channel=str(record.get("channel") or "web"),
+        rounds=[dict(r) for r in record.get("rounds") or [] if isinstance(r, dict)],
+    )
+    _TEAMS[team.id] = team
+    return team
+
+
+async def continue_team(lane: str, team_id: str, text: str, *, by: str = "person") -> str:
+    """Send a finished team more work: every helper takes *text* in its own
+    session, on its part, and the lead gets one more finishing turn with what
+    they found. "" or why not. A team only in its record (after a restart) is
+    rebuilt from it; a helper whose session is gone sits this one out."""
+    from captain_claw.session import get_session_manager
+
+    server = _SERVER
+    if server is None:
+        return "Team up works in the web chat, which isn't running here."
+    if read_settings()["mode"] == "off":
+        return "Team up is off for this agent. Turn it on in Flight Deck → Agent settings → Team up."
+    text = str(text or "").strip()[:FOLLOW_UP_CHARS]
+    if not text:
+        return "Write what the team should do next."
+    team_id = str(team_id or "").strip()
+    team = find(team_id) or _team_from_record(lane, team_id)
+    if team is None or team.lane != lane:
+        return "That team isn't here any more."
+    if team.state == "proposed":
+        return "That team hasn't started yet: tap Team up on its card first."
+    if team.state in ("running", "finishing"):
+        return "That team is still working: wait for its results, or stop it first."
+    if team.state == "dismissed":
+        return "That team was never started."
+    lead = team.lead if team.lead is not None else _lane_agent(lane)
+    team.lead = lead
+    other = active_for(lead)
+    if other is not None and other is not team:
+        return f"Another team of yours is working on '{other.title}': wait for it, or stop it first."
+    sm = get_session_manager()
+    provider = getattr(lead, "provider", None)
+    going: list[Helper] = []
+    for h in team.helpers:
+        session = getattr(h.agent, "session", None) if h.agent is not None else None
+        if session is None and h.session_id:
+            try:
+                session = await sm.load_session(h.session_id)
+            except Exception:
+                session = None
+        if session is None:
+            continue
+        try:
+            if h.agent is None or getattr(h.agent, "session", None) is not session:
+                await _attach_helper_agent(team, h, session, server, provider)
+        except Exception as exc:  # noqa: BLE001 — that helper sits this one out
+            log.warning("Team up: helper not rebuilt", team=team.id, helper=h.id, error=str(exc))
+            continue
+        h.round_start = len(getattr(session, "messages", None) or [])
+        going.append(h)
+    if not going:
+        return "That team's helpers are gone (their transcripts were removed), so it can't continue."
+    team.rounds.append({"n": len(team.rounds) + 1, "text": text, "at": _now(), "by": by})
+    team.state = "running"
+    team.started_at = _now()
+    team.ended_at = 0.0
+    team.delivered = False
+    team.note = f"follow-up from {'you' if by == 'person' else 'the agent'}"
+    team.channel, team.reply_to = "web", {}
+    lead._team_note_fn = (lambda t=team: lead_note(t))  # type: ignore[attr-defined]
+    for h in going:
+        h.state = "working"
+        h.result = h.partial = h.error = h.draft = ""
+        h.stopped_by = ""
+        h.wrap_up = False
+        h.started_at = _now()
+        h.ended_at = 0.0
+        _step(team, h, "note", f"Follow-up {len(team.rounds)}: {text[:160]}")
+        h.task = asyncio.create_task(_run_helper(team, h, follow_up_note(team, h, text)),
+                                     name=f"team-{team.id}-{h.id}-r{len(team.rounds)}")
+    team.watch = asyncio.create_task(_watch(team), name=f"team-{team.id}-watch-r{len(team.rounds)}")
+    _emit_team(team, "continued")
+    _save_record(team)
+    log.info("Team up: follow-up", team=team.id, helpers=len(going), round=len(team.rounds), lane=lane)
     return ""
 
 
@@ -1033,8 +1187,13 @@ def lead_note(team: Team) -> str:
                 "done without a team, do it yourself and don't propose it again.]")
     if team.state not in ("running", "finishing"):
         return ""
-    lines = [f"[Team now — your helpers are working in the background on '{team.title}'. The user sees "
-             "their progress in the Team panel. This note is live; don't recite it.]"]
+    if team.rounds:
+        asked = _cut(str(team.rounds[-1].get("text") or ""), 300)[0]
+        lines = [f"[Team now — your helpers are working on a follow-up the user sent to the team '{team.title}': "
+                 f"«{asked}». The user sees their progress in the Team panel. This note is live; don't recite it.]"]
+    else:
+        lines = [f"[Team now — your helpers are working in the background on '{team.title}'. The user sees "
+                 "their progress in the Team panel. This note is live; don't recite it.]"]
     for h in team.helpers:
         bits = [h.state]
         if h.state in _LIVE_HELPER:
@@ -1147,12 +1306,12 @@ def _check_budget(team: Team) -> None:
             _request_stop(team, h, by="budget")
 
 
-async def _run_helper(team: Team, h: Helper) -> None:
+async def _run_helper(team: Team, h: Helper, message: str = "") -> None:
     from captain_claw import mail_authority, msg_origin
     from captain_claw.session import get_session_manager
 
     agent = h.agent
-    brief = helper_brief(team, h)
+    brief = message or helper_brief(team, h)
     tok = mail_authority.bind(mail_authority.automated("fd_worker", "", "deny"))
     try:
         msg_origin.hint_turn_provenance(agent, channel="web", turn_origin="worker_task")
@@ -1190,7 +1349,7 @@ async def _run_helper(team: Team, h: Helper) -> None:
         if h.state in ("stopped", "failed") and not h.result:
             try:
                 h.partial = partial_result(getattr(getattr(agent, "session", None), "messages", None) or [],
-                                           team.fork_len)
+                                           h.round_start or team.fork_len)
             except Exception as exc:  # noqa: BLE001 — the work so far is a bonus
                 log.debug("Team up: work so far not read", helper=h.id, error=str(exc))
         if agent is not None and getattr(agent, "session", None) is not None:
@@ -1676,6 +1835,11 @@ def result_message(team: Team) -> str:
                "failed.")
         if stopped:
             how += " Some were stopped before they finished: use the work they had done."
+    if team.rounds:
+        asked = str(team.rounds[-1].get("text") or "")
+        how = (f"This round was a follow-up the user sent to the team (follow-up {len(team.rounds)}): «{asked}». "
+               "The earlier rounds' results are above in this conversation. " + how
+               + " Answer the follow-up; helpers that had nothing for their part said so.")
     head = (f"Team: {len(team.helpers)} helpers · {_duration(elapsed)} · {_k(team.used())} tokens"
             + (f" (budget {_k(team.budget)})" if team.budget > 0 else ""))
     lines = [
@@ -1866,7 +2030,7 @@ def _save_record(team: Team) -> None:
         "note": team.note, "created_at": team.created_at, "started_at": team.started_at,
         "ended_at": team.ended_at, "budget": team.budget, "used": team.used(),
         "lead_tokens": team.lead_tokens, "usd": team.usd(), "fork_len": team.fork_len,
-        "delivered": team.delivered, "learned_at": team.learned_at,
+        "delivered": team.delivered, "learned_at": team.learned_at, "rounds": [dict(r) for r in team.rounds],
         "helpers": [{"id": h.id, "name": h.name, "goal": h.goal, "produces": h.produces, "state": h.state,
                      "session_id": h.session_id, "tokens": h.tokens, "usage": dict(h.usage),
                      "model": h.model, "step_count": h.step_count, "tool_count": h.tool_count,
@@ -1962,6 +2126,7 @@ def record_snapshot(record: dict[str, Any], lane: str = "") -> dict[str, Any]:
         "note": "the agent restarted while the team worked" if cut else (record.get("note") or ""),
         "lead_tokens": int(record.get("lead_tokens") or 0), "usd": record.get("usd"),
         "helpers": helpers, "board": [dict(e) for e in record.get("board") or [] if isinstance(e, dict)],
+        "rounds": [dict(r) for r in record.get("rounds") or [] if isinstance(r, dict)],
         "from_record": True,
     }
 

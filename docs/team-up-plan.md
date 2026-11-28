@@ -677,3 +677,57 @@ way to remove one).
   finishing turn had both helpers' work so far (file contents they had read,
   their posts), the record kept it, and removing the run deleted its record
   and both helper sessions. The UI in the harness, dark, light and phone.
+
+## Markdown and Send to team (owner, 2026-11-28)
+
+**Markdown in the panel.**
+- Helper results, the helpers' own messages in a transcript, and board posts
+  and answers render as markdown (`TeamMarkdown`: react-markdown +
+  remark-gfm, `untrustedUrlTransform` as in Crew).
+- Links open in a new tab, and nothing in a helper's text makes the browser
+  fetch anything.
+- A table sits in `.crew-md-table`, so a wide one scrolls inside its card;
+  `.team-md` sizes it all for the panel.
+- Tool output, the brief and the live draft stay plain.
+
+**Send to team: more work for a finished team.**
+- **Where:** while the Team panel shows a finished team (done, stopped or
+  failed), the chat box gets a second button next to Send: **To team**, with
+  the people icon, or ⌥Enter. On a phone the panel covers the chat, so the
+  panel gets its own small box with the same button.
+- **What it sends:** the ws `team_action` `continue` with `text` calls
+  `team_up.continue_team(lane, id, text)`. Every helper gets
+  `follow_up_note()` in its own session, on its part: the text, "your part is
+  still …", build on your work above, and "Nothing for my part." when it
+  doesn't apply. The board carries on.
+- **Who:** the same helpers.
+  - In memory: their agents are reused.
+  - After a restart (or once the team left memory): `_team_from_record()`
+    rebuilds the team, and each helper's agent is rebuilt on its saved
+    session.
+  - A helper whose session is gone sits the follow-up out; if all are gone,
+    the follow-up is refused.
+- **The round:**
+  - The team gets `rounds` ({n, text, at, by}, kept in the snapshot and the
+    record) and runs again: note "follow-up from you", results to the web
+    chat.
+  - Each helper's `round_start` marks where this round's work starts, so a
+    stop hands over only this round's work so far.
+  - The lead's live note names the follow-up. The finishing turn says "This
+    round was a follow-up the user sent to the team (follow-up n): «…»".
+- **Refused:** a team not started yet, one still working, one never started,
+  another live team of the same lead, an empty text, Team up off.
+- **In the chat:** the `continued` frame adds a row where the follow-up was
+  sent, "To the team · title", with the text and how that round is going, and
+  a Watch / Details button. It is stored with the chat (`team_follow_up`,
+  `team_round`).
+- **In the panel:** the latest follow-up sits above the helpers, and the
+  footer of a finished team says how to send it more.
+- **Checked:**
+  - 5 new tests: same helpers, refusals, rebuilt from a record, a helper's
+    session gone, a stop during a follow-up.
+  - A real-stack run with a scripted model: through the ws action, then again
+    after a simulated restart. The helpers continued in their own sessions and
+    saw their round-1 work, and the finishing turn knew which follow-up it
+    was.
+  - The UI in the harness: dark, light and phone.

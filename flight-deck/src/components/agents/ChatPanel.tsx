@@ -63,8 +63,8 @@ import { useLessonInbox } from '../../stores/lessonInboxStore'
 import { isManagedAgent } from '../../utils/managedAgents'
 import { AttachmentChip } from './AttachmentChip'
 import { AgentPicture } from './AgentPicture'
-import { TeamCard, TeamPanel, TeamPill } from './team/TeamUp'
-import { useTeamStore } from '../../stores/teamStore'
+import { SendToTeamButton, TeamCard, TeamFollowUp, TeamPanel, TeamPill } from './team/TeamUp'
+import { continuableTeam, useTeamStore } from '../../stores/teamStore'
 import { ImageLightbox, MarkdownImage } from './ImageLightbox'
 import { appendAttachmentRefs, useFileAttachments, type AgentConn } from '../../hooks/useFileAttachments'
 import { useAgentSkills } from '../../hooks/useAgentSkills'
@@ -988,6 +988,12 @@ function ChatContent({
     clearAttachments()
   }
   const handleSend = () => submit(onSend)
+  // The Team panel shows a finished team: what is written can go to it instead.
+  const teamTarget = useTeamStore((s) => (shared ? null : continuableTeam(s, sessionKey)))
+  const teamContinue = useChatStore((s) => s.teamContinue)
+  const handleSendToTeam = () => {
+    if (teamTarget && session.connected) submit((content) => teamContinue(sessionKey, teamTarget.id, content))
+  }
 
   // Suggested next steps (the pills under the reply). The × hides them, and
   // the box's suggestion with them, until the next set arrives.
@@ -1008,6 +1014,12 @@ function ChatContent({
       return
     }
     if (e.key !== 'Enter') return
+    // Alt/Option+Enter: to the team the Team panel shows (when it can take more).
+    if (e.altKey && teamTarget && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault()
+      handleSendToTeam()
+      return
+    }
     // Cmd/Ctrl+Enter queues it, on any keyboard. Plain Enter sends — except
     // on an on-screen keyboard, where it starts a new line (as in any
     // messaging app).
@@ -1193,6 +1205,10 @@ function ChatContent({
             <PurchaseCard key={`pur-${grp.paymentId}`} id={grp.paymentId!} compact />
           ) : grp.kind === 'task' ? (
             <TaskCard key={`task-${grp.paymentId}`} id={grp.paymentId!} />
+          ) : grp.kind === 'team' && grp.items[0].teamFollowUp ? (
+            <TeamFollowUp key={`teamfu-${grp.items[0].id}`} sessionKey={sessionKey} teamId={grp.items[0].team!}
+              title={grp.items[0].content} text={grp.items[0].teamFollowUp} round={grp.items[0].teamRound ?? 0}
+              agentName={session.containerName} />
           ) : grp.kind === 'team' ? (
             <TeamCard key={`team-${grp.items[0].team}`} sessionKey={sessionKey} teamId={grp.items[0].team!}
               title={grp.items[0].content} agentId={session.containerId} agentName={session.containerName} />
@@ -1442,6 +1458,8 @@ function ChatContent({
                   Stop
                 </button>
               )}
+              <SendToTeamButton sessionKey={sessionKey} onSend={handleSendToTeam}
+                disabled={sendDisabled || !session.connected} variant="simple" />
               {/* Busy: shown once something is written — it waits for the agent. */}
               {(!session.busy || hasDraft) && (
                 <button
@@ -1510,6 +1528,8 @@ function ChatContent({
               Stop
             </button>
           )}
+          <SendToTeamButton sessionKey={sessionKey} onSend={handleSendToTeam}
+            disabled={sendDisabled || !session.connected} variant="classic" />
           {/* Busy: shown once something is written — it waits for the agent. */}
           {(!session.busy || hasDraft) && (
             <button
