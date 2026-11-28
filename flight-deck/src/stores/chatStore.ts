@@ -107,6 +107,7 @@ function logRowToMessage(r: LogRow): ChatMessage {
     ...(meta.jev ? { jev: true } : {}),
     ...(meta.note ? { note: String(meta.note) } : {}),
     ...(meta.team ? { team: String(meta.team) } : {}),
+    ...(meta.team_follow_up ? { teamFollowUp: String(meta.team_follow_up), teamRound: Number(meta.team_round) || 0 } : {}),
     ...(typeof meta.file_size === 'number' ? { fileSize: meta.file_size } : {}),
     // A system row stored before its kind was recorded: narration or not is
     // told by where it sits (markLegacyNarration).
@@ -516,6 +517,7 @@ async function _flushMessages() {
               ...(m.healed ? { healed: true, ...(m.healedFrom ? { agent_session: m.healedFrom } : {}) } : {}),
               ...(m.note ? { note: m.note } : {}),
               ...(m.team ? { team: m.team } : {}),
+              ...(m.teamFollowUp ? { team_follow_up: m.teamFollowUp, team_round: m.teamRound ?? 0 } : {}),
               ...(m.fileSize !== undefined ? { file_size: m.fileSize } : {}),
               // Any other system row says it is one, so a reload never takes
               // it for narration stored before the flag was kept.
@@ -2049,6 +2051,8 @@ interface ChatStore {
   teamAlone: (containerId: string, teamId: string) => void
   /** Ask the agent for one helper's transcript (the Team panel's Transcript). */
   teamTranscript: (containerId: string, teamId: string, helperId: string) => void
+  /** Send a finished team more work: the same helpers take it on. */
+  teamContinue: (containerId: string, teamId: string, text: string) => void
   setModel: (containerId: string, selector: string) => void
   /** The chat box's model picker: another model of the agent's provider for
    *  this conversation ("default" goes back to the configured one). */
@@ -3143,9 +3147,23 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     ws.on('team', (data) => {
       useTeamStore.getState().apply(key, data)
       const event = String(data.event || '')
-      if (event !== 'proposed' && event !== 'started') return
       const team = data.team as Record<string, unknown> | undefined
       const teamId = String(team?.id || data.team_id || '')
+      if (event === 'continued' && teamId) {
+        // A follow-up sent to a finished team: its own row where it was sent.
+        const rounds = Array.isArray(team?.rounds) ? (team!.rounds as Record<string, unknown>[]) : []
+        const last = rounds[rounds.length - 1]
+        const round = Number(last?.n) || rounds.length
+        const s = useChatStore.getState().sessions.get(key)
+        if (!s || s.messages.some((m) => m.team === teamId && m.teamRound === round)) return
+        addMessage(key, {
+          id: nextId(), role: 'system', content: String(team?.title || 'Team'),
+          timestamp: new Date().toISOString(), team: teamId,
+          teamFollowUp: String(last?.text || ''), teamRound: round,
+        })
+        return
+      }
+      if (event !== 'proposed' && event !== 'started') return
       if (!teamId) return
       const s = useChatStore.getState().sessions.get(key)
       if (!s || s.messages.some((m) => m.team === teamId)) return
@@ -3546,6 +3564,13 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     useTeamStore.getState().setPending(containerId, teamId, 'dismiss')
     session.ws.sendJSON({ type: 'team_action', team_id: teamId, action: 'dismiss' })
     get().sendMessage(containerId, 'Do it yourself — no team this time.')
+  },
+
+  teamContinue: (containerId, teamId, text) => {
+    const session = get().sessions.get(containerId)
+    if (!session || !text.trim()) return
+    useTeamStore.getState().setPending(containerId, teamId, 'continue')
+    session.ws.sendJSON({ type: 'team_action', team_id: teamId, action: 'continue', text })
   },
 
   teamTranscript: (containerId, teamId, helperId) => {

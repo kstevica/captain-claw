@@ -100,10 +100,19 @@ export interface TeamRun {
   from_record?: boolean
   /** Where the person talks to the agent for this team: web, telegram or whatsapp. */
   channel: string
+  /** Follow-ups the person sent the finished team (Send to team), oldest first. */
+  rounds: TeamRound[]
   /** Runtime only: the last refusal of a tap (shown on the card). */
   error?: string
   /** Runtime only: a tap sent and not answered yet. */
-  pending?: 'start' | 'dismiss' | 'stop' | 'remove' | ''
+  pending?: 'start' | 'dismiss' | 'stop' | 'remove' | 'continue' | ''
+}
+
+export interface TeamRound {
+  n: number
+  text: string
+  at: number
+  by: string
 }
 
 const STEPS_KEPT = 200
@@ -231,6 +240,9 @@ function toTeam(raw: Record<string, unknown>, prev?: TeamRun): TeamRun {
     lead_tokens: num(raw.lead_tokens),
     ...(raw.from_record ? { from_record: true } : {}),
     channel: str(raw.channel) || prev?.channel || 'web',
+    rounds: Array.isArray(raw.rounds)
+      ? (raw.rounds as Record<string, unknown>[]).map((r) => ({ n: num(r.n), text: str(r.text), at: num(r.at), by: str(r.by) }))
+      : prev?.rounds ?? [],
     // A tap is answered by the state it asked for (or by a refusal).
     pending: prev?.pending && prev.state === str(raw.state) ? prev.pending : '',
     error: prev?.state === str(raw.state) ? prev?.error : undefined,
@@ -306,6 +318,7 @@ export const useTeamStore = create<TeamStoreState>((set) => ({
     switch (event) {
       case 'proposed':
       case 'started':
+      case 'continued':
       case 'team':
       case 'snapshot': {
         const raw = frame.team as Record<string, unknown> | undefined
@@ -392,6 +405,14 @@ export const useTeamStore = create<TeamStoreState>((set) => ({
     return { byKey: { ...state.byKey, [key]: { ...state.byKey[key], [teamId]: { ...team, pending, error: undefined } } } }
   }),
 }))
+
+/** The team "Send to team" goes to: the one the open Team panel shows for
+ *  this chat, once it has finished (a working team can't take more yet). */
+export function continuableTeam(state: { panel: { key: string; teamId: string } | null; byKey: Record<string, Record<string, TeamRun>> }, key: string): TeamRun | null {
+  if (!state.panel || state.panel.key !== key) return null
+  const team = state.byKey[key]?.[state.panel.teamId]
+  return team && ['done', 'stopped', 'failed'].includes(team.state) ? team : null
+}
 
 /** Every run of this chat the person can open, newest first (not the
  *  offers they turned down). */

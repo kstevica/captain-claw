@@ -1322,3 +1322,123 @@ async def test_a_working_team_is_not_removed(monkeypatch):
     await _until(lambda: team.state == "stopped")
     assert await team_up.remove("A", team.id) == ""
 
+
+
+# ── A follow-up for a finished team ──────────────────────────────────────
+
+async def _done_team(server, monkeypatch, got=None):
+    import captain_claw.web.chat_handler as ch
+
+    async def fake_handle_chat(srv_, ws, content, **kw):
+        if got is not None:
+            got.append(content)
+        return True
+
+    monkeypatch.setattr(ch, "handle_chat", fake_handle_chat)
+    team, _ = await team_up.propose(server.agent, "Compare", _parts(2))
+    await team_up.start(team)
+    await _until(lambda: team.state == "done" and team.ended_at > 0)
+    return team
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_goes_to_the_same_helpers(server, monkeypatch):
+    got: list[str] = []
+    team = await _done_team(server, monkeypatch, got)
+    agents = [h.agent for h in team.helpers]
+    sessions = len(server.sm.created)
+    assert await team_up.continue_team("A", team.id, "Also check supplier D") == ""
+    assert team.state == "running" and team.rounds[-1]["text"] == "Also check supplier D"
+    assert team.note == "follow-up from you" and _events(server, "continued")
+    assert [h.agent for h in team.helpers] == agents and len(server.sm.created) == sessions  # same helpers
+    assert "follow-up the user sent" in team_up.lead_note(team)
+    await _until(lambda: team.state == "done" and team.ended_at > 0 and len(got) == 2)
+    for h in team.helpers:
+        assert "Also check supplier D" in h.agent.briefs[-1] and "Your part is still" in h.agent.briefs[-1]
+        assert h.result.startswith("Result for: [Team up — a follow-up")
+    assert "follow-up the user sent to the team (follow-up 1): «Also check supplier D»" in got[1]
+    record = server.agent.session.metadata["team_runs"][-1]
+    assert record["rounds"][0]["text"] == "Also check supplier D"
+    assert team_up.record_snapshot(record)["rounds"][0]["n"] == 1
+
+
+@pytest.mark.asyncio
+async def test_follow_up_refusals(server, monkeypatch, tmp_path):
+    team, _ = await team_up.propose(server.agent, "Compare", _parts(2))
+    assert "hasn't started" in await team_up.continue_team("A", team.id, "more")
+    team_up.dismiss(team)
+    assert "never started" in await team_up.continue_team("A", team.id, "more")
+    assert "isn't here" in await team_up.continue_team("A", "nope", "more")
+    team2 = await _done_team(server, monkeypatch)
+    assert "Write what" in await team_up.continue_team("A", team2.id, "   ")
+    assert "isn't here" in await team_up.continue_team("B", team2.id, "more")
+    (tmp_path / team_up.SETTINGS_FILENAME).write_text('{"mode": "off"}')
+    assert "off" in await team_up.continue_team("A", team2.id, "more")
+    (tmp_path / team_up.SETTINGS_FILENAME).write_text('{"mode": "ask"}')
+    team3, _ = await team_up.propose(server.agent, "Other", _parts(2))  # a live (proposed) team of the lead
+    assert "Another team of yours" in await team_up.continue_team("A", team2.id, "more")
+    team_up.dismiss(team3)
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_after_a_restart_rebuilds_the_team_from_its_record(server, monkeypatch):
+    got: list[str] = []
+    team = await _done_team(server, monkeypatch, got)
+    team_id, names = team.id, [h.name for h in team.helpers]
+    for h in team.helpers:  # what a helper had done stays in its saved session
+        h.agent.session.messages.append({"role": "assistant", "content": f"{h.name} found X"})
+    team_up._TEAMS.clear()  # a restart
+    built = len(server.helpers)
+    assert await team_up.continue_team("A", team_id, "Now the delivery terms") == ""
+    rebuilt = team_up.find(team_id)
+    assert rebuilt is not None and rebuilt is not team and [h.name for h in rebuilt.helpers] == names
+    assert len(server.helpers) == built + 2  # new agents on the same sessions
+    assert all(h.agent.session.id == h.session_id for h in rebuilt.helpers)
+    await _until(lambda: rebuilt.state == "done" and rebuilt.ended_at > 0 and len(got) == 2)
+    assert "Now the delivery terms" in got[1]
+    assert len([r for r in server.agent.session.metadata["team_runs"] if r["id"] == team_id]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_helper_whose_session_is_gone_sits_the_follow_up_out(server, monkeypatch):
+    team = await _done_team(server, monkeypatch)
+    gone = team.helpers[1]
+    server.sm.created = [s for s in server.sm.created if s.id != gone.session_id]
+    team_up._TEAMS.clear()
+    assert await team_up.continue_team("A", team.id, "More") == ""
+    rebuilt = team_up.find(team.id)
+    assert [h.state for h in rebuilt.helpers] == ["working", "done"]
+    await _until(lambda: rebuilt.state == "done" and rebuilt.ended_at > 0)
+    server.sm.created = []
+    team_up._TEAMS.clear()
+    assert "helpers are gone" in await team_up.continue_team("A", team.id, "More")
+
+
+@pytest.mark.asyncio
+async def test_a_stop_during_a_follow_up_hands_over_only_that_rounds_work(monkeypatch):
+    srv = FakeServer(helper_kwargs={"Prices": {"work": True}, "Reviews": {"work": True}})
+    sm = FakeSM()
+    import captain_claw.session as session_mod
+    import captain_claw.web.chat_handler as ch
+
+    monkeypatch.setattr(session_mod, "get_session_manager", lambda: sm)
+    got: list[str] = []
+
+    async def fake_handle_chat(srv_, ws, content, **kw):
+        got.append(content)
+        return True
+
+    monkeypatch.setattr(ch, "handle_chat", fake_handle_chat)
+    team_up.bind_server(srv)
+    team, _ = await team_up.propose(srv.agent, "Compare", _parts(2))
+    await team_up.start(team)
+    await _until(lambda: team.state == "done" and team.ended_at > 0)
+    for a in srv.helpers:
+        a._hang = True
+        a.session.messages.append({"role": "assistant", "content": "ROUND ONE NOTE"})
+    assert await team_up.continue_team("A", team.id, "Check the warranty too") == ""
+    await _until(lambda: all(h.step_count >= 4 for h in team.helpers))
+    team_up.stop(team, "", by="you")
+    await _until(lambda: team.state == "stopped" and team.ended_at > 0 and len(got) == 2)
+    assert all(h.partial and "ROUND ONE NOTE" not in h.partial and "A costs 10" in h.partial for h in team.helpers)
+    assert "The user stopped the team" in got[1] and "Check the warranty too" in got[1]
