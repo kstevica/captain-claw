@@ -297,8 +297,8 @@ class WebFetchToolConfig(BaseModel):
 class WebSearchToolConfig(BaseModel):
     """Web search tool configuration.
 
-    Supported providers: 'brave' (default), 'tavily', 'youcom', 'keenable'
-    (Keenable works without a key; keenable_api_key is optional).
+    Supported providers: 'brave' (default), 'tavily', 'youcom', 'keenable',
+    'tapline' (Keenable works without a key; keenable_api_key is optional).
     """
 
     provider: str = "brave"
@@ -306,6 +306,7 @@ class WebSearchToolConfig(BaseModel):
     tavily_api_key: str = ""
     youcom_api_key: str = ""
     keenable_api_key: str = ""
+    tapline_api_key: str = ""
     base_url: str = "https://api.search.brave.com/res/v1/web/search"
     max_results: int = 10        # results when a call names no count (never below 10)
     max_results_cap: int = 50    # most one call may ask for (Brave pages past its 20; Tavily stops at 20)
@@ -315,7 +316,7 @@ class WebSearchToolConfig(BaseModel):
     # Enriched search — passages from the pages that match the query. The agent
     # asks per call (enrich=true); `enrich: true` here makes it every search.
     enrich: bool = False
-    enrich_pages: int = 5        # top results whose pages are read (Brave/Keenable)
+    enrich_pages: int = 5        # top results whose pages are read (Brave/Keenable/Tapline)
     enrich_chars: int = 2000     # page text kept per enriched result
     enrich_timeout: int = 8      # seconds for one page read (when read here)
     # Brave enrich goes through its LLM Context endpoint (same key, same price

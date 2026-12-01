@@ -1,4 +1,4 @@
-"""Web search tool powered by Brave Search API, Tavily, You.com, or Keenable.
+"""Web search tool powered by Brave Search API, Tavily, You.com, Keenable, or Tapline.
 
 Every engine's answer is turned into one result shape (:class:`_Hit`) and
 rendered once, so the cap, the enrichment and the output budget behave the
@@ -7,15 +7,17 @@ same whichever engine is configured.
 * **Cap** — one call may ask for up to ``tools.web_search.max_results_cap``
   results (50 by default; 10 when the call names no count — never fewer, so the
   ``max_results: 5`` older agent configs carry doesn't hold them back). Brave
-  serves 20 per request, so a bigger ask pages through it; Tavily stops at 20
-  (the result says so); You.com and Keenable take the count directly.
+  serves 20 per request, so a bigger ask pages through it (Tapline too, by its
+  cursor); Tavily stops at 20 (the result says so); You.com and Keenable take
+  the count directly.
 * **Enriched by default** — at no extra cost every result carries what the
   engine already sent beyond the one snippet: Brave's extra excerpts (all five
   it gives), all of You.com's snippets, the site and the publish date.
 * **enrich=true** — passages from the pages themselves that match the query:
   Brave's LLM Context endpoint (same key, many chunks per page), Tavily's
-  advanced depth, You.com's highlights. Keenable — and Brave when LLM Context
-  fails — get the top pages read here (public addresses only, short timeout).
+  advanced depth, You.com's highlights. Keenable, Tapline — and Brave when LLM
+  Context fails — get the top pages read here (public addresses only, short
+  timeout).
 * **Through the person's Chrome** — under Flight Deck, when the agent's owner
   turned it on (Profile → Web searches: Google, Bing, DuckDuckGo, Yahoo or
   Qwant) and allowed it in Captain for Chrome, the search runs in a background
@@ -63,6 +65,9 @@ _BRAVE_PAGE = 20          # most results Brave returns for one request
 _BRAVE_MAX_OFFSET = 9     # Brave's last page index
 _TAVILY_MAX = 20          # Tavily's max_results ceiling
 _YOUCOM_MAX = 50          # You.com allows 100, but only 50 with highlights
+_TAPLINE_URL = "https://api.tapline.sh/v1/brave-search/search"
+_TAPLINE_PAGES = 6        # Brave pages (20 results each) Tapline serves per query
+_TAPLINE_LANGS = frozenset({"en", "de", "es", "fr", "it", "ja", "pt", "zh"})
 _RETRY_DELAY = 1.1        # seconds before the one retry after HTTP 429
 _MIN_DEFAULT_COUNT = 10   # older agent configs say max_results: 5 — ignored
 _BRAVE_CONTEXT_URL = "https://api.search.brave.com/res/v1/llm/context"
@@ -71,6 +76,7 @@ _BRAVE_CONTEXT_URL = "https://api.search.brave.com/res/v1/llm/context"
 _CONTEXT_NOT_IN_PLAN: set[str] = set()
 
 _FRESHNESS_WORDS = {"pd": "day", "pw": "week", "pm": "month", "py": "year"}
+_TAPLINE_FRESHNESS = {"pd": "past_day", "pw": "past_week", "pm": "past_month", "py": "past_year"}
 
 # Output budget: the whole search is ONE tool result, so it has to fit the
 # agent's context next to everything else (same sizing as web_fetch).
@@ -80,7 +86,7 @@ _EXTRA_CHARS = 300
 _EXTRA_SHOWN = 5          # all of Brave's extra excerpts (its own maximum)
 _PASSAGE_CHARS = 600
 
-# Page reading for enrich=true (Brave, Keenable).
+# Page reading for enrich=true (Brave, Keenable, Tapline).
 _PAGE_MAX_BYTES = 1_500_000
 _MIN_LINE_CHARS = 40      # shorter lines are menus, buttons, bylines
 
@@ -259,7 +265,7 @@ def _focused_passages(text: str, query: str, budget: int, title: str = "") -> li
 
 
 class WebSearchTool(Tool):
-    """Search the web using Brave Search API, Tavily, You.com, or Keenable."""
+    """Search the web using Brave Search API, Tavily, You.com, Keenable, or Tapline."""
 
     name = "web_search"
     # A search in the person's Chrome loads result pages in a real browser,
@@ -378,6 +384,7 @@ class WebSearchTool(Tool):
             "tavily": ("Tavily", self._tavily),
             "youcom": ("You.com", self._youcom),
             "keenable": ("Keenable", self._keenable),
+            "tapline": ("Tapline", self._tapline),
         }
         if provider not in engines:
             return ToolResult(success=False, error=f"Unsupported web_search provider: {provider}")
@@ -412,7 +419,7 @@ class WebSearchTool(Tool):
                 notes.insert(0, f"Searched with {engine}: {chrome_note}")
 
         hits = self._dedupe(hits)
-        if want_enrich and provider in {"brave", "keenable", "chrome"} and hits:
+        if want_enrich and provider in {"brave", "keenable", "tapline", "chrome"} and hits:
             # Brave's own page extraction first (one request, gets pages that
             # turn plain HTTP clients away); reading the pages here is the net.
             by_brave = provider == "brave" and await self._brave_context(
@@ -757,6 +764,68 @@ class WebSearchTool(Tool):
             ))
         return hits, []
 
+    async def _tapline(self, q: str, cfg: Any, *, n: int, page: int, country: str,
+                       search_lang: str, freshness: str, safesearch: str,
+                       enrich: bool) -> tuple[list[_Hit], list[str]]:
+        """Brave results through Tapline (https://tapline.sh). Pages of 20
+        come one after another by cursor, so offset and counts past 20 read on."""
+        api_key = (
+            str(getattr(cfg, "tapline_api_key", "") or "").strip()
+            or str(os.environ.get("TAPLINE_API_KEY", "")).strip()
+        )
+        if not api_key:
+            raise _MissingKey(
+                "Missing Tapline API key. Set tools.web_search.tapline_api_key in config "
+                "or TAPLINE_API_KEY environment variable."
+            )
+        safe_value = (safesearch or str(getattr(cfg, "safesearch", "moderate") or "moderate")).lower()
+        if safe_value not in {"off", "moderate", "strict"}:
+            safe_value = "moderate"
+        params: dict[str, Any] = {"query": q, "safe_search": safe_value}
+        if country.upper() in _BRAVE_COUNTRIES - {"ALL"}:
+            params["country"] = country.lower()
+        if search_lang.lower() in _TAPLINE_LANGS:
+            params["search_language"] = search_lang.lower()
+        if freshness.lower() in _TAPLINE_FRESHNESS:
+            params["freshness"] = _TAPLINE_FRESHNESS[freshness.lower()]
+        headers = {"Accept": "application/json", "X-API-Key": api_key}
+        timeout = float(getattr(cfg, "timeout", 20) or 20)
+
+        start = page * n
+        results: list[dict] = []
+        notes: list[str] = []
+        cursor = ""
+        for i in range(_TAPLINE_PAGES):
+            try:
+                payload = await self._get_json(
+                    _TAPLINE_URL, params={**params, "cursor": cursor} if cursor else params,
+                    headers=headers, timeout=timeout,
+                )
+            except httpx.HTTPStatusError as e:
+                if i == 0:
+                    raise
+                notes.append(f"Tapline stopped after {len(results)} results ({self._http_detail(e)}).")
+                break
+            page_results = payload.get("results") if isinstance(payload, dict) else None
+            results.extend(r for r in page_results or [] if isinstance(r, dict) and r.get("url"))
+            pagination = payload.get("pagination") if isinstance(payload, dict) else None
+            cursor = str((pagination or {}).get("next_cursor") or "")
+            if len(results) >= start + n or not cursor:
+                break
+        return [self._tapline_hit(r) for r in results[start:start + n]], notes
+
+    def _tapline_hit(self, item: dict) -> _Hit:
+        url = str(item.get("url", "") or "").strip()
+        source = item.get("source") if isinstance(item.get("source"), dict) else {}
+        site = item.get("site") if isinstance(item.get("site"), dict) else {}
+        return _Hit(
+            title=self._clean_text(str(item.get("title", "") or "Untitled"), max_chars=180),
+            url=url,
+            snippet=self._clean_text(str(item.get("description", "") or "")),
+            site=str(source.get("name") or site.get("hostname") or _host(url)).strip(),
+            date=str(item.get("age_label") or item.get("published_at") or "").strip(),
+        )
+
     async def _youcom(self, q: str, cfg: Any, *, n: int, page: int, country: str,
                       search_lang: str, freshness: str, safesearch: str,
                       enrich: bool) -> tuple[list[_Hit], list[str]]:
@@ -861,7 +930,7 @@ class WebSearchTool(Tool):
             detail = f"{detail}: {self._clean_text(body, max_chars=300)}"
         return detail
 
-    # ── enrichment: read the top pages (Brave, Keenable) ────────────
+    # ── enrichment: read the top pages (Brave, Keenable, Tapline) ───
 
     def _page_client(self) -> httpx.AsyncClient:
         """Public addresses only: a search result must never become a way
