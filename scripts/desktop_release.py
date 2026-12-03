@@ -32,6 +32,7 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -59,6 +60,17 @@ UV_ASSETS = {
     "linux-arm64": "uv-aarch64-unknown-linux-gnu.tar.gz",
 }
 PYTHON = "3.11"
+# The platforms the app is built for (uv's names), each with the oldest macOS it should
+# install on. Every package in the lock needs a wheel for each: one uv would build from
+# source fails on a machine without Rust or a compiler, which is most of them (#829:
+# cryptography 49 dropped its Intel Mac wheels).
+WHEEL_PLATFORMS = {
+    # macOS 12 on both: older ones already lack wheels (0.9.3's scikit-learn on Apple
+    # Silicon, its greenlet and opencv on Intel).
+    "Mac (Apple Silicon)": ("aarch64-apple-darwin", "12.0"),
+    "Mac (Intel)": ("x86_64-apple-darwin", "12.0"),
+    "Windows (x64)": ("x86_64-pc-windows-msvc", None),
+}
 # What the app's shell must understand to install this release (desktop/runtime.js
 # SHELL_PROTOCOL). Raise both together when the manifest changes in a way an older
 # app can't follow; that app then asks its user to download the new one.
@@ -131,6 +143,28 @@ def compile_lock(uv: str, wheel: Path, python: str, dest: Path) -> None:
     dest.write_text(
         f"# Captain Claw {wheel_version(wheel)}: the desktop app's dependencies (scripts/desktop_release.py)\n" + text
     )
+
+
+def check_wheels(uv: str, lock: Path, python: str) -> None:
+    """Stops the release when a package in *lock* has no wheel for a platform the app ships on."""
+    print("Checking every package has a wheel for each platform the app ships on...")
+    for name, (target, macos) in WHEEL_PLATFORMS.items():
+        env = dict(os.environ)
+        if macos:
+            env["MACOSX_DEPLOYMENT_TARGET"] = macos
+        done = subprocess.run(  # noqa: S603
+            [uv, "pip", "compile", str(lock), "--python-platform", target, "--python-version", python,
+             "--only-binary", ":all:", "--no-deps", "--no-config", "--quiet"],
+            cwd=ROOT, capture_output=True, text=True, env=env,
+        )
+        if done.returncode:
+            oldest = f" {macos} or newer" if macos else ""
+            sys.exit(
+                f"{name}{oldest} would build a package from source, which fails without a compiler:\n"
+                f"{done.stderr.strip()}\n"
+                "Cap that package for the platform in pyproject.toml, as bcrypt and cryptography are for Intel Macs."
+            )
+        print(f"  {name}: ok")
 
 
 def fetch_text(url: str, attempts: int = 5) -> str:
@@ -220,6 +254,7 @@ def main() -> None:
 
     lock = out / f"desktop-lock-{version}.txt"
     compile_lock(uv, shipped_wheel, args.python, lock)
+    check_wheels(uv, lock, args.python)
 
     base = args.base_url or f"https://github.com/{REPO}/releases/download/v{version}/"
     if not base.endswith("/"):
