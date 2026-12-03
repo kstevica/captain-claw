@@ -1,0 +1,311 @@
+"""Serving decks: one closed agent per end user (the deck side).
+
+docs/serving-closed-agents-plan.md. The agent side is captain_claw/serving.py:
+a served process reads its agent from a read-only template folder
+(``CLAW_TEMPLATE_DIR``) and keeps everything of its user's in a private home
+(``HOME``). This module is what the deck adds around it:
+
+* ``FD_SERVING=1`` makes a deck a serving deck. It runs only these processes,
+  needs sign-in, and refuses the routes and features a normal deck has
+  (:func:`route_refused`).
+* Templates live at ``<FD_DATA_DIR>/templates/<agent>/<version>/``, read-only;
+  ``templates/<agent>/current`` names the version new processes start from.
+  (Installing and promoting them is P7; until then they are placed by hand.)
+* Each end user is a deck user of their own: no password, never signed in,
+  made by the external system through its agent link (serving_routes.py).
+  Their home is ``<FD_DATA_DIR>/homes/<agent>/<hash>/``.
+* Their process is a process-registry entry with ``owner`` = that user — so
+  every credential route (``_find_agent_by_auth``) answers for the user, never
+  for the agent's manager — and ``manager`` / ``template`` beside it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+from typing import Any
+
+SERVING_ENV = "FD_SERVING"
+
+# A served agent's name: a template folder (the deck's agent slugs).
+_AGENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+EXTERNAL_ID_MAX = 200
+NAME_MAX = 80
+EMAIL_DOMAIN = "serving.invalid"   # .invalid never resolves: no mail reaches it
+SLUG_PREFIX = "srv-"
+
+NOT_SERVING = "Not a serving deck."
+REFUSED = "Not available on a serving deck."
+
+
+def active() -> bool:
+    return (os.environ.get(SERVING_ENV) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+# ── What a serving deck runs ─────────────────────────────────────────
+
+# The deck's own background work, off on a serving deck through the switches
+# it already has (read when each loop would start). Loops with no switch are
+# skipped in the lifespan (server.py, ``serving_deck.active()``).
+_FORCED_ENV = {
+    "FD_SCHEDULER_DISABLED": "true",
+    "FD_CONSCIOUSNESS_DISABLED": "true",
+    "FD_EVENTS_DISABLED": "true",
+    "FD_BEINGS_DISABLED": "true",
+    "FD_BAT_DISABLED": "true",
+    "FD_CAPTAIN_SWARM_DISABLED": "true",
+    "FD_FIRST_MATE_DISABLED": "true",
+    "FD_GMAIL_AUTOREPLY": "off",
+    "FD_PAYMENTS": "off",
+    "FD_CREW": "off",
+    "FD_PUBLIC_FILE_LINKS": "off",
+    "FD_LEGACY_MANIFEST_APPS": "",
+}
+
+
+def apply_env() -> None:
+    """On a serving deck, pin the deck's own feature switches off — over
+    whatever its environment said. Runs when this module is first imported
+    (server.py imports it before its routers)."""
+    if not active():
+        return
+    for key, value in _FORCED_ENV.items():
+        os.environ[key] = value
+
+
+apply_env()
+
+
+# Routes a serving deck answers; everything else is refused (404).
+# * people: sign-in, the admin console, and the links a manager makes;
+# * the external system: its agent link (serving_routes adds /link/users);
+# * served processes: the deck routes their tools call (serving.TOOLS_MAX's
+#   accounts, memory and quota) and their port announcement.
+_ALLOWED_PREFIXES = (
+    "/link/",
+    "/fd/auth/", "/fd/admin/", "/fd/links", "/fd/serving/",
+    "/fd/google/", "/fd/microsoft/", "/fd/imap/",
+    "/fd/deep-memory/", "/fd/external-memory/", "/fd/quota/", "/fd/soniox/agent",
+)
+_ALLOWED_EXACT = frozenset({"/fd/health", "/fd/auth/status"})
+_PROCESS_ANNOUNCE = re.compile(r"^/fd/processes/[a-z0-9-]+/announce-port$")
+# The sign-in page and the admin console: the deck's page and its files.
+_PAGE_PREFIXES = ("/assets/", "/console", "/login", "/admin")
+_PAGE_FILE = re.compile(r"^/[A-Za-z0-9_.-]+\.(html|js|css|png|svg|ico|webmanifest|json|txt|woff2?)$")
+WS_ALLOWED = frozenset({"/link/ws"})
+
+
+def route_refused(method: str, path: str) -> bool:
+    """Whether a serving deck refuses ``method path`` (HTTP)."""
+    path = path.rstrip("/") or "/"
+    if path in _ALLOWED_EXACT or _PROCESS_ANNOUNCE.match(path):
+        return False
+    for prefix in _ALLOWED_PREFIXES:
+        base = prefix.rstrip("/")
+        if path == base or path.startswith(base + "/"):
+            return False
+    if method.upper() in ("GET", "HEAD") and (
+            path == "/" or path.startswith(_PAGE_PREFIXES) or _PAGE_FILE.match(path)):
+        return False
+    return True
+
+
+class ServingGuardMiddleware:
+    """A serving deck's wall: only the routes :func:`route_refused` lets
+    through (HTTP 404), and only the agent link's socket (close 4404 before
+    accept). Pure ASGI; never reads a body."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        kind = scope.get("type")
+        if kind not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        path = str(scope.get("path") or "")
+        root = str(scope.get("root_path") or "")
+        if root and path.startswith(root):
+            path = path[len(root):]
+        if kind == "websocket":
+            if (path.rstrip("/") or "/") in WS_ALLOWED:
+                await self.app(scope, receive, send)
+            else:
+                await send({"type": "websocket.close", "code": 4404})
+            return
+        if not route_refused(str(scope.get("method") or "GET"), path):
+            await self.app(scope, receive, send)
+            return
+        body = json.dumps({"detail": REFUSED}).encode("utf-8")
+        await send({
+            "type": "http.response.start",
+            "status": 404,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+            ],
+        })
+        await send({"type": "http.response.body", "body": body})
+
+
+# ── Folders ──────────────────────────────────────────────────────────
+
+
+def templates_dir(data_dir: Path) -> Path:
+    return Path(data_dir) / "templates"
+
+
+def homes_dir(data_dir: Path) -> Path:
+    return Path(data_dir) / "homes"
+
+
+def valid_agent(agent: str) -> bool:
+    return bool(_AGENT_RE.match(str(agent or "")))
+
+
+def current_template(data_dir: Path, agent: str) -> tuple[str, Path] | None:
+    """(version, folder) new processes of *agent* start from: the version
+    ``templates/<agent>/current`` names, when that folder holds a config.
+    None when the agent has no usable template."""
+    if not valid_agent(agent):
+        return None
+    root = templates_dir(data_dir) / agent
+    try:
+        version = (root / "current").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not _VERSION_RE.match(version):
+        return None
+    folder = (root / version).resolve()
+    if folder.parent != root.resolve():
+        return None
+    if not ((folder / "config.yaml").is_file() or (folder / ".captain-claw" / "config.yaml").is_file()):
+        return None
+    return version, folder
+
+
+def template_folder(data_dir: Path, template: str) -> Path | None:
+    """The folder of a ``<agent>@<version>`` a process was recorded with."""
+    agent, _, version = str(template or "").partition("@")
+    if not valid_agent(agent) or not _VERSION_RE.match(version):
+        return None
+    folder = (templates_dir(data_dir) / agent / version).resolve()
+    return folder if folder.parent == (templates_dir(data_dir) / agent).resolve() else None
+
+
+# ── Users ────────────────────────────────────────────────────────────
+
+
+def clean_external_id(value: Any) -> str:
+    """The external system's user id as kept, or "" when it isn't usable:
+    a string of 1–200 characters with no control characters."""
+    if not isinstance(value, (str, int)) or isinstance(value, bool):
+        return ""
+    text = str(value).strip()
+    if not text or len(text) > EXTERNAL_ID_MAX or any(ord(c) < 32 or ord(c) == 127 for c in text):
+        return ""
+    return text
+
+
+def clean_name(value: Any) -> str:
+    text = " ".join(str(value or "").split())
+    return "".join(c for c in text if ord(c) >= 32)[:NAME_MAX]
+
+
+def user_key(manager_id: str, agent: str, external_id: str) -> str:
+    """One end user of one agent of one manager, as a hash: their home's
+    folder name, deck email and process slug come from it."""
+    raw = "\0".join((str(manager_id), str(agent), str(external_id)))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+def home_for(data_dir: Path, agent: str, key: str) -> Path:
+    return homes_dir(data_dir) / agent / key
+
+
+def email_for(key: str) -> str:
+    return f"srv-{key[:24]}@{EMAIL_DOMAIN}"
+
+
+def slug_for(key: str) -> str:
+    return SLUG_PREFIX + key[:16]
+
+
+def serving_metadata(agent: str, manager_id: str) -> dict:
+    return {"serving": {"agent": agent, "manager": manager_id}}
+
+
+def is_serving_user(user: dict | None) -> bool:
+    """A deck user made for a served agent: never signed in, never acted for."""
+    if not user:
+        return False
+    meta = user.get("metadata")
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta or "{}")
+        except ValueError:
+            return False
+    return isinstance(meta, dict) and isinstance(meta.get("serving"), dict)
+
+
+def make_home(home: Path) -> None:
+    """A home laid out as an agent's HOME: ``.captain-claw/`` and ``workspace/``."""
+    (home / ".captain-claw").mkdir(parents=True, exist_ok=True)
+    (home / "workspace").mkdir(parents=True, exist_ok=True)
+
+
+def remove_home(data_dir: Path, home: str | Path) -> bool:
+    """Delete a served user's home — only ever a folder inside the deck's
+    homes. Whether one was deleted."""
+    from captain_claw.vfs import path_within
+
+    if not str(home or "").strip():
+        return False
+    homes = homes_dir(data_dir).resolve()
+    target = Path(str(home)).resolve()
+    if target == homes or not path_within(target, homes) or not target.is_dir():
+        return False
+    shutil.rmtree(target, ignore_errors=True)
+    return True
+
+
+# ── The process ──────────────────────────────────────────────────────
+
+
+def registry_entry(*, slug: str, agent: str, version: str, user_id: str, manager_id: str,
+                   home: Path, web_port: int, web_auth: str) -> dict:
+    """A served user's process-registry entry. ``owner`` is the user: the
+    deck's credential routes answer for them. ``manager`` is who runs the
+    agent (lessons, its settings); ``template`` is what it runs."""
+    return {
+        "slug": slug,
+        "name": agent,
+        "description": "Serving",
+        "web_port": int(web_port),
+        "web_auth": web_auth,
+        "pid": None,
+        "owner": user_id,
+        "manager": manager_id,
+        "template": f"{agent}@{version}",
+        "serving": {"agent": agent, "home": str(home)},
+        "stopped": True,   # until something starts it (serving_routes / links)
+    }
+
+
+def is_serving_entry(entry: dict | None) -> bool:
+    return isinstance(entry, dict) and isinstance(entry.get("serving"), dict) and bool(entry.get("template"))
+
+
+def manager_of(entry: dict | None) -> str:
+    """Who manages the agent behind a registry entry: ``manager`` for a served
+    user's process, else its owner (a normal agent's owner manages it)."""
+    if not isinstance(entry, dict):
+        return ""
+    if is_serving_entry(entry):
+        return str(entry.get("manager") or "")
+    return str(entry.get("owner") or "")

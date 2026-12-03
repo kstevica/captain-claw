@@ -14,6 +14,8 @@ import jwt
 from fastapi import Depends, HTTPException, Request, WebSocket, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from captain_claw.flight_deck import serving_deck
+
 if TYPE_CHECKING:
     from captain_claw.flight_deck.db import FlightDeckDB
 
@@ -155,6 +157,12 @@ def get_db() -> FlightDeckDB:
     return _db
 
 
+def _person(user: dict | None) -> dict | None:
+    """*user*, or None for a served agent's user (serving_deck.py): they never
+    sign in, so no token, key or session names them."""
+    return None if serving_deck.is_serving_user(user) else user
+
+
 def _fd_auth_enabled() -> bool:
     """Whether Flight Deck JWT auth is enforced (mirrors server.AUTH_ENABLED)."""
     return os.environ.get("FD_AUTH_ENABLED", "true").lower() in ("true", "1", "yes")
@@ -214,7 +222,7 @@ async def get_current_user(
     if not user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
     db = get_db()
-    user = await db.get_user_by_id(user_id)
+    user = _person(await db.get_user_by_id(user_id))
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
     request.state.user_id = user_id
@@ -264,6 +272,15 @@ async def act_as_target(request: Request, user: dict | None) -> dict | None:
     target_user = await db.get_user_by_id(target)
     if not target_user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if serving_deck.is_serving_user(target_user):
+        # A served agent's user (serving_deck.py) is a stranger's account: an
+        # admin manages their process through the serving API, never as them.
+        audit.warning("act-as refused: %s is a served agent's user (%s %s)",
+                      target_user["id"], request.method, request.url.path)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A served agent's user is never acted for",
+        )
     request.state.acting_admin = user
     request.state.acting_admin_id = str(user.get("id") or "")
     request.state.user_id = str(target_user["id"])
@@ -308,7 +325,7 @@ async def get_optional_user(
         if not user_id:
             return None
         db = get_db()
-        user = await db.get_user_by_id(user_id)
+        user = _person(await db.get_user_by_id(user_id))
         if not user:
             return None
         request.state.user_id = user_id
@@ -372,7 +389,7 @@ async def get_mcp_user(
         row = await db.get_pat_by_hash(hash_token(token_str))
         if not row:
             raise _unauth("Invalid access token")
-        user = await db.get_user_by_id(row["user_id"])
+        user = _person(await db.get_user_by_id(row["user_id"]))
         if not user:
             raise _unauth("User not found")
         try:
@@ -391,7 +408,7 @@ async def get_mcp_user(
             # never the fleet, its agents or anything else this dependency guards.
             raise _unauth("This token is for the data-room connector only")
         user_id = mcp_payload.get("sub")
-        user = await db.get_user_by_id(user_id) if user_id else None
+        user = _person(await db.get_user_by_id(user_id)) if user_id else None
         if not user:
             raise _unauth("User not found")
         request.state.user_id = user["id"]
@@ -406,7 +423,7 @@ async def get_mcp_user(
     user_id = payload.get("sub")
     if not user_id:
         raise _unauth("Invalid token")
-    user = await db.get_user_by_id(user_id)
+    user = _person(await db.get_user_by_id(user_id))
     if not user:
         raise _unauth("User not found")
     request.state.user_id = user_id
@@ -426,7 +443,7 @@ async def get_ws_user(websocket: WebSocket) -> dict:
         await websocket.close(code=4001, reason="Invalid token")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
     db = get_db()
-    user = await db.get_user_by_id(user_id)
+    user = _person(await db.get_user_by_id(user_id))
     if not user:
         await websocket.close(code=4001, reason="User not found")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)

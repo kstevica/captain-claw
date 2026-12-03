@@ -72,6 +72,15 @@ def _agents() -> dict[str, tuple[str, Path]]:
         owner = owner or srv._folder_owner(slug)
         if owner:
             out[slug] = (owner, path)
+    # A served user's process (serving_deck.py) keeps its calls in its home;
+    # they are that user's (their manager's totals add them up per user).
+    from captain_claw.flight_deck import serving_deck
+
+    for slug, entry in registry.items():
+        if serving_deck.is_serving_entry(entry) and entry.get("owner"):
+            path = Path(str(entry["serving"].get("home") or "")) / ".captain-claw" / "sessions.db"
+            if path.is_file():
+                out[slug] = (str(entry["owner"]), path)
     return out
 
 

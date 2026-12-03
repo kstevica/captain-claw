@@ -940,6 +940,21 @@ class FlightDeckDB:
                 ON agent_links(key_hash);
             CREATE INDEX IF NOT EXISTS idx_agent_links_user
                 ON agent_links(user_id);
+            -- Serving decks (serving_deck.py): an external system's user of one
+            -- served agent, as a deck user of its own. Keyed by the agent's
+            -- manager, the agent and the system's own user id; the deck user's
+            -- row goes with it (and with it every row keyed by that user).
+            CREATE TABLE IF NOT EXISTS serving_users (
+                user_id      TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                manager_id   TEXT NOT NULL,
+                agent        TEXT NOT NULL,
+                external_id  TEXT NOT NULL,
+                home         TEXT NOT NULL,
+                created_at   TEXT NOT NULL,
+                last_seen_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_serving_users_external
+                ON serving_users(manager_id, agent, external_id);
             -- What Flight Deck has for a linked system (agent_link_http.py): answers
             -- to its HTTP messages and the agent's own messages, kept a week.
             CREATE TABLE IF NOT EXISTS agent_link_events (
@@ -1748,6 +1763,50 @@ class FlightDeckDB:
         assert self._db is not None
         await self._db.execute("UPDATE agent_links SET last_used_at = ? WHERE id = ?", (_utcnow(), link_id))
         await self._db.commit()
+
+    # ── Serving users (serving_deck.py) ──────────────────────────────
+
+    async def get_serving_user(self, manager_id: str, agent: str, external_id: str) -> dict | None:
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT * FROM serving_users WHERE manager_id = ? AND agent = ? AND external_id = ?",
+            (manager_id, agent, external_id),
+        ) as cur:
+            row = await cur.fetchone()
+            return dict(row) if row else None
+
+    async def get_serving_user_by_id(self, user_id: str) -> dict | None:
+        assert self._db is not None
+        async with self._db.execute("SELECT * FROM serving_users WHERE user_id = ?", (user_id,)) as cur:
+            row = await cur.fetchone()
+            return dict(row) if row else None
+
+    async def add_serving_user(self, user_id: str, manager_id: str, agent: str,
+                               external_id: str, home: str) -> dict:
+        assert self._db is not None
+        now = _utcnow()
+        await self._db.execute(
+            "INSERT INTO serving_users (user_id, manager_id, agent, external_id, home, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (user_id, manager_id, agent, external_id, home, now),
+        )
+        await self._db.commit()
+        return {"user_id": user_id, "manager_id": manager_id, "agent": agent,
+                "external_id": external_id, "home": home, "created_at": now, "last_seen_at": None}
+
+    async def touch_serving_user(self, user_id: str) -> None:
+        assert self._db is not None
+        await self._db.execute("UPDATE serving_users SET last_seen_at = ? WHERE user_id = ?",
+                               (_utcnow(), user_id))
+        await self._db.commit()
+
+    async def count_serving_users(self, manager_id: str, agent: str) -> int:
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT COUNT(*) FROM serving_users WHERE manager_id = ? AND agent = ?", (manager_id, agent),
+        ) as cur:
+            row = await cur.fetchone()
+            return int(row[0]) if row else 0
 
     async def delete_agent_link(self, link_id: str, user_id: str) -> bool:
         assert self._db is not None
