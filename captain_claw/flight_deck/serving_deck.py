@@ -17,17 +17,25 @@ a served process reads its agent from a read-only template folder
 * Their process is a process-registry entry with ``owner`` = that user — so
   every credential route (``_find_agent_by_auth``) answers for the user, never
   for the agent's manager — and ``manager`` / ``template`` beside it.
+* It runs in the OS sandbox (P4, :func:`sandbox_command`): it reads its
+  template and Captain's code, writes only its home, and reaches the deck and
+  the web on a short list of ports. Its environment is an allowlist
+  (:func:`process_env`): none of the deck's own secrets.
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
 import shutil
+import sys
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 SERVING_ENV = "FD_SERVING"
 
@@ -309,3 +317,171 @@ def manager_of(entry: dict | None) -> str:
     if is_serving_entry(entry):
         return str(entry.get("manager") or "")
     return str(entry.get("owner") or "")
+
+
+# ── The sandbox (P4, plan §6.9) ──────────────────────────────────────
+
+SANDBOX_ENV = "FD_SERVING_SANDBOX"          # "off": users' processes run without it (a dev deck)
+SANDBOX_PORTS_ENV = "FD_SERVING_SANDBOX_PORTS"  # more ports users' processes may reach
+PASS_ENV = "FD_SERVING_ENV"                 # more of the deck's variables they inherit
+LAUNCHER = Path(__file__).with_name("xtool_launch.py")
+TMP_DIR = ".tmp"                            # a user's TMPDIR, in their home
+
+# Read and run: the system's own folders, and a few of /proc and /sys that
+# say what the machine is. /proc/self is the process's own; other processes'
+# /proc (the deck's environment) stays out of reach.
+_SYSTEM_RO = ("/usr", "/lib", "/lib32", "/lib64", "/bin", "/sbin", "/etc")
+_HOST_RO = ("/proc/self", "/proc/cpuinfo", "/proc/meminfo", "/proc/stat", "/sys/devices/system/cpu")
+# Files in /etc that are links out of it on some hosts (Ubuntu's resolver):
+# Landlock rules the file a link reaches, so its target is granted too.
+_FOLLOWED = ("/etc/resolv.conf", "/etc/localtime")
+# The web (HTTP, HTTPS) and DNS over TCP.
+WEB_PORTS = (80, 443, 53)
+# Captain's own packages: read where they're installed, never the folder
+# around them. An editable install's checkout holds .env and often fd-data.
+CODE_PACKAGES = ("captain_claw", "botport")
+
+
+def sandbox_wanted() -> bool:
+    """Whether users' processes must run in the sandbox: always, unless the
+    deck says ``FD_SERVING_SANDBOX=off`` (a deck on a Mac, for development)."""
+    return (os.environ.get(SANDBOX_ENV) or "").strip().lower() not in ("off", "0", "false", "no")
+
+
+def sandbox_ready(info: Mapping[str, Any]) -> bool:
+    """Whether this host can hold a user's process (the launcher's probe):
+    Landlock with files and ports, and the UNIX-socket filter."""
+    return bool(info.get("files") and info.get("network") and info.get("unix_filter"))
+
+
+def code_dirs() -> list[str]:
+    """Where Captain's packages are read from, found without importing them."""
+    out: list[str] = []
+    for name in CODE_PACKAGES:
+        try:
+            spec = importlib.util.find_spec(name)
+        except (ImportError, ValueError):
+            continue
+        for location in (spec.submodule_search_locations or []) if spec else []:
+            out.append(str(Path(location).resolve()))
+    return out
+
+
+def python_dirs() -> list[str]:
+    """The Python the process runs on: the venv, the install under it, and
+    the folder of the interpreter itself."""
+    exe = Path(sys.executable).resolve()
+    return [sys.prefix, sys.base_prefix, str(exe.parent)]
+
+
+def _ancestor_or_same(path: Path, other: Path) -> bool:
+    return path == other or path in other.parents
+
+
+def _ports(values: Iterable[Any]) -> list[int]:
+    out: list[int] = []
+    for value in values:
+        try:
+            port = int(str(value).strip())
+        except ValueError:
+            continue
+        if 0 < port < 65536 and port not in out:
+            out.append(port)
+    return out
+
+
+def endpoint_ports(urls: Iterable[str]) -> list[int]:
+    """The TCP ports the given base URLs reach (443 or 80 when they name none)."""
+    out: list[int] = []
+    for url in urls:
+        url = str(url or "").strip()
+        if not url:
+            continue
+        try:
+            parts = urlsplit(url if "://" in url else f"http://{url}")
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+        except ValueError:
+            continue
+        if port not in out:
+            out.append(port)
+    return out
+
+
+def extra_ports(env: Mapping[str, str] | None = None) -> list[int]:
+    """``FD_SERVING_SANDBOX_PORTS``: ports the deck's operator adds (a search
+    service, a local model server), comma- or space-separated."""
+    raw = (env if env is not None else os.environ).get(SANDBOX_PORTS_ENV) or ""
+    return _ports(re.split(r"[,\s]+", raw))
+
+
+def sandbox_command(program: list[str], *, home: Path, template: Path, web_port: int,
+                    connect: Iterable[int], protected: Iterable[Path],
+                    read_only: Iterable[str] | None = None) -> list[str]:
+    """*program* run through the launcher in a served user's sandbox.
+
+    * read and run: the system's folders, the Python it runs on, Captain's
+      packages and the template;
+    * read and write: the home, nothing else;
+    * TCP: connect only to the *connect* ports, bind only its own web port;
+    * no UNIX sockets, and ``--strict``: if any of it can't be set up, the
+      process doesn't start.
+
+    A read-only path that holds one of the *protected* paths (the deck's data
+    folder, its keys) is left out, whatever put it there."""
+    binary = program[0] if os.path.isabs(program[0]) else (shutil.which(program[0]) or program[0])
+    program = [binary, *program[1:]]   # the launcher runs it as given: no PATH search
+    guarded = [Path(p).resolve() for p in protected]
+    followed = [os.path.realpath(f) for f in _FOLLOWED if os.path.lexists(f)]
+    wanted = [*(read_only if read_only is not None else [*_SYSTEM_RO, *python_dirs(), *code_dirs()]),
+              *_HOST_RO, *followed, str(template)]
+    if os.path.isabs(binary):
+        wanted.append(os.path.dirname(os.path.realpath(binary)))
+    ro: list[str] = []
+    for path in wanted:
+        resolved = Path(path).resolve() if path else None
+        if resolved is None or resolved == Path("/") or str(resolved) in ro:
+            continue
+        if any(_ancestor_or_same(resolved, g) for g in guarded):
+            continue
+        ro.append(str(resolved) if not path.startswith("/proc/self") else path)
+    cmd = [sys.executable, "-E", "-s", str(LAUNCHER), "--strict", "--no-unix"]
+    for path in ro:
+        cmd += ["--ro", path]
+    cmd += ["--rw", str(home)]
+    for port in _ports(connect):
+        cmd += ["--connect", str(port)]
+    cmd += ["--bind", str(int(web_port)), "--"]
+    return [*cmd, *program]
+
+
+# ── A user's process environment (P4) ────────────────────────────────
+
+# What a process needs to run at all, and to find the network the host's way.
+_ENV_KEPT = frozenset({
+    "PATH", "LANG", "LANGUAGE", "TZ", "TERM", "NO_COLOR", "PYTHONUTF8", "PYTHONIOENCODING",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+    "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
+})
+_ENV_KEPT_PREFIXES = ("LC_",)
+# Web search's keys: the deck pays for search, as it does for the model.
+SEARCH_KEYS = ("BRAVE_API_KEY", "TAVILY_API_KEY", "YDC_API_KEY", "KEENABLE_API_KEY")
+
+
+def passed_names(env: Mapping[str, str]) -> set[str]:
+    """``FD_SERVING_ENV``: more of the deck's variables its operator hands to
+    users' processes (an image model's key, say). Never a ``CLAW_`` setting:
+    the template is the agent."""
+    raw = env.get(PASS_ENV) or ""
+    return {n for n in re.split(r"[,\s]+", raw) if n and not n.upper().startswith("CLAW_")}
+
+
+def process_env(base: Mapping[str, str], keep: Iterable[str] = ()) -> dict[str, str]:
+    """What a served user's process inherits of the deck's environment: an
+    allowlist, never the deck's whole environment. The basics a process needs,
+    web search's keys, the model keys *keep* names (its template's model) and
+    ``FD_SERVING_ENV``. The deck's own secrets (its Google app, mail, bots,
+    sign-in) aren't on it, so a process that went wrong has none of them."""
+    names = {*keep, *SEARCH_KEYS, *passed_names(base)}
+    return {k: v for k, v in base.items()
+            if k in _ENV_KEPT or k.startswith(_ENV_KEPT_PREFIXES) or k in names}

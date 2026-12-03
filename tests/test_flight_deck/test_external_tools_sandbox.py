@@ -65,7 +65,7 @@ async def test_the_launcher_refuses_too_when_told_the_host_has_one_it_doesnt(dat
 def test_the_probe_is_asked_once_and_says_what_the_host_offers(monkeypatch):
     monkeypatch.setattr(xt, "_SANDBOX", None)
     info = xt.sandbox_info()
-    assert set(info) == {"os", "landlock", "files", "network", "signals"}
+    assert set(info) == {"os", "landlock", "files", "network", "signals", "unix_filter"}
     assert info["files"] == (info["landlock"] >= 1)
 
 

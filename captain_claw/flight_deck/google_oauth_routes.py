@@ -36,7 +36,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 from captain_claw import mail_signature
-from captain_claw.flight_deck import speaker_grants
+from captain_claw.flight_deck import fd_crypto, speaker_grants
 from captain_claw.flight_deck.auth import (
     _LOCAL_USER,
     _fd_auth_enabled,
@@ -321,6 +321,10 @@ async def _load_tokens(db: FlightDeckDB, user_id: str) -> GoogleOAuthTokens | No
     if not raw:
         return None
     try:
+        raw = fd_crypto.open_text(raw)
+        if not raw:
+            log.warning("Google OAuth tokens sealed with another data key: the user must connect again")
+            return None
         return GoogleOAuthTokens.from_dict(json.loads(raw))
     except Exception as exc:
         log.warning("Failed to deserialize Google OAuth tokens: %s", exc)
@@ -369,8 +373,25 @@ async def _store_tokens(db: FlightDeckDB, user_id: str, tokens: GoogleOAuthToken
     # Per user — the desktop deck's local user too: it has a users row
     # (db.ensure_local_user), so a deck that later turns sign-in on doesn't hand
     # its connection to the primary owner through the deployment-wide keys.
+    # Sealed with the deck's data key (fd_crypto), never stored as plain text.
     blob = json.dumps(tokens.to_dict(), ensure_ascii=True)
-    await db.set_settings(user_id, {_K_TOKENS: blob})
+    await db.set_settings(user_id, {_K_TOKENS: fd_crypto.seal_text(blob)})
+
+
+async def seal_plain_tokens(db: FlightDeckDB) -> int:
+    """Seal every Google token row written before tokens were sealed (each
+    user's, and the deployment-wide legacy one). How many it sealed; run at
+    startup, and a no-op once they all are."""
+    sealed = 0
+    for user_id, raw in await db.settings_with_key(_K_TOKENS):
+        if raw and not fd_crypto.is_sealed(raw):
+            await db.set_settings(user_id, {_K_TOKENS: fd_crypto.seal_text(raw)})
+            sealed += 1
+    legacy = await db.get_system_setting(_K_TOKENS)
+    if legacy and not fd_crypto.is_sealed(legacy):
+        await db.set_system_setting(_K_TOKENS, fd_crypto.seal_text(legacy))
+        sealed += 1
+    return sealed
 
 
 async def _load_user(db: FlightDeckDB, user_id: str) -> dict[str, Any] | None:

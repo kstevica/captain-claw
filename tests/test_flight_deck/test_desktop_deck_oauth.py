@@ -33,7 +33,7 @@ from fastapi.testclient import TestClient
 import captain_claw.flight_deck.google_oauth_routes as gr
 import captain_claw.flight_deck.microsoft_oauth_routes as mr
 import captain_claw.microsoft_oauth as mo
-from captain_claw.flight_deck import agent_secret, auth
+from captain_claw.flight_deck import agent_secret, auth, fd_crypto
 from captain_claw.flight_deck.db import FlightDeckDB
 from captain_claw.google_oauth import GoogleOAuthTokens
 from captain_claw.microsoft_oauth import MicrosoftOAuthTokens
@@ -177,7 +177,8 @@ class TestGoogleOnTheDesktopDeck:
         assert "go back to the app" in r.text
         assert "window.location.href" not in r.text  # never opens the deck in the browser
         # Stored for the local user, per user — not in the deployment-wide keys.
-        assert json.loads(await db.get_setting(LOCAL, gr._K_TOKENS))["refresh_token"] == "g-refresh"
+        # (sealed with the deck's data key: fd_crypto)
+        assert json.loads(fd_crypto.open_text(await db.get_setting(LOCAL, gr._K_TOKENS)))["refresh_token"] == "g-refresh"
         assert not await db.get_system_setting(gr._K_TOKENS)
         status = _client(APP).get("/fd/google/status").json()
         assert status["connected"] and status["user"]["email"] == "me@gmail.com"
@@ -222,7 +223,7 @@ class TestMicrosoftOnTheDesktopDeck:
         r = browser.get(f"/fd/microsoft/callback?code=c0de&state={q['state'][0]}")
         assert r.status_code == 200, r.text
         assert providers["microsoft"][0]["client_secret"] == ""
-        assert json.loads(await db.get_setting(LOCAL, mr._K_TOKENS))["refresh_token"] == "m-refresh"
+        assert json.loads(fd_crypto.open_text(await db.get_setting(LOCAL, mr._K_TOKENS)))["refresh_token"] == "m-refresh"
         assert _client(APP).get("/fd/microsoft/status").json()["connected"] is True
 
 

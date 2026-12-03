@@ -806,11 +806,54 @@ def _withhold_deck_keys(environment: dict[str, str], base: dict[str, str], *,
                          agent=agent_dir.name, key=name, endpoint=_endpoint_label(provider, endpoint))
 
 
+def _serving_model_urls(model: dict, environment: dict[str, str]) -> list[str]:
+    """Every endpoint a served user's model calls may go to: its template's
+    model and allowed models, and what its environment names for their
+    providers (`_PROVIDER_BASE_ENV`)."""
+    allowed = model.get("allowed")
+    entries = [model, *(e for e in (allowed if isinstance(allowed, list) else []) if isinstance(e, dict))]
+    urls = [str(e.get("base_url") or "") for e in entries]
+    for e in entries:
+        provider = str(e.get("provider") or "").strip().lower()
+        urls += [environment.get(n, "") for n in _PROVIDER_BASE_ENV.get(provider, ())]
+    return [u for u in urls if u.strip()]
+
+
+def _serving_protected() -> list[Path]:
+    """What a served user's sandbox never grants, nor any folder holding it:
+    the deck's data folder, its data key and agent secret, and its .env."""
+    from captain_claw.flight_deck import agent_secret, fd_crypto
+
+    paths = [DATA_DIR, fd_crypto.key_path(), agent_secret._secret_path()]
+    paths += [p for p in (Path.cwd() / ".env", Path(__file__).resolve().parents[2] / ".env") if p.exists()]
+    return paths
+
+
+def _serving_sandbox(program: list[str], *, home: Path, template: Path, port: int, model: dict,
+                     environment: dict[str, str]) -> list[str] | None:
+    """*program* inside a served user's sandbox (serving_deck.sandbox_command),
+    or None when this host can't give one: then the process doesn't start."""
+    from captain_claw.flight_deck import external_tools
+
+    info = external_tools.sandbox_info()
+    if not serving_deck.sandbox_ready(info):
+        log.error("A served user's process runs only in the OS sandbox, and this host has none (it needs Linux "
+                  "with Landlock ABI 4+, on x86_64 or aarch64). FD_SERVING_SANDBOX=off runs it without one: "
+                  "only on a deck for development.", host=info)
+        return None
+    connect = [*serving_deck.endpoint_ports([environment.get("FD_URL", "")]), *serving_deck.WEB_PORTS,
+               *serving_deck.endpoint_ports(_serving_model_urls(model, environment)),
+               *serving_deck.extra_ports()]
+    return serving_deck.sandbox_command(program, home=home, template=template, web_port=port,
+                                        connect=connect, protected=_serving_protected())
+
+
 def _start_serving_process(slug: str, entry: dict) -> bool:
     """Start a served user's process (serving_deck.py): its agent from the
     read-only template it was recorded with, everything of the user's in
     their home (HOME), and ``owner`` = the user, so the deck's credential
-    routes answer for them alone. Only on a serving deck."""
+    routes answer for them alone. It runs in the OS sandbox, with an
+    allowlist of the deck's environment (P4). Only on a serving deck."""
     from captain_claw.vfs import path_within
 
     if not serving_deck.active():
@@ -827,24 +870,48 @@ def _start_serving_process(slug: str, entry: dict) -> bool:
     home = home.resolve()
 
     base_env = _agent_base_env()
-    # Nothing of the deck's own agent settings: the template is the agent.
-    environment = {k: v for k, v in base_env.items() if not k.upper().startswith("CLAW_")}
+    model = (_config_model_at((template / "config.yaml",
+                               template / ".captain-claw" / "config.yaml")) or ({}, {}))[0]
+    # An allowlist of the deck's environment (serving_deck.process_env): the
+    # keys and endpoints of its template's model, never the deck's own secrets
+    # nor its agent settings (the template is the agent).
+    providers = {provider for provider, _endpoint in _agent_key_routes(model, base_env)}
+    keep = {name for provider in providers
+            for name in (*_provider_key_env_names(provider), *_PROVIDER_BASE_ENV.get(provider, ()))}
+    environment = serving_deck.process_env(base_env, keep)
     environment["HOME"] = str(home)
+    tmp = home / serving_deck.TMP_DIR
+    tmp.mkdir(exist_ok=True)
+    environment["TMPDIR"] = str(tmp)
     _pin_windows_home(environment)
     environment["CLAW_TEMPLATE_DIR"] = str(template)
     environment["CLAW_WEB__AUTH_TOKEN"] = str(entry.get("web_auth") or "")
     environment["FD_AGENT_SLUG"] = slug
     _pin_fd_url(environment)
     environment["FD_OWNER_ID"] = owner
+    # From the environment: the agent_secret file is in the deck's folder, out
+    # of the sandbox's reach.
+    from captain_claw.flight_deck.agent_secret import get_or_create_agent_secret
+
+    environment["FD_AGENT_SHARED_SECRET"] = get_or_create_agent_secret()
     # serving.py holds its files to the home whatever these say; set for
     # anything on the deck side that reads them.
     environment["CLAW_CONFINE"] = "user"
     environment["CLAW_CONFINE_HOME"] = str(home)
     environment["CLAW_CONFINE_WORKSPACE"] = str(home / "workspace")
     _pin_key_source(environment, False)
-    model = (_config_model_at((template / "config.yaml",
-                               template / ".captain-claw" / "config.yaml")) or ({}, {}))[0]
     _withhold_deck_keys(environment, base_env, agent_dir=home, owner_id=owner, model=model, own={})
+
+    port = int(entry.get("web_port") or 0)
+    program = [_resolve_cc_web_bin(), "--port", str(port)]
+    if serving_deck.sandbox_wanted():
+        sandboxed = _serving_sandbox(program, home=home, template=template, port=port, model=model,
+                                     environment=environment)
+        if sandboxed is None:
+            return False
+        program = sandboxed
+    else:
+        log.warning("A served user's process runs without the OS sandbox (FD_SERVING_SANDBOX=off)", slug=slug)
 
     # Its log is the deck's, not the user's: never in their home.
     log_dir = DATA_DIR / "serving-logs" / slug
@@ -853,7 +920,7 @@ def _start_serving_process(slug: str, entry: dict) -> bool:
     try:
         with open(log_file, "a", encoding="utf-8") as log_fh:
             proc = subprocess.Popen(
-                [_resolve_cc_web_bin(), "--port", str(int(entry.get("web_port") or 0))],
+                program,
                 cwd=str(home),
                 env=environment,
                 stdout=log_fh,
@@ -1280,6 +1347,17 @@ async def lifespan(app: FastAPI):
     from captain_claw.flight_deck.mcp_routes import migrate_legacy_ownership
 
     await migrate_legacy_ownership(_fd_db)
+    # Google and Microsoft tokens stored before they were sealed (fd_crypto):
+    # sealed now, before anything reads them. A no-op once they all are.
+    from captain_claw.flight_deck import google_oauth_routes, microsoft_oauth_routes
+
+    for _service, _sealer in (("Google", google_oauth_routes.seal_plain_tokens),
+                              ("Microsoft", microsoft_oauth_routes.seal_plain_tokens)):
+        try:
+            if _count := await _sealer(_fd_db):
+                log.info("Sealed stored sign-in tokens", service=_service, rows=_count)
+        except Exception as exc:  # noqa: BLE001 — they still open as they are; the next write seals them
+            log.warning("Couldn't seal stored sign-in tokens", service=_service, error=type(exc).__name__)
     # Not on a serving deck (serving_deck.py). These write into normal agents' folders.
     if not _serving:
         # Bring every agent's owner-profile files in line with the DB (an auth-mode
