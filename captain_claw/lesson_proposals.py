@@ -213,7 +213,11 @@ async def maybe_propose_lesson(agent: Agent, *, channel: str = "") -> dict[str, 
     try:
         from captain_claw.config import get_config
 
+        from captain_claw import serving
+
         cfg = get_config().lesson_proposals
+        if not serving.job_allowed("lesson_proposal"):
+            return None  # would reach this user's own inbox, not the manager's
         if not cfg.enabled or getattr(agent, _ATTR_RUNNING, False) or not getattr(agent, "session", None):
             return None
         before, said, after = exchange(list(agent.session.messages))

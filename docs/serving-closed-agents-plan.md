@@ -1,0 +1,467 @@
+# Serving one agent to many people — plan
+
+An agent is built on a Captain deck, then served through external systems to as many as ~10k
+people. Each person gets a **closed agent**: their own conversations, memory, files and
+accounts, shared with nobody else. All of them run on shared machines.
+
+Written 2026-12-03. The owner made the decisions in §2 in conversation that day. Nothing is
+built yet.
+
+Related plans:
+- [agent-export-plan.md](agent-export-plan.md): `.captain` bundles, which become the release
+  format here.
+- [agent-os-sandbox-plan.md](agent-os-sandbox-plan.md): a Landlock + seccomp launcher for
+  process agents, which becomes the wall between people here (§6.9).
+- [cabins-plan.md](cabins-plan.md): containers per agent, and keys kept on the deck (P3).
+- [compliance-readiness-plan.md](compliance-readiness-plan.md): GDPR and the AI Act.
+
+---
+
+## 1. Goal
+
+- External systems connect to Captain. Up to ~10k of their users each use the **same
+  agent**.
+- The agent is developed on one Captain deck, then pushed to staging, then to production.
+- It must be easy to build, maintain and run, and must not break Captain's own decks.
+
+## 2. Decisions (owner, 2026-12-03)
+
+1. **Closed agent per user.** Conversations, memory and files are private to one user.
+   Nothing is shared between users.
+2. **One process per user.** A design with many users inside one process was rejected:
+   it needs a dozen stores to switch per user, and one miss leaks data between users.
+3. **Memory per user is kept** across conversations.
+4. **Users' own credentials.** Gmail, IMAP and every other account come from the user,
+   never from the agent's manager.
+5. **Captain's Google app** is the one users see on Google's consent screen.
+6. **Lessons go through a review queue.** Lessons drafted from users' chats go to the
+   agent's manager, who approves them. Approved lessons reach every user.
+7. **Parked:** peak concurrency, and routing across machines. An orchestrator or proxy
+   comes later.
+
+## 3. Words used here
+
+- **Manager:** the person who builds and manages the agent on the dev deck.
+- **User:** someone in an external system who uses the agent.
+- **Template:** everything the manager decides about the agent. One per release, read-only
+  while serving.
+- **Home:** one folder per user holding everything that's theirs.
+- **Serving deck:** a Flight Deck that runs users' agents. It is a separate deployment from
+  the dev deck.
+- **User's process:** an agent process for one user, started from the template with that
+  user's home.
+
+## 4. Measured (2026-12-03, Mac, fake provider key, temp HOME)
+
+| | Memory |
+|---|---|
+| Agent process after imports | ~176 MB |
+| litellm, loaded at the first model call | +146 MB |
+| **One agent process** | **~320 MB** |
+| litellm alone, fresh interpreter | ~187 MB |
+| Extra agent instance inside one process (100 tested) | ~0.02–0.1 MB idle |
+
+Forking user processes from a preloaded parent could not be measured on macOS: every
+child segfaulted (signal 11). macOS doesn't allow forking after its system libraries load.
+Linux servers fork like this routinely. P0 measures it on Linux.
+
+Not measured anywhere yet: memory per user during real turns, CPU per turn, and
+wake time.
+
+## 5. What exists today
+
+- **Process agents with their own HOME** (`<agent>/data/home-config-parent`, set at spawn
+  in `server.py`). Stores resolve their files through `HOME`, so a different HOME gives a
+  different set of databases.
+- **Idle sleep and wake** (`agent_idle.py`): idle agents are stopped. A chat, a task or an
+  event wakes them.
+- **Credential routes are chosen by the agent's owner.** An agent calls the deck with its
+  key. `_find_agent_by_auth` returns the owner recorded at spawn. That owner's account
+  answers:
+  - Google: the deck refreshes the user's login and returns a short-lived access token
+    (`/fd/google/access_token`).
+  - IMAP: the password is sealed in the deck, and the deck does IMAP and SMTP itself. The
+    password never reaches the agent.
+  - Microsoft, deep memory, external memory and others follow the same pattern.
+
+  This lookup is used in 18 deck files, with about 60 `_agent_owner` call sites.
+- **Daily allowances per user** (`usage_quota.py`): messages and tokens per day. Tokens are
+  billed to the agent's owner, which is the user here (§6.3).
+- **Bundles** (`flight_deck/agent_bundle/`):
+  - presets `template`, `trained` and `full`;
+  - Ed25519 signing and trusted decks;
+  - an `update` mode that keeps the receiving side's edits.
+- **Agent links:**
+  - inbound: `/link/ws`, `POST /link/messages`, `GET /link/events`, files;
+  - outbound: signed webhooks.
+
+  Today one link is one conversation (`agent_session_id` per link).
+- **Lessons:**
+  - lesson proposals (`lesson_proposals.py`), drafted only from owner turns;
+  - the "Lessons to approve" inbox;
+  - the deck writes approved lessons to the agent's `~/.captain-claw/lessons.json`, and the
+    agent re-reads that file when it changes.
+- **Tool allowlist enforcement** in `ToolRegistry.execute`, built for shared-agent members.
+- **The process sandbox plan:** a Landlock + seccomp launcher. It needs no root, no install
+  and no reboot, was trialled on a Linux deck, and is parked.
+
+Not used here: the shared-agent "speaker" model (one process, many members, shared
+`saved/` folder, datastore and learnings). Its per-message passes (`speaker_grants`) cover
+Google, Gmail send, deep memory and a few other routes. They don't cover IMAP or Microsoft.
+When there's no pass, the Google route falls back to the owner. That model is right for a
+trusted team and wrong for closed agents.
+
+## 6. Shape
+
+```
+external system ──(link key + user id)──▶ serving deck ──▶ user's process
+                                              │              ├─ template (read-only)
+                                              │              └─ home (that user's)
+                                              └─ credential routes ◀── user's process
+                                                 (answer for that user only)
+```
+
+### 6.1 Template
+
+What the template holds, stored once per release on the serving deck at
+`templates/<agent>/<version>/`, read-only:
+
+- config: model, tier, tool list, serving profile (§6.8);
+- instructions and personality;
+- skills;
+- playbooks;
+- insights shipped from dev, as a read-only database;
+- the latest reflection;
+- knowledge files.
+
+Approved lessons live one level up, at `templates/<agent>/lessons.json`, so they carry
+across releases (§6.7).
+
+The agent needs one new switch: with `CLAW_TEMPLATE_DIR` set, it reads these pieces from
+the template instead of from HOME, and never writes there.
+
+| Store | Where | Note |
+|---|---|---|
+| config, instructions, personality | template | |
+| skills | template | users can't make skills |
+| playbooks | template | they live in `sessions.db` today, beside conversations, and must be read from a template copy; automatic playbook distilling is off |
+| lessons | template (lessons layer) | only through the review queue |
+| insights from dev | template | merged into reads with the user's own insights |
+| reflections | template | per-user reflection writing is off |
+| conversations, to-dos, contacts, file registry, usage (`sessions.db`) | home | |
+| semantic memory (`memory.db`) | home | |
+| the user's own insights | home | |
+| datastore | home | |
+| topics, intentions, intuitions | home | |
+| `saved/` files | home | |
+| deep memory, external memory | deck, per user | already keyed by owner, which is the user |
+| cron jobs, autonomy, sister sessions, saved scripts and APIs, browser logins and workflows | off | |
+
+### 6.2 Home
+
+A home is laid out exactly like today's agent HOME, so the agent's code doesn't change. Path:
+`homes/<agent>/<hash of user id>/`.
+
+- **Delete a user:** delete the folder plus their deck rows.
+- **Export a user's data:** zip the folder.
+- **Releases never touch homes.** Home databases migrate when they're opened, as the stores
+  already do.
+- **Backups:** snapshots of the homes volume.
+
+### 6.3 Identity and credentials
+
+- **Each user is a deck user.** The external system creates them through an API. They have
+  no password and never sign in to the deck's UI.
+- **A user's process is recorded with `owner = <user>`.** That's the field
+  `_find_agent_by_auth` returns. Two new fields sit beside it: `manager = <manager>` and
+  `template = <agent>@<version>`.
+- **Result:** every credential route answers for the user, with no route changes and no
+  per-message passes. That covers Google, Gmail send, IMAP, Microsoft, deep memory and
+  external memory. Nothing in a user's process can reach the manager's accounts.
+- **Places that use "owner" to mean "manages this agent" must read `manager` instead.**
+  These include:
+  - lessons and onboarding (`agent_lessons`, `agent_onboarding`, `lesson_proposals`);
+  - editing the agent's settings;
+  - exporting it;
+  - usage totals for the manager.
+
+  P2 lists every such place.
+- **Features off on a serving deck,** so their owner-based routes never matter: payments,
+  purchases, hosting, WhatsApp, the Telegram inbox, Swarm, Crew, deck schedules and Jev.
+- **The manager is not an admin of the serving deck.** Acting as a user (`X-FD-Act-As`) is
+  off for user accounts. Otherwise a manager or admin could read users' mail.
+
+### 6.4 Connecting accounts
+
+- **Connect links:** the external system asks the deck for a single-use, short-lived link
+  for one user and one account type: `google`, `imap`, `microsoft` or `disconnect`.
+  - The user opens it in their own browser and lands on a Captain page.
+  - Google: Captain's app shows its consent screen, and the callback stores the tokens under
+    that user.
+  - IMAP: a form on Captain's page. The password never passes through the external system.
+- **Today's connect ticket can't be reused as is.** It needs a browser signed in to the deck
+  plus a ticket cookie. The connect link replaces the signed-in session. Its first open sets
+  a cookie, which ties the rest of the flow to that browser.
+- **A `connect_needed` event:** when a tool needs an account the user hasn't connected, the
+  deck sends this event to the external system with a fresh connect link, over the link
+  socket or a webhook. The external system can then show a button.
+- **Seal Google and Microsoft tokens at rest,** as IMAP passwords are. This must be done
+  before real users.
+
+### 6.5 Google: Captain's app
+
+- **Gmail scopes are restricted.**
+  - An unverified app is capped at 100 new users.
+  - Verification can take several weeks.
+  - Because Gmail data passes through Captain's servers, Google also requires a yearly
+    security assessment by an assessor it approves (CASA).
+- **Ask only for the scopes the agent needs.** If it only sends mail, ask for send only.
+  Google's verification checks this.
+- **Captain's app runs only on serving decks Captain operates,** on domains in Captain's
+  Google project (for example `*.captain-claw.com`). Google's login redirects must land
+  there, and every server that handles Gmail data falls inside the assessment.
+- **Limited Use applies to Gmail data and anything derived from it:**
+  - no use to improve AI or ML models beyond the user's own;
+  - limits on people reading it;
+  - the privacy policy has to say so.
+
+  Consequences:
+  - lessons are never drafted from turns that touched it (§6.7);
+  - logs carry no mail content at the default level (§6.8);
+  - there is no act-as (§6.3).
+- **Start verification during P1.** It's the longest lead time in this plan.
+
+### 6.6 Entry: agent links with a user id
+
+- **Each message names its user.** A `user` field (the external system's own user id) goes
+  on every `/link/ws` frame and `POST /link/messages` call.
+- **The deck maps link + user to a deck user,** then to that user's process (starting or
+  waking it), then to the conversation in their home.
+- **Replies, events, files and webhooks** are kept and delivered per link + user.
+- **Trust:** the link key proves which external system is calling. That system is trusted to
+  say which of its users is speaking.
+- **An unknown user** is created on the spot if the link allows it; otherwise the deck
+  refuses the message.
+- **One link serves one agent.**
+
+### 6.7 Lessons and the review queue
+
+- **User turns can propose lessons,** but the proposals go to the **manager's** inbox for
+  the template, never to the user. On paper the user owns their process, so this routing
+  must use `manager`.
+- **No lesson is ever drafted from a turn that touched the user's mail, Google data or
+  files.** Limited Use requires it, and so does the closed-agent promise. This reverses
+  shared-agent decision #6 from 2026-10-06 for serving decks.
+- **The draft must leave out personal details.** The manager sees the exact text every user
+  would get, plus the quote it came from. The proposal carries a hash of the user id, never
+  a name.
+- **Approved lessons** are written to `templates/<agent>/lessons.json`. Every user's process
+  re-reads it when it changes (`LessonBook` already does that).
+- **Back to dev:** the serving deck exports approved lessons, and the dev deck imports them.
+  The next release includes them. Bundle `update` mode keeps live lessons from being wiped.
+
+### 6.8 Serving profile
+
+The template carries a serving profile. A serving deck refuses to start a user's process
+without it.
+
+- **Tools:** an allowlist the manager sets. Always off:
+  - shell, terminal and code execution;
+  - saved scripts and APIs, browser logins and workflows;
+  - autonomy, sister sessions, other agents and BotPort;
+  - the manager's MCP servers;
+  - cron jobs and deck schedules;
+  - payments, hosting, Swarm, Crew;
+  - desktop tools.
+- **Files:** file tools are confined to the home, plus the read-only template.
+- **Learning:** the user's own insights, topics and semantic memory stay in their home.
+  Reflection writing and playbook distilling are off. Lesson proposals go to the manager
+  (§6.7).
+- **Nothing reaches the manager about users' chats:** no owner briefing, no Line entries,
+  no nudges.
+- **Logs:** process logs carry no message or mail content at the default level. P1 checks
+  what agents log today.
+
+### 6.9 Isolation between users' processes
+
+Today every agent process runs as the deck's OS user, so the agent's own file confinement
+is the only wall between users' processes. With real mailboxes that isn't enough.
+
+- **Wrap each user's process in the sandbox plan's launcher** (Landlock + seccomp). It sees
+  only:
+  - its home, read-write;
+  - the template, the code and the venv, read-only.
+
+  No `fd-data`, no other homes, no registry, no `/proc` of other processes. Landlock needs
+  no root, and a forked child can apply it to itself. That matters for §6.10.
+- **The signal gap** the sandbox plan describes (Landlock ABI 4) is closed by the host
+  setup on serving decks (§6 of that plan).
+- **Should, not a gate:** model calls go through the deck (`/fd/llm`, cabins P3), so
+  provider keys aren't in 10k processes.
+
+### 6.10 Memory: forked start and sleep
+
+- **Plain process per user:** ~320 MB each (§4).
+- **Forked start on Linux:**
+  1. A parent imports everything, litellm included, while holding no keys and no user data.
+  2. It calls `gc.freeze()` and forks one child per user.
+  3. The child sets HOME and applies the sandbox, then runs.
+
+  Children share the parent's pages until they write to them. P0 measures what's left.
+- **Sleep:** idle users sleep (`agent_idle.py`), so only active users have a process.
+- **Scale for now:** the deck's process list and one port per agent were built for dozens of
+  agents. They hold up for a pilot of a few hundred users. The future orchestrator replaces
+  them.
+
+### 6.11 Releases: dev → staging → prod
+
+1. **Dev deck:** the manager builds the agent there. It never serves users.
+2. **Release:** a signed bundle with the `template` preset, plus a pinned Captain version.
+   It holds no conversations, accounts or keys.
+3. **Staging:** a serving deck on the same image as prod.
+   - Import the release.
+   - Run a fixed set of conversations with test users and test mailboxes (GreenMail is
+     already used in the IMAP tests).
+   - Run a load test against a fake LLM.
+4. **Prod:** the same bundle hash. Point the agent's template at the new version.
+   - Sleeping users get it when they wake.
+   - Running processes restart at their next idle.
+   - Rollback means pointing back.
+5. **Captain code updates** travel separately, on the same staging-then-prod path.
+
+Homes never leave their deck.
+
+### 6.12 Keeping Captain's own decks safe
+
+- **Serving decks are separate deployments:** their own host, `FD_DATA_DIR`, keys, Google
+  client config and database. They never share an OS user with a dev or team deck. That
+  rule comes from July's shared-`beings.db` incident, which happened when several decks ran
+  under one OS user.
+- **A serving-mode switch on the deck** refuses kiosk, team and other unrelated routes, so a
+  serving deck can't drift into use as a normal deck.
+- **The only traffic between dev and serving** is signed bundles going one way and approved
+  lessons coming back.
+
+## 7. Phases
+
+One PR per phase. The owner deploys; never restart their decks.
+
+**P0: measure on Linux (nothing merged).** On a Linux host the owner picks:
+
+- memory of forked children: idle, after 1 turn and after 10 turns against a fake LLM;
+- whether a forked child can apply the Landlock launcher to itself;
+- CPU per turn;
+- cold start and wake time.
+
+Write the numbers into §4. They decide whether P2 includes the forked start.
+
+**P1: template/home split and serving profile (agent side).**
+
+- `CLAW_TEMPLATE_DIR` reads, template playbooks and template insights merged into reads;
+- the serving profile's tool allowlist and always-off list;
+- file confinement to home + template;
+- the log check.
+
+Tests:
+- a process with a read-only template and an empty home answers;
+- no write lands in the template;
+- leak test: two homes from one template never see each other's conversations, memory,
+  datastore or files.
+
+Start Google verification now.
+
+*Built (branch `feat/serving-p1-template-home`, not merged):* `captain_claw/serving.py`,
+with the switch, the checks and the rules, and `tests/test_serving.py`. Found while building:
+
+- **Template databases open immutable.** They are read-only and have no WAL side files, so
+  whatever builds a template (P7) must checkpoint `insights.db` and `sessions.db` into the
+  main file first. Otherwise recent rows are missing.
+- **Startup changes into HOME.** `serving.enter()` runs before the config loads. Tools
+  resolve some paths against the working folder (read's fallback), and the config reads
+  `.env` there. So the deck can start the process anywhere.
+- **The template's `.env` is never read**, and the agent can't read it either. The agent's
+  own keys (web search, model) come from the deck's environment (P2).
+- **The chat socket takes conversation frames only:** chat, commands, cancel, approvals,
+  side notes and feedback. It refuses model, key, personality and playbook changes, session
+  instructions and `run_tool`. Slash commands are an allowlist, and `/session model` is
+  refused.
+- **REST routes are not gated in P1.** Only the holder of `CLAW_WEB__AUTH_TOKEN` (the deck)
+  reaches them, and writes to template files refuse at the module. In P2 the deck forwards
+  a user's chat socket only, never `/api/*`.
+- **Knowledge search reads the template's files directly.** The user's index doesn't hold
+  them. Searching the template's own index is a later improvement.
+- **Confinement:** a user reads their home (not its `.env`) and the template's
+  `workspace/`, and writes only their workspace. They never reach the rest of the template,
+  whose config may hold keys.
+
+**P2: users and their processes (deck side).**
+
+- serving mode;
+- the API that creates users;
+- user processes with `owner = user`, `manager` and `template`;
+- the `manager` audit for every place that treats owner as manager;
+- act-as off for user accounts;
+- the forked start, if P0 justifies it.
+
+Test: a user's process with nothing connected asks for Gmail and gets a refusal, never the
+manager's mailbox.
+
+**P3: links with user ids (§6.6).** Includes per-user events, files and webhooks.
+
+**P4: isolation (§6.9).**
+
+- the sandbox launcher around user processes;
+- the deck's own files out of agents' reach;
+- Google and Microsoft tokens sealed;
+- `/fd/llm`, if it's ready.
+
+**No real mailboxes before P4.**
+
+**P5: connecting accounts (§6.4).** Connect links, the `connect_needed` event, Captain's
+Google app configuration, minimum scopes.
+
+**P6: lessons from users' chats (§6.7).** Routing to the manager, the Google/mail/files skip,
+the template lessons layer, export back to dev.
+
+**P7: releases (§6.11).** Promotion from dev to staging to prod, the template version
+pointer, rollback.
+
+**Later, separate plans:** the orchestrator or router across machines; per-user export and
+erase driven by the external system; per-user schedules.
+
+## 8. Checklist before real users (keep in sync)
+
+- [ ] User processes are sandboxed: no other homes, no `fd-data`, no registry.
+- [ ] Shell and code execution are off; file tools are confined.
+- [ ] No route gives a user's process the manager's credentials (P2 test).
+- [ ] Google and Microsoft tokens are sealed at rest.
+- [ ] Act-as is off for user accounts.
+- [ ] Lessons are never drafted from turns that touched mail, Google data or files.
+- [ ] Logs carry no message or mail content at the default level.
+- [ ] Google app verified, or still under 100 users; CASA done; the privacy policy states
+      Limited Use.
+- [ ] The leak test passes: two users of one agent never see each other's conversations,
+      memory, files or mail.
+
+## 9. Decisions made in this plan (the owner can override any)
+
+- Approved lessons live outside the release folder, so they survive releases.
+- Playbooks and reflections are template-only while serving; users' insights, topics and
+  semantic memory stay private in their homes.
+- Act-as is off for user accounts.
+- Captain's Google app runs only on serving decks Captain operates.
+- Users are isolated with the process sandbox (Landlock + seccomp), not containers.
+  Containers (cabins) can come later.
+- Model calls through the deck are a "should", not a gate.
+
+## 10. Open questions for the owner
+
+1. **Telling users about the review queue.** Lessons drafted from users' chats are read by
+   the manager. Is it enough to tell users, or should they opt in, and what's the default?
+2. **Which Gmail actions** the served agent needs. That decides the scopes Google reviews.
+3. **Retention:** how long a home is kept after a user stops using the agent, and how the
+   external system asks for a user to be erased.
+4. **Who pays for model calls:** the manager's key with per-user daily allowances
+   (`usage_quota.py` already does this per user), or per-user keys.
+5. **Per-user schedules and cron:** when, if ever.
+6. **Data location** (EU only?): see the compliance plan.

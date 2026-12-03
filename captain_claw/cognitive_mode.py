@@ -35,8 +35,10 @@ from captain_claw.logging import get_logger
 log = get_logger(__name__)
 
 
+from captain_claw import serving as _serving
+
 _CONFIG_DIR = Path("~/.captain-claw").expanduser()
-MODE_PATH = _CONFIG_DIR / "cognitive_mode.txt"
+MODE_PATH = _serving.agent_file("cognitive_mode.txt")  # the template's while serving
 
 # Instruction files live under instructions/cognitive_modes/
 _INSTRUCTION_SUBDIR = "cognitive_modes"
@@ -415,6 +417,8 @@ def save_agent_mode(name: str) -> None:
     if name not in MODES:
         raise ValueError(f"Unknown cognitive mode: {name!r}. Valid: {', '.join(MODES)}")
 
+    if _serving.active():
+        raise PermissionError(_serving.READ_ONLY_REFUSED)
     _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     MODE_PATH.write_text(name, encoding="utf-8")
 

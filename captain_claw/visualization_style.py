@@ -22,7 +22,9 @@ try:
     _STYLE_DIR = Path("~/.captain-claw").expanduser()
 except RuntimeError:
     _STYLE_DIR = Path("/tmp/.captain-claw")
-STYLE_PATH = _STYLE_DIR / "visualization_style.md"
+from captain_claw import serving as _serving
+
+STYLE_PATH = _serving.agent_file("visualization_style.md")  # the template's while serving
 
 # ── Data model ────────────────────────────────────────────────────────
 
@@ -282,6 +284,8 @@ def save_visualization_style(s: VisualizationStyle) -> None:
     """Write the visualization style to ``~/.captain-claw/visualization_style.md``."""
     global _cached_style, _cached_mtime
 
+    if _serving.active():
+        raise PermissionError(_serving.READ_ONLY_REFUSED)
     _STYLE_DIR.mkdir(parents=True, exist_ok=True)
     content = visualization_style_to_markdown(s)
     STYLE_PATH.write_text(content, encoding="utf-8")

@@ -129,6 +129,16 @@ async def handle_command(server: WebServer, ws: web.WebSocketResponse, raw: str)
     cmd = parts[0].lower()
     args = parts[1] if len(parts) > 1 else ""
 
+    # Serving a closed agent (serving.py): the user's own conversation
+    # commands only — nothing that changes the agent or reaches past it.
+    from captain_claw import serving
+
+    if not serving.slash_allowed(raw):
+        await server._send(ws, {
+            "type": "command_result", "command": raw, "content": serving.TOOL_REFUSED,
+        })
+        return
+
     # A shared-agent member's instance: the speaker gate already filtered
     # this; refuse again here so no other path can widen it.
     if _is_speaker_server(server):

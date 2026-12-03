@@ -32,7 +32,10 @@ log = get_logger(__name__)
 # Finish reasons that mean the reply stopped before it was done.
 _CUT_OFF_FINISH_REASONS = frozenset({"length", "max_tokens", "interrupted"})
 
-REFLECTIONS_DIR = Path("~/.captain-claw/reflections").expanduser()
+from captain_claw import serving as _serving
+
+# The template's reflections while serving (serving.py): read, never written.
+REFLECTIONS_DIR = _serving.agent_file("reflections")
 
 # Auto-reflection cooldown in seconds (4 hours).
 AUTO_REFLECT_COOLDOWN_SECONDS = 4 * 60 * 60
@@ -173,6 +176,8 @@ def save_reflection(r: Reflection) -> Path:
     """Write a reflection to disk and return the file path."""
     global _cached_reflection, _cached_mtime
 
+    if _serving.active():
+        raise PermissionError(_serving.READ_ONLY_REFUSED)
     REFLECTIONS_DIR.mkdir(parents=True, exist_ok=True)
     filename = _safe_filename(r.timestamp)
     path = REFLECTIONS_DIR / filename
@@ -230,8 +235,11 @@ def import_reflections_archive(
     receiving agent's *active* personality is never overwritten silently.
 
     To promote one to active, the user must explicitly run a merge flow.
+    Refused while serving: the reflections are the template's.
     Returns counters: stored, skipped_invalid, skipped_duplicate.
     """
+    if _serving.active():
+        raise PermissionError(_serving.READ_ONLY_REFUSED)
     stats = {"stored": 0, "skipped_invalid": 0, "skipped_duplicate": 0}
     safe_label = re.sub(r"[^A-Za-z0-9_.-]", "_", source_label or "imported") or "imported"
     target_dir = REFLECTIONS_DIR / "imported" / safe_label
@@ -341,7 +349,7 @@ def delete_reflection(timestamp: str) -> bool:
     """Delete a reflection by its timestamp.  Returns True if found."""
     global _cached_reflection, _cached_mtime
 
-    if not REFLECTIONS_DIR.is_dir():
+    if _serving.active() or not REFLECTIONS_DIR.is_dir():
         return False
 
     filename = _safe_filename(timestamp)
@@ -912,8 +920,11 @@ async def maybe_auto_reflect(agent: Agent) -> Reflection | None:
       - At least ``AUTO_REFLECT_COOLDOWN_SECONDS`` since last reflection
       - At least ``AUTO_REFLECT_MIN_MESSAGES`` in the current session
 
-    Returns the new Reflection or None if skipped.
+    Returns the new Reflection or None if skipped (always, while serving:
+    the reflections are the template's).
     """
+    if not _serving.job_allowed("reflection"):
+        return None
     try:
         # Check session has enough messages.
         if not agent.session or len(agent.session.messages) < AUTO_REFLECT_MIN_MESSAGES:

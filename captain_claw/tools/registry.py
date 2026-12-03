@@ -622,6 +622,12 @@ class ToolRegistry:
 
         if _deck_confine.tier() == "user":
             steps.append(("deck", ToolPolicy(deny=sorted(_deck_confine.EXEC_TOOLS))))
+        # Serving a closed agent (serving.py): only the tools its template
+        # lists, within serving's own cap. Last: nothing widens it.
+        from captain_claw import serving as _serving
+
+        if _serving.active():
+            steps.append(("serving", ToolPolicy(allow=sorted(_serving.allowed_tools()))))
         return ToolPolicyChain(steps=steps)
 
     def _resolve_tools(
@@ -1077,6 +1083,13 @@ class ToolRegistry:
         # speaker contextvar (speaker.identity_lost()).
         tool_context = contextvars.copy_context()
         tool_context.run(_speaker.mark_tool_context)
+
+        # Serving a closed agent (serving.py): only the template's tools,
+        # whoever calls — before anything else.
+        from captain_claw import serving as _serving
+
+        if _serving.active() and not _serving.tool_allowed(name):
+            raise ToolBlockedError(name, _serving.TOOL_REFUSED)
 
         # Shared-agent member: only the principal's allowlist, narrowed per
         # tool, paths confined. Checked before anything else (classic loop,

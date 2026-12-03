@@ -1354,16 +1354,28 @@ class AgentContextMixin:
                 mgr = get_session_insights_manager(str(self.session.id))
             else:
                 mgr = get_insights_manager()
-            if query is not None and str(cfg.insights.context_mode).strip().lower() == "relevant":
-                self._insights_context_cache = await mgr.relevant_for_context(
-                    query,
-                    limit=cfg.insights.max_items_in_prompt,
-                    core=cfg.insights.core_items_in_prompt,
-                )
-                return
-            self._insights_context_cache = await mgr.get_for_context(
-                limit=cfg.insights.max_items_in_prompt,
-            )
+            from captain_claw import serving
+            from captain_claw.insights import get_template_insights_manager
+
+            limit = cfg.insights.max_items_in_prompt
+            relevant = query is not None and str(cfg.insights.context_mode).strip().lower() == "relevant"
+
+            async def fetch(m: Any) -> list[dict[str, Any]]:
+                if relevant:
+                    return await m.relevant_for_context(
+                        query, limit=limit, core=cfg.insights.core_items_in_prompt)
+                return await m.get_for_context(limit=limit)
+
+            mine = await fetch(mgr)
+            template = get_template_insights_manager() if serving.active() else None
+            if template is not None:
+                try:
+                    theirs = await fetch(template)
+                except Exception as exc:
+                    log.debug("Template insights unavailable", error=str(exc))
+                    theirs = []
+                mine = serving.merge_insights(mine, theirs, limit)
+            self._insights_context_cache = mine
         except Exception:
             self._insights_context_cache = []
 
