@@ -12591,6 +12591,13 @@ def main():
     _files = proc_compat.raise_open_file_limit()
     if _files and _files[1] != _files[0]:
         log.info("Open-file limit raised from %s to %s", _files[0], _files[1])
+    # One TLS context per thread for every httpx client: a context per client
+    # (~700 KB each, freed only by the cycle collector) ran the deck out of
+    # memory every ~2 days.
+    from captain_claw import http_tls
+
+    if not http_tls.install():
+        log.warning("httpx TLS contexts not shared (unknown httpx layout); memory will grow with outgoing requests")
     log.info("Flight Deck starting on http://%s:%s", args.host, args.port)
     # log_config=None: keep our colored formatter from _configure_fd_logging()
     # instead of letting uvicorn slap its default handlers back on.

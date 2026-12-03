@@ -4078,6 +4078,11 @@ def main() -> None:
 
     configure_logging()
 
+    # One TLS context per thread for every httpx client (see http_tls).
+    from captain_claw import http_tls
+
+    http_tls.install()
+
     cfg = Config.load()
     if args.public_run:
         cfg.web.public_run = args.public_run
