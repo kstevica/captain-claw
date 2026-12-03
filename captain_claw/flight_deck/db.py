@@ -932,6 +932,9 @@ class FlightDeckDB:
                 direction        TEXT NOT NULL DEFAULT 'inbound',
                 remote_url       TEXT NOT NULL DEFAULT '',
                 remote_key       TEXT NOT NULL DEFAULT '',
+                -- A serving deck (serving_deck.py): a message naming a user
+                -- the deck doesn't know makes them on the spot.
+                create_users     INTEGER NOT NULL DEFAULT 0,
                 created_at       TEXT NOT NULL,
                 updated_at       TEXT NOT NULL,
                 last_used_at     TEXT
@@ -1201,6 +1204,7 @@ class FlightDeckDB:
             ("agent_links", "direction", "TEXT NOT NULL DEFAULT 'inbound'"),
             ("agent_links", "remote_url", "TEXT NOT NULL DEFAULT ''"),
             ("agent_links", "remote_key", "TEXT NOT NULL DEFAULT ''"),
+            ("agent_links", "create_users", "INTEGER NOT NULL DEFAULT 0"),
             ("daily_usage", "byok_tokens", "INTEGER NOT NULL DEFAULT 0"),
             # The spend ledger's tokens for the day when a reset zeroed it
             # (usage_quota: what the agents' own records show counts from there).
@@ -1683,7 +1687,7 @@ class FlightDeckDB:
 
     _AGENT_LINK_FIELDS = ("name", "agent_slug", "instructions", "agent_session_id",
                           "agent_may_send", "webhook_url", "webhook_secret",
-                          "direction", "remote_url", "remote_key")
+                          "direction", "remote_url", "remote_key", "create_users")
     LINK_EVENTS_KEPT_DAYS = 7
     LINK_EVENTS_KEPT = 500  # per link
 
@@ -1691,20 +1695,24 @@ class FlightDeckDB:
                                 instructions: str, key_hash: str, key_hint: str,
                                 agent_may_send: bool = True, webhook_url: str = "",
                                 webhook_secret: str = "", direction: str = "inbound",
-                                remote_url: str = "", remote_key: str = "") -> dict:
+                                remote_url: str = "", remote_key: str = "",
+                                create_users: bool = False) -> dict:
         assert self._db is not None
         now = _utcnow()
         row = {"id": _uuid(), "user_id": user_id, "name": name, "agent_slug": agent_slug,
                "instructions": instructions, "key_hash": key_hash, "key_hint": key_hint,
                "agent_session_id": "", "agent_may_send": int(agent_may_send), "webhook_url": webhook_url,
                "webhook_secret": webhook_secret, "direction": direction, "remote_url": remote_url,
-               "remote_key": remote_key, "created_at": now, "updated_at": now, "last_used_at": None}
+               "remote_key": remote_key, "create_users": int(create_users),
+               "created_at": now, "updated_at": now, "last_used_at": None}
         await self._db.execute(
             "INSERT INTO agent_links (id, user_id, name, agent_slug, instructions, key_hash, key_hint,"
             " agent_session_id, agent_may_send, webhook_url, webhook_secret, direction, remote_url,"
-            " remote_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?)",
+            " remote_key, create_users, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (row["id"], user_id, name, agent_slug, instructions, key_hash, key_hint,
-             int(agent_may_send), webhook_url, webhook_secret, direction, remote_url, remote_key, now, now),
+             int(agent_may_send), webhook_url, webhook_secret, direction, remote_url, remote_key,
+             int(create_users), now, now),
         )
         await self._db.commit()
         return row
@@ -1854,12 +1862,14 @@ class FlightDeckDB:
         )
         return [self._link_event(r) for r in rows]
 
-    async def link_event_for(self, link_id: str, re: str) -> dict | None:
-        """The newest event answering message *re*."""
+    async def link_event_for(self, link_id: str, re: str, user: str = "") -> dict | None:
+        """The newest event answering message *re* — of *user*, on a serving
+        deck's link (their id is in the event's body; "" on any other link)."""
         assert self._db is not None
         async with self._db.execute(
-            "SELECT * FROM agent_link_events WHERE link_id = ? AND re = ? ORDER BY seq DESC LIMIT 1",
-            (link_id, re),
+            "SELECT * FROM agent_link_events WHERE link_id = ? AND re = ?"
+            " AND COALESCE(json_extract(body, '$.user'), '') = ? ORDER BY seq DESC LIMIT 1",
+            (link_id, re, user),
         ) as cur:
             row = await cur.fetchone()
             return self._link_event(row) if row else None

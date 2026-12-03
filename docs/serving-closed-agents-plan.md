@@ -451,9 +451,9 @@ the process entry), `serving_routes.py` (the user API) and `tests/test_serving_d
   stop, export, skills, lessons and the own-keys switch all refuse them. Most other places
   that read "owner" as "manager" sit behind routes the wall refuses, or belong to features
   that are off. Later phases must:
-  - **P3:** find a link's process by the user the message names, not among the link owner's
-    agents; send a user's process none of the manager's fleet instructions or peers; count
-    link messages against the user's daily allowance, not the manager's.
+  - **P3 (done):** find a link's process by the user the message names, not among the link
+    owner's agents; send a user's process none of the manager's fleet instructions or peers;
+    count link messages against the user's daily allowance, not the manager's.
   - **P6:** make the review queue (proposals, the bell, the inbox, approve and dismiss) read
     `manager`; point the lesson routes at the template's lessons; let the manager's review
     routes through the wall.
@@ -467,6 +467,48 @@ the process entry), `serving_routes.py` (the user API) and `tests/test_serving_d
 - **No forked start:** P0 hasn't run.
 
 **P3: links with user ids (§6.6).** Includes per-user events, files and webhooks.
+
+Test: two users of one link send messages with the same id at the same moment; each runs on
+their own process, is charged to their own allowance, and gets only their own answer back.
+
+*Built (branch `feat/serving-p3-link-users`, on P2, not merged):* `agent_link.py` (a channel
+per user, the system's socket), `agent_link_http.py`, `serving_routes.py` and
+`tests/test_serving_links.py`.
+
+- **Every message names its user.** On a serving deck, a `/link/ws` message, `ack` or `stop`
+  frame and a `POST /link/messages` call all carry `"user": "<the system's id>"`. Without one
+  the deck refuses the message.
+- **A user the deck doesn't know** is refused (404 over HTTP, an error frame on the socket).
+  The exception is a link with `create_users` on: the manager sets it in the link's settings,
+  and the deck then makes the user on the spot, as `POST /link/users` would.
+- **Each user has a channel of their own** on the link, `link:<their deck user>:<link>`.
+  - Their messages queue and run one at a time on their own process. Another user's run on
+    theirs, without waiting.
+  - Their first message starts or wakes the process; that turn then waits up to 45 s for it.
+  - A message id belongs to its user: the same id from two users is two messages, and a
+    resend gets that user's own answer.
+- **What comes back names the user.** Every frame on the system's socket carries `user`, and
+  so do HTTP events and webhook bodies. Files a user's turn made are fetched from that user's
+  process, and only on their manager's link.
+- **One socket per link.** It speaks for all of the link's users, and a new one takes over.
+  When the system reconnects, a kept answer comes again and waiting messages go on.
+- **A user's turn is the user speaking.** It carries no automation marker, so the agent treats
+  it as the person typing, mail rules included. The manager's link instructions become a note
+  on how to answer in that system.
+- **Nothing of the manager's reaches a user's process.** It is found among that user's
+  processes, never the manager's agents. It gets no fleet instructions or peers, and each turn
+  counts against that user's daily allowance.
+- **Removing a user** (through the API or the admin console) clears their channels: waiting
+  messages, kept answers and the bus channel. Removing the link, or giving it a new key,
+  clears every user's channel.
+- **A serving deck's links** must name an agent with a template on the deck. They are always
+  connections in: an outbound link is refused.
+- **Not in P3:**
+  - An agent can't start a conversation with a user: no pushes from a user's process.
+    `linked_system` isn't in the serving tool set.
+  - Files from a process that went to sleep after its turn are fetched only once it's awake.
+  - Each live user holds a channel in the deck's memory, and the process list is read on
+    every lookup. Both need measuring before thousands of users are active at once.
 
 **P4: isolation (§6.9).**
 
