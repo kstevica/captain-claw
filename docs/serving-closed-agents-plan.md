@@ -5,7 +5,8 @@ people. Each person gets a **closed agent**: their own conversations, memory, fi
 accounts, shared with nobody else. All of them run on shared machines.
 
 Written 2026-12-03. The owner made the decisions in §2 in conversation that day. P1 to P8
-are built on their own branches, none merged yet; each phase in §7 says what was built.
+are built on their own branches, none merged yet; each phase in §7 says what was built. P0
+measured on Linux on 2026-12-04 (§4).
 
 Related plans:
 - [agent-export-plan.md](agent-export-plan.md): `.captain` bundles, which become the release
@@ -51,7 +52,9 @@ Related plans:
 - **User's process:** an agent process for one user, started from the template with that
   user's home.
 
-## 4. Measured (2026-12-03, Mac, fake provider key, temp HOME)
+## 4. Measured
+
+**Mac (2026-12-03, fake provider key, temp HOME).**
 
 | | Memory |
 |---|---|
@@ -63,10 +66,104 @@ Related plans:
 
 Forking user processes from a preloaded parent could not be measured on macOS: every
 child segfaulted (signal 11). macOS doesn't allow forking after its system libraries load.
-Linux servers fork like this routinely. P0 measures it on Linux.
 
-Not measured anywhere yet: memory per user during real turns, CPU per turn, and
-wake time.
+**Linux (P0, 2026-12-04).** Docker Desktop's Linux VM on a Mac: kernel 6.12 (arm64, Landlock
+ABI 6), 18 CPUs, 7.8 GB, Python 3.12, LiteLLM 1.112.
+
+- A fake OpenAI-compatible model answers every call after 0.2 s with the same 150-word
+  reply.
+- Each user has a new home, with the memory embedding model already in its cache. Each
+  sends 10 messages over the agent's WebSocket, one after another. Five users run at once.
+- **Plain:** one process per user, started through the launcher, as the deck does today.
+- **Forked:**
+  - One parent imports Captain (4,476 modules, 2.8 s). It holds no keys and no user data.
+  - It calls `gc.freeze()` and forks a child per user.
+  - The child sets its user's environment, applies the same sandbox to itself and runs
+    the web server.
+
+| Per user | Plain | Forked |
+|---|---|---|
+| Own memory (USS), idle | 188 MB | 86 MB |
+| … after 1 turn | 482 MB | 125 MB |
+| … after 10 turns | 484 MB | 128 MB |
+| Machine memory used after 10 turns (drop in MemAvailable), 5 users | 507 MB | 134 MB |
+| The same, 20 users | (not run) | 128 MB |
+| The parent, once | — | 430 MB |
+| Start to answering, new home (creating the home included) | 1.9 s | 0.5 s |
+| Wake (the home exists): start to answering | 1.6 s | 0.24 s |
+| Wake: start to the first reply | 4.1 s | 0.8 s |
+| CPU, first turn | 3.8 s | 0.2 s |
+| CPU, each later turn | 0.10 s | 0.08 s |
+
+- **First turn:** a plain process's first turn loads LiteLLM and the rest of the model path,
+  about 295 MB and 3.8 s of CPU. A forked child has them from the parent.
+- **Later turns:** memory hardly grows after the first turn, 2–5 MB over 9 more (short
+  replies).
+- **20 forked users at once:** the first turn took 0.5 s of CPU each (contention). Later
+  turns stayed at 0.10 s.
+- **Plain with 20 users** wasn't run. It needs about 10 GB, more than the VM has.
+- **At 300 active users:** about 150 GB plain, about 40 GB forked.
+- **A forked child can apply the launcher's sandbox to itself.**
+  - Landlock and the UNIX-socket filter take about 1 ms in the child.
+  - The same 11 probes answer as in a launched process. Its own home is writable. The
+    deck's data, another home, `/tmp`, the parent's HOME and `/proc/1` are refused.
+  - Only the model's port connects, and no other port binds. There's no UNIX socket and no
+    signal to the parent.
+- **Preloading the embedding model** in the parent as well saves about 9 MB per user and
+  costs the parent 42 MB.
+- **Where this ran:** a VM on a laptop, with a fake model. Check the numbers again on the
+  serving host before sizing it.
+
+**What the forked start needs** (found by P0):
+
+1. **Paths fixed at import.** In a child, these are still the parent's:
+   - 22 module paths in Captain that come from HOME or the template when the module loads.
+     They include:
+     - the config and session database defaults;
+     - the template's personality, lessons, instructions, reflections, cognitive mode,
+       model switch, reasoning effort and visualization style;
+     - team-up and drive.
+   - Hugging Face's cache paths and `tempfile`'s folder, which are set the same way.
+   - What happened:
+     - Left as they were, the template's personality reached the model in 0 of 20
+       calls, and nothing showed in the logs.
+     - P0 set them again in each child. Then the personality reached the model as
+       often as in a plain process: every reply, 51 of 109 calls.
+   - They must be computed when used.
+2. **The parent imports the program, not a list of modules.** Importing `_asyncio` before
+   `asyncio` leaves asyncio half pure-Python. Then every HTTP call in a child fails
+   ("unknown async library").
+3. **No threads at fork.** numpy's OpenBLAS starts 34 threads in the parent at import.
+   `OPENBLAS_NUM_THREADS=1` in the parent leaves one.
+4. **No native LiteLLM call in the parent.** The runtime threads of LiteLLM's Rust extension
+   don't survive fork. LiteLLM's `reserve_process_for_forking` makes such a call fail in the
+   parent rather than in a child.
+5. **LiteLLM's price list from its package** (`LITELLM_LOCAL_MODEL_COST_MAP=True`).
+   - Without it, the unsandboxed parent fetches the list from the web at import.
+   - Users' processes try the same at their first model call. The sandbox refuses it, and
+     they log a warning. Plain processes do this too.
+
+**Found in both modes** (to fix in the code P2–P8 built):
+
+- **A restart on the same port fails for up to a minute.**
+  - A stopped process's port stays in TIME_WAIT.
+  - The agent's port check binds without `SO_REUSEADDR`, so it takes the port as busy and
+    moves to the next one. The sandbox refuses that port, and the process exits.
+  - A served user's process keeps one port. So a restart within a minute of a stop (a new
+    release, a crash) fails.
+  - On a serving deck, the agent must bind the port it was given, with `SO_REUSEADDR`, and
+    never another.
+- **A background call can end a turn early.**
+  - The topic classifier runs alongside a user's turn. When it finishes, it sets the
+    agent's status to "ready".
+  - Clients take that as the end of the turn, links included: `bus_client.py` ends a
+    link's turn on any "ready".
+  - It happened once in every user's 10 turns.
+  - A background call must not send "ready" while a turn runs.
+
+**Decision:** P0 justifies the forked start. It needs about a quarter of the memory per
+active user, and a user wakes in under a second instead of four. P2 is built without it, so
+it comes as P9 (§7), after the items above.
 
 ## 5. What exists today
 
@@ -301,13 +398,16 @@ is the only wall between users' processes. With real mailboxes that isn't enough
 
 ### 6.10 Memory: forked start and sleep
 
-- **Plain process per user:** ~320 MB each (§4).
+- **Plain process per user:** ~320 MB after imports on a Mac; ~500 MB after its first turn
+  on Linux (§4).
 - **Forked start on Linux:**
   1. A parent imports everything, litellm included, while holding no keys and no user data.
   2. It calls `gc.freeze()` and forks one child per user.
   3. The child sets HOME and applies the sandbox, then runs.
 
-  Children share the parent's pages until they write to them. P0 measures what's left.
+  Children share the parent's pages until they write to them. What's left, measured by P0
+  (§4): about 130 MB per user after 10 turns, plus about 430 MB for the parent once. Built
+  in P9.
 - **Sleep:** idle users sleep (`agent_idle.py`), so only active users have a process.
 - **Scale for now:** the deck's process list and one port per agent were built for dozens of
   agents. They hold up for a pilot of a few hundred users. The future orchestrator replaces
@@ -354,6 +454,10 @@ One PR per phase. The owner deploys; never restart their decks.
 - cold start and wake time.
 
 Write the numbers into §4. They decide whether P2 includes the forked start.
+
+*Done 2026-12-04 in Docker Desktop's Linux VM, not on a host the owner picked; repeat it on
+the serving host before sizing it. The numbers, what the forked start needs and two bugs
+found on the way are in §4. The forked start comes as P9.*
 
 **P1: template/home split and serving profile (agent side).**
 
@@ -402,7 +506,7 @@ with the switch, the checks and the rules, and `tests/test_serving.py`. Found wh
 - user processes with `owner = user`, `manager` and `template`;
 - the `manager` audit for every place that treats owner as manager;
 - act-as off for user accounts;
-- the forked start, if P0 justifies it.
+- the forked start, if P0 justifies it. (It did; it comes as P9, since P2 was built first.)
 
 Test: a user's process with nothing connected asks for Gmail and gets a refusal, never the
 manager's mailbox.
@@ -466,7 +570,7 @@ the process entry), `serving_routes.py` (the user API) and `tests/test_serving_d
 - **Deleting a user from the admin console** also removes their process and home.
 - **The deck's primary owner,** who inherits Google tokens kept deck-wide before per-user
   storage, is never one of these users.
-- **No forked start:** P0 hasn't run.
+- **No forked start:** it comes as P9 (§4).
 
 **P3: links with user ids (§6.6).** Includes per-user events, files and webhooks.
 
@@ -884,6 +988,30 @@ pointer, rollback.
 - **Not in P8:** Google's verification, CASA and the privacy policy's Limited Use statement
   are the owner's.
 
+**P9: forked start (§6.10).** On Linux, one parent per serving deck imports Captain once and
+forks each user's process. P0's numbers and needs are in §4.
+
+- **Agent side:** every path that comes from HOME or the template is computed when used,
+  not at import. That covers the 22 in §4, and Hugging Face's and `tempfile`'s set again in
+  the child.
+- **The parent:**
+  - imports the program's entry modules;
+  - holds no keys and no user data;
+  - runs with `OPENBLAS_NUM_THREADS=1` and LiteLLM's local price list;
+  - is reserved for forking in LiteLLM, so no native call runs in it.
+- **The child:**
+  - sets its user's environment and working folder;
+  - applies the sandbox in-process (`xtool_launch.sandbox` and `no_unix`);
+  - runs the web server on its port.
+- **The deck** starts and wakes users through the parent. Where there's no fork (macOS,
+  Windows) or the parent is down, it starts a plain process, as today.
+
+Tests:
+- a child reads its own template's personality and writes only its own home;
+- the sandbox probes from §4;
+- after the parent's imports, no module value holds the parent's HOME or template;
+- a child's model call works, which catches the import-order trap.
+
 **Later, separate plans:** the orchestrator or router across machines; per-user export and
 erase driven by the external system; per-user schedules.
 
@@ -902,6 +1030,9 @@ erase driven by the external system; per-user schedules.
       Limited Use. (The owner's.)
 - [x] The leak test passes: two users of one agent never see each other's conversations,
       memory, files or mail (P1, P3, P4, P8).
+- [ ] A user's process restarts on its own port right after a stop (§4, found by P0).
+- [ ] A link's turn ends only with its answer: no background call sends "ready" while a turn
+      runs (§4, found by P0).
 
 ## 9. Decisions made in this plan (the owner can override any)
 
@@ -913,6 +1044,8 @@ erase driven by the external system; per-user schedules.
 - Users are isolated with the process sandbox (Landlock + seccomp), not containers.
   Containers (cabins) can come later.
 - Model calls through the deck are a "should", not a gate.
+- The forked start comes as its own phase (P9), after P8, rather than inside P2, which was
+  built before P0 ran.
 - Served users' speech (Soniox) uses the deck's key, as their model calls and web search
   do.
 - A serving deck takes releases only from decks its admin trusts, and only who the agent
