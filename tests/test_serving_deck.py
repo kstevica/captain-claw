@@ -250,10 +250,10 @@ async def deck(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         agent_secret.reset_cache_for_tests()
 
 
-def _client(host: str = "203.0.113.9"):
+def _client(host: str = "203.0.113.9", port: int = 40001):
     from captain_claw.flight_deck import server
 
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app, client=(host, 40001)),
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app, client=(host, port)),
                              base_url="http://fd.test")
 
 
@@ -405,6 +405,116 @@ async def test_gmail_for_a_served_user_is_theirs_never_the_managers(deck):
     assert served.json()["detail"] == "No stored Google OAuth tokens"
     assert "MANAGER-MAILBOX-TOKEN" not in served.text
     assert status.json()["connected"] is False and mine.json()["connected"] is True
+
+
+async def test_two_users_of_one_agent_never_reach_each_others_accounts(deck):
+    """The deck side of the leak test (§8): every credential route a served
+    user's process may call answers for its own user — never the other
+    user's, never the manager's."""
+    from captain_claw.flight_deck import google_oauth_routes as g
+    from captain_claw.flight_deck import imap_routes
+    from captain_claw.flight_deck import microsoft_oauth_routes as ms
+    from captain_claw.google_oauth import GoogleOAuthTokens
+    from captain_claw.microsoft_oauth import MicrosoftOAuthTokens
+
+    await deck.set_system_setting(g._K_CLIENT_ID, "client-id")
+    await deck.set_system_setting(g._K_CLIENT_SECRET, "client-secret")
+    await deck.set_system_setting(ms._K_CLIENT_ID, "ms-client-id")
+    await deck.set_system_setting(ms._K_CLIENT_SECRET, "ms-client-secret")
+    async with _client() as c:
+        ana, ben =await _served(c, "ext-ana"), await _served(c, "ext-ben")
+    people = {"mgr": "MGR", ana["row"]["user_id"]: "ANA", ben["row"]["user_id"]: "BEN"}
+    for uid, mark in people.items():
+        await g._store_tokens(deck, uid, GoogleOAuthTokens(
+            access_token=f"{mark}-GOOGLE", refresh_token="r", expires_at=time.time() + 3600, scope="gmail"))
+        await ms._store_tokens(deck, uid, MicrosoftOAuthTokens(
+            access_token=f"{mark}-MICROSOFT", refresh_token="r", expires_at=time.time() + 3600,
+            scope="openid Mail.ReadWrite User.Read"))
+        await imap_routes._save(deck, uid, [{
+            "id": f"{mark.lower()}-inbox", "label": mark, "email": f"{mark.lower()}@example.com",
+            "imap_host": "imap.example.com", "smtp_host": "", "agents": []}])
+    callers = {"MGR": "mgr-agent-token", "ANA": ana["entry"]["web_auth"], "BEN": ben["entry"]["web_auth"]}
+    routes = ("/fd/google/access_token", "/fd/google/agent_status", "/fd/microsoft/access_token",
+              "/fd/microsoft/agent_status", "/fd/imap/agent_status")
+    async with _client("127.0.0.1") as agent:
+        for mark, token in callers.items():
+            seen = ""
+            for route in routes:
+                r = await agent.get(route, headers={"X-Agent-Auth": token})
+                assert r.status_code == 200, (mark, route, r.text)
+                seen += r.text
+            assert f"{mark}-GOOGLE" in seen and f"{mark}-MICROSOFT" in seen and f"{mark.lower()}@example.com" in seen
+            for other in set(callers) - {mark}:
+                assert other not in seen and other.lower() + "@" not in seen, (mark, other)
+
+
+async def test_deep_memory_and_usage_name_a_served_caller_by_its_token(deck, monkeypatch):
+    """No token, or one the deck doesn't know: refused — never the agent
+    whose port the call came from (here the manager's)."""
+    from fastapi import HTTPException
+
+    from captain_claw.flight_deck import deep_memory_routes as dm
+
+    def request(headers: dict, port: int) -> Request:
+        return Request({"type": "http", "method": "POST", "path": "/fd/deep-memory/agent/search",
+                        "query_string": b"", "client": ("127.0.0.1", port),
+                        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()]})
+
+    async with _client() as c:
+        made = await _served(c)
+    assert dm._agent_owner(request({"X-Agent-Auth": made["entry"]["web_auth"]}, 40000)) == made["row"]["user_id"]
+    for headers in ({}, {"X-Agent-Auth": "not-a-token"}):
+        with pytest.raises(HTTPException) as exc:
+            dm._agent_owner(request(headers, 24101))   # the manager's agent's port
+        assert exc.value.status_code == 403
+    async with _client("127.0.0.1", 24101) as agent:
+        usage = await agent.post("/fd/quota/agent/usage", json={"tokens": 5})
+    assert usage.status_code == 403 and "mgr" not in usage.text
+    # An older agent on a person's own deck, sending no token: its port, as before.
+    monkeypatch.delenv("FD_SERVING")
+    assert dm._agent_owner(request({}, 24101)) == "mgr"
+
+
+async def test_a_served_process_keeps_its_port(deck):
+    from captain_claw.flight_deck import server
+
+    async with _client() as c:
+        made = await _served(c)
+        own = made["entry"]["web_port"]
+        body = {"auth": made["entry"]["web_auth"]}
+        taken = await c.post(f"/fd/processes/{made['slug']}/announce-port", json={**body, "port": 24101})
+        same = await c.post(f"/fd/processes/{made['slug']}/announce-port", json={**body, "port": own})
+    assert taken.status_code == 403 and same.status_code == 200
+    assert server._load_process_registry()[made["slug"]]["web_port"] == own
+
+
+async def test_no_google_app_secret_for_a_served_process(deck):
+    from captain_claw.flight_deck import google_oauth_routes as g
+    from captain_claw.google_oauth import GoogleOAuthTokens
+
+    await deck.set_system_setting(g._K_CLIENT_ID, "client-id")
+    await deck.set_system_setting(g._K_CLIENT_SECRET, "DECK-APP-SECRET")
+    await deck.set_system_setting(g._K_PROJECT_ID, "a-project")
+    async with _client() as c:
+        made = await _served(c)
+    await g._store_tokens(deck, made["row"]["user_id"], GoogleOAuthTokens(
+        access_token="a", refresh_token="r", expires_at=time.time() + 3600, scope="cloud-platform"))
+    async with _client("127.0.0.1") as agent:
+        r = await agent.get("/fd/google/credentials", headers={"X-Agent-Auth": made["entry"]["web_auth"]})
+    assert r.status_code == 404 and "DECK-APP-SECRET" not in r.text
+
+
+async def test_only_an_admin_sets_up_deep_memory(deck):
+    from captain_claw.flight_deck import auth as fd_auth
+
+    body = {"host": "typesense.example.com", "port": 443, "protocol": "https", "api_key": "k"}
+    async with _client() as c:
+        for path, method in (("/fd/deep-memory/connection", "put"), ("/fd/deep-memory/connection/test", "post"),
+                             ("/fd/deep-memory/claim-unowned", "post")):
+            r = await getattr(c, method)(path, headers={
+                "Authorization": f"Bearer {fd_auth.create_access_token('other-mgr')}"},
+                **({"json": body} if method == "put" else {}))
+            assert r.status_code == 403, (path, r.text)
 
 
 async def test_served_users_never_sign_in(deck):

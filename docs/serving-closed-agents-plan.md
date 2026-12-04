@@ -4,7 +4,7 @@ An agent is built on a Captain deck, then served through external systems to as 
 people. Each person gets a **closed agent**: their own conversations, memory, files and
 accounts, shared with nobody else. All of them run on shared machines.
 
-Written 2026-12-03. The owner made the decisions in §2 in conversation that day. P1 to P7
+Written 2026-12-03. The owner made the decisions in §2 in conversation that day. P1 to P8
 are built on their own branches, none merged yet; each phase in §7 says what was built.
 
 Related plans:
@@ -828,23 +828,80 @@ pointer, rollback.
     memory, and nothing else, is one.
   - Captain code updates are not part of a release; the deck is updated on its own.
 
+**P8: the checklist before real users (§8).** The items §8 lists, closed in code.
+
+- **Built:**
+  - **Files** (`deck_confine.py` and the tools): a served agent's file arguments stay in its
+    user's home; the template's workspace is read only.
+    - The datastore's other names for its file (`path`, `file`, `filename`) are checked as
+      `file_path` is. Only an import reads its file; any other action given one,
+      `export_table` included, is checked as a write.
+    - A `file://` address is checked as the path it names.
+    - A Word file's pictures, and the files a summary finds by pattern, are only those the user
+      may read.
+  - **Tools:** only the template's tools are built, and no MCP tools. The agent's web server
+    listens on 127.0.0.1 only, and its OpenAI-compatible API is off.
+  - **The web** (`web_fetch.py`): every fetch by a served agent (`web_fetch`, `web_get`,
+    `web_fetch_batch`) takes the shared-agent member's path: plain HTTP to public addresses,
+    checked as it connects on every redirect, a capped body, no headless browser, never the
+    owner's Chrome, nothing saved beyond the turn.
+  - **Credentials** (deck):
+    - A served user's process is named by its own token. Deep memory and usage never go by
+      the caller's source port on a serving deck.
+    - Only an admin sets up the deck's deep memory connection.
+    - A served user's process keeps the port the deck gave it.
+    - The deck's Google app secret (`/fd/google/credentials`) is not served on a serving deck.
+  - **Mail** (`imap_mail.py`): a mail server's name is resolved once and each address is
+    checked. The connection goes only to an address that was checked, and TLS is checked
+    against the server's name.
+    - On a serving deck that means public addresses only, IPv4 addresses carried in IPv6
+      (mapped, 6to4, Teredo, NAT64) included.
+    - A person's own deck still reaches a local bridge. The connect form uses the same rule.
+  - **Logs** (`log_redact.py`): on a served agent and on a serving deck, a line keeps its
+    event, level and time, ids, the names of things (tool, action, model …) and numbers.
+    - An error keeps a short sentence with emails, long numbers and web addresses masked. A
+      traceback keeps its frames.
+    - Any other text becomes its length. A field nobody listed is redacted.
+    - No call's positional arguments reach a line. The stdlib's lines, LiteLLM's too, go
+      through the same redaction, warnings and worse. LiteLLM never logs a request's messages
+      nor puts them in an exception.
+    - Never a debug level, a preview of what the model wrote, or the file-based LLM session
+      log.
+    - The tool-call register keeps a served user's call as its action and the length of each
+      argument.
+    - On a serving deck: tracebacks are plain text, without local variables; httpx's request
+      lines are off; the access log never shows a connect link's token, a served user's id or
+      a link file's id; a file a link couldn't send isn't named.
+- **Checked:**
+  - `tests/test_imap_mail_hosts.py`, `tests/test_serving_tools.py`,
+    `tests/test_serving_logs.py`, and new tests in `tests/test_serving_deck.py`.
+  - The log tests send canaries (text, an email address, a phone number) through the real
+    pipelines and look for them in what was written.
+  - The leak test: two users of one agent, and its manager, each reach only their own Google,
+    Microsoft and mail accounts. Their conversations, memory and files are apart already (P1
+    homes, P3 a process each, P4 the sandbox).
+  - Each of 54 deliberate breakages makes a test fail.
+- **Not in P8:** Google's verification, CASA and the privacy policy's Limited Use statement
+  are the owner's.
+
 **Later, separate plans:** the orchestrator or router across machines; per-user export and
 erase driven by the external system; per-user schedules.
 
 ## 8. Checklist before real users (keep in sync)
 
 - [x] User processes are sandboxed: no other homes, no `fd-data`, no registry (P4).
-- [ ] Shell and code execution are off; file tools are confined.
-- [ ] No route gives a user's process the manager's credentials (P2 test).
+- [x] Shell and code execution are off; file tools are confined (P1, P8).
+- [x] No route gives a user's process the manager's credentials (P2, P8).
 - [x] Google and Microsoft tokens are sealed at rest (P4).
-- [ ] Every connection a serving deck makes to a user's mail server reaches a public address.
+- [x] Every connection a serving deck makes to a user's mail server reaches a public address
+      (P8).
 - [x] Act-as is off for user accounts (P2).
 - [x] Lessons are never drafted from turns that touched mail, Google data or files (P6).
-- [ ] Logs carry no message or mail content at the default level.
+- [x] Logs carry no message or mail content at the default level (P8).
 - [ ] Google app verified, or still under 100 users; CASA done; the privacy policy states
-      Limited Use.
-- [ ] The leak test passes: two users of one agent never see each other's conversations,
-      memory, files or mail.
+      Limited Use. (The owner's.)
+- [x] The leak test passes: two users of one agent never see each other's conversations,
+      memory, files or mail (P1, P3, P4, P8).
 
 ## 9. Decisions made in this plan (the owner can override any)
 
@@ -856,6 +913,8 @@ erase driven by the external system; per-user schedules.
 - Users are isolated with the process sandbox (Landlock + seccomp), not containers.
   Containers (cabins) can come later.
 - Model calls through the deck are a "should", not a gate.
+- Served users' speech (Soniox) uses the deck's key, as their model calls and web search
+  do.
 - A serving deck takes releases only from decks its admin trusts, and only who the agent
   is, its onboarding and what it learned.
 - A promoted or rolled-back version reaches running users at their first quiet moment, never

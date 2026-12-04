@@ -60,6 +60,56 @@ def active() -> bool:
     return (os.environ.get(SERVING_ENV) or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+# ── Logs ─────────────────────────────────────────────────────────────
+
+
+def redact_event(_logger: Any, _method: str, event: dict[str, Any]) -> dict[str, Any]:
+    """structlog processor: on a serving deck a line keeps what happened and
+    to which thing, never what a user wrote or read (captain_claw/log_redact.py)."""
+    if not active():
+        return event
+    from captain_claw import log_redact
+
+    return log_redact.redact(event)
+
+
+def harden_logs() -> None:
+    """A serving deck's logs, which its admins read, carry no user's words:
+    structlog lines through :func:`redact_event`, at INFO, with tracebacks
+    as plain text (no local variables), no call's positional arguments; the
+    stdlib's lines (uvicorn's access lines too) masked and cut; httpx's
+    request lines, which carry each URL, off. A no-op elsewhere."""
+    if not active():
+        return
+    import logging
+
+    import structlog
+
+    from captain_claw import log_redact
+
+    structlog.configure(
+        processors=[
+            structlog.contextvars.merge_contextvars,
+            structlog.processors.add_log_level,
+            structlog.processors.TimeStamper(fmt="%Y-%m-%d %H:%M:%S", utc=False),
+            structlog.processors.format_exc_info,
+            redact_event,
+            structlog.dev.ConsoleRenderer(colors=False, exception_formatter=structlog.dev.plain_traceback),
+        ],
+        wrapper_class=log_redact.without_positional(structlog.make_filtering_bound_logger(logging.INFO)),
+    )
+    root = logging.getLogger()
+    handlers = list(root.handlers)
+    for name in logging.root.manager.loggerDict:
+        lg = logging.getLogger(name)
+        handlers.extend(h for h in lg.handlers if h not in handlers)
+    for handler in handlers:
+        if not any(isinstance(f, log_redact.MaskFilter) for f in handler.filters):
+            handler.addFilter(log_redact.MaskFilter())
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
 # ── What a serving deck runs ─────────────────────────────────────────
 
 # The deck's own background work, off on a serving deck through the switches

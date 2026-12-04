@@ -532,7 +532,8 @@ class _LinkConn(BusClient):
             try:
                 blob = await self._fetch_file(str(item["path"]), str(item.get("agent") or ""))
             except Exception as exc:
-                log.warning("agent link %s: file %s not sent: %s", self.link["id"], name, exc)
+                # Not the file's name: on a serving deck it is a user's.
+                log.warning("agent link %s: a file not sent (%s)", self.link["id"], type(exc).__name__)
                 await self.send_json({**head, "error": str(exc)[:200]})
                 continue
             parts = [blob[i:i + FILE_PART_BYTES] for i in range(0, len(blob), FILE_PART_BYTES)]

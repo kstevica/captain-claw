@@ -129,13 +129,6 @@ WS_FRAMES = frozenset({
     "chat", "command", "cancel", "approval_response", "btw", "message_feedback",
 })
 
-# Structured log fields that can carry what a user wrote or read.
-REDACT_KEYS = frozenset({
-    "content", "text", "query", "preview", "body", "subject", "snippet",
-    "prompt", "reply", "response", "question", "answer", "user_message",
-    "message_text", "selector", "args", "arguments",
-})
-
 
 class ServingNotReady(RuntimeError):
     """The process can't serve: the template or the home is missing or wrong."""
@@ -314,6 +307,8 @@ def apply_config(cfg: Any) -> None:
     cfg.google_oauth.enabled = False   # the deck holds the user's Google
     cfg.web.public_run = ""
     cfg.web.enabled = True             # the deck talks to it; never the terminal UI
+    cfg.web.host = "127.0.0.1"         # only the deck, on this machine, reaches it
+    cfg.web.api_enabled = False        # no OpenAI-compatible API beside the chat
     cfg.sister_session.enabled = False
     cfg.autonomous_work.enabled = False
     cfg.mcp_serve.enabled = False
@@ -323,6 +318,11 @@ def apply_config(cfg: Any) -> None:
     cfg.scripts_memory.enabled = False
     cfg.apis_memory.enabled = False
     cfg.logging.llm_session_logging = False
+    # Never a debug log: its lines quote prompts and pages (the redaction
+    # below still applies; this keeps the volume of what it judges down).
+    if str(getattr(cfg.logging, "level", "") or "").strip().upper() not in ("INFO", "WARNING", "ERROR",
+                                                                          "CRITICAL"):
+        cfg.logging.level = "INFO"
 
     # This process's own token, from the deck — never one a template carries.
     cfg.web.auth_token = (os.environ.get(AUTH_TOKEN_ENV) or "").strip()
@@ -516,17 +516,65 @@ def mask_personal(text: str) -> str:
 
 
 def redact_event(_logger: Any, _method: str, event: dict[str, Any]) -> dict[str, Any]:
-    """structlog processor: while serving, a text field becomes its length."""
+    """structlog processor: while serving, a line keeps what happened and to
+    which thing, never what a user wrote or read (:mod:`captain_claw.log_redact`)."""
     if not active():
         return event
-    for key in list(event):
-        if key in REDACT_KEYS:
-            value = event[key]
-            if isinstance(value, str):
-                event[key] = f"<{len(value)} chars>"
-            elif value is not None and not isinstance(value, (int, float, bool)):
-                event[key] = "<redacted>"
-    return event
+    from captain_claw import log_redact
+
+    return log_redact.redact(event)
+
+
+# LiteLLM's own loggers print straight to stderr through their handler.
+LITELLM_LOGGERS = ("LiteLLM", "LiteLLM Proxy", "LiteLLM Router")
+_litellm_quiet = False
+
+
+def quiet_litellm() -> None:
+    """While serving: LiteLLM never logs a request's messages, never puts them
+    in an exception, prints no debug help, and its lines go through the
+    redaction (no handler of its own, errors only). Before LiteLLM is loaded
+    this only sets what it reads on import; the model call that loads it
+    calls again (llm._acompletion_tolerant). Once LiteLLM is quiet, a no-op."""
+    global _litellm_quiet
+    if not active() or _litellm_quiet:
+        return
+    import logging
+    import sys
+
+    os.environ["LITELLM_LOG"] = "CRITICAL"   # its handler's level, read on import
+    litellm = sys.modules.get("litellm")
+    if litellm is None:
+        return
+    litellm.turn_off_message_logging = True
+    litellm.redact_messages_in_exceptions = True
+    litellm.suppress_debug_info = True
+    litellm.set_verbose = False
+    for name in LITELLM_LOGGERS:
+        lg = logging.getLogger(name)
+        lg.handlers.clear()
+        lg.propagate = True
+        lg.setLevel(logging.ERROR)
+    _litellm_quiet = True
+
+
+def quiet_logs() -> None:
+    """While serving, the stdlib's lines too: through structlog (and so
+    :func:`redact_event`) as their format string alone, warnings and worse
+    (so never httpx's request lines, which carry each URL); LiteLLM quieted
+    (:func:`quiet_litellm`)."""
+    if not active():
+        return
+    import logging
+
+    from captain_claw import log_redact
+
+    root = logging.getLogger()
+    for handler in list(root.handlers):
+        root.removeHandler(handler)
+    root.addHandler(log_redact.StdlibToStructlog())
+    root.setLevel(logging.WARNING)
+    quiet_litellm()
 
 
 # ── Merging the template's insights with the user's ──────────────────

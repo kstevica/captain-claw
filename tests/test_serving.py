@@ -140,7 +140,7 @@ def test_logs_keep_lengths_not_text(serve):
              "arguments": {"path": "x"}, "session_id": "s1"}
     out = serving.redact_event(None, "info", dict(event))
     assert out["content"] == "<17 chars>"
-    assert out["arguments"] == "<redacted>"
+    assert out["arguments"] == "<1 items>"
     assert out["count"] == 3 and out["session_id"] == "s1" and out["event"] == "turn"
 
 

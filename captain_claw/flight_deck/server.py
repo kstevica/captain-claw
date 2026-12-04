@@ -158,10 +158,15 @@ class _RedactQueryTokenFilter(logging.Filter):
     download token — replayable by anyone who reads FD's log."""
 
     _TOKEN_PARAM = re.compile(r"([?&](?:fd_token|token|t)=)[^&#\s\"']*", re.IGNORECASE)
+    # And the link paths that name one: a one-time connect link's token, a
+    # served user's id (the business's own), a file sent over a link.
+    _LINK_SEGMENT = re.compile(r"(/link/(?:connect|users|files)/)[^/?#\s\"']+")
 
     @classmethod
     def redact(cls, value):
-        return cls._TOKEN_PARAM.sub("\\1…", value) if isinstance(value, str) else value
+        if not isinstance(value, str):
+            return value
+        return cls._LINK_SEGMENT.sub("\\1…", cls._TOKEN_PARAM.sub("\\1…", value))
 
     def filter(self, record: logging.LogRecord) -> bool:
         record.msg = self.redact(record.msg)
@@ -11701,6 +11706,11 @@ async def announce_process_port(slug: str, body: AnnouncePortRequest):
 
     if body.port <= 0 or body.port > 65535:
         raise HTTPException(400, f"Invalid port: {body.port}")
+    if serving_deck.is_serving_entry(entry) and body.port != entry.get("web_port"):
+        # A served user's process binds only the port the deck gave it (its
+        # sandbox); the deck finds each user's process by that port.
+        log.warning("announce-port: a served user's process keeps its port", slug=slug)
+        raise HTTPException(403, "A served user's process keeps the port the deck gave it.")
 
     old_port = entry.get("web_port", 0)
     if old_port == body.port:
@@ -12858,6 +12868,7 @@ def main():
     _log_file = fd_logfile.install(DATA_DIR)
     if _log_file is not None:
         log.info("Flight Deck log file: %s", _log_file)
+    serving_deck.harden_logs()   # a serving deck's logs carry no user's words
     _files = proc_compat.raise_open_file_limit()
     if _files and _files[1] != _files[0]:
         log.info("Open-file limit raised from %s to %s", _files[0], _files[1])

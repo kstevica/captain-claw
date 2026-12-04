@@ -2750,10 +2750,15 @@ class AgentContextMixin:
         )
 
         config = get_config()
+        from captain_claw import serving
         from captain_claw.config import RETIRED_TOOLS
 
         # Register enabled tools
         for tool_name in config.tools.enabled:
+            # While serving, only what the template allows is even made: the
+            # call-time gate (registry) stays, this keeps the rest unbuilt.
+            if not serving.tool_allowed(tool_name):
+                continue
             # ToolsConfig already strips retired names; this catches a list
             # mutated after load (e.g. a runtime reload) so a retired tool is
             # never registered again.
@@ -3287,14 +3292,15 @@ class AgentContextMixin:
         """
         import asyncio as _asyncio
 
+        from captain_claw import serving
         from captain_claw.fd_client import is_under_flight_deck
         from captain_claw.tools.mcp_connector import (
             register_mcp_tools,
             watch_mcp_events,
         )
 
-        if not is_under_flight_deck():
-            return
+        if not is_under_flight_deck() or serving.active():
+            return   # a served agent's tools are the template's, none from MCP
 
         try:
             registered = await register_mcp_tools(self.tools)

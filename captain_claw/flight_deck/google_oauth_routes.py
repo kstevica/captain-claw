@@ -1473,7 +1473,14 @@ async def google_credentials(request: Request) -> dict[str, Any]:
     Intended for captain-claw agents wiring up the Gemini provider via
     LiteLLM's Vertex AI path. Requires that the user has supplied a
     ``project_id`` alongside their ``client_id`` / ``client_secret``.
+
+    Not on a serving deck: its users' model calls run on the deck's own
+    keys, and the deck's Google app secret never reaches a user's process.
     """
+    from captain_claw.flight_deck import serving_deck
+
+    if serving_deck.active():
+        raise HTTPException(status_code=404, detail=serving_deck.REFUSED)
     _authorize_agent_call(request)
     db = get_db()
     owner = await _agent_owner(request)
