@@ -385,7 +385,9 @@ async def test_promote_and_roll_back(deck):
                             json={"version": "../helper"})
         lessons = await c.post("/fd/serving/releases/helper/current", headers=_as("adm"), json={"version": "lessons"})
         linked = await c.post("/fd/serving/releases/helper/current", headers=_as("adm"), json={"version": "linked"})
+        await deck.db.update_user("adm", display_name="Jane Doe")
         listed = (await c.get("/fd/serving/releases", headers=_as("adm"))).json()
+        status = (await c.get("/fd/auth/status")).json()
     # Promoted: one user running (moves at its first quiet moment), two not (move when they start).
     assert got["pointed"] == {"agent": "helper", "current": new, "previous": "v1", "changed": True,
                               "running": 1, "not_running": 2}
@@ -397,7 +399,9 @@ async def test_promote_and_roll_back(deck):
     [agent] = listed["agents"]
     assert {v["version"] for v in agent["versions"]} == {"v1", new}
     assert agent["current"] == "v1" and [h["to"] for h in agent["history"]] == ["v1", new]
-    assert agent["history"][0]["by"] == "adm"
+    assert agent["history"][0]["by"] == "adm" and agent["history"][0]["by_name"] == "Jane Doe"
+    # The console knows it's on a serving deck: its serving pages, never the kiosk.
+    assert status["serving"] is True
     rows = {v["version"]: v for v in agent["versions"]}
     assert rows["v1"]["users"] == 3 and rows["v1"]["running"] == 1 and rows[new]["users"] == 0
     assert rows[new]["sha256"] == archive.sha256_file(bundle) and rows[new]["contents"]["playbooks"] == 1

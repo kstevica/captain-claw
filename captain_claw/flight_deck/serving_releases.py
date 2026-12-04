@@ -182,7 +182,8 @@ def check_release(manifest: dict[str, Any], judged: dict[str, Any]) -> None:
         raise ReleaseError("A release must be signed by the deck it was made on; this file isn't signed.", 403)
     if not judged.get("trusted"):
         raise ReleaseError(f"A release must come from a deck this deck's admin trusts; this one is signed by "
-                           f"{judged.get('fingerprint') or 'an unknown key'}. Add it in /fd/agent-bundle/signing.",
+                           f"{judged.get('fingerprint') or 'an unknown key'}. Add it to the trusted decks on "
+                           "the Releases page (/fd/agent-bundle/signing).",
                            403)
     if manifest.get("secrets"):
         raise ReleaseError("A release carries no keys; this file is a sealed backup.")
@@ -373,12 +374,33 @@ def overview_of(agent: str) -> dict[str, Any]:
     return {"agent": agent, "current": current, "versions": rows, "history": records["history"][-20:][::-1]}
 
 
+async def _names(ids: set[str]) -> dict[str, str]:
+    """Each admin's name (else email) by id, for the history; an account
+    removed since has none."""
+    from captain_claw.flight_deck.auth import get_db
+
+    out: dict[str, str] = {}
+    try:
+        db = get_db()
+        for uid in sorted(i for i in ids if i):
+            row = await db.get_user_by_id(uid)
+            if row:
+                out[uid] = str(row.get("display_name") or row.get("email") or "")
+    except Exception:  # no names: still the history, by id
+        log.debug("serving releases: no names for the history", exc_info=True)
+    return out
+
+
 @router.get("")
 async def overview(user: dict = Depends(_admin)) -> dict:
     """Each agent's versions (newest first), which one is current, and the
-    pointer's history; the Captain version this deck runs."""
+    pointer's history (with who: ``by_name``); the Captain version this deck runs."""
     _serving_only()
     agents = await asyncio.to_thread(lambda: [overview_of(a) for a in _agents()])
+    names = await _names({str(h.get("by") or "") for a in agents for h in a["history"]})
+    for a in agents:
+        for h in a["history"]:
+            h["by_name"] = names.get(str(h.get("by") or ""), "")
     return {"agents": agents, "deck": {"captain_version": deck_version(),
                                        "fingerprint": await asyncio.to_thread(signing.own_fingerprint)}}
 

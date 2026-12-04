@@ -449,7 +449,8 @@ function sendable(questions: AskQuestion[], values: Record<string, Answer>): Rec
 }
 
 export function PersonAsks() {
-  const signedIn = useAuthStore((s) => s.authEnabled === false || !!s.user)
+  // A serving deck's wall refuses /fd/asks: no agent there asks its manager anything.
+  const signedIn = useAuthStore((s) => !s.serving && (s.authEnabled === false || !!s.user))
   const [asks, setAsks] = useState<OpenAsk[]>([])
   const known = useRef<string[]>([])
 
