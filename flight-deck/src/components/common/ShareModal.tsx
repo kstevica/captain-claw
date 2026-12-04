@@ -96,7 +96,8 @@ export function ShareModal({ resourceType, resourceId, resourceName, allowEdit =
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
       <div
-        className="flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900 shadow-2xl"
+        // A long note (an agent's owner note runs to several paragraphs) needs room to be read.
+        className={`flex max-h-[85vh] w-full ${note ? 'max-w-2xl' : 'max-w-md'} flex-col overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900 shadow-2xl`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -112,7 +113,8 @@ export function ShareModal({ resourceType, resourceId, resourceName, allowEdit =
         </div>
 
         {note && (
-          <div className="whitespace-pre-line border-b border-amber-500/25 bg-amber-500/10 px-4 py-2.5 text-[11px] leading-relaxed text-amber-800 dark:text-amber-200">
+          // Capped, so the people below keep room on a short screen.
+          <div className="max-h-[50vh] shrink-0 overflow-y-auto whitespace-pre-line border-b border-amber-500/25 bg-amber-500/10 px-5 py-3 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
             {note}
           </div>
         )}
