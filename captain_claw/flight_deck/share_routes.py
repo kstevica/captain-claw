@@ -18,7 +18,7 @@ import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from captain_claw.flight_deck import agent_sharing, speaker_grants
+from captain_claw.flight_deck import agent_share_all, agent_sharing, speaker_grants
 from captain_claw.flight_deck.auth import get_current_user, get_db
 from captain_claw.logging import get_logger
 
@@ -99,6 +99,11 @@ async def list_resource_shares(
     if not await owns_resource(db, user["id"], resource_type, resource_id):
         raise HTTPException(404, "Resource not found")
     shares = await db.list_shares_for_resource(resource_type, resource_id, user["id"])
+    is_agent = resource_type == agent_sharing.AGENT_RESOURCE
+    # Who lets the agent use their Google during their chats: one read for
+    # every member, not one per member.
+    google = (await speaker_grants.google_optins(db, resource_id, user["id"])
+              if is_agent else set())
     rows = []
     for s in shares:
         row = {
@@ -107,11 +112,13 @@ async def list_resource_shares(
             "grantee_name": s.get("grantee_name", ""),
             "permission": s["permission"],
         }
-        if resource_type == agent_sharing.AGENT_RESOURCE:
-            # Has this member let the agent use their Google during their chats?
-            row["google_enabled"] = await speaker_grants.google_opted_in(
-                db, s["grantee_id"], resource_id, user["id"])
+        if is_agent:
+            row["google_enabled"] = s["grantee_id"] in google
+            row["via_all"] = bool(s.get("via_all"))
         rows.append(row)
+    if is_agent:
+        return {"shares": rows,
+                "everyone": await db.agent_shared_with_everyone(resource_id, user["id"])}
     return {"shares": rows}
 
 
@@ -138,6 +145,27 @@ async def list_shared_with_me(
     ]}
 
 
+async def _own_shareable_agent(db, user_id: str, ref: str) -> agent_sharing.AgentRecord:
+    """``user_id``'s agent ``ref``, if they can share it; else the HTTP refusal."""
+    rec = await asyncio.to_thread(agent_sharing.resolve_agent_record, ref)
+    if rec is not None and not rec.owner:
+        raise HTTPException(400, "Unowned agents can't be shared")
+    if rec is None or rec.owner != user_id:
+        raise HTTPException(404, "Resource not found or not yours")
+    reason = agent_sharing.check_shareable(rec, user_id)
+    if reason:
+        raise HTTPException(400, reason)
+    if not await owns_resource(db, user_id, agent_sharing.AGENT_RESOURCE, ref):
+        raise HTTPException(404, "Resource not found or not yours")
+    if rec.runtime == "process":
+        # Pin the effective instance id, so the ref survives a later token change.
+        # On the event loop, not a thread: every other .processes.json writer
+        # does its read-modify-write synchronously here, which is what keeps
+        # them from losing each other's updates (a spawn's pid, a port announce).
+        agent_sharing.ensure_process_instance_persisted(rec.slug)
+    return rec
+
+
 @router.post("")
 async def create_resource_share(body: ShareCreate, user: dict = Depends(get_current_user)):
     """Grant (or update the permission of) access to a resource I own."""
@@ -154,22 +182,9 @@ async def create_resource_share(body: ShareCreate, user: dict = Depends(get_curr
         raise HTTPException(404, "User not found")
     rec = None
     if is_agent:
-        rec = await asyncio.to_thread(agent_sharing.resolve_agent_record, body.resource_id)
-        if rec is not None and not rec.owner:
-            raise HTTPException(400, "Unowned agents can't be shared")
-        if rec is None or rec.owner != user["id"]:
-            raise HTTPException(404, "Resource not found or not yours")
-        reason = agent_sharing.check_shareable(rec, user["id"])
-        if reason:
-            raise HTTPException(400, reason)
-    if not await owns_resource(db, user["id"], body.resource_type, body.resource_id):
+        rec = await _own_shareable_agent(db, user["id"], body.resource_id)
+    elif not await owns_resource(db, user["id"], body.resource_type, body.resource_id):
         raise HTTPException(404, "Resource not found or not yours")
-    if is_agent and rec is not None and rec.runtime == "process":
-        # Pin the effective instance id, so the ref survives a later token change.
-        # On the event loop, not a thread: every other .processes.json writer
-        # does its read-modify-write synchronously here, which is what keeps
-        # them from losing each other's updates (a spawn's pid, a port announce).
-        agent_sharing.ensure_process_instance_persisted(rec.slug)
     share = await db.create_share(
         body.resource_type, body.resource_id, user["id"], body.grantee_id, perm
     )
@@ -219,35 +234,87 @@ async def _agent_name(ref: str) -> str:
 
 
 async def _revoke_agent_member(ref: str, member_id: str, reason: str) -> None:
-    """A member lost access: forget their cached membership, close their open
-    turn grants, drop their Google opt-in for the agent (a re-share starts with
-    it off) and close their live sockets now (the socket watchdog would only
-    notice on its next tick). In that order: the generation bump comes first,
-    so no membership check in flight can re-cache them."""
-    agent_sharing.invalidate_member_cache(ref, member_id)
-    try:
-        speaker_grants.revoke(ref, member_id)
-    except Exception as exc:
-        log.warning("Could not close a member's shared-agent grants", error=type(exc).__name__)
-    try:
-        await speaker_grants.clear_google_optins(get_db(), ref, member_id)
-    except Exception as exc:
-        log.warning("Could not clear a member's shared-agent Google opt-in",
-                    error=type(exc).__name__)
+    await _revoke_agent_members(ref, [member_id], reason)
+
+
+async def _revoke_agent_members(ref: str, member_ids: list[str], reason: str) -> None:
+    """Members lost access: forget their cached memberships, close their open
+    turn grants, drop their Google opt-ins for the agent (a re-share starts
+    with them off) and close their live sockets now (the socket watchdog would
+    only notice on its next tick). In that order: the generation bumps come
+    first, so no membership check in flight can re-cache them. The agent's
+    shared-context files are rewritten once, however many went."""
+    if not member_ids:
+        return
+    for member_id in member_ids:
+        agent_sharing.invalidate_member_cache(ref, member_id)
+    for member_id in member_ids:
+        try:
+            speaker_grants.revoke(ref, member_id)
+        except Exception as exc:
+            log.warning("Could not close a member's shared-agent grants", error=type(exc).__name__)
+        try:
+            await speaker_grants.clear_google_optins(get_db(), ref, member_id)
+        except Exception as exc:
+            log.warning("Could not clear a member's shared-agent Google opt-in",
+                        error=type(exc).__name__)
     # PR B: their context packs on the agent go too (a re-share starts with
     # none; their alias reservations stay), and the agent's shared-context
     # files are rewritten before this returns.
     try:
         from captain_claw.flight_deck import context_packs
 
-        await get_db().delete_context_packs_for_member(ref, member_id)
+        for member_id in member_ids:
+            await get_db().delete_context_packs_for_member(ref, member_id)
         await context_packs.refresh_agent(get_db(), ref)
     except Exception as exc:
         log.warning("Could not drop a member's context packs", error=type(exc).__name__)
-    try:
-        await agent_sharing.close_member_sockets(ref, member_id, code=4403, reason=reason)
-    except Exception as exc:
-        log.warning("Could not close a member's shared-agent sockets", error=type(exc).__name__)
+    for member_id in member_ids:
+        try:
+            await agent_sharing.close_member_sockets(ref, member_id, code=4403, reason=reason)
+        except Exception as exc:
+            log.warning("Could not close a member's shared-agent sockets", error=type(exc).__name__)
+
+
+class EveryoneBody(BaseModel):
+    resource_type: str
+    resource_id: str
+    on: bool
+
+
+@router.put("/everyone")
+async def share_with_everyone(body: EveryoneBody, user: dict = Depends(get_current_user)):
+    """Turn "share with everyone on this deck" on or off for an agent I own.
+
+    On: everyone on the deck can chat with it, and so does every account made
+    later. Off: the people it added lose it; people added by hand keep it."""
+    if body.resource_type != agent_sharing.AGENT_RESOURCE:
+        raise HTTPException(400, "Only an agent can be shared with everyone")
+    if body.resource_type not in _valid_types():
+        raise HTTPException(400, "Invalid resource_type")
+    db = get_db()
+    ref = body.resource_id
+    owner = user["id"]
+    if not body.on:
+        # Turning it off needs only ownership of the switch: an agent that can
+        # no longer be shared (lost its token, say) can still be taken back.
+        rec = await asyncio.to_thread(agent_sharing.resolve_agent_record, ref)
+        if rec is None or rec.owner != owner:
+            raise HTTPException(404, "Resource not found or not yours")
+        removed = await db.stop_sharing_agent_with_everyone(ref, owner)
+        await _revoke_agent_members(ref, removed, "Access removed")
+        await agent_share_all.notify(
+            db, removed, f"{agent_share_all.sharer_name(user)} stopped sharing “{rec.name}” with you",
+            rec.name, ref)
+        return {"ok": True, "everyone": False, "removed": len(removed)}
+    rec = await _own_shareable_agent(db, owner, ref)
+    added = await db.share_agent_with_everyone(ref, owner)
+    # PR D: the agent's members file names its current members; once for all.
+    await agent_share_all.refresh_members(db, ref)
+    await agent_share_all.notify(
+        db, added, f"{agent_share_all.sharer_name(user)} shared the agent “{rec.name}” with you",
+        rec.name, ref)
+    return {"ok": True, "everyone": True, "added": len(added)}
 
 
 @router.delete("")

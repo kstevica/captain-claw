@@ -57,6 +57,14 @@ export interface ResourceShare {
   permission: Permission
   /** Agent shares only: this member lets the agent use their Google during their chats. */
   google_enabled?: boolean
+  /** Agent shares only: added by "everyone on this deck" (turning it off removes them). */
+  via_all?: boolean
+}
+
+export interface ResourceShares {
+  shares: ResourceShare[]
+  /** Agents only: shared with everyone on this deck, including people who join later. */
+  everyone?: boolean
 }
 
 export interface SharedWithMe {
@@ -74,9 +82,16 @@ export const listShareUsers = () =>
   fdFetch<{ users: ShareUser[] }>('/shares/users').then((r) => r.users)
 
 export const listResourceShares = (resourceType: ResourceType, resourceId: string) =>
-  fdFetch<{ shares: ResourceShare[] }>(
+  fdFetch<ResourceShares>(
     `/shares?resource_type=${resourceType}&resource_id=${encodeURIComponent(resourceId)}`,
-  ).then((r) => r.shares)
+  )
+
+/** Agents only: share with everyone on this deck (and everyone who joins later), or stop. */
+export const setShareEveryone = (resourceType: ResourceType, resourceId: string, on: boolean) =>
+  fdFetch<{ ok: boolean; everyone: boolean; added?: number; removed?: number }>('/shares/everyone', {
+    method: 'PUT',
+    body: JSON.stringify({ resource_type: resourceType, resource_id: resourceId, on }),
+  })
 
 export const listSharedWithMe = (resourceType?: ResourceType) =>
   fdFetch<{ shares: SharedWithMe[] }>(

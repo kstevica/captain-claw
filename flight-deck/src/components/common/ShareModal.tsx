@@ -5,12 +5,21 @@ import {
   listResourceShares,
   createShare,
   deleteShare,
+  setShareEveryone,
   type ResourceType,
   type Permission,
   type ShareUser,
   type ResourceShare,
 } from '../../services/shares'
 import { ownerGoogleBadgeTitle } from '../../utils/sharedAgent'
+import { SwitchTrack } from './SwitchTrack'
+
+/** What turning "Everyone on this deck" off does, before it is done. */
+export function stopEveryoneConfirmText(added: number): string {
+  return added === 1
+    ? 'Stop sharing with everyone? The 1 person it added loses this agent. People you added yourself keep it.'
+    : `Stop sharing with everyone? The ${added} people it added lose this agent. People you added yourself keep it.`
+}
 
 interface Props {
   resourceType: ResourceType
@@ -31,13 +40,19 @@ export function ShareModal({ resourceType, resourceId, resourceName, allowEdit =
   const [filter, setFilter] = useState('')
   const [permission, setPermission] = useState<Permission>('view')
   const [busyId, setBusyId] = useState<string | null>(null)
+  // Agents only: shared with everyone on this deck. Its people are listed
+  // folded away, since there can be one per account.
+  const [everyone, setEveryone] = useState(false)
+  const [everyoneBusy, setEveryoneBusy] = useState(false)
+  const [showPeople, setShowPeople] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
       const [u, s] = await Promise.all([listShareUsers(), listResourceShares(resourceType, resourceId)])
       setUsers(u)
-      setShares(s)
+      setShares(s.shares)
+      setEveryone(s.everyone === true)
       setError('')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load')
@@ -86,6 +101,23 @@ export function ShareModal({ resourceType, resourceId, resourceName, allowEdit =
     }
   }
 
+  const toggleEveryone = async () => {
+    const on = !everyone
+    if (!on) {
+      const added = shares.filter((s) => s.via_all).length
+      if (added > 0 && !window.confirm(stopEveryoneConfirmText(added))) return
+    }
+    setEveryoneBusy(true)
+    try {
+      await setShareEveryone(resourceType, resourceId, on)
+      await load()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to change sharing')
+    } finally {
+      setEveryoneBusy(false)
+    }
+  }
+
   const q = filter.trim().toLowerCase()
   const candidates = users.filter(
     (u) =>
@@ -124,13 +156,56 @@ export function ShareModal({ resourceType, resourceId, resourceName, allowEdit =
         )}
 
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          {resourceType === 'agent' && (
+            <div className="flex items-start gap-2.5 rounded-md border border-zinc-800 px-2.5 py-2">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={everyone}
+                aria-label="Everyone on this deck"
+                onClick={toggleEveryone}
+                disabled={everyoneBusy || loading}
+                className="mt-0.5 flex shrink-0 rounded-full disabled:cursor-wait disabled:opacity-60"
+              >
+                <SwitchTrack on={everyone} />
+              </button>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm text-zinc-200">Everyone on this deck</div>
+                <div className="text-[11px] text-zinc-500">
+                  {everyone
+                    ? 'Everyone here can chat with it, and so can everyone who joins later.'
+                    : 'Let everyone here chat with it, and everyone who joins later.'}
+                </div>
+              </div>
+              {everyoneBusy && <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-zinc-500" />}
+            </div>
+          )}
+
           {/* Current shares */}
           <div>
-            <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-              Shared with ({shares.length})
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                Shared with ({shares.length})
+              </span>
+              {everyone && shares.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowPeople((v) => !v)}
+                  aria-expanded={showPeople}
+                  className="rounded px-1.5 py-0.5 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                >
+                  {showPeople ? 'Hide people' : 'Show people'}
+                </button>
+              )}
             </div>
             {shares.length === 0 ? (
-              <p className="text-xs text-zinc-600">Not shared with anyone yet.</p>
+              <p className="text-xs text-zinc-600">
+                {everyone ? 'Nobody else is on this deck yet.' : 'Not shared with anyone yet.'}
+              </p>
+            ) : everyone && !showPeople ? (
+              <p className="text-xs text-zinc-500">
+                Everyone on this deck can chat with it.
+              </p>
             ) : (
               <div className="space-y-1">
                 {shares.map((s) => (
@@ -209,7 +284,9 @@ export function ShareModal({ resourceType, resourceId, resourceName, allowEdit =
               <div className="flex justify-center py-6"><Loader2 className="h-5 w-5 animate-spin text-zinc-600" /></div>
             ) : candidates.length === 0 ? (
               <p className="py-3 text-center text-xs text-zinc-600">
-                {users.length === 0 ? 'No other users to share with.' : 'No matching people.'}
+                {users.length === 0
+                  ? 'No other users to share with.'
+                  : everyone && !q ? 'Everyone here already has it.' : 'No matching people.'}
               </p>
             ) : (
               <div className="max-h-56 space-y-1 overflow-y-auto">

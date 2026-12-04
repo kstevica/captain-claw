@@ -16,7 +16,7 @@ interface SharedAgentState {
   agents: SharedAgent[]
   /** My own agents that have members (agent_ref → counts), for the owner's
    *  "shared · N" badge. Empty when Flight Deck doesn't say. */
-  mine: Record<string, { members: number; google: number }>
+  mine: Record<string, { members: number; google: number; everyone?: boolean }>
   /** Flight Deck offers context packs ("Shared context"). False on an older
    *  deck or with sharing off — every pack affordance hides. */
   contextPacks: boolean

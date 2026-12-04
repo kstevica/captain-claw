@@ -255,6 +255,21 @@ async def google_opted_in(db, user_id: str, agent_ref: str, owner: str) -> bool:
         value.encode("utf-8"), owner.encode("utf-8"))
 
 
+async def google_optins(db, agent_ref: str, owner: str) -> set[str]:
+    """Everyone who lets ``agent_ref`` use their Google while ``owner`` owns it,
+    in one read (an agent can have a member per account on the deck)."""
+    if not (owner and agent_ref):
+        return set()
+    try:
+        values = await db.get_setting_values(google_optin_key(agent_ref))
+    except Exception as exc:
+        log.warning("Could not read shared-agent Google opt-ins", error=type(exc).__name__)
+        return set()
+    want = owner.encode("utf-8")
+    return {uid for uid, value in values.items()
+            if isinstance(value, str) and hmac.compare_digest(value.encode("utf-8"), want)}
+
+
 async def set_google_optin(db, user_id: str, agent_ref: str, owner: str, enabled: bool) -> None:
     key = google_optin_key(agent_ref)
     if enabled:
