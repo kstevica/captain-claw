@@ -75,7 +75,9 @@ theirs. A user the deck doesn't know is refused, unless the link makes users
 on the spot (``create_users``); otherwise the system makes them first (POST
 /link/users, serving_routes.py). The socket's first frame is
 ``{"type":"bound","agent":<the served agent>,"serving":true}``; each user's
-channel says ``bound`` / ``state`` for their own process as it goes.
+channel says ``bound`` / ``state`` for their own process as it goes. How a
+user's accounts stand comes as ``connect_needed`` and ``account`` frames
+(serving_connect.py; agent_link_http.py has their fields).
 """
 
 from __future__ import annotations
@@ -1168,6 +1170,9 @@ async def _serve_system(conn: _LinkConn) -> Any:
     try:
         await conn.send_json({"type": "bound", "agent": str(link.get("agent_slug") or ""), "serving": True})
         await _revive_served(link, conn.stream)
+        from captain_claw.flight_deck import agent_link_http
+
+        conn._spawn(agent_link_http.send_system_backlog(conn))  # account events while it was away
         while True:
             msg = await ws.receive()
             if msg.get("type") == "websocket.disconnect":

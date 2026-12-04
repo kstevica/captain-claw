@@ -2216,6 +2216,7 @@ from captain_claw.flight_deck.app_code_routes import router as app_code_router
 from captain_claw.flight_deck.glasses_bridge import router as glasses_router
 from captain_claw.flight_deck.agent_link import router as agent_link_router
 from captain_claw.flight_deck.serving_routes import router as serving_router
+from captain_claw.flight_deck.serving_connect import router as serving_connect_router
 from captain_claw.flight_deck.agent_link_http import router as agent_link_http_router
 from captain_claw.flight_deck.browser_clip import owner_router as browser_owner_router
 from captain_claw.flight_deck.browser_clip import router as browser_clip_router
@@ -2393,6 +2394,7 @@ app.include_router(device_router)
 app.include_router(agent_link_router)
 app.include_router(agent_link_http_router)
 app.include_router(serving_router)  # 404 unless FD_SERVING (serving_routes.py)
+app.include_router(serving_connect_router)  # served users' accounts (serving_connect.py)
 # Captain for Chrome: pages from the person's browser to their agents.
 app.include_router(browser_clip_router)
 app.include_router(browser_recordings_router)   # … and what the person recorded there, run by an agent
