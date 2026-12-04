@@ -206,6 +206,122 @@ def template_folder(data_dir: Path, template: str) -> Path | None:
     return folder if folder.parent == (templates_dir(data_dir) / agent).resolve() else None
 
 
+def template_serving(folder: Path | None) -> dict[str, Any]:
+    """The ``serving`` section of a template's config ({} when it has none,
+    or the config can't be read)."""
+    if folder is None:
+        return {}
+    import yaml
+
+    for path in (Path(folder) / "config.yaml", Path(folder) / ".captain-claw" / "config.yaml"):
+        if path.is_file():
+            try:
+                data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            except (OSError, yaml.YAMLError):
+                return {}
+            section = data.get("serving") if isinstance(data, dict) else None
+            return section if isinstance(section, dict) else {}
+    return {}
+
+
+def template_tools(serving: Mapping[str, Any]) -> frozenset[str]:
+    """The tools a template's users get: its ``serving.tools`` (else the
+    default set), within the most a served agent can have — what the agent
+    side decides too (captain_claw/serving.py, ``allowed_tools``)."""
+    from captain_claw import serving as agent_serving
+
+    named = serving.get("tools") if isinstance(serving.get("tools"), list) else []
+    chosen = frozenset(str(t).strip() for t in named if str(t).strip())
+    return (chosen or agent_serving.DEFAULT_TOOLS) & agent_serving.TOOLS_MAX
+
+
+# ── Accounts a user connects (P5) ────────────────────────────────────
+
+# What a connect link connects, and the tools that need each account.
+ACCOUNTS = ("google", "microsoft", "imap")
+ACCOUNT_LABELS = {"google": "Google", "microsoft": "Microsoft", "imap": "email (IMAP)"}
+ACCOUNT_TOOLS = {
+    "google": frozenset({"google_mail", "google_calendar", "google_drive"}),
+    "microsoft": frozenset({"microsoft_mail", "microsoft_calendar", "microsoft_onedrive"}),
+    "imap": frozenset({"imap_mail"}),
+}
+
+_G = "https://www.googleapis.com/auth/"
+# The least each tool works with. Gmail: read and draft (Google lets a
+# compose grant send too; whether the agent may send is the deck's own
+# setting). Organizing the mailbox (gmail.modify) or a narrower grant is the
+# template's choice: ``serving.google_scopes``. Drive: only the files the app
+# made or the person picked.
+GOOGLE_TOOL_SCOPES = {
+    "google_mail": (_G + "gmail.readonly", _G + "gmail.compose"),
+    "google_calendar": (_G + "calendar",),
+    "google_drive": (_G + "drive.file",),
+}
+MICROSOFT_TOOL_SCOPES = {
+    "microsoft_mail": ("Mail.ReadWrite",),
+    "microsoft_calendar": ("Calendars.ReadWrite",),
+    "microsoft_onedrive": ("Files.ReadWrite",),
+}
+# Who the account is, asked with any grant (none is sensitive).
+GOOGLE_IDENTITY = ("openid", "email", "profile")
+# Never asked for a served user: Vertex AI runs on the deck's own keys.
+GOOGLE_NEVER = frozenset({_G + "cloud-platform"})
+
+
+def account_tools(account: str, tools: Iterable[str]) -> frozenset[str]:
+    """The template's tools that need *account*."""
+    return ACCOUNT_TOOLS.get(account, frozenset()) & frozenset(tools)
+
+
+def _google_scope(name: str) -> str:
+    s = str(name or "").strip()
+    return s if s in GOOGLE_IDENTITY or s.startswith("https://") else _G + s
+
+
+def google_scopes(serving: Mapping[str, Any]) -> list[str]:
+    """The Google scopes a template's users are asked for: its
+    ``serving.google_scopes`` when it names them (full or short names, as
+    ``gmail.send``), else what its Google tools need — [] when it has none.
+    Only scopes Captain knows, never cloud-platform; who the account is
+    always comes with them."""
+    from captain_claw.google_oauth import SCOPE_CATALOG
+
+    known = {s["scope"] for s in SCOPE_CATALOG} - GOOGLE_NEVER
+    tools = account_tools("google", template_tools(serving))
+    named = serving.get("google_scopes") if isinstance(serving.get("google_scopes"), list) else []
+    if not tools:
+        return []
+    wanted = ([_google_scope(s) for s in named] if named
+              else [s for t in sorted(tools) for s in GOOGLE_TOOL_SCOPES[t]])
+    out = list(GOOGLE_IDENTITY)
+    for s in wanted:
+        if s in known and s not in out:
+            out.append(s)
+    return out
+
+
+def microsoft_scopes(serving: Mapping[str, Any]) -> list[str]:
+    """The Microsoft scopes a template's users are asked for: its
+    ``serving.microsoft_scopes``, else what its Microsoft tools need ([]
+    when it has none), with the scopes every grant needs."""
+    from captain_claw.microsoft_oauth import REQUIRED_SCOPES, sanitize_scopes
+
+    tools = account_tools("microsoft", template_tools(serving))
+    named = serving.get("microsoft_scopes") if isinstance(serving.get("microsoft_scopes"), list) else []
+    if not tools:
+        return []
+    wanted = ([str(s) for s in named] if named
+              else [s for t in sorted(tools) for s in MICROSOFT_TOOL_SCOPES[t]])
+    return sanitize_scopes([*REQUIRED_SCOPES, *wanted])
+
+
+def scopes_beyond(asked: Iterable[str], allowed: Iterable[str], identity: Iterable[str]) -> list[str]:
+    """The scopes in *asked* the deck's app doesn't allow (*allowed*, what an
+    admin set in Connections), leaving out who-the-account-is scopes."""
+    allowed_set = set(allowed) | set(identity)
+    return [s for s in asked if s not in allowed_set]
+
+
 # ── Users ────────────────────────────────────────────────────────────
 
 

@@ -4,7 +4,7 @@ An agent is built on a Captain deck, then served through external systems to as 
 people. Each person gets a **closed agent**: their own conversations, memory, files and
 accounts, shared with nobody else. All of them run on shared machines.
 
-Written 2026-12-03. The owner made the decisions in §2 in conversation that day. P1 to P4
+Written 2026-12-03. The owner made the decisions in §2 in conversation that day. P1 to P5
 are built on their own branches, none merged yet; each phase in §7 says what was built.
 
 Related plans:
@@ -589,6 +589,76 @@ token stores, and `tests/test_serving_sandbox.py`.
 **P5: connecting accounts (§6.4).** Connect links, the `connect_needed` event, Captain's
 Google app configuration, minimum scopes.
 
+*Built (branch `feat/serving-p5-connect-accounts`, on P4, not merged):* `serving_connect.py`
+(connect links, their pages, both events), `serving_deck.py` (the scopes a template needs),
+the Google and Microsoft routes (a login started for a given user and scopes; serving decks'
+scope changes), `agent_link_http.py` (account events on the system's socket), the agent side
+(`serving.py`, `tools/registry.py`) and `tests/test_serving_connect.py`.
+
+- **A connect link** comes from `POST /link/users/<id>/connect {"account"}`, with the link's
+  key. `account` is `google`, `microsoft`, `imap` or `disconnect`. The answer is
+  `{"user", "account", "url", "expires_at"}`.
+  - A link lives 10 minutes unopened. A new one for the same user and account replaces it.
+  - It points at `FD_PUBLIC_URL` (else the address the system called). It must be https;
+    plain http only to `localhost`, for a deck in development.
+  - It is refused (409) for an account the template has no tools for, an app an admin hasn't
+    set up, or scopes the app doesn't allow. Disconnecting is always there.
+- **The user opens it in their own browser** and sees a Captain page: what is connected, the
+  system's name, the user's name (when the system gave one) and what will be asked for, with
+  one button. "Only continue if you asked for this" guards against someone else's link.
+  - Opening the page spends nothing, so a chat app's link preview can't use it up. The button
+    spends it.
+  - Google and Microsoft: the button goes straight on to the consent screen. The state cookie
+    there ties the callback to this browser, as for the deck's own connect flow, and the
+    tokens land under the served user.
+  - Email (IMAP): the button sets a page cookie (HttpOnly, 15 minutes, `/link/connect` only)
+    and shows a form. The password goes from the browser to the deck, which logs in first
+    and seals it; it never passes through the external system. Server settings left empty
+    are looked up. The mail server must be a public address.
+  - Disconnect: the same cookie shows the connected accounts, each with a Disconnect button.
+    Google's grant is revoked, as on the deck's Connections page.
+  - The pages carry no script, can't be framed, aren't cached and send no referrer. Every
+    form carries a token from its page.
+- **The result page** says "Your assistant can now use …" and stays put; it never names the
+  deck or its accounts.
+- **Two events** go to the system the way its other link events do: on its socket (as a frame
+  of that type), else its webhook, else `/link/events`. A socket that connects gets the ones
+  it missed, except connect links that have run out.
+  - `connect_needed`: `user`, `account`, `url`, `expires_at`, `text`.
+  - `account`: `user`, `account`, `connected` (true or false), `text`. No email address.
+- **`connect_needed` comes from the agent.** While serving, account tools stay in the agent's
+  tool list before the account is connected. One called then asks the deck
+  (`POST /fd/serving/connect-needed`, only from that user's own process). The deck sends the
+  system a fresh link, at most once per user and account every 10 minutes, and the agent gets
+  words to pass on: a link has been sent in <system>; open it, connect, ask again.
+- **Minimum scopes** (`serving_deck.google_scopes` / `microsoft_scopes`):
+  - Gmail asks read + draft (`gmail.readonly`, `gmail.compose`), Calendar `calendar`, Drive
+    `drive.file`. Outlook mail asks `Mail.ReadWrite`, its calendar `Calendars.ReadWrite`,
+    OneDrive `Files.ReadWrite`.
+  - A template can name its own: `serving.google_scopes` (short names such as `gmail.send`
+    work) and `serving.microsoft_scopes`. That answers open question 2 per agent.
+  - Never `cloud-platform`. Only what the template's tools use, and nothing for an account it
+    doesn't use.
+- **Captain's Google app on a serving deck:**
+  - An admin enters it in the console's Connections, as on any deck. Its scopes there are the
+    most any user is asked for, so they must match what Google verified (§6.5).
+  - Each user is asked only for their template's scopes. A Microsoft refresh asks what the
+    user granted, never the deck's whole set.
+  - A new client still disconnects everyone. A scope change disconnects only users holding a
+    scope the new set lacks; widening it disconnects nobody.
+- **Checked:** 35 tests. They cover the scope rules; links refused for each reason; the page,
+  its headers and single use; Google and Microsoft through their callbacks with stand-in
+  providers; the inbox form, its page token, its size limit and the public-address check;
+  disconnecting; `connect_needed` and its limit; events on the socket and its backlog; serving
+  decks' scope changes; the agent keeping its account tools and asking. Each of 32 deliberate
+  breakages makes a test fail.
+- **Not in P5:**
+  - Connect links and their pages live in the deck's memory. A restart forgets them, and the
+    system asks again. Several deck processes behind one address would need them shared.
+  - A user with no link left (their manager removed it) gets no events.
+  - Microsoft has no endpoint that revokes one app's grant. Disconnecting forgets the tokens,
+    and the user removes the grant in their Microsoft account.
+
 **P6: lessons from users' chats (§6.7).** Routing to the manager, the Google/mail/files skip,
 the template lessons layer, export back to dev.
 
@@ -604,6 +674,7 @@ erase driven by the external system; per-user schedules.
 - [ ] Shell and code execution are off; file tools are confined.
 - [ ] No route gives a user's process the manager's credentials (P2 test).
 - [x] Google and Microsoft tokens are sealed at rest (P4).
+- [ ] Every connection a serving deck makes to a user's mail server reaches a public address.
 - [x] Act-as is off for user accounts (P2).
 - [ ] Lessons are never drafted from turns that touched mail, Google data or files.
 - [ ] Logs carry no message or mail content at the default level.

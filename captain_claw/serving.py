@@ -37,6 +37,9 @@ per user of an external system. Two folders make that process:
 
 Credentials are not this module's: a serving deck records the user as the
 process's owner, so the deck's credential routes answer for that user alone.
+Its account tools stay listed before the user connected the account; one
+called then asks the deck to send the user a connect link
+(:func:`connect_needed`).
 """
 
 from __future__ import annotations
@@ -332,6 +335,41 @@ def slash_allowed(text: str) -> bool:
     if head == "/session" and len(words) > 1 and words[1] in SESSION_SUB_REFUSED:
         return False
     return head in SLASH_ALLOWED
+
+
+# ── Accounts not connected yet ───────────────────────────────────────
+
+ACCOUNT_LABELS = {"google": "Google", "microsoft": "Microsoft", "imap": "email (IMAP)"}
+
+
+def connect_unreachable(account: str) -> str:
+    label = ACCOUNT_LABELS.get(account, account)
+    return (f"The user hasn't connected their {label} account, and it can't be connected from here "
+            "right now. Tell them so; don't retry, and don't reach the account any other way.")
+
+
+async def connect_needed(account: str) -> str:
+    """A tool needs *account*, which the user hasn't connected: the deck sends
+    their app a link to connect it (POST /fd/serving/connect-needed). What
+    the agent tells the user."""
+    import httpx
+
+    from captain_claw import fd_client
+
+    base = fd_client.flight_deck_base()
+    if not base:
+        return connect_unreachable(account)
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            resp = await client.post(f"{base}/fd/serving/connect-needed", json={"account": account},
+                                     headers=fd_client.flight_deck_headers())
+        if resp.status_code == 200:
+            text = str((resp.json() or {}).get("text") or "").strip()
+            if text:
+                return text
+    except Exception:
+        pass
+    return connect_unreachable(account)
 
 
 # ── Logs ─────────────────────────────────────────────────────────────

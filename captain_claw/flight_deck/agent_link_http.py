@@ -26,7 +26,10 @@ On a serving deck (serving_deck.py) every message names its user —
 (``"user"``, beside ``re``): each user's messages run on their own process,
 one at a time, and a message id is theirs (the same id from two users is two
 messages). A user the deck doesn't know is refused (404), unless the link
-makes users on the spot.
+makes users on the spot. Two more events say how a user's accounts stand
+(serving_connect.py): ``connect_needed`` (``"account"``, ``"url"``: a link for
+the user to connect it, ``"expires_at"``) and ``account`` (``"account"``,
+``"connected"``); on the system's socket each is a frame of that type.
 
 Events are kept a week (the newest 500 per link). Each goes out as soon as it
 can: a push on the system's socket when it is connected ({"type":"push",
@@ -123,7 +126,32 @@ def public_event(event: dict) -> dict:
     }
     if body.get("user"):
         out["user"] = str(body["user"])  # a serving deck's: whose message it answers
+    for key in _ACCOUNT_FIELDS:  # a serving deck's account events (serving_connect.py)
+        if key in body:
+            out[key] = body[key]
     return out
+
+
+_ACCOUNT_FIELDS = ("account", "url", "expires_at", "connected")
+SYSTEM_EVENTS = ("connect_needed", "account")
+
+
+def system_frame(event: dict) -> dict:
+    """A serving deck's account event as its system's socket gets it."""
+    return {k: v for k, v in public_event(event).items() if k not in ("re", "files")}
+
+
+def expired(event: dict) -> bool:
+    """A connect_needed whose link has run out: no use sending it now."""
+    stamp = str((event.get("body") or {}).get("expires_at") or "")
+    if event.get("kind") != "connect_needed" or not stamp:
+        return False
+    try:
+        from datetime import datetime
+
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() <= time.time()
+    except ValueError:
+        return False
 
 
 def sign(secret: str, timestamp: str, body: str) -> str:
@@ -244,6 +272,15 @@ async def deliver(link: dict, event: dict) -> str:
     """Hand *event* to the system now if it can take it — a push on its socket,
     else its webhook (in the background); "" when it waits for /link/events.
     Returns which: "socket", "webhook" or ""."""
+    if event["kind"] in SYSTEM_EVENTS:  # a serving deck's: on the system's one socket
+        system = al._systems.get(str(link["id"]))
+        if system is not None and not system.closed:
+            try:
+                await system.send_json(system_frame(event))
+                await _db().mark_link_event(event["seq"], "socket")
+                return "socket"
+            except Exception as exc:
+                log.warning("agent link %s: event %s not sent on the socket: %s", link["id"], event["seq"], exc)
     if event["kind"] == "push":
         conn = al._live.get(al._channel_id(str(link["user_id"]), link["id"]))
         if conn is not None and not conn.closed:
@@ -267,6 +304,22 @@ async def send_backlog(conn: al._LinkConn) -> None:
                 return
             await conn.send_push(event, await _push_files(event))
             await _db().mark_link_event(event["seq"], "socket")
+    except Exception as exc:
+        log.warning("agent link %s: backlog not sent: %s", conn.link.get("id"), exc)
+
+
+async def send_system_backlog(conn: al._LinkConn) -> None:
+    """A serving system's socket that just connected gets the account events
+    it missed (not a connect link that has run out)."""
+    try:
+        for kind in SYSTEM_EVENTS:
+            for event in await _db().undelivered_link_events(conn.link["id"], kind):
+                if conn.closed:
+                    return
+                if expired(event):
+                    continue
+                await conn.send_json(system_frame(event))
+                await _db().mark_link_event(event["seq"], "socket")
     except Exception as exc:
         log.warning("agent link %s: backlog not sent: %s", conn.link.get("id"), exc)
 

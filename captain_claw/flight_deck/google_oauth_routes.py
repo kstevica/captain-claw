@@ -36,7 +36,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 from captain_claw import mail_signature
-from captain_claw.flight_deck import fd_crypto, speaker_grants
+from captain_claw.flight_deck import fd_crypto, serving_deck, speaker_grants
 from captain_claw.flight_deck.auth import (
     _LOCAL_USER,
     _fd_auth_enabled,
@@ -779,11 +779,31 @@ async def google_config_post(
 
     # Both rotating the client and changing the scope set invalidate
     # the stored tokens — the refresh token is bound to the client that
-    # minted it, and scope changes require a fresh consent.
-    if will_change_client or scopes_changed:
+    # minted it, and scope changes require a fresh consent. A serving deck's
+    # users were each asked for their template's scopes, within this set:
+    # a scope change disconnects only those holding one it no longer has.
+    if will_change_client:
+        await _clear_all_oauth_state(db)
+    elif scopes_changed and serving_deck.active():
+        await _clear_grants_beyond(db, sanitize_scopes(body.scopes))
+    elif scopes_changed:
         await _clear_all_oauth_state(db)
 
     return {"ok": True, "mode": "custom", "scopes_changed": scopes_changed}
+
+
+async def _clear_grants_beyond(db: FlightDeckDB, allowed: list[str]) -> int:
+    """Disconnect each user whose grant holds a scope outside *allowed* (a
+    serving deck's narrowed set). How many."""
+    keep = set(allowed) | {"openid", "email", "profile"}
+    cut = 0
+    for user_id, _raw in await db.settings_with_key(_K_TOKENS):
+        tokens = await _load_tokens(db, user_id)
+        granted = {_SCOPE_ALIASES.get(s, s) for s in str(getattr(tokens, "scope", "") or "").split()}
+        if tokens is None or granted - keep:
+            await _clear_oauth_state(db, user_id)
+            cut += 1
+    return cut
 
 
 _PROJECT_NUMBER_RE = re.compile(r"^(\d{6,})-")
@@ -955,8 +975,26 @@ async def google_login(request: Request) -> Response:
             status_code=401,
         )
 
-    _purge_stale_pending()
+    resp = begin_login(
+        request, owner=owner, client_id=eff["client_id"], scopes=eff["scopes"],
+        # Named on the callback page, so a mis-bind is visible.
+        label=str(fd_user.get("email") or fd_user.get("display_name") or owner),
+    )
+    resp.delete_cookie(  # spent
+        _TICKET_COOKIE, path=_STATE_COOKIE_PATH, secure=_state_cookie_secure(request),
+        httponly=True, samesite="strict",
+    )
+    return resp
 
+
+def begin_login(
+    request: Request, *, owner: str, client_id: str, scopes: list[str], label: str,
+) -> RedirectResponse:
+    """The redirect to Google's consent screen for *owner*, asking *scopes*:
+    a PKCE state bound to this browser (the state cookie), which /callback
+    spends. The caller has already settled who *owner* is — a connect ticket
+    (/login) or a serving deck's connect link (serving_connect.py)."""
+    _purge_stale_pending()
     state = secrets.token_urlsafe(32)
     browser = secrets.token_urlsafe(32)
     verifier, challenge = generate_pkce_pair()
@@ -964,15 +1002,13 @@ async def google_login(request: Request) -> Response:
         "verifier": verifier,
         "ts": time.time(),
         "owner": owner,
-        # Named on the callback page, so a mis-bind is visible.
-        "fd_user": str(fd_user.get("email") or fd_user.get("display_name") or owner),
+        "fd_user": label,
         "browser": browser,
     }
-
     auth_url = build_authorization_url(
-        client_id=eff["client_id"],
+        client_id=client_id,
         redirect_uri=_redirect_uri(request),
-        scopes=eff["scopes"],
+        scopes=scopes,
         state=state,
         code_challenge=challenge,
     )
@@ -986,10 +1022,6 @@ async def google_login(request: Request) -> Response:
         samesite="lax",  # sent on Google's top-level redirect back to /callback
         path=_STATE_COOKIE_PATH,
         secure=secure,
-    )
-    resp.delete_cookie(  # spent
-        _TICKET_COOKIE, path=_STATE_COOKIE_PATH, secure=secure, httponly=True,
-        samesite="strict",
     )
     return resp
 
@@ -1085,6 +1117,14 @@ async def _complete_callback(request: Request) -> HTMLResponse:
     if user:
         await _store_user(db, owner, user)
 
+    if serving_deck.active():
+        from captain_claw.flight_deck import serving_connect
+
+        if await serving_connect.account_changed(owner, "google", connected=True):
+            return _callback_html(
+                ok=True, title="Connected",
+                detail=f"Your assistant can now use {user.get('email') or 'your Google account'}.",
+            )
     return _callback_html(
         ok=True,
         title="Connected",
@@ -1509,10 +1549,11 @@ def _callback_html(
     h_title = html.escape(title)
     h_detail = html.escape(detail)
     nonce = secrets.token_urlsafe(16)
-    desktop = _fd_desktop_deck()
-    h_close = "Close this tab and go back to the app." if desktop else "You can close this window."
-    # The full-tab flow lands back on the deck; the desktop deck's browser tab doesn't.
-    fallback = "" if desktop else "setTimeout(function(){ window.location.href = '/'; }, 1500);"
+    # The desktop deck's browser tab, and a serving deck's (its people never
+    # use the deck itself), stay put; the full-tab flow lands back on the deck.
+    stays = _fd_desktop_deck() or serving_deck.active()
+    h_close = "Close this tab and go back to the app." if stays else "You can close this window."
+    fallback = "" if stays else "setTimeout(function(){ window.location.href = '/'; }, 1500);"
 
     page = f"""<!DOCTYPE html>
 <html>

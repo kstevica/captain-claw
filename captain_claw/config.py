@@ -1835,6 +1835,13 @@ class ServingConfig(BaseModel):
     # The tools users get, chosen by the agent's manager; only those in
     # serving.TOOLS_MAX count. Empty: serving.DEFAULT_TOOLS.
     tools: list[str] = Field(default_factory=list)
+    # What users are asked to grant when they connect Google / Microsoft
+    # (the deck reads these from the template: serving_deck.google_scopes).
+    # Empty: what the account tools above need, Gmail read + draft included;
+    # e.g. ["gmail.send"] for an agent that only sends. Never beyond what the
+    # deck's app allows (its Connections), never cloud-platform.
+    google_scopes: list[str] = Field(default_factory=list)
+    microsoft_scopes: list[str] = Field(default_factory=list)
 
 
 class Config(BaseSettings):
