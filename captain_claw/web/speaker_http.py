@@ -1,4 +1,4 @@
-"""Shared-agent member HTTP routes: the saved/ commons and the datastore (PR C).
+"""Shared-agent member HTTP routes: the member's own saved/ files and the datastore (PR C).
 
 Flight Deck reaches a member's Files and Datastore panels through
 ``/api/speaker/*`` — the ONLY HTTP paths that accept ``X-FD-Speaker`` (the
@@ -229,7 +229,8 @@ def _scan_saved(base: Path) -> tuple[list[tuple[str, str, os.stat_result]], bool
 
 
 async def list_files(request: web.Request) -> web.Response:
-    """GET /api/speaker/files — the commons, newest first."""
+    """GET /api/speaker/files — the member's own saved files, newest first
+    (never the owner's or another member's: ``saved_attribution.member_sees``)."""
     p = _principal(request)
     if p is None:
         return _error(NOT_AVAILABLE_MESSAGE, 403)
@@ -238,21 +239,16 @@ async def list_files(request: web.Request) -> web.Response:
     if not base.is_dir():
         return web.json_response({"files": [], "truncated": False})
     found, truncated = await asyncio.to_thread(_scan_saved, base)
-    found.sort(key=lambda item: item[2].st_mtime, reverse=True)
-    if len(found) > MEMBER_FILES_LIST_MAX:
-        found = found[:MEMBER_FILES_LIST_MAX]
-        truncated = True
     # On the loop, after the scan (the attribution DB is shared with the loop).
     creators = saved_attribution.creators_for([path for path, _rel, _st in found])
-    files = []
-    for path, rel, st in found:
-        c = creators.get(path)
-        if c is None:
-            continue
-        if (c.source == "folder" and c.user_id != p.speaker_id
-                and not saved_attribution.LEGACY_MEMBER_FILES_SHARED):
-            continue    # J20: another member's file from before PR C
-        files.append(_agent_file(Path(path), rel, st, c.as_dict()))
+    mine = [(path, rel, st, c) for path, rel, st in found
+            if (c := creators.get(path)) is not None
+            and saved_attribution.member_sees(c, p.speaker_id)]
+    mine.sort(key=lambda item: item[2].st_mtime, reverse=True)
+    if len(mine) > MEMBER_FILES_LIST_MAX:
+        mine = mine[:MEMBER_FILES_LIST_MAX]
+        truncated = True
+    files = [_agent_file(Path(path), rel, st, c.as_dict()) for path, rel, st, c in mine]
     return web.json_response({"files": files, "truncated": truncated})
 
 
@@ -264,8 +260,8 @@ async def raw_file(request: web.Request) -> web.Response:
     raw = request.query.get("id", "")
     if not valid_file_id(raw):
         return _error(BAD_FILE_MESSAGE, 400)
-    # J20 needs the member sessions recorded (a raw request can come first
-    # after a restart, before any listing or socket).
+    # Folder attribution needs the member sessions recorded (a raw request can
+    # come first after a restart, before any listing or socket).
     await saved_attribution.ensure_member_sessions()
     real = _resolve_id(raw, p)
     if real is None:

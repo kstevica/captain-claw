@@ -1,9 +1,10 @@
 """Shared-agent workspace (PR C) — a member's files and data on a shared agent.
 
-A shared PROCESS agent's saved files (everything under its ``saved/`` folder)
-and its datastore are a commons for its members: they see everything there,
-add their own files, tables and rows, and change only what they added (the
-owner changes all of it). Every item shows its creator. Docker agents stay
+On a shared PROCESS agent each member sees only their own files in its
+``saved/`` folder (their uploads and what the agent saved in their chats; the
+owner sees all of them), and its datastore is a commons: members see every
+table and row, add their own, and change only what they added (the owner
+changes all of it). Every item shows its creator. Docker agents stay
 chat-only.
 
 FD never reaches the agent's owner routes (``/api/files*``, ``/api/datastore*``)
@@ -19,8 +20,8 @@ This module holds the pure logic behind ``shared_workspace_routes``:
 validation, response headers, the per-member rate limit, the membership and
 target check, the agent client, creator names (resolved from FD's ``users``
 table — never another member's id or email to a member) and the decoration of
-the owner proxies' creator badges. Plus the one-time bell telling owners their
-agents' ``saved/`` folders and datastores are now open to members.
+the owner proxies' creator badges. Plus the one-time bell telling owners what
+members of their agents can now open.
 
 Off unless agent sharing is active (``FD_AGENT_SHARING`` + auth). Never logs a
 token, an assertion, a JWT, a query string or a body.
@@ -94,17 +95,16 @@ UPLOAD_BODY_SLACK  = 64 * 1024   # multipart overhead allowed over MEMBER_UPLOAD
 
 # The one-time owner bell (part 1b §1; the body is part 0c §1, verbatim).
 COMMONS_NOTICE_KEY = "shared_workspace_commons_notice_v1"
-OWNER_COMMONS_BELL_TITLE = "Members of “{name}” can now open its saved/ folder and datastore"
+OWNER_COMMONS_BELL_TITLE = "Members of “{name}” can now open its datastore and their own saved files"
 OWNER_COMMONS_BELL_BODY = (
-    "Members can also open everything in this agent’s saved/ folder — including what is "
-    "already there: files you uploaded in your own chats, screenshots and browser captures, "
-    "script outputs, the scripts and tools it saved for you (check them for passwords or "
-    "keys), and what its channels and automations saved, such as WhatsApp or email "
-    "attachments — and see every table and row in its datastore. They can add their own "
-    "files, tables and rows, shown with their name, and change or delete only what they "
-    "added; you can change or delete all of it. Its other files (workspace, output/, "
-    "workflows/) stay yours. Your agent reads what members add, so treat it as untrusted "
-    "input, especially in automations.")
+    "In this agent’s saved/ folder each member opens only the files saved in their own "
+    "chats: what you saved there, what its channels and automations saved, and other "
+    "members' files stay hidden from them, and you can open all of it. Members also see "
+    "every table and row in its datastore. They can add their own files, tables and rows, "
+    "shown with their name, and change or delete only what they added; you can change or "
+    "delete all of it. Its other files (workspace, output/, workflows/) stay yours. Your "
+    "agent reads what members add, so treat it as untrusted input, especially in "
+    "automations.")
 
 _TABLE_NAME = re.compile(TABLE_NAME_RE)
 _ORDER_BY = re.compile(ORDER_BY_RE)
@@ -430,8 +430,8 @@ def _utcnow_iso() -> str:
 
 async def notify_owners_of_commons_once(db) -> int:
     """Once per deck (sharing active): tell the owner of every shared process
-    agent that its ``saved/`` folder and datastore are now open to members —
-    including what is already there. One bell per agent; the system setting
+    agent what its members can now open — their own saved files and the
+    datastore. One bell per agent; the system setting
     marks it done (a crash mid-way re-sends on the next start). Returns how
     many were sent. Never raises."""
     sent = 0

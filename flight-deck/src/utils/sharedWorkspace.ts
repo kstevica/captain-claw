@@ -1,10 +1,10 @@
-// Pure helpers and texts for a shared agent's saved files and datastore — the
-// commons every member of a process agent can open (PR C).
+// Pure helpers and texts for a shared agent's saved files and datastore as a
+// member of a process agent sees them (PR C).
 //
-// Members see every file in the agent's saved/ folder and every table and row
-// in its datastore, the owner's and every member's, each with who created it;
-// they change only what they created (the agent enforces it — the UI only
-// shows it). A member's panel never sees a host path: a file is named by its
+// Members see only their own files in the agent's saved/ folder (the owner
+// sees all of them), and every table and row in its datastore, the owner's and
+// every member's, each with who created it; they change only what they
+// created (the agent enforces it — the UI only shows it). A member's panel never sees a host path: a file is named by its
 // id relative to saved/. Kept free of imports so the Node tests can lift these
 // declarations straight out of the source.
 
@@ -13,11 +13,11 @@
  *  `me`/`owner`/`member` and never a user id. */
 export interface Creator { kind: 'owner' | 'member' | 'me'; name: string; user_id?: string }
 
-export const MEMBER_FILES_NOTE = 'Everyone who uses this agent can open these files. You can delete only the ones you added.'
+export const MEMBER_FILES_NOTE = 'Your files on this agent: only you and its owner can open them. Other members never see them.'
 export const MEMBER_DATA_NOTE = 'Everyone who uses this agent can see these tables. To add or change data, ask the agent in chat — you can change only what you added.'
 export const CHAT_ONLY_TEXT = 'A shared agent is chat only — its files and datastore stay with its owner.'
 export const UPLOAD_LABEL = 'Upload'
-export const UPLOAD_TITLE = 'Add a file to your own folder on this agent — everyone who uses it can open it'
+export const UPLOAD_TITLE = 'Add a file to your own folder on this agent — only you and its owner can open it'
 export const NO_SHARED_FILES = 'No files yet.'
 export const NO_SHARED_TABLES = 'No tables yet.'
 export const TRUNCATED_NOTE = 'Showing the newest 2,000 files.'

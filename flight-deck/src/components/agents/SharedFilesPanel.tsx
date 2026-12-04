@@ -17,10 +17,10 @@ import { FileActionSheet } from './FileActionSheet'
 import { useIsMobile } from '../../hooks/useMediaQuery'
 import { CreatorBadge } from './CreatorBadge'
 
-// A shared agent's saved/ folder as a MEMBER sees it: every file in it, the
-// owner's and every member's, each with who created it. They can view and
-// download any of them, upload into their own folder, and delete what they
-// added — nothing else (no pin, edit, deck or transfer). Everything goes
+// A shared agent's saved/ folder as a MEMBER sees it: only their own files
+// (their uploads and what the agent saved in their chats — never the owner's
+// or another member's). They can view, download and delete them and upload
+// into their own folder — nothing else (no pin, edit, deck or transfer). Everything goes
 // through Flight Deck's member routes by the agent's ref; the agent decides
 // what a member may delete (`can_delete` only decides which button shows).
 

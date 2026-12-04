@@ -301,9 +301,7 @@ def test_owner_share_note_with_the_usage_paragraph():
     """)
     host_tail = "\n\n" + OWNER_HOST_NOTE
     main = _OWNER_NOTE[: -len(host_tail)]
-    reworded = main.replace(
-        "the shell, your files or accounts",
-        "the shell, your accounts or your files outside its saved/ folder")
+    reworded = main      # members never reach the owner's files, saved/ included
     docker_packs = _OWNER_PACKS_NOTE.replace(
         "their own profile, folders and deep memory", "their own profile")
     assert docker_packs != _OWNER_PACKS_NOTE

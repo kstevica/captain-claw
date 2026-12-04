@@ -73,14 +73,13 @@ SHARED_SECRET = "test-agent-shared-secret"
 
 # Part 0c §1, verbatim (U+2019 in "agent’s", ASCII apostrophes elsewhere).
 COMMONS_TEXT = (
-    "Members can also open everything in this agent’s saved/ folder — including what is "
-    "already there: files you uploaded in your own chats, screenshots and browser captures, "
-    "script outputs, the scripts and tools it saved for you (check them for passwords or keys), "
-    "and what its channels and automations saved, such as WhatsApp or email attachments — and "
-    "see every table and row in its datastore. They can add their own files, tables and rows, "
-    "shown with their name, and change or delete only what they added; you can change or "
-    "delete all of it. Its other files (workspace, output/, workflows/) stay yours. Your agent "
-    "reads what members add, so treat it as untrusted input, especially in automations.")
+    "In this agent’s saved/ folder each member opens only the files saved in their own chats: "
+    "what you saved there, what its channels and automations saved, and other members' files "
+    "stay hidden from them, and you can open all of it. Members also see every table and row in "
+    "its datastore. They can add their own files, tables and rows, shown with their name, and "
+    "change or delete only what they added; you can change or delete all of it. Its other "
+    "files (workspace, output/, workflows/) stay yours. Your agent reads what members add, so "
+    "treat it as untrusted input, especially in automations.")
 
 UPLOAD_BLOCK = {"max_bytes": 26214400, "extensions": [
     ".avi", ".bmp", ".csv", ".doc", ".docx", ".gif", ".jpeg", ".jpg", ".m4v", ".md", ".mkv",
@@ -669,6 +668,8 @@ class TestAckGate:
 
 class TestFiles:
     async def test_list_mapping(self, wdeck, agent):
+        # The fake agent lists everyone's files, as an agent from before this
+        # change would: Flight Deck passes on only the member's own.
         async with _client() as c:
             r = await _hit(c, "list")
         assert r.status_code == 200, r.text
@@ -676,18 +677,7 @@ class TestFiles:
         assert body["truncated"] is True
         assert body["upload"] == UPLOAD_BLOCK
         files = {f["id"]: f for f in body["files"]}
-        assert list(files) == ["downloads/olga-sess/report.pdf", "downloads/mia-sess/notes.md",
-                               "downloads/max-sess/data.csv", "downloads/zed-sess/z.txt",
-                               "downloads/blank-sess/b.txt", "media/shot.png"]
-        creators = {fid: (f["created_by"], f["can_delete"]) for fid, f in files.items()}
-        assert creators == {
-            "downloads/olga-sess/report.pdf": ({"kind": "owner", "name": "Olga Owner"}, False),
-            "downloads/mia-sess/notes.md": ({"kind": "me", "name": ""}, True),
-            "downloads/max-sess/data.csv": ({"kind": "member", "name": "Max Member"}, False),
-            "downloads/zed-sess/z.txt": ({"kind": "member", "name": "Zed (former member)"}, False),
-            "downloads/blank-sess/b.txt": ({"kind": "member", "name": BLANK}, False),
-            "media/shot.png": ({"kind": "owner", "name": "Olga Owner"}, False),
-        }
+        assert list(files) == ["downloads/mia-sess/notes.md"]
         assert files["downloads/mia-sess/notes.md"] == {
             "id": "downloads/mia-sess/notes.md", "path": "saved/downloads/mia-sess/notes.md",
             "filename": "notes.md", "extension": ".md", "size": 12, "modified": 1760000000.5,
@@ -695,7 +685,8 @@ class TestFiles:
             "can_delete": True}
         for f in body["files"]:
             assert f["path"] == "saved/" + f["id"]
-        for forbidden in ("user_id", "@", "physical", "/Users/olga", "u-member", GONE, "old\""):
+        for forbidden in ("user_id", "@", "physical", "/Users/olga", "u-member", GONE, "old\"",
+                          "Olga", "Max", "Zed", "report.pdf", "shot.png"):
             assert forbidden not in r.text, forbidden
 
     async def test_view_headers_and_body(self, wdeck, agent):
@@ -1269,7 +1260,7 @@ class TestOwnerBell:
         assert len(notes) == 1
         (n,) = notes
         assert n["type"] == "share"
-        assert n["title"] == "Members of “Helper” can now open its saved/ folder and datastore"
+        assert n["title"] == "Members of “Helper” can now open its datastore and their own saved files"
         assert n["body"] == COMMONS_TEXT
         assert (n["ref_type"], n["ref_id"]) == ("agent", REF)
         for uid in (OTHER, MEMBER, M2, ADMIN):
