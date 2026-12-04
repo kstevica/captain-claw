@@ -830,7 +830,7 @@ def _serving_protected() -> list[Path]:
 
 
 def _serving_sandbox(program: list[str], *, home: Path, template: Path, port: int, model: dict,
-                     environment: dict[str, str]) -> list[str] | None:
+                     environment: dict[str, str], lessons: Path | None = None) -> list[str] | None:
     """*program* inside a served user's sandbox (serving_deck.sandbox_command),
     or None when this host can't give one: then the process doesn't start."""
     from captain_claw.flight_deck import external_tools
@@ -845,7 +845,7 @@ def _serving_sandbox(program: list[str], *, home: Path, template: Path, port: in
                *serving_deck.endpoint_ports(_serving_model_urls(model, environment)),
                *serving_deck.extra_ports()]
     return serving_deck.sandbox_command(program, home=home, template=template, web_port=port,
-                                        connect=connect, protected=_serving_protected())
+                                        connect=connect, protected=_serving_protected(), lessons=lessons)
 
 
 def _start_serving_process(slug: str, entry: dict) -> bool:
@@ -868,6 +868,10 @@ def _start_serving_process(slug: str, entry: dict) -> bool:
         log.error("A served user's process can't start: template or home missing", slug=slug)
         return False
     home = home.resolve()
+    # The lessons its manager approves (P6) — there before it starts, so its
+    # sandbox can grant the folder.
+    lessons = serving_deck.lessons_dir(DATA_DIR, template.parent.name)
+    lessons.mkdir(parents=True, exist_ok=True)
 
     base_env = _agent_base_env()
     model = (_config_model_at((template / "config.yaml",
@@ -906,7 +910,7 @@ def _start_serving_process(slug: str, entry: dict) -> bool:
     program = [_resolve_cc_web_bin(), "--port", str(port)]
     if serving_deck.sandbox_wanted():
         sandboxed = _serving_sandbox(program, home=home, template=template, port=port, model=model,
-                                     environment=environment)
+                                     environment=environment, lessons=lessons)
         if sandboxed is None:
             return False
         program = sandboxed
@@ -2217,6 +2221,7 @@ from captain_claw.flight_deck.glasses_bridge import router as glasses_router
 from captain_claw.flight_deck.agent_link import router as agent_link_router
 from captain_claw.flight_deck.serving_routes import router as serving_router
 from captain_claw.flight_deck.serving_connect import router as serving_connect_router
+from captain_claw.flight_deck.serving_lessons import router as serving_lessons_router
 from captain_claw.flight_deck.agent_link_http import router as agent_link_http_router
 from captain_claw.flight_deck.browser_clip import owner_router as browser_owner_router
 from captain_claw.flight_deck.browser_clip import router as browser_clip_router
@@ -2395,6 +2400,7 @@ app.include_router(agent_link_router)
 app.include_router(agent_link_http_router)
 app.include_router(serving_router)  # 404 unless FD_SERVING (serving_routes.py)
 app.include_router(serving_connect_router)  # served users' accounts (serving_connect.py)
+app.include_router(serving_lessons_router)  # lessons from served users' chats (serving_lessons.py)
 # Captain for Chrome: pages from the person's browser to their agents.
 app.include_router(browser_clip_router)
 app.include_router(browser_recordings_router)   # … and what the person recorded there, run by an agent

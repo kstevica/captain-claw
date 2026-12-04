@@ -11,6 +11,9 @@ a served process reads its agent from a read-only template folder
 * Templates live at ``<FD_DATA_DIR>/templates/<agent>/<version>/``, read-only;
   ``templates/<agent>/current`` names the version new processes start from.
   (Installing and promoting them is P7; until then they are placed by hand.)
+  Beside the versions, ``templates/<agent>/lessons/lessons.json`` holds the
+  lessons the agent's manager approved from users' chats (P6,
+  serving_lessons.py): every user's process reads it, and it outlives a release.
 * Each end user is a deck user of their own: no password, never signed in,
   made by the external system through its agent link (serving_routes.py).
   Their home is ``<FD_DATA_DIR>/homes/<agent>/<hash>/``.
@@ -222,6 +225,34 @@ def template_serving(folder: Path | None) -> dict[str, Any]:
             section = data.get("serving") if isinstance(data, dict) else None
             return section if isinstance(section, dict) else {}
     return {}
+
+
+def lessons_dir(data_dir: Path, agent: str) -> Path:
+    """Where the lessons the manager approved for *agent* live (P6): beside
+    its template's versions, so they carry across releases. Users' processes
+    read the folder (their sandbox grants it); only the deck writes it."""
+    from captain_claw import serving as agent_serving
+
+    return templates_dir(data_dir) / agent / agent_serving.LESSONS_DIR
+
+
+def lessons_file(data_dir: Path, agent: str) -> Path:
+    from captain_claw import serving as agent_serving
+
+    return lessons_dir(data_dir, agent) / agent_serving.LESSONS_FILE
+
+
+def lesson_proposals_on(serving: Mapping[str, Any]) -> bool:
+    """Whether a template's users' chats may propose lessons to its manager:
+    only when it says so (``serving.lesson_proposals: true``)."""
+    return serving.get("lesson_proposals") is True
+
+
+def user_tag(user_id: str) -> str:
+    """A served user as their manager's review queue names them: a short
+    hash of their deck id — tells two proposals' users apart, never who
+    they are."""
+    return hashlib.sha256(f"serving-lessons\0{user_id}".encode()).hexdigest()[:10]
 
 
 def template_tools(serving: Mapping[str, Any]) -> frozenset[str]:
@@ -532,11 +563,12 @@ def extra_ports(env: Mapping[str, str] | None = None) -> list[int]:
 
 def sandbox_command(program: list[str], *, home: Path, template: Path, web_port: int,
                     connect: Iterable[int], protected: Iterable[Path],
-                    read_only: Iterable[str] | None = None) -> list[str]:
+                    read_only: Iterable[str] | None = None, lessons: Path | None = None) -> list[str]:
     """*program* run through the launcher in a served user's sandbox.
 
     * read and run: the system's folders, the Python it runs on, Captain's
-      packages and the template;
+      packages and the template; read: the agent's approved *lessons* folder
+      (a folder, so the deck's atomic rewrites of its file stay readable);
     * read and write: the home, nothing else;
     * TCP: connect only to the *connect* ports, bind only its own web port;
     * no UNIX sockets, and ``--strict``: if any of it can't be set up, the
@@ -549,7 +581,7 @@ def sandbox_command(program: list[str], *, home: Path, template: Path, web_port:
     guarded = [Path(p).resolve() for p in protected]
     followed = [os.path.realpath(f) for f in _FOLLOWED if os.path.lexists(f)]
     wanted = [*(read_only if read_only is not None else [*_SYSTEM_RO, *python_dirs(), *code_dirs()]),
-              *_HOST_RO, *followed, str(template)]
+              *_HOST_RO, *followed, str(template), *([str(lessons)] if lessons is not None else [])]
     if os.path.isabs(binary):
         wanted.append(os.path.dirname(os.path.realpath(binary)))
     ro: list[str] = []

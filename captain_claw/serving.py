@@ -32,7 +32,14 @@ per user of an external system. Two folders make that process:
 * file tools are held to the home, with the template readable
   (``deck_confine``);
 * jobs that report to someone else, or teach the agent for every user, are
-  off (:func:`job_allowed`);
+  off (:func:`job_allowed`). Lesson proposals are the one exception, when the
+  template turns them on: they go to the agent's manager, never from a turn
+  that touched more than the web, the template's documents or asking the
+  user (:func:`lesson_turn_clean`), with no personal details
+  (:func:`personal_details`);
+* approved lessons come from two places: the template's own, and the layer
+  the manager approves on the serving deck, beside the template's versions
+  (:func:`approved_lessons_file`), read as it changes;
 * log events lose their text fields (:func:`redact_event`).
 
 Credentials are not this module's: a serving deck records the user as the
@@ -45,6 +52,7 @@ called then asks the deck to send the user a connect link
 from __future__ import annotations
 
 import os
+import re
 from itertools import zip_longest
 from pathlib import Path
 from typing import Any
@@ -93,12 +101,12 @@ TOOL_REFUSED = "Not available on this agent."
 READ_ONLY_REFUSED = "That belongs to the agent's setup, which can't be changed here."
 
 # Jobs that tell someone else about a user's conversations, or change the
-# agent for every user. Lesson proposals come back once they go to the
-# manager and skip turns that touched the user's mail or files (plan §6.7).
+# agent for every user. Lesson proposals aren't here: they go to the manager,
+# only when the template turns them on, and skip turns that touched the
+# user's mail, accounts, memory or files (plan §6.7, lesson_turn_clean).
 JOBS_OFF = frozenset({
     "reflection",          # reflections are the template's
     "playbook_distill",    # playbooks are the template's
-    "lesson_proposal",     # would land in this user's own inbox (plan §6.7)
     "tool_proposal",       # custom-tool drafts for an owner
     "intention_proposal",  # proposals to an owner's channels
     "cron",                # no schedules while serving
@@ -283,7 +291,8 @@ def apply_config(cfg: Any) -> None:
     cfg.sister_session.enabled = False
     cfg.autonomous_work.enabled = False
     cfg.mcp_serve.enabled = False
-    cfg.lesson_proposals.enabled = False
+    # To the manager, when the template says so (lesson_proposals.py).
+    cfg.lesson_proposals.enabled = bool(getattr(cfg.serving, "lesson_proposals", False))
     cfg.tool_proposals.enabled = False
     cfg.scripts_memory.enabled = False
     cfg.apis_memory.enabled = False
@@ -370,6 +379,111 @@ async def connect_needed(account: str) -> str:
     except Exception:
         pass
     return connect_unreachable(account)
+
+
+# ── Lessons (plan §6.7) ──────────────────────────────────────────────
+
+LESSONS_DIR = "lessons"          # templates/<agent>/lessons/, beside the versions
+LESSONS_FILE = "lessons.json"
+
+# The tools a turn may have used and still be drafted from: the public web,
+# the template's own documents, and asking the user. Anything else (mail,
+# Google, Microsoft, files, the user's memory, a tool added later) means the
+# turn read something of the user's, and no lesson comes from it.
+LESSON_SAFE_TOOLS = frozenset({
+    "web_search", "web_fetch", "web_fetch_batch", "web_get", "knowledge", "ask_user",
+})
+# A user message that carried files names them on lines like these.
+_ATTACHED = ("[Attached image:", "[Attached file:", "[Attached video:", "[Attachment note:")
+
+
+def approved_lessons_file() -> Path | None:
+    """The lessons the manager approved from users' chats, while serving:
+    ``templates/<agent>/lessons/lessons.json``, beside the template's
+    versions so they outlive a release. The deck writes it; every user's
+    process reads it."""
+    template = template_dir()
+    return template.parent / LESSONS_DIR / LESSONS_FILE if template is not None else None
+
+
+def _tools_of(message: dict[str, Any]) -> list[str]:
+    names = []
+    if str(message.get("role") or "") == "tool":
+        names.append(str(message.get("tool_name") or ""))
+    for call in message.get("tool_calls") or []:
+        if isinstance(call, dict):
+            fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+            names.append(str(fn.get("name") or call.get("name") or ""))
+    return names
+
+
+def _carried_files(message: dict[str, Any]) -> bool:
+    content = message.get("content")
+    if isinstance(content, list):
+        if any(isinstance(b, dict) and b.get("type") not in (None, "text") for b in content):
+            return True  # an image or a file block
+        content = " ".join(str(b.get("text") or "") for b in content if isinstance(b, dict))
+    text = str(content or "")
+    return any(mark in text for mark in _ATTACHED)
+
+
+def lesson_turn_clean(messages: list[dict[str, Any]]) -> bool:
+    """Whether a lesson may be drafted from *messages* — the exchange it
+    would read, from the user's message before the answer they wrote after:
+    no tool beyond :data:`LESSON_SAFE_TOOLS` (a nameless one counts as
+    unsafe) and no files the user sent."""
+    for message in messages:
+        if not isinstance(message, dict):
+            return False
+        if any(name not in LESSON_SAFE_TOOLS for name in _tools_of(message)):
+            return False
+        if str(message.get("role") or "") == "user" and _carried_files(message):
+            return False
+    return True
+
+
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+_NUMBERISH = re.compile(r"\+?\d[\d\s().-]{5,}\d")   # a phone, account, card, order or id number
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}")
+_WEB_ADDRESS = re.compile(r"https?://\S+|\bwww\.\S+", re.IGNORECASE)
+
+
+def _numbers(text: str) -> list[str]:
+    """Runs of 7 or more digits (spaces, dots, dashes and brackets between
+    them allowed) that aren't a date: phone, account and order numbers."""
+    out = []
+    for m in _NUMBERISH.finditer(text):
+        run = m.group(0).strip()
+        if _DATE.fullmatch(run):
+            continue
+        if sum(c.isdigit() for c in run) >= 7:
+            out.append(run)
+    return out
+
+
+def personal_details(text: str) -> list[str]:
+    """What in *text* looks like a person's details — an email address, a
+    phone or other long number, a web address — by name ([] when none). A
+    lesson every user gets must have none; a model's word alone isn't
+    enough."""
+    text = str(text or "")
+    found = []
+    if _EMAIL.search(text):
+        found.append("an email address")
+    if _numbers(text):
+        found.append("a phone or other long number")
+    if _WEB_ADDRESS.search(text):
+        found.append("a web address")
+    return found
+
+
+def mask_personal(text: str) -> str:
+    """*text* with what :func:`personal_details` finds replaced by ``…``."""
+    out = _WEB_ADDRESS.sub("…", str(text or ""))
+    out = _EMAIL.sub("…", out)
+    for run in sorted(set(_numbers(out)), key=len, reverse=True):
+        out = out.replace(run, "…")
+    return out
 
 
 # ── Logs ─────────────────────────────────────────────────────────────
