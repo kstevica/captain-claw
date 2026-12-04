@@ -506,7 +506,17 @@ class VisualizeTool(Tool):
             lines.append("Problems while drawing — check the picture shows everything; if not, "
                          "fix the HTML and call visualize again:")
             lines.extend(f"- {p}" for p in render.problems)
-        else:
+        # The agent's own model sees images: it gets the picture and checks
+        # it before replying (a chart can draw wrong without a script error).
+        if kwargs.get("_look_inline"):
+            lines.append(
+                "The picture is attached below — look at it before you reply: is everything "
+                "that was asked for there and readable, with nothing blank, cut off or "
+                "overlapping, and the data right? If not, fix the HTML and call visualize "
+                f"again with output_path {html_path}. If it looks right, reply now — don't "
+                "render it again just to show it — naming the PNG and the HTML file.")
+            return ToolResult(success=True, content="\n".join(lines), images=[str(png_path)])
+        if not render.problems:
             # Without this a model may keep re-rendering, trying to "show" it.
             lines.append("Done — don't render it again. Reply now, naming the PNG and the HTML "
                          "file (the interactive version).")

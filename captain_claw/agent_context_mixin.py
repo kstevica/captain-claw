@@ -3443,6 +3443,72 @@ class AgentContextMixin:
             return "\n\n" + self.instructions.render(section_file, **variables)
         return "\n\n" + self.instructions.load(section_file)
 
+    def _offered_tools(self, names: tuple[str, ...]) -> set[str]:
+        """Which of *names* this agent may call now (a shared-agent member:
+        only its own tools), as _build_conditional_section decides."""
+        if getattr(self, "_speaker_scoped", False) is True:
+            from captain_claw.speaker import principal_for, prompt_tools
+
+            _member_tools = prompt_tools(principal_for(self))
+            names = tuple(n for n in names if n in _member_tools)
+        return {n for n in names if self.tools.has_tool(n)}
+
+    def _sees_own_images(self) -> bool:
+        _sees = getattr(self, "sees_images", None)
+        try:
+            return bool(callable(_sees) and _sees())
+        except Exception:
+            return False
+
+    def _page_look_way(self) -> str:
+        """How this agent gets a picture of a web page it wrote, or ""."""
+        offered = self._offered_tools(("browser", "visualize"))
+        if "browser" in offered and "visualize" in offered:
+            return ("open it with `browser` and take a screenshot — where the browser can't "
+                    "open the file, render a one-file page's HTML with `visualize`")
+        if "browser" in offered:
+            return "open it with `browser` and take a screenshot"
+        if "visualize" in offered:
+            return "render a one-file page's HTML with `visualize`"
+        return ""
+
+    def _build_visual_check_block(self) -> str:
+        """Look at visual work before calling it done (section_visual_check.md).
+
+        Only for an agent whose own model sees images (the Vision switch): it
+        can check the chart, page or slides it made, so it is told to, and to
+        fix what's wrong. Names only the ways of looking it can call.
+        """
+        if not self._sees_own_images():
+            return ""
+        offered = self._offered_tools(("visualize", "pptx", "image_vision"))
+        ways: list[str] = []
+        if "visualize" in offered:
+            ways.append("`visualize` attaches its PNG to your next step")
+        page = self._page_look_way()
+        if page:
+            ways.append(f"a web page or frontend you wrote: {page}")
+        if "pptx" in offered:
+            ways.append("slides: `pptx` action `render`, then look at the slide PNGs"
+                        + (" with `image_vision`" if "image_vision" in offered else ""))
+        if "image_vision" in offered:
+            ways.append("any other picture file: `image_vision` with its path")
+        if not ways:
+            return ""
+        return self.instructions.render(
+            "section_visual_check.md", how_to_look="; ".join(ways),
+        ).strip()
+
+    def _visual_write_note(self) -> str:
+        """Appended once per turn to a written page (tool loop), or ""."""
+        if not self._sees_own_images():
+            return ""
+        way = self._page_look_way()
+        if not way:
+            return ""
+        return ("\n\nYou can see images: once what this file draws is finished, look at it "
+                f"before you call it done ({way}), and fix whatever looks wrong.")
+
     def _build_team_up_block(self) -> str:
         """When to offer a team (``section_team_up.md``), only while the `team`
         tool is offered: a web chat in this process with the setting not Off
@@ -3879,6 +3945,7 @@ class AgentContextMixin:
             "section_image_policy_sees.md" if callable(_sees) and _sees()
             else "section_image_policy_tool.md"
         )
+        visual_check_block = self._build_visual_check_block()
 
         from captain_claw import __version__, __build_date__
 
@@ -3915,6 +3982,7 @@ class AgentContextMixin:
             cognitive_self_awareness_block=cognitive_self_awareness_block,
             cognitive_mode_block=cognitive_mode_block,
             attached_image_policy_block=attached_image_policy_block,
+            visual_check_block=visual_check_block,
             system_info_block=system_info_block,
             extra_read_dirs_block=extra_read_dirs_block,
             tool_list_block=tool_list_block,
