@@ -3970,15 +3970,17 @@ async def _run_server(config: Config) -> None:
 
     cron_worker: asyncio.Task[None] | None = None
     try:
+        from captain_claw import serving as _serving
         from captain_claw.cron_dispatch import cron_scheduler_loop
 
         ctx = server._get_web_runtime_context()
         server._runtime_ctx = ctx
         # The cron tool's run action starts a job through it.
         server.agent._runtime_context = ctx  # type: ignore[union-attr]
-        cron_worker = asyncio.create_task(cron_scheduler_loop(ctx))
-        log.info("cron_scheduler_started")
-        print("  Cron scheduler started.")
+        if _serving.job_allowed("cron"):  # a closed agent runs nothing on its own
+            cron_worker = asyncio.create_task(cron_scheduler_loop(ctx))
+            log.info("cron_scheduler_started")
+            print("  Cron scheduler started.")
     except Exception as exc:
         log.warning("cron_scheduler_failed_to_start", error=str(exc))
 
@@ -4061,6 +4063,13 @@ async def _run_server(config: Config) -> None:
 
 def run_web_server(config: Config) -> None:
     """Entry point for running the web server."""
+    from captain_claw import serving
+
+    try:
+        serving.enter()  # serving a closed agent: refuse to start half-set
+    except serving.ServingNotReady as exc:
+        print(f"Not starting: {exc}", file=sys.stderr)
+        sys.exit(2)
     try:
         asyncio.run(_run_server(config))
     except KeyboardInterrupt:
@@ -4076,6 +4085,14 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=0, help="Override web server port")
     args, _ = parser.parse_known_args()
 
+    from captain_claw import serving
+
+    try:
+        serving.enter()  # before anything loads the config
+    except serving.ServingNotReady as exc:
+        print(f"Not starting: {exc}", file=sys.stderr)
+        sys.exit(2)
+
     configure_logging()
 
     # One TLS context per thread for every httpx client (see http_tls).
@@ -4084,7 +4101,7 @@ def main() -> None:
     http_tls.install()
 
     cfg = Config.load()
-    if args.public_run:
+    if args.public_run and not serving.active():
         cfg.web.public_run = args.public_run
     if args.port:
         cfg.web.port = args.port

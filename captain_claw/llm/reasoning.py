@@ -140,7 +140,9 @@ def requested_effort() -> str | None:
 
 # ── The agent's own settings (every source but the web chat) ──────────
 
-SETTINGS_PATH = Path("~/.captain-claw/reasoning_effort.json").expanduser()
+from captain_claw import serving as _serving
+
+SETTINGS_PATH = _serving.agent_file("reasoning_effort.json")  # the template's while serving
 AUTO = "auto"
 _settings_cache: dict[str, Any] = {"mtime": None, "value": None}
 
@@ -192,6 +194,8 @@ def load_settings(path: Path | None = None) -> dict[str, Any]:
 def save_settings(settings: Any, path: Path | None = None) -> dict[str, Any]:
     """Write *settings* (cleaned, as Flight Deck's Settings write them); the
     next lookup sees them. Returns what was written."""
+    if path is None and _serving.active():
+        raise PermissionError(_serving.READ_ONLY_REFUSED)
     target = path or SETTINGS_PATH
     cleaned = clean_settings(settings)
     target.parent.mkdir(parents=True, exist_ok=True)

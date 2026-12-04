@@ -60,7 +60,9 @@ def _mrav_flag_state(path: Path | None = None) -> bool | None:
     """
     if path is None:
         try:
-            path = Path("~/.captain-claw/mrav_mode.txt").expanduser()
+            from captain_claw import serving
+
+            path = serving.agent_file("mrav_mode.txt")  # the template's while serving
         except Exception:
             path = Path("/tmp/.captain-claw/mrav_mode.txt")
     key = str(path)

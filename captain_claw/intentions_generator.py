@@ -90,6 +90,10 @@ def _extract_json_array(text: str) -> list[dict[str, Any]]:
 
 async def maybe_auto_propose(agent: "Agent", *, trigger: str = "periodic") -> None:
     """Entry point — run a proposal pass if all guardrails allow it."""
+    from captain_claw import serving
+
+    if not serving.job_allowed("intention_proposal"):
+        return  # proposals go to an owner's channels; none while serving
     cfg = get_config().intentions
     if not cfg.auto_generate:
         return

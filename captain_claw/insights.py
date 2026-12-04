@@ -1138,10 +1138,43 @@ class InsightsManager:
         return d
 
 
+class TemplateInsights(InsightsManager):
+    """A serving template's insights (serving.py): read-only, never created,
+    migrated or written — the user's own insights live in their home."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        self._db = None
+
+    async def _ensure_db(self) -> None:
+        if self._db is not None:
+            return
+        from captain_claw import serving
+
+        self._db = await aiosqlite.connect(serving.read_only_uri(self.db_path), uri=True)
+        await self._db.create_function("cc_norm", 1, _norm_content, deterministic=True)
+
+
 # ── Singleton ────────────────────────────────────────────────────────
 
 _manager: InsightsManager | None = None
 _session_managers: dict[str, InsightsManager] = {}
+_template_manager: TemplateInsights | None = None
+
+
+def get_template_insights_manager() -> TemplateInsights | None:
+    """The template's insights while serving, if it ships any; else None."""
+    global _template_manager
+    from captain_claw import serving
+
+    if not serving.active():
+        return None
+    if _template_manager is None:
+        path = serving.agent_file("insights.db")
+        if not path.is_file():
+            return None
+        _template_manager = TemplateInsights(path)
+    return _template_manager
 
 
 def get_insights_manager() -> InsightsManager:

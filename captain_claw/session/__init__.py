@@ -697,6 +697,8 @@ class SessionManager:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         
         self._db: aiosqlite.Connection | None = None
+        # Serving: the template's playbooks, opened read-only (_playbook_reader).
+        self._template_playbooks: aiosqlite.Connection | None = None
 
     async def _ensure_db(self) -> None:
         """Ensure database is initialized."""
@@ -2513,6 +2515,38 @@ class SessionManager:
         "source_session, created_at, updated_at, examples, script_ids"
     )
 
+    async def _playbook_reader(self) -> aiosqlite.Connection | None:
+        """Where playbooks are read: this store, or — while serving — the
+        template's ``sessions.db``, read-only (None when it has none)."""
+        from captain_claw import serving
+
+        if not serving.active():
+            await self._ensure_db()
+            return self._db
+        if self._template_playbooks is None:
+            path = serving.agent_file("sessions.db")
+            if not path.is_file():
+                return None
+            self._template_playbooks = await aiosqlite.connect(
+                serving.read_only_uri(path), uri=True)
+        return self._template_playbooks
+
+    async def _playbook_rows(self, sql: str, params: tuple) -> list[Any]:
+        db = await self._playbook_reader()
+        if db is None:
+            return []
+        try:
+            async with db.execute(sql, params) as cursor:
+                return list(await cursor.fetchall())
+        except aiosqlite.OperationalError:
+            return []  # a template without a playbooks table
+
+    @staticmethod
+    def _playbooks_read_only() -> bool:
+        from captain_claw import serving
+
+        return serving.active()
+
     async def create_playbook(
         self,
         name: str,
@@ -2528,6 +2562,10 @@ class SessionManager:
         script_ids: str | None = None,
         source_session: str | None = None,
     ) -> PlaybookEntry:
+        if self._playbooks_read_only():
+            from captain_claw import serving
+
+            raise PermissionError(serving.READ_ONLY_REFUSED)
         await self._ensure_db()
         now = _utcnow_iso()
         entry = PlaybookEntry(
@@ -2554,13 +2592,11 @@ class SessionManager:
         return entry
 
     async def load_playbook(self, playbook_id: str) -> PlaybookEntry | None:
-        await self._ensure_db()
-        async with self._db.execute(
+        rows = await self._playbook_rows(
             f"SELECT {self._PLAYBOOK_COLS} FROM playbooks WHERE id = ?",
             (playbook_id,),
-        ) as cursor:
-            row = await cursor.fetchone()
-        return PlaybookEntry.from_row(row) if row else None
+        )
+        return PlaybookEntry.from_row(rows[0]) if rows else None
 
     async def select_playbook(self, selector: str) -> PlaybookEntry | None:
         """Select by id, #index, or name (fuzzy search)."""
@@ -2580,9 +2616,8 @@ class SessionManager:
     async def list_playbooks(
         self, *, limit: int = 200, task_type: str | None = None,
     ) -> list[PlaybookEntry]:
-        await self._ensure_db()
         if task_type:
-            async with self._db.execute(
+            rows = await self._playbook_rows(
                 f"""
                 SELECT {self._PLAYBOOK_COLS}
                 FROM playbooks
@@ -2591,10 +2626,9 @@ class SessionManager:
                 LIMIT ?
                 """,
                 (task_type, limit),
-            ) as cursor:
-                rows = await cursor.fetchall()
+            )
         else:
-            async with self._db.execute(
+            rows = await self._playbook_rows(
                 f"""
                 SELECT {self._PLAYBOOK_COLS}
                 FROM playbooks
@@ -2602,17 +2636,15 @@ class SessionManager:
                 LIMIT ?
                 """,
                 (limit,),
-            ) as cursor:
-                rows = await cursor.fetchall()
+            )
         return [PlaybookEntry.from_row(r) for r in rows]
 
     async def search_playbooks(
         self, query: str, *, limit: int = 20, task_type: str | None = None,
     ) -> list[PlaybookEntry]:
-        await self._ensure_db()
         pattern = f"%{query}%"
         if task_type:
-            async with self._db.execute(
+            rows = await self._playbook_rows(
                 f"""
                 SELECT {self._PLAYBOOK_COLS}
                 FROM playbooks
@@ -2626,10 +2658,9 @@ class SessionManager:
                 LIMIT ?
                 """,
                 (task_type, pattern, pattern, pattern, pattern, pattern, limit),
-            ) as cursor:
-                rows = await cursor.fetchall()
+            )
         else:
-            async with self._db.execute(
+            rows = await self._playbook_rows(
                 f"""
                 SELECT {self._PLAYBOOK_COLS}
                 FROM playbooks
@@ -2642,13 +2673,14 @@ class SessionManager:
                 LIMIT ?
                 """,
                 (pattern, pattern, pattern, pattern, pattern, limit),
-            ) as cursor:
-                rows = await cursor.fetchall()
+            )
         return [PlaybookEntry.from_row(r) for r in rows]
 
     async def update_playbook(
         self, playbook_id: str, **kwargs: Any,
     ) -> bool:
+        if self._playbooks_read_only():
+            return False
         await self._ensure_db()
         allowed = {
             "name", "task_type", "rating", "do_pattern", "dont_pattern",
@@ -2674,6 +2706,8 @@ class SessionManager:
         return affected > 0
 
     async def delete_playbook(self, playbook_id: str) -> bool:
+        if self._playbooks_read_only():
+            return False
         await self._ensure_db()
         async with self._db.execute(
             "DELETE FROM playbooks WHERE id = ?", (playbook_id,),
@@ -2683,6 +2717,8 @@ class SessionManager:
         return affected > 0
 
     async def increment_playbook_usage(self, playbook_id: str) -> bool:
+        if self._playbooks_read_only():
+            return False  # the template's counts stay as shipped
         await self._ensure_db()
         now = _utcnow_iso()
         async with self._db.execute(
@@ -3361,6 +3397,9 @@ class SessionManager:
         if self._db:
             await self._db.close()
             self._db = None
+        if self._template_playbooks:
+            await self._template_playbooks.close()
+            self._template_playbooks = None
 
 
 # Global session manager

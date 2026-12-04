@@ -1827,6 +1827,16 @@ class MravConfig(BaseModel):
     escalate_base_url: str = ""
 
 
+class ServingConfig(BaseModel):
+    """Serving: one closed agent per user from a read-only template
+    (captain_claw/serving.py, docs/serving-closed-agents-plan.md). Read only
+    while ``CLAW_TEMPLATE_DIR`` is set; the template's config carries it."""
+
+    # The tools users get, chosen by the agent's manager; only those in
+    # serving.TOOLS_MAX count. Empty: serving.DEFAULT_TOOLS.
+    tools: list[str] = Field(default_factory=list)
+
+
 class Config(BaseSettings):
     """Main configuration for Captain Claw."""
 
@@ -1875,6 +1885,7 @@ class Config(BaseSettings):
     drive: DriveConfig = Field(default_factory=DriveConfig)
     mcp_serve: MCPServeConfig = Field(default_factory=MCPServeConfig)
     mrav: MravConfig = Field(default_factory=MravConfig)
+    serving: ServingConfig = Field(default_factory=ServingConfig)
 
     model_config = SettingsConfigDict(
         env_prefix="CLAW_",
@@ -1982,7 +1993,9 @@ class Config(BaseSettings):
                 raw_text,
             )
             data = yaml.safe_load(sanitized) or {}
-            if sanitized != raw_text:
+            from captain_claw import serving
+
+            if sanitized != raw_text and not serving.active():  # a template is never written
                 try:
                     config_path.write_text(sanitized, encoding="utf-8")
                 except Exception:
@@ -2007,8 +2020,16 @@ class Config(BaseSettings):
             return cls(**data)
 
         # ── Merge: local (base) + home (overlay) ──────────
-        local_path = Path.cwd() / LOCAL_CONFIG_FILENAME
-        home_path = DEFAULT_CONFIG_PATH.expanduser()
+        # Serving: the template's two files instead — never the working
+        # folder's or the user's HOME's (serving.py).
+        from captain_claw import serving
+
+        template_paths = serving.config_paths()
+        if template_paths is not None:
+            local_path, home_path = template_paths
+        else:
+            local_path = Path.cwd() / LOCAL_CONFIG_FILENAME
+            home_path = DEFAULT_CONFIG_PATH.expanduser()
 
         base_data = cls._read_yaml_data(local_path)
         home_data = cls._read_yaml_data(home_path)
@@ -2287,6 +2308,11 @@ class Config(BaseSettings):
             if base_url:
                 config.model.base_url = base_url
 
+        # Serving: data under HOME, nothing that reaches anyone else (last,
+        # so neither the template nor .env can undo it).
+        from captain_claw import serving
+
+        serving.apply_config(config)
         return config
 
     def save(self, path: Path | str | None = None) -> None:

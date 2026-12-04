@@ -74,7 +74,9 @@ SWITCH_FILENAME = "tool_search.json"
 
 
 def _switch_path() -> Path:
-    return Path("~/.captain-claw").expanduser() / SWITCH_FILENAME
+    from captain_claw import serving
+
+    return serving.agent_file(SWITCH_FILENAME)  # the template's while serving
 
 
 def parse_switch(text: object) -> dict[str, Any] | None:
@@ -126,7 +128,11 @@ def settings() -> dict[str, Any]:
 
 def clear() -> None:
     """Drop the switch file so the config decides again (the agent's own
-    settings page changed ``tools.tool_search``)."""
+    settings page changed ``tools.tool_search``). Never a template's."""
+    from captain_claw import serving
+
+    if serving.active():
+        return
     try:
         _switch_path().unlink()
     except OSError:

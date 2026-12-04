@@ -188,6 +188,11 @@ class KnowledgeTool(Tool):
     # ── Where the knowledge is ────────────────────────────────────────
 
     def _folder(self) -> Path | None:
+        from captain_claw import serving
+
+        if serving.active():  # the template's documents, read-only
+            base = serving.template_workspace()
+            return base / FOLDER if base and (base / FOLDER).is_dir() else None
         agent = getattr(self, "_agent", None)
         semantic = getattr(getattr(agent, "memory", None), "semantic", None)
         for base in (getattr(semantic, "workspace_path", None), getattr(agent, "workspace_base_path", None)):
@@ -199,9 +204,9 @@ class KnowledgeTool(Tool):
         """Whether the tool is any use (the registry shows it only then):
         under Flight Deck always — it takes documents in — else when there is
         something to search."""
-        from captain_claw import fd_client
+        from captain_claw import fd_client, serving
 
-        if fd_client.is_under_flight_deck():
+        if fd_client.is_under_flight_deck() and not serving.active():
             return True
         folder = self._folder()
         try:
@@ -347,6 +352,10 @@ class KnowledgeTool(Tool):
         if speaker.member_bound():
             return ToolResult(success=False, error="The owner's documents aren't available in this conversation.")
         if action == "add":
+            from captain_claw import serving
+
+            if serving.active():
+                return ToolResult(success=False, error=serving.READ_ONLY_REFUSED)
             try:
                 return await self._add(path or "", text or "", name or "", title or "", note or "",
                                        use or "auto", kwargs.get("_runtime_base_path"))

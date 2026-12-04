@@ -86,7 +86,12 @@ def configure_logging() -> None:
         structlog.processors.StackInfoRenderer(),
         structlog.processors.format_exc_info,
     ]
-    
+    # Serving a closed agent: what a user wrote or read never reaches the
+    # shared logs (serving.redact_event). A no-op otherwise.
+    from captain_claw import serving
+
+    processors.append(serving.redact_event)
+
     # Add renderer based on config
     if config.logging.format == "console":
         processors.append(structlog.dev.ConsoleRenderer())
