@@ -848,9 +848,23 @@ def _serving_sandbox(program: list[str], *, home: Path, template: Path, port: in
                                         connect=connect, protected=_serving_protected(), lessons=lessons)
 
 
+def _move_to_release(slug: str, entry: dict, target: str) -> None:
+    """Record that a served user's process now runs *target* — in the
+    registry at once, since the callers save back only the fields a start
+    sets (its pid, its flags)."""
+    log.info("A served user's process moves to its agent's current version",
+             slug=slug, was=str(entry.get("template") or ""), now=target)
+    entry["template"] = target
+    registry = _load_process_registry()
+    if serving_deck.is_serving_entry(registry.get(slug)):
+        registry[slug]["template"] = target
+        _save_process_registry(registry)
+
+
 def _start_serving_process(slug: str, entry: dict) -> bool:
     """Start a served user's process (serving_deck.py): its agent from the
-    read-only template it was recorded with, everything of the user's in
+    read-only template — the agent's current version, which it is moved to
+    when that changed (P7) — everything of the user's in
     their home (HOME), and ``owner`` = the user, so the deck's credential
     routes answer for them alone. It runs in the OS sandbox, with an
     allowlist of the deck's environment (P4). Only on a serving deck."""
@@ -859,6 +873,11 @@ def _start_serving_process(slug: str, entry: dict) -> bool:
     if not serving_deck.active():
         log.warning("A served user's process is only started on a serving deck", slug=slug)
         return False
+    # The agent's current version (P7): a release promoted — or rolled back
+    # to — reaches each user as their process next starts.
+    target = serving_deck.release_target(DATA_DIR, entry)
+    if target and target != entry.get("template"):
+        _move_to_release(slug, entry, target)
     template = serving_deck.template_folder(DATA_DIR, str(entry.get("template") or ""))
     home = Path(str((entry.get("serving") or {}).get("home") or "")).expanduser()
     owner = str(entry.get("owner") or "")
@@ -2222,6 +2241,7 @@ from captain_claw.flight_deck.agent_link import router as agent_link_router
 from captain_claw.flight_deck.serving_routes import router as serving_router
 from captain_claw.flight_deck.serving_connect import router as serving_connect_router
 from captain_claw.flight_deck.serving_lessons import router as serving_lessons_router
+from captain_claw.flight_deck.serving_releases import router as serving_releases_router
 from captain_claw.flight_deck.agent_link_http import router as agent_link_http_router
 from captain_claw.flight_deck.browser_clip import owner_router as browser_owner_router
 from captain_claw.flight_deck.browser_clip import router as browser_clip_router
@@ -2401,6 +2421,7 @@ app.include_router(agent_link_http_router)
 app.include_router(serving_router)  # 404 unless FD_SERVING (serving_routes.py)
 app.include_router(serving_connect_router)  # served users' accounts (serving_connect.py)
 app.include_router(serving_lessons_router)  # lessons from served users' chats (serving_lessons.py)
+app.include_router(serving_releases_router)  # releases: install, promote, roll back (serving_releases.py)
 # Captain for Chrome: pages from the person's browser to their agents.
 app.include_router(browser_clip_router)
 app.include_router(browser_recordings_router)   # … and what the person recorded there, run by an agent

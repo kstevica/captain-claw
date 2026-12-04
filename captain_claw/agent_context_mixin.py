@@ -314,6 +314,22 @@ def in_desktop_app() -> bool:
     return (os.environ.get("FD_DESKTOP", "").lower() in ("1", "true", "yes")
             or bool(os.environ.get("CAPTAIN_CLAW_DESKTOP_RUNTIME")))
 
+
+def fleet_instructions_given(agent: Any) -> str:
+    """The instructions *agent*'s owner gave it through Flight Deck — while
+    serving, the template's own (serving.template_instructions): the deck
+    sends a served process none."""
+    from captain_claw import serving
+
+    if serving.active():
+        return serving.template_instructions()
+    given = ""
+    session = getattr(agent, "session", None)
+    if session is not None and isinstance(getattr(session, "metadata", None), dict):
+        given = str(session.metadata.get("fleet_instructions") or "")
+    return given or str(getattr(agent, "_fleet_instructions", "") or "")
+
+
 class AgentContextMixin:
     """Build system/context/tool messages for model calls."""
     @staticmethod
@@ -1391,10 +1407,7 @@ class AgentContextMixin:
             from captain_claw import lessons
             from captain_claw.conversation_topics import topic_embedder
 
-            given = ""
-            if self.session and isinstance(self.session.metadata, dict):
-                given = str(self.session.metadata.get("fleet_instructions") or "")
-            given = given or str(getattr(self, "_fleet_instructions", "") or "")
+            given = fleet_instructions_given(self)
             self._lessons_context_cache = await _asyncio.to_thread(
                 lessons.get_book().relevant, str(query), instructions=given,
                 embed=topic_embedder(self, local_only=True))
@@ -3669,11 +3682,7 @@ class AgentContextMixin:
 
         # Fleet-level instructions: set by the fleet operator via Flight Deck.
         fleet_instructions_block = ""
-        _fleet_inst = ""
-        if self.session and isinstance(self.session.metadata, dict):
-            _fleet_inst = self.session.metadata.get("fleet_instructions", "").strip()
-        if not _fleet_inst:
-            _fleet_inst = getattr(self, "_fleet_instructions", "").strip() if hasattr(self, "_fleet_instructions") else ""
+        _fleet_inst = fleet_instructions_given(self).strip()
         # The nano template is for tiny-context models; FD accepts fleet
         # instructions up to 64k chars, so clip them there.
         if (self.instructions.use_nano

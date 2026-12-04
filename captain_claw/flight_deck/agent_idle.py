@@ -31,6 +31,12 @@ body), an agent with its own Telegram / Slack / Discord bot (it polls them
 itself, so nothing could wake it), and one with a scheduled run in flight.
 Docker agents are left alone.
 
+On a serving deck, a served user's process behind its agent's current
+version (a release promoted, or rolled back to: serving_releases.py) is put
+to sleep at its first quiet moment — ``NEW_VERSION_QUIET_S`` with nothing through
+it, and not in a turn — whatever the idle setting, and starts on the new
+version when it is next needed.
+
 ``FD_AGENT_IDLE_STOP_S`` (seconds) overrides the admin's setting for a deck
 (operators, tests); ``FD_AGENT_IDLE_TICK_S`` sets how often it looks.
 """
@@ -47,12 +53,16 @@ from typing import Any
 
 import httpx
 
+from captain_claw.flight_deck import serving_deck
 from captain_claw.logging import get_logger
 
 log = get_logger(__name__)
 
 # How far ahead of a scheduled run its agent is woken.
 WAKE_LEAD_S = float(os.environ.get("FD_AGENT_IDLE_WAKE_LEAD_S", "300") or 300)
+# A served user's process on an older version than its agent's current one
+# goes down once nothing went through it this long (and it isn't in a turn).
+NEW_VERSION_QUIET_S = float(os.environ.get("FD_SERVING_NEW_VERSION_QUIET_S", "120") or 120)
 # How long a woken agent gets to answer on its port.
 WAKE_TIMEOUT_S = 120.0
 # One a scheduled task turned on goes off again once nothing reached it this
@@ -626,10 +636,11 @@ async def tick(now: float | None = None) -> dict[str, list[str]]:
     again who a scheduled task had on. Returns what it did."""
     srv = _srv()
     now = time.time() if now is None else now
-    done: dict[str, list[str]] = {"woke": [], "slept": [], "started": [], "off": []}
+    done: dict[str, list[str]] = {"woke": [], "slept": [], "started": [], "off": [], "new_version": []}
     idle_s = await idle_seconds()
     registry = srv._load_process_registry()
     scheduled = _scheduler_next_runs()
+    currents: dict[str, str] = {}
     for slug, entry in list(registry.items()):
         if entry.get("stopped"):
             # Off by its owner, with a scheduled task due: on for the run.
@@ -660,6 +671,10 @@ async def tick(now: float | None = None) -> dict[str, list[str]]:
                 if await ready_for_task(slug):
                     done["started"].append(slug)
             continue
+        if _behind_current(entry, currents):
+            if await _down_for_new_version(slug, entry, now):
+                done["new_version"].append(slug)
+            continue
         if not idle_s or exempt(slug, entry):
             continue
         if now - last_active(slug) < idle_s or slug in _waking:
@@ -686,6 +701,33 @@ async def tick(now: float | None = None) -> dict[str, list[str]]:
         if await put_to_sleep(slug, idle_s):
             done["slept"].append(slug)
     return done
+
+
+def _behind_current(entry: dict, currents: dict[str, str]) -> bool:
+    """A served user's process on another version than its agent's current
+    one (*currents*: agent → current version, filled as it goes)."""
+    if not serving_deck.is_serving_entry(entry):
+        return False
+    agent, _, version = str(entry.get("template") or "").partition("@")
+    if agent not in currents:
+        found = serving_deck.current_template(_srv().DATA_DIR, agent)
+        currents[agent] = found[0] if found is not None else ""
+    return bool(currents[agent]) and currents[agent] != version
+
+
+async def _down_for_new_version(slug: str, entry: dict, now: float) -> bool:
+    """Put a process behind its agent's current version to sleep once it is
+    quiet: it starts on the new one when it is next needed."""
+    if now - last_active(slug) < NEW_VERSION_QUIET_S or slug in _waking:
+        return False
+    activity = await _agent_activity(entry)
+    if activity is not None and activity.get("busy"):
+        touch(slug)
+        return False
+    if not await put_to_sleep(slug, NEW_VERSION_QUIET_S):
+        return False
+    log.info("agent-idle: down for its agent's new version", slug=slug)
+    return True
 
 
 def _tick_seconds() -> float:
