@@ -6,7 +6,8 @@ accounts, shared with nobody else. All of them run on shared machines.
 
 Written 2026-12-03. The owner made the decisions in §2 in conversation that day. P1 to P8
 are built on their own branches, none merged yet; each phase in §7 says what was built. P0
-measured on Linux on 2026-12-04 (§4).
+measured on Linux on 2026-12-04 (§4). The deck's screens for P6 and P7 came after, on
+2026-12-04 (§7, "Screens").
 
 Related plans:
 - [agent-export-plan.md](agent-export-plan.md): `.captain` bundles, which become the release
@@ -846,9 +847,7 @@ the template lessons layer, export back to dev.
     and import; the wall; the sandbox grant.
   - Each of 50 deliberate breakages makes a test fail.
 - **Not in P6:**
-  - No review screen in the deck's pages yet. The routes and the bell are there for one.
-  - The dev deck's lessons page has no label of its own for imported lessons yet. It shows
-    the bare word "served".
+  - The review screen and the dev deck's label for imported lessons came after ("Screens").
   - Approved lessons belong to the agent. When two managers share one agent, either one's
     approval reaches both managers' users.
   - Telling users that the manager reads lessons drafted from their chats is for the
@@ -924,7 +923,7 @@ pointer, rollback.
     version; starts and quiet moments; removing; the wall; the instructions.
   - Each of 50 deliberate breakages makes a test fail.
 - **Not in P7:**
-  - No releases screen in the deck's pages yet. The routes are there for one.
+  - The releases screen came after ("Screens").
   - The staging run of fixed conversations and the load test (§6.11, step 3).
   - The serving profile is given when installing, on each deck, or kept from the current
     version. A different profile on prod makes a different version.
@@ -1011,6 +1010,45 @@ Tests:
 - the sandbox probes from §4;
 - after the parent's imports, no module value holds the parent's HOME or template;
 - a child's model call works, which catches the import-order trap.
+
+**Screens (after P0): the deck's pages for P6 and P7.** A serving deck's only UI is the
+console. Two pages were added to it, and the console was made to fit a serving deck.
+
+- **What a serving deck shows:**
+  - `/fd/auth/status` says `serving`. With it the frontend shows no kiosk and no full Flight
+    Deck: everyone signed in gets the console.
+  - The console lists only pages whose routes the wall answers. An admin gets Releases,
+    Lessons, Users and Usage. A manager is no admin there: they get Lessons alone.
+  - The deck-wide helpers whose routes the wall refuses don't run. These are the bell and
+    the Line, the agents' questions, the update notice, browser pairing, the lessons inbox
+    and task links. Each would have asked again every few seconds.
+- **Lessons** (`/console/lessons`, `LessonsConsole.tsx`), for each agent the caller manages:
+  - What waits: the drafted lesson, its kind, whether it is always in mind, the user's
+    masked words, and how many users taught it. Approve, Edit (kind, text, always) and
+    approve, or Dismiss.
+  - What was approved in the last 14 days, each with Undo. Every lesson the agent has, folded.
+  - Export for the dev deck: the file its lessons page imports.
+  - The bell can't reach a serving deck, so the menu counts what waits instead.
+- **Releases** (`/console/releases`, `ReleasesConsole.tsx`), admins only:
+  - Each agent's versions, newest installed first, show when and on which Captain each was
+    made, who signed it, its users and how many run, and which is current.
+  - Make current, or Roll back to an older one, after a dialog that says who moves when.
+    Remove a version no one runs. A version's details: its sha256 to copy, its package,
+    signer, what it holds and its serving profile.
+  - The history of changes names the admin (`by_name`, from the deck's users).
+  - Install a release: the file, the agent (a new name makes a new agent), whether to make
+    it current, and optionally the serving profile and the expected sha256. The result gives
+    the sha256 to install the same file on the next deck.
+  - The deck's Captain version, and the trusted decks' editor (`/fd/agent-bundle/signing`).
+- **Dev deck:** imported lessons read "taught by its served users".
+- **Checked** on a serving deck started from the branch, with made-up users, lessons and
+  versions:
+  - a manager approved, edited, dismissed and undid lessons;
+  - an admin rolled back, saw a newer Captain refused, opened details, and sent a file the
+    deck refused as no bundle;
+  - Users and Usage work there.
+  - Not checked in a browser: installing a real release (the route's tests cover it) and
+    the Export download (checked with a direct request).
 
 **Later, separate plans:** the orchestrator or router across machines; per-user export and
 erase driven by the external system; per-user schedules.

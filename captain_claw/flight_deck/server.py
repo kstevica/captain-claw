@@ -12223,6 +12223,10 @@ async def auth_status():
         # The desktop app's own deck (auth._fd_desktop_deck): sign-in off, yet
         # Google and Microsoft connect — through the system browser.
         "desktop_deck": _fd_desktop_deck(),
+        # A serving deck (FD_SERVING=1): its UI is the console's serving pages
+        # (Lessons for managers; Releases, Users and Usage for admins), never
+        # the kiosk, whose routes its wall refuses.
+        "serving": serving_deck.active(),
     }
 
 

@@ -182,7 +182,8 @@ export async function downloadExport(made: ExportResult, asUser?: string): Promi
   saveBlob(await res.blob(), made.file_name)
 }
 
-function saveBlob(blob: Blob, fileName: string): void {
+/** Save a downloaded file to the person's computer under *fileName*. */
+export function saveBlob(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob)
   try {
     const a = document.createElement('a')

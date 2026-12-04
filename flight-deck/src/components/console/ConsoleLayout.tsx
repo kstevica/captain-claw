@@ -1,18 +1,19 @@
 import { useEffect, useState } from 'react'
 import {
   LayoutGrid, Gauge, Library, Plug, Network, UserCog, BarChart3, Settings2, LayoutDashboard, MessagesSquare, ScrollText,
-  RefreshCw, Activity, Sun, Moon, LogOut, Loader2, Menu, X, type LucideIcon,
+  RefreshCw, Activity, Sun, Moon, LogOut, Loader2, Menu, X, GraduationCap, PackageCheck, type LucideIcon,
 } from 'lucide-react'
 import { useAuthStore, logoutUser, DEFAULT_LOGO } from '../../stores/authStore'
 import { useThemeStore } from '../../stores/themeStore'
 import { useUIStore } from '../../stores/uiStore'
 import {
-  useConsoleStore, leaveConsole, enterKioskView, pageFromPath, CONSOLE_PATH, type ConsolePage,
+  useConsoleStore, leaveConsole, enterKioskView, pageFromPath, selectConsoleAdmin, CONSOLE_PATH, type ConsolePage,
 } from '../../stores/consoleStore'
 import { APP_VERSION } from '../../version'
 import { isAppShell, isKioskOnly } from '../../services/desktopShell'
 import { hasTierSets, TIER_SETS_EVENT } from '../../services/tierConfig'
 import { fetchWaitlistPending } from './consoleApi'
+import { lessonsOverview } from '../../services/serving'
 import { OverviewPage } from './OverviewPage'
 import { ModelsPage } from './ModelsPage'
 import { ArchetypesPage } from './ArchetypesPage'
@@ -24,6 +25,8 @@ import { UsageConsole } from './UsageConsole'
 import { AuditConsole } from './AuditConsole'
 import { UpdatesConsole } from './UpdatesConsole'
 import { SettingsConsole } from './SettingsConsole'
+import { LessonsConsole } from './LessonsConsole'
+import { ReleasesConsole } from './ReleasesConsole'
 
 // The Admin console's frame: the pages down the left in plain-words groups
 // (a menu on a phone), the page on the right. Everything an admin sets up for the deck and nothing
@@ -33,28 +36,35 @@ import { SettingsConsole } from './SettingsConsole'
 // there is one user, no plans and no one to invite. `web`: not in the apps
 // (desktop, Android), only in a browser on the multi-user deck.
 // `group`: the plain-words section the page sits under in the menu.
+// `serving`: a serving deck (FD_SERVING=1) shows only the pages whose routes
+// its wall answers — 'only' there, 'too' on any deck. `manager`: open to a
+// served agent's manager, who is no admin there (selectConsoleOpen).
 type NavItem = {
   id: ConsolePage; icon: LucideIcon; label: string; hint: string; group: NavGroup
   accounts?: boolean; web?: boolean; soloHint?: string
+  serving?: 'only' | 'too'; manager?: boolean
 }
 
-type NavGroup = 'deck' | 'people' | 'behind'
+type NavGroup = 'served' | 'deck' | 'people' | 'behind'
 
 const GROUP_TITLE: Record<NavGroup, string> = {
+  served: 'Served agents',
   deck: 'Your deck',
   people: 'Your people',
   behind: 'Behind the scenes',
 }
 
 const NAV: NavItem[] = [
+  { id: 'releases', icon: PackageCheck, label: 'Releases', hint: 'The versions users run', group: 'served', serving: 'only' },
+  { id: 'lessons', icon: GraduationCap, label: 'Lessons', hint: 'What users taught your agents', group: 'served', serving: 'only', manager: true },
   { id: 'overview', icon: LayoutGrid, label: 'Overview', hint: 'How things are going', group: 'deck' },
   { id: 'models', icon: Gauge, label: 'Models', hint: 'Which AI models agents use', group: 'deck' },
   { id: 'archetypes', icon: Library, label: 'Archetypes', hint: 'Agents people start from', group: 'deck' },
   { id: 'connections', icon: Plug, label: 'Connections', hint: 'Google, Telegram, MCP…', group: 'deck' },
   { id: 'network', icon: Network, label: 'BotPort', hint: 'Connect this deck to other Flight Decks', group: 'deck' },
-  { id: 'users', icon: UserCog, label: 'Users', hint: 'Accounts, invitations, waitlist', group: 'people', accounts: true },
+  { id: 'users', icon: UserCog, label: 'Users', hint: 'Accounts, invitations, waitlist', group: 'people', accounts: true, serving: 'too' },
   { id: 'activity', icon: Activity, label: 'Activity', hint: 'Who is active, who you wrote to', group: 'people', accounts: true, web: true },
-  { id: 'usage', icon: BarChart3, label: 'Usage & limits', hint: 'Today, spend and plans', group: 'people', accounts: true },
+  { id: 'usage', icon: BarChart3, label: 'Usage & limits', hint: 'Today, spend and plans', group: 'people', accounts: true, serving: 'too' },
   { id: 'audit', icon: ScrollText, label: 'Audit', hint: 'Every step agents took', group: 'behind' },
   { id: 'updates', icon: RefreshCw, label: 'Updates', hint: 'Pull a new version and restart', group: 'behind' },
   { id: 'settings', icon: Settings2, label: 'Settings', hint: 'Branding, sign-up, kiosk', group: 'behind', soloHint: 'Branding, agents, profile' },
@@ -70,8 +80,12 @@ export function ConsoleLayout() {
   const go = useConsoleStore((s) => s.go)
   const layoutMode = useUIStore((s) => s.layoutMode)
   const accounts = useAuthStore((s) => s.authEnabled !== false)
+  const admin = useAuthStore(selectConsoleAdmin)
+  const serving = useAuthStore((s) => s.serving)
   const [menuOpen, setMenuOpen] = useState(false)
   const [waitlist, setWaitlist] = useState(0)
+  // Lessons waiting for this manager (a serving deck): the bell isn't there.
+  const [lessons, setLessons] = useState(0)
   // No tier set yet: Models is marked as the place to start.
   const [models, setModels] = useState(hasTierSets)
   useEffect(() => {
@@ -79,7 +93,9 @@ export function ConsoleLayout() {
     window.addEventListener(TIER_SETS_EVENT, check)
     return () => window.removeEventListener(TIER_SETS_EVENT, check)
   }, [])
-  const nav = NAV.filter((n) => (accounts || !n.accounts) && !(n.web && isAppShell())).map((n) => (!accounts && n.soloHint ? { ...n, hint: n.soloHint } : n))
+  const nav = NAV.filter((n) => (accounts || !n.accounts) && !(n.web && isAppShell())
+    && (serving ? !!n.serving && (admin || n.manager) : n.serving !== 'only'))
+    .map((n) => (!accounts && n.soloHint ? { ...n, hint: n.soloHint } : n))
   const current = nav.find((n) => n.id === asked) || nav[0]
   const page = current.id
 
@@ -104,11 +120,19 @@ export function ConsoleLayout() {
 
   // Applications waiting for approval, on the Users entry.
   useEffect(() => {
-    if (!accounts) return
+    if (!accounts || !admin) return
     let cancelled = false
     fetchWaitlistPending().then((n) => { if (!cancelled) setWaitlist(n) }).catch(() => {})
     return () => { cancelled = true }
-  }, [page, accounts])
+  }, [page, accounts, admin])
+
+  // Lessons waiting, on the Lessons entry (the page itself reports while open).
+  useEffect(() => {
+    if (!serving || page === 'lessons') return
+    let cancelled = false
+    lessonsOverview().then((r) => { if (!cancelled) setLessons(r.waiting) }).catch(() => {})
+    return () => { cancelled = true }
+  }, [page, serving])
 
   useEffect(() => { document.querySelector('#fd-console-main')?.scrollTo(0, 0) }, [page])
 
@@ -117,9 +141,9 @@ export function ConsoleLayout() {
   return (
     <div className="flex h-[100dvh] overflow-hidden bg-zinc-950 text-zinc-200">
       <aside className="hidden w-64 shrink-0 flex-col border-r border-zinc-800/60 bg-zinc-900/30 wide:flex">
-        <Brand />
-        <Nav items={nav} page={page} waitlist={waitlist} needsModels={!models} onOpen={open} />
-        <Footer />
+        <Brand manager={!admin} />
+        <Nav items={nav} page={page} waitlist={waitlist} lessons={lessons} needsModels={!models && !serving} onOpen={open} />
+        <Footer serving={serving} />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -133,6 +157,11 @@ export function ConsoleLayout() {
           {waitlist > 0 && page !== 'users' && (
             <button onClick={() => go('users', { usersTab: 'waitlist' })} className="ml-auto rounded-full bg-violet-600 px-2 py-0.5 text-[11px] font-semibold text-white">
               {waitlist} waiting
+            </button>
+          )}
+          {lessons > 0 && page !== 'lessons' && waitlist === 0 && (
+            <button onClick={() => go('lessons')} className="ml-auto rounded-full bg-violet-600 px-2 py-0.5 text-[11px] font-semibold text-white">
+              {lessons} lesson{lessons === 1 ? '' : 's'} waiting
             </button>
           )}
         </header>
@@ -149,6 +178,8 @@ export function ConsoleLayout() {
           {page === 'audit' && <AuditConsole />}
           {page === 'updates' && <UpdatesConsole />}
           {page === 'settings' && <SettingsConsole />}
+          {page === 'lessons' && <LessonsConsole onWaiting={setLessons} />}
+          {page === 'releases' && <ReleasesConsole />}
         </main>
       </div>
 
@@ -156,13 +187,13 @@ export function ConsoleLayout() {
         <div className="fixed inset-0 z-50 flex bg-black/60 wide:hidden" onClick={() => setMenuOpen(false)}>
           <div className="flex h-full w-[min(18rem,85vw)] flex-col border-r border-zinc-800/60 bg-zinc-950" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center">
-              <div className="min-w-0 flex-1"><Brand /></div>
+              <div className="min-w-0 flex-1"><Brand manager={!admin} /></div>
               <button onClick={() => setMenuOpen(false)} aria-label="Close" className="mr-3 rounded-lg p-2 text-zinc-500 hover:bg-zinc-800">
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <Nav items={nav} page={page} waitlist={waitlist} needsModels={!models} onOpen={open} />
-            <Footer />
+            <Nav items={nav} page={page} waitlist={waitlist} lessons={lessons} needsModels={!models && !serving} onOpen={open} />
+            <Footer serving={serving} />
           </div>
         </div>
       )}
@@ -170,7 +201,8 @@ export function ConsoleLayout() {
   )
 }
 
-function Brand() {
+// `manager`: a served agent's manager on a serving deck, who is no admin.
+function Brand({ manager = false }: { manager?: boolean }) {
   const name = useAuthStore((s) => s.branding.name)
   const logo = useAuthStore((s) => s.branding.logo)
   return (
@@ -179,7 +211,9 @@ function Brand() {
       <div className="min-w-0">
         <div className="truncate text-[15px] font-bold tracking-tight text-zinc-100" title={name}>{name}</div>
         {/* The apps (and a browser tab without ?app=classic) have two views of the deck: say which one this is. */}
-        {isKioskOnly()
+        {manager
+          ? <div className="text-[11px] text-zinc-500">Your served agents</div>
+          : isKioskOnly()
           ? <div className="text-[11px] font-medium text-violet-600 dark:text-violet-400">Admin view</div>
           : <div className="text-[11px] text-zinc-500">Admin console</div>}
       </div>
@@ -188,10 +222,11 @@ function Brand() {
 }
 
 
-function Nav({ items, page, waitlist, needsModels, onOpen }: {
+function Nav({ items, page, waitlist, lessons, needsModels, onOpen }: {
   items: NavItem[]
   page: ConsolePage
   waitlist: number
+  lessons: number
   needsModels: boolean
   onOpen: (p: ConsolePage) => void
 }) {
@@ -223,6 +258,11 @@ function Nav({ items, page, waitlist, needsModels, onOpen }: {
                   Start
                 </span>
               )}
+              {id === 'lessons' && lessons > 0 && (
+                <span title={`${lessons} waiting for you`} className="rounded-full bg-violet-600 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
+                  {lessons}
+                </span>
+              )}
               {id === 'users' && waitlist > 0 && (
                 <span title={`${waitlist} waiting for approval`} className="rounded-full bg-violet-600 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
                   {waitlist}
@@ -236,7 +276,8 @@ function Nav({ items, page, waitlist, needsModels, onOpen }: {
   )
 }
 
-function Footer() {
+// `serving`: a serving deck has neither the full Flight Deck nor the kiosk.
+function Footer({ serving = false }: { serving?: boolean }) {
   const user = useAuthStore((s) => s.user)
   const signingOut = useAuthStore((s) => s.signingOut)
   const { theme, toggle } = useThemeStore()
@@ -245,7 +286,7 @@ function Footer() {
   return (
     <div className="space-y-0.5 border-t border-zinc-800/60 p-3">
       {/* No full Flight Deck (the apps, a browser tab without ?app=classic): the other side is the users' kiosk. */}
-      {isKioskOnly() ? (
+      {serving ? null : isKioskOnly() ? (
         <button onClick={enterKioskView} className={row} title="The kiosk your users get: their agents and chats">
           <MessagesSquare className="h-[18px] w-[18px] text-zinc-500" /> Switch to user view
         </button>
