@@ -613,10 +613,11 @@ def test_a_followed_link_shows_the_board_for_this_visit_and_saves_nothing():
 
 def test_a_followed_link_opens_the_board_on_any_screen_and_over_an_admins_console():
     """Most links are tapped on a phone, and an admin's default layout is the
-    console: both get the board for the visit. Only the apps' console and a
-    console address open none (and say so)."""
+    console: both get the board for the visit. The visit is the classic Flight
+    Deck's (?app=classic): the apps and every other tab are only the kiosk or
+    the console (isKioskOnly), and a console address opens none (and says so)."""
     app = _source(_APP)
-    assert "const [boardVisit] = useState(() => !isAppShell() && hasTaskboardLink())" in app
+    assert "const [boardVisit] = useState(() => !isKioskOnly() && hasTaskboardLink())" in app
     # Decided before the console is chosen: a console that mounted would rewrite the address.
     assert app.index("const [boardVisit]") < app.index("const inConsole = ")
     assert "&& !PAYMENTS_LINK && !boardVisit))" in app
