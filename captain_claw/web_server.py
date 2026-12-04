@@ -3746,6 +3746,90 @@ class WebServer:
         return app
 
 
+def _probe_port_free(host: str, port: int) -> bool:
+    """Return True if (host, port) accepts a fresh bind right now."""
+    import socket as _socket
+
+    try:
+        with _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM) as s:
+            # No SO_REUSEADDR — we want a strict "is this free" answer.
+            s.bind((host, port))
+    except OSError:
+        return False
+    return True
+
+
+# A served user's process waits this long for its port: the process it
+# replaces may still be letting go of it (the deck stops it first).
+SERVING_BIND_TRIES = 20
+SERVING_BIND_WAIT_S = 0.5
+
+
+async def _bind_port(runner: web.AppRunner, host: str, requested_port: int) -> int:
+    """Start *runner* listening and return the port it got.
+
+    A served user's process (``serving.active()``) binds the port its deck
+    gave it and no other: its sandbox allows binding that one only, and the
+    deck reaches it there. It binds with ``SO_REUSEADDR``, so a port still in
+    TIME_WAIT from the process before it (a restart, a new release) is no
+    obstacle, and it waits a few seconds for a process still holding it to
+    go. Every other agent takes the first port from *requested_port* up that
+    a strict probe finds free, and tells its deck when that's another one."""
+    from captain_claw import serving
+
+    if serving.active():
+        last: OSError | None = None
+        for attempt in range(SERVING_BIND_TRIES):
+            try:
+                await web.TCPSite(runner, host, requested_port, reuse_address=True).start()
+                return requested_port
+            except OSError as exc:
+                last = exc
+                if attempt + 1 < SERVING_BIND_TRIES:
+                    await asyncio.sleep(SERVING_BIND_WAIT_S)
+        raise RuntimeError(f"Port {requested_port}, the one this served process was given, stayed taken: {last}")
+
+    port = requested_port
+    max_search = 200
+    scanned: list[int] = []
+    for _ in range(max_search):
+        # Probe first so we skip ports that are clearly in use (another agent
+        # listening, a stale docker binding, etc.) instead of feeding them to
+        # aiohttp and parsing the OSError after the fact.
+        if not _probe_port_free(host, port):
+            scanned.append(port)
+            port += 1
+            continue
+        try:
+            site = web.TCPSite(runner, host, port)
+            await site.start()
+            break
+        except OSError as exc:
+            # TOCTOU: something grabbed the port between our probe and the
+            # aiohttp bind. Move on to the next candidate.
+            log.warning(
+                "Port grabbed between probe and bind, trying next",
+                port=port,
+                error=str(exc),
+            )
+            scanned.append(port)
+            port += 1
+    else:
+        raise RuntimeError(
+            f"No free TCP port found in range {requested_port}..{requested_port + max_search - 1} "
+            f"(scanned {len(scanned)} ports)"
+        )
+
+    if port != requested_port:
+        log.warning(
+            "Port drifted from requested value",
+            requested=requested_port,
+            actual=port,
+            skipped=scanned[:10],
+        )
+    return port
+
+
 async def _run_server(config: Config) -> None:
     """Start the web server."""
     server = WebServer(config)
@@ -3824,61 +3908,9 @@ async def _run_server(config: Config) -> None:
     runner = web.AppRunner(app)
     await runner.setup()
 
-    import socket as _socket
-
-    def _probe_port_free(_host: str, _port: int) -> bool:
-        """Return True if (host, port) accepts a fresh bind right now."""
-        try:
-            with _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM) as _s:
-                # No SO_REUSEADDR — we want a strict "is this free" answer.
-                _s.bind((_host, _port))
-        except OSError:
-            return False
-        return True
-
     host = config.web.host
     requested_port = config.web.port
-    port = requested_port
-    max_search = 200
-    bound = False
-    scanned: list[int] = []
-    for _ in range(max_search):
-        # Probe first so we skip ports that are clearly in use (another agent
-        # listening, a stale docker binding, etc.) instead of feeding them to
-        # aiohttp and parsing the OSError after the fact.
-        if not _probe_port_free(host, port):
-            scanned.append(port)
-            port += 1
-            continue
-        try:
-            site = web.TCPSite(runner, host, port)
-            await site.start()
-            bound = True
-            break
-        except OSError as exc:
-            # TOCTOU: something grabbed the port between our probe and the
-            # aiohttp bind. Move on to the next candidate.
-            log.warning(
-                "Port grabbed between probe and bind, trying next",
-                port=port,
-                error=str(exc),
-            )
-            scanned.append(port)
-            port += 1
-
-    if not bound:
-        raise RuntimeError(
-            f"No free TCP port found in range {requested_port}..{requested_port + max_search - 1} "
-            f"(scanned {len(scanned)} ports)"
-        )
-
-    if port != requested_port:
-        log.warning(
-            "Port drifted from requested value",
-            requested=requested_port,
-            actual=port,
-            skipped=scanned[:10],
-        )
+    port = await _bind_port(runner, host, requested_port)
 
     # Reflect the actual bound port everywhere downstream code reads it.
     config.web.port = port

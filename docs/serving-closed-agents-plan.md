@@ -154,6 +154,10 @@ ABI 6), 18 CPUs, 7.8 GB, Python 3.12, LiteLLM 1.112.
     release, a crash) fails.
   - On a serving deck, the agent must bind the port it was given, with `SO_REUSEADDR`, and
     never another.
+  - Fixed: while serving, `web_server._bind_port` binds the given port with
+    `SO_REUSEADDR`, waits up to 10 s for a process still holding it, and never takes another
+    (`tests/test_serving_port.py`; on Linux, `tests/test_serving_fork.py` restarts a forked
+    user on its port at once). Other agents still take the next free port.
 - **A background call can end a turn early.**
   - The topic classifier runs alongside a user's turn. When it finishes, it sets the
     agent's status to "ready".
@@ -161,6 +165,7 @@ ABI 6), 18 CPUs, 7.8 GB, Python 3.12, LiteLLM 1.112.
     link's turn on any "ready".
   - It happened once in every user's 10 turns.
   - A background call must not send "ready" while a turn runs.
+  - Fixed by PR #842, a change of its own outside this stack. Its tests pass on top of P9.
 
 **Decision:** P0 justifies the forked start. It needs about a quarter of the memory per
 active user, and a user wakes in under a second instead of four. P2 is built without it, so
@@ -1126,9 +1131,9 @@ erase driven by the external system; per-user schedules.
       Limited Use. (The owner's.)
 - [x] The leak test passes: two users of one agent never see each other's conversations,
       memory, files or mail (P1, P3, P4, P8).
-- [ ] A user's process restarts on its own port right after a stop (§4, found by P0).
+- [x] A user's process restarts on its own port right after a stop (§4, found by P0).
 - [ ] A link's turn ends only with its answer: no background call sends "ready" while a turn
-      runs (§4, found by P0).
+      runs (§4, found by P0; PR #842 fixes it, tick when it merges).
 
 ## 9. Decisions made in this plan (the owner can override any)
 
