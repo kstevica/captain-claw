@@ -35,7 +35,7 @@ log = get_logger(__name__)
 CAPABILITY = "owner_lessons"      # /api/version: Flight Deck writes this agent's rules as lessons
 from captain_claw import serving as _serving
 
-PATH = _serving.agent_file("lessons.json")  # the template's lessons while serving
+PATH = _serving.agent_path("lessons.json")  # the template's lessons while serving
 MAX_ITEMS = 6                     # lessons a turn gets, at most
 MAX_CHARS = 1800                  # … and their characters
 _CANDIDATES = 30                  # per ranking leg, before fusion

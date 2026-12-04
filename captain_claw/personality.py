@@ -24,10 +24,10 @@ from typing import Any
 
 from captain_claw import serving as _serving
 
-_PERSONALITY_DIR = Path("~/.captain-claw").expanduser()
+_PERSONALITY_DIR = _serving.home_path()
 # Serving: the agent's personality is the template's (serving.py); a person's
 # own description (personalities/) stays in their HOME.
-PERSONALITY_PATH = _serving.agent_file("personality.md")
+PERSONALITY_PATH = _serving.agent_path("personality.md")
 _USER_PERSONALITIES_DIR = _PERSONALITY_DIR / "personalities"
 
 # ── Data model ────────────────────────────────────────────────────────

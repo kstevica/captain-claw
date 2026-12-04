@@ -315,74 +315,91 @@ def _limit(name: str, value: int) -> None:
         pass  # refused (macOS and RLIMIT_AS): run without it
 
 
-def main(argv: list[str]) -> int:
-    if argv[:1] == ["--probe"]:
-        print(json.dumps(probe()))
-        return 0
-    mem_mb, cpu_s = 0, 0
-    ro: list[str] = []
-    rw: list[str] = []
-    connect: list[int] = []
-    bind: list[int] = []
-    no_net = require = strict = unix = False
+class Usage(ValueError):
+    """An argument the launcher doesn't know."""
+
+
+def parse(argv: list[str]) -> tuple[dict, list[str]]:
+    """The limits and sandbox the flags ask for, and the program after ``--``
+    (``[]`` when none). Raises :class:`Usage` on an unknown flag."""
+    opts: dict = {"mem_mb": 0, "cpu_s": 0, "ro": [], "rw": [], "connect": [], "bind": [],
+                  "no_net": False, "require": False, "strict": False, "unix": False}
     args = list(argv)
     while args and args[0] != "--":
         flag = args.pop(0)
         if flag == "--mem" and args:
-            mem_mb = int(args.pop(0))
+            opts["mem_mb"] = int(args.pop(0))
         elif flag == "--cpu" and args:
-            cpu_s = int(args.pop(0))
+            opts["cpu_s"] = int(args.pop(0))
         elif flag == "--ro" and args:
-            ro.append(args.pop(0))
+            opts["ro"].append(args.pop(0))
         elif flag == "--rw" and args:
-            rw.append(args.pop(0))
+            opts["rw"].append(args.pop(0))
         elif flag == "--connect" and args:
-            connect.append(int(args.pop(0)))
+            opts["connect"].append(int(args.pop(0)))
         elif flag == "--bind" and args:
-            bind.append(int(args.pop(0)))
+            opts["bind"].append(int(args.pop(0)))
         elif flag == "--no-net":
-            no_net = True
+            opts["no_net"] = True
         elif flag == "--no-unix":
-            unix = True
+            opts["unix"] = True
         elif flag == "--require-sandbox":
-            require = True
+            opts["require"] = True
         elif flag == "--strict":
-            require = strict = True
+            opts["require"] = opts["strict"] = True
         else:
-            print(f"xtool_launch: unknown argument {flag!r}", file=sys.stderr)
-            return 2
-    if not args or len(args) < 2:
-        print("xtool_launch: nothing to run", file=sys.stderr)
-        return 2
-    program = args[1:]
-    if mem_mb > 0:
-        _limit("RLIMIT_AS", mem_mb * 1024 * 1024)
-    if cpu_s > 0:
-        _limit("RLIMIT_CPU", cpu_s)
+            raise Usage(f"unknown argument {flag!r}")
+    return opts, args[1:]
+
+
+def confine(opts: dict) -> str | None:
+    """Put this process under the limits and in the sandbox *opts* asks for
+    (:func:`parse`). None when done; else why it refused, and the caller
+    must not run anything (exit 126). Also used in-process, by a served
+    user's process forked on the deck (``captain_claw.serving_fork``)."""
+    if opts["mem_mb"] > 0:
+        _limit("RLIMIT_AS", opts["mem_mb"] * 1024 * 1024)
+    if opts["cpu_s"] > 0:
+        _limit("RLIMIT_CPU", opts["cpu_s"])
     _limit("RLIMIT_CORE", 0)
-    if strict and (connect or bind or no_net) and landlock_abi() < 4:
-        print("xtool_launch: this host's Landlock can't rule the network (it needs ABI 4, Linux 6.7+), so "
-              "nothing ran.", file=sys.stderr)
-        return 126
+    ro, rw, connect, bind = opts["ro"], opts["rw"], opts["connect"], opts["bind"]
+    require, strict = opts["require"], opts["strict"]
+    if strict and (connect or bind or opts["no_net"]) and landlock_abi() < 4:
+        return "this host's Landlock can't rule the network (it needs ABI 4, Linux 6.7+), so nothing ran."
     if ro or rw or require or connect or bind:
         try:
-            used = sandbox(ro, rw, no_net=no_net, connect=connect, bind=bind)
+            used = sandbox(ro, rw, no_net=opts["no_net"], connect=connect, bind=bind)
         except SandboxError as exc:
-            print(f"xtool_launch: the sandbox couldn't be set up ({exc}), so the tool didn't run.", file=sys.stderr)
-            return 126
+            return f"the sandbox couldn't be set up ({exc}), so the tool didn't run."
         if not used and require:
-            print("xtool_launch: this host has no sandbox (it needs Linux with Landlock), so nothing ran."
-                  if strict else "xtool_launch: this deck runs custom tools only in a sandbox, and this host has "
-                  "none, so the tool didn't run.", file=sys.stderr)
-            return 126
-    if unix:
+            return ("this host has no sandbox (it needs Linux with Landlock), so nothing ran." if strict
+                    else "this deck runs custom tools only in a sandbox, and this host has none, so the tool "
+                    "didn't run.")
+    if opts["unix"]:
         try:
             no_unix()
         except SandboxError as exc:
             if strict:
-                print(f"xtool_launch: the UNIX-socket filter couldn't be set up ({exc}), so nothing ran.",
-                      file=sys.stderr)
-                return 126
+                return f"the UNIX-socket filter couldn't be set up ({exc}), so nothing ran."
+    return None
+
+
+def main(argv: list[str]) -> int:
+    if argv[:1] == ["--probe"]:
+        print(json.dumps(probe()))
+        return 0
+    try:
+        opts, program = parse(argv)
+    except Usage as exc:
+        print(f"xtool_launch: {exc}", file=sys.stderr)
+        return 2
+    if not program:
+        print("xtool_launch: nothing to run", file=sys.stderr)
+        return 2
+    refused = confine(opts)
+    if refused:
+        print(f"xtool_launch: {refused}", file=sys.stderr)
+        return 126
     if os.name == "nt":
         return subprocess.call(program)  # noqa: S603 — Flight Deck chose the program
     os.execv(program[0], program)  # noqa: S606

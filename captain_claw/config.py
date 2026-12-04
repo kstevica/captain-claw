@@ -10,11 +10,12 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Paths — use expanduser() safely; if HOME is unset fall back to /tmp.
-try:
-    _HOME_DIR = Path("~/.captain-claw").expanduser()
-except RuntimeError:
-    _HOME_DIR = Path("/tmp/.captain-claw")
+from captain_claw import serving as _serving
+
+# Paths under HOME (/tmp when there is none), worked out when used: a served
+# user's process forked from a parent that imported this under its own HOME
+# must get its user's (serving.LazyPath).
+_HOME_DIR = _serving.home_path()
 DEFAULT_CONFIG_PATH = _HOME_DIR / "config.yaml"
 DEFAULT_DB_PATH = _HOME_DIR / "sessions.db"
 LOCAL_CONFIG_FILENAME = "config.yaml"
@@ -1001,7 +1002,7 @@ class SessionConfig(BaseModel):
     """Session configuration."""
 
     storage: str = "sqlite"
-    path: str = str(DEFAULT_DB_PATH)
+    path: str = Field(default_factory=lambda: str(DEFAULT_DB_PATH))
     auto_save: bool = True
     # Automated turns from Flight Deck (scheduler, autonomy, plans, peer and
     # MCP tasks) run on this lane's own session instead of the main chat; the

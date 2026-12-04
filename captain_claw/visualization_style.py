@@ -18,13 +18,11 @@ from pathlib import Path
 from typing import Any
 
 
-try:
-    _STYLE_DIR = Path("~/.captain-claw").expanduser()
-except RuntimeError:
-    _STYLE_DIR = Path("/tmp/.captain-claw")
 from captain_claw import serving as _serving
 
-STYLE_PATH = _serving.agent_file("visualization_style.md")  # the template's while serving
+_STYLE_DIR = _serving.home_path()
+
+STYLE_PATH = _serving.agent_path("visualization_style.md")  # the template's while serving
 
 # ── Data model ────────────────────────────────────────────────────────
 

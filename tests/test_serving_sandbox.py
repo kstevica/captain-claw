@@ -117,7 +117,10 @@ def test_the_filter_refuses_unix_sockets_and_nothing_else(machine, arch, socket_
 def test_strict_runs_nothing_it_cant_hold(tmp_path):
     """``--strict``: where the host can't hold every rule, the program never runs."""
     marker = tmp_path / "ran"
+    # Python and the system's folders, to run it at all.
+    readable = [p for p in (*serving_deck._SYSTEM_RO, *serving_deck.python_dirs()) if os.path.exists(p)]
     argv = [sys.executable, "-E", "-s", str(LAUNCHER), "--strict", "--no-unix", "--rw", str(tmp_path),
+            *[arg for p in readable for arg in ("--ro", p)],
             "--connect", "443", "--", sys.executable, "-c", f"open({str(marker)!r}, 'w').write('x')"]
     done = subprocess.run(argv, capture_output=True, text=True, timeout=60)
     if READY:

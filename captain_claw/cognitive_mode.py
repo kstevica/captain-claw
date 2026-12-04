@@ -37,8 +37,8 @@ log = get_logger(__name__)
 
 from captain_claw import serving as _serving
 
-_CONFIG_DIR = Path("~/.captain-claw").expanduser()
-MODE_PATH = _serving.agent_file("cognitive_mode.txt")  # the template's while serving
+_CONFIG_DIR = _serving.home_path()
+MODE_PATH = _serving.agent_path("cognitive_mode.txt")  # the template's while serving
 
 # Instruction files live under instructions/cognitive_modes/
 _INSTRUCTION_SUBDIR = "cognitive_modes"

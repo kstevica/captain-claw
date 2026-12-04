@@ -142,7 +142,7 @@ def requested_effort() -> str | None:
 
 from captain_claw import serving as _serving
 
-SETTINGS_PATH = _serving.agent_file("reasoning_effort.json")  # the template's while serving
+SETTINGS_PATH = _serving.agent_path("reasoning_effort.json")  # the template's while serving
 AUTO = "auto"
 _settings_cache: dict[str, Any] = {"mtime": None, "value": None}
 

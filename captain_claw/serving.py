@@ -201,13 +201,78 @@ def _within(p: Path, root: Path) -> bool:
 # ── Files the template owns ──────────────────────────────────────────
 
 
+def captain_home() -> Path:
+    """``~/.captain-claw``, or ``/tmp/.captain-claw`` when there is no HOME."""
+    try:
+        return Path("~/.captain-claw").expanduser()
+    except RuntimeError:
+        return Path("/tmp/.captain-claw")
+
+
 def agent_file(rel: str) -> Path:
     """Where a settings file the template owns is read: the template's
     ``.captain-claw/<rel>`` while serving, else ``~/.captain-claw/<rel>``."""
     template = template_dir()
     if template is not None:
         return template / ".captain-claw" / rel
-    return Path("~/.captain-claw").expanduser() / rel
+    return captain_home() / rel
+
+
+# ── Paths worked out when used ───────────────────────────────────────
+
+
+class LazyPath:
+    """A path worked out each time it is used, for a module-level constant.
+
+    A served user's process can be forked from a parent that imported
+    Captain under another HOME and template (``serving_fork.py``). A path
+    computed when the module loads would stay the parent's, so these are
+    worked out on each use: from ``HOME`` and ``CLAW_TEMPLATE_DIR`` as they
+    are then. It behaves as the :class:`~pathlib.Path` it stands for:
+    ``open()``, ``os.fspath``, ``str``, ``/`` and every Path method and
+    attribute (``.read_text()``, ``.parent``…), which give plain Paths."""
+
+    __slots__ = ("_make",)
+
+    def __init__(self, make: Any) -> None:
+        self._make = make
+
+    def now(self) -> Path:
+        """The path, worked out now."""
+        return Path(self._make())
+
+    def __fspath__(self) -> str:
+        return os.fspath(self.now())
+
+    def __str__(self) -> str:
+        return str(self.now())
+
+    def __repr__(self) -> str:
+        return f"LazyPath({str(self.now())!r})"
+
+    def __truediv__(self, other: Any) -> LazyPath:
+        return LazyPath(lambda: self.now() / other)
+
+    def __eq__(self, other: object) -> bool:
+        return self.now() == (other.now() if isinstance(other, LazyPath) else other)
+
+    def __hash__(self) -> int:
+        return hash(self.now())
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__") or name == "_make":
+            raise AttributeError(name)
+        return getattr(self.now(), name)
+
+
+def home_path(*parts: str) -> LazyPath:
+    """``~/.captain-claw/<parts>``, worked out when used (:class:`LazyPath`)."""
+    return LazyPath(lambda: captain_home().joinpath(*parts))
+
+
+def agent_path(rel: str) -> LazyPath:
+    """:func:`agent_file`, worked out when used (:class:`LazyPath`)."""
+    return LazyPath(lambda: agent_file(rel))
 
 
 INSTRUCTIONS_FILE = "fleet_instructions.md"   # the manager's instructions, in a release (P7)
