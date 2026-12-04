@@ -27,6 +27,13 @@ def _uuid() -> str:
     return uuid.uuid4().hex
 
 
+# The accounts that are people on this deck (alias ``u``): not a served user
+# (serving_deck) and not the synthetic local user of a deck without sign-in.
+_DECK_PEOPLE = (
+    "NOT (json_valid(u.metadata) AND (json_extract(u.metadata, '$.serving') IS NOT NULL"
+    " OR json_extract(u.metadata, '$.local') IS NOT NULL))")
+
+
 def _with_run_labels(row: dict) -> dict:
     """Shape a basna_runs row for readers: the raw column `success` is the judge's
     automatic label, kept as `judge_success`; `success` becomes the effective label
@@ -183,6 +190,15 @@ class FlightDeckDB:
     def __init__(self, db_path: Path | str):
         self._db_path = Path(db_path)
         self._db: aiosqlite.Connection | None = None
+        # Called after every new account, with this DB, the account and the
+        # agents it was given by "share with everyone" ((agent_ref, owner_id)
+        # pairs): the deck's side effects (bells, members files) live with the deck.
+        self._user_created_listeners: list = []
+
+    def add_user_created_listener(self, fn) -> None:
+        """``await fn(db, user, everyone_shares)`` after each ``create_user``."""
+        if fn not in self._user_created_listeners:
+            self._user_created_listeners.append(fn)
 
     async def init(self) -> None:
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -708,6 +724,18 @@ class FlightDeckDB:
                 SELECT resource_id, owner_id, MIN(created_at) FROM resource_shares
                 WHERE resource_type = 'agent' GROUP BY resource_id, owner_id;
 
+            -- An owner's "share with everyone on this deck" switch for one
+            -- agent. The members it makes are ordinary resource_shares rows,
+            -- marked via_all, so every membership check reads them as is;
+            -- an account made later gets its row in create_user.
+            CREATE TABLE IF NOT EXISTS agent_share_all (
+                agent_ref   TEXT NOT NULL,
+                owner_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                permission  TEXT NOT NULL DEFAULT 'view',
+                created_at  TEXT NOT NULL,
+                PRIMARY KEY (agent_ref, owner_id)
+            );
+
             -- Public file links (public_file_shares.py): one agent file,
             -- snapshotted into <data dir>/public_shares/<token>, readable by
             -- anyone holding the token. No FK on owner_id: an auth-disabled
@@ -1219,6 +1247,9 @@ class FlightDeckDB:
             ("users", "feedback_asked_at", "TEXT NOT NULL DEFAULT ''"),
             # The Line's threads (line.py): what an item belongs with.
             ("line_items", "thread_id", "TEXT NOT NULL DEFAULT ''"),
+            # A member row made by "share with everyone" (agent_share_all):
+            # turning the switch off removes these, not people added by hand.
+            ("resource_shares", "via_all", "INTEGER NOT NULL DEFAULT 0"),
         ]:
             try:
                 await self._db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
@@ -1332,9 +1363,20 @@ class FlightDeckDB:
             (uid, email.lower().strip(), password_hash, display_name, role, now, now,
              json.dumps(metadata or {})),
         )
+        # Agents their owners share with everyone on this deck: the new account
+        # is a member from its first moment, in the same commit.
+        everyone = await self._join_everyone_shares(uid, metadata or {}, now)
         await self._db.commit()
-        return {"id": uid, "email": email.lower().strip(), "display_name": display_name,
+        user = {"id": uid, "email": email.lower().strip(), "display_name": display_name,
                 "role": role, "created_at": now}
+        for fn in list(self._user_created_listeners):
+            try:
+                await fn(self, dict(user), list(everyone))
+            except Exception as exc:
+                from captain_claw.logging import get_logger
+                get_logger(__name__).warning(
+                    "A new-account listener failed", error=type(exc).__name__)
+        return user
 
     async def ensure_local_user(self, user_id: str, password_hash: str) -> None:
         """A row for the synthetic local user of a deck without sign-in, so
@@ -4241,8 +4283,10 @@ class FlightDeckDB:
             "INSERT INTO resource_shares"
             " (id, resource_type, resource_id, owner_id, grantee_id, permission, created_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?)"
+            # A share made by hand is the owner's own choice: it stays when
+            # "share with everyone" is turned off, even over a via_all row.
             " ON CONFLICT(resource_type, resource_id, owner_id, grantee_id)"
-            " DO UPDATE SET permission = excluded.permission",
+            " DO UPDATE SET permission = excluded.permission, via_all = 0",
             (sid, resource_type, resource_id, owner_id, grantee_id, permission, now),
         )
         if resource_type == "agent":
@@ -4302,15 +4346,21 @@ class FlightDeckDB:
     async def delete_shares_for_resource(
         self, resource_type: str, resource_id: str, owner_id: str,
     ) -> int:
-        """Drop every grant on one of ``owner_id``'s resources (it was removed)."""
+        """Drop every grant on one of ``owner_id``'s resources (it was removed),
+        and for an agent its "share with everyone" switch."""
         assert self._db is not None
         async with self._db.execute(
             "DELETE FROM resource_shares"
             " WHERE resource_type = ? AND resource_id = ? AND owner_id = ?",
             (resource_type, resource_id, owner_id),
         ) as cur:
-            await self._db.commit()
-            return int(cur.rowcount or 0)
+            gone = int(cur.rowcount or 0)
+        if resource_type == "agent":
+            await self._db.execute(
+                "DELETE FROM agent_share_all WHERE agent_ref = ? AND owner_id = ?",
+                (resource_id, owner_id))
+        await self._db.commit()
+        return gone
 
     async def is_agent_member(self, agent_ref: str, owner_id: str, user_id: str) -> bool:
         """Has ``owner_id`` shared agent ``agent_ref`` with ``user_id``?"""
@@ -4322,6 +4372,104 @@ class FlightDeckDB:
             (agent_ref, owner_id, user_id),
         ) as cur:
             return await cur.fetchone() is not None
+
+    # ── Share with everyone on this deck (agent_share_all) ────────────
+
+    async def share_agent_with_everyone(
+        self, agent_ref: str, owner_id: str, permission: str = "view",
+    ) -> list[str]:
+        """Turn on "everyone on this deck" for one of ``owner_id``'s agents: a
+        member row (marked ``via_all``) for every account that has none yet,
+        and the switch that gives accounts made later theirs. Served users and
+        the synthetic local user are not people on the deck and get none.
+        Returns the ids of the people it added."""
+        assert self._db is not None
+        now = _utcnow()
+        rows = await self._db.execute_fetchall(
+            "SELECT u.id FROM users u WHERE u.id != ? AND " + _DECK_PEOPLE +
+            " AND NOT EXISTS (SELECT 1 FROM resource_shares s"
+            "  WHERE s.resource_type = 'agent' AND s.resource_id = ?"
+            "  AND s.owner_id = ? AND s.grantee_id = u.id)"
+            " ORDER BY u.created_at",
+            (owner_id, agent_ref, owner_id),
+        )
+        added = [str(r[0]) for r in rows]
+        await self._db.execute(
+            "INSERT INTO agent_share_all (agent_ref, owner_id, permission, created_at)"
+            " VALUES (?, ?, ?, ?) ON CONFLICT(agent_ref, owner_id)"
+            " DO UPDATE SET permission = excluded.permission",
+            (agent_ref, owner_id, permission, now),
+        )
+        await self._db.executemany(
+            "INSERT OR IGNORE INTO resource_shares (id, resource_type, resource_id, owner_id,"
+            " grantee_id, permission, created_at, via_all) VALUES (?, 'agent', ?, ?, ?, ?, ?, 1)",
+            [(_uuid(), agent_ref, owner_id, uid, permission, now) for uid in added],
+        )
+        if added:
+            await self._db.execute(
+                "INSERT OR IGNORE INTO agent_share_history (agent_ref, owner_id, first_shared_at)"
+                " VALUES (?, ?, ?)", (agent_ref, owner_id, now))
+        await self._db.commit()
+        return added
+
+    async def stop_sharing_agent_with_everyone(self, agent_ref: str, owner_id: str) -> list[str]:
+        """Turn the switch off: the rows it made go, people added by hand stay.
+        Returns the ids of the people who lost the agent."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT grantee_id FROM resource_shares WHERE resource_type = 'agent'"
+            " AND resource_id = ? AND owner_id = ? AND via_all = 1",
+            (agent_ref, owner_id),
+        )
+        await self._db.execute(
+            "DELETE FROM agent_share_all WHERE agent_ref = ? AND owner_id = ?",
+            (agent_ref, owner_id))
+        await self._db.execute(
+            "DELETE FROM resource_shares WHERE resource_type = 'agent'"
+            " AND resource_id = ? AND owner_id = ? AND via_all = 1",
+            (agent_ref, owner_id))
+        await self._db.commit()
+        return [str(r[0]) for r in rows]
+
+    async def agent_shared_with_everyone(self, agent_ref: str, owner_id: str) -> bool:
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT 1 FROM agent_share_all WHERE agent_ref = ? AND owner_id = ? LIMIT 1",
+            (agent_ref, owner_id))
+        return bool(rows)
+
+    async def list_everyone_agent_refs(self, owner_id: str) -> set[str]:
+        """The agents ``owner_id`` shares with everyone on this deck."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT agent_ref FROM agent_share_all WHERE owner_id = ?", (owner_id,))
+        return {str(r[0]) for r in rows}
+
+    async def _join_everyone_shares(
+        self, user_id: str, metadata: dict, now: str,
+    ) -> list[tuple[str, str]]:
+        """A new account's member rows on every agent shared with everyone (not
+        for a served user or the local user). No commit: create_user's own."""
+        assert self._db is not None
+        if metadata.get("serving") is not None or metadata.get("local") is not None:
+            return []
+        rows = await self._db.execute_fetchall(
+            "SELECT agent_ref, owner_id, permission FROM agent_share_all"
+            " WHERE owner_id != ? ORDER BY created_at", (user_id,))
+        joined = [(str(r[0]), str(r[1])) for r in rows]
+        await self._db.executemany(
+            "INSERT OR IGNORE INTO resource_shares (id, resource_type, resource_id, owner_id,"
+            " grantee_id, permission, created_at, via_all) VALUES (?, 'agent', ?, ?, ?, ?, ?, 1)",
+            [(_uuid(), str(r[0]), str(r[1]), user_id, str(r[2] or "view"), now) for r in rows],
+        )
+        return joined
+
+    async def get_setting_values(self, key: str) -> dict[str, str]:
+        """One setting for every user who has it: ``{user_id: value}``."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT user_id, value FROM user_settings WHERE key = ?", (key,))
+        return {str(r[0]): str(r[1]) for r in rows}
 
     async def agent_ever_shared(self, agent_ref: str, owner_id: str) -> bool:
         """Did ``owner_id``'s agent ever have members (current or removed)?"""

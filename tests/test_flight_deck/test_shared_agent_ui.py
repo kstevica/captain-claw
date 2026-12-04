@@ -1665,3 +1665,74 @@ def test_cards_and_share_dialog_wiring():
         """)
         # Compact and expanded views, next to the name.
         assert badges == [ref, ref], src.name
+
+
+# ── "Everyone on this deck": the Share dialog's switch (agent_share_all) ──
+
+_SHARES_SERVICE = _FD / "src" / "services" / "shares.ts"
+_SIMPLE_LAYOUT = _FD / "src" / "components" / "layout" / "SimpleLayout.tsx"
+
+
+def test_stop_everyone_confirm_text():
+    out = _lift([(_SHARE_MODAL, ["stopEveryoneConfirmText"])],
+                "out = [stopEveryoneConfirmText(1), stopEveryoneConfirmText(42)];")
+    assert out == [
+        "Stop sharing with everyone? The 1 person it added loses this agent. "
+        "People you added yourself keep it.",
+        "Stop sharing with everyone? The 42 people it added lose this agent. "
+        "People you added yourself keep it.",
+    ]
+
+
+def test_share_modal_everyone_switch_on_agents_only():
+    found = _query(_SHARE_MODAL, _JSX_HELPERS + r"""
+      const switches = all.filter((n) => tagName(n) === 'button' && attr(n, 'role') === '"switch"');
+      const fn = (name) => all.find((n) => ts.isVariableDeclaration(n) && n.name.getText(sf) === name);
+      return {
+        switches: switches.map((n) => ({
+          label: attr(n, 'aria-label'), checked: attr(n, 'aria-checked'), click: attr(n, 'onClick'),
+          disabled: attr(n, 'disabled'), guard: guard(n),
+          track: n.getText(sf).includes('<SwitchTrack on={everyone} />') })),
+        toggle: fn('toggleEveryone').getText(sf),
+        load: fn('load').getText(sf),
+        folded: sf.getFullText().includes(') : everyone && !showPeople ? ('),
+        showPeople: named('button').filter((n) => attr(n, 'aria-expanded') === '{showPeople}').length,
+      };
+    """)
+    assert len(found["switches"]) == 1
+    sw = found["switches"][0]
+    assert sw["guard"].startswith("resourceType === 'agent' &&")
+    assert (sw["label"], sw["checked"], sw["click"], sw["disabled"], sw["track"]) == (
+        '"Everyone on this deck"', "{everyone}", "{toggleEveryone}",
+        "{everyoneBusy || loading}", True)
+    toggle = found["toggle"]
+    # Turning it off asks first, counting only the people the switch added.
+    assert "shares.filter((s) => s.via_all).length" in toggle
+    assert "window.confirm(stopEveryoneConfirmText(added))" in toggle
+    assert toggle.index("window.confirm") < toggle.index(
+        "setShareEveryone(resourceType, resourceId, on)")
+    assert "await load()" in toggle
+    assert "setShares(s.shares)" in found["load"]
+    assert "setEveryone(s.everyone === true)" in found["load"]
+    # With the switch on, its (possibly very long) list of people is folded away.
+    assert found["folded"] is True
+    assert found["showPeople"] == 1
+
+
+def test_share_service_everyone_call():
+    calls = _lift([(_SHARES_SERVICE, ["setShareEveryone"])], r"""
+      const seen = [];
+      function fdFetch(path, init) {
+        seen.push({ path, method: init.method, body: JSON.parse(init.body) });
+        return Promise.resolve({ ok: true });
+      }
+      setShareEveryone('agent', 'process:helper:0123456789abcdef', true);
+      out = seen;
+    """)
+    assert calls == [{"path": "/shares/everyone", "method": "PUT", "body": {
+        "resource_type": "agent", "resource_id": "process:helper:0123456789abcdef", "on": True}}]
+
+
+def test_kiosk_share_hint_names_everyone():
+    text = _SIMPLE_LAYOUT.read_text(encoding="utf-8")
+    assert "hint: sharedMine[ref]?.everyone ? 'Shared with everyone on this deck'" in text

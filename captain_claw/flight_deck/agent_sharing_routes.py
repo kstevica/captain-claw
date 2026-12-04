@@ -76,21 +76,28 @@ async def _google_connected(user_id: str) -> bool:
 
 async def _mine(db, uid: str) -> dict:
     """O1 — the caller's own shared agents: members and Google opt-ins per ref."""
-    mine: dict[str, dict[str, int]] = {}
+    mine: dict[str, dict] = {}
     try:
         rows = await db.list_shares_for_owner(uid, sharing.AGENT_RESOURCE)
+        everyone = await db.list_everyone_agent_refs(uid)
     except Exception as exc:
         log.warning("Could not list the caller's shared agents", error=type(exc).__name__)
         return mine
+    google: dict[str, set[str]] = {}
     for row in rows:
         ref = str(row.get("resource_id") or "")
         grantee = str(row.get("grantee_id") or "")
         if not ref or not grantee:
             continue
+        if ref not in google:  # one read per agent, not one per member
+            google[ref] = await speaker_grants.google_optins(db, ref, uid)
         entry = mine.setdefault(ref, {"members": 0, "google": 0})
         entry["members"] += 1
-        if await speaker_grants.google_opted_in(db, grantee, ref, uid):
+        if grantee in google[ref]:
             entry["google"] += 1
+    # Shared with everyone on this deck, even before anyone else has an account.
+    for ref in everyone:
+        mine.setdefault(ref, {"members": 0, "google": 0})["everyone"] = True
     return mine
 
 

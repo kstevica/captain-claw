@@ -1279,6 +1279,10 @@ async def _init_fd_db() -> FlightDeckDB:
     db = FlightDeckDB(DATA_DIR / "flight-deck.db")
     await db.init()
     set_auth_db(db)
+    # A new account given agents shared with everyone hears about it.
+    from captain_claw.flight_deck import agent_share_all
+
+    db.add_user_created_listener(agent_share_all.on_user_created)
     # Without sign-in every request runs as the synthetic local user; give it
     # the users row the per-user tables reference, or saving its settings
     # (tier sets the archetype spawn reads), archetypes and shares fails.
