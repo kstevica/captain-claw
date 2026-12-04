@@ -1,10 +1,12 @@
-"""Start one custom-tool program under limits and, on Linux, in a sandbox
-(see ``external_tools.py``).
+"""Start one program under limits and, on Linux, in a sandbox: a custom-tool
+program (see ``external_tools.py``), or on a serving deck a served user's
+process (see ``serving_deck.py``).
 
 Run by Flight Deck as a script, never imported::
 
     python -E -s xtool_launch.py --mem <mb> --cpu <seconds>
         [--ro <path>]... [--rw <path>]... [--no-net] [--require-sandbox]
+        [--connect <port>]... [--bind <port>]... [--no-unix] [--strict]
         -- <program> [args...]
     python -E -s xtool_launch.py --probe     # prints what this host offers, as JSON
 
@@ -31,11 +33,21 @@ The sandbox is Landlock (Linux 5.13+, no root needed; docs/agent-os-sandbox-plan
   ``/proc/self`` is the tool's own: /proc of other processes (Flight Deck's
   environment) is out of reach.
 - Network (Landlock ABI 4+): with ``--no-net``, no TCP connect or bind at all.
+  With ``--connect`` / ``--bind``, TCP connect and bind only on those ports
+  (any host: a port rule doesn't name one).
 - Signals and abstract sockets (ABI 6+): the tool can't signal or reach
   processes outside its sandbox.
+- UNIX sockets (``--no-unix``, a seccomp filter): ``socket(AF_UNIX, ...)`` and
+  io_uring fail with EACCES, and a call through another architecture's syscall
+  table kills the process. Landlock doesn't rule connecting to a UNIX socket
+  by its path, and the host's own (tmux, systemd, Docker) are each a way out.
+  ``socketpair()`` still works: asyncio needs it, and it reaches nothing.
 
 Without Landlock (macOS, Windows, an old or locked-down kernel) the tool runs
 without a sandbox, unless ``--require-sandbox``: then it doesn't run (exit 126).
+``--strict`` asks more: every rule given must hold, or nothing runs (exit 126):
+files, ports (Landlock ABI 4+) and the UNIX-socket filter (Linux on x86_64 or
+aarch64).
 
 Windows has no limits either: there it runs the program and passes its exit code on.
 """
@@ -54,6 +66,7 @@ import sys
 _SYS_CREATE, _SYS_ADD_RULE, _SYS_RESTRICT = 444, 445, 446  # the same number on every architecture
 _CREATE_VERSION = 1
 _RULE_PATH_BENEATH = 1
+_RULE_NET_PORT = 2        # ABI 4
 _PR_SET_NO_NEW_PRIVS = 38
 
 FS_EXECUTE = 1 << 0
@@ -112,12 +125,15 @@ def landlock_abi() -> int:
 def probe() -> dict:
     abi = landlock_abi()
     return {"os": platform.system().lower(), "landlock": abi, "files": abi >= 1, "network": abi >= 4,
-            "signals": abi >= 6}
+            "signals": abi >= 6, "unix_filter": unix_filter_machine() in _ARCHES}
 
 
-def sandbox(ro: list[str], rw: list[str], *, no_net: bool) -> int:
-    """Restrict this process (and what it becomes) to *ro* and *rw*. Returns the
-    ABI used; raises :class:`SandboxError` when Landlock is there but fails."""
+def sandbox(ro: list[str], rw: list[str], *, no_net: bool, connect: list[int] | None = None,
+            bind: list[int] | None = None) -> int:
+    """Restrict this process (and what it becomes) to *ro* and *rw*, and with
+    ABI 4+ TCP to the *connect* and *bind* ports (none at all with *no_net*).
+    Returns the ABI used; raises :class:`SandboxError` when Landlock is there
+    but fails."""
     abi = landlock_abi()
     if abi < 1:
         return 0
@@ -131,6 +147,9 @@ def sandbox(ro: list[str], rw: list[str], *, no_net: bool) -> int:
         _pack_ = 1
         _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
 
+    class NetPort(ctypes.Structure):
+        _fields_ = [("allowed_access", ctypes.c_uint64), ("port", ctypes.c_uint64)]
+
     fs_all = (1 << 13) - 1
     if abi >= 2:
         fs_all |= FS_REFER
@@ -138,7 +157,7 @@ def sandbox(ro: list[str], rw: list[str], *, no_net: bool) -> int:
         fs_all |= FS_TRUNCATE
     if abi >= 5:
         fs_all |= FS_IOCTL_DEV
-    net = (NET_BIND_TCP | NET_CONNECT_TCP) if (no_net and abi >= 4) else 0
+    net = (NET_BIND_TCP | NET_CONNECT_TCP) if ((no_net or connect or bind) and abi >= 4) else 0
     scoped = (SCOPE_ABSTRACT_UNIX | SCOPE_SIGNAL) if abi >= 6 else 0
     attr = RulesetAttr(fs_all, net, scoped)
     # Only as much of the struct as this kernel knows: a newer field it doesn't is refused.
@@ -168,6 +187,18 @@ def sandbox(ro: list[str], rw: list[str], *, no_net: bool) -> int:
             allow(path, FS_READ_FILE | FS_WRITE_FILE)
         for path in rw:
             allow(path, fs_all)
+
+        def allow_port(port: int, access: int) -> None:
+            rule = NetPort(access, int(port))
+            if libc.syscall(_SYS_ADD_RULE, ctypes.c_int(ruleset), ctypes.c_int(_RULE_NET_PORT),
+                            ctypes.byref(rule), ctypes.c_uint32(0)) < 0:
+                raise SandboxError(f"landlock_add_rule port {port}: {os.strerror(ctypes.get_errno())}")
+
+        if net and not no_net:
+            for port in connect or ():
+                allow_port(port, NET_CONNECT_TCP)
+            for port in bind or ():
+                allow_port(port, NET_BIND_TCP)
         if libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
             raise SandboxError(f"prctl(NO_NEW_PRIVS): {os.strerror(ctypes.get_errno())}")
         if libc.syscall(_SYS_RESTRICT, ctypes.c_int(ruleset), ctypes.c_uint32(0)) < 0:
@@ -175,6 +206,93 @@ def sandbox(ro: list[str], rw: list[str], *, no_net: bool) -> int:
     finally:
         os.close(ruleset)
     return abi
+
+
+# ── The UNIX-socket filter (seccomp, include/uapi/linux/seccomp.h) ────────
+
+_PR_SET_SECCOMP = 22
+_SECCOMP_MODE_FILTER = 2
+RET_KILL_PROCESS = 0x80000000
+RET_ERRNO = 0x00050000
+RET_ALLOW = 0x7FFF0000
+EACCES = 13
+AF_UNIX = 1
+_X32_BIT = 0x40000000     # x86_64's x32 calls: the same arch, numbers with this bit set
+# Per architecture: its audit arch and the number of socket(2). io_uring's three
+# calls (setup, enter, register) are 425-427 on both.
+_ARCHES = {"x86_64": (0xC000003E, 41), "aarch64": (0xC00000B7, 198)}
+_IO_URING = (425, 426, 427)
+# Classic BPF: load a word of struct seccomp_data, compare, return.
+BPF_LD_W_ABS, BPF_JEQ_K, BPF_JGE_K, BPF_RET_K = 0x20, 0x15, 0x35, 0x06
+DATA_NR, DATA_ARCH, DATA_ARG0 = 0, 4, 16   # offsets in struct seccomp_data (arg0's low word)
+
+
+def unix_filter_machine() -> str:
+    """This host's architecture as the filter names it ("" off Linux)."""
+    if not sys.platform.startswith("linux"):
+        return ""
+    machine = platform.machine().lower()
+    return {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+
+
+def unix_filter_program(machine: str) -> list[tuple[int, int, int, int]]:
+    """The seccomp program, as classic BPF ``(code, jt, jf, k)``: socket(AF_UNIX)
+    and io_uring answer EACCES; a call through another architecture's table
+    (x32, or 32-bit compat) kills the process; everything else is allowed."""
+    arch, socket_nr = _ARCHES[machine]
+    code: list[tuple[int, str | None, str | None, int]] = []
+    labels: dict[str, int] = {}
+
+    def op(c: int, k: int, jt: str | None = None, jf: str | None = None) -> None:
+        code.append((c, jt, jf, k))
+
+    op(BPF_LD_W_ABS, DATA_ARCH)
+    op(BPF_JEQ_K, arch, jf="kill")
+    op(BPF_LD_W_ABS, DATA_NR)
+    op(BPF_JGE_K, _X32_BIT, jt="kill")
+    op(BPF_JEQ_K, socket_nr, jt="socket")
+    for nr in _IO_URING:
+        op(BPF_JEQ_K, nr, jt="deny")
+    op(BPF_RET_K, RET_ALLOW)
+    labels["socket"] = len(code)
+    op(BPF_LD_W_ABS, DATA_ARG0)   # the family: socket(2) takes an int, so the low word is all of it
+    op(BPF_JEQ_K, AF_UNIX, jt="deny")
+    op(BPF_RET_K, RET_ALLOW)
+    labels["deny"] = len(code)
+    op(BPF_RET_K, RET_ERRNO | EACCES)
+    labels["kill"] = len(code)
+    op(BPF_RET_K, RET_KILL_PROCESS)
+
+    def jump(at: int, label: str | None) -> int:
+        return 0 if label is None else labels[label] - at - 1
+
+    return [(c, jump(i, jt), jump(i, jf), k) for i, (c, jt, jf, k) in enumerate(code)]
+
+
+def no_unix() -> None:
+    """Install :func:`unix_filter_program` on this process (and what it becomes).
+    Raises :class:`SandboxError` where it can't be."""
+    machine = unix_filter_machine()
+    if machine not in _ARCHES:
+        raise SandboxError(f"no UNIX-socket filter for this host ({platform.system()} {platform.machine()})")
+    ctypes, libc = _libc()
+
+    class SockFilter(ctypes.Structure):
+        _fields_ = [("code", ctypes.c_uint16), ("jt", ctypes.c_uint8), ("jf", ctypes.c_uint8),
+                    ("k", ctypes.c_uint32)]
+
+    class SockFprog(ctypes.Structure):
+        _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.POINTER(SockFilter))]
+
+    program = unix_filter_program(machine)
+    filters = (SockFilter * len(program))(*(SockFilter(*ins) for ins in program))
+    fprog = SockFprog(len(program), ctypes.cast(filters, ctypes.POINTER(SockFilter)))
+    zero = ctypes.c_ulong(0)
+    if libc.prctl(ctypes.c_int(_PR_SET_NO_NEW_PRIVS), ctypes.c_ulong(1), zero, zero, zero) != 0:
+        raise SandboxError(f"prctl(NO_NEW_PRIVS): {os.strerror(ctypes.get_errno())}")
+    if libc.prctl(ctypes.c_int(_PR_SET_SECCOMP), ctypes.c_ulong(_SECCOMP_MODE_FILTER), ctypes.byref(fprog),
+                  zero, zero) != 0:
+        raise SandboxError(f"prctl(SECCOMP): {os.strerror(ctypes.get_errno())}")
 
 
 # ── Limits ───────────────────────────────────────────────────────────────
@@ -204,7 +322,9 @@ def main(argv: list[str]) -> int:
     mem_mb, cpu_s = 0, 0
     ro: list[str] = []
     rw: list[str] = []
-    no_net = require = False
+    connect: list[int] = []
+    bind: list[int] = []
+    no_net = require = strict = unix = False
     args = list(argv)
     while args and args[0] != "--":
         flag = args.pop(0)
@@ -216,10 +336,18 @@ def main(argv: list[str]) -> int:
             ro.append(args.pop(0))
         elif flag == "--rw" and args:
             rw.append(args.pop(0))
+        elif flag == "--connect" and args:
+            connect.append(int(args.pop(0)))
+        elif flag == "--bind" and args:
+            bind.append(int(args.pop(0)))
         elif flag == "--no-net":
             no_net = True
+        elif flag == "--no-unix":
+            unix = True
         elif flag == "--require-sandbox":
             require = True
+        elif flag == "--strict":
+            require = strict = True
         else:
             print(f"xtool_launch: unknown argument {flag!r}", file=sys.stderr)
             return 2
@@ -232,16 +360,29 @@ def main(argv: list[str]) -> int:
     if cpu_s > 0:
         _limit("RLIMIT_CPU", cpu_s)
     _limit("RLIMIT_CORE", 0)
-    if ro or rw or require:
+    if strict and (connect or bind or no_net) and landlock_abi() < 4:
+        print("xtool_launch: this host's Landlock can't rule the network (it needs ABI 4, Linux 6.7+), so "
+              "nothing ran.", file=sys.stderr)
+        return 126
+    if ro or rw or require or connect or bind:
         try:
-            used = sandbox(ro, rw, no_net=no_net)
+            used = sandbox(ro, rw, no_net=no_net, connect=connect, bind=bind)
         except SandboxError as exc:
             print(f"xtool_launch: the sandbox couldn't be set up ({exc}), so the tool didn't run.", file=sys.stderr)
             return 126
         if not used and require:
-            print("xtool_launch: this deck runs custom tools only in a sandbox, and this host has none, so the "
-                  "tool didn't run.", file=sys.stderr)
+            print("xtool_launch: this host has no sandbox (it needs Linux with Landlock), so nothing ran."
+                  if strict else "xtool_launch: this deck runs custom tools only in a sandbox, and this host has "
+                  "none, so the tool didn't run.", file=sys.stderr)
             return 126
+    if unix:
+        try:
+            no_unix()
+        except SandboxError as exc:
+            if strict:
+                print(f"xtool_launch: the UNIX-socket filter couldn't be set up ({exc}), so nothing ran.",
+                      file=sys.stderr)
+                return 126
     if os.name == "nt":
         return subprocess.call(program)  # noqa: S603 — Flight Deck chose the program
     os.execv(program[0], program)  # noqa: S606

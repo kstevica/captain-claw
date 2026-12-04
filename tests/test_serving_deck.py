@@ -205,8 +205,8 @@ async def _add_user(db, uid: str, role: str = "user", created: str = "2026-01-01
 
 @pytest.fixture
 async def deck(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from captain_claw.flight_deck import agent_secret, google_oauth_routes, rate_limiter, server
     from captain_claw.flight_deck import auth as fd_auth
-    from captain_claw.flight_deck import google_oauth_routes, rate_limiter, server
     from captain_claw.flight_deck.db import FlightDeckDB
 
     prev = fd_auth._db
@@ -223,6 +223,9 @@ async def deck(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     data.mkdir()
     _template(data)
     monkeypatch.setenv("FD_SERVING", "1")
+    # Process starts here are about what starts and where; the OS sandbox around
+    # them is test_serving_sandbox.py's.
+    monkeypatch.setenv("FD_SERVING_SANDBOX", "off")
     monkeypatch.setattr(server, "DATA_DIR", data)
     monkeypatch.setattr(server, "PROCESS_REGISTRY_FILE", data / ".processes.json")
     monkeypatch.setattr(server, "_processes", {})
@@ -231,6 +234,9 @@ async def deck(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("FD_ALLOWED_HOSTS", "fd.test")
     monkeypatch.delenv("FD_LOCKDOWN", raising=False)
     monkeypatch.delenv("FD_AGENT_SHARED_SECRET", raising=False)
+    # A process start hands it the agent secret: this deck's own, never the real one.
+    monkeypatch.setenv("CAPTAIN_CLAW_FD_HOME", str(tmp_path / "fd-home"))
+    agent_secret.reset_cache_for_tests()
     monkeypatch.setattr(rate_limiter, "_api_limiter", rate_limiter._SlidingWindow())
     monkeypatch.setattr(google_oauth_routes, "_primary_owner_cache", {"id": None, "at": 0.0})
     # The manager's own, normal agent: what a credential route would answer for them.
@@ -241,6 +247,7 @@ async def deck(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     finally:
         await db.close()
         fd_auth._db = prev
+        agent_secret.reset_cache_for_tests()
 
 
 def _client(host: str = "203.0.113.9"):

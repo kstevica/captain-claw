@@ -44,6 +44,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 from captain_claw import mail_signature
+from captain_claw.flight_deck import fd_crypto
 from captain_claw.flight_deck import google_oauth_routes as _g
 from captain_claw.flight_deck.admin_routes import require_admin
 from captain_claw.flight_deck.auth import _fd_desktop_deck, get_current_user, get_db
@@ -180,6 +181,10 @@ async def _load_tokens(db: FlightDeckDB, user_id: str) -> MicrosoftOAuthTokens |
     if not raw:
         return None
     try:
+        raw = fd_crypto.open_text(raw)
+        if not raw:
+            log.warning("Microsoft OAuth tokens sealed with another data key: the user must connect again")
+            return None
         return MicrosoftOAuthTokens.from_dict(json.loads(raw))
     except Exception as exc:
         log.warning("Failed to deserialize Microsoft OAuth tokens: %s", exc)
@@ -187,7 +192,20 @@ async def _load_tokens(db: FlightDeckDB, user_id: str) -> MicrosoftOAuthTokens |
 
 
 async def _store_tokens(db: FlightDeckDB, user_id: str, tokens: MicrosoftOAuthTokens) -> None:
-    await db.set_settings(user_id, {_K_TOKENS: json.dumps(tokens.to_dict(), ensure_ascii=True)})
+    # Sealed with the deck's data key (fd_crypto), never stored as plain text.
+    blob = json.dumps(tokens.to_dict(), ensure_ascii=True)
+    await db.set_settings(user_id, {_K_TOKENS: fd_crypto.seal_text(blob)})
+
+
+async def seal_plain_tokens(db: FlightDeckDB) -> int:
+    """Seal every Microsoft token row written before tokens were sealed. How
+    many it sealed; run at startup, and a no-op once they all are."""
+    sealed = 0
+    for user_id, raw in await db.settings_with_key(_K_TOKENS):
+        if raw and not fd_crypto.is_sealed(raw):
+            await db.set_settings(user_id, {_K_TOKENS: fd_crypto.seal_text(raw)})
+            sealed += 1
+    return sealed
 
 
 async def _load_user(db: FlightDeckDB, user_id: str) -> dict[str, Any] | None:

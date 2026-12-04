@@ -2101,6 +2101,14 @@ class FlightDeckDB:
         await self._db.commit()
         return cur.rowcount > 0
 
+    async def settings_with_key(self, key: str) -> list[tuple[str, str]]:
+        """``(user_id, value)`` of every user's row for *key*."""
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT user_id, value FROM user_settings WHERE key = ?", (key,)
+        ) as cur:
+            return [(row["user_id"], row["value"]) for row in await cur.fetchall()]
+
     async def delete_setting_for_all_users(self, key: str) -> int:
         """Drop one setting key from every user (e.g. a removed shared agent's
         per-member opt-in). Returns how many rows went."""

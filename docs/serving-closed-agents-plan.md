@@ -4,8 +4,8 @@ An agent is built on a Captain deck, then served through external systems to as 
 people. Each person gets a **closed agent**: their own conversations, memory, files and
 accounts, shared with nobody else. All of them run on shared machines.
 
-Written 2026-12-03. The owner made the decisions in §2 in conversation that day. Nothing is
-built yet.
+Written 2026-12-03. The owner made the decisions in §2 in conversation that day. P1 to P4
+are built on their own branches, none merged yet; each phase in §7 says what was built.
 
 Related plans:
 - [agent-export-plan.md](agent-export-plan.md): `.captain` bundles, which become the release
@@ -517,6 +517,73 @@ per user, the system's socket), `agent_link_http.py`, `serving_routes.py` and
 - Google and Microsoft tokens sealed;
 - `/fd/llm`, if it's ready.
 
+*Built (branch `feat/serving-p4-isolation`, on P3, not merged):* `xtool_launch.py` (the
+launcher, now also for users' processes), `serving_deck.py` (the sandbox and the
+environment), `server.py` (the process start), `fd_crypto.py` and the Google and Microsoft
+token stores, and `tests/test_serving_sandbox.py`.
+
+- **Every user's process starts through the launcher.** The custom-tool launcher
+  (`xtool_launch.py`, standard library only) gained port rules, a UNIX-socket filter and
+  `--strict`. The deck runs it as `python -E -s xtool_launch.py --strict --no-unix … --
+  captain-claw-web --port N`. It restricts itself, then becomes the agent, so the agent and
+  anything it starts inherit the sandbox.
+- **What a user's process reaches** (`serving_deck.sandbox_command`):
+  - **reads:** the system's folders, the Python it runs on, Captain's own packages
+    (`captain_claw`, `botport`), its template, and `/proc/self` plus a few machine facts in
+    `/proc` and `/sys`;
+  - **writes:** its home only. `TMPDIR` is a `.tmp` folder in it;
+  - **never:** `fd-data`, other homes, the process registry, the deck's data key and agent
+    secret, its `.env`, or the checkout around an editable install. A read path that would
+    hold any of these is dropped, whatever put it on the list;
+  - **TCP:** it connects only to the deck's port, 80, 443, 53, the ports of its template's
+    model endpoints, and `FD_SERVING_SANDBOX_PORTS` (the operator's extras). It binds only
+    its own web port;
+  - **UNIX sockets:** none. A seccomp filter refuses `socket(AF_UNIX)` and io_uring, and
+    kills a call made through another architecture's syscall table. `socketpair()` stays,
+    because asyncio needs it.
+- **Fail closed.** `--strict` means every rule must hold: Landlock files, Landlock ports
+  (ABI 4, Linux 6.7+) and the filter (x86_64 or aarch64). If any can't be set up, the
+  process doesn't start. The deck checks the host first, and refuses to start a user's
+  process where it can't sandbox it, with the reason in its log.
+- **`FD_SERVING_SANDBOX=off`** runs users' processes without the sandbox. It's for a deck on
+  a Mac during development, and each start logs a warning.
+- **A user's environment is an allowlist** (`serving_deck.process_env`). It gets the basics
+  a process needs (path, locale, proxies, CA settings), its template's model keys and
+  endpoints, web search's keys, and `FD_SERVING_ENV` (more names the operator adds; never a
+  `CLAW_` setting). Nothing else of the deck's environment reaches it: not its Google app,
+  mail, bots or sign-in secrets. The agent secret comes in the environment, because its
+  file is out of the sandbox's reach.
+- **Google and Microsoft tokens are sealed at rest.** They're encrypted with the deck's data
+  key (`fd_crypto.seal_text`, stored with an `fdk1:` prefix). Rows stored before sealing
+  still open, and the deck seals them at startup. A token sealed with a key the deck no
+  longer has reads as "not connected", so the user connects again.
+- **Tests run on their own key:** a shared fixture gives every test its own data key file.
+- **`/fd/llm` isn't the model proxy this needs.** It runs one completion on an owner's tier.
+  Users' processes still call their model directly with the deck's key for it (§6.9 "should").
+- **Checked:**
+  - In tests: the seccomp program, run on a BPF interpreter for both architectures; the
+    sandbox's grants and ports; the deck refusing to start without a sandbox; the
+    environment allowlist; sealing. Each of 21 deliberate breakages makes a test fail.
+  - On a Linux host with Landlock ABI 4+, a test runs a probe under the real sandbox. It
+    skips elsewhere.
+  - In a Linux container (Docker Desktop, kernel 6.12, aarch64, Landlock ABI 6), the probe:
+    a process reads its home and template, writes only its home, and can't read the deck's
+    data, another user's home, `/proc/1` or the folder above. It opens no UNIX socket
+    (`socketpair` works), connects only to an allowed port and binds only its own.
+  - In the same container, with Captain installed editable as on a checkout deck, a real
+    `captain-claw-web` started in serving mode inside the sandbox. It answered on its port
+    within 2 s, kept running, and logged no permission error. The x86_64 filter has only run
+    on the BPF interpreter so far.
+- **Not in P4:**
+  - Model and search keys still sit in users' processes, until model calls go through the
+    deck.
+  - The deck-wide agent secret should become a credential per process.
+  - Stopping signals to other processes needs Landlock ABI 6 (Linux 6.12+) or the host
+    setup in the sandbox plan's §6.
+  - A port rule doesn't name a host.
+  - Each home downloads the memory embedding model (`potion-base-8M`) into its own
+    `.cache` on first start. A read-only model cache shared by every user would save it.
+
 **No real mailboxes before P4.**
 
 **P5: connecting accounts (§6.4).** Connect links, the `connect_needed` event, Captain's
@@ -533,10 +600,10 @@ erase driven by the external system; per-user schedules.
 
 ## 8. Checklist before real users (keep in sync)
 
-- [ ] User processes are sandboxed: no other homes, no `fd-data`, no registry.
+- [x] User processes are sandboxed: no other homes, no `fd-data`, no registry (P4).
 - [ ] Shell and code execution are off; file tools are confined.
 - [ ] No route gives a user's process the manager's credentials (P2 test).
-- [ ] Google and Microsoft tokens are sealed at rest.
+- [x] Google and Microsoft tokens are sealed at rest (P4).
 - [x] Act-as is off for user accounts (P2).
 - [ ] Lessons are never drafted from turns that touched mail, Google data or files.
 - [ ] Logs carry no message or mail content at the default level.
