@@ -140,3 +140,32 @@ def test_page_cannot_reach_the_host(tmp_path):
     result = _run(VisualizeTool(), tmp_path, html=html, title="probe")
     assert result.success, result.error
     assert "127.0.0.1 is not a public address" in result.content
+
+
+@needs_chromium
+def test_a_seeing_agent_gets_the_picture_and_is_asked_to_check_it(tmp_path):
+    html = '<svg width="200" height="100"><rect width="120" height="80" fill="#4f7cff"/></svg>'
+    result = _run(VisualizeTool(), tmp_path, html=html, title="Box", width=320, scale=1,
+                  _look_inline=True)
+    assert result.success, result.error
+    png = tmp_path / "saved" / "showcase" / "s1" / "box.png"
+    assert result.images == [str(png)]
+    assert "look at it before you reply" in result.content
+    assert f"output_path {png.with_suffix('.html')}" in result.content
+    assert "Done — don't render it again" not in result.content
+
+    # The fix goes back to the same files.
+    again = _run(VisualizeTool(), tmp_path, html=html.replace("120", "160"), title="Box",
+                 width=320, scale=1, output_path=str(png.with_suffix(".html")), _look_inline=True)
+    assert again.success, again.error
+    assert again.images == [str(png)]
+    assert 'width="160"' in png.with_suffix(".html").read_text()
+
+
+@needs_chromium
+def test_an_agent_that_does_not_see_gets_no_picture(tmp_path):
+    html = '<svg width="200" height="100"><rect width="120" height="80" fill="#4f7cff"/></svg>'
+    result = _run(VisualizeTool(), tmp_path, html=html, title="Box", width=320, scale=1)
+    assert result.success, result.error
+    assert result.images == []
+    assert "Done — don't render it again" in result.content

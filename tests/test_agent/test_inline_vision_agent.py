@@ -215,3 +215,120 @@ async def test_image_vision_called_inside_another_tool_still_describes(tmp_path,
     assert result.success and "a blue rectangle" in result.content
     assert not result.images
     assert len(provider.calls) == 1 and provider.calls[0][-1].images
+
+
+# ── Checking visual work ─────────────────────────────────────────────
+
+from captain_claw.tools.registry import Tool, ToolResult  # noqa: E402
+
+
+class _Named(Tool):
+    """A tool that is only there to be offered (and, called, says it ran)."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.description = name
+        self.parameters = {"type": "object", "properties": {"path": {"type": "string"}}}
+
+    async def execute(self, **kwargs):
+        return ToolResult(success=True, content=f"{self.name} done")
+
+
+def _with_tools(agent, *names):
+    registry = ToolRegistry()
+    for name in names:
+        registry.register(_Named(name))
+    agent.tools = registry
+    return agent
+
+
+def _system(agent):
+    agent.session.add_message("user", "make me a chart", origin="human")
+    return agent._build_messages(query="make me a chart")[0].content
+
+
+def test_a_seeing_agent_is_told_to_look_at_what_it_made(tmp_path, vision_config):
+    agent = _with_tools(_agent(_Stub()), "visualize", "browser", "pptx", "image_vision")
+    system = _system(agent)
+    assert "Check visual work — you can see it:" in system
+    assert "`visualize` attaches its PNG to your next step" in system
+    assert "open it with `browser` and take a screenshot" in system
+    assert "`pptx` action `render`" in system
+    assert "fix it and look again" in system
+    assert "{how_to_look}" not in system
+
+
+def test_an_agent_that_does_not_see_gets_no_visual_check(tmp_path, vision_config):
+    vision_config.model.vision = False
+    agent = _with_tools(_agent(_Stub()), "visualize", "browser", "pptx", "image_vision")
+    system = _system(agent)
+    assert "Check visual work" not in system
+    assert "{visual_check_block}" not in system
+
+
+def test_the_check_names_only_the_tools_the_agent_has(tmp_path, vision_config):
+    agent = _with_tools(_agent(_Stub()), "visualize", "image_vision")
+    system = _system(agent)
+    assert "Check visual work" in system
+    assert "`browser`" not in system.split("Check visual work", 1)[1].split("\n\n", 1)[0]
+    assert "render a one-file page's HTML with `visualize`" in system
+    # No way to get a picture at all: nothing to tell it.
+    assert _with_tools(_agent(_Stub()))._build_visual_check_block() == ""
+
+
+def test_the_micro_prompt_gets_the_short_check(tmp_path, vision_config):
+    agent = _with_tools(_agent(_Stub()), "visualize", "image_vision")
+    agent.instructions.use_micro = True
+    system = _system(agent)
+    assert "Visual work (you can see images):" in system
+    assert "Check visual work — you can see it:" not in system
+
+
+@pytest.mark.asyncio
+async def test_writing_a_page_reminds_a_seeing_agent_to_look_once_a_turn(tmp_path, vision_config):
+    provider = _Stub([
+        LLMResponse(content="", tool_calls=[ToolCall(id="w1", name="write",
+                                                     arguments={"path": "site/index.html"})]),
+        LLMResponse(content="", tool_calls=[ToolCall(id="w2", name="write",
+                                                     arguments={"path": "site/style.css"})]),
+        LLMResponse(content="Done."),
+    ])
+    agent = _with_tools(_agent(provider), "write", "browser")
+
+    await agent.complete("build me a landing page")
+
+    first, second = (next(m for m in agent.session.messages if m.get("tool_call_id") == i)
+                     for i in ("w1", "w2"))
+    assert "You can see images: once what this file draws is finished" in first["content"]
+    assert "open it with `browser`" in first["content"]
+    assert "You can see images" not in second["content"]
+
+
+@pytest.mark.asyncio
+async def test_no_reminder_for_other_files_or_an_agent_that_does_not_see(tmp_path, vision_config):
+    provider = _Stub([
+        LLMResponse(content="", tool_calls=[ToolCall(id="w1", name="write",
+                                                     arguments={"path": "notes.md"})]),
+        LLMResponse(content="Done."),
+    ])
+    agent = _with_tools(_agent(provider), "write", "browser")
+    await agent.complete("write notes")
+    stored = next(m for m in agent.session.messages if m.get("tool_call_id") == "w1")
+    assert "You can see images" not in stored["content"]
+
+    vision_config.model.vision = False
+    provider = _Stub([
+        LLMResponse(content="", tool_calls=[ToolCall(id="w2", name="write",
+                                                     arguments={"path": "index.html"})]),
+        LLMResponse(content="Done."),
+    ])
+    agent = _with_tools(_agent(provider), "write", "browser")
+    await agent.complete("build a page")
+    stored = next(m for m in agent.session.messages if m.get("tool_call_id") == "w2")
+    assert "You can see images" not in stored["content"]
+
+
+def test_visualize_hands_its_picture_to_a_seeing_agent():
+    from captain_claw.agent_guard_mixin import _SHOWS_PICTURES_TOOLS
+
+    assert "visualize" in _SHOWS_PICTURES_TOOLS
