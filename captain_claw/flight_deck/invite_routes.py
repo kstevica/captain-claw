@@ -57,7 +57,7 @@ from captain_claw.flight_deck.admin_routes import (
     new_user_metadata,
     require_admin,
 )
-from captain_claw.flight_deck.auth import _fd_auth_enabled, get_db, hash_password, hash_token
+from captain_claw.flight_deck.auth import _fd_auth_enabled, get_db, hash_password_async, hash_token
 from captain_claw.flight_deck.auth_routes import (
     BCRYPT_MAX_BYTES,
     TokenResponse,
@@ -651,7 +651,7 @@ async def accept_invite(body: AcceptInviteRequest, request: Request, response: R
     meta = await new_user_metadata(db, invite["role"], None if kiosk is None else bool(kiosk))
     try:
         created = await db.create_user(
-            email=email, password_hash=hash_password(body.password),
+            email=email, password_hash=await hash_password_async(body.password),
             display_name=name, role=invite["role"], metadata=meta,
         )
     except sqlite3.IntegrityError:  # an admin made the account a moment ago

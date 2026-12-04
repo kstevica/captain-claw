@@ -124,7 +124,7 @@ async def ensure(manager_id: str, agent: str, external: str, name: str = "") -> 
         home = serving_deck.home_for(_srv().DATA_DIR, agent, key)
         user = await db.create_user(
             serving_deck.email_for(key),
-            fd_auth.hash_password(secrets.token_urlsafe(32)),  # never told to anyone
+            await fd_auth.hash_password_async(secrets.token_urlsafe(32)),  # never told to anyone
             display_name=serving_deck.clean_name(name),
             role="user",
             metadata=serving_deck.serving_metadata(agent, manager_id),
