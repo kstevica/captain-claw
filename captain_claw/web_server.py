@@ -397,6 +397,9 @@ class WebServer:
         self.agent.playbook_approval_callback = self._playbook_approval_callback
         self.agent.peer_consult_approval_callback = self._peer_consult_approval_callback
         self.agent.ws_broadcast = self._broadcast
+        # Its housekeeping calls (reflection, topics…) can end while the next
+        # turn runs: they ask this before saying "ready" (_turn_in_progress).
+        self.agent.turn_running_probe = self._main_turn_running
         await self.agent.initialize()
         # Team up builds its helpers here, beside the lanes (team_up.py).
         from captain_claw import team_up as _team_up
@@ -1591,9 +1594,14 @@ class WebServer:
             self._last_active_at = time.time()
         return web.json_response({"busy": busy, "last_active_at": self._last_active_at})
 
+    def _main_turn_running(self) -> bool:
+        """The main chat (lane A) is taken: a chat turn, a cron job or a
+        Telegram owner turn holding it, or a turn task not yet finished."""
+        return bool(self._busy) or (self._active_task is not None and not self._active_task.done())
+
     def _at_work(self) -> bool:
         """A turn is running: the main chat, a task, a side lane or a member's."""
-        if bool(self._busy) or (self._active_task is not None and not self._active_task.done()):
+        if self._main_turn_running():
             return True
         lanes = [*self._lane_agents.values(), *self._speaker_agents.values()]
         return any(getattr(a, "_lane_busy", False) or getattr(a, "_public_busy", False) for a in lanes)
