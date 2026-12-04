@@ -204,9 +204,16 @@ class LLMProvider(ABC):
     # IS the names it found.
     log_content: bool = True
 
+    def _may_quote(self) -> bool:
+        """Whether a log line may quote what the model wrote: never while
+        serving a closed agent (its answers are a stranger's conversation)."""
+        from captain_claw import serving
+
+        return self.log_content and not serving.active()
+
     def _content_preview(self, text: Any, n: int) -> str:
         """A log preview of model output — empty when this provider mustn't quote it."""
-        return str(text or "")[:n].replace("\n", " ") if self.log_content else ""
+        return str(text or "")[:n].replace("\n", " ") if self._may_quote() else ""
 
     @abstractmethod
     async def complete(
@@ -431,6 +438,9 @@ async def _acompletion_tolerant(kwargs: dict[str, Any], provider: Any = None) ->
     """
     from litellm import acompletion
 
+    from captain_claw import serving
+
+    serving.quiet_litellm()   # a served user's messages never in LiteLLM's lines
     try:
         return await acompletion(**kwargs)
     except Exception as e:
@@ -2721,7 +2731,7 @@ class ChatGPTResponsesProvider(LLMProvider):
                     raw_lines=len(collected_lines),
                     events=len(events),
                     completed_seen=completed is not None,
-                    preview="\n".join(preview_lines)[:2000] if self.log_content else "",
+                    preview="\n".join(preview_lines)[:2000] if self._may_quote() else "",
                 )
                 # Look for a Codex error event the parser may have missed.
                 err_detail = ""

@@ -2582,6 +2582,40 @@ async def test_always_in_mind_lessons_without_room_still_reach_it(deck):
     assert got["counts"]["always"] == 20 and 0 < len(got["not_in_block"]) < 20
 
 
+async def test_lessons_a_serving_deck_approved_are_imported_as_served(deck):
+    slug = await _spawn(BOB, "Helpdesk", 24398)
+    assert (await _apply(BOB, slug, _setup(BOB, [], rules=[{"text": "Refunds take 14 days."}]))).status_code == 200
+    export = {"format": "captain-served-lessons", "version": 1, "agent": "helpdesk", "lessons": [
+        {"kind": "rule", "text": "Mention the refund form when refunds come up.", "always": True},
+        {"kind": "fact", "text": "The shop is closed on Sundays.", "always": True},
+        {"kind": "ask_first", "text": "Ask before promising a delivery date."},
+        {"kind": "rule", "text": "refunds take 14 days."},                 # it has this one
+        {"kind": "whim", "text": "Not a kind of lesson."},
+        {"kind": "rule", "text": "   "},
+    ]}
+    r = await _ls(BOB, "POST", f"{slug}/import", json=export)
+    assert r.status_code == 200, r.text
+    assert (r.json()["added"], r.json()["known"]) == (3, 1)
+    got = {x["text"]: x for x in (await _ls(BOB, "GET", slug)).json()["lessons"]}
+    served = {t: (x["kind"], x["always"]) for t, x in got.items() if x["taught_by"] == "served"}
+    assert served == {"Mention the refund form when refunds come up.": ("rule", True),
+                      "The shop is closed on Sundays.": ("fact", False),          # a fact is never always in mind
+                      "Ask before promising a delivery date.": ("ask_first", False)}
+    assert "Mention the refund form when refunds come up." in r.json()["instructions"]
+    on_disk = json.loads(agent_lessons.path(server.DATA_DIR / slug).read_text())["lessons"]
+    assert any(x["text"] == "The shop is closed on Sundays." and x["taught_by"] == "served" for x in on_disk)
+
+    # The same file again teaches nothing new.
+    again = await _ls(BOB, "POST", f"{slug}/import", json=export)
+    assert again.json() == {"added": 0, "known": 4}
+    # Not a file of served lessons, too many, or another person's agent.
+    assert (await _ls(BOB, "POST", f"{slug}/import", json={"lessons": []})).status_code == 400
+    assert (await _ls(BOB, "POST", f"{slug}/import", json={**export, "format": "something-else"})).status_code == 400
+    too_many = {**export, "lessons": [{"kind": "fact", "text": f"Fact {n}."} for n in range(501)]}
+    assert (await _ls(BOB, "POST", f"{slug}/import", json=too_many)).status_code == 400
+    assert (await _ls(CAROL, "POST", f"{slug}/import", json=export)).status_code == 404
+
+
 # ── Practice, and lessons from the owner's words (/fd/agent-practice, …/draft) ──
 
 

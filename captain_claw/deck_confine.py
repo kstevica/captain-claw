@@ -31,6 +31,10 @@ its owner's links to folders outside their VFS root (``vfs.project_root``).
 Until agents run in an OS sandbox an ``admin`` agent's shell still reaches
 the whole host: this stops tenants and prompt-injected file calls, not an
 admin's own shell.
+
+Serving a closed agent (serving.py) is always ``user``, whatever the env
+says, with the user's home as its folder and the template's workspace
+readable (:func:`_roots`).
 """
 
 from __future__ import annotations
@@ -98,7 +102,9 @@ PATH_RULES: dict[str, tuple[tuple[str, str], ...]] = {
     "researchmap": (("path", "rel"),),
     "cv": (("path", "read"), ("paths", "read"), ("a", "read"), ("b", "read"),
            ("image", "read"), ("template", "read"), ("out", "write")),
-    "datastore": (("file_path", "datastore"),),
+    # The tool takes path / file / filename for file_path too (its _ALIASES).
+    "datastore": (("file_path", "datastore"), ("path", "datastore"), ("file", "datastore"),
+                  ("filename", "datastore")),
     "flight_deck": (("file", "read"),),
     "crew": (("attachments", "read"),),
     "google_drive": (("local_path", "read"), ("output_path", "write")),
@@ -172,6 +178,10 @@ URL_PARAMS: dict[str, tuple[str, ...]] = {
 
 
 def tier() -> str:
+    from captain_claw import serving
+
+    if serving.active():
+        return "user"  # a closed agent's user is never one of the deck's admins
     value = (os.environ.get(CONFINE_ENV) or "").strip().lower()
     return value if value in TIERS else ""
 
@@ -251,7 +261,17 @@ def _external_roots(cls: str) -> list[Path]:
 
 
 def _roots(cls: str) -> tuple[Path | None, Path | None, Path | None, list[Path]]:
-    """(home, workspace, VFS root, external roots) for one check or one batch."""
+    """(home, workspace, VFS root, external roots) for one check or one batch.
+
+    Serving a closed agent (serving.py): the user's home and its workspace,
+    no VFS, and for reads the template's workspace — never written, and
+    never the rest of the template (its config may hold keys)."""
+    from captain_claw import serving
+
+    if serving.active():
+        shared = serving.template_workspace() if cls == "read" else None
+        return (serving.home_dir(), serving.workspace_dir().resolve(), None,
+                [shared.resolve()] if shared else [])
     return _env_path(HOME_ENV), _env_path(WORKSPACE_ENV), _vfs_root(), _external_roots(cls)
 
 
@@ -375,6 +395,11 @@ def _resolve(value: str, base: Path) -> Path | None:
 
     if vfs.is_vfs_path(value):
         return vfs.resolve_vfs_path(value)
+    if value[:5].lower() == "file:":
+        # Tools that take a file:// address open the path it names.
+        from urllib.parse import unquote, urlparse
+
+        value = unquote(urlparse(value).path) or "/"
     p = Path(value).expanduser()
     if not p.is_absolute():
         p = base / p
@@ -393,6 +418,9 @@ def _glob_prefix(pattern: str, base: Path) -> Path:
     return p.resolve()
 
 
+_DATASTORE_IMPORTS = frozenset({"import_file", "import", "import_csv", "import_xlsx"})
+
+
 def _kind(name: str, field: str, kind: str, arguments: dict) -> str:
     action = str(arguments.get("action") or "").strip().lower()
     if kind == "docx":
@@ -404,7 +432,9 @@ def _kind(name: str, field: str, kind: str, arguments: dict) -> str:
             return "write"
         return "read"
     if kind == "datastore":
-        return "write" if action == "export" else "read"
+        # Only an import reads its file; anything else given one — export, its
+        # aliases, an action not known here — is checked as a write.
+        return "read" if action in _DATASTORE_IMPORTS else "write"
     if kind == "payments":
         # prepare's source is the invoice file; purchase's is how it's paid.
         return "read" if action == "prepare" else "none"

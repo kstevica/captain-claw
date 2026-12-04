@@ -43,8 +43,12 @@ log = get_logger(__name__)
 
 SWITCH_FILENAME = "model_switch.txt"
 CHOICES_FILENAME = "model_choices.json"
-SWITCH_PATH = Path("~/.captain-claw").expanduser() / SWITCH_FILENAME
-CHOICES_PATH = Path("~/.captain-claw").expanduser() / CHOICES_FILENAME
+from captain_claw import serving as _serving
+
+# The switch is the template's while serving (serving.py); the choices file
+# is this process's own cache of the deck's list, so it stays in HOME.
+SWITCH_PATH = _serving.agent_path(SWITCH_FILENAME)
+CHOICES_PATH = _serving.home_path(CHOICES_FILENAME)
 PRESETS_FILE = Path(__file__).resolve().parent.parent / "instructions" / "tier_presets.json"
 
 # How often the admin's list is asked for again (at most; turns schedule it).

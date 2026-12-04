@@ -65,7 +65,7 @@ import { PaymentsPage, paymentIdFromPath, purchaseIdFromPath } from './pages/Pay
 import { PublicBeingPage } from './pages/PublicBeingPage'
 import { AgentStorePanel } from './components/store/AgentStorePanel'
 import { useUIStore, startInConsoleUnlessChosen, beginLayoutHydrate } from './stores/uiStore'
-import { useConsoleStore, syncConsoleFromUrl, dropConsoleRequest, selectConsoleAdmin, openConsole, startDesktop, consoleHome, pageFromPath } from './stores/consoleStore'
+import { useConsoleStore, syncConsoleFromUrl, dropConsoleRequest, selectConsoleAdmin, selectConsoleOpen, openConsole, startDesktop, consoleHome, pageFromPath } from './stores/consoleStore'
 import { isAppShell, isKioskOnly, reportAndroidSession, reportAndroidSignedOut } from './services/desktopShell'
 import { useAgentStore } from './stores/agentStore'
 import { useAuthStore, selectKioskLocked, awaitAuthStatus, refreshAccessToken, reloadAfterSessionEnd, DEFAULT_INSTANCE_NAME, DEFAULT_LOGO } from './stores/authStore'
@@ -189,20 +189,23 @@ function AppContent() {
   // browser tab without ?app=classic (isKioskOnly), an admin is always in the
   // console or, by its Admin | User switch, the users' kiosk (kioskView — part
   // of kioskLocked); anyone else gets the kiosk. In a ?app=classic tab anyone
-  // else gets the usual layout.
+  // else gets the usual layout. A serving deck has only the console: its
+  // admins and its served agents' managers (selectConsoleOpen) are always there.
   const consoleAdmin = useAuthStore(selectConsoleAdmin)
+  const consoleOpen = useAuthStore(selectConsoleOpen)
+  const serving = useAuthStore((s) => s.serving)
   const kioskView = useAuthStore((s) => s.kioskView)
   const consoleRequested = useConsoleStore((s) => s.requested)
   const adminSignedIn = useAuthStore((s) => s.adminStartPending)
   // A followed Taskboard link (see below) wins over an admin's default console.
   const [boardVisit] = useState(() => !isKioskOnly() && hasTaskboardLink())
-  const inConsole = consoleAdmin && (isKioskOnly() || consoleRequested
+  const inConsole = consoleOpen && (serving || isKioskOnly() || consoleRequested
     || ((layoutMode === 'console' || adminSignedIn) && !PAYMENTS_LINK && !boardVisit))
   useEffect(() => {
     window.addEventListener('popstate', syncConsoleFromUrl)
     return () => window.removeEventListener('popstate', syncConsoleFromUrl)
   }, [])
-  useEffect(() => { if (!consoleAdmin) dropConsoleRequest() }, [consoleAdmin])
+  useEffect(() => { if (!consoleOpen) dropConsoleRequest() }, [consoleOpen])
   // The kiosk has no address of its own: a console page's (a link took an
   // admin from the console to the kiosk for a visit) would bring the console
   // back on a reload.
@@ -310,8 +313,10 @@ function AppContent() {
 
   // Persistent notifications (shares, finished runs) — poll the bell backend.
   useEffect(() => {
-    const { authEnabled, isAuthenticated } = useAuthStore.getState()
+    const { authEnabled, isAuthenticated, serving } = useAuthStore.getState()
     if (authEnabled && !isAuthenticated) return  // wait until logged in
+    // A serving deck's wall refuses the bell and the Line (its Lessons entry counts instead).
+    if (serving) return
     // The Line's badge rides along.
     const poll = () => { hydrateNotifications(); void useLineStore.getState().refresh() }
     poll()
@@ -723,6 +728,9 @@ function App() {
   const mustChangePassword = useAuthStore((s) => s.user?.must_change_password === true)
   const instanceName = useAuthStore((s) => s.branding.name)
   const instanceLogo = useAuthStore((s) => s.branding.logo)
+  // A serving deck: only the console, none of the deck-wide helpers below,
+  // whose routes its wall refuses (they'd ask again and again).
+  const serving = useAuthStore((s) => s.serving)
   const [authChecked, setAuthChecked] = useState(false)
   const [fdUnreachable, setFdUnreachable] = useState(false)
   // An invitation link (<deck>/invite#<token>): choose a password, get an account.
@@ -831,10 +839,14 @@ function App() {
   return (
     <>
       <AppContent />
-      <DeckUpdateNotice />
-      <BrowserPairDialog />
-      <LessonInboxHost />
-      <TaskDeepLink />
+      {!serving && (
+        <>
+          <DeckUpdateNotice />
+          <BrowserPairDialog />
+          <LessonInboxHost />
+          <TaskDeepLink />
+        </>
+      )}
     </>
   )
 }

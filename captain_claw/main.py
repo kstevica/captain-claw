@@ -143,6 +143,18 @@ def main(
         if parsed.version:
             version()
             return
+        # Serving a closed agent (serving.py): the web server only, set up
+        # before anything loads the config.
+        from captain_claw import serving
+
+        try:
+            serving.enter()
+        except serving.ServingNotReady as exc:
+            print(f"Not starting: {exc}", file=sys.stderr)
+            sys.exit(2)
+        if serving.active() and getattr(parsed, "subcommand", None):
+            print("Not available while serving an agent.", file=sys.stderr)
+            sys.exit(2)
         # Handle orchestrate subcommand before regular startup.
         if getattr(parsed, "subcommand", None) == "orchestrate":
             if verbose:
@@ -200,12 +212,20 @@ def main(
 
     set_system_log_sink(None)
 
+    from captain_claw import serving
+
+    try:
+        serving.enter()  # serving: before anything loads the config
+    except serving.ServingNotReady as exc:
+        print(f"Not starting: {exc}", file=sys.stderr)
+        sys.exit(2)
+
     # Configure logging first
     if verbose:
         os.environ["CLAW_LOGGING__LEVEL"] = "DEBUG"
     configure_logging()
 
-    if should_run_onboarding(
+    if not serving.active() and should_run_onboarding(
         force=onboarding,
         config_path=(config or None),
     ):
@@ -225,8 +245,8 @@ def main(
             print(f"Error: {e}")
             sys.exit(1)
 
-    # Load configuration
-    if config:
+    # Load configuration (serving: always the template's — Config.load)
+    if config and not serving.active():
         try:
             cfg = Config.from_yaml(Path(config))
         except Exception as e:
@@ -248,6 +268,11 @@ def main(
         cfg.web.public_run = public_run
     if old_man:
         cfg.old_man.enabled = True
+    # Serving: pinned again, so no flag above undoes it (data under HOME,
+    # web only, nothing reaching anyone else).
+    serving.apply_config(cfg)
+    if serving.active():
+        tui = False
 
     # Set global config
     set_config(cfg)

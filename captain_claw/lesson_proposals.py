@@ -21,6 +21,17 @@ Only under Flight Deck (which keeps the lessons), only for the owner's own
 turns (the caller skips members, public chats, automations, exams and
 private turns), one draft at a time, a cooldown between drafts and a daily
 cap (``lesson_proposals`` in the config).
+
+While serving (plan §6.7) the person writing is one of the agent's users,
+and a lesson would reach every user, so it goes to the agent's manager
+(``POST /fd/serving/lessons/propose``) — only when the template turns it on,
+never from an exchange that used more than the web, the template's
+documents or asking the user, or carried files (``serving.lesson_turn_clean``).
+Its own prompt drops what holds for this user alone; a draft with an email
+address, a phone or other long number, or a web address is dropped too
+(``serving.personal_details``). The manager gets the lesson and the user's
+words it came from (those details masked), nothing else: not the whole
+message, not the answer, not the session.
 """
 
 from __future__ import annotations
@@ -41,6 +52,8 @@ log = get_logger(__name__)
 
 PROPOSE_PATH = "/fd/lesson-proposals/agent"
 PROMPT = "lesson_proposal_prompt.md"
+SERVING_PROPOSE_PATH = "/fd/serving/lessons/propose"
+SERVING_PROMPT = "serving_lesson_proposal_prompt.md"
 KINDS = ("rule", "ask_first", "fact")
 TEXT_MAX = 400
 QUOTE_MAX = 200
@@ -120,6 +133,36 @@ def exchange(messages: list[dict[str, Any]]) -> tuple[str, str, str]:
     return before, said, after
 
 
+def person_turn(automation: Any) -> bool:
+    """Whether a turn is a person's own words, as far as its automation
+    marker says: none — or, while serving, the agent link's, the only way a
+    served user ever arrives (what they teach then goes to the manager)."""
+    if automation is None:
+        return True
+    from captain_claw import serving
+
+    return serving.active() and getattr(automation, "kind", "") == "link"
+
+
+def exchange_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Everything :func:`exchange` reads from, with what happened between:
+    from the person's message the earlier answer replied to (or their last
+    message, when there is no earlier answer) through the end — tool calls
+    and code's notes included. What a check on the exchange looks at."""
+    def person(i: int) -> bool:
+        return messages[i].get("role") == "user" and not _code_made(messages[i])
+
+    user_at = next((i for i in range(len(messages) - 1, -1, -1) if person(i)), -1)
+    if user_at < 0:
+        return []
+    before_at = next((i for i in range(user_at - 1, -1, -1)
+                      if messages[i].get("role") == "assistant" and _content(messages[i])), -1)
+    if before_at < 0:
+        return messages[user_at:]
+    start = next((i for i in range(before_at - 1, -1, -1) if person(i)), 0)
+    return messages[start:]
+
+
 def parse(raw: str) -> dict[str, Any] | None:
     """The model's lesson, cleaned — None when it teaches nothing or can't be read."""
     text = str(raw or "").strip()
@@ -177,11 +220,11 @@ def _near_lessons(said: str) -> list[str]:
         return []
 
 
-def build_prompt(before: str, said: str, after: str, near: list[str]) -> str:
+def build_prompt(before: str, said: str, after: str, near: list[str], *, who: str = "owner") -> str:
     parts = []
     if before:
-        parts.append(f"## The agent's answer the owner wrote after\n{before[:REPLY_MAX]}")
-    parts.append(f"## What the owner wrote\n{said}")
+        parts.append(f"## The agent's answer the {who} wrote after\n{before[:REPLY_MAX]}")
+    parts.append(f"## What the {who} wrote\n{said}")
     if after:
         parts.append(f"## How the agent answered that\n{after[:1500]}")
     parts.append("## Lessons the agent already has that bear on this\n"
@@ -189,12 +232,12 @@ def build_prompt(before: str, said: str, after: str, near: list[str]) -> str:
     return "\n\n".join(parts)
 
 
-async def _send(proposal: dict[str, Any]) -> bool:
+async def _send(proposal: dict[str, Any], path: str = PROPOSE_PATH) -> bool:
     from captain_claw.fd_client import FDClient
 
     client = FDClient(timeout=10.0)
     try:
-        resp = await client.post(PROPOSE_PATH, json=proposal)
+        resp = await client.post(path, json=proposal)
         if resp.status_code != 200:
             log.debug("Lesson proposal refused", status=resp.status_code)
             return False
@@ -213,20 +256,32 @@ async def maybe_propose_lesson(agent: Agent, *, channel: str = "") -> dict[str, 
     try:
         from captain_claw.config import get_config
 
+        from captain_claw import serving
+
         cfg = get_config().lesson_proposals
+        serving_mode = serving.active()
+        if not serving.job_allowed("lesson_proposal"):
+            return None
         if not cfg.enabled or getattr(agent, _ATTR_RUNNING, False) or not getattr(agent, "session", None):
             return None
-        before, said, after = exchange(list(agent.session.messages))
+        messages = list(agent.session.messages)
+        before, said, after = exchange(messages)
         if not has_cue(said) or not _within_limits(agent, cfg) or not _flight_deck_ready():
+            return None
+        if serving_mode and not serving.lesson_turn_clean(exchange_messages(messages)):
+            log.info("No lesson drafted: the exchange touched the user's own things")
             return None
         setattr(agent, _ATTR_RUNNING, True)
         try:
             _count(agent)
             from captain_claw.llm import Message
 
+            prompt = build_prompt(before, said, after, _near_lessons(said),
+                                  who="user" if serving_mode else "owner")
             response = await agent._complete_with_guards(
-                messages=[Message(role="system", content=agent.instructions.load(PROMPT)),
-                          Message(role="user", content=build_prompt(before, said, after, _near_lessons(said)))],
+                messages=[Message(role="system",
+                                  content=agent.instructions.load(SERVING_PROMPT if serving_mode else PROMPT)),
+                          Message(role="user", content=prompt)],
                 tools=None,
                 interaction_label="lesson_proposal",
                 max_tokens=400,
@@ -234,6 +289,16 @@ async def maybe_propose_lesson(agent: Agent, *, channel: str = "") -> dict[str, 
             lesson = parse(getattr(response, "content", "") or "")
             if lesson is None:
                 return None
+            if serving_mode:
+                found = serving.personal_details(lesson["text"])
+                if found:
+                    log.info("No lesson proposed: the draft held personal details", found=found)
+                    return None
+                proposal = {**lesson, "quote": serving.mask_personal(lesson["quote"])}
+                if not await _send(proposal, SERVING_PROPOSE_PATH):
+                    return None
+                log.info("Lesson proposed to the manager", kind=lesson["kind"], always=lesson["always"])
+                return proposal
             proposal = {**lesson, "said": said, "reply": before[:REPLY_MAX], "channel": str(channel or "")[:20],
                         "session_id": str(getattr(agent.session, "id", "") or "")}
             if not await _send(proposal):

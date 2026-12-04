@@ -359,7 +359,7 @@ async def stage_library(root: Path, file_id: str, user: dict) -> tuple[dict | No
     """A File library file — only ever one of *user*'s own agents' — read in
     full and staged, or None and what to tell the person."""
     try:
-        row, agents = file_library._owned_row(str(file_id or ""), user)
+        row, agents = await file_library._owned_row(str(file_id or ""), user)
         path = file_library._resolve_path(row)
     except HTTPException:
         row, path = None, None

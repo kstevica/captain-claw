@@ -15,8 +15,10 @@ import { isManagedProcess } from '../utils/managedAgents'
 // away, and Back / Forward move between pages.
 
 export type ConsolePage = 'overview' | 'models' | 'archetypes' | 'connections' | 'network' | 'users' | 'activity' | 'usage' | 'audit' | 'updates' | 'settings'
+  // A serving deck's own (serving_lessons.py, serving_releases.py).
+  | 'lessons' | 'releases'
 
-export const CONSOLE_PAGES: ConsolePage[] = ['overview', 'models', 'archetypes', 'connections', 'network', 'users', 'activity', 'usage', 'audit', 'updates', 'settings']
+export const CONSOLE_PAGES: ConsolePage[] = ['overview', 'models', 'archetypes', 'connections', 'network', 'users', 'activity', 'usage', 'audit', 'updates', 'settings', 'lessons', 'releases']
 
 export const CONSOLE_PATH = '/console'
 
@@ -91,6 +93,13 @@ export function selectConsoleAdmin(s: ReturnType<typeof useAuthStore.getState>):
   return s.authEnabled === false || (s.authEnabled === true && s.user?.role === 'admin')
 }
 
+/** Who gets the console: an admin (selectConsoleAdmin), or on a serving deck
+ *  anyone signed in — a served agent's manager is no admin there, and the
+ *  console's Lessons page is their way to review what users taught it. */
+export function selectConsoleOpen(s: ReturnType<typeof useAuthStore.getState>): boolean {
+  return selectConsoleAdmin(s) || (s.serving && s.authEnabled === true && !!s.user)
+}
+
 /** Open the Admin console (admins only — App falls back to the usual layout otherwise). */
 export function openConsole(page?: ConsolePage, intent?: ConsoleIntent) {
   useConsoleStore.setState({ requested: true })
@@ -114,6 +123,8 @@ const LAUNCHED_KEY = 'fd:desktop-launched'
 
 /** The page an admin with nothing set up should land on: Models, until a tier set exists. */
 export function consoleHome(): ConsolePage {
+  // A serving deck has no models or overview to set up: its releases.
+  if (useAuthStore.getState().serving) return 'releases'
   return hasTierSets() ? 'overview' : 'models'
 }
 
@@ -244,7 +255,8 @@ export function dropConsoleRequest() {
 function syncBrowserKioskView() {
   if (isAppShell() || !isKioskOnly()) return
   const auth = useAuthStore.getState()
-  const kiosk = selectConsoleAdmin(auth)
+  // A serving deck has no kiosk (selectKioskLocked).
+  const kiosk = !auth.serving && selectConsoleAdmin(auth)
     // A deck without sign-in kept to the kiosk (--simple-chat) holds everyone
     // there, with no way to the console.
     && !(auth.authEnabled === false && auth.simpleChatOnly)

@@ -186,6 +186,30 @@ def mask_params(arguments: dict[str, Any] | None) -> dict[str, Any]:
     return mask_tree({k: v for k, v in arguments.items() if not str(k).startswith("_")})
 
 
+def shape_params(arguments: dict[str, Any] | None) -> dict[str, Any]:
+    """A served user's call (serving.py): its action and each argument's
+    shape — a length, a count or a number — never what the user wrote. The
+    register is read by the deck's admins, who are not the user."""
+    if not isinstance(arguments, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for key, value in list(arguments.items())[:_MAX_ITEMS]:
+        key = str(key)[:64]
+        if key.startswith("_"):
+            continue
+        if key == "action" and isinstance(value, str):
+            out[key] = value.strip().lower()[:64]
+        elif value is None or isinstance(value, (bool, int, float)):
+            out[key] = value
+        elif isinstance(value, str):
+            out[key] = f"<{len(value)} chars>"
+        elif isinstance(value, (list, tuple, set, frozenset, dict)):
+            out[key] = f"<{len(value)} items>"
+        else:
+            out[key] = "<redacted>"
+    return out
+
+
 def mask_tree(params: dict[str, Any] | None) -> dict[str, Any]:
     """*params* with secrets masked, long values cut and the whole capped at
     16 KB. Idempotent: Flight Deck runs it again on what an agent sends."""
@@ -537,7 +561,10 @@ def start(name: str, arguments: dict[str, Any] | None, *, session_id: str | None
         action = args.get("action")
         handle = Handle(_BOOT, _next_seq(), time.monotonic(), tool=str(name or ""),
                         action=action.strip().lower() if isinstance(action, str) else "", turn=turn)
-        body = {"tool": str(name or "")[:128], "params": mask_params(args),
+        from captain_claw import serving
+
+        params = shape_params(args) if serving.active() else mask_params(args)
+        body = {"tool": str(name or "")[:128], "params": params,
                 "session_id": str(session_id or "")[:128], **_call_context(args, member),
                 "turn_id": turn.turn_id if turn is not None else ""}
         spool.add(handle.boot, handle.seq, now, body)
@@ -577,8 +604,14 @@ def finish(handle: Handle | None, outcome: str, reason: str = "", result: Any = 
             handle.turn.failed_tool_calls += 1
         refs = result_refs(handle.tool, handle.action, result) if outcome == "ok" and result is not None else {}
         duration_ms = int(max(0.0, time.monotonic() - handle.t0) * 1000)
-        spool.end(handle.boot, handle.seq, outcome, mask_text(str(reason or ""))[:_MAX_REASON],
-                  duration_ms, time.time(), refs)
+        why = mask_text(str(reason or ""))[:_MAX_REASON]
+        from captain_claw import serving
+
+        if serving.active() and why:
+            from captain_claw import log_redact
+
+            why = log_redact.masked(why)   # a served user's emails, numbers, links
+        spool.end(handle.boot, handle.seq, outcome, why, duration_ms, time.time(), refs)
         _ensure_shipper()
     except Exception as exc:
         log.warning("Tool call end not recorded", error=str(exc))

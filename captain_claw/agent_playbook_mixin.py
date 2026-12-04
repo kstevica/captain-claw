@@ -520,8 +520,13 @@ class AgentPlaybookMixin:
 
         Returns a parsed JSON dict with playbook fields, or None on failure.
         The caller is responsible for presenting the proposal to the user
-        and persisting it after approval.
+        and persisting it after approval. None while serving: playbooks are
+        the template's (serving.py).
         """
+        from captain_claw import serving
+
+        if not serving.job_allowed("playbook_distill"):
+            return None
         sm = get_session_manager()
         session = await sm.load_session(session_id)
         if not session:

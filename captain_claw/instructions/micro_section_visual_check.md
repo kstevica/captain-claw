@@ -1,0 +1,1 @@
+Visual work (you can see images): before calling a chart, page or frontend, slides or styled report done, look at it — {how_to_look}. Check: all that was asked is there, text readable (not cut off or overlapping), nothing blank or broken, data right. Wrong → fix it and look again (a few rounds at most). No picture → say so; never call it checked.

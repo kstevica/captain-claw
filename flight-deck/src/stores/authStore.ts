@@ -69,6 +69,10 @@ export interface AuthStore {
   // Google and Microsoft connect — through the system browser. See
   // selectConnectionsAvailable.
   desktopDeck: boolean
+  // A serving deck (/fd/auth/status serving): one closed agent per outside
+  // user. Its wall refuses the kiosk's routes, so everyone signed in gets the
+  // console's serving pages instead (selectConsoleOpen, selectKioskLocked).
+  serving: boolean
 
   setAuth: (user: User, token: string) => void
   clearAuth: () => void
@@ -104,6 +108,7 @@ export const useAuthStore = create<AuthStore>((set) => ({
   adminStartPending: false,
   kioskView: readKioskView(),
   desktopDeck: false,
+  serving: false,
 
   setAuth: (user, token) => set({ user, token, isAuthenticated: true }),
   clearAuth: () => set({ user: null, token: '', isAuthenticated: false }),
@@ -150,6 +155,8 @@ export const selectConnectionsAvailable = (s: AuthStore): boolean =>
  * session refreshes.
  */
 export const selectKioskLocked = (s: AuthStore): boolean =>
+  // A serving deck has no kiosk: its wall refuses the kiosk's routes.
+  !s.serving && (
   // The desktop admin's own view — never whoever signs in after them.
   (s.kioskView && (s.authEnabled === false || s.user?.role === 'admin'))
   || (s.authEnabled === false
@@ -157,7 +164,7 @@ export const selectKioskLocked = (s: AuthStore): boolean =>
     ? s.simpleChatOnly && !isAppShell()
     // The apps, and a browser tab without ?app=classic, have no full Flight
     // Deck: anyone but an admin gets the kiosk.
-    : s.user?.role !== 'admin' && (s.user?.kiosk === true || isKioskOnly()))
+    : s.user?.role !== 'admin' && (s.user?.kiosk === true || isKioskOnly())))
 
 // ── Auth API calls ──
 
@@ -179,6 +186,7 @@ export async function checkAuthStatus(): Promise<boolean> {
   if (data.internal_fd_url) useAuthStore.getState().setInternalFdUrl(data.internal_fd_url)
   useAuthStore.getState().setSimpleChatOnly(data.simple_chat_only === true)
   useAuthStore.getState().setDesktopDeck(data.desktop_deck === true)
+  useAuthStore.setState({ serving: data.serving === true })
   // A deck that predates the waitlist sends neither flag: keep "register".
   if (typeof data.registration_open === 'boolean') {
     useAuthStore.getState().setSignUp({

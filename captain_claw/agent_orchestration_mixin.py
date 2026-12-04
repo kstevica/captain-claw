@@ -1942,6 +1942,8 @@ class AgentOrchestrationMixin:
         # Reset blind-rewrite tracker — a full write in a PREVIOUS turn must
         # not block a rewrite the user explicitly asked for in this turn.
         self._blind_write_paths: set[str] = set()
+        # The "look at the page you wrote" note goes once per turn.
+        self._visual_check_noted: bool = False
         # Reset the per-turn Jev block reviews (jev_block_review): how many
         # ran, and the calls Jev already let repeat once.
         self._jev_block_reviews: int = 0

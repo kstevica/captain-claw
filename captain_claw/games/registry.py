@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from captain_claw import serving as _serving
 from captain_claw.games.demo_world import DEMO_WORLDS
 from captain_claw.games.engine import order_intents, resolve
 from captain_claw.games.intent import Intent
@@ -30,7 +31,7 @@ from captain_claw.logging import get_logger
 log = get_logger(__name__)
 
 
-GAMES_DIR: Path = Path.home() / ".captain-claw" / "games"
+GAMES_DIR: Path = _serving.home_path("games")  # type: ignore[assignment]
 
 
 def set_games_dir(path: Path) -> None:

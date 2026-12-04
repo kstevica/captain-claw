@@ -52,6 +52,8 @@ from captain_claw.flight_deck import deck_update
 from captain_claw.flight_deck import proc_compat
 from captain_claw.flight_deck import origin_guard
 from captain_claw.flight_deck import path_guard
+from captain_claw.flight_deck import serving_deck  # pins a serving deck's switches (apply_env)
+from captain_claw.flight_deck import serving_forker
 from captain_claw.flight_deck import agent_ws_quiet
 from captain_claw.flight_deck import docker_probe
 from captain_claw.flight_deck import tenant_profile
@@ -157,10 +159,15 @@ class _RedactQueryTokenFilter(logging.Filter):
     download token — replayable by anyone who reads FD's log."""
 
     _TOKEN_PARAM = re.compile(r"([?&](?:fd_token|token|t)=)[^&#\s\"']*", re.IGNORECASE)
+    # And the link paths that name one: a one-time connect link's token, a
+    # served user's id (the business's own), a file sent over a link.
+    _LINK_SEGMENT = re.compile(r"(/link/(?:connect|users|files)/)[^/?#\s\"']+")
 
     @classmethod
     def redact(cls, value):
-        return cls._TOKEN_PARAM.sub("\\1…", value) if isinstance(value, str) else value
+        if not isinstance(value, str):
+            return value
+        return cls._LINK_SEGMENT.sub("\\1…", cls._TOKEN_PARAM.sub("\\1…", value))
 
     def filter(self, record: logging.LogRecord) -> bool:
         record.msg = self.redact(record.msg)
@@ -777,7 +784,8 @@ async def _guard_deck_keys() -> None:
 
 
 def _withhold_deck_keys(environment: dict[str, str], base: dict[str, str], *,
-                        agent_dir: Path, owner_id: str) -> None:
+                        agent_dir: Path, owner_id: str,
+                        model: dict | None = None, own: dict | None = None) -> None:
     """Take Flight Deck's own provider keys, inherited through ``base``, back
     out of a non-admin's process agent wherever it would send them on to an
     endpoint they don't go to (`_deck_key_may_go`): its model, an allowed
@@ -788,8 +796,12 @@ def _withhold_deck_keys(environment: dict[str, str], base: dict[str, str], *,
         return
     from captain_claw.config import Config
 
-    own = Config._read_dotenv_file(agent_dir / ".env")
-    model = (_agent_config_model(agent_dir.name) or ({}, {}))[0]
+    # A served user's process (serving_deck) passes its template's model and
+    # no .env of its own; any other agent's come from its folder.
+    if own is None:
+        own = Config._read_dotenv_file(agent_dir / ".env")
+    if model is None:
+        model = (_agent_config_model(agent_dir.name) or ({}, {}))[0]
     for provider, endpoint in _agent_key_routes(model, {**environment, **own}):
         if _deck_key_may_go(provider, endpoint):
             continue
@@ -800,8 +812,218 @@ def _withhold_deck_keys(environment: dict[str, str], base: dict[str, str], *,
                          agent=agent_dir.name, key=name, endpoint=_endpoint_label(provider, endpoint))
 
 
+def _serving_model_urls(model: dict, environment: dict[str, str]) -> list[str]:
+    """Every endpoint a served user's model calls may go to: its template's
+    model and allowed models, and what its environment names for their
+    providers (`_PROVIDER_BASE_ENV`)."""
+    allowed = model.get("allowed")
+    entries = [model, *(e for e in (allowed if isinstance(allowed, list) else []) if isinstance(e, dict))]
+    urls = [str(e.get("base_url") or "") for e in entries]
+    for e in entries:
+        provider = str(e.get("provider") or "").strip().lower()
+        urls += [environment.get(n, "") for n in _PROVIDER_BASE_ENV.get(provider, ())]
+    return [u for u in urls if u.strip()]
+
+
+def _serving_protected() -> list[Path]:
+    """What a served user's sandbox never grants, nor any folder holding it:
+    the deck's data folder, its data key and agent secret, and its .env."""
+    from captain_claw.flight_deck import agent_secret, fd_crypto
+
+    paths = [DATA_DIR, fd_crypto.key_path(), agent_secret._secret_path()]
+    paths += [p for p in (Path.cwd() / ".env", Path(__file__).resolve().parents[2] / ".env") if p.exists()]
+    return paths
+
+
+def _serving_sandbox(program: list[str], *, home: Path, template: Path, port: int, model: dict,
+                     environment: dict[str, str], lessons: Path | None = None) -> list[str] | None:
+    """The launcher's flags for a served user's sandbox (serving_deck.sandbox_flags),
+    *program* the one it runs, or None when this host can't give one: then
+    the process doesn't start."""
+    from captain_claw.flight_deck import external_tools
+
+    info = external_tools.sandbox_info()
+    if not serving_deck.sandbox_ready(info):
+        log.error("A served user's process runs only in the OS sandbox, and this host has none (it needs Linux "
+                  "with Landlock ABI 4+, on x86_64 or aarch64). FD_SERVING_SANDBOX=off runs it without one: "
+                  "only on a deck for development.", host=info)
+        return None
+    connect = [*serving_deck.endpoint_ports([environment.get("FD_URL", "")]), *serving_deck.WEB_PORTS,
+               *serving_deck.endpoint_ports(_serving_model_urls(model, environment)),
+               *serving_deck.extra_ports()]
+    return serving_deck.sandbox_flags(serving_deck.program_binary(program[0]), home=home, template=template,
+                                      web_port=port, connect=connect, protected=_serving_protected(),
+                                      lessons=lessons)
+
+
+def _move_to_release(slug: str, entry: dict, target: str) -> None:
+    """Record that a served user's process now runs *target* — in the
+    registry at once, since the callers save back only the fields a start
+    sets (its pid, its flags)."""
+    log.info("A served user's process moves to its agent's current version",
+             slug=slug, was=str(entry.get("template") or ""), now=target)
+    entry["template"] = target
+    registry = _load_process_registry()
+    if serving_deck.is_serving_entry(registry.get(slug)):
+        registry[slug]["template"] = target
+        _save_process_registry(registry)
+
+
+def _start_serving_process(slug: str, entry: dict) -> bool:
+    """Start a served user's process (serving_deck.py): its agent from the
+    read-only template — the agent's current version, which it is moved to
+    when that changed (P7) — everything of the user's in
+    their home (HOME), and ``owner`` = the user, so the deck's credential
+    routes answer for them alone. It runs in the OS sandbox, with an
+    allowlist of the deck's environment (P4). Only on a serving deck."""
+    from captain_claw.vfs import path_within
+
+    if not serving_deck.active():
+        log.warning("A served user's process is only started on a serving deck", slug=slug)
+        return False
+    # The agent's current version (P7): a release promoted — or rolled back
+    # to — reaches each user as their process next starts.
+    target = serving_deck.release_target(DATA_DIR, entry)
+    if target and target != entry.get("template"):
+        _move_to_release(slug, entry, target)
+    template = serving_deck.template_folder(DATA_DIR, str(entry.get("template") or ""))
+    home = Path(str((entry.get("serving") or {}).get("home") or "")).expanduser()
+    owner = str(entry.get("owner") or "")
+    homes = serving_deck.homes_dir(DATA_DIR).resolve()
+    if (template is None or not template.is_dir() or not owner or not home.is_dir()
+            or not path_within(home.resolve(), homes) or home.resolve() == homes):
+        log.error("A served user's process can't start: template or home missing", slug=slug)
+        return False
+    home = home.resolve()
+    # The lessons its manager approves (P6) — there before it starts, so its
+    # sandbox can grant the folder.
+    lessons = serving_deck.lessons_dir(DATA_DIR, template.parent.name)
+    lessons.mkdir(parents=True, exist_ok=True)
+
+    base_env = _agent_base_env()
+    model = (_config_model_at((template / "config.yaml",
+                               template / ".captain-claw" / "config.yaml")) or ({}, {}))[0]
+    # An allowlist of the deck's environment (serving_deck.process_env): the
+    # keys and endpoints of its template's model, never the deck's own secrets
+    # nor its agent settings (the template is the agent).
+    providers = {provider for provider, _endpoint in _agent_key_routes(model, base_env)}
+    keep = {name for provider in providers
+            for name in (*_provider_key_env_names(provider), *_PROVIDER_BASE_ENV.get(provider, ()))}
+    environment = serving_deck.process_env(base_env, keep)
+    environment["HOME"] = str(home)
+    tmp = home / serving_deck.TMP_DIR
+    tmp.mkdir(exist_ok=True)
+    environment["TMPDIR"] = str(tmp)
+    _pin_windows_home(environment)
+    environment["CLAW_TEMPLATE_DIR"] = str(template)
+    environment["CLAW_WEB__AUTH_TOKEN"] = str(entry.get("web_auth") or "")
+    environment["FD_AGENT_SLUG"] = slug
+    _pin_fd_url(environment)
+    environment["FD_OWNER_ID"] = owner
+    # From the environment: the agent_secret file is in the deck's folder, out
+    # of the sandbox's reach.
+    from captain_claw.flight_deck.agent_secret import get_or_create_agent_secret
+
+    environment["FD_AGENT_SHARED_SECRET"] = get_or_create_agent_secret()
+    # serving.py holds its files to the home whatever these say; set for
+    # anything on the deck side that reads them.
+    environment["CLAW_CONFINE"] = "user"
+    environment["CLAW_CONFINE_HOME"] = str(home)
+    environment["CLAW_CONFINE_WORKSPACE"] = str(home / "workspace")
+    _pin_key_source(environment, False)
+    _withhold_deck_keys(environment, base_env, agent_dir=home, owner_id=owner, model=model, own={})
+
+    port = int(entry.get("web_port") or 0)
+    program = [_resolve_cc_web_bin(), "--port", str(port)]
+    flags: list[str] | None = None
+    if serving_deck.sandbox_wanted():
+        flags = _serving_sandbox(program, home=home, template=template, port=port, model=model,
+                                 environment=environment, lessons=lessons)
+        if flags is None:
+            return False
+        program = serving_deck.launcher_command(program, flags)
+    else:
+        log.warning("A served user's process runs without the OS sandbox (FD_SERVING_SANDBOX=off)", slug=slug)
+
+    # Its log is the deck's, not the user's: never in their home.
+    log_dir = DATA_DIR / "serving-logs" / slug
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = _rotated_process_log(log_dir)
+    # Forked from the deck's parent (P9), on Linux once it is ready: the same
+    # environment, sandbox, folder and log. Else a plain process.
+    if serving_forker.wanted():
+        pid = serving_forker.start_user(env=environment, home=home, log_file=log_file, port=port, sandbox=flags)
+        if pid:
+            _processes.pop(slug, None)   # no handle of ours: tracked by pid
+            entry["pid"] = pid
+            return True
+        serving_forker.warm(DATA_DIR, serving_deck.basic_env(_agent_base_env()))
+    try:
+        with open(log_file, "a", encoding="utf-8") as log_fh:
+            proc = subprocess.Popen(
+                program,
+                cwd=str(home),
+                env=environment,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                creationflags=proc_compat.NO_WINDOW,
+                start_new_session=True,
+            )
+        _processes[slug] = proc
+        entry["pid"] = proc.pid
+        return True
+    except Exception as exc:
+        log.error("Failed to start a served user's process", slug=slug, error=str(exc))
+        return False
+
+
+async def register_serving_process(*, key: str, agent: str, version: str, user_id: str,
+                                   manager_id: str, home: Path) -> str:
+    """Record a served user's process (serving_deck.registry_entry), stopped
+    until something starts it: its own port and web_auth, ``owner`` = the
+    user. Its slug; an existing entry is kept as it is."""
+    slug = serving_deck.slug_for(key)
+    async with _get_spawn_lock():
+        registry = _load_process_registry()
+        if slug in registry:
+            return slug
+        held = {str(e.get("web_auth") or "") for e in registry.values() if isinstance(e, dict)}
+        token = secrets.token_urlsafe(32)
+        while token in held:
+            token = secrets.token_urlsafe(32)
+        port = _find_available_port(24080)
+        while _port_reserved(port, slug):
+            port = _find_available_port(port + 1)
+        registry[slug] = serving_deck.registry_entry(
+            slug=slug, agent=agent, version=version, user_id=user_id, manager_id=manager_id,
+            home=home, web_port=port, web_auth=token)
+        _save_process_registry(registry)
+    return slug
+
+
+def remove_serving_process(slug: str) -> bool:
+    """Stop a served user's process and drop its entry and log. Only ever a
+    served entry (serving_deck.is_serving_entry). True when one was there."""
+    entry = _load_process_registry().get(slug)
+    if not serving_deck.is_serving_entry(entry):
+        return False
+    if _process_is_alive(slug):
+        _do_stop_process(slug)
+    registry = _load_process_registry()
+    registry.pop(slug, None)
+    _save_process_registry(registry)
+    _processes.pop(slug, None)
+    shutil.rmtree(DATA_DIR / "serving-logs" / slug, ignore_errors=True)
+    return True
+
+
 def _start_registered_process(slug: str, entry: dict) -> bool:
     """Start a single process agent from its registry entry. Returns True on success."""
+    if serving_deck.is_serving_entry(entry):
+        return _start_serving_process(slug, entry)
+    if serving_deck.active():
+        log.warning("A serving deck runs only its users' processes", slug=slug)
+        return False
     agent_dir = DATA_DIR / slug
     if not agent_dir.is_dir():
         return False
@@ -1025,9 +1247,10 @@ async def _resolve_primary_owner(db) -> str:
         oldest_user = ""
         while True:
             # Never the row the no-sign-in local user stands for (it owns
-            # nothing once sign-in is on; callers fall back to it without).
+            # nothing once sign-in is on; callers fall back to it without),
+            # nor a served agent's user (serving_deck.py): a stranger.
             users = [u for u in await db.list_users(limit=page, offset=offset)
-                     if u.get("id") != _LOCAL_USER["id"]]
+                     if u.get("id") != _LOCAL_USER["id"] and not serving_deck.is_serving_user(u)]
             if users and not oldest_user:
                 oldest_user = str(users[-1].get("id", ""))
             admins = [u for u in users if u.get("role") == "admin"]
@@ -1105,7 +1328,18 @@ async def _start_botport_link(db: Any) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # A serving deck (serving_deck.py) holds strangers' accounts: never without
+    # sign-in. It runs only its users' processes: the blocks below marked
+    # "Not on a serving deck" are a normal deck's (its other loops are off
+    # through their own switches, serving_deck.apply_env).
+    _serving = serving_deck.active()
+    if _serving and not AUTH_ENABLED:
+        raise RuntimeError("FD_SERVING needs sign-in (FD_AUTH_ENABLED=true)")
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if _serving:
+        # The forking parent (P9) imports while the deck starts: users who
+        # come before it is ready get plain processes.
+        serving_forker.warm(DATA_DIR, serving_deck.basic_env(_agent_base_env()))
     deck_update.on_boot()
     deck_update.stop_agents = _stop_all_processes
     deck_update.start_agents = _reattach_processes
@@ -1139,6 +1373,8 @@ async def lifespan(app: FastAPI):
     async def _deferred_reattach():
         await asyncio.sleep(1.0)
         await _startup_team_keys_then_reattach()
+        if _serving:
+            return  # no agent setups or lessons files: a normal deck's agents
         # An agent setup's reads that were under way go on where they were — with their agents back.
         await agent_preset.resume_reads(delay=0)
         # Agents set up before lessons, or whose record changed while the deck was down: their lessons written.
@@ -1156,106 +1392,125 @@ async def lifespan(app: FastAPI):
     from captain_claw.flight_deck.mcp_routes import migrate_legacy_ownership
 
     await migrate_legacy_ownership(_fd_db)
-    # Bring every agent's owner-profile files in line with the DB (an auth-mode
-    # switch, edits made while FD was down) — in the background, best-effort.
-    app.state.tenant_profile_reconcile = asyncio.create_task(tenant_profile.reconcile(_fd_db))
-    # The same for every agent's Course files, then the review sweep: goals
-    # that came due are asked about on the Line; stale ones leave the prompts.
-    app.state.course_reconcile = asyncio.create_task(course_carrier.reconcile(_fd_db))
-    # …and every agent's family block (who made whom, its agent groups: family_carrier).
-    app.state.family_reconcile = asyncio.create_task(family_carrier.reconcile(_fd_db))
-    app.state.course_review_stop = asyncio.Event()
-    app.state.course_review_task = asyncio.create_task(
-        course_carrier.review_loop(_fd_db, app.state.course_review_stop))
-    # Shared-agent context packs: the same for the shared-context files (with
-    # sharing off it removes leftovers), then — sharing on — a reconcile loop
-    # for what FD only learns by polling (direct DB edits, removed agents).
-    app.state.context_packs_reconcile = asyncio.create_task(context_packs.reconcile(_fd_db))
-    if agent_sharing.sharing_active():
-        app.state.context_packs_stop = asyncio.Event()
-        app.state.context_packs_task = asyncio.create_task(
-            context_packs.reconcile_loop(_fd_db, app.state.context_packs_stop))
-        # PR C: once per deck, tell owners of shared process agents that
-        # members can now open those agents' saved/ folders and datastores.
-        app.state.shared_workspace_notice = asyncio.create_task(
-            shared_workspace.notify_owners_of_commons_once(_fd_db))
-        # PR D: once per deck, tell members of shared agents that the owner's
-        # agent can now look into their use of it.
-        from captain_claw.flight_deck import shared_usage as _shared_usage
+    # Google and Microsoft tokens stored before they were sealed (fd_crypto):
+    # sealed now, before anything reads them. A no-op once they all are.
+    from captain_claw.flight_deck import google_oauth_routes, microsoft_oauth_routes
 
-        app.state.shared_usage_notice = asyncio.create_task(
-            _shared_usage.notify_members_once(_fd_db))
+    for _service, _sealer in (("Google", google_oauth_routes.seal_plain_tokens),
+                              ("Microsoft", microsoft_oauth_routes.seal_plain_tokens)):
+        try:
+            if _count := await _sealer(_fd_db):
+                log.info("Sealed stored sign-in tokens", service=_service, rows=_count)
+        except Exception as exc:  # noqa: BLE001 — they still open as they are; the next write seals them
+            log.warning("Couldn't seal stored sign-in tokens", service=_service, error=type(exc).__name__)
+    # Not on a serving deck (serving_deck.py). These write into normal agents' folders.
+    if not _serving:
+        # Bring every agent's owner-profile files in line with the DB (an auth-mode
+        # switch, edits made while FD was down) — in the background, best-effort.
+        app.state.tenant_profile_reconcile = asyncio.create_task(tenant_profile.reconcile(_fd_db))
+        # The same for every agent's Course files, then the review sweep: goals
+        # that came due are asked about on the Line; stale ones leave the prompts.
+        app.state.course_reconcile = asyncio.create_task(course_carrier.reconcile(_fd_db))
+        # …and every agent's family block (who made whom, its agent groups: family_carrier).
+        app.state.family_reconcile = asyncio.create_task(family_carrier.reconcile(_fd_db))
+        app.state.course_review_stop = asyncio.Event()
+        app.state.course_review_task = asyncio.create_task(
+            course_carrier.review_loop(_fd_db, app.state.course_review_stop))
+        # Shared-agent context packs: the same for the shared-context files (with
+        # sharing off it removes leftovers), then — sharing on — a reconcile loop
+        # for what FD only learns by polling (direct DB edits, removed agents).
+        app.state.context_packs_reconcile = asyncio.create_task(context_packs.reconcile(_fd_db))
+        if agent_sharing.sharing_active():
+            app.state.context_packs_stop = asyncio.Event()
+            app.state.context_packs_task = asyncio.create_task(
+                context_packs.reconcile_loop(_fd_db, app.state.context_packs_stop))
+            # PR C: once per deck, tell owners of shared process agents that
+            # members can now open those agents' saved/ folders and datastores.
+            app.state.shared_workspace_notice = asyncio.create_task(
+                shared_workspace.notify_owners_of_commons_once(_fd_db))
+            # PR D: once per deck, tell members of shared agents that the owner's
+            # agent can now look into their use of it.
+            from captain_claw.flight_deck import shared_usage as _shared_usage
+
+            app.state.shared_usage_notice = asyncio.create_task(
+                _shared_usage.notify_members_once(_fd_db))
     if AUTH_ENABLED:
         app.state.fd_db = _fd_db
-        # Persist the owning user id into the project-local .env so the
-        # standalone main agent resolves the SAME VFS user as the dashboard
-        # (otherwise it falls back to "local" and its vfs:<project>/ files
-        # never show up in the panel, which reads under the logged-in UUID).
-        try:
-            _owner = await _resolve_primary_owner(_fd_db)
-            if _owner:
-                if _upsert_dotenv_var(Path(".env"), "CLAW_VFS_USER", _owner):
-                    print(f"Flight Deck: bound VFS to owner {_owner} (wrote CLAW_VFS_USER to .env)")
-                os.environ.setdefault("CLAW_VFS_USER", _owner)
-        except Exception as _vfs_exc:
-            print(f"Flight Deck: could not bind VFS owner: {_vfs_exc}")
+        # Not on a serving deck (serving_deck.py). Served processes have no VFS.
+        if not _serving:
+            # Persist the owning user id into the project-local .env so the
+            # standalone main agent resolves the SAME VFS user as the dashboard
+            # (otherwise it falls back to "local" and its vfs:<project>/ files
+            # never show up in the panel, which reads under the logged-in UUID).
+            try:
+                _owner = await _resolve_primary_owner(_fd_db)
+                if _owner:
+                    if _upsert_dotenv_var(Path(".env"), "CLAW_VFS_USER", _owner):
+                        print(f"Flight Deck: bound VFS to owner {_owner} (wrote CLAW_VFS_USER to .env)")
+                    os.environ.setdefault("CLAW_VFS_USER", _owner)
+            except Exception as _vfs_exc:
+                print(f"Flight Deck: could not bind VFS owner: {_vfs_exc}")
         # Load admin-configured plan limits from DB
         plan_limits_raw = await _fd_db.get_system_setting("fd:plan-limits")
         load_plan_limits_from_db_sync(plan_limits_raw)
-        # Initialize vast.ai GPU cloud integration.
-        from captain_claw.vastai.manager import VastAIManager
-        from captain_claw.flight_deck.vastai_routes import set_vastai_manager
-        from captain_claw.vastai.wake import register_manager as _register_vastai_wake
-        _vastai_mgr = VastAIManager(_fd_db)
-        await _vastai_mgr.initialize()
-        set_vastai_manager(_vastai_mgr)
-        _register_vastai_wake(_vastai_mgr)
-        app.state.vastai_manager = _vastai_mgr
-        # The deck's shared Telegram bot (Admin → Integrations): FD polls it and
-        # relays each user's chat to their agent. Inert until a token is set.
+        # Not on a serving deck (serving_deck.py).
+        if not _serving:
+            # Initialize vast.ai GPU cloud integration.
+            from captain_claw.vastai.manager import VastAIManager
+            from captain_claw.flight_deck.vastai_routes import set_vastai_manager
+            from captain_claw.vastai.wake import register_manager as _register_vastai_wake
+            _vastai_mgr = VastAIManager(_fd_db)
+            await _vastai_mgr.initialize()
+            set_vastai_manager(_vastai_mgr)
+            _register_vastai_wake(_vastai_mgr)
+            app.state.vastai_manager = _vastai_mgr
+            # The deck's shared Telegram bot (Admin → Integrations): FD polls it and
+            # relays each user's chat to their agent. Inert until a token is set.
+            try:
+                from captain_claw.flight_deck import telegram_shared as _tg_shared
+
+                await _tg_shared.start(_fd_db)
+            except Exception as _tg_exc:
+                print(f"Flight Deck: shared Telegram bot not started: {_tg_exc}")
+    # Not on a serving deck (serving_deck.py).
+    if not _serving:
+        # WhatsApp Web (Connections → WhatsApp Web): the service holding people's
+        # linked accounts. Adopted when one survived the last restart, else started
+        # in the background when links exist and the admin allows it.
         try:
-            from captain_claw.flight_deck import telegram_shared as _tg_shared
+            from captain_claw.flight_deck import whatsapp_web_supervisor as _waw
 
-            await _tg_shared.start(_fd_db)
-        except Exception as _tg_exc:
-            print(f"Flight Deck: shared Telegram bot not started: {_tg_exc}")
-    # WhatsApp Web (Connections → WhatsApp Web): the service holding people's
-    # linked accounts. Adopted when one survived the last restart, else started
-    # in the background when links exist and the admin allows it.
-    try:
-        from captain_claw.flight_deck import whatsapp_web_supervisor as _waw
+            await _waw.init(DATA_DIR, _fd_db)
+        except Exception as _waw_exc:
+            print(f"Flight Deck: WhatsApp Web not set up: {_waw_exc}")
+        # ── Code-app subprocess runtime ──
+        # Lazy-spawn per app on first request; reaper kicks in here.
+        from captain_claw.flight_deck.app_runtime import get_runtime as _get_app_runtime
+        _app_rt = _get_app_runtime()
+        await _app_rt.start()
+        app.state.app_runtime = _app_rt
+        # ── Outbound agent links: Flight Deck connects out to the systems that
+        # won't take connections from agents (agent_link_out.py).
+        try:
+            from captain_claw.flight_deck import agent_link_out as _link_out
 
-        await _waw.init(DATA_DIR, _fd_db)
-    except Exception as _waw_exc:
-        print(f"Flight Deck: WhatsApp Web not set up: {_waw_exc}")
-    # ── Code-app subprocess runtime ──
-    # Lazy-spawn per app on first request; reaper kicks in here.
-    from captain_claw.flight_deck.app_runtime import get_runtime as _get_app_runtime
-    _app_rt = _get_app_runtime()
-    await _app_rt.start()
-    app.state.app_runtime = _app_rt
-    # ── Outbound agent links: Flight Deck connects out to the systems that
-    # won't take connections from agents (agent_link_out.py).
-    try:
-        from captain_claw.flight_deck import agent_link_out as _link_out
-
-        _n_out = await _link_out.start_all()
-        if _n_out:
-            print(f"Flight Deck: connecting out for {_n_out} agent link(s)")
-    except Exception as _out_exc:
-        print(f"Flight Deck: outbound agent links not started: {_out_exc}")
-    # ── FD scheduler (proactive push: agent prompts on a timer → WhatsApp /
-    # channel). Disable with FD_SCHEDULER_DISABLED=true. ──
-    if os.environ.get("FD_SCHEDULER_DISABLED", "").lower() not in ("true", "1", "yes"):
-        from captain_claw.flight_deck.fd_scheduler import scheduler_loop as _sched_loop
-        _sched_stop = asyncio.Event()
-        app.state.scheduler_stop = _sched_stop
-        app.state.scheduler_task = asyncio.create_task(_sched_loop(_sched_stop))
-        print("Flight Deck: scheduler started")
-    # ── The Line: new items go on to each user's channels (WhatsApp,
-    # Telegram, one agent) from now on (line.py). ──
-    from captain_claw.flight_deck import line as _line_mod
-    _line_mod.enable_fan_out()
+            _n_out = await _link_out.start_all()
+            if _n_out:
+                print(f"Flight Deck: connecting out for {_n_out} agent link(s)")
+        except Exception as _out_exc:
+            print(f"Flight Deck: outbound agent links not started: {_out_exc}")
+        # ── FD scheduler (proactive push: agent prompts on a timer → WhatsApp /
+        # channel). Disable with FD_SCHEDULER_DISABLED=true. ──
+        if os.environ.get("FD_SCHEDULER_DISABLED", "").lower() not in ("true", "1", "yes"):
+            from captain_claw.flight_deck.fd_scheduler import scheduler_loop as _sched_loop
+            _sched_stop = asyncio.Event()
+            app.state.scheduler_stop = _sched_stop
+            app.state.scheduler_task = asyncio.create_task(_sched_loop(_sched_stop))
+            print("Flight Deck: scheduler started")
+        # ── The Line: new items go on to each user's channels (WhatsApp,
+        # Telegram, one agent) from now on (line.py). ──
+        from captain_claw.flight_deck import line as _line_mod
+        _line_mod.enable_fan_out()
     # ── Agent controller: idle process agents go to sleep, and wake 5 min
     # before a scheduled run or when something needs them (agent_idle.py).
     # Inert until an admin sets a time (Settings → Agents). ──
@@ -1271,51 +1526,55 @@ async def lifespan(app: FastAPI):
     _em_stop = asyncio.Event()
     app.state.external_memory_stop = _em_stop
     app.state.external_memory_task = asyncio.create_task(external_memory_service.drain_loop(_em_stop))
-    # Anonymization's name-recognition pack, if an admin turned it on (never downloads here).
-    try:
-        from captain_claw.flight_deck import anonymize_ner
+    # Not on a serving deck (serving_deck.py).
+    if not _serving:
+        # Anonymization's name-recognition pack, if an admin turned it on (never downloads here).
+        try:
+            from captain_claw.flight_deck import anonymize_ner
 
-        await anonymize_ner.boot(_fd_db)
-    except Exception:
-        pass
-    # Data rooms that were running when the deck stopped carry on.
-    try:
-        from captain_claw.flight_deck import rooms_describe, rooms_grammar, rooms_job
+            await anonymize_ner.boot(_fd_db)
+        except Exception:
+            pass
+        # Data rooms that were running when the deck stopped carry on.
+        try:
+            from captain_claw.flight_deck import rooms_describe, rooms_grammar, rooms_job
 
-        await rooms_job.resume_all()
-        await rooms_grammar.resume_all()  # deliveries whose case endings were still to be fixed
-        await rooms_describe.resume_all()  # files still waiting for their description
-    except Exception:
-        pass
-    # ── Agent backups: each person's scheduled backups of their agents (agent_bundle.backups). ──
-    from captain_claw.flight_deck.agent_bundle import backups as _agent_backups
-    _backups_stop = asyncio.Event()
-    app.state.agent_backups_stop = _backups_stop
-    app.state.agent_backups_task = asyncio.create_task(_agent_backups.backup_loop(_backups_stop))
+            await rooms_job.resume_all()
+            await rooms_grammar.resume_all()  # deliveries whose case endings were still to be fixed
+            await rooms_describe.resume_all()  # files still waiting for their description
+        except Exception:
+            pass
+        # ── Agent backups: each person's scheduled backups of their agents (agent_bundle.backups). ──
+        from captain_claw.flight_deck.agent_bundle import backups as _agent_backups
+        _backups_stop = asyncio.Event()
+        app.state.agent_backups_stop = _backups_stop
+        app.state.agent_backups_task = asyncio.create_task(_agent_backups.backup_loop(_backups_stop))
     # ── Spend ledger: the agents' LLM calls read in every 15 min (usage_spend). ──
     _spend_stop = asyncio.Event()
     app.state.usage_spend_stop = _spend_stop
     app.state.usage_spend_task = asyncio.create_task(usage_spend.sync_loop(_spend_stop))
-    # ── Idle pause: a week without its owner, scheduled work pauses (idle_pause). ──
-    from captain_claw.flight_deck import idle_pause as _idle_pause
+    # Not on a serving deck (serving_deck.py).
+    if not _serving:
+        # ── Idle pause: a week without its owner, scheduled work pauses (idle_pause). ──
+        from captain_claw.flight_deck import idle_pause as _idle_pause
 
-    _idle_pause_stop = asyncio.Event()
-    app.state.idle_pause_stop = _idle_pause_stop
-    app.state.idle_pause_task = asyncio.create_task(_idle_pause.loop(_fd_db, _idle_pause_stop))
-    # ── Browser: can Chromium start on this host? Admins told once if not. ──
-    from captain_claw.flight_deck import browser_health
+        _idle_pause_stop = asyncio.Event()
+        app.state.idle_pause_stop = _idle_pause_stop
+        app.state.idle_pause_task = asyncio.create_task(_idle_pause.loop(_fd_db, _idle_pause_stop))
+        # ── Browser: can Chromium start on this host? Admins told once if not. ──
+        from captain_claw.flight_deck import browser_health
 
-    app.state.browser_health_task = asyncio.create_task(browser_health.check_on_boot(_fd_db, DATA_DIR))
-    # ── Public links: ones made before every link expired get an end date. ──
-    app.state.public_links_cap = asyncio.create_task(public_file_shares.cap_open_links(_fd_db))
-    # ── Taskboard: FD's ledgers read into users' boards every 120 s. ──
-    taskboard.start()
-    # ── Crew: coding CLIs running for approved users, watched from disk. ──
-    crew_runner.start()
-    # ── Hosted apps outlive a restart: each one's owner, against their approval now. ──
-    from captain_claw.flight_deck import hosting_routes as _hosting_routes
+        app.state.browser_health_task = asyncio.create_task(browser_health.check_on_boot(_fd_db, DATA_DIR))
+        # ── Public links: ones made before every link expired get an end date. ──
+        app.state.public_links_cap = asyncio.create_task(public_file_shares.cap_open_links(_fd_db))
+        # ── Taskboard: FD's ledgers read into users' boards every 120 s. ──
+        taskboard.start()
+        # ── Crew: coding CLIs running for approved users, watched from disk. ──
+        crew_runner.start()
+        # ── Hosted apps outlive a restart: each one's owner, against their approval now. ──
+        from captain_claw.flight_deck import hosting_routes as _hosting_routes
 
-    app.state.hosted_apps_check = asyncio.create_task(_hosting_routes.enforce_app_owners())
+        app.state.hosted_apps_check = asyncio.create_task(_hosting_routes.enforce_app_owners())
     # ── Payments loop (FD_PAYMENTS): expiry, bank statement syncs (Phase 4). ──
     if payments_routes.enabled():
         from captain_claw.flight_deck.payments_jobs import payments_loop as _pay_loop
@@ -1398,157 +1657,159 @@ async def lifespan(app: FastAPI):
         app.state.first_mate_stop = _fm_stop
         app.state.first_mate_task = asyncio.create_task(_fm_loop.supervisor_loop(_fm_stop))
         print("Flight Deck: First Mate supervisor started")
-    # ── Flow engine (process automations: trigger → steps on the agent pool) ──
-    try:
-        from captain_claw.flight_deck.flows_store import FlowStore
-        from captain_claw.flight_deck.flow_runner import FlowRunner
-        from captain_claw.flight_deck import flow_router
-        _flow_store = FlowStore(DATA_DIR / "flows.db")
+    # Not on a serving deck (serving_deck.py).
+    if not _serving:
+        # ── Flow engine (process automations: trigger → steps on the agent pool) ──
+        try:
+            from captain_claw.flight_deck.flows_store import FlowStore
+            from captain_claw.flight_deck.flow_runner import FlowRunner
+            from captain_claw.flight_deck import flow_router
+            _flow_store = FlowStore(DATA_DIR / "flows.db")
 
-        # ── `agent on archetype:<id>` seams ──
-        # A flow step can run on a freshly spawned ephemeral archetype agent. The
-        # runner owns the lifecycle (spawn-once-per-run, dispose at end); these
-        # closures give it the registry + the proven background-spawn path used by
-        # Basna/Dubina (a stub Request whose .state.user_id stamps the owner).
-        def _flow_owner_id(payload: dict) -> str:
-            """Resolve the user who owns this flow run. Flows carry no owner column
-            yet, so: explicit payload.user_id → the origin agent's registry owner
-            (the agent that received the triggering message) → FD_OWNER_ID env. This
-            is what lets us load the RIGHT user's Library tier keys for the spawn."""
-            uid = str(payload.get("user_id") or "")
-            if uid:
-                return uid
-            port = int(payload.get("origin_port") or 0)
-            name = str(payload.get("origin_name") or "")
-            if port or name:
-                for _slug, e in _load_process_registry().items():
-                    if (port and int(e.get("web_port") or 0) == port) or (name and e.get("name") == name):
-                        owner = str(e.get("owner") or "")
-                        if owner:
-                            return owner
-            return os.environ.get("FD_OWNER_ID", "")
+            # ── `agent on archetype:<id>` seams ──
+            # A flow step can run on a freshly spawned ephemeral archetype agent. The
+            # runner owns the lifecycle (spawn-once-per-run, dispose at end); these
+            # closures give it the registry + the proven background-spawn path used by
+            # Basna/Dubina (a stub Request whose .state.user_id stamps the owner).
+            def _flow_owner_id(payload: dict) -> str:
+                """Resolve the user who owns this flow run. Flows carry no owner column
+                yet, so: explicit payload.user_id → the origin agent's registry owner
+                (the agent that received the triggering message) → FD_OWNER_ID env. This
+                is what lets us load the RIGHT user's Library tier keys for the spawn."""
+                uid = str(payload.get("user_id") or "")
+                if uid:
+                    return uid
+                port = int(payload.get("origin_port") or 0)
+                name = str(payload.get("origin_name") or "")
+                if port or name:
+                    for _slug, e in _load_process_registry().items():
+                        if (port and int(e.get("web_port") or 0) == port) or (name and e.get("name") == name):
+                            owner = str(e.get("owner") or "")
+                            if owner:
+                                return owner
+                return os.environ.get("FD_OWNER_ID", "")
 
-        async def _flow_load_archetype(payload: dict, aid: str):
-            from captain_claw.flight_deck.archetypes import merged_archetypes
-            from captain_claw.flight_deck.archetype_compose import resolve_pair
-            from captain_claw.flight_deck.auth import get_db
-            # Flag-gated function×domain grid: `on archetype:reviewer.legal` composes
-            # a leaf whose `fleet_instructions` the spawned dubina agent then uses.
-            composed = resolve_pair(aid)
-            if composed is not None:
-                return composed
-            uid = _flow_owner_id(payload) or None
-            for a in await merged_archetypes(get_db(), uid):
-                if a.get("id") == aid:
-                    return a
-            return None
+            async def _flow_load_archetype(payload: dict, aid: str):
+                from captain_claw.flight_deck.archetypes import merged_archetypes
+                from captain_claw.flight_deck.archetype_compose import resolve_pair
+                from captain_claw.flight_deck.auth import get_db
+                # Flag-gated function×domain grid: `on archetype:reviewer.legal` composes
+                # a leaf whose `fleet_instructions` the spawned dubina agent then uses.
+                composed = resolve_pair(aid)
+                if composed is not None:
+                    return composed
+                uid = _flow_owner_id(payload) or None
+                for a in await merged_archetypes(get_db(), uid):
+                    if a.get("id") == aid:
+                        return a
+                return None
 
-        async def _flow_owner(payload: dict):
-            """(user_dict | None, stub_request) for a background archetype spawn.
-            `spawn_process` reads request.state.user_id for ownership and `user`
-            for plan/quota; with auth off both degrade to the local/None defaults."""
-            import types as _types
-            from captain_claw.flight_deck.auth import get_db
-            uid = _flow_owner_id(payload)
-            user = None
-            if AUTH_ENABLED and uid:
+            async def _flow_owner(payload: dict):
+                """(user_dict | None, stub_request) for a background archetype spawn.
+                `spawn_process` reads request.state.user_id for ownership and `user`
+                for plan/quota; with auth off both degrade to the local/None defaults."""
+                import types as _types
+                from captain_claw.flight_deck.auth import get_db
+                uid = _flow_owner_id(payload)
+                user = None
+                if AUTH_ENABLED and uid:
+                    try:
+                        user = await get_db().get_user_by_id(uid)
+                    except Exception:
+                        user = None
+                stub = _types.SimpleNamespace(state=_types.SimpleNamespace(user_id=uid))
+                return user, stub
+
+            async def _flow_spawn_archetype(arch: dict, tier: str, tcfg: dict, payload: dict):
+                from captain_claw.flight_deck import dubina_agents
+                from captain_claw.flight_deck.basna_routes import _load_owner_tiers
+                from captain_claw.flight_deck.auth import get_db
+                user, stub = await _flow_owner(payload)
+                # No explicit `@tier` → fall back to the archetype's own default tier.
+                eff_tier = tier or str(arch.get("tier") or "")
+                # Resolve the OWNER's Library config: the tier's provider/model/api_key/
+                # base_url AND the env vars (BRAVE_API_KEY, TAVILY_API_KEY, …). The tier
+                # is only a NAME until resolved against the user — without the LLM key
+                # the agent can't call the model, and without the env vars its tools
+                # (web_search/browser/…) have no credentials. Same source Basna uses.
+                resolved = dict(tcfg or {})
+                owner_env: list = []
                 try:
-                    user = await get_db().get_user_by_id(uid)
-                except Exception:
-                    user = None
-            stub = _types.SimpleNamespace(state=_types.SimpleNamespace(user_id=uid))
-            return user, stub
-
-        async def _flow_spawn_archetype(arch: dict, tier: str, tcfg: dict, payload: dict):
-            from captain_claw.flight_deck import dubina_agents
-            from captain_claw.flight_deck.basna_routes import _load_owner_tiers
-            from captain_claw.flight_deck.auth import get_db
-            user, stub = await _flow_owner(payload)
-            # No explicit `@tier` → fall back to the archetype's own default tier.
-            eff_tier = tier or str(arch.get("tier") or "")
-            # Resolve the OWNER's Library config: the tier's provider/model/api_key/
-            # base_url AND the env vars (BRAVE_API_KEY, TAVILY_API_KEY, …). The tier
-            # is only a NAME until resolved against the user — without the LLM key
-            # the agent can't call the model, and without the env vars its tools
-            # (web_search/browser/…) have no credentials. Same source Basna uses.
-            resolved = dict(tcfg or {})
-            owner_env: list = []
-            try:
-                tiers_map, owner_env = await _load_owner_tiers(get_db(), _flow_owner_id(payload))
-                if not resolved.get("api_key") and eff_tier:
-                    resolved = (tiers_map or {}).get(eff_tier) or resolved
-            except Exception as exc:
-                log.warning("flow archetype owner-config resolve failed", tier=eff_tier, error=str(exc))
-            # Env precedence: the triggering agent's own .env (base) overlaid by the
-            # owner's Library env (authoritative where set). So a spawned specialist
-            # inherits the main agent's tool keys by default, while explicit Library
-            # config still wins.
-            merged_env: dict = {}
-            for ev in _flow_origin_env(payload):
-                merged_env[ev["key"]] = ev.get("value", "")
-            for ev in (owner_env or []):
-                if ev.get("key"):
+                    tiers_map, owner_env = await _load_owner_tiers(get_db(), _flow_owner_id(payload))
+                    if not resolved.get("api_key") and eff_tier:
+                        resolved = (tiers_map or {}).get(eff_tier) or resolved
+                except Exception as exc:
+                    log.warning("flow archetype owner-config resolve failed", tier=eff_tier, error=str(exc))
+                # Env precedence: the triggering agent's own .env (base) overlaid by the
+                # owner's Library env (authoritative where set). So a spawned specialist
+                # inherits the main agent's tool keys by default, while explicit Library
+                # config still wins.
+                merged_env: dict = {}
+                for ev in _flow_origin_env(payload):
                     merged_env[ev["key"]] = ev.get("value", "")
-            # Don't let an inherited LLM-provider key override the resolved tier key
-            # (_build_env writes env_vars AFTER provider_api_key, so a same-named env
-            # var would otherwise clobber it). Only strip when we actually resolved one.
-            from captain_claw.flight_deck.basna_routes import _effective_key
-            _tier_key = str(resolved.get("api_key") or "").strip()
-            if _tier_key == "@system":  # no org key behind it → the inherited one stays
-                _tier_key = _effective_key(
-                    str(resolved.get("provider") or ""), _tier_key, resolved.get("base_url")) or ""
-            if _tier_key:
-                for _prov_env in _provider_key_env_names(str(resolved.get("provider") or "")):
-                    merged_env.pop(_prov_env, None)
-            env_list = [{"key": k, "value": v} for k, v in merged_env.items()]
-            return await dubina_agents.spawn_archetype_agent(
-                arch, eff_tier, resolved, stub, user, env_vars=env_list)
+                for ev in (owner_env or []):
+                    if ev.get("key"):
+                        merged_env[ev["key"]] = ev.get("value", "")
+                # Don't let an inherited LLM-provider key override the resolved tier key
+                # (_build_env writes env_vars AFTER provider_api_key, so a same-named env
+                # var would otherwise clobber it). Only strip when we actually resolved one.
+                from captain_claw.flight_deck.basna_routes import _effective_key
+                _tier_key = str(resolved.get("api_key") or "").strip()
+                if _tier_key == "@system":  # no org key behind it → the inherited one stays
+                    _tier_key = _effective_key(
+                        str(resolved.get("provider") or ""), _tier_key, resolved.get("base_url")) or ""
+                if _tier_key:
+                    for _prov_env in _provider_key_env_names(str(resolved.get("provider") or "")):
+                        merged_env.pop(_prov_env, None)
+                env_list = [{"key": k, "value": v} for k, v in merged_env.items()]
+                return await dubina_agents.spawn_archetype_agent(
+                    arch, eff_tier, resolved, stub, user, env_vars=env_list)
 
-        async def _flow_stop_archetype(slug: str):
-            from captain_claw.flight_deck import dubina_agents
-            await dubina_agents.stop_archetype_agent(slug)
+            async def _flow_stop_archetype(slug: str):
+                from captain_claw.flight_deck import dubina_agents
+                await dubina_agents.stop_archetype_agent(slug)
 
-        _flow_runner = FlowRunner(
-            _flow_store,
-            get_agents=_running_agents,
-            resolve_auth=_resolve_agent_auth,
-            fd_self_base=_fd_self_url(),
-            fd_tools=_fd_internal_tools(),
-            whatsapp_send=_flow_whatsapp_send,
-            transfer_file=_transfer_file_to_agent,
-            consult_peer=_consult_peer_events,
-            load_archetype=_flow_load_archetype,
-            spawn_archetype=_flow_spawn_archetype,
-            stop_archetype=_flow_stop_archetype,
-            # Tenancy: a run reaches only its owner's agents (admins: any).
-            resolve_owner=_resolve_agent_owner,
-            user_is_admin=_flow_user_is_admin,
-            enforce_owner=AUTH_ENABLED,
-        )
-        app.state.flow_store = _flow_store
-        app.state.flow_runner = _flow_runner
-        flow_router.set_engine(_flow_store, _flow_runner)
-        print("Flight Deck: flow engine ready")
-    except Exception as _exc:
-        print(f"Flight Deck: flow engine init failed: {_exc}")
+            _flow_runner = FlowRunner(
+                _flow_store,
+                get_agents=_running_agents,
+                resolve_auth=_resolve_agent_auth,
+                fd_self_base=_fd_self_url(),
+                fd_tools=_fd_internal_tools(),
+                whatsapp_send=_flow_whatsapp_send,
+                transfer_file=_transfer_file_to_agent,
+                consult_peer=_consult_peer_events,
+                load_archetype=_flow_load_archetype,
+                spawn_archetype=_flow_spawn_archetype,
+                stop_archetype=_flow_stop_archetype,
+                # Tenancy: a run reaches only its owner's agents (admins: any).
+                resolve_owner=_resolve_agent_owner,
+                user_is_admin=_flow_user_is_admin,
+                enforce_owner=AUTH_ENABLED,
+            )
+            app.state.flow_store = _flow_store
+            app.state.flow_runner = _flow_runner
+            flow_router.set_engine(_flow_store, _flow_runner)
+            print("Flight Deck: flow engine ready")
+        except Exception as _exc:
+            print(f"Flight Deck: flow engine init failed: {_exc}")
 
-    # ── Dubina (Frontier Horizon: simulate a frontier model on a cheaper tier) ──
-    try:
-        from captain_claw.flight_deck import dubina_routes
-        from captain_claw.flight_deck.dubina_store import DubinaStore
-        _dubina_store = DubinaStore(DATA_DIR / "dubina.db")
-        await _dubina_store.init()
-        app.state.dubina_store = _dubina_store
-        dubina_routes.set_store(_dubina_store)
-        print("Flight Deck: dubina engine ready")
-    except Exception as _exc:
-        print(f"Flight Deck: dubina engine init failed: {_exc}")
+        # ── Dubina (Frontier Horizon: simulate a frontier model on a cheaper tier) ──
+        try:
+            from captain_claw.flight_deck import dubina_routes
+            from captain_claw.flight_deck.dubina_store import DubinaStore
+            _dubina_store = DubinaStore(DATA_DIR / "dubina.db")
+            await _dubina_store.init()
+            app.state.dubina_store = _dubina_store
+            dubina_routes.set_store(_dubina_store)
+            print("Flight Deck: dubina engine ready")
+        except Exception as _exc:
+            print(f"Flight Deck: dubina engine init failed: {_exc}")
 
-    # ── BotPort link: this deck <-> other Flight Decks (off until configured) ──
-    try:
-        await _start_botport_link(_fd_db)
-    except Exception as _exc:
-        print(f"Flight Deck: BotPort link not started: {_exc}")
+        # ── BotPort link: this deck <-> other Flight Decks (off until configured) ──
+        try:
+            await _start_botport_link(_fd_db)
+        except Exception as _exc:
+            print(f"Flight Deck: BotPort link not started: {_exc}")
     app.state.deck_update_stop = asyncio.Event()
     app.state.deck_update_task = asyncio.create_task(deck_update.loop(_fd_db, app.state.deck_update_stop))
     deck_update.say_booted()
@@ -1723,6 +1984,7 @@ async def lifespan(app: FastAPI):
     # Shutdown: stop all managed process agents
     print("Flight Deck: stopping managed process agents...")
     _stop_all_processes()
+    serving_forker.stop()
     # Stop every running code-app subprocess + cancel the idle reaper.
     if hasattr(app.state, "app_runtime"):
         try:
@@ -1908,6 +2170,9 @@ app.add_middleware(origin_guard.BrowserGuardMiddleware)
 # No path climbs with ".." (path_guard): outermost of all, so no route — the
 # SPA catch-all served any file the deck could read — ever sees one.
 app.add_middleware(path_guard.PathTraversalGuard)
+# A serving deck answers only its own routes (serving_deck.route_refused).
+if serving_deck.active():
+    app.add_middleware(serving_deck.ServingGuardMiddleware)
 
 
 # Log validation errors with full detail for debugging
@@ -1996,6 +2261,10 @@ from captain_claw.flight_deck.app_builtin_routes import router as app_builtin_ro
 from captain_claw.flight_deck.app_code_routes import router as app_code_router
 from captain_claw.flight_deck.glasses_bridge import router as glasses_router
 from captain_claw.flight_deck.agent_link import router as agent_link_router
+from captain_claw.flight_deck.serving_routes import router as serving_router
+from captain_claw.flight_deck.serving_connect import router as serving_connect_router
+from captain_claw.flight_deck.serving_lessons import router as serving_lessons_router
+from captain_claw.flight_deck.serving_releases import router as serving_releases_router
 from captain_claw.flight_deck.agent_link_http import router as agent_link_http_router
 from captain_claw.flight_deck.browser_clip import owner_router as browser_owner_router
 from captain_claw.flight_deck.browser_clip import router as browser_clip_router
@@ -2172,6 +2441,10 @@ app.include_router(device_router)
 # or over HTTP and a webhook, and the agent sends it messages (/fd/agent-links).
 app.include_router(agent_link_router)
 app.include_router(agent_link_http_router)
+app.include_router(serving_router)  # 404 unless FD_SERVING (serving_routes.py)
+app.include_router(serving_connect_router)  # served users' accounts (serving_connect.py)
+app.include_router(serving_lessons_router)  # lessons from served users' chats (serving_lessons.py)
+app.include_router(serving_releases_router)  # releases: install, promote, roll back (serving_releases.py)
 # Captain for Chrome: pages from the person's browser to their agents.
 app.include_router(browser_clip_router)
 app.include_router(browser_recordings_router)   # … and what the person recorded there, run by an agent
@@ -3323,11 +3596,17 @@ def _agent_config_model(slug: str) -> tuple[dict, dict] | None:
     """(model, provider_keys) sections of a process agent's config — the copy in
     its home overlaid on the one in its directory, as the agent loads them."""
     agent_dir = DATA_DIR / slug
+    return _config_model_at((agent_dir / "config.yaml",
+                             agent_dir / "data" / "home-config-parent" / ".captain-claw" / "config.yaml"))
+
+
+def _config_model_at(paths: tuple[Path, Path]) -> tuple[dict, dict] | None:
+    """(model, provider_keys) from a base config and the overlay over it — an
+    agent's folder and HOME, or a serving template's two files."""
     model: dict = {}
     provider_keys: dict = {}
     found = False
-    for path in (agent_dir / "config.yaml",
-                 agent_dir / "data" / "home-config-parent" / ".captain-claw" / "config.yaml"):
+    for path in paths:
         try:
             data = yaml.safe_load(path.read_text())
         except (OSError, ValueError, yaml.YAMLError):
@@ -3503,7 +3782,8 @@ def _byok_agent_tier(entry: dict, tiers: dict) -> str:
 def byok_owner_agents(owner_id: str) -> list[dict]:
     """*owner_id*'s process agents: whether each runs, and on own keys."""
     return [{"slug": slug, "running": _process_is_alive(slug), "byok": entry.get("key_source") == "byok"}
-            for slug, entry in _load_process_registry().items() if entry.get("owner") == owner_id]
+            for slug, entry in _load_process_registry().items()
+            if entry.get("owner") == owner_id and not serving_deck.is_serving_entry(entry)]
 
 
 async def byok_switch_agents(owner_id: str, tiers: dict | None, keys: dict) -> dict:
@@ -3526,8 +3806,8 @@ async def byok_switch_agents(owner_id: str, tiers: dict | None, keys: dict) -> d
     registry = _load_process_registry()
     changed: list[str] = []
     for slug, entry in registry.items():
-        if entry.get("owner") != owner_id:
-            continue
+        if entry.get("owner") != owner_id or serving_deck.is_serving_entry(entry):
+            continue  # a served user's process runs on the deck's keys (serving_deck)
         agent_dir = DATA_DIR / slug
         if not agent_dir.is_dir():
             continue
@@ -4323,7 +4603,16 @@ async def remove_agents_of(owner_id: str) -> list[str]:
         if str((entry or {}).get("owner") or "") != owner_id:
             continue
         try:
-            await _remove_process_agent(slug, purge=True)
+            if serving_deck.is_serving_entry(entry):
+                # A served user's process: its home is theirs, not a DATA_DIR folder.
+                from captain_claw.flight_deck import agent_link
+
+                await agent_link.forget_user(owner_id)
+                await asyncio.to_thread(remove_serving_process, slug)
+                await asyncio.to_thread(serving_deck.remove_home, DATA_DIR,
+                                        entry["serving"].get("home") or "")
+            else:
+                await _remove_process_agent(slug, purge=True)
             removed.append(slug)
         except Exception as exc:
             log.warning("Could not remove a deleted user's agent", agent=slug, error=type(exc).__name__)
@@ -11303,6 +11592,10 @@ def _verify_process_owner(slug: str, user_id: str) -> dict:
         raise HTTPException(status_code=404, detail=f"Process '{slug}' not found")
     if AUTH_ENABLED and user_id and entry.get("owner", "") != user_id:
         raise HTTPException(status_code=404, detail=f"Process '{slug}' not found")
+    # A served user's process (serving_deck.py) is no agent page's: its owner
+    # never signs in, its manager runs it through the serving API.
+    if serving_deck.is_serving_entry(entry):
+        raise HTTPException(status_code=404, detail=f"Process '{slug}' not found")
     return entry
 
 
@@ -11364,7 +11657,7 @@ def _do_start_process(slug: str, *, for_task: bool = False) -> ProcessActionResu
             _save_process_registry(registry)
         return ProcessActionResult(ok=True, slug=slug, message="Already running")
 
-    if not (DATA_DIR / slug).is_dir():
+    if not serving_deck.is_serving_entry(entry) and not (DATA_DIR / slug).is_dir():
         raise HTTPException(404, f"Agent directory not found: {DATA_DIR / slug}")
 
     # Clear stopped flag — user is intentionally starting this agent (or the
@@ -11435,6 +11728,11 @@ async def announce_process_port(slug: str, body: AnnouncePortRequest):
 
     if body.port <= 0 or body.port > 65535:
         raise HTTPException(400, f"Invalid port: {body.port}")
+    if serving_deck.is_serving_entry(entry) and body.port != entry.get("web_port"):
+        # A served user's process binds only the port the deck gave it (its
+        # sandbox); the deck finds each user's process by that port.
+        log.warning("announce-port: a served user's process keeps its port", slug=slug)
+        raise HTTPException(403, "A served user's process keeps the port the deck gave it.")
 
     old_port = entry.get("web_port", 0)
     if old_port == body.port:
@@ -11947,6 +12245,10 @@ async def auth_status():
         # The desktop app's own deck (auth._fd_desktop_deck): sign-in off, yet
         # Google and Microsoft connect — through the system browser.
         "desktop_deck": _fd_desktop_deck(),
+        # A serving deck (FD_SERVING=1): its UI is the console's serving pages
+        # (Lessons for managers; Releases, Users and Usage for admins), never
+        # the kiosk, whose routes its wall refuses.
+        "serving": serving_deck.active(),
     }
 
 
@@ -12592,9 +12894,17 @@ def main():
     _log_file = fd_logfile.install(DATA_DIR)
     if _log_file is not None:
         log.info("Flight Deck log file: %s", _log_file)
+    serving_deck.harden_logs()   # a serving deck's logs carry no user's words
     _files = proc_compat.raise_open_file_limit()
     if _files and _files[1] != _files[0]:
         log.info("Open-file limit raised from %s to %s", _files[0], _files[1])
+    # One TLS context per thread for every httpx client: a context per client
+    # (~700 KB each, freed only by the cycle collector) ran the deck out of
+    # memory every ~2 days.
+    from captain_claw import http_tls
+
+    if not http_tls.install():
+        log.warning("httpx TLS contexts not shared (unknown httpx layout); memory will grow with outgoing requests")
     log.info("Flight Deck starting on http://%s:%s", args.host, args.port)
     # log_config=None: keep our colored formatter from _configure_fd_logging()
     # instead of letting uvicorn slap its default handlers back on.

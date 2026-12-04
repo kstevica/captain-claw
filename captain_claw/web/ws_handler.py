@@ -485,6 +485,11 @@ async def handle_ws_message(
         if not await speaker_gate(server, ws, data):
             return
     msg_type = data.get("type", "")
+    # Serving a closed agent (serving.py): conversation frames only.
+    from captain_claw import serving as _serving
+    if not _serving.frame_allowed(msg_type):
+        await server._send(ws, {"type": "error", "message": _serving.TOOL_REFUSED})
+        return
     # Every frame resets it: a turn this frame starts (even via /code or the
     # plan-auto route) echoes the frame's own id, never a previous frame's.
     from captain_claw.web.chat_handler import set_frame_client_msg_id

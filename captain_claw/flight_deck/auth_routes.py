@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, EmailStr
 
+from captain_claw.flight_deck import serving_deck
 from captain_claw.flight_deck.auth import (
     REFRESH_COOKIE,
     REFRESH_TOKEN_TTL,
@@ -309,7 +310,10 @@ async def login(body: LoginRequest, response: Response):
 
 async def _issue_session(db, user: dict, response: Response) -> TokenResponse:
     """Sign *user* in on this response: a fresh access token, a new refresh
-    session row and the refresh cookie. Shared by login and device pairing."""
+    session row and the refresh cookie. Shared by login and device pairing.
+    A served agent's user (serving_deck.py) is never signed in."""
+    if serving_deck.is_serving_user(user):
+        raise HTTPException(status_code=401, detail="Invalid credentials")
     access_token = create_access_token(user["id"], role=user["role"])
     refresh_token = create_refresh_token()
 
@@ -351,7 +355,7 @@ async def refresh(request: Request, response: Response):
         raise HTTPException(status_code=401, detail="Refresh token expired")
 
     user = await db.get_user_by_id(session["user_id"])
-    if not user:
+    if not user or serving_deck.is_serving_user(user):
         await db.delete_refresh_session(session["id"])
         _clear_refresh_cookie(response)
         raise HTTPException(status_code=401, detail="User not found")

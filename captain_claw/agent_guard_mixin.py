@@ -18,6 +18,7 @@ log = get_logger(__name__)
 # (``_look_inline``): it rides on the next call as an image part.
 _SHOWS_PICTURES_TOOLS = frozenset({
     "image_vision", "image_ocr", "browser", "pinchtab", "screen_capture", "cv", "image_manipulation",
+    "visualize",
 })
 
 # A context-note block inside a prompt message (body in group 1). Notes in the
@@ -27,9 +28,12 @@ _GUARD_NOTES_BLOCK_RE = re.compile(
     r"\[INTERNAL CONTEXT[^\]\n]*\]\n?(.*?)\n?\[END INTERNAL CONTEXT\]", re.DOTALL,
 )
 
-# Interaction labels of post-turn background jobs. Their LLM calls happen
-# while the agent is otherwise idle, so the runtime status must be reset
-# to "ready" when they finish (the UI treats "ready" as the idle state).
+# Interaction labels of post-turn background jobs. Their LLM calls show no
+# status, and when one finishes on an idle agent the status is reset to
+# "ready" (the UI treats "ready" as the idle state). They can also run on
+# into the NEXT turn: then they say nothing, because clients — the web chat,
+# links, Flight Deck — take any "ready" as the end of the turn running
+# (AgentGuardMixin._turn_in_progress).
 _BACKGROUND_MAINTENANCE_LABELS = {
     "reflection",
     "reflection_merge",
@@ -639,8 +643,11 @@ class AgentGuardMixin:
         finally:
             _latency_ms = int((_time.monotonic() - _t0) * 1000)
             # Safety net: if a background job somehow ran while a busy status
-            # was showing, make sure we land back in the idle state.
-            if _is_background:
+            # was showing, make sure we land back in the idle state — but only
+            # when no turn is running here. Mid-turn, "ready" would end that
+            # turn for every client before its answer came (the turn's own
+            # "ready" follows when it ends).
+            if _is_background and not self._turn_in_progress():
                 self._set_runtime_status("ready")
 
         # Brackets back on the tokens the model wrote bare ("ORG_2"), before
@@ -1089,6 +1096,29 @@ class AgentGuardMixin:
         note = "\n\n".join(notes)
         self._safety_preflight_cache = (text, note)
         return note
+
+    def _turn_in_progress(self) -> bool:
+        """A turn is running on this agent now, so a status of "ready" would
+        end it early for whoever is waiting on it.
+
+        A side lane or a member's chat holds ``_lane_busy``, a public session
+        ``_public_busy`` (both from the chat handler), and either one keeps
+        its turn task in ``_public_task`` until it ends. The main agent's
+        turns are the web server's: it sets ``turn_running_probe``
+        (WebServer._main_turn_running). A probe that fails counts as busy: a
+        status left showing is cosmetic, a turn cut short is not."""
+        if getattr(self, "_lane_busy", False) or getattr(self, "_public_busy", False):
+            return True
+        task = getattr(self, "_public_task", None)
+        if task is not None and not task.done():
+            return True
+        probe = getattr(self, "turn_running_probe", None)
+        if callable(probe):
+            try:
+                return bool(probe())
+            except Exception:
+                return True
+        return False
 
     def _gate_status(self, text: str) -> None:
         """The live status line while the privacy gate works."""

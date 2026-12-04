@@ -65,6 +65,8 @@ const KIND: Record<LessonKind, { label: string; badge: string; icon: typeof Book
 const TAUGHT: Record<string, string> = {
   setup: 'from a setup', exam: 'taught after an exam', you: 'added by you', chat: 'taught in a chat', practice: 'taught in practice',
   member: 'suggested by a member', noticed: 'noticed in a chat',
+  // Imported from a serving deck's export: what its users taught, approved there by you.
+  served: 'taught by its served users',
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))

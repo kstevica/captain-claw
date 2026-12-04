@@ -358,6 +358,24 @@ def test_agent_prompt_carries_fleet_instructions(monkeypatch, tmp_path, home, le
     assert "Always answer in Croatian." in prompt
 
 
+def test_a_served_agent_prompt_carries_its_templates_instructions(monkeypatch, tmp_path, home):
+    """Serving (P7): the manager's instructions come in the template; the
+    deck sends a served process none, and none it might are used."""
+    from captain_claw import serving
+
+    template = tmp_path / "template"
+    (template / ".captain-claw").mkdir(parents=True)
+    (template / "config.yaml").write_text("model: {provider: anthropic, model: m}\n")
+    (template / ".captain-claw" / serving.INSTRUCTIONS_FILE).write_text("Answer the shop's customers in two lines.\n")
+    monkeypatch.setattr(serving, "_instructions", {})
+    monkeypatch.setenv(serving.TEMPLATE_ENV, str(template))
+    agent = _agent(monkeypatch, tmp_path, "normal")
+    agent._fleet_instructions = "Something the deck sent."
+    prompt = agent._build_system_prompt()
+    assert "## Fleet-Level Instructions" in prompt
+    assert "Answer the shop's customers in two lines." in prompt and "Something the deck sent." not in prompt
+
+
 _CLIP_NOTE = "[truncated: fleet instructions clipped in nano mode]"
 
 

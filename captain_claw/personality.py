@@ -22,8 +22,12 @@ from pathlib import Path
 from typing import Any
 
 
-_PERSONALITY_DIR = Path("~/.captain-claw").expanduser()
-PERSONALITY_PATH = _PERSONALITY_DIR / "personality.md"
+from captain_claw import serving as _serving
+
+_PERSONALITY_DIR = _serving.home_path()
+# Serving: the agent's personality is the template's (serving.py); a person's
+# own description (personalities/) stays in their HOME.
+PERSONALITY_PATH = _serving.agent_path("personality.md")
 _USER_PERSONALITIES_DIR = _PERSONALITY_DIR / "personalities"
 
 # ── Data model ────────────────────────────────────────────────────────
@@ -251,9 +255,11 @@ def load_personality() -> Personality:
     global _cached_personality, _cached_mtime
 
     if not PERSONALITY_PATH.is_file():
-        # Create the default personality file so it's always on disk.
+        # Create the default personality file so it's always on disk (never
+        # in a template while serving: the default is used as is).
         default = Personality()
-        save_personality(default)
+        if not _serving.active():
+            save_personality(default)
         _cached_personality = default
         return _cached_personality
 
@@ -280,6 +286,8 @@ def save_personality(p: Personality) -> None:
     """Write the personality to ``~/.captain-claw/personality.md``."""
     global _cached_personality, _cached_mtime
 
+    if _serving.active():
+        raise PermissionError(_serving.READ_ONLY_REFUSED)
     _PERSONALITY_DIR.mkdir(parents=True, exist_ok=True)
     content = personality_to_markdown(p)
     PERSONALITY_PATH.write_text(content, encoding="utf-8")
