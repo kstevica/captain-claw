@@ -213,6 +213,55 @@ class FlightDeckDB:
             await self._db.close()
             self._db = None
 
+    # Every coroutine shares this one connection. aiosqlite runs its calls on
+    # one thread, one at a time, but the statements of different coroutines
+    # interleave between their awaits: a commit commits whatever is open, and
+    # a ROLLBACK would undo other coroutines' work too.
+    #
+    # And a cursor must not let go of a statement on the event loop. sqlite3
+    # caches statements per connection, so the next cursor running the same
+    # SQL gets the same one. Dropping a cursor resets its statement, and from
+    # the event loop that reset can land while aiosqlite's thread is running
+    # the statement for another cursor; that run is then left marked free but
+    # not reset, and the next bind on it fails with InterfaceError "bad
+    # parameter or other API misuse". ``execute`` lets go of its statement
+    # when it finishes; ``executemany`` keeps it until the cursor is closed.
+
+    async def _in_db_thread(self, fn):
+        """``fn(conn)`` with the plain sqlite3 connection, as ONE call on
+        aiosqlite's thread: no other coroutine's statement or commit runs in
+        between, and every cursor ``fn`` makes is made and dropped there.
+        (``_execute`` is aiosqlite's own way to queue a call; private, but in
+        every release since 0.19, the oldest this project allows.)"""
+        assert self._db is not None
+        return await self._db._execute(fn, self._db._conn)
+
+    async def _transaction(self, fn):
+        """``fn(conn)`` all or nothing, committed: one call on aiosqlite's
+        thread (see ``_in_db_thread``) inside a savepoint. On any error only
+        ``fn``'s own statements are rolled back: nothing else ran in between,
+        and another coroutine's open transaction, if any, is left as it was."""
+        def run(conn):
+            conn.execute("SAVEPOINT fd_tx")
+            try:
+                result = fn(conn)
+                conn.execute("RELEASE fd_tx")
+            except BaseException:
+                if conn.in_transaction:  # not when SQLite already rolled it all back
+                    conn.execute("ROLLBACK TO fd_tx")
+                    conn.execute("RELEASE fd_tx")
+                raise
+            conn.commit()  # another coroutine's open transaction, now holding ours
+            return result
+
+        return await self._in_db_thread(run)
+
+    async def _executemany(self, sql: str, rows) -> None:
+        """``executemany``, its cursor closed on aiosqlite's thread (see above)."""
+        assert self._db is not None
+        async with self._db.executemany(sql, rows):
+            pass
+
     async def _create_tables(self) -> None:
         assert self._db is not None
         await self._db.executescript("""
@@ -1319,7 +1368,7 @@ class FlightDeckDB:
                           int(needs_you), r["ref_type"], r["ref_id"], trust, read_at, resolved,
                           r["created_at"]))
         if items:
-            await self._db.executemany(
+            await self._executemany(
                 "INSERT OR IGNORE INTO line_items (id, user_id, kind, type, title, body, needs_you,"
                 " ref_type, ref_id, trust, read_at, resolved_at, created_at)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", items)
@@ -1345,7 +1394,7 @@ class FlightDeckDB:
             known[r["id"]] = thread
             updates.append((thread, r["id"]))
         if updates:
-            await self._db.executemany("UPDATE line_items SET thread_id = ? WHERE id = ?", updates)
+            await self._executemany("UPDATE line_items SET thread_id = ? WHERE id = ?", updates)
         return len(updates)
 
     # ── Users ────────────────────────────────────────────────────────
@@ -1356,18 +1405,23 @@ class FlightDeckDB:
     ) -> dict:
         now = _utcnow()
         uid = _uuid()
-        assert self._db is not None
-        await self._db.execute(
-            "INSERT INTO users (id, email, password_hash, display_name, role, created_at, updated_at, metadata)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (uid, email.lower().strip(), password_hash, display_name, role, now, now,
-             json.dumps(metadata or {})),
-        )
-        # Agents their owners share with everyone on this deck: the new account
-        # is a member from its first moment, in the same commit.
-        everyone = await self._join_everyone_shares(uid, metadata or {}, now)
-        await self._db.commit()
-        user = {"id": uid, "email": email.lower().strip(), "display_name": display_name,
+        email = email.lower().strip()
+
+        def insert(conn) -> list[tuple[str, str]]:
+            conn.execute(
+                "INSERT INTO users (id, email, password_hash, display_name, role, created_at,"
+                " updated_at, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (uid, email, password_hash, display_name, role, now, now,
+                 json.dumps(metadata or {})),
+            )
+            # Agents their owners share with everyone on this deck: the new
+            # account is a member from its first moment, in the same transaction.
+            return self._join_everyone_shares(conn, uid, metadata or {}, now)
+
+        # One transaction, alone on the connection: an account is never saved
+        # without its member rows, and a failed one leaves nothing behind.
+        everyone = await self._transaction(insert)
+        user = {"id": uid, "email": email, "display_name": display_name,
                 "role": role, "created_at": now}
         for fn in list(self._user_created_listeners):
             try:
@@ -2806,7 +2860,7 @@ class FlightDeckDB:
                 params = list(chunk)
             async with self._db.execute(f"SELECT id FROM users WHERE {where}", params) as cur:
                 ids = [r["id"] for r in await cur.fetchall()]
-            await self._db.executemany(
+            await self._executemany(
                 "INSERT INTO usage_reset_credits (user_id, balance, updated_at) VALUES (?, ?, ?)"
                 " ON CONFLICT(user_id) DO UPDATE SET"
                 " balance = MAX(balance, MIN(balance + ?, ?)), updated_at = excluded.updated_at",
@@ -2865,7 +2919,7 @@ class FlightDeckDB:
         their token sums) to *user_id*'s ledger and note how far it was read."""
         assert self._db is not None
         now = _utcnow()
-        await self._db.executemany(
+        await self._executemany(
             "INSERT INTO usage_spend (user_id, day, model, byok, input_tokens, output_tokens,"
             " cache_write_tokens, cache_read_tokens, calls, updated_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -4382,54 +4436,59 @@ class FlightDeckDB:
         member row (marked ``via_all``) for every account that has none yet,
         and the switch that gives accounts made later theirs. Served users and
         the synthetic local user are not people on the deck and get none.
-        Returns the ids of the people it added."""
-        assert self._db is not None
+        Returns the ids of the people it added. One transaction, alone on the
+        connection, like create_user: an account made at the same moment is
+        either among those added here or joins through the switch."""
         now = _utcnow()
-        rows = await self._db.execute_fetchall(
-            "SELECT u.id FROM users u WHERE u.id != ? AND " + _DECK_PEOPLE +
-            " AND NOT EXISTS (SELECT 1 FROM resource_shares s"
-            "  WHERE s.resource_type = 'agent' AND s.resource_id = ?"
-            "  AND s.owner_id = ? AND s.grantee_id = u.id)"
-            " ORDER BY u.created_at",
-            (owner_id, agent_ref, owner_id),
-        )
-        added = [str(r[0]) for r in rows]
-        await self._db.execute(
-            "INSERT INTO agent_share_all (agent_ref, owner_id, permission, created_at)"
-            " VALUES (?, ?, ?, ?) ON CONFLICT(agent_ref, owner_id)"
-            " DO UPDATE SET permission = excluded.permission",
-            (agent_ref, owner_id, permission, now),
-        )
-        await self._db.executemany(
-            "INSERT OR IGNORE INTO resource_shares (id, resource_type, resource_id, owner_id,"
-            " grantee_id, permission, created_at, via_all) VALUES (?, 'agent', ?, ?, ?, ?, ?, 1)",
-            [(_uuid(), agent_ref, owner_id, uid, permission, now) for uid in added],
-        )
-        if added:
-            await self._db.execute(
-                "INSERT OR IGNORE INTO agent_share_history (agent_ref, owner_id, first_shared_at)"
-                " VALUES (?, ?, ?)", (agent_ref, owner_id, now))
-        await self._db.commit()
-        return added
+
+        def switch_on(conn) -> list[str]:
+            added = [str(r[0]) for r in conn.execute(
+                "SELECT u.id FROM users u WHERE u.id != ? AND " + _DECK_PEOPLE +
+                " AND NOT EXISTS (SELECT 1 FROM resource_shares s"
+                "  WHERE s.resource_type = 'agent' AND s.resource_id = ?"
+                "  AND s.owner_id = ? AND s.grantee_id = u.id)"
+                " ORDER BY u.created_at",
+                (owner_id, agent_ref, owner_id),
+            ).fetchall()]
+            conn.execute(
+                "INSERT INTO agent_share_all (agent_ref, owner_id, permission, created_at)"
+                " VALUES (?, ?, ?, ?) ON CONFLICT(agent_ref, owner_id)"
+                " DO UPDATE SET permission = excluded.permission",
+                (agent_ref, owner_id, permission, now),
+            )
+            conn.executemany(
+                "INSERT OR IGNORE INTO resource_shares (id, resource_type, resource_id, owner_id,"
+                " grantee_id, permission, created_at, via_all) VALUES (?, 'agent', ?, ?, ?, ?, ?, 1)",
+                [(_uuid(), agent_ref, owner_id, uid, permission, now) for uid in added],
+            )
+            if added:
+                conn.execute(
+                    "INSERT OR IGNORE INTO agent_share_history (agent_ref, owner_id, first_shared_at)"
+                    " VALUES (?, ?, ?)", (agent_ref, owner_id, now))
+            return added
+
+        return await self._transaction(switch_on)
 
     async def stop_sharing_agent_with_everyone(self, agent_ref: str, owner_id: str) -> list[str]:
         """Turn the switch off: the rows it made go, people added by hand stay.
-        Returns the ids of the people who lost the agent."""
-        assert self._db is not None
-        rows = await self._db.execute_fetchall(
-            "SELECT grantee_id FROM resource_shares WHERE resource_type = 'agent'"
-            " AND resource_id = ? AND owner_id = ? AND via_all = 1",
-            (agent_ref, owner_id),
-        )
-        await self._db.execute(
-            "DELETE FROM agent_share_all WHERE agent_ref = ? AND owner_id = ?",
-            (agent_ref, owner_id))
-        await self._db.execute(
-            "DELETE FROM resource_shares WHERE resource_type = 'agent'"
-            " AND resource_id = ? AND owner_id = ? AND via_all = 1",
-            (agent_ref, owner_id))
-        await self._db.commit()
-        return [str(r[0]) for r in rows]
+        Returns the ids of the people who lost the agent (one transaction, so
+        an account made at the same moment is among them or never joined)."""
+        def switch_off(conn) -> list[str]:
+            gone = [str(r[0]) for r in conn.execute(
+                "SELECT grantee_id FROM resource_shares WHERE resource_type = 'agent'"
+                " AND resource_id = ? AND owner_id = ? AND via_all = 1",
+                (agent_ref, owner_id),
+            ).fetchall()]
+            conn.execute(
+                "DELETE FROM agent_share_all WHERE agent_ref = ? AND owner_id = ?",
+                (agent_ref, owner_id))
+            conn.execute(
+                "DELETE FROM resource_shares WHERE resource_type = 'agent'"
+                " AND resource_id = ? AND owner_id = ? AND via_all = 1",
+                (agent_ref, owner_id))
+            return gone
+
+        return await self._transaction(switch_off)
 
     async def agent_shared_with_everyone(self, agent_ref: str, owner_id: str) -> bool:
         assert self._db is not None
@@ -4445,23 +4504,27 @@ class FlightDeckDB:
             "SELECT agent_ref FROM agent_share_all WHERE owner_id = ?", (owner_id,))
         return {str(r[0]) for r in rows}
 
-    async def _join_everyone_shares(
-        self, user_id: str, metadata: dict, now: str,
+    @staticmethod
+    def _join_everyone_shares(
+        conn, user_id: str, metadata: dict, now: str,
     ) -> list[tuple[str, str]]:
         """A new account's member rows on every agent shared with everyone (not
-        for a served user or the local user). No commit: create_user's own."""
-        assert self._db is not None
+        for a served user or the local user), in one statement. Runs inside
+        create_user's transaction, on aiosqlite's thread."""
         if metadata.get("serving") is not None or metadata.get("local") is not None:
             return []
-        rows = await self._db.execute_fetchall(
-            "SELECT agent_ref, owner_id, permission FROM agent_share_all"
-            " WHERE owner_id != ? ORDER BY created_at", (user_id,))
-        joined = [(str(r[0]), str(r[1])) for r in rows]
-        await self._db.executemany(
-            "INSERT OR IGNORE INTO resource_shares (id, resource_type, resource_id, owner_id,"
-            " grantee_id, permission, created_at, via_all) VALUES (?, 'agent', ?, ?, ?, ?, ?, 1)",
-            [(_uuid(), str(r[0]), str(r[1]), user_id, str(r[2] or "view"), now) for r in rows],
-        )
+        joined = [(str(r[0]), str(r[1])) for r in conn.execute(
+            "SELECT agent_ref, owner_id FROM agent_share_all"
+            " WHERE owner_id != ? ORDER BY created_at", (user_id,)).fetchall()]
+        if joined:
+            conn.execute(
+                "INSERT OR IGNORE INTO resource_shares (id, resource_type, resource_id, owner_id,"
+                " grantee_id, permission, created_at, via_all)"
+                " SELECT lower(hex(randomblob(16))), 'agent', agent_ref, owner_id, ?,"
+                " COALESCE(NULLIF(permission, ''), 'view'), ?, 1"
+                " FROM agent_share_all WHERE owner_id != ?",
+                (user_id, now, user_id),
+            )
         return joined
 
     async def get_setting_values(self, key: str) -> dict[str, str]:

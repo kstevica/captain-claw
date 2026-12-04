@@ -21,7 +21,9 @@ The deck and its fake agents are test_agent_sharing's.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import sqlite3
 
 import pytest
 
@@ -251,7 +253,10 @@ class TestNewAccounts:
 
     async def test_the_owner_of_a_switch_is_never_their_own_member(self, deck, refreshes):
         await _switch(True)
-        assert await deck.db._join_everyone_shares(OWNER, {}, "2026-01-03T00:00:00Z") == []
+        joined = await deck.db._transaction(
+            lambda conn: deck.db._join_everyone_shares(conn, OWNER, {}, "2026-01-03T00:00:00Z"))
+        assert joined == []
+        assert OWNER not in await _members(deck.db)
 
     async def test_a_removed_agent_takes_its_switch_along(self, deck, refreshes, closed):
         await _switch(True)
@@ -278,6 +283,48 @@ class TestNewAccounts:
         assert await _titles(deck.db, user["id"]) == []
         # Its row gives no access: membership is checked against the current owner.
         assert not await sharing.member_check(deck.db, REF, OTHER, user["id"], max_age=0)
+
+    async def test_many_accounts_made_at_once_all_join(self, deck, refreshes):
+        # A burst of sign-ups, with the listener writing bells in between:
+        # every account is made, and every one is a member with its bell.
+        await _switch(True)
+        made = await asyncio.gather(
+            *(deck.db.create_user(f"user{i}@example.com", "h", f"User {i}") for i in range(100)),
+            return_exceptions=True)
+        errors = [m for m in made if isinstance(m, BaseException)]
+        assert errors == []
+        members = await _members(deck.db)
+        for user in made:
+            assert members.get(user["id"]) is True, user["email"]
+            assert await _titles(deck.db, user["id"]) == [SHARED_TITLE]
+
+    async def test_a_failed_account_leaves_nothing_behind(self, deck, refreshes):
+        await _switch(True)
+        heard: list = []
+
+        async def listener(db, user, everyone):
+            heard.append(user["email"])
+
+        deck.db.add_user_created_listener(listener)
+        await deck.db._db.execute(
+            "CREATE TRIGGER no_shares BEFORE INSERT ON resource_shares"
+            " BEGIN SELECT RAISE(ABORT, 'no shares today'); END")
+        await deck.db._db.commit()
+        # Another coroutine's write, made but not yet committed on the shared connection.
+        await deck.db._db.execute(
+            "INSERT INTO system_settings (key, value, updated_at) VALUES ('k', 'v', 't')")
+        with pytest.raises(sqlite3.IntegrityError):
+            await deck.db.create_user("gone@example.com", "h", "Gone")
+        assert await deck.db.get_user_by_email("gone@example.com") is None
+        assert heard == []
+        # Only the failed account's own statements were undone.
+        rows = await deck.db._db.execute_fetchall("SELECT value FROM system_settings WHERE key = 'k'")
+        assert [r[0] for r in rows] == ["v"]
+        await deck.db._db.execute("DROP TRIGGER no_shares")
+        await deck.db._db.commit()
+        user = await deck.db.create_user("gone@example.com", "h", "Gone")
+        assert (await _members(deck.db))[user["id"]] is True
+        assert heard == ["gone@example.com"]
 
     async def test_a_failing_listener_never_fails_the_account(self, deck):
         async def broken(db, user, everyone):
