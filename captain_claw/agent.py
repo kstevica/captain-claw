@@ -542,7 +542,11 @@ class Agent(
         instruction_files: list[str] | None = None,
     ) -> None:
         """Write an LLM call entry to the file-based session log."""
-        if not self.llm_session_logging:
+        from captain_claw import serving
+
+        # Never while serving, whatever a session asked: it holds the
+        # template's whole prompt, in a folder the user's tools can read.
+        if not self.llm_session_logging or serving.active():
             return
         try:
             # Ensure logger is pointed at the current session

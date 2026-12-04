@@ -199,6 +199,17 @@ MEMBER_FETCH_MAX_BYTES = 8 * 1024 * 1024
 MEMBER_FETCH_DEADLINE_S = 45.0
 
 
+def _public_only(agent: Any = None) -> bool:
+    """Whether this fetch takes the member path: plain HTTP, public addresses
+    checked at connect time on every redirect hop, a capped body, no headless
+    browser and never the owner's Chrome. A shared-agent member's fetch, and
+    every fetch by a served user's agent."""
+    from captain_claw import serving
+    from captain_claw import speaker as _speaker
+
+    return serving.active() or _speaker.principal_for(agent) is not None
+
+
 async def _member_fetch(url: str) -> tuple[str, int, bool]:
     """GET *url* for a member: public addresses only, body capped at
     :data:`MEMBER_FETCH_MAX_BYTES`. Returns ``(text, status, truncated)``."""
@@ -793,7 +804,7 @@ class WebFetchTool(Tool):
         # hop), no Google redirect and no corpus write.
         from captain_claw import speaker as _speaker
 
-        member = _speaker.principal_for(kwargs.get("_agent")) is not None
+        member = _public_only(kwargs.get("_agent"))
         if member:
             deep_fetch = False
             url_error = _speaker.check_public_url(url)
@@ -1071,10 +1082,18 @@ class WebGetTool(Tool):
         Returns:
             ToolResult with readable text (first call) or raw HTML (repeat call)
         """
-        # Redirect Google Drive URLs to google_drive while Google is connected.
-        gdrive_block = await _gdrive_fetch_block(url, kwargs.get("_agent"))
-        if gdrive_block:
-            return ToolResult(success=False, error=gdrive_block)
+        public = _public_only(kwargs.get("_agent"))
+        if public:
+            from captain_claw import speaker as _speaker
+
+            url_error = _speaker.check_public_url(url)
+            if url_error:
+                return ToolResult(success=False, error=url_error)
+        else:
+            # Redirect Google Drive URLs to google_drive while Google is connected.
+            gdrive_block = await _gdrive_fetch_block(url, kwargs.get("_agent"))
+            if gdrive_block:
+                return ToolResult(success=False, error=gdrive_block)
 
         url_key = str(url or "").strip()
         raw_allowed = url_key in self._seen_urls
@@ -1089,10 +1108,20 @@ class WebGetTool(Tool):
             configured_max = int(getattr(cfg.tools.web_fetch, "max_chars", 200000))
             effective_max_chars = _page_char_limit(max_chars, configured_max, kwargs.get("_agent"))
 
-            response = await self.client.get(url)
-            response.raise_for_status()
-
-            raw_html = response.text
+            if public:
+                try:
+                    raw_html, status_code, _cut = await asyncio.wait_for(
+                        _member_fetch(url), timeout=MEMBER_FETCH_DEADLINE_S,
+                    )
+                except TimeoutError:
+                    return ToolResult(success=False, error=(
+                        f"The page took longer than {int(MEMBER_FETCH_DEADLINE_S)} s "
+                        "to load and was abandoned."))
+            else:
+                response = await self.client.get(url)
+                response.raise_for_status()
+                raw_html = response.text
+                status_code = response.status_code
             # Only a fetch that actually returned the page counts as the first
             # look — a failed one must not burn the URL's free text pass.
             self._seen_urls.add(url_key)
@@ -1108,13 +1137,13 @@ class WebGetTool(Tool):
                 content = content[:effective_max_chars] + "\n... [truncated]"
 
             output = f"[URL: {url}]\n"
-            output += f"[Status: {response.status_code}]\n"
+            output += f"[Status: {status_code}]\n"
             output += f"[Mode: {mode}]\n"
             output += f"[Size: {len(raw_html)} chars]\n\n"
             output += content
             if not raw_allowed:
                 output += f"\n\n{_WEB_GET_TEXT_NOTE}"
-            output += await _wall_note(kwargs, url, response.status_code,
+            output += await _wall_note(kwargs, url, status_code,
                                        content if not raw_allowed else _extract_readable_text(raw_html),
                                        raw_html)
 
@@ -1267,11 +1296,24 @@ class WebFetchBatchTool(Tool):
         force_deep = bool(deep_fetch)
 
         outcomes = {u: _Outcome(u) for u in targets}
+        from captain_claw import speaker as _speaker
+
+        # A member's or a served user's batch: plain HTTP to public addresses
+        # only, a capped body, no headless browser.
+        public = _public_only(_agent)
+        if public:
+            force_deep = False
 
         # Drive/Docs URLs go to google_drive while Google is connected — before
         # either phase, so a forced deep fetch can't route around it.
         blocked: set[str] = set()
         for u in targets:
+            if public:
+                url_error = _speaker.check_public_url(u)
+                if url_error:
+                    outcomes[u].error = url_error
+                    blocked.add(u)
+                continue
             gdrive_block = await _gdrive_fetch_block(u, kwargs.get("_agent"))
             if gdrive_block:
                 outcomes[u].error = gdrive_block
@@ -1281,9 +1323,8 @@ class WebFetchBatchTool(Tool):
         # Governed: URLs the run already fetched come back as their saved
         # copy (pointer + short preview); only the rest are fetched.
         from captain_claw import context_spill as _spill
-        from captain_claw import speaker as _speaker
 
-        governed = _spill.governor_enabled() and _speaker.principal_for(_agent) is None
+        governed = _spill.governor_enabled() and not public
         saved_hits: dict[str, dict] = {}
         if governed:
             for u in fetchable:
@@ -1302,11 +1343,16 @@ class WebFetchBatchTool(Tool):
                 async with fast_sem:
                     oc = outcomes[u]
                     try:
-                        resp = await self.client.get(u, timeout=fast_timeout)
-                        oc.status = resp.status_code
+                        if public:
+                            body, status, _cut = await asyncio.wait_for(
+                                _member_fetch(u), timeout=fast_timeout)
+                        else:
+                            resp = await self.client.get(u, timeout=fast_timeout)
+                            body, status = resp.text, resp.status_code
+                        oc.status = status
                         oc.images = []
-                        text = _extract_readable_text(resp.text, base_url=u, images=oc.images)
-                        if _looks_thin(text, resp.status_code, min_useful, len(resp.text)):
+                        text = _extract_readable_text(body, base_url=u, images=oc.images)
+                        if _looks_thin(text, status, min_useful, len(body)):
                             oc.needs_deep = True
                             oc.content = text  # keep partial in case deep is unavailable
                         else:
@@ -1314,13 +1360,14 @@ class WebFetchBatchTool(Tool):
                             oc.mode = "fast"
                             oc.content = text
                     except Exception as e:
-                        oc.error = str(e)
+                        oc.error = str(e) or type(e).__name__
                         oc.needs_deep = True
 
             await asyncio.gather(*[_fast(u) for u in fetchable])
 
         # ── Phase 2: deep (forced, or the thin ones) ──
-        deep_urls = fetchable if force_deep else [u for u in fetchable if outcomes[u].needs_deep]
+        deep_urls = [] if public else (
+            fetchable if force_deep else [u for u in fetchable if outcomes[u].needs_deep])
         # "deep unavailable" = Playwright python pkg missing, OR present but its
         # browser binary isn't installed (launch fails). Either way we surface
         # the actionable install signal so the agent can self-heal and retry.
@@ -1341,8 +1388,7 @@ class WebFetchBatchTool(Tool):
                 oc.mode = "fast"
                 oc.salvaged = True
 
-        blocks = await self._image_blocks(targets, outcomes, saved_hits, kwargs,
-                                          member=_speaker.principal_for(_agent) is not None)
+        blocks = await self._image_blocks(targets, outcomes, saved_hits, kwargs, member=public)
         if governed:
             result = self._aggregate_governed(targets, outcomes, saved_hits, overflow,
                                               deep_unavailable, max_chars, _agent, blocks)

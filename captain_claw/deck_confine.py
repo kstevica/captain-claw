@@ -102,7 +102,9 @@ PATH_RULES: dict[str, tuple[tuple[str, str], ...]] = {
     "researchmap": (("path", "rel"),),
     "cv": (("path", "read"), ("paths", "read"), ("a", "read"), ("b", "read"),
            ("image", "read"), ("template", "read"), ("out", "write")),
-    "datastore": (("file_path", "datastore"),),
+    # The tool takes path / file / filename for file_path too (its _ALIASES).
+    "datastore": (("file_path", "datastore"), ("path", "datastore"), ("file", "datastore"),
+                  ("filename", "datastore")),
     "flight_deck": (("file", "read"),),
     "crew": (("attachments", "read"),),
     "google_drive": (("local_path", "read"), ("output_path", "write")),
@@ -393,6 +395,11 @@ def _resolve(value: str, base: Path) -> Path | None:
 
     if vfs.is_vfs_path(value):
         return vfs.resolve_vfs_path(value)
+    if value[:5].lower() == "file:":
+        # Tools that take a file:// address open the path it names.
+        from urllib.parse import unquote, urlparse
+
+        value = unquote(urlparse(value).path) or "/"
     p = Path(value).expanduser()
     if not p.is_absolute():
         p = base / p
@@ -411,6 +418,9 @@ def _glob_prefix(pattern: str, base: Path) -> Path:
     return p.resolve()
 
 
+_DATASTORE_IMPORTS = frozenset({"import_file", "import", "import_csv", "import_xlsx"})
+
+
 def _kind(name: str, field: str, kind: str, arguments: dict) -> str:
     action = str(arguments.get("action") or "").strip().lower()
     if kind == "docx":
@@ -422,7 +432,9 @@ def _kind(name: str, field: str, kind: str, arguments: dict) -> str:
             return "write"
         return "read"
     if kind == "datastore":
-        return "write" if action == "export" else "read"
+        # Only an import reads its file; anything else given one — export, its
+        # aliases, an action not known here — is checked as a write.
+        return "read" if action in _DATASTORE_IMPORTS else "write"
     if kind == "payments":
         # prepare's source is the invoice file; purchase's is how it's paid.
         return "read" if action == "prepare" else "none"

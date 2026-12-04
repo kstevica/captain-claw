@@ -522,6 +522,12 @@ class SummarizeFilesTool(Tool):
             if size > _MAX_FILE_BYTES or size == 0:
                 continue
             result.append(p)
+        from captain_claw import deck_confine
+
+        if deck_confine.active():
+            # The folder was checked; what a pattern finds in it is too
+            # (a confined agent's HOME/.env is in its HOME, never readable).
+            result = [p for p in result if deck_confine.allowed(p.resolve(), "read")]
         return result
 
     @staticmethod

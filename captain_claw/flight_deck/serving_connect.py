@@ -594,19 +594,19 @@ async def session_submit(request: Request):
 
 async def public_host_problem(host: str, port: int) -> str:
     """"" when *host* is a public address, else why not: a served user's
-    mail server is never the deck's own network."""
+    mail server is never the deck's own network. The early, friendly answer:
+    every connection the deck makes checks again (imap_mail._connect)."""
     import asyncio
-    import ipaddress
-    import socket
+
+    from captain_claw import imap_mail
 
     try:
-        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except OSError:
+        await asyncio.to_thread(imap_mail.check_host, host, port, public=True)
+    except imap_mail.HostNotFoundError:
         return f"{host} can't be found."
-    for info in infos:
-        if not ipaddress.ip_address(info[4][0]).is_global:
-            return f"{host} isn't a public address."
-    return "" if infos else f"{host} can't be found."
+    except imap_mail.MailError:
+        return f"{host} isn't a public address."
+    return ""
 
 
 async def _imap_submit(request: Request, entry: dict, form: dict[str, str]) -> HTMLResponse:

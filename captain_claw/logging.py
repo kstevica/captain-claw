@@ -98,9 +98,19 @@ def configure_logging() -> None:
     else:
         processors.append(structlog.processors.JSONRenderer())
     
+    wrapper = structlog.make_filtering_bound_logger(log_level)
+    if serving.active():
+        # And no call's positional arguments in a line ("read %s", name), and
+        # the stdlib's and LiteLLM's lines through the same redaction.
+        from captain_claw import log_redact
+
+        wrapper = log_redact.without_positional(
+            structlog.make_filtering_bound_logger(max(log_level, logging.INFO)))
+        serving.quiet_logs()
+
     structlog.configure(
         processors=processors,
-        wrapper_class=structlog.make_filtering_bound_logger(log_level),
+        wrapper_class=wrapper,
         context_class=dict,
         logger_factory=structlog.PrintLoggerFactory(
             file=_DynamicLogFile()

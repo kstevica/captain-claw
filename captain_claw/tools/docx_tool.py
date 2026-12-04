@@ -379,6 +379,10 @@ class DocxTool(Tool):
 
                 # A member's document may only carry pictures they can read.
                 return found if speaker.path_allowed(found) else None
+            from captain_claw import deck_confine
+
+            if found is not None and deck_confine.active() and not deck_confine.allowed(found.resolve(), "read"):
+                return None   # nor a confined agent's (as pptx)
             return found
 
         return resolve
