@@ -54,8 +54,15 @@ dependencies = [
     "docker>=7.0",
     "websockets>=13.0",
     "PyJWT>=2.8.0",
-    "bcrypt>=4.0.0",
-    "cryptography>=42.0",
+    # Intel Macs: bcrypt 5.1 and cryptography 49 ship Mac wheels for Apple Silicon
+    # only, so on an Intel Mac they build from source with Rust and the desktop
+    # install fails (#829). The floor on the other line keeps everyone else on
+    # the newest: without it, the desktop app's universal lock (uv pip compile
+    # --universal) picks one version for every platform, the capped one.
+    "bcrypt>=4.0.0,<5.1; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "bcrypt>=5.1; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "cryptography>=42.0,<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "cryptography>=49; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     "python-multipart>=0.0.7",
     # ocr_pdf / ocr_image work out of the box: scanned PDFs and pictures read by
     # a local engine, never a model. RapidOCR (Apache-2.0) carries its PP-OCR
