@@ -4471,6 +4471,9 @@ async def remove_agents_of(owner_id: str) -> list[str]:
         try:
             if serving_deck.is_serving_entry(entry):
                 # A served user's process: its home is theirs, not a DATA_DIR folder.
+                from captain_claw.flight_deck import agent_link
+
+                await agent_link.forget_user(owner_id)
                 await asyncio.to_thread(remove_serving_process, slug)
                 await asyncio.to_thread(serving_deck.remove_home, DATA_DIR,
                                         entry["serving"].get("home") or "")
