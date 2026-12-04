@@ -4,7 +4,7 @@ An agent is built on a Captain deck, then served through external systems to as 
 people. Each person gets a **closed agent**: their own conversations, memory, files and
 accounts, shared with nobody else. All of them run on shared machines.
 
-Written 2026-12-03. The owner made the decisions in §2 in conversation that day. P1 to P5
+Written 2026-12-03. The owner made the decisions in §2 in conversation that day. P1 to P6
 are built on their own branches, none merged yet; each phase in §7 says what was built.
 
 Related plans:
@@ -255,8 +255,8 @@ A home is laid out exactly like today's agent HOME, so the agent's code doesn't 
 - **The draft must leave out personal details.** The manager sees the exact text every user
   would get, plus the quote it came from. The proposal carries a hash of the user id, never
   a name.
-- **Approved lessons** are written to `templates/<agent>/lessons.json`. Every user's process
-  re-reads it when it changes (`LessonBook` already does that).
+- **Approved lessons** are written to `templates/<agent>/lessons/lessons.json`. Every user's
+  process re-reads it when it changes (`LessonBook` already does that).
 - **Back to dev:** the serving deck exports approved lessons, and the dev deck imports them.
   The next release includes them. Bundle `update` mode keeps live lessons from being wiped.
 
@@ -454,9 +454,9 @@ the process entry), `serving_routes.py` (the user API) and `tests/test_serving_d
   - **P3 (done):** find a link's process by the user the message names, not among the link
     owner's agents; send a user's process none of the manager's fleet instructions or peers;
     count link messages against the user's daily allowance, not the manager's.
-  - **P6:** make the review queue (proposals, the bell, the inbox, approve and dismiss) read
-    `manager`; point the lesson routes at the template's lessons; let the manager's review
-    routes through the wall.
+  - **P6 (done):** users' proposals go to the `manager`'s own review queue and bell
+    (`/fd/serving/lessons`, through the wall), and approved ones to the template's lessons.
+    The deck's other lesson routes stay behind the wall.
   - **Usage:** each user's calls are already counted as theirs; a per-manager total comes
     with the manager's view of their users.
   - **Families, colleagues, sharing, Course, the Line and schedules stay off.** They group
@@ -662,6 +662,92 @@ scope changes), `agent_link_http.py` (account events on the system's socket), th
 **P6: lessons from users' chats (§6.7).** Routing to the manager, the Google/mail/files skip,
 the template lessons layer, export back to dev.
 
+*Built (branch `feat/serving-p6-lessons`, on P5, not merged):*
+- Deck side:
+  - `serving_lessons.py`: proposals, the manager's review, export.
+  - `serving_deck.py`: the lessons folder, the template's switch, the user tag, the sandbox
+    grant.
+  - `server.py`: the folder is made before a process starts and passed to its sandbox.
+  - `agent_onboarding.py`: the import on the dev deck.
+- Agent side:
+  - `serving.py`: which exchanges may teach; personal details found and masked.
+  - `lesson_proposals.py`: a served user's turns propose to the manager.
+  - `lessons.py`: the approved layer.
+  - `chat_handler.py`: link turns count as the user's.
+  - A prompt of its own: `instructions/serving_lesson_proposal_prompt.md`.
+- Tests: `tests/test_serving_lessons.py`.
+
+- **Off unless the template turns it on:** `serving.lesson_proposals: true` in its config.
+  The template's own `lesson_proposals.enabled` counts for nothing while serving. This
+  answers the default in open question 1 (off, per agent).
+- **Which turns:** only a served user's own turns, the ones that come through the link. Cron
+  and other automation never propose.
+  - The exchange the lesson would read runs from the user's message the earlier answer
+    replied to, to the end.
+  - It may have used web search and fetch, the template's documents (`knowledge`) and
+    questions to the user, nothing else. A tool with no name, or one added later, counts
+    against it.
+  - No files from the user.
+  - This is checked before the model is called, so nothing of the user's reaches the
+    drafting call.
+- **Personal details:**
+  - The prompt asks for lessons that help every user, never this user's own preferences or
+    details.
+  - Code then drops a draft with an email address, a phone or other long number (7 or more
+    digits, not a date) or a web address.
+  - The quote it came from is sent with those masked (`…`). The deck checks both again.
+  - The manager reads every proposal before any user gets it, and catches the rest (a name,
+    for one).
+- **What the deck keeps:** `POST /fd/serving/lessons/propose`.
+  - Only from a served user's own process (the caller owns the process it runs), and only
+    when the template says so.
+  - Kept in `fd-data/serving-lessons/<agent>/proposals.json`, outside every user's sandbox.
+  - A proposal holds the lesson, the masked quote, the manager and a 10-character hash of
+    the user's id. Never the id or a name.
+  - One like a waiting proposal of the same manager adds its user to it, so the manager sees
+    how many users taught it.
+  - One the agent already knows (the template's or approved) or that was dismissed is not
+    kept.
+  - At most 5 waiting from one user, and 100 for an agent.
+- **The manager** is a deck user with a link to the agent. Their bell rings for a new
+  proposal.
+  - `GET /fd/serving/lessons`: each agent they manage, with their users' waiting proposals,
+    those approved in the last 14 days, and the agent's approved lessons.
+  - `POST /fd/serving/lessons/<agent>/<id>/approve`, as drafted or reworded (`text`, `kind`,
+    `always`).
+  - `…/dismiss`; `…/undo`, which takes an approved lesson back and leaves the proposal
+    waiting again.
+  - Another manager of the same agent sees only their own users' proposals.
+- **The layer:** `templates/<agent>/lessons/lessons.json`, beside the versions, so it
+  outlives a release.
+  - The deck writes it in one step.
+  - Each user's process reads it after the template's own lessons. `LessonBook` re-reads
+    either file when it changes, and a lesson in both counts once.
+  - The sandbox lets the process read the folder, not write it. The grant is on the folder,
+    because a file written in one step is a new file each time.
+- **Back to dev:** the manager downloads `GET /fd/serving/lessons/<agent>/export`.
+  - The dev deck's `POST /fd/agent-lessons/<slug>/import` teaches those lessons to the agent
+    as `taught_by: served`, and the next release carries them.
+  - A lesson the agent has already is counted, not taught again. At most 500 per file, and a
+    fact is never always in mind.
+  - A serving deck's wall refuses the import.
+- **Checked:**
+  - 17 tests in `tests/test_serving_lessons.py`, plus the import test and the sandbox test's
+    lessons folder.
+  - They cover which exchanges may teach; what is found and masked; the template's switch;
+    link turns; the agent's draft going to the manager or nowhere; both layers; who may
+    propose; what isn't kept; the manager's review, bell, approve, dismiss and undo; export
+    and import; the wall; the sandbox grant.
+  - Each of 50 deliberate breakages makes a test fail.
+- **Not in P6:**
+  - No review screen in the deck's pages yet. The routes and the bell are there for one.
+  - The dev deck's lessons page has no label of its own for imported lessons yet. It shows
+    the bare word "served".
+  - Approved lessons belong to the agent. When two managers share one agent, either one's
+    approval reaches both managers' users.
+  - Telling users that the manager reads lessons drafted from their chats is for the
+    template's words and the external system (open question 1).
+
 **P7: releases (§6.11).** Promotion from dev to staging to prod, the template version
 pointer, rollback.
 
@@ -676,7 +762,7 @@ erase driven by the external system; per-user schedules.
 - [x] Google and Microsoft tokens are sealed at rest (P4).
 - [ ] Every connection a serving deck makes to a user's mail server reaches a public address.
 - [x] Act-as is off for user accounts (P2).
-- [ ] Lessons are never drafted from turns that touched mail, Google data or files.
+- [x] Lessons are never drafted from turns that touched mail, Google data or files (P6).
 - [ ] Logs carry no message or mail content at the default level.
 - [ ] Google app verified, or still under 100 users; CASA done; the privacy policy states
       Limited Use.
@@ -697,7 +783,8 @@ erase driven by the external system; per-user schedules.
 ## 10. Open questions for the owner
 
 1. **Telling users about the review queue.** Lessons drafted from users' chats are read by
-   the manager. Is it enough to tell users, or should they opt in, and what's the default?
+   the manager. Is it enough to tell users, or should they opt in? (P6 made it off by
+   default, per agent: the template turns it on.)
 2. **Which Gmail actions** the served agent needs. That decides the scopes Google reviews.
 3. **Retention:** how long a home is kept after a user stops using the agent, and how the
    external system asks for a user to be erased.

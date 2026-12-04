@@ -324,6 +324,9 @@ async def test_a_users_process_starts_in_its_sandbox(deck, monkeypatch):
     assert got["program"] == ["/opt/cc/bin/captain-claw-web", "--port", port]
     assert got["rw"] == [str(deck.home)]
     assert str(deck.template) in got["ro"]
+    # The lessons its manager approves (P6): read only, made before it starts.
+    lessons = (deck.template.parent / "lessons").resolve()
+    assert lessons.is_dir() and str(lessons) in got["ro"] and str(lessons) not in got["rw"]
     held = deck.data.resolve()
     assert not any(Path(p) == held or Path(p) in held.parents for p in got["ro"])
     # The deck, the web and DNS, its template's models, and what the operator added. Nothing else.

@@ -11,7 +11,10 @@ embedding model, when it has one), fused by rank. A lesson already in the
 instructions is never repeated — an agent set up before lessons keeps its
 rules there, and gains the ones its instructions had no room for.
 
-The file is read again when it changes; the agent never writes it.
+The file is read again when it changes; the agent never writes it. While
+serving, a second file joins it: the lessons the agent's manager approved
+from users' chats (``serving.approved_lessons_file``), kept beside the
+template's versions. A lesson in both counts once.
 """
 
 from __future__ import annotations
@@ -54,35 +57,62 @@ def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
     return dot / (na * nb) if na and nb else 0.0
 
 
+def _default_paths() -> list[Path]:
+    """The agent's lessons file, and while serving the approved layer after it."""
+    paths = [PATH]
+    approved = _serving.approved_lessons_file()
+    if approved is not None:
+        paths.append(approved)
+    return paths
+
+
+def _read(path: Path) -> list[dict[str, Any]] | None:
+    """A lessons file's items; None when it can't be read."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        log.warning("Lessons unreadable", path=str(path))
+        return None
+    items = data.get("lessons") if isinstance(data, dict) else None
+    return [x for x in items or [] if isinstance(x, dict) and str(x.get("text") or "").strip() and x.get("id")]
+
+
 class LessonBook:
-    """The lessons file, read when it changes, with a word index and the
+    """The lessons files, read when one changes, with a word index and the
     lessons' vectors (made on first need, kept by lesson)."""
 
-    def __init__(self, path: Path | None = None) -> None:
-        self.path = (path or PATH).expanduser()
+    def __init__(self, path: Path | None = None, *, paths: Sequence[Path] | None = None) -> None:
+        chosen = list(paths) if paths is not None else ([path] if path is not None else _default_paths())
+        self.paths = [Path(p).expanduser() for p in chosen]
+        self.path = self.paths[0] if self.paths else (PATH).expanduser()
         self.lessons: list[dict[str, Any]] = []
-        self._sig: tuple[int, int] | None = None
+        self._sig: tuple[tuple[int, int] | None, ...] | None = None
         self._db: sqlite3.Connection | None = None
         self._vectors: dict[str, Sequence[float]] = {}
         self._lock = threading.Lock()
 
     def _load(self) -> None:
-        try:
-            st = self.path.stat()
-        except OSError:
+        stamps: list[tuple[int, int] | None] = []
+        for p in self.paths:
+            try:
+                st = p.stat()
+                stamps.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                stamps.append(None)
+        if all(s is None for s in stamps):
             self.lessons, self._sig, self._db = [], None, None
             return
-        sig = (st.st_mtime_ns, st.st_size)
+        sig = tuple(stamps)
         if sig == self._sig:
             return
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            items = data.get("lessons") if isinstance(data, dict) else None
-        except (OSError, ValueError):
-            log.warning("Lessons unreadable", path=str(self.path))
-            items = None
-        self.lessons = [x for x in items or [] if isinstance(x, dict) and str(x.get("text") or "").strip()
-                        and x.get("id")]
+        lessons: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for p, stamp in zip(self.paths, stamps, strict=True):
+            for x in (_read(p) or []) if stamp is not None else []:
+                if str(x["id"]) not in seen:   # the first file's wins: the template's own
+                    seen.add(str(x["id"]))
+                    lessons.append(x)
+        self.lessons = lessons
         db = sqlite3.connect(":memory:", check_same_thread=False)
         db.execute("CREATE VIRTUAL TABLE lx USING fts5(text, section, doc)")
         db.executemany("INSERT INTO lx(rowid, text, section, doc) VALUES (?, ?, ?, ?)",

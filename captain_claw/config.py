@@ -1842,6 +1842,11 @@ class ServingConfig(BaseModel):
     # deck's app allows (its Connections), never cloud-platform.
     google_scopes: list[str] = Field(default_factory=list)
     microsoft_scopes: list[str] = Field(default_factory=list)
+    # Lessons drafted from users' chats, for the manager to approve (plan
+    # §6.7). Off unless the template turns it on: the manager then reads
+    # what users wrote, and must tell them so. Never from a turn that used
+    # more than the web, the template's documents or asking the user.
+    lesson_proposals: bool = False
 
 
 class Config(BaseSettings):
