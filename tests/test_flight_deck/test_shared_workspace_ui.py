@@ -990,3 +990,60 @@ def test_chat_notice_and_owner_card_wiring():
       return named('ShareModal').map((n) => attr(n, 'note'));
     """)
     assert docker == ["{ownerShareNote(packsEnabled, 'docker', false, usageEnabled)}"]
+
+
+def test_kiosk_menu_shares_ones_own_agents():
+    """The kiosk's "⋯" on one of your agents has Share… (and Shared context…
+    where the deck offers packs), as its card does off the kiosk: the same
+    ShareModal, by the agent's ref, with the same owner note. Never on an
+    agent shared with you, a local one, or one Flight Deck runs itself."""
+    found = _query(_SIMPLE, _JSX_HELPERS + _GUARDS + r"""
+      const fn = (name) => {
+        const d = decl(name);
+        return d && d.initializer ? d.initializer : null;
+      };
+      const within = (n, outer) => n.pos >= outer.pos && n.end <= outer.end;
+      const share = named('ShareModal').map((n) => ({
+        guard: guards(n).pop(), type: attr(n, 'resourceType'), id: attr(n, 'resourceId'),
+        edit: attr(n, 'allowEdit'), note: attr(n, 'note'), close: attr(n, 'onClose'),
+      }));
+      const packs = named('ContextPacksModal').map((n) => ({ guard: guards(n).pop(), ref: attr(n, 'agentRef') }));
+      const items = fn('shareMenuItems');
+      const firstIf = items && all.find((n) => ts.isIfStatement(n) && within(n, items));
+      const menu = fn('agentMenuItems');
+      const sharedBranch = menu && all.find((n) => ts.isIfStatement(n) && within(n, menu)
+        && n.expression.getText(sf) === "a.kind === 'shared'");
+      return {
+        share, packs,
+        gate: firstIf ? firstIf.expression.getText(sf) : null,
+        labels: items ? all.filter((n) => ts.isPropertyAssignment(n) && n.name.getText(sf) === 'label'
+          && within(n, items)).map((n) => n.initializer.getText(sf)) : [],
+        packsGate: items ? items.getText(sf).includes('if (packsEnabled)') : false,
+        inMenu: menu ? (menu.getText(sf).match(/\.\.\.shareMenuItems\(a\)/g) || []).length : 0,
+        inShared: sharedBranch ? sharedBranch.getText(sf).includes('shareMenuItems') : null,
+        refs: all.filter((n) => ts.isPropertyAssignment(n) && n.name.getText(sf) === 'agentRef')
+          .map((n) => n.initializer.getText(sf)),
+        mine: init('sharedMine'), packsOn: init('packsEnabled'), usage: init('sharedUsage'),
+      };
+    """)
+    assert len(found["share"]) == 1
+    share = found["share"][0]
+    assert share["guard"].startswith("shareFor && createPortal(")
+    assert {k: share[k] for k in ("type", "id", "edit", "note", "close")} == {
+        "type": '"agent"', "id": "{shareFor.ref}", "edit": "{false}",
+        "note": "{ownerShareNote(packsEnabled, shareFor.runtime, memberWorkspace, sharedUsage)}",
+        "close": "{() => { setShareFor(null); void fetchShared() }}",
+    }
+    assert len(found["packs"]) == 1 and found["packs"][0]["ref"] == "{packsFor.ref}"
+    assert found["packs"][0]["guard"].startswith("packsFor && createPortal(")
+    # Only your own process or Docker agents, with a ref, on a deck that shares.
+    assert found["gate"] == ("!sharingEnabled || a.managed || !a.agentRef "
+                             "|| (a.kind !== 'process' && a.kind !== 'docker')")
+    assert found["labels"] == ["'Share…'", "PACKS_MENU_LABEL"] and found["packsGate"] is True
+    # In the menu once — in the block for your own agents, not the shared one's.
+    assert found["inMenu"] == 1 and found["inShared"] is False
+    # Each of yours carries the ref it is shared by.
+    assert sorted(found["refs"]) == ["c.agent_ref || undefined", "p.agent_ref || undefined"]
+    assert found["mine"] == "useSharedAgentStore((s) => s.mine)"
+    assert found["packsOn"] == "useSharedAgentStore((s) => s.contextPacks)"
+    assert found["usage"] == "useSharedAgentStore((s) => s.sharedUsage)"
