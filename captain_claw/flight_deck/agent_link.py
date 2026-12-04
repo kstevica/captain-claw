@@ -64,6 +64,20 @@ A system that can't keep this socket open uses HTTP and a webhook instead
 (agent_link_http.py), with the same key. One that won't take connections from
 agents gets the same conversation the other way round: Flight Deck connects
 out to it (an outbound link, agent_link_out.py).
+
+On a serving deck (serving_deck.py) a link's system speaks for many people,
+each with a closed agent of their own: every message, ack and stop names its
+user — ``"user": "<the system's id for them>"`` — and every frame back about
+it carries the same field. Each user has a channel of their own
+(``link:<their deck user>:<link>``): their messages run one at a time on
+their own process, started or woken by the first, while other users' run on
+theirs. A user the deck doesn't know is refused, unless the link makes users
+on the spot (``create_users``); otherwise the system makes them first (POST
+/link/users, serving_routes.py). The socket's first frame is
+``{"type":"bound","agent":<the served agent>,"serving":true}``; each user's
+channel says ``bound`` / ``state`` for their own process as it goes. How a
+user's accounts stand comes as ``connect_needed`` and ``account`` frames
+(serving_connect.py; agent_link_http.py has their fields).
 """
 
 from __future__ import annotations
@@ -84,6 +98,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Body, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
+from captain_claw.flight_deck import serving_deck
 from captain_claw.flight_deck.auth import get_current_user
 from captain_claw.flight_deck.bus_client import TURN_KEEP_S, BusClient, running_agents
 
@@ -104,6 +119,7 @@ MAX_FILES_BYTES = 10 * 1024 * 1024   # their size in all
 MAX_QUEUED_BYTES = 50 * 1024 * 1024  # files waiting in a link's queue
 MAX_OUT_FILE_BYTES = 10 * 1024 * 1024  # a file the turn made, sent to the system
 FILE_PART_BYTES = 512 * 1024     # one file_part frame's bytes (under clients' usual 1 MB frame limit)
+COLD_START_WAIT_S = 45.0         # a served user's process just started: its first turn waits this long for it
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif", ".tif", ".tiff"}
 _MIME_FALLBACK = {".md": "text/markdown", ".yaml": "application/yaml", ".yml": "application/yaml"}
 _FILE_NAME = re.compile(r"[\x00-\x1f/\\]")  # out of a file name: control characters, path separators
@@ -123,6 +139,10 @@ _live: dict[str, _LinkConn] = {}
 # answer goes to its entry in _http_waits (by message id), never to a socket.
 _headless: dict[str, _LinkConn] = {}
 _http_waits: dict[str, dict[str, dict]] = {}
+# A serving deck: each link's one system socket (by link id), and its users'
+# live channels on it (by link id, then the system's id for the user).
+_systems: dict[str, _LinkConn] = {}
+_served: dict[str, dict[str, _ServedConn]] = {}
 
 
 # ── Small pure helpers (tested) ───────────────────────────────────────
@@ -204,6 +224,25 @@ def link_context_notes(link: dict) -> list[str]:
     return notes
 
 
+def served_context_notes(link: dict) -> list[str]:
+    """A served user's turn (serving_deck.py): the person this agent works
+    for, writing through the connected system — and the manager's
+    instructions for answering there."""
+    name = str(link.get("name") or "").strip() or "Agent link"
+    notes = [f'This message is from the person you work for, written in "{name}", a system connected '
+             "to you. Your reply goes back to them there."]
+    instructions = " ".join(str(link.get("instructions") or "").split())
+    if instructions:
+        notes.append(f'How to answer in "{name}": {instructions}')
+    return notes
+
+
+def user_of_channel(channel_id: str) -> str:
+    """The deck user a link channel (``link:<user>:<link>``) is for."""
+    parts = channel_id.split(":")
+    return parts[1] if len(parts) == 3 else ""
+
+
 def link_automation(link: dict, msg_id: str = "") -> dict:
     """The turn's ``automation`` marker: a connected system, judged on the
     owner's instructions for the link (never on what the system sent), in the
@@ -234,12 +273,13 @@ def public_link(row: dict) -> dict:
         "instructions": row.get("instructions", ""), "key_hint": row.get("key_hint", ""),
         "created_at": row.get("created_at"), "updated_at": row.get("updated_at"),
         "last_used_at": row.get("last_used_at"),
-        "connected": _channel_id(str(row.get("user_id", "")), row["id"]) in _live,
+        "connected": _channel_id(str(row.get("user_id", "")), row["id"]) in _live or row["id"] in _systems,
         "agent_may_send": bool(row.get("agent_may_send", 1)),
         "webhook_url": row.get("webhook_url", "") or "",
         "direction": row.get("direction", "inbound") or "inbound",
         "remote_url": row.get("remote_url", "") or "",
         "outbound": _outbound_status(row),
+        "create_users": bool(row.get("create_users", 0)),
     }
 
 
@@ -347,6 +387,18 @@ class _LinkConn(BusClient):
 
     def pick_agent(self, selector: str) -> dict | None:
         return _link_agent(self.user_id, str(self.link.get("agent_slug") or ""))
+
+    def needs_rebind(self, link: dict) -> bool:
+        """The link now names another agent than the one bound."""
+        slug = str(link.get("agent_slug") or "")
+        return bool(slug) and slug != (self.agent or {}).get("slug")
+
+    async def send_raw(self, text: str) -> None:
+        """A frame already made (a served user's, serving_deck.py), on this socket."""
+        if self.closed:
+            return
+        async with self._send_lock:
+            await self.ws.send_text(text)
 
     def no_agent_text(self, selector: str) -> str:
         slug = str(self.link.get("agent_slug") or "")
@@ -480,7 +532,8 @@ class _LinkConn(BusClient):
             try:
                 blob = await self._fetch_file(str(item["path"]), str(item.get("agent") or ""))
             except Exception as exc:
-                log.warning("agent link %s: file %s not sent: %s", self.link["id"], name, exc)
+                # Not the file's name: on a serving deck it is a user's.
+                log.warning("agent link %s: a file not sent (%s)", self.link["id"], type(exc).__name__)
                 await self.send_json({**head, "error": str(exc)[:200]})
                 continue
             parts = [blob[i:i + FILE_PART_BYTES] for i in range(0, len(blob), FILE_PART_BYTES)]
@@ -624,6 +677,204 @@ class _LinkConn(BusClient):
             _start_worker(self.channel_id)
 
 
+class _RelaySocket:
+    """Where a served user's frames go: their system's one socket for the
+    link, whichever is connected now — nowhere while it is down (their
+    channel is closed then, and keeps its answer for the reconnect)."""
+
+    def __init__(self, link_id: str) -> None:
+        self.link_id = link_id
+
+    async def send_text(self, text: str) -> None:
+        system = _systems.get(self.link_id)
+        if system is None or system.closed:
+            return
+        try:
+            await system.send_raw(text)
+        except Exception as exc:  # the socket going away: the reconnect brings what matters
+            log.debug("agent link %s: a frame not sent: %s", self.link_id, exc)
+
+    async def send_bytes(self, data: bytes) -> None:
+        pass
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        pass
+
+
+class _ServedConn(_LinkConn):
+    """One user of a serving deck's link (serving_deck.py), on a channel of
+    their own (``link:<their deck user>:<link>``): their messages queue and
+    run one at a time on their own process — started, or woken, by the
+    first — while other users' run on theirs. Their turns are their own
+    words, with no automation marker: the agent treats them as the person
+    typing, mail included. What comes back goes out on the system's socket
+    with ``"user"``. Being that user's channel, it reaches only their
+    process, counts against their allowance, and tells the agent nothing of
+    the manager's (no fleet instructions, no peers)."""
+
+    def __init__(self, ws: Any, user: dict, link: dict, *, external: str, key: str,
+                 stream: bool = False) -> None:
+        super().__init__(ws, user, link, stream=stream)
+        self.external = external  # the system's id for the user
+        self.key = key            # serving_deck.user_key: their process's slug
+        self._cold = False        # their process was just started
+
+    async def send_json(self, obj: dict) -> None:
+        await super().send_json({**obj, "user": self.external})
+
+    def pick_agent(self, selector: str) -> dict | None:
+        slug = serving_deck.slug_for(self.key)
+        return next((a for a in running_agents(self.user_id) if a.get("slug") == slug), None)
+
+    def no_agent_text(self, selector: str) -> str:
+        return "This user's agent couldn't be started. Send the message again in a moment."
+
+    def needs_rebind(self, link: dict) -> bool:
+        return False  # its process is its user's; the link names the served agent, not a process
+
+    async def bind(self, selector: str) -> bool:
+        if self.pick_agent(selector) is None:  # stopped (never started, or switched off)
+            from captain_claw.flight_deck import serving_routes
+
+            self._cold = await serving_routes.start_process(self.key)
+        return await super().bind(selector)
+
+    async def before_send(self) -> None:
+        await super().before_send()
+        if self._cold and self.ch is not None:
+            self._cold = False
+            from captain_claw.flight_deck import glasses_bridge as gb
+
+            await gb.await_agent_link(self.ch, wait=COLD_START_WAIT_S)
+
+    async def first_frame(self, ch: Any) -> dict | None:
+        return None  # its template is all the agent is: no fleet instructions, no peers
+
+    def chat_fields(self, ch: Any, text: str, ctx: Any, extra_notes: list[str] | None) -> dict:
+        return {
+            "content": text,
+            "source": "link", "source_label": str(self.link.get("name") or "").strip() or "Agent link",
+            "context_notes": served_context_notes(self.link),
+            **(ctx or {}),
+        }
+
+    async def _remember_session(self, session_id: str) -> None:
+        """Its turns run in its process's own conversation: nothing to keep on the link."""
+
+
+async def served_conn(link: dict, user_id: str, ws: Any, *, stream: bool = False) -> _ServedConn | None:
+    """A channel on *ws* for deck user *user_id*, when they are one of
+    *link*'s served users (its manager's, its agent's); else None."""
+    from captain_claw.flight_deck.auth import get_db
+
+    db = get_db()
+    row = await db.get_serving_user_by_id(user_id) if user_id else None
+    if (row is None or str(row["manager_id"]) != str(link["user_id"])
+            or str(row["agent"]) != str(link.get("agent_slug") or "")):
+        return None
+    user = await db.get_user_by_id(user_id)
+    if user is None:
+        return None
+    key = serving_deck.user_key(str(row["manager_id"]), str(row["agent"]), str(row["external_id"]))
+    return _ServedConn(ws, user, link, external=str(row["external_id"]), key=key, stream=stream)
+
+
+def _adopt(conn: _ServedConn) -> None:
+    _live[conn.channel_id] = conn
+    _served.setdefault(str(conn.link["id"]), {})[conn.external] = conn
+
+
+def live_served(link_id: str, external: str) -> _ServedConn | None:
+    conn = _served.get(link_id, {}).get(external)
+    return conn if conn is not None and not conn.closed else None
+
+
+async def served_live(link: dict, external: str, *, stream: bool = False) -> tuple[_ServedConn | None, str]:
+    """The live channel of the system's user *external* on a serving link,
+    made on their first message (with their deck user, when the link makes
+    users on the spot): ``(channel, "")`` or ``(None, why not)``."""
+    link_id = str(link["id"])
+    conn = live_served(link_id, external)
+    if conn is not None:
+        return conn, ""
+    from captain_claw.flight_deck import serving_routes
+    from captain_claw.flight_deck.auth import get_db
+
+    link = await get_db().get_agent_link(link_id) or link  # (whether it makes users may have changed)
+    found = await serving_routes.served_user(link, external, create=bool(link.get("create_users")))
+    if found is None:
+        return None, f'No user "{external}" on this link: make them first (POST /link/users).'
+    user, key = found
+    conn = _ServedConn(_RelaySocket(link_id), user, link, external=external, key=key, stream=stream)
+    _adopt(conn)
+    conn.take_over()
+    if conn._kept_turn() is not None:  # an answer kept from before: it comes again
+        conn._spawn(_bind_and_resume(conn))
+    return conn, ""
+
+
+async def _bind_and_resume(conn: _LinkConn) -> None:
+    if await conn.bind(""):
+        await conn.resume()
+
+
+async def _revive_served(link: dict, stream: bool) -> None:
+    """A system back on its socket: each of its users with an answer kept
+    for it, or messages waiting, has their channel again — the answer comes
+    again, the messages go on."""
+    link_id = str(link["id"])
+    for cid in sorted({c for c in (*_turns, *_queues) if c.endswith(":" + link_id)}):
+        uid = user_of_channel(cid)
+        live = _live.get(cid)
+        if uid == str(link["user_id"]) or (live is not None and not live.closed):
+            continue
+        turn = _turns.get(cid)
+        kept = turn is not None and time.monotonic() - max(turn["at"], turn["sent_at"]) <= TURN_KEEP_S
+        if not (kept or _queues.get(cid)):
+            continue
+        conn = await served_conn(link, uid, _RelaySocket(link_id), stream=stream)
+        if conn is None:
+            continue
+        _adopt(conn)
+        conn.take_over()
+        if kept:
+            conn._spawn(_bind_and_resume(conn))
+        _start_worker(cid)
+
+
+async def _close_served(link_id: str) -> None:
+    """The system's socket is gone: its users' channels close (a turn still
+    running keeps listening; its answer waits for the reconnect)."""
+    for conn in list((_served.pop(link_id, None) or {}).values()):
+        if _live.get(conn.channel_id) is conn:
+            del _live[conn.channel_id]
+        await conn.close()
+
+
+async def forget_user(user_id: str) -> None:
+    """A served user deleted (serving_routes / the admin console): every
+    channel of theirs — live, waiting, kept — goes."""
+    from captain_claw.flight_deck import glasses_bridge as gb
+
+    prefix = f"link:{user_id}:"
+    for cid in {c for c in (*_live, *_headless, *_queues, *_seen, *_turns, *_http_waits, *_workers)
+                if c.startswith(prefix)}:
+        queue = _queues.pop(cid, None)
+        if queue:
+            queue.clear()
+        _seen.pop(cid, None)
+        _turns.pop(cid, None)
+        for entry in (_http_waits.pop(cid, None) or {}).values():
+            entry["done"].set()
+        for conn in (_live.pop(cid, None), _headless.pop(cid, None)):
+            if conn is not None:
+                if isinstance(conn, _ServedConn):
+                    _served.get(str(conn.link["id"]), {}).pop(conn.external, None)
+                conn.pending = False
+                await conn.close()
+        await gb._remove_channel(cid)
+
+
 def enqueue(channel_id: str, msg_id: str, text: str, files: list[dict] | None, *, via: str) -> dict:
     """Queue a message for the link's worker: ``accepted`` (with how many are
     ahead of it), ``accepted`` + ``duplicate`` (its id was seen), or an
@@ -701,10 +952,15 @@ async def _conn_for(channel_id: str, link: dict, via: str) -> _LinkConn | None:
     if headless is None:
         from captain_claw.flight_deck.auth import get_db
 
-        user = await get_db().get_user_by_id(link["user_id"])
-        if user is None:
+        uid = user_of_channel(channel_id)
+        if uid != str(link["user_id"]):  # one of a serving link's users
+            headless = await served_conn(link, uid, _HeadlessSocket())
+        else:
+            user = await get_db().get_user_by_id(link["user_id"])
+            headless = _LinkConn(_HeadlessSocket(), user, link) if user is not None else None  # type: ignore[arg-type]
+        if headless is None:
             return None
-        headless = _headless[channel_id] = _LinkConn(_HeadlessSocket(), user, link)  # type: ignore[arg-type]
+        _headless[channel_id] = headless
     return headless
 
 
@@ -742,9 +998,8 @@ async def _run_queue(channel_id: str) -> None:
             conn.link = link
             conn.re = msg["id"]
             conn.via = msg.get("via", "ws")
-            agent_now = (conn.agent or {}).get("slug")
             if (conn.ch is None or conn.on_bus not in conn.ch.callback_subscribers  # (a socket took over meanwhile)
-                    or (link.get("agent_slug") and link["agent_slug"] != agent_now)):
+                    or conn.needs_rebind(link)):
                 if not await conn.bind(""):
                     _unseen(channel_id, msg["id"])
                     await conn.send_json({"type": "state", "state": "ready"})
@@ -772,22 +1027,32 @@ async def _run_queue(channel_id: str) -> None:
 
 async def _drop_link(user_id: str, link_id: str, reason: str) -> None:
     """A link deleted or given a new key: its socket is closed, what was
-    waiting is dropped."""
-    cid = _channel_id(user_id, link_id)
-    queue = _queues.pop(cid, None)
-    if queue:
-        queue.clear()  # (its worker holds it)
-    _seen.pop(cid, None)
-    _headless.pop(cid, None)
-    for entry in (_http_waits.pop(cid, None) or {}).values():
-        entry["done"].set()  # (a waiting request answers that it was dropped)
-    conn = _live.pop(cid, None)
-    if conn is not None:
+    waiting is dropped — on a serving deck, for each of its users too."""
+    system = _systems.pop(link_id, None)
+    if system is not None:
         try:
-            await conn.ws.close(code=4401, reason=reason)
+            await system.ws.close(code=4401, reason=reason)
         except Exception:
             pass
-        await conn.close()
+        await system.close()
+    await _close_served(link_id)
+    cids = {_channel_id(user_id, link_id)} | {
+        c for c in (*_queues, *_seen, *_headless, *_http_waits, *_live) if c.endswith(":" + link_id)}
+    for cid in cids:
+        queue = _queues.pop(cid, None)
+        if queue:
+            queue.clear()  # (its worker holds it)
+        _seen.pop(cid, None)
+        _headless.pop(cid, None)
+        for entry in (_http_waits.pop(cid, None) or {}).values():
+            entry["done"].set()  # (a waiting request answers that it was dropped)
+        conn = _live.pop(cid, None)
+        if conn is not None:
+            try:
+                await conn.ws.close(code=4401, reason=reason)
+            except Exception:
+                pass
+            await conn.close()
 
 
 # ── Route ─────────────────────────────────────────────────────────────
@@ -819,6 +1084,8 @@ async def serve(conn: _LinkConn) -> Any:
     Flight Deck opened to it (agent_link_out.py; its ``ws`` reads like
     Starlette's): it takes over the link's running turn, binds the agent, then
     reads the system's frames until the socket closes. Returns the close code."""
+    if serving_deck.active():
+        return await _serve_system(conn)
     ws = conn.ws
     link = conn.link
     cid = conn.channel_id
@@ -885,6 +1152,93 @@ async def serve(conn: _LinkConn) -> Any:
     return code
 
 
+async def _serve_system(conn: _LinkConn) -> Any:
+    """A serving deck's link socket (serving_deck.py): one system speaking
+    for many users. It binds no agent of its own — each message names its
+    user, whose own channel (_ServedConn) runs it on their process and sends
+    what comes back here, with their id."""
+    ws = conn.ws
+    link = conn.link
+    link_id = str(link["id"])
+    old = _systems.get(link_id)
+    _systems[link_id] = conn  # one socket per link: a new one takes over, its users' channels with it
+    if old is not None:
+        try:
+            await old.ws.close(code=4409, reason="another connection for this link took over")
+        except Exception:
+            pass
+    code: Any = None
+    try:
+        await conn.send_json({"type": "bound", "agent": str(link.get("agent_slug") or ""), "serving": True})
+        await _revive_served(link, conn.stream)
+        from captain_claw.flight_deck import agent_link_http
+
+        conn._spawn(agent_link_http.send_system_backlog(conn))  # account events while it was away
+        while True:
+            msg = await ws.receive()
+            if msg.get("type") == "websocket.disconnect":
+                code = msg.get("code")
+                break
+            conn.heard()
+            try:
+                obj = json.loads(msg.get("text") or "")
+            except Exception:
+                await conn.send_json({"type": "error", "re": None, "text": "Send JSON text frames."})
+                continue
+            if not isinstance(obj, dict):
+                continue
+            mtype = obj.get("type")
+            if mtype == "ping":
+                pong = {"type": "pong"}
+                if isinstance(obj.get("t"), (int, float)):
+                    pong["t"] = obj["t"]
+                await conn.send_json(pong)
+                continue
+            if mtype not in ("message", "ack", "stop"):
+                continue
+            external = serving_deck.clean_external_id(obj.get("user"))
+            msg_id = message_id(obj.get("id")) if mtype == "message" else ""
+            if not external:
+                await conn.send_json({"type": "error", "re": msg_id or None,
+                                      "text": 'Name the message\'s user: "user": "<their id>".'})
+                continue
+            if mtype != "message":
+                served = live_served(link_id, external)  # (none: nothing of theirs is running)
+                if served is not None:
+                    served.heard()
+                    if mtype == "ack":
+                        served.acked(message_id(obj.get("re")))
+                    else:
+                        await served.stop_agent()
+                continue
+            msg_id = msg_id or "m_" + secrets.token_hex(6)
+            text = link_message_text(obj.get("text"), obj.get("data"))
+            files, why = message_files(obj.get("files"))
+            if why or not (text or files):
+                await conn.send_json({"type": "error", "re": msg_id, "user": external,
+                                      "text": why or "The message has no text, data or files."})
+                continue
+            served, why = await served_live(link, external, stream=conn.stream)
+            if served is None:
+                await conn.send_json({"type": "error", "re": msg_id, "user": external, "text": why})
+                continue
+            served.heard()
+            await served.submit(msg_id, text, files)
+    except WebSocketDisconnect as exc:
+        code = exc.code
+    except Exception as exc:
+        log.warning("agent link ws error: %s", exc)
+    finally:
+        if _systems.get(link_id) is conn:
+            del _systems[link_id]
+            await _close_served(link_id)
+        now = time.monotonic()
+        log.info("agent link %s (%s, serving) left after %.0fs: code %s, last heard %.0fs before",
+                 link_id, link.get("name", ""), now - conn.opened_at, code, now - conn.last_heard_at)
+        await conn.close()
+    return code
+
+
 # ── The owner's links: /fd/links ──────────────────────────────────────
 
 
@@ -899,6 +1253,8 @@ class LinkBody(BaseModel):
     direction: Literal["inbound", "outbound"] | None = None
     remote_url: str | None = None
     remote_key: str | None = None
+    # A serving deck: an unknown user named by a message is made on the spot.
+    create_users: bool | None = None
 
 
 async def _clean_fields(body: LinkBody, user_id: str) -> dict[str, str | int]:
@@ -912,12 +1268,20 @@ async def _clean_fields(body: LinkBody, user_id: str) -> dict[str, str | int]:
         fields["instructions"] = body.instructions.strip()[:MAX_INSTRUCTIONS_CHARS]
     if body.agent_slug is not None:
         slug = body.agent_slug.strip()
-        if slug:
+        if serving_deck.active():
+            # One link serves one agent: one with a template on this deck.
+            from captain_claw.flight_deck import server as srv
+
+            if serving_deck.current_template(srv.DATA_DIR, slug) is None:
+                raise HTTPException(400, f'No served agent "{slug}" on this deck.')
+        elif slug:
             from captain_claw.flight_deck.mcp_server_routes import _user_agents
 
             if slug not in {a.get("slug") for a in _user_agents(user_id)}:
                 raise HTTPException(400, f'No agent "{slug}" of yours.')
         fields["agent_slug"] = slug
+    if body.create_users is not None:
+        fields["create_users"] = int(body.create_users)
     if body.agent_may_send is not None:
         fields["agent_may_send"] = int(body.agent_may_send)
     if body.webhook_url is not None:
@@ -930,6 +1294,8 @@ async def _clean_fields(body: LinkBody, user_id: str) -> dict[str, str | int]:
                 raise HTTPException(400, f"Webhook: {problem}")
         fields["webhook_url"] = url
     if body.direction is not None:
+        if body.direction == "outbound" and serving_deck.active():
+            raise HTTPException(400, "A serving deck's links are its systems' connections in.")
         fields["direction"] = body.direction
     if body.remote_url is not None:
         url = body.remote_url.strip()[:500]
@@ -975,6 +1341,8 @@ async def create_link(body: LinkBody = Body(default=LinkBody()), user: dict = De
     from captain_claw.flight_deck.auth import get_db, hash_token
 
     fields = await _clean_fields(body, user["id"])
+    if serving_deck.active() and "agent_slug" not in fields:
+        raise HTTPException(400, "Name the served agent this link is for.")
     outbound = fields.get("direction") == "outbound"
     if outbound and not (fields.get("remote_url") and fields.get("remote_key")):
         raise HTTPException(400, "A link Flight Deck connects out from needs the system's address and its key.")
@@ -986,7 +1354,7 @@ async def create_link(body: LinkBody = Body(default=LinkBody()), user: dict = De
         agent_may_send=bool(fields.get("agent_may_send", 1)),
         webhook_url="" if outbound else str(fields.get("webhook_url", "")), webhook_secret=sealed,
         direction="outbound" if outbound else "inbound", remote_url=str(fields.get("remote_url", "")),
-        remote_key=str(fields.get("remote_key", "")),
+        remote_key=str(fields.get("remote_key", "")), create_users=bool(fields.get("create_users", 0)),
     )
     if outbound:
         from captain_claw.flight_deck import agent_link_out

@@ -388,21 +388,136 @@ def parse_autoconfig(xml_text: str, address: str) -> dict[str, Any] | None:
 _BLOCKED_NETS = [ipaddress.ip_network(n) for n in (
     "169.254.0.0/16", "fe80::/10", "100.100.100.200/32", "fd00:ec2::254/128", "0.0.0.0/8",
 )]
+# NAT64 prefixes: the last 32 bits are the IPv4 address reached.
+_NAT64 = [ipaddress.ip_network(n) for n in ("64:ff9b::/96", "64:ff9b:1::/48")]
+
+
+class HostNotFoundError(MailError):
+    """The mail server's name doesn't resolve."""
+
+
+def public_only() -> bool:
+    """Whether the deck reaches mail servers on public addresses only: on a
+    serving deck its users' servers are never the deck's own network. A
+    person's own deck may reach a local bridge (Proton Mail Bridge …) or a
+    server on their network."""
+    from captain_claw.flight_deck import serving_deck
+
+    return serving_deck.active()
+
+
+def _carried_v4(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """The IPv4 address an IPv6 one leads to (mapped, 6to4, Teredo, NAT64,
+    IPv4-compatible), else None."""
+    if ip.version != 6:
+        return None
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    if ip.sixtofour is not None:
+        return ip.sixtofour
+    if ip.teredo is not None:
+        return ip.teredo[1]
+    if any(ip in net for net in _NAT64) or 1 < int(ip) < (1 << 32):
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return None
+
+
+def address_problem(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, *, public: bool) -> str:
+    """Why the deck doesn't connect to *ip* ("" when it may): with *public*,
+    anything but a public unicast address; else link-local and metadata
+    space. An IPv4 address carried in an IPv6 one is judged too — alone for
+    a mapped or NAT64 one, which only stands for it (DNS64 hosts get those
+    for every IPv4 server)."""
+    carried = _carried_v4(ip)
+    translated = ip.version == 6 and (ip.ipv4_mapped is not None or any(ip in net for net in _NAT64))
+    for one in ((carried,) if translated else (ip, carried)):
+        if one is None:
+            continue
+        if public:
+            if not one.is_global or one.is_multicast or one.is_reserved or one.is_unspecified:
+                return "isn't a public address"
+        elif any(one in net for net in _BLOCKED_NETS):
+            return "is not a mail server address"
+    return ""
+
+
+def _vetted(host: str, port: int, public: bool | None = None) -> list[tuple]:
+    """*host*'s addresses for *port*, each one checked (:func:`address_problem`):
+    the only addresses a connection to it goes to — never a second lookup,
+    so the name can't point somewhere else in between."""
+    public = public_only() if public is None else public
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError):
+        raise HostNotFoundError(f"Can't find the server {host} — check the server name.", 502) from None
+    out = []
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
+        except ValueError:
+            continue   # not checkable: not connected to
+        problem = address_problem(ip, public=public)
+        if problem:
+            raise MailError(f"{host} resolves to {ip}, which {problem}.", 400)
+        out.append(info)
+    if not out:
+        raise HostNotFoundError(f"Can't find the server {host} — check the server name.", 502)
+    return out
 
 
 def _check_target(host: str, port: int) -> None:
-    """Refuse a host that resolves to link-local / metadata space."""
-    try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except socket.gaierror:
-        raise MailError(f"Can't find the server {host} — check the server name.", 502) from None
-    for info in infos:
+    """Refuse a host whose addresses the deck doesn't connect to (the early,
+    friendly answer; every connection checks again, see :func:`_connect`)."""
+    _vetted(host, port)
+
+
+def check_host(host: str, port: int, *, public: bool) -> None:
+    """Raise :class:`HostNotFoundError` or :class:`MailError` unless every address
+    of *host* passes :func:`address_problem`."""
+    _vetted(host, port, public)
+
+
+def _connect(host: str, port: int, timeout: float | None) -> socket.socket:
+    """A TCP connection to *host*:*port*, made to one of its checked addresses."""
+    last: OSError | None = None
+    for _family, _kind, _proto, _name, addr in _vetted(host, port):
         try:
-            ip = ipaddress.ip_address(info[4][0].split("%", 1)[0])
-        except ValueError:
-            continue
-        if any(ip in net for net in _BLOCKED_NETS):
-            raise MailError(f"{host} resolves to {ip}, which is not a mail server address.", 400)
+            if timeout is None:
+                return socket.create_connection((addr[0], addr[1]))
+            return socket.create_connection((addr[0], addr[1]), timeout)
+        except OSError as exc:
+            last = exc
+    raise last or OSError(f"can't connect to {host}:{port}")
+
+
+class _IMAP4(imaplib.IMAP4):
+    """imaplib's, connected through :func:`_connect`."""
+
+    def _create_socket(self, timeout):  # type: ignore[override]
+        return _connect(self.host, self.port, timeout)
+
+
+class _IMAP4TLS(imaplib.IMAP4_SSL):
+    """imaplib's, connected through :func:`_connect`; the certificate is
+    checked against the server's name."""
+
+    def _create_socket(self, timeout):  # type: ignore[override]
+        sock = _connect(self.host, self.port, timeout)
+        return self.ssl_context.wrap_socket(sock, server_hostname=self.host)
+
+
+class _SMTP(smtplib.SMTP):
+    """smtplib's, connected through :func:`_connect`."""
+
+    def _get_socket(self, host, port, timeout):  # type: ignore[override]
+        if timeout is not None and not timeout:
+            raise ValueError("Non-blocking socket (timeout=0) is not supported")
+        return _connect(host, port, timeout)
+
+
+class _SMTPTLS(smtplib.SMTP_SSL, _SMTP):
+    """smtplib's: ``SMTP_SSL._get_socket`` wraps what ``_SMTP`` connects
+    (the method order puts ``_SMTP`` before ``smtplib.SMTP``)."""
 
 
 # How long a setup test waits for a TCP connection before calling a port
@@ -414,12 +529,13 @@ PROBE_TIMEOUT = 8.0
 def reachable(host: str, port: int, timeout: float = PROBE_TIMEOUT) -> bool:
     """Whether any address of *host*:*port* takes a TCP connection within
     *timeout* — all addresses tried at once, so a host whose IPv6 (or one
-    address) is black-holed doesn't cost a timeout per address."""
+    address) is black-holed doesn't cost a timeout per address. Only the
+    addresses the deck connects to are tried (:func:`_vetted`)."""
     import selectors
 
     try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except socket.gaierror:
+        infos = _vetted(host, port)
+    except MailError:
         return False
     sel = selectors.DefaultSelector()
     socks: list[socket.socket] = []
@@ -979,13 +1095,12 @@ class Session:
 
     def __enter__(self) -> Session:
         a = self.account
-        _check_target(a.imap_host, a.imap_port)
         try:
             if a.imap_security == "ssl":
-                conn: imaplib.IMAP4 = imaplib.IMAP4_SSL(
+                conn: imaplib.IMAP4 = _IMAP4TLS(
                     a.imap_host, a.imap_port, ssl_context=_tls(a.imap_host), timeout=TIMEOUT)
             else:
-                conn = imaplib.IMAP4(a.imap_host, a.imap_port, timeout=TIMEOUT)
+                conn = _IMAP4(a.imap_host, a.imap_port, timeout=TIMEOUT)
                 if a.imap_security == "starttls":
                     if "STARTTLS" not in conn.capabilities:
                         conn.shutdown()
@@ -1706,13 +1821,12 @@ def _smtp_connect(account: Account) -> smtplib.SMTP:
     a = account
     if not a.smtp_host:
         raise MailError(f"{a.name} is set up to receive only — it has no SMTP server for sending.", 400)
-    _check_target(a.smtp_host, a.smtp_port)
     try:
         if a.smtp_security == "ssl":
-            conn: smtplib.SMTP = smtplib.SMTP_SSL(a.smtp_host, a.smtp_port, timeout=TIMEOUT,
-                                                  context=_tls(a.smtp_host))
+            conn: smtplib.SMTP = _SMTPTLS(a.smtp_host, a.smtp_port, timeout=TIMEOUT,
+                                           context=_tls(a.smtp_host))
         else:
-            conn = smtplib.SMTP(a.smtp_host, a.smtp_port, timeout=TIMEOUT)
+            conn = _SMTP(a.smtp_host, a.smtp_port, timeout=TIMEOUT)
             conn.ehlo()
             if a.smtp_security == "starttls":
                 if not conn.has_extn("starttls"):

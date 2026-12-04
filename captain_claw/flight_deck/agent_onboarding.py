@@ -26,6 +26,8 @@ the owner's models until they draft it.
                                             what a practice answer should have been), by the agent's model
     PATCH  /fd/agent-lessons/{slug}/{id}    reword it, or switch always
     DELETE /fd/agent-lessons/{slug}/{id}    take it away
+    POST   /fd/agent-lessons/{slug}/import  lessons a serving deck's manager approved from users' chats (its
+                                         export file, serving_lessons.py), taught as ``served``
     GET    /fd/agent-lessons/{slug}/from-chat  which of the owner's chat messages are lessons already, wait in
                                             Lessons to approve, or were dismissed there (by said_key)
     POST   /fd/agent-lessons/shared/suggest                   a member suggests one (agent_ref, said, reply)
@@ -50,7 +52,7 @@ import secrets
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from captain_claw.flight_deck import agent_lessons
@@ -359,6 +361,44 @@ async def teach_rules(slug: str, user: dict, request: Request, rules: list[str],
     out = {**await _save(slug, owner_id, agent_dir, workspace, record, locked), "added": added}
     taught = [("rule", str(i.get("text") or "")) for i in (record.get(_GROUP["rule"]) or [])[:added]]
     await _mirror_lessons(owner_id, slug, [t for t in taught if t[1]], "swarm")
+    return out
+
+
+@router.post("/{slug}/import")
+async def import_lessons(slug: str, request: Request, data: dict = Body(...),
+                         user: dict = Depends(get_managed_user)) -> dict:
+    """The lessons a serving deck's manager approved from users' chats —
+    the file ``GET /fd/serving/lessons/<agent>/export`` gave them — taught
+    to the caller's agent (``taught_by: served``), so its next release
+    carries them. One it has already is counted, not taught again."""
+    from captain_claw.flight_deck import serving_lessons
+
+    try:
+        items = serving_lessons.importable(data)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    owner_id, agent_dir, workspace = _place(slug, user)
+    layer, locked = _teaching(request, user)
+    record = await asyncio.to_thread(ap.earlier_setup, agent_dir, workspace)
+    taught: list[tuple[str, str]] = []
+    known = 0
+    for x in items:
+        kind, text = x["kind"], _clean(x["text"])
+        if _taken(record, kind, text):
+            known += 1
+            continue
+        if kind in _GROUP:
+            item = {"text": text, "always": x["always"], "source": {"doc": "instructions", "section": ""},
+                    "taught_by": "served", "added": time.time(), **({"layer": layer} if layer else {})}
+            record = {**record, _GROUP[kind]: [item, *(record.get(_GROUP[kind]) or [])]}
+        else:
+            record, _ = agent_lessons.taught(record, "fact", text, taught_by="served", layer=layer)
+        taught.append((kind, text))
+    if not taught:
+        return {"added": 0, "known": known}
+    log.info("agent lessons: imported from a serving deck", agent=slug, added=len(taught), known=known)
+    out = {**await _save(slug, owner_id, agent_dir, workspace, record, locked), "added": len(taught), "known": known}
+    await _mirror_lessons(owner_id, slug, taught, "served")
     return out
 
 

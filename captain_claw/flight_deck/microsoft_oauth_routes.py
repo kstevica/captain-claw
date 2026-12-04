@@ -44,6 +44,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 from captain_claw import mail_signature
+from captain_claw.flight_deck import fd_crypto, serving_deck
 from captain_claw.flight_deck import google_oauth_routes as _g
 from captain_claw.flight_deck.admin_routes import require_admin
 from captain_claw.flight_deck.auth import _fd_desktop_deck, get_current_user, get_db
@@ -60,6 +61,7 @@ from captain_claw.microsoft_oauth import (
     exchange_code_for_tokens,
     fetch_user_info,
     generate_pkce_pair,
+    granted_scopes,
     refresh_access_token,
     sanitize_scopes,
     scope_key,
@@ -180,6 +182,10 @@ async def _load_tokens(db: FlightDeckDB, user_id: str) -> MicrosoftOAuthTokens |
     if not raw:
         return None
     try:
+        raw = fd_crypto.open_text(raw)
+        if not raw:
+            log.warning("Microsoft OAuth tokens sealed with another data key: the user must connect again")
+            return None
         return MicrosoftOAuthTokens.from_dict(json.loads(raw))
     except Exception as exc:
         log.warning("Failed to deserialize Microsoft OAuth tokens: %s", exc)
@@ -187,7 +193,20 @@ async def _load_tokens(db: FlightDeckDB, user_id: str) -> MicrosoftOAuthTokens |
 
 
 async def _store_tokens(db: FlightDeckDB, user_id: str, tokens: MicrosoftOAuthTokens) -> None:
-    await db.set_settings(user_id, {_K_TOKENS: json.dumps(tokens.to_dict(), ensure_ascii=True)})
+    # Sealed with the deck's data key (fd_crypto), never stored as plain text.
+    blob = json.dumps(tokens.to_dict(), ensure_ascii=True)
+    await db.set_settings(user_id, {_K_TOKENS: fd_crypto.seal_text(blob)})
+
+
+async def seal_plain_tokens(db: FlightDeckDB) -> int:
+    """Seal every Microsoft token row written before tokens were sealed. How
+    many it sealed; run at startup, and a no-op once they all are."""
+    sealed = 0
+    for user_id, raw in await db.settings_with_key(_K_TOKENS):
+        if raw and not fd_crypto.is_sealed(raw):
+            await db.set_settings(user_id, {_K_TOKENS: fd_crypto.seal_text(raw)})
+            sealed += 1
+    return sealed
 
 
 async def _load_user(db: FlightDeckDB, user_id: str) -> dict[str, Any] | None:
@@ -249,7 +268,7 @@ async def _refresh_if_needed(
                 refresh_token=tokens.refresh_token,
                 client_id=client["client_id"],
                 client_secret=client["client_secret"],
-                scopes=client["scopes"],
+                scopes=_refresh_scopes(tokens, client),
                 tenant=client["tenant"],
             )
         except Exception as exc:
@@ -257,6 +276,15 @@ async def _refresh_if_needed(
             return None
         await _store_tokens(db, user_id, fresh)
         return fresh
+
+
+def _refresh_scopes(tokens: MicrosoftOAuthTokens, client: dict[str, Any]) -> list[str]:
+    """The scopes a refresh asks for: the deck's set — or, on a serving deck,
+    what this user consented to (their template's scopes, fewer than the
+    deck's; asking more would fail the refresh)."""
+    if serving_deck.active() and tokens.scope:
+        return sanitize_scopes(sorted(granted_scopes(tokens.scope)))
+    return client["scopes"]
 
 
 # ── FD-side helpers (pollers, exports — none use them yet) ──────────
@@ -436,9 +464,26 @@ async def microsoft_config_post(
         new_scopes = sanitize_scopes(body.scopes)
         scopes_changed = set(new_scopes) != set(before["scopes"])
         await db.set_system_setting(_K_SCOPES, json.dumps(new_scopes))
+    if serving_deck.active() and scopes_changed and not changed:
+        # Each served user was asked for their template's scopes within this
+        # set: only those holding one it no longer has are disconnected.
+        await _clear_grants_beyond(db, new_scopes)
+        return {"ok": True, "scopes_changed": True, "disconnected_all": False}
     if changed or scopes_changed:
         await _clear_all_users(db)
     return {"ok": True, "scopes_changed": scopes_changed, "disconnected_all": changed or scopes_changed}
+
+
+async def _clear_grants_beyond(db: FlightDeckDB, allowed: list[str]) -> int:
+    """Disconnect each user whose grant holds a scope outside *allowed*. How many."""
+    keep = {scope_key(s) for s in allowed} | {scope_key(s) for s in REQUIRED_SCOPES}
+    cut = 0
+    for user_id, _raw in await db.settings_with_key(_K_TOKENS):
+        tokens = await _load_tokens(db, user_id)
+        if tokens is None or granted_scopes(tokens.scope) - keep:
+            await _clear_user(db, user_id)
+            cut += 1
+    return cut
 
 
 # ── connect / callback / disconnect ─────────────────────────────────
@@ -515,6 +560,22 @@ async def microsoft_login(request: Request) -> Response:
             ),
             status_code=401,
         )
+    resp = begin_login(
+        request, owner=owner, client=client, scopes=client["scopes"],
+        label=str(fd_user.get("email") or fd_user.get("display_name") or owner),
+    )
+    resp.delete_cookie(_TICKET_COOKIE, path=_COOKIE_PATH, secure=_g._state_cookie_secure(request),
+                       httponly=True, samesite="strict")
+    return resp
+
+
+def begin_login(
+    request: Request, *, owner: str, client: dict[str, Any], scopes: list[str], label: str,
+) -> RedirectResponse:
+    """The redirect to Microsoft's sign-in for *owner*, asking *scopes*
+    (kept with the state: the code exchange asks the same). The caller has
+    settled who *owner* is — a connect ticket (/login) or a serving deck's
+    connect link (serving_connect.py)."""
     _purge_stale()
     state = secrets.token_urlsafe(32)
     browser = secrets.token_urlsafe(32)
@@ -523,26 +584,25 @@ async def microsoft_login(request: Request) -> Response:
         "verifier": verifier,
         "ts": time.time(),
         "owner": owner,
-        "fd_user": str(fd_user.get("email") or fd_user.get("display_name") or owner),
+        "fd_user": label,
         "browser": browser,
+        "scopes": list(scopes),
     }
     resp = RedirectResponse(
         build_authorization_url(
             client_id=client["client_id"],
             redirect_uri=_redirect_uri(request),
-            scopes=client["scopes"],
+            scopes=scopes,
             state=state,
             code_challenge=challenge,
             tenant=client["tenant"],
         ),
         status_code=302,
     )
-    secure = _g._state_cookie_secure(request)
     resp.set_cookie(
         key=_STATE_COOKIE, value=browser, max_age=_PENDING_TTL, httponly=True,
-        samesite="lax", path=_COOKIE_PATH, secure=secure,
+        samesite="lax", path=_COOKIE_PATH, secure=_g._state_cookie_secure(request),
     )
-    resp.delete_cookie(_TICKET_COOKIE, path=_COOKIE_PATH, secure=secure, httponly=True, samesite="strict")
     return resp
 
 
@@ -601,7 +661,7 @@ async def _complete_callback(request: Request) -> HTMLResponse:
             client_secret=client["client_secret"],
             redirect_uri=_redirect_uri(request),
             code_verifier=pending["verifier"],
-            scopes=client["scopes"],
+            scopes=pending.get("scopes") or client["scopes"],
             tenant=client["tenant"],
         )
     except Exception as exc:
@@ -624,6 +684,14 @@ async def _complete_callback(request: Request) -> HTMLResponse:
         await db.set_settings(owner, {_K_USER: json.dumps(user, ensure_ascii=True)})
     else:
         await db.delete_setting(owner, _K_USER)
+    if serving_deck.active():
+        from captain_claw.flight_deck import serving_connect
+
+        if await serving_connect.account_changed(owner, "microsoft", connected=True):
+            return _page(
+                ok=True, title="Connected",
+                detail=f"Your assistant can now use {user.get('email') or 'your Microsoft account'}.",
+            )
     return _page(
         ok=True,
         title="Connected",

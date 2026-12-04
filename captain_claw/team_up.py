@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from captain_claw import team_board
+from captain_claw import serving as _serving
 from captain_claw.logging import get_logger
 
 log = get_logger(__name__)
@@ -59,7 +60,7 @@ log = get_logger(__name__)
 
 SETTINGS_FILENAME = "team_up.json"
 TURNS_FILENAME = "team_up_turns.json"
-_HOME = Path("~/.captain-claw").expanduser()
+_HOME = _serving.home_path()
 
 MODES = ("off", "ask", "on")
 DEFAULT_SETTINGS: dict[str, Any] = {"mode": "ask", "max_helpers": 3, "budget_x": 6}

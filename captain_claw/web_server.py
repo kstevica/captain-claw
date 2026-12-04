@@ -397,6 +397,9 @@ class WebServer:
         self.agent.playbook_approval_callback = self._playbook_approval_callback
         self.agent.peer_consult_approval_callback = self._peer_consult_approval_callback
         self.agent.ws_broadcast = self._broadcast
+        # Its housekeeping calls (reflection, topics…) can end while the next
+        # turn runs: they ask this before saying "ready" (_turn_in_progress).
+        self.agent.turn_running_probe = self._main_turn_running
         await self.agent.initialize()
         # Team up builds its helpers here, beside the lanes (team_up.py).
         from captain_claw import team_up as _team_up
@@ -1591,9 +1594,14 @@ class WebServer:
             self._last_active_at = time.time()
         return web.json_response({"busy": busy, "last_active_at": self._last_active_at})
 
+    def _main_turn_running(self) -> bool:
+        """The main chat (lane A) is taken: a chat turn, a cron job or a
+        Telegram owner turn holding it, or a turn task not yet finished."""
+        return bool(self._busy) or (self._active_task is not None and not self._active_task.done())
+
     def _at_work(self) -> bool:
         """A turn is running: the main chat, a task, a side lane or a member's."""
-        if bool(self._busy) or (self._active_task is not None and not self._active_task.done()):
+        if self._main_turn_running():
             return True
         lanes = [*self._lane_agents.values(), *self._speaker_agents.values()]
         return any(getattr(a, "_lane_busy", False) or getattr(a, "_public_busy", False) for a in lanes)
@@ -3746,6 +3754,90 @@ class WebServer:
         return app
 
 
+def _probe_port_free(host: str, port: int) -> bool:
+    """Return True if (host, port) accepts a fresh bind right now."""
+    import socket as _socket
+
+    try:
+        with _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM) as s:
+            # No SO_REUSEADDR — we want a strict "is this free" answer.
+            s.bind((host, port))
+    except OSError:
+        return False
+    return True
+
+
+# A served user's process waits this long for its port: the process it
+# replaces may still be letting go of it (the deck stops it first).
+SERVING_BIND_TRIES = 20
+SERVING_BIND_WAIT_S = 0.5
+
+
+async def _bind_port(runner: web.AppRunner, host: str, requested_port: int) -> int:
+    """Start *runner* listening and return the port it got.
+
+    A served user's process (``serving.active()``) binds the port its deck
+    gave it and no other: its sandbox allows binding that one only, and the
+    deck reaches it there. It binds with ``SO_REUSEADDR``, so a port still in
+    TIME_WAIT from the process before it (a restart, a new release) is no
+    obstacle, and it waits a few seconds for a process still holding it to
+    go. Every other agent takes the first port from *requested_port* up that
+    a strict probe finds free, and tells its deck when that's another one."""
+    from captain_claw import serving
+
+    if serving.active():
+        last: OSError | None = None
+        for attempt in range(SERVING_BIND_TRIES):
+            try:
+                await web.TCPSite(runner, host, requested_port, reuse_address=True).start()
+                return requested_port
+            except OSError as exc:
+                last = exc
+                if attempt + 1 < SERVING_BIND_TRIES:
+                    await asyncio.sleep(SERVING_BIND_WAIT_S)
+        raise RuntimeError(f"Port {requested_port}, the one this served process was given, stayed taken: {last}")
+
+    port = requested_port
+    max_search = 200
+    scanned: list[int] = []
+    for _ in range(max_search):
+        # Probe first so we skip ports that are clearly in use (another agent
+        # listening, a stale docker binding, etc.) instead of feeding them to
+        # aiohttp and parsing the OSError after the fact.
+        if not _probe_port_free(host, port):
+            scanned.append(port)
+            port += 1
+            continue
+        try:
+            site = web.TCPSite(runner, host, port)
+            await site.start()
+            break
+        except OSError as exc:
+            # TOCTOU: something grabbed the port between our probe and the
+            # aiohttp bind. Move on to the next candidate.
+            log.warning(
+                "Port grabbed between probe and bind, trying next",
+                port=port,
+                error=str(exc),
+            )
+            scanned.append(port)
+            port += 1
+    else:
+        raise RuntimeError(
+            f"No free TCP port found in range {requested_port}..{requested_port + max_search - 1} "
+            f"(scanned {len(scanned)} ports)"
+        )
+
+    if port != requested_port:
+        log.warning(
+            "Port drifted from requested value",
+            requested=requested_port,
+            actual=port,
+            skipped=scanned[:10],
+        )
+    return port
+
+
 async def _run_server(config: Config) -> None:
     """Start the web server."""
     server = WebServer(config)
@@ -3824,61 +3916,9 @@ async def _run_server(config: Config) -> None:
     runner = web.AppRunner(app)
     await runner.setup()
 
-    import socket as _socket
-
-    def _probe_port_free(_host: str, _port: int) -> bool:
-        """Return True if (host, port) accepts a fresh bind right now."""
-        try:
-            with _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM) as _s:
-                # No SO_REUSEADDR — we want a strict "is this free" answer.
-                _s.bind((_host, _port))
-        except OSError:
-            return False
-        return True
-
     host = config.web.host
     requested_port = config.web.port
-    port = requested_port
-    max_search = 200
-    bound = False
-    scanned: list[int] = []
-    for _ in range(max_search):
-        # Probe first so we skip ports that are clearly in use (another agent
-        # listening, a stale docker binding, etc.) instead of feeding them to
-        # aiohttp and parsing the OSError after the fact.
-        if not _probe_port_free(host, port):
-            scanned.append(port)
-            port += 1
-            continue
-        try:
-            site = web.TCPSite(runner, host, port)
-            await site.start()
-            bound = True
-            break
-        except OSError as exc:
-            # TOCTOU: something grabbed the port between our probe and the
-            # aiohttp bind. Move on to the next candidate.
-            log.warning(
-                "Port grabbed between probe and bind, trying next",
-                port=port,
-                error=str(exc),
-            )
-            scanned.append(port)
-            port += 1
-
-    if not bound:
-        raise RuntimeError(
-            f"No free TCP port found in range {requested_port}..{requested_port + max_search - 1} "
-            f"(scanned {len(scanned)} ports)"
-        )
-
-    if port != requested_port:
-        log.warning(
-            "Port drifted from requested value",
-            requested=requested_port,
-            actual=port,
-            skipped=scanned[:10],
-        )
+    port = await _bind_port(runner, host, requested_port)
 
     # Reflect the actual bound port everywhere downstream code reads it.
     config.web.port = port
@@ -3970,15 +4010,17 @@ async def _run_server(config: Config) -> None:
 
     cron_worker: asyncio.Task[None] | None = None
     try:
+        from captain_claw import serving as _serving
         from captain_claw.cron_dispatch import cron_scheduler_loop
 
         ctx = server._get_web_runtime_context()
         server._runtime_ctx = ctx
         # The cron tool's run action starts a job through it.
         server.agent._runtime_context = ctx  # type: ignore[union-attr]
-        cron_worker = asyncio.create_task(cron_scheduler_loop(ctx))
-        log.info("cron_scheduler_started")
-        print("  Cron scheduler started.")
+        if _serving.job_allowed("cron"):  # a closed agent runs nothing on its own
+            cron_worker = asyncio.create_task(cron_scheduler_loop(ctx))
+            log.info("cron_scheduler_started")
+            print("  Cron scheduler started.")
     except Exception as exc:
         log.warning("cron_scheduler_failed_to_start", error=str(exc))
 
@@ -4061,6 +4103,13 @@ async def _run_server(config: Config) -> None:
 
 def run_web_server(config: Config) -> None:
     """Entry point for running the web server."""
+    from captain_claw import serving
+
+    try:
+        serving.enter()  # serving a closed agent: refuse to start half-set
+    except serving.ServingNotReady as exc:
+        print(f"Not starting: {exc}", file=sys.stderr)
+        sys.exit(2)
     try:
         asyncio.run(_run_server(config))
     except KeyboardInterrupt:
@@ -4076,10 +4125,23 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=0, help="Override web server port")
     args, _ = parser.parse_known_args()
 
+    from captain_claw import serving
+
+    try:
+        serving.enter()  # before anything loads the config
+    except serving.ServingNotReady as exc:
+        print(f"Not starting: {exc}", file=sys.stderr)
+        sys.exit(2)
+
     configure_logging()
 
+    # One TLS context per thread for every httpx client (see http_tls).
+    from captain_claw import http_tls
+
+    http_tls.install()
+
     cfg = Config.load()
-    if args.public_run:
+    if args.public_run and not serving.active():
         cfg.web.public_run = args.public_run
     if args.port:
         cfg.web.port = args.port

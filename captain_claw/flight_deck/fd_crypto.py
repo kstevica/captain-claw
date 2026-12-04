@@ -13,6 +13,10 @@ file, never in the database:
 Losing the key makes the stored text unreadable (rows open as ``None``); nothing
 else depends on it. Without ``cryptography`` installed, :func:`available` is
 False and the inbox refuses to switch on rather than store plain text.
+
+Google and Microsoft sign-in tokens are sealed the same way (:func:`seal_text`,
+serving plan P4): a ``fdk1:`` value in their settings row. Rows written before
+that are plain JSON and still open; Flight Deck seals them at startup.
 """
 
 from __future__ import annotations
@@ -111,6 +115,29 @@ def unseal(token: str) -> Any:
         raise
     except Exception:
         return None
+
+
+SEALED_PREFIX = "fdk1:"
+
+
+def is_sealed(stored: str | None) -> bool:
+    return bool(stored) and str(stored).startswith(SEALED_PREFIX)
+
+
+def seal_text(text: str) -> str:
+    """*text* as a sealed settings value: :data:`SEALED_PREFIX` and a token.
+    Raises :class:`CryptoUnavailable` rather than return it unsealed."""
+    return SEALED_PREFIX + seal(str(text))
+
+
+def open_text(stored: str | None) -> str | None:
+    """What :func:`seal_text` stored. A value written before sealing (no
+    prefix) comes back as it is; a sealed one this deck's key can't open
+    comes back as None."""
+    if not stored or not is_sealed(stored):
+        return stored
+    value = unseal(stored[len(SEALED_PREFIX):])
+    return value if isinstance(value, str) else None
 
 
 def reset_for_tests() -> None:

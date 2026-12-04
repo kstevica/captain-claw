@@ -2250,7 +2250,11 @@ async def _run_agent(
             # A lesson from what the owner just wrote ("too long", "always CC
             # Marko"), drafted for them to approve in Flight Deck. Only the
             # owner's own words: no member, public chat, automation or relay.
-            if automation is None and not is_public and not speaker_key and not no_broadcast:
+            # While serving, the person is a user, who only ever arrives
+            # through the agent link (lesson_proposals.person_turn).
+            from captain_claw.lesson_proposals import person_turn as _person_turn
+
+            if _person_turn(automation) and not is_public and not speaker_key and not no_broadcast:
                 try:
                     from captain_claw.lesson_proposals import maybe_propose_lesson
                     _post_turn(maybe_propose_lesson(agent, channel=turn_channel or ""))

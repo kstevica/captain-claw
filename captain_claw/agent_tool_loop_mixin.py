@@ -29,6 +29,10 @@ log = get_logger(__name__)
 PATH_TOOLS = frozenset({"read", "pdf_extract", "docx_extract", "xlsx_extract", "pptx_extract"})
 URL_TOOLS = frozenset({"web_fetch", "web_get"})
 
+# Files that draw a page or a picture: an agent that sees images is told
+# (once a turn) to look at what it wrote before calling it done.
+_VISUAL_FILE_EXTS = (".html", ".htm", ".svg", ".css", ".jsx", ".tsx", ".vue", ".svelte")
+
 
 def duplicate_signature(tool_name: str, arguments: Any, registry: Any = None) -> str:
     """The per-turn duplicate guard's key for one call.
@@ -1818,6 +1822,21 @@ class AgentToolLoopMixin:
                             "Do NOT skip this step."
                         )
                         log.info("Post-pip-install retry hint appended")
+
+                # ── Post-write visual check ───────────────────────
+                # An agent whose model sees images can look at the page it
+                # is building: once per turn, after it writes one, say so.
+                if (
+                    result.success
+                    and _tool_lower in ("write", "edit")
+                    and isinstance(arguments, dict)
+                    and not getattr(self, "_visual_check_noted", False)
+                    and str(arguments.get("path", "")).strip().lower().endswith(_VISUAL_FILE_EXTS)
+                ):
+                    _look_note = self._visual_write_note()
+                    if _look_note:
+                        self._visual_check_noted = True
+                        _result_content += _look_note
 
                 # ── Post-write empty-content check ────────────────
                 # When the LLM writes a DATA file that is suspiciously

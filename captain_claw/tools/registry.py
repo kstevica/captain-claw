@@ -497,6 +497,24 @@ class ToolRegistry:
          "is_imap_connected_cached", "Email (IMAP)"),
     )
 
+    _GATE_ACCOUNTS = {"requires_google": "google", "requires_microsoft": "microsoft", "requires_imap": "imap"}
+
+    def _unconnected_account(self, name: str) -> str:
+        """The account *name* needs that isn't connected ("" when none)."""
+        import importlib
+
+        meta = self._tool_metadata.get(name, {})
+        for flag, module, check, _label in self._CONNECTION_GATES:
+            if not meta.get(flag):
+                continue
+            try:
+                connected = bool(getattr(importlib.import_module(module), check)())
+            except Exception:
+                connected = False
+            if not connected:
+                return self._GATE_ACCOUNTS[flag]
+        return ""
+
     def _unconnected_reason(self, name: str) -> str:
         """Why *name* can't run when the answer is an account nobody connected
         yet, in words the agent can pass on ("" for any other block). The old
@@ -622,6 +640,12 @@ class ToolRegistry:
 
         if _deck_confine.tier() == "user":
             steps.append(("deck", ToolPolicy(deny=sorted(_deck_confine.EXEC_TOOLS))))
+        # Serving a closed agent (serving.py): only the tools its template
+        # lists, within serving's own cap. Last: nothing widens it.
+        from captain_claw import serving as _serving
+
+        if _serving.active():
+            steps.append(("serving", ToolPolicy(allow=sorted(_serving.allowed_tools()))))
         return ToolPolicyChain(steps=steps)
 
     def _resolve_tools(
@@ -672,10 +696,19 @@ class ToolRegistry:
         # fail. The connection flag is refreshed once per agent turn via
         # ``GoogleOAuthManager.is_connected()`` — see
         # ``agent_orchestration_mixin`` for the refresh hook.
+        # A served agent (serving.py) keeps its account tools listed: one
+        # called before the user connected its account asks the deck to send
+        # them a connect link (execute → serving.connect_needed).
+        try:
+            from captain_claw import serving as _serving_mode
+
+            serving_asks = _serving_mode.active()
+        except Exception:
+            serving_asks = False
         try:
             from captain_claw.google_oauth_manager import is_google_connected_cached
 
-            if not is_google_connected_cached():
+            if not is_google_connected_cached() and not serving_asks:
                 filtered: list[Tool] = []
                 for tool in tools:
                     meta = self._tool_metadata.get(tool.name, {})
@@ -693,7 +726,7 @@ class ToolRegistry:
         try:
             from captain_claw.microsoft_oauth_manager import is_microsoft_connected_cached
 
-            if not is_microsoft_connected_cached():
+            if not is_microsoft_connected_cached() and not serving_asks:
                 tools = [
                     t for t in tools
                     if not self._tool_metadata.get(t.name, {}).get("requires_microsoft")
@@ -706,7 +739,7 @@ class ToolRegistry:
         try:
             from captain_claw.imap_mail_manager import is_imap_connected_cached
 
-            if not is_imap_connected_cached():
+            if not is_imap_connected_cached() and not serving_asks:
                 tools = [
                     t for t in tools
                     if not self._tool_metadata.get(t.name, {}).get("requires_imap")
@@ -1077,6 +1110,16 @@ class ToolRegistry:
         # speaker contextvar (speaker.identity_lost()).
         tool_context = contextvars.copy_context()
         tool_context.run(_speaker.mark_tool_context)
+
+        # Serving a closed agent (serving.py): only the template's tools,
+        # whoever calls — before anything else.
+        from captain_claw import serving as _serving
+
+        if _serving.active() and not _serving.tool_allowed(name):
+            raise ToolBlockedError(name, _serving.TOOL_REFUSED)
+        # Its account not connected yet: the deck sends the user a link.
+        if _serving.active() and (account := self._unconnected_account(name)):
+            raise ToolBlockedError(name, await _serving.connect_needed(account))
 
         # Shared-agent member: only the principal's allowlist, narrowed per
         # tool, paths confined. Checked before anything else (classic loop,

@@ -314,6 +314,22 @@ def in_desktop_app() -> bool:
     return (os.environ.get("FD_DESKTOP", "").lower() in ("1", "true", "yes")
             or bool(os.environ.get("CAPTAIN_CLAW_DESKTOP_RUNTIME")))
 
+
+def fleet_instructions_given(agent: Any) -> str:
+    """The instructions *agent*'s owner gave it through Flight Deck — while
+    serving, the template's own (serving.template_instructions): the deck
+    sends a served process none."""
+    from captain_claw import serving
+
+    if serving.active():
+        return serving.template_instructions()
+    given = ""
+    session = getattr(agent, "session", None)
+    if session is not None and isinstance(getattr(session, "metadata", None), dict):
+        given = str(session.metadata.get("fleet_instructions") or "")
+    return given or str(getattr(agent, "_fleet_instructions", "") or "")
+
+
 class AgentContextMixin:
     """Build system/context/tool messages for model calls."""
     @staticmethod
@@ -1354,16 +1370,28 @@ class AgentContextMixin:
                 mgr = get_session_insights_manager(str(self.session.id))
             else:
                 mgr = get_insights_manager()
-            if query is not None and str(cfg.insights.context_mode).strip().lower() == "relevant":
-                self._insights_context_cache = await mgr.relevant_for_context(
-                    query,
-                    limit=cfg.insights.max_items_in_prompt,
-                    core=cfg.insights.core_items_in_prompt,
-                )
-                return
-            self._insights_context_cache = await mgr.get_for_context(
-                limit=cfg.insights.max_items_in_prompt,
-            )
+            from captain_claw import serving
+            from captain_claw.insights import get_template_insights_manager
+
+            limit = cfg.insights.max_items_in_prompt
+            relevant = query is not None and str(cfg.insights.context_mode).strip().lower() == "relevant"
+
+            async def fetch(m: Any) -> list[dict[str, Any]]:
+                if relevant:
+                    return await m.relevant_for_context(
+                        query, limit=limit, core=cfg.insights.core_items_in_prompt)
+                return await m.get_for_context(limit=limit)
+
+            mine = await fetch(mgr)
+            template = get_template_insights_manager() if serving.active() else None
+            if template is not None:
+                try:
+                    theirs = await fetch(template)
+                except Exception as exc:
+                    log.debug("Template insights unavailable", error=str(exc))
+                    theirs = []
+                mine = serving.merge_insights(mine, theirs, limit)
+            self._insights_context_cache = mine
         except Exception:
             self._insights_context_cache = []
 
@@ -1379,10 +1407,7 @@ class AgentContextMixin:
             from captain_claw import lessons
             from captain_claw.conversation_topics import topic_embedder
 
-            given = ""
-            if self.session and isinstance(self.session.metadata, dict):
-                given = str(self.session.metadata.get("fleet_instructions") or "")
-            given = given or str(getattr(self, "_fleet_instructions", "") or "")
+            given = fleet_instructions_given(self)
             self._lessons_context_cache = await _asyncio.to_thread(
                 lessons.get_book().relevant, str(query), instructions=given,
                 embed=topic_embedder(self, local_only=True))
@@ -2725,10 +2750,15 @@ class AgentContextMixin:
         )
 
         config = get_config()
+        from captain_claw import serving
         from captain_claw.config import RETIRED_TOOLS
 
         # Register enabled tools
         for tool_name in config.tools.enabled:
+            # While serving, only what the template allows is even made: the
+            # call-time gate (registry) stays, this keeps the rest unbuilt.
+            if not serving.tool_allowed(tool_name):
+                continue
             # ToolsConfig already strips retired names; this catches a list
             # mutated after load (e.g. a runtime reload) so a retired tool is
             # never registered again.
@@ -3262,14 +3292,15 @@ class AgentContextMixin:
         """
         import asyncio as _asyncio
 
+        from captain_claw import serving
         from captain_claw.fd_client import is_under_flight_deck
         from captain_claw.tools.mcp_connector import (
             register_mcp_tools,
             watch_mcp_events,
         )
 
-        if not is_under_flight_deck():
-            return
+        if not is_under_flight_deck() or serving.active():
+            return   # a served agent's tools are the template's, none from MCP
 
         try:
             registered = await register_mcp_tools(self.tools)
@@ -3443,6 +3474,72 @@ class AgentContextMixin:
             return "\n\n" + self.instructions.render(section_file, **variables)
         return "\n\n" + self.instructions.load(section_file)
 
+    def _offered_tools(self, names: tuple[str, ...]) -> set[str]:
+        """Which of *names* this agent may call now (a shared-agent member:
+        only its own tools), as _build_conditional_section decides."""
+        if getattr(self, "_speaker_scoped", False) is True:
+            from captain_claw.speaker import principal_for, prompt_tools
+
+            _member_tools = prompt_tools(principal_for(self))
+            names = tuple(n for n in names if n in _member_tools)
+        return {n for n in names if self.tools.has_tool(n)}
+
+    def _sees_own_images(self) -> bool:
+        _sees = getattr(self, "sees_images", None)
+        try:
+            return bool(callable(_sees) and _sees())
+        except Exception:
+            return False
+
+    def _page_look_way(self) -> str:
+        """How this agent gets a picture of a web page it wrote, or ""."""
+        offered = self._offered_tools(("browser", "visualize"))
+        if "browser" in offered and "visualize" in offered:
+            return ("open it with `browser` and take a screenshot — where the browser can't "
+                    "open the file, render a one-file page's HTML with `visualize`")
+        if "browser" in offered:
+            return "open it with `browser` and take a screenshot"
+        if "visualize" in offered:
+            return "render a one-file page's HTML with `visualize`"
+        return ""
+
+    def _build_visual_check_block(self) -> str:
+        """Look at visual work before calling it done (section_visual_check.md).
+
+        Only for an agent whose own model sees images (the Vision switch): it
+        can check the chart, page or slides it made, so it is told to, and to
+        fix what's wrong. Names only the ways of looking it can call.
+        """
+        if not self._sees_own_images():
+            return ""
+        offered = self._offered_tools(("visualize", "pptx", "image_vision"))
+        ways: list[str] = []
+        if "visualize" in offered:
+            ways.append("`visualize` attaches its PNG to your next step")
+        page = self._page_look_way()
+        if page:
+            ways.append(f"a web page or frontend you wrote: {page}")
+        if "pptx" in offered:
+            ways.append("slides: `pptx` action `render`, then look at the slide PNGs"
+                        + (" with `image_vision`" if "image_vision" in offered else ""))
+        if "image_vision" in offered:
+            ways.append("any other picture file: `image_vision` with its path")
+        if not ways:
+            return ""
+        return self.instructions.render(
+            "section_visual_check.md", how_to_look="; ".join(ways),
+        ).strip()
+
+    def _visual_write_note(self) -> str:
+        """Appended once per turn to a written page (tool loop), or ""."""
+        if not self._sees_own_images():
+            return ""
+        way = self._page_look_way()
+        if not way:
+            return ""
+        return ("\n\nYou can see images: once what this file draws is finished, look at it "
+                f"before you call it done ({way}), and fix whatever looks wrong.")
+
     def _build_team_up_block(self) -> str:
         """When to offer a team (``section_team_up.md``), only while the `team`
         tool is offered: a web chat in this process with the setting not Off
@@ -3591,11 +3688,7 @@ class AgentContextMixin:
 
         # Fleet-level instructions: set by the fleet operator via Flight Deck.
         fleet_instructions_block = ""
-        _fleet_inst = ""
-        if self.session and isinstance(self.session.metadata, dict):
-            _fleet_inst = self.session.metadata.get("fleet_instructions", "").strip()
-        if not _fleet_inst:
-            _fleet_inst = getattr(self, "_fleet_instructions", "").strip() if hasattr(self, "_fleet_instructions") else ""
+        _fleet_inst = fleet_instructions_given(self).strip()
         # The nano template is for tiny-context models; FD accepts fleet
         # instructions up to 64k chars, so clip them there.
         if (self.instructions.use_nano
@@ -3879,6 +3972,7 @@ class AgentContextMixin:
             "section_image_policy_sees.md" if callable(_sees) and _sees()
             else "section_image_policy_tool.md"
         )
+        visual_check_block = self._build_visual_check_block()
 
         from captain_claw import __version__, __build_date__
 
@@ -3915,6 +4009,7 @@ class AgentContextMixin:
             cognitive_self_awareness_block=cognitive_self_awareness_block,
             cognitive_mode_block=cognitive_mode_block,
             attached_image_policy_block=attached_image_policy_block,
+            visual_check_block=visual_check_block,
             system_info_block=system_info_block,
             extra_read_dirs_block=extra_read_dirs_block,
             tool_list_block=tool_list_block,

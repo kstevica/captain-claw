@@ -720,7 +720,7 @@ def sandbox_info() -> dict[str, Any]:
             info = {}
         _SANDBOX = {"os": str(info.get("os") or sys.platform), "landlock": int(info.get("landlock") or 0),
                     "files": bool(info.get("files")), "network": bool(info.get("network")),
-                    "signals": bool(info.get("signals"))}
+                    "signals": bool(info.get("signals")), "unix_filter": bool(info.get("unix_filter"))}
     return dict(_SANDBOX)
 
 

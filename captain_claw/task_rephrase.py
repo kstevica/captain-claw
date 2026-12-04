@@ -17,7 +17,9 @@ from __future__ import annotations
 from pathlib import Path
 
 FILENAME = "task_rephrase.txt"
-SETTING_PATH = Path("~/.captain-claw").expanduser() / FILENAME
+from captain_claw import serving as _serving
+
+SETTING_PATH = _serving.agent_path(FILENAME)  # the template's while serving
 
 _ON = {"on", "true", "1", "yes"}
 _OFF = {"off", "false", "0", "no"}
@@ -53,7 +55,9 @@ def enabled() -> bool:
 
 def clear() -> None:
     """Drop the switch file so the config decides again (the agent's own
-    settings page changed ``scale.task_rephrase_enabled``)."""
+    settings page changed ``scale.task_rephrase_enabled``). Never a template's."""
+    if _serving.active():
+        return
     try:
         SETTING_PATH.unlink()
     except OSError:

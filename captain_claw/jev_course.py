@@ -36,6 +36,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from captain_claw import serving as _serving
 from captain_claw import jev_client, task_course
 from captain_claw.jev_progress import _flat, _step_lines
 from captain_claw.logging import get_logger
@@ -43,7 +44,7 @@ from captain_claw.logging import get_logger
 log = get_logger(__name__)
 
 FILENAME = "course_check.txt"
-SETTING_PATH = Path("~/.captain-claw").expanduser() / FILENAME
+SETTING_PATH = _serving.home_path(FILENAME)
 
 # Cadence and caps (tool steps = loop iterations that ran tool calls).
 EVERY_STEPS = 6

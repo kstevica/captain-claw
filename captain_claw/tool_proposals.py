@@ -198,7 +198,11 @@ async def maybe_propose_tool(agent: Agent, *, channel: str = "") -> dict[str, An
     try:
         from captain_claw.config import get_config
 
+        from captain_claw import serving
+
         cfg = get_config().tool_proposals
+        if not serving.job_allowed("tool_proposal"):
+            return None
         if not cfg.enabled or getattr(agent, _ATTR_RUNNING, False) or not getattr(agent, "session", None):
             return None
         said, after, tools = last_turn(list(agent.session.messages))

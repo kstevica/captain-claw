@@ -25,7 +25,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from captain_claw.flight_deck import context_packs, speaker_grants
+from captain_claw.flight_deck import context_packs, serving_deck, speaker_grants
 from captain_claw.flight_deck import deep_memory_service as svc
 from captain_claw.flight_deck.auth import get_current_user, get_db
 from captain_claw.flight_deck.deep_memory_filter import FilterByError, validate_filter_by
@@ -84,7 +84,9 @@ def _agent_owner(request: Request) -> str:
     token = request.headers.get("X-Agent-Auth", "")
     if token:
         owner = _resolve_agent_owner_by_auth(token) or ""
-    if not owner:
+    # An older agent that sends no token: its source port. Never on a serving
+    # deck, where each user's process names itself with its own token.
+    if not owner and not serving_deck.active():
         port = getattr(getattr(request, "client", None), "port", 0) or 0
         try:
             owner = _resolve_agent_owner(int(port)) or ""
@@ -231,9 +233,17 @@ async def get_connection(user: dict = Depends(get_current_user)) -> dict[str, An
     }
 
 
+async def _deck_admin(user: dict = Depends(get_current_user)) -> dict:
+    """The connection is the whole deck's: every user's deep memory lives
+    there. Only an admin sets it (with auth off, the local user is one)."""
+    if user.get("role") != "admin":
+        raise HTTPException(403, "Only an admin sets up deep memory for the deck.")
+    return user
+
+
 @router.put("/connection")
 async def put_connection(
-    body: ConnectionBody, user: dict = Depends(get_current_user)
+    body: ConnectionBody, user: dict = Depends(_deck_admin)
 ) -> dict[str, Any]:
     """Save the connection. Flight Deck owns it; agents never see these values."""
     current = svc.current_settings()
@@ -248,7 +258,7 @@ async def put_connection(
 
 
 @router.post("/connection/test")
-async def test_connection(user: dict = Depends(get_current_user)) -> dict[str, Any]:
+async def test_connection(user: dict = Depends(_deck_admin)) -> dict[str, Any]:
     """Reach the configured Typesense and report what came back."""
     return svc.probe()
 
@@ -281,7 +291,7 @@ async def status(user: dict = Depends(get_current_user)) -> dict[str, Any]:
 
 
 @router.post("/claim-unowned")
-async def claim_unowned(user: dict = Depends(get_current_user)) -> dict[str, Any]:
+async def claim_unowned(user: dict = Depends(_deck_admin)) -> dict[str, Any]:
     """Take ownership of documents indexed before tenancy existed."""
     index = svc.get_index()
     if index is None:

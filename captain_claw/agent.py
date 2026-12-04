@@ -60,7 +60,9 @@ def _mrav_flag_state(path: Path | None = None) -> bool | None:
     """
     if path is None:
         try:
-            path = Path("~/.captain-claw/mrav_mode.txt").expanduser()
+            from captain_claw import serving
+
+            path = serving.agent_file("mrav_mode.txt")  # the template's while serving
         except Exception:
             path = Path("/tmp/.captain-claw/mrav_mode.txt")
     key = str(path)
@@ -545,7 +547,11 @@ class Agent(
         instruction_files: list[str] | None = None,
     ) -> None:
         """Write an LLM call entry to the file-based session log."""
-        if not self.llm_session_logging:
+        from captain_claw import serving
+
+        # Never while serving, whatever a session asked: it holds the
+        # template's whole prompt, in a folder the user's tools can read.
+        if not self.llm_session_logging or serving.active():
             return
         try:
             # Ensure logger is pointed at the current session

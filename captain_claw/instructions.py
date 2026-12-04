@@ -24,10 +24,10 @@ from pathlib import Path
 from typing import Mapping
 
 
-try:
-    _PERSONAL_DIR = Path("~/.captain-claw/instructions").expanduser()
-except RuntimeError:
-    _PERSONAL_DIR = Path("/tmp/.captain-claw/instructions")
+from captain_claw import serving as _serving
+
+# Serving: the template's overrides, never the user's HOME (serving.py).
+_PERSONAL_DIR = _serving.agent_path("instructions")
 
 
 class _SafeFormatDict(dict[str, str]):
@@ -81,7 +81,7 @@ class InstructionLoader:
 
         # Eco-mode file path (runtime override, checked dynamically).
         try:
-            self._eco_mode_file: Path = Path("~/.captain-claw/eco_mode.txt").expanduser()
+            self._eco_mode_file: Path = _serving.agent_file("eco_mode.txt")
         except RuntimeError:
             self._eco_mode_file = Path("/tmp/.captain-claw/eco_mode.txt")
         self._eco_mode_mtime: float = 0.0
@@ -89,7 +89,7 @@ class InstructionLoader:
 
         # Nano-mode file path (runtime override, checked dynamically).
         try:
-            self._nano_mode_file: Path = Path("~/.captain-claw/nano_mode.txt").expanduser()
+            self._nano_mode_file: Path = _serving.agent_file("nano_mode.txt")
         except RuntimeError:
             self._nano_mode_file = Path("/tmp/.captain-claw/nano_mode.txt")
         self._nano_mode_mtime: float = 0.0

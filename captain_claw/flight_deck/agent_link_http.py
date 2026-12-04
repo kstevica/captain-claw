@@ -21,6 +21,16 @@ sent on its own (the ``linked_system`` tool, /fd/agent-links/send):
    "files":[{"file":"<id>","name":"…","kind":"image|audio|file","mime":"…",
              "url":"/link/files/<id>"}],"created_at":"…"}
 
+On a serving deck (serving_deck.py) every message names its user —
+``"user": "<the system's id for them>"`` — and so does the answer's event
+(``"user"``, beside ``re``): each user's messages run on their own process,
+one at a time, and a message id is theirs (the same id from two users is two
+messages). A user the deck doesn't know is refused (404), unless the link
+makes users on the spot. Two more events say how a user's accounts stand
+(serving_connect.py): ``connect_needed`` (``"account"``, ``"url"``: a link for
+the user to connect it, ``"expires_at"``) and ``account`` (``"account"``,
+``"connected"``); on the system's socket each is a frame of that type.
+
 Events are kept a week (the newest 500 per link). Each goes out as soon as it
 can: a push on the system's socket when it is connected ({"type":"push",
 "seq","text","files":k} and its files as file / file_part frames with
@@ -59,6 +69,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from captain_claw.flight_deck import agent_link as al
+from captain_claw.flight_deck import serving_deck
 
 log = logging.getLogger(__name__)
 
@@ -108,11 +119,39 @@ def file_entry(file_id: str, name: str, kind: str) -> dict:
 def public_event(event: dict) -> dict:
     """An event as the system gets it."""
     body = event.get("body") or {}
-    return {
+    out = {
         "seq": event["seq"], "type": event["kind"], "re": event.get("re") or None,
         "text": str(body.get("text") or ""), "files": list(body.get("files") or []),
         "created_at": event.get("created_at"),
     }
+    if body.get("user"):
+        out["user"] = str(body["user"])  # a serving deck's: whose message it answers
+    for key in _ACCOUNT_FIELDS:  # a serving deck's account events (serving_connect.py)
+        if key in body:
+            out[key] = body[key]
+    return out
+
+
+_ACCOUNT_FIELDS = ("account", "url", "expires_at", "connected")
+SYSTEM_EVENTS = ("connect_needed", "account")
+
+
+def system_frame(event: dict) -> dict:
+    """A serving deck's account event as its system's socket gets it."""
+    return {k: v for k, v in public_event(event).items() if k not in ("re", "files")}
+
+
+def expired(event: dict) -> bool:
+    """A connect_needed whose link has run out: no use sending it now."""
+    stamp = str((event.get("body") or {}).get("expires_at") or "")
+    if event.get("kind") != "connect_needed" or not stamp:
+        return False
+    try:
+        from datetime import datetime
+
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() <= time.time()
+    except ValueError:
+        return False
 
 
 def sign(secret: str, timestamp: str, body: str) -> str:
@@ -233,6 +272,15 @@ async def deliver(link: dict, event: dict) -> str:
     """Hand *event* to the system now if it can take it — a push on its socket,
     else its webhook (in the background); "" when it waits for /link/events.
     Returns which: "socket", "webhook" or ""."""
+    if event["kind"] in SYSTEM_EVENTS:  # a serving deck's: on the system's one socket
+        system = al._systems.get(str(link["id"]))
+        if system is not None and not system.closed:
+            try:
+                await system.send_json(system_frame(event))
+                await _db().mark_link_event(event["seq"], "socket")
+                return "socket"
+            except Exception as exc:
+                log.warning("agent link %s: event %s not sent on the socket: %s", link["id"], event["seq"], exc)
     if event["kind"] == "push":
         conn = al._live.get(al._channel_id(str(link["user_id"]), link["id"]))
         if conn is not None and not conn.closed:
@@ -256,6 +304,22 @@ async def send_backlog(conn: al._LinkConn) -> None:
                 return
             await conn.send_push(event, await _push_files(event))
             await _db().mark_link_event(event["seq"], "socket")
+    except Exception as exc:
+        log.warning("agent link %s: backlog not sent: %s", conn.link.get("id"), exc)
+
+
+async def send_system_backlog(conn: al._LinkConn) -> None:
+    """A serving system's socket that just connected gets the account events
+    it missed (not a connect link that has run out)."""
+    try:
+        for kind in SYSTEM_EVENTS:
+            for event in await _db().undelivered_link_events(conn.link["id"], kind):
+                if conn.closed:
+                    return
+                if expired(event):
+                    continue
+                await conn.send_json(system_frame(event))
+                await _db().mark_link_event(event["seq"], "socket")
     except Exception as exc:
         log.warning("agent link %s: backlog not sent: %s", conn.link.get("id"), exc)
 
@@ -290,10 +354,13 @@ async def _finish(conn: al._LinkConn, re_id: str, entry: dict) -> None:
         file_id = await db.add_link_file(link["id"], agent_slug=entry.get("agent_slug") or "",
                                          path=str(item["path"]), name=name, kind=kind)
         files.append(file_entry(file_id, name, kind))
+    whose = {"user": conn.external} if isinstance(conn, al._ServedConn) else {}
     if entry.get("text") is None and entry.get("error") is not None:
-        event = await db.add_link_event(link["id"], "error", re_id, {"text": entry["error"], "files": files})
+        event = await db.add_link_event(link["id"], "error", re_id,
+                                        {"text": entry["error"], "files": files, **whose})
     else:
-        event = await db.add_link_event(link["id"], "reply", re_id, {"text": entry.get("text") or "", "files": files})
+        event = await db.add_link_event(link["id"], "reply", re_id,
+                                        {"text": entry.get("text") or "", "files": files, **whose})
     entry["event"] = event  # (the entry stays, finished, until the next message: late frames end here)
     entry["done"].set()
     if not entry.get("waiting"):
@@ -327,12 +394,26 @@ async def post_message(request: Request, wait: float = 0.0):
     if why or not (text or files):
         return JSONResponse({"id": msg_id, "error": why or "The message has no text, data or files."}, 400)
     cid = al._channel_id(str(user["id"]), link["id"])
+    external = ""
+    whose: dict = {}
+    if serving_deck.active():  # each message is one of the system's users' (serving_deck.py)
+        external = serving_deck.clean_external_id(obj.get("user"))
+        if not external:
+            return JSONResponse({"id": msg_id, "error": 'Name the message\'s user: "user": "<their id>".'}, 400)
+        whose = {"user": external}
+        from captain_claw.flight_deck import serving_routes
+
+        found = await serving_routes.served_user(link, external, create=bool(link.get("create_users")))
+        if found is None:
+            return JSONResponse({"id": msg_id, **whose, "error": f'No user "{external}" on this link: '
+                                 "make them first (POST /link/users)."}, 404)
+        cid = al._channel_id(str(found[0]["id"]), link["id"])
     frame = al.enqueue(cid, msg_id, text, files, via="http")
     if frame.get("duplicate"):
-        event = await _db().link_event_for(link["id"], msg_id)
-        return {"id": msg_id, "status": "duplicate", **({"event": public_event(event)} if event else {})}
+        event = await _db().link_event_for(link["id"], msg_id, external)
+        return {"id": msg_id, **whose, "status": "duplicate", **({"event": public_event(event)} if event else {})}
     if frame["type"] == "error":
-        return JSONResponse({"id": msg_id, "error": frame["text"]}, 429)
+        return JSONResponse({"id": msg_id, **whose, "error": frame["text"]}, 429)
     entry: dict[str, Any] = {"done": asyncio.Event(), "text": None, "error": None, "files": [],
                              "agent_slug": "", "event": None, "waiting": wait > 0}
     al._http_waits.setdefault(cid, {})[msg_id] = entry
@@ -344,10 +425,10 @@ async def post_message(request: Request, wait: float = 0.0):
             entry["waiting"] = False  # its event goes to the webhook / /link/events when it comes
         if entry["event"] is not None:
             await _db().mark_link_event(entry["event"]["seq"], "response")
-            return {"id": msg_id, "status": "done", "event": public_event(entry["event"])}
+            return {"id": msg_id, **whose, "status": "done", "event": public_event(entry["event"])}
         if entry["done"].is_set():
-            return JSONResponse({"id": msg_id, "error": "The link was removed or given a new key."}, 410)
-    return JSONResponse({"id": msg_id, "status": "queued", "queued": frame["queued"]}, 202)
+            return JSONResponse({"id": msg_id, **whose, "error": "The link was removed or given a new key."}, 410)
+    return JSONResponse({"id": msg_id, **whose, "status": "queued", "queued": frame["queued"]}, 202)
 
 
 @router.get("/link/events")
@@ -374,8 +455,16 @@ async def get_file(file_id: str, request: Request):
     row = await _db().get_link_file(file_id)
     if row is None or row["link_id"] != link["id"]:
         raise HTTPException(404, "No such file for this link")
+    owner = str(user["id"])
+    from captain_claw.flight_deck import server as srv
+
+    entry = srv._load_process_registry().get(str(row["agent_slug"]))
+    if serving_deck.is_serving_entry(entry):  # one of the link's users' processes (serving_deck.py)
+        if serving_deck.manager_of(entry) != str(link["user_id"]):
+            raise HTTPException(404, "No such file for this link")
+        owner = str(entry.get("owner") or "")
     try:
-        base, params = await al._agent_endpoint(str(user["id"]), row["agent_slug"])
+        base, params = await al._agent_endpoint(owner, row["agent_slug"])
     except RuntimeError:
         raise HTTPException(503, "The agent that has this file isn't running") from None
     client = httpx.AsyncClient(timeout=120.0)
