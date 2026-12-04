@@ -53,6 +53,7 @@ from captain_claw.flight_deck import proc_compat
 from captain_claw.flight_deck import origin_guard
 from captain_claw.flight_deck import path_guard
 from captain_claw.flight_deck import serving_deck  # pins a serving deck's switches (apply_env)
+from captain_claw.flight_deck import serving_forker
 from captain_claw.flight_deck import agent_ws_quiet
 from captain_claw.flight_deck import docker_probe
 from captain_claw.flight_deck import tenant_profile
@@ -836,8 +837,9 @@ def _serving_protected() -> list[Path]:
 
 def _serving_sandbox(program: list[str], *, home: Path, template: Path, port: int, model: dict,
                      environment: dict[str, str], lessons: Path | None = None) -> list[str] | None:
-    """*program* inside a served user's sandbox (serving_deck.sandbox_command),
-    or None when this host can't give one: then the process doesn't start."""
+    """The launcher's flags for a served user's sandbox (serving_deck.sandbox_flags),
+    *program* the one it runs, or None when this host can't give one: then
+    the process doesn't start."""
     from captain_claw.flight_deck import external_tools
 
     info = external_tools.sandbox_info()
@@ -849,8 +851,9 @@ def _serving_sandbox(program: list[str], *, home: Path, template: Path, port: in
     connect = [*serving_deck.endpoint_ports([environment.get("FD_URL", "")]), *serving_deck.WEB_PORTS,
                *serving_deck.endpoint_ports(_serving_model_urls(model, environment)),
                *serving_deck.extra_ports()]
-    return serving_deck.sandbox_command(program, home=home, template=template, web_port=port,
-                                        connect=connect, protected=_serving_protected(), lessons=lessons)
+    return serving_deck.sandbox_flags(serving_deck.program_binary(program[0]), home=home, template=template,
+                                      web_port=port, connect=connect, protected=_serving_protected(),
+                                      lessons=lessons)
 
 
 def _move_to_release(slug: str, entry: dict, target: str) -> None:
@@ -932,12 +935,13 @@ def _start_serving_process(slug: str, entry: dict) -> bool:
 
     port = int(entry.get("web_port") or 0)
     program = [_resolve_cc_web_bin(), "--port", str(port)]
+    flags: list[str] | None = None
     if serving_deck.sandbox_wanted():
-        sandboxed = _serving_sandbox(program, home=home, template=template, port=port, model=model,
-                                     environment=environment, lessons=lessons)
-        if sandboxed is None:
+        flags = _serving_sandbox(program, home=home, template=template, port=port, model=model,
+                                 environment=environment, lessons=lessons)
+        if flags is None:
             return False
-        program = sandboxed
+        program = serving_deck.launcher_command(program, flags)
     else:
         log.warning("A served user's process runs without the OS sandbox (FD_SERVING_SANDBOX=off)", slug=slug)
 
@@ -945,6 +949,15 @@ def _start_serving_process(slug: str, entry: dict) -> bool:
     log_dir = DATA_DIR / "serving-logs" / slug
     log_dir.mkdir(parents=True, exist_ok=True)
     log_file = _rotated_process_log(log_dir)
+    # Forked from the deck's parent (P9), on Linux once it is ready: the same
+    # environment, sandbox, folder and log. Else a plain process.
+    if serving_forker.wanted():
+        pid = serving_forker.start_user(env=environment, home=home, log_file=log_file, port=port, sandbox=flags)
+        if pid:
+            _processes.pop(slug, None)   # no handle of ours: tracked by pid
+            entry["pid"] = pid
+            return True
+        serving_forker.warm(DATA_DIR, serving_deck.basic_env(_agent_base_env()))
     try:
         with open(log_file, "a", encoding="utf-8") as log_fh:
             proc = subprocess.Popen(
@@ -1323,6 +1336,10 @@ async def lifespan(app: FastAPI):
     if _serving and not AUTH_ENABLED:
         raise RuntimeError("FD_SERVING needs sign-in (FD_AUTH_ENABLED=true)")
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if _serving:
+        # The forking parent (P9) imports while the deck starts: users who
+        # come before it is ready get plain processes.
+        serving_forker.warm(DATA_DIR, serving_deck.basic_env(_agent_base_env()))
     deck_update.on_boot()
     deck_update.stop_agents = _stop_all_processes
     deck_update.start_agents = _reattach_processes
@@ -1967,6 +1984,7 @@ async def lifespan(app: FastAPI):
     # Shutdown: stop all managed process agents
     print("Flight Deck: stopping managed process agents...")
     _stop_all_processes()
+    serving_forker.stop()
     # Stop every running code-app subprocess + cancel the idle reaper.
     if hasattr(app.state, "app_runtime"):
         try:

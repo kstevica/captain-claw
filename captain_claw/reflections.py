@@ -35,7 +35,7 @@ _CUT_OFF_FINISH_REASONS = frozenset({"length", "max_tokens", "interrupted"})
 from captain_claw import serving as _serving
 
 # The template's reflections while serving (serving.py): read, never written.
-REFLECTIONS_DIR = _serving.agent_file("reflections")
+REFLECTIONS_DIR = _serving.agent_path("reflections")
 
 # Auto-reflection cooldown in seconds (4 hours).
 AUTO_REFLECT_COOLDOWN_SECONDS = 4 * 60 * 60

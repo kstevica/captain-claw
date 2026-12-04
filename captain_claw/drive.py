@@ -40,12 +40,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
+from captain_claw import serving as _serving
+
 DEFAULT = "diligent"
 FILENAME = "drive.txt"
-SETTING_PATH = Path("~/.captain-claw").expanduser() / FILENAME
+SETTING_PATH = _serving.home_path(FILENAME)
 # The extra-work switch, live like the default above: ``on`` or ``off``.
 INITIATIVE_FILENAME = "drive_initiative.txt"
-INITIATIVE_PATH = Path("~/.captain-claw").expanduser() / INITIATIVE_FILENAME
+INITIATIVE_PATH = _serving.home_path(INITIATIVE_FILENAME)
 # A level forced from outside for the agent's whole run — a benchmark harness
 # (captain-claw-once --lock). It beats the turn's pick, the agent's own
 # drive_level tool, its default and its mode; the tool refuses to change it.

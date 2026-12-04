@@ -19,7 +19,7 @@ from pathlib import Path
 FILENAME = "task_rephrase.txt"
 from captain_claw import serving as _serving
 
-SETTING_PATH = _serving.agent_file(FILENAME)  # the template's while serving
+SETTING_PATH = _serving.agent_path(FILENAME)  # the template's while serving
 
 _ON = {"on", "true", "1", "yes"}
 _OFF = {"off", "false", "0", "no"}

@@ -408,7 +408,8 @@ is the only wall between users' processes. With real mailboxes that isn't enough
 
   Children share the parent's pages until they write to them. What's left, measured by P0
   (§4): about 130 MB per user after 10 turns, plus about 430 MB for the parent once. Built
-  in P9.
+  in P9. Where there's no fork (macOS, Windows) or the parent isn't ready, a user gets a
+  plain process.
 - **Sleep:** idle users sleep (`agent_idle.py`), so only active users have a process.
 - **Scale for now:** the deck's process list and one port per agent were built for dozens of
   agents. They hold up for a pilot of a few hundred users. The future orchestrator replaces
@@ -1010,6 +1011,63 @@ Tests:
 - the sandbox probes from §4;
 - after the parent's imports, no module value holds the parent's HOME or template;
 - a child's model call works, which catches the import-order trap.
+
+*Built 2026-12-04.*
+
+- **Agent side:**
+  - `serving.LazyPath` works a path out on each use, from HOME and `CLAW_TEMPLATE_DIR` as
+    they are then (`home_path`, `agent_path`). The 22 paths of §4 are LazyPaths. The config's
+    session database default is worked out when a config is made.
+  - `serving_fork.py` is the parent and the child.
+  - The parent:
+    - imports the program and the modules a user's first turns load (`ENTRY_MODULES`: the
+      chat, the agent, the turn's own modules, LiteLLM, OpenAI's client, tiktoken,
+      model2vec);
+    - reserves itself in LiteLLM, when its native extension is there;
+    - freezes the GC, and lets its children reap themselves.
+  - The child (`become`):
+    - gets its own session, `/dev/null` for input and its log for output;
+    - gets the user's environment and nothing else, and works in their home;
+    - moves what other packages set from the parent's HOME, TMPDIR or template at import
+      to its own (`move_paths`). That covers strings, paths, and lists of them at a module's
+      top level. `tempfile`'s folder is worked out again.
+    - confines itself with the launcher's own `parse` and `confine`, and the flags a plain
+      process gets (`serving_deck.sandbox_flags`). If they fail, it exits 126 and runs
+      nothing.
+    - Then it runs the web server.
+- **The launcher:** `xtool_launch.main` is split into `parse` and `confine`, so the same code
+  confines both kinds of process.
+- **The deck** (`flight_deck/serving_forker.py`):
+  - A serving deck on Linux starts the parent as it starts, in `serving-fork/` under its
+    data. The parent gets an empty home, temp folder and template there, and its log.
+  - Its environment is the basics alone (`serving_deck.basic_env`): no key of any kind, one
+    OpenBLAS thread, LiteLLM's price list from its package.
+  - A user's process is forked first, with the same environment, sandbox flags, folder and
+    log as a plain one. The deck tracks it by its pid, as sleep, stop and the liveness check
+    already did.
+  - A plain process starts instead when no parent is ready: still importing, down, macOS
+    or Windows, or `FD_SERVING_FORK=off`. The parent is started again for the next user,
+    at most once a minute after a failure.
+  - The deck ends the parent when it goes down. Users' processes are stopped by pid, as
+    before.
+- **Tested** (`tests/test_serving_fork.py`, plus two deck tests in `test_serving_deck.py`).
+  The Linux tests ran in Docker Desktop's VM (kernel 6.12, Landlock ABI 6).
+  - After the parent's imports, no value in Captain's modules holds its HOME or template.
+    After `move_paths`, no module's at all, and the lazy paths give the child's.
+  - A forked child answers the sandbox probes as a launched process does. It also can't
+    list the parent's HOME or signal it.
+  - Two users forked from one parent, each from their own template:
+    - each one's personality reaches the model, never the other's;
+    - each one's model call works;
+    - each writes only its own home, and nothing else under the deck's data changes.
+  - The parent's environment holds no key. It has one thread and no event loop.
+  - The deck forks when the parent is ready, and starts a plain process otherwise.
+- **Not done:**
+  - the numbers on the serving host;
+  - preloading the embedding model in the parent (§4: 9 MB less per user, 42 MB more for
+    the parent).
+- **To run the Linux tests in Docker Desktop:** copy the code into the container. Landlock
+  grants nothing on a bind mount from the Mac.
 
 **Screens (after P0): the deck's pages for P6 and P7.** A serving deck's only UI is the
 console. Two pages were added to it, and the console was made to fit a serving deck.

@@ -226,6 +226,8 @@ async def deck(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # Process starts here are about what starts and where; the OS sandbox around
     # them is test_serving_sandbox.py's.
     monkeypatch.setenv("FD_SERVING_SANDBOX", "off")
+    # Plain processes here; the forked start is test_serving_fork.py's.
+    monkeypatch.setenv("FD_SERVING_FORK", "off")
     monkeypatch.setattr(server, "DATA_DIR", data)
     monkeypatch.setattr(server, "PROCESS_REGISTRY_FILE", data / ".processes.json")
     monkeypatch.setattr(server, "_processes", {})
@@ -605,6 +607,58 @@ async def test_a_served_process_starts_from_its_template_in_its_home(deck, monke
     assert (server.DATA_DIR / "serving-logs" / made["slug"]).is_dir()
     assert not any(p.name.endswith(".log") for p in home.rglob("*"))   # the log is the deck's
     assert entry["pid"] == 4242
+
+
+async def test_a_served_process_is_forked_when_the_parent_is_ready(deck, monkeypatch):
+    from captain_claw.flight_deck import server, serving_forker
+
+    async with _client() as c:
+        made = await _served(c)
+    asked: dict = {}
+
+    def start_user(**kw):
+        asked.update(kw)
+        return 4343
+
+    monkeypatch.setattr(serving_forker, "wanted", lambda env=None: True)
+    monkeypatch.setattr(serving_forker, "start_user", start_user)
+    monkeypatch.setattr(server.subprocess, "Popen", lambda *a, **k: pytest.fail("spawned"))
+    monkeypatch.setattr(server, "_resolve_cc_web_bin", lambda: "cc-web")
+    server._processes[made["slug"]] = object()   # a handle from an earlier plain start
+    entry = dict(made["entry"])
+    assert server._start_registered_process(made["slug"], entry) is True
+    home = Path(entry["serving"]["home"]).resolve()
+    assert entry["pid"] == 4343 and made["slug"] not in server._processes
+    assert asked["home"] == home and asked["port"] == entry["web_port"]
+    assert asked["sandbox"] is None   # this deck runs without the sandbox (FD_SERVING_SANDBOX=off)
+    assert asked["env"]["HOME"] == str(home) and asked["env"]["FD_OWNER_ID"] == made["row"]["user_id"]
+    assert asked["log_file"].parent == server.DATA_DIR / "serving-logs" / made["slug"]
+
+
+async def test_without_a_ready_parent_a_served_process_starts_plain(deck, monkeypatch):
+    from captain_claw.flight_deck import server, serving_forker
+
+    async with _client() as c:
+        made = await _served(c)
+    warmed: list = []
+
+    class FakeProc:
+        pid = 4444
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(serving_forker, "wanted", lambda env=None: True)
+    monkeypatch.setattr(serving_forker, "start_user", lambda **kw: None)
+    monkeypatch.setattr(serving_forker, "warm", lambda data, basics, **kw: warmed.append(basics) or True)
+    monkeypatch.setattr(server.subprocess, "Popen", lambda *a, **k: FakeProc())
+    monkeypatch.setattr(server, "_resolve_cc_web_bin", lambda: "cc-web")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
+    entry = dict(made["entry"])
+    assert server._start_registered_process(made["slug"], entry) is True
+    assert entry["pid"] == 4444
+    # The parent is started for the next one, with no key in its environment.
+    assert len(warmed) == 1 and "OPENAI_API_KEY" not in warmed[0] and "PATH" in warmed[0]
 
 
 async def test_a_serving_deck_runs_no_normal_agent(deck, monkeypatch):

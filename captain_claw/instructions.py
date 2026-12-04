@@ -24,13 +24,10 @@ from pathlib import Path
 from typing import Mapping
 
 
-try:
-    from captain_claw import serving as _serving
+from captain_claw import serving as _serving
 
-    # Serving: the template's overrides, never the user's HOME (serving.py).
-    _PERSONAL_DIR = _serving.agent_file("instructions")
-except RuntimeError:
-    _PERSONAL_DIR = Path("/tmp/.captain-claw/instructions")
+# Serving: the template's overrides, never the user's HOME (serving.py).
+_PERSONAL_DIR = _serving.agent_path("instructions")
 
 
 class _SafeFormatDict(dict[str, str]):

@@ -678,8 +678,27 @@ def sandbox_command(program: list[str], *, home: Path, template: Path, web_port:
 
     A read-only path that holds one of the *protected* paths (the deck's data
     folder, its keys) is left out, whatever put it there."""
-    binary = program[0] if os.path.isabs(program[0]) else (shutil.which(program[0]) or program[0])
-    program = [binary, *program[1:]]   # the launcher runs it as given: no PATH search
+    flags = sandbox_flags(program_binary(program[0]), home=home, template=template, web_port=web_port,
+                          connect=connect, protected=protected, read_only=read_only, lessons=lessons)
+    return launcher_command(program, flags)
+
+
+def program_binary(name: str) -> str:
+    """*name* as the launcher runs it: a full path (it does no PATH search)."""
+    return name if os.path.isabs(name) else (shutil.which(name) or name)
+
+
+def launcher_command(program: list[str], flags: list[str]) -> list[str]:
+    """*program* run through the launcher with *flags* (:func:`sandbox_flags`)."""
+    return [sys.executable, "-E", "-s", str(LAUNCHER), *flags, "--", program_binary(program[0]), *program[1:]]
+
+
+def sandbox_flags(binary: str, *, home: Path, template: Path, web_port: int, connect: Iterable[int],
+                  protected: Iterable[Path], read_only: Iterable[str] | None = None,
+                  lessons: Path | None = None) -> list[str]:
+    """The launcher's flags for a served user's sandbox (:func:`sandbox_command`),
+    *binary* the program it runs. A process forked on the deck
+    (``serving_fork.py``) applies the same flags to itself."""
     guarded = [Path(p).resolve() for p in protected]
     followed = [os.path.realpath(f) for f in _FOLLOWED if os.path.lexists(f)]
     wanted = [*(read_only if read_only is not None else [*_SYSTEM_RO, *python_dirs(), *code_dirs()]),
@@ -694,14 +713,14 @@ def sandbox_command(program: list[str], *, home: Path, template: Path, web_port:
         if any(_ancestor_or_same(resolved, g) for g in guarded):
             continue
         ro.append(str(resolved) if not path.startswith("/proc/self") else path)
-    cmd = [sys.executable, "-E", "-s", str(LAUNCHER), "--strict", "--no-unix"]
+    flags = ["--strict", "--no-unix"]
     for path in ro:
-        cmd += ["--ro", path]
-    cmd += ["--rw", str(home)]
+        flags += ["--ro", path]
+    flags += ["--rw", str(home)]
     for port in _ports(connect):
-        cmd += ["--connect", str(port)]
-    cmd += ["--bind", str(int(web_port)), "--"]
-    return [*cmd, *program]
+        flags += ["--connect", str(port)]
+    flags += ["--bind", str(int(web_port))]
+    return flags
 
 
 # ── A user's process environment (P4) ────────────────────────────────
@@ -724,6 +743,12 @@ def passed_names(env: Mapping[str, str]) -> set[str]:
     the template is the agent."""
     raw = env.get(PASS_ENV) or ""
     return {n for n in re.split(r"[,\s]+", raw) if n and not n.upper().startswith("CLAW_")}
+
+
+def basic_env(base: Mapping[str, str]) -> dict[str, str]:
+    """The basics of the deck's environment a process needs to run at all,
+    and nothing else: no key of any kind. The forking parent's (P9)."""
+    return {k: v for k, v in base.items() if k in _ENV_KEPT or k.startswith(_ENV_KEPT_PREFIXES)}
 
 
 def process_env(base: Mapping[str, str], keep: Iterable[str] = ()) -> dict[str, str]:
