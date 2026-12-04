@@ -9,8 +9,10 @@ a served process reads its agent from a read-only template folder
   needs sign-in, and refuses the routes and features a normal deck has
   (:func:`route_refused`).
 * Templates live at ``<FD_DATA_DIR>/templates/<agent>/<version>/``, read-only;
-  ``templates/<agent>/current`` names the version new processes start from.
-  (Installing and promoting them is P7; until then they are placed by hand.)
+  ``templates/<agent>/current`` names the version processes start from. An
+  admin installs them from signed releases and points ``current`` at one
+  (P7, serving_releases.py); a process moves to it when it next starts
+  (:func:`release_target`).
   Beside the versions, ``templates/<agent>/lessons/lessons.json`` holds the
   lessons the agent's manager approved from users' chats (P6,
   serving_lessons.py): every user's process reads it, and it outlives a release.
@@ -103,7 +105,8 @@ _ALLOWED_PREFIXES = (
     "/fd/google/", "/fd/microsoft/", "/fd/imap/",
     "/fd/deep-memory/", "/fd/external-memory/", "/fd/quota/", "/fd/soniox/agent",
 )
-_ALLOWED_EXACT = frozenset({"/fd/health", "/fd/auth/status"})
+# The admin lists the dev decks whose signed releases this deck takes (P7).
+_ALLOWED_EXACT = frozenset({"/fd/health", "/fd/auth/status", "/fd/agent-bundle/signing"})
 _PROCESS_ANNOUNCE = re.compile(r"^/fd/processes/[a-z0-9-]+/announce-port$")
 # The sign-in page and the admin console: the deck's page and its files.
 _PAGE_PREFIXES = ("/assets/", "/console", "/login", "/admin")
@@ -225,6 +228,55 @@ def template_serving(folder: Path | None) -> dict[str, Any]:
             section = data.get("serving") if isinstance(data, dict) else None
             return section if isinstance(section, dict) else {}
     return {}
+
+
+# ── Releases (P7, serving_releases.py) ───────────────────────────────
+
+RELEASES_FILE = "releases.json"   # templates/<agent>/releases.json: each version's record, the pointer's history
+
+
+def valid_version(version: str) -> bool:
+    return bool(_VERSION_RE.match(str(version or "")))
+
+
+def releases_file(data_dir: Path, agent: str) -> Path:
+    """What each installed version of *agent* is, and who pointed it where
+    when — beside the versions, never in one (a user's process reads only
+    its version and the lessons folder)."""
+    return templates_dir(data_dir) / agent / RELEASES_FILE
+
+
+def versions(data_dir: Path, agent: str) -> list[str]:
+    """*agent*'s versions on this deck: the folders beside ``current`` that
+    hold a config, by name."""
+    root = templates_dir(data_dir) / agent
+    if not valid_agent(agent) or not root.is_dir():
+        return []
+    return sorted(p.name for p in root.iterdir()
+                  if p.is_dir() and not p.is_symlink() and valid_version(p.name)
+                  and ((p / "config.yaml").is_file() or (p / ".captain-claw" / "config.yaml").is_file()))
+
+
+def write_current(data_dir: Path, agent: str, version: str) -> None:
+    """Point *agent* at *version* (``templates/<agent>/current``), in one step."""
+    if not valid_agent(agent) or not valid_version(version):
+        raise ValueError("not an agent and version")
+    root = templates_dir(data_dir) / agent
+    tmp = root / f".current.{os.getpid()}.tmp"
+    tmp.write_text(version + "\n", encoding="utf-8")
+    os.replace(tmp, root / "current")
+
+
+def release_target(data_dir: Path, entry: Mapping[str, Any] | None) -> str:
+    """The ``<agent>@<version>`` a served user's process starts on: its
+    agent's current version — a release promoted, or one rolled back to —
+    else the one it was recorded with. "" for anything but a served entry."""
+    if not is_serving_entry(entry):
+        return ""
+    recorded = str(entry.get("template") or "")
+    agent = recorded.partition("@")[0]
+    found = current_template(data_dir, agent)
+    return f"{agent}@{found[0]}" if found is not None else recorded
 
 
 def lessons_dir(data_dir: Path, agent: str) -> Path:

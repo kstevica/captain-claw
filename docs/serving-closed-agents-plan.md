@@ -4,7 +4,7 @@ An agent is built on a Captain deck, then served through external systems to as 
 people. Each person gets a **closed agent**: their own conversations, memory, files and
 accounts, shared with nobody else. All of them run on shared machines.
 
-Written 2026-12-03. The owner made the decisions in §2 in conversation that day. P1 to P6
+Written 2026-12-03. The owner made the decisions in §2 in conversation that day. P1 to P7
 are built on their own branches, none merged yet; each phase in §7 says what was built.
 
 Related plans:
@@ -134,8 +134,8 @@ What the template holds, stored once per release on the serving deck at
 - the latest reflection;
 - knowledge files.
 
-Approved lessons live one level up, at `templates/<agent>/lessons.json`, so they carry
-across releases (§6.7).
+Approved lessons live one level up, at `templates/<agent>/lessons/lessons.json`, so they
+carry across releases (§6.7).
 
 The agent needs one new switch: with `CLAW_TEMPLATE_DIR` set, it reads these pieces from
 the template instead of from HOME, and never writes there.
@@ -375,7 +375,8 @@ with the switch, the checks and the rules, and `tests/test_serving.py`. Found wh
 
 - **Template databases open immutable.** They are read-only and have no WAL side files, so
   whatever builds a template (P7) must checkpoint `insights.db` and `sessions.db` into the
-  main file first. Otherwise recent rows are missing.
+  main file first. Otherwise recent rows are missing. P7's installer does: a bundle's
+  databases are snapshots in rollback-journal mode, and stay so in the template.
 - **Startup changes into HOME.** `serving.enter()` runs before the config loads. Tools
   resolve some paths against the working folder (read's fallback), and the config reads
   `.env` there. So the deck can start the process anywhere.
@@ -425,9 +426,10 @@ the process entry), `serving_routes.py` (the user API) and `tests/test_serving_d
 
   Everything else answers 404. The only socket it accepts is the link socket. Its UI is the
   sign-in page and the admin console.
-- **Templates are placed by hand until P7.** Each version sits in
-  `<FD_DATA_DIR>/templates/<agent>/<version>/`. `templates/<agent>/current` names the version
-  new users start from, and a user's process keeps the version it was made with.
+- **Templates.** Each version sits in `<FD_DATA_DIR>/templates/<agent>/<version>/`.
+  `templates/<agent>/current` names the version new users start from. Until P7 they were
+  placed by hand and a user's process kept the version it was made with; since P7 an admin
+  installs them from releases and every user moves to the current one.
 - **The user API.** The external system calls it with its link key; the link names the agent,
   and the link's owner is the manager.
   - `POST /link/users {"user", "name"?, "start"?}` makes the user once: deck user, home and
@@ -751,6 +753,81 @@ the template lessons layer, export back to dev.
 **P7: releases (§6.11).** Promotion from dev to staging to prod, the template version
 pointer, rollback.
 
+*Built (branch `feat/serving-p7-releases`, on P6, not merged):*
+- Deck side:
+  - `serving_releases.py`: install, point, remove, and the overview.
+  - `serving_deck.py`: an agent's versions, the pointer written in one step, the version a
+    user's process starts on, where the records live. The wall lets the signing list through.
+  - `server.py`: a served user's process moves to its agent's current version as it starts.
+  - `agent_idle.py`: a running process behind the current version goes down at its first
+    quiet moment.
+- Agent side:
+  - `serving.py`: the manager's instructions, read from the template.
+  - `agent_context_mixin.py`: a served agent's prompt and lessons use them.
+- **What a release is:** a `.captain` bundle exported on the dev deck with identity,
+  onboarding and memory only, signed with that deck's key. A serving deck takes one only
+  when:
+  - it is signed, and unchanged since, by this deck or one whose fingerprint its admin
+    trusts (`PUT /fd/agent-bundle/signing`);
+  - it carries no keys (not a sealed backup) and no other category, such as conversations or
+    data.
+- **Installing:** `POST /fd/serving/releases`, admin only. Multipart: the file and `agent`;
+  optionally `serving` (the serving profile as JSON), `expect_sha256` and `make_current`.
+  - The version is named `r<10 hex of the file's sha256>-<6 hex of the profile's hash>`. The
+    same file with the same profile is the same version on staging and on prod, and
+    installing it again changes nothing. Given no profile, the current version's is kept.
+  - `expect_sha256` refuses any other file, so prod gets the file staging tested.
+  - It is built in a hidden folder and renamed into place, so no half-built version exists.
+  - What goes in: `config.yaml` (the model with no key and no alternatives, the tools, the
+    context window, the runtime, the serving profile); personality, cognitive mode, eco mode;
+    lessons; skills (the older skills folder only where the newer one has nothing); the
+    newest top-level reflection; knowledge; the manager's instructions as
+    `fleet_instructions.md`.
+  - Insights: facts, workflows, decisions, references and feedback only. Never contacts,
+    preferences, projects or deadlines, which were the dev deck's own. The file is vacuumed,
+    so nothing removed stays in it. Of `sessions.db`, playbooks only.
+  - Each version's record is in `templates/<agent>/releases.json`, beside the versions: its
+    hash, package, the Captain version it was made on, who signed it, the profile, what it
+    holds, and who installed it when.
+- **Pointing:** `POST /fd/serving/releases/<agent>/current {"version"}`. A promotion and a
+  rollback are the same call.
+  - The answer says how many users are behind: `running` (they move at their first quiet
+    moment) and `not_running` (they move when they next start).
+  - A release made on a newer Captain than the deck runs can't be made current. The deck is
+    updated first (§6.11, step 5).
+  - Each change goes in the record's history (who, when, from, to), the last 50.
+- **Users moving:** a served user's process starts on its agent's current version, and the
+  registry records it at once.
+  - Asleep or stopped: as it wakes or starts. A message on its link wakes it.
+  - Running: the idle controller puts it to sleep once nothing went through it for 2 minutes
+    (`FD_SERVING_NEW_VERSION_QUIET_S`) and it isn't in a turn, whatever the idle setting. Its
+    next message starts it on the new version.
+  - No current version (one set up by hand): nobody moves.
+- **Removing:** `DELETE /fd/serving/releases/<agent>/<version>`. Never the current version,
+  nor one a running process uses. Users recorded on it and not running move to the current
+  one.
+- **The overview:** `GET /fd/serving/releases`: each agent's versions newest first, how many
+  users each has and how many run, the current one, the history; the deck's Captain version
+  and signing fingerprint.
+- **The manager's instructions:** the deck sends a served process no identity frame, so
+  they travel in the template. A served agent reads them only from there.
+- **Checked:**
+  - 11 tests in `tests/test_serving_releases.py`, plus a prompt test in
+    `tests/test_tenant_context.py`. Their releases are made by the real exporter, from a dev
+    agent laid out at the real paths.
+  - They cover what a template holds and leaves out; signatures and trust; categories and
+    keys; the version's name; the expected hash; promotion, rollback and history; the Captain
+    version; starts and quiet moments; removing; the wall; the instructions.
+  - Each of 50 deliberate breakages makes a test fail.
+- **Not in P7:**
+  - No releases screen in the deck's pages yet. The routes are there for one.
+  - The staging run of fixed conversations and the load test (§6.11, step 3).
+  - The serving profile is given when installing, on each deck, or kept from the current
+    version. A different profile on prod makes a different version.
+  - The dev deck has no "export as release" button. An export with identity, onboarding and
+    memory, and nothing else, is one.
+  - Captain code updates are not part of a release; the deck is updated on its own.
+
 **Later, separate plans:** the orchestrator or router across machines; per-user export and
 erase driven by the external system; per-user schedules.
 
@@ -779,6 +856,10 @@ erase driven by the external system; per-user schedules.
 - Users are isolated with the process sandbox (Landlock + seccomp), not containers.
   Containers (cabins) can come later.
 - Model calls through the deck are a "should", not a gate.
+- A serving deck takes releases only from decks its admin trusts, and only who the agent
+  is, its onboarding and what it learned.
+- A promoted or rolled-back version reaches running users at their first quiet moment, never
+  in the middle of a turn.
 
 ## 10. Open questions for the owner
 

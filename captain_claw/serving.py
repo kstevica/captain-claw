@@ -11,6 +11,8 @@ per user of an external system. Two folders make that process:
       <template>/config.yaml                  the agent's config
       <template>/.captain-claw/config.yaml    optional overlay (as a HOME has)
       <template>/.captain-claw/…              settings files, lessons.json,
+                                              fleet_instructions.md (the
+                                              manager's instructions),
                                               reflections/, skills/,
                                               insights.db, sessions.db (playbooks)
       <template>/workspace/knowledge/         the setup's documents
@@ -213,6 +215,30 @@ def agent_file(rel: str) -> Path:
     if template is not None:
         return template / ".captain-claw" / rel
     return Path("~/.captain-claw").expanduser() / rel
+
+
+INSTRUCTIONS_FILE = "fleet_instructions.md"   # the manager's instructions, in a release (P7)
+INSTRUCTIONS_MAX = 64_000
+_instructions: dict[str, str] = {}
+
+
+def template_instructions() -> str:
+    """The manager's instructions for the agent, for every user: the
+    template's ``.captain-claw/fleet_instructions.md`` while serving ("" when
+    it has none, and outside serving). A served process never gets them from
+    the deck; a template never changes under a running process, so they are
+    read once."""
+    template = template_dir()
+    if template is None:
+        return ""
+    path = template / ".captain-claw" / INSTRUCTIONS_FILE
+    key = str(path)
+    if key not in _instructions:
+        try:
+            _instructions[key] = path.read_text(encoding="utf-8")[:INSTRUCTIONS_MAX].strip()
+        except (OSError, UnicodeDecodeError):
+            _instructions[key] = ""
+    return _instructions[key]
 
 
 def read_only_uri(path: Path) -> str:
