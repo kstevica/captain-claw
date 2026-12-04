@@ -592,3 +592,68 @@ def test_on_linux_forked_users_get_their_own_template_and_write_only_their_home(
                 proc_compat.kill(pid)
         serving_forker.stop()
         model.close()
+
+
+@pytest.mark.skipif(not READY, reason="needs Linux with Landlock ABI 4+ on x86_64 or aarch64")
+def test_on_linux_a_users_process_restarts_on_its_port_at_once(tmp_path, monkeypatch):
+    """P0's restart bug (§4): a stop leaves the port in TIME_WAIT, and the
+    process started right after must still get it, in its sandbox."""
+    from captain_claw.flight_deck import proc_compat
+
+    monkeypatch.delenv(serving_forker.ENV, raising=False)
+    data = tmp_path / "fd-data"
+    template = data / "templates" / "helper" / "v1"
+    template.mkdir(parents=True)
+    (template / "config.yaml").write_text("model:\n  provider: openai\n  model: gpt-4o-mini\n")
+    home = data / "homes" / "helper" / "user-a"
+    serving_deck.make_home(home)
+    (home / serving_deck.TMP_DIR).mkdir()
+    port = _free_port()
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8", "HOME": str(home),
+           "TMPDIR": str(home / serving_deck.TMP_DIR), "CLAW_TEMPLATE_DIR": str(template),
+           "CLAW_WEB__AUTH_TOKEN": "tok-a", "OPENAI_API_KEY": "sk-test-not-real", "HF_HUB_OFFLINE": "1"}
+    flags = serving_deck.sandbox_flags(sys.executable, home=home, template=template, web_port=port, connect=[],
+                                       protected=[data])
+    log_dir = data / "serving-logs" / "srv-a"
+    log_dir.mkdir(parents=True)
+    pids: list[int] = []
+
+    def start() -> int:
+        pid = serving_forker.start_user(env=env, home=home, log_file=log_dir / "process.log", port=port,
+                                        sandbox=flags)
+        assert pid
+        pids.append(pid)
+        try:
+            _wait_port(port, pid, limit=60)
+        except AssertionError:
+            raise AssertionError((log_dir / "process.log").read_text(encoding="utf-8")[-3000:])
+        return pid
+
+    try:
+        basics = serving_deck.basic_env(os.environ)
+        if os.environ.get("PYTHONPATH"):
+            basics["PYTHONPATH"] = os.environ["PYTHONPATH"]
+        assert serving_forker.warm(data, basics)
+        deadline = time.monotonic() + 300
+        while not serving_forker.ready() and time.monotonic() < deadline:
+            time.sleep(0.2)
+        first = start()
+        client = socket.create_connection(("127.0.0.1", port), timeout=5)   # open when it stops
+        proc_compat.terminate(first)
+        for _ in range(100):
+            if not proc_compat.pid_alive(first):
+                break
+            time.sleep(0.1)
+        assert not proc_compat.pid_alive(first)
+        client.settimeout(5)
+        assert client.recv(1) == b""     # it closed first: its side is in TIME_WAIT now
+        client.close()
+        with socket.socket() as probe, pytest.raises(OSError):
+            probe.bind(("127.0.0.1", port))   # the strict probe the agent used to trust
+        second = start()
+        assert proc_compat.pid_alive(second)
+    finally:
+        for pid in pids:
+            if proc_compat.pid_alive(pid):
+                proc_compat.kill(pid)
+        serving_forker.stop()
