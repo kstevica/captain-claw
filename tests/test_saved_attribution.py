@@ -1,12 +1,12 @@
-"""PR C: who created each file in a shared agent's saved/ commons.
+"""PR C: who created each file in a shared agent's saved/ folder.
 
 Contract parts 0b §1.2, 2b, 2d §5: every hooked write records its creator in
 ``saved_attribution.db`` (next to the session DB), keyed by the on-disk name
 and valid while the file's inode is the same; the first creator is kept
 across edits by anyone; without a record a file in a member session's folder
-is that member's (visible only to them and the owner — J20), anything else
-the owner's. Members read the whole non-hidden commons and change only their
-own files; other people's files are framed as reference data when read.
+is that member's, anything else the owner's. A member reads and changes only
+their own files; the owner reads all of saved/, other people's files framed
+as reference data.
 
 Every test runs with HOME, FD_DATA_DIR, the config DB paths and the workspace
 in a tmp dir (nothing here may reach ~/.captain-claw or a real FD data dir).
@@ -198,16 +198,17 @@ def test_note_write_keeps_the_first_creator(saved):
     legacy = _put(saved / "tmp" / BOB_SLUG / "legacy.md", "a")
     _as(None, sa.note_write, legacy, _as(None, sa.prior_creator, legacy))
     c = sa.creator_of(legacy)
-    # Still Bob's, and still a pre-PR C file: an owner edit never stamps it
-    # into the commons (J20) — Ana can't see it, Bob still can change it.
+    # Still Bob's, and still a pre-PR C file: an owner edit never stamps it —
+    # Ana can't see it, Bob still can change it.
     assert (c.user_id, c.source) == ("u-bob", "folder")
     assert not sa.visible_to_member(legacy, "u-ana")
     assert sa.visible_to_member(legacy, "u-bob")
     assert sa.member_may_change(legacy, "u-bob")
-    # Bob's own edit stamps it (contract 2b §1) — from then on it follows D2.
+    # Bob's own edit stamps it (contract 2b §1); it stays his alone.
     _as(BOB, sa.note_write, legacy, _as(BOB, sa.prior_creator, legacy))
     assert (sa.creator_of(legacy).user_id, sa.creator_of(legacy).source) == ("u-bob", "stamp")
-    assert sa.visible_to_member(legacy, "u-ana")
+    assert not sa.visible_to_member(legacy, "u-ana")
+    assert sa.visible_to_member(legacy, "u-bob")
 
 
 def test_an_owner_write_into_a_member_folder_is_the_owners(saved):
@@ -465,14 +466,15 @@ async def owner(w, name, args):
     return await w.reg.execute(name, args, session_id="owner", runtime_base_path=w.ws)
 
 
-async def test_members_read_the_commons_with_a_header(world):
-    res = await call(world, "read", {"path": "saved/output/owner-run/report.md"})
-    assert res.success and "OWNER REPORT" in res.content
-    assert HEADER_OWNER in res.content.splitlines()[1]
-    res = await call(world, "read", {"path": f"saved/tmp/{BOB_SLUG}/bob.md"})
-    assert res.success and res.content.splitlines()[1].startswith("[created by “Bob”")
+async def test_members_read_only_their_own_files(world):
+    # Neither the owner's file nor another member's, and nothing of theirs in
+    # the refusal.
+    for path in ("saved/output/owner-run/report.md", f"saved/tmp/{BOB_SLUG}/bob.md"):
+        reason = await refused(world, "read", {"path": path})
+        assert reason == PATH_REFUSED_PREFIX + speaker._OUTSIDE, path
     res = await call(world, "read", {"path": f"saved/tmp/{OLD}/old.md"})
     assert res.success and "[created by" not in res.content       # her own
+    # The owner reads all of it, other people's with a header.
     res = await owner(world, "read", {"path": f"saved/tmp/{BOB_SLUG}/bob.md"})
     assert res.content.splitlines()[1].startswith("[created by “Bob”, a member")
     res = await owner(world, "read", {"path": "saved/output/owner-run/report.md"})
@@ -498,9 +500,10 @@ async def test_editing_someone_elses_file_is_refused(world):
         assert reason in (PATH_REFUSED_PREFIX + FILE_NOT_YOURS_WHY,
                           PATH_REFUSED_PREFIX + speaker._OUTSIDE), path
     assert "pwned" not in world.bob_file.read_text() + world.owner_file.read_text()
+    # Another member's file reads as outside her folders: not even "not yours".
     reason = await refused(world, "edit", {"path": f"saved/tmp/{BOB_SLUG}/bob.md",
                                            "old_string": "alpha", "new_string": "x"})
-    assert reason == PATH_REFUSED_PREFIX + FILE_NOT_YOURS_WHY
+    assert reason == PATH_REFUSED_PREFIX + speaker._OUTSIDE
 
 
 async def test_editing_own_file_in_an_older_session_and_the_record_follows(world):
@@ -550,29 +553,30 @@ async def test_writes_are_stamped_and_never_overwrite_someone_elses_file(world, 
     assert res.success and sa.creator_of(saved / "tmp" / SLUG / "new.md").user_id == "u-ana"
 
 
-async def test_extract_tools_show_the_header(world, saved, monkeypatch):
+async def test_extract_tools_refuse_other_peoples_files(world, saved, monkeypatch):
     from captain_claw.tools import document_extract as de
 
     pdf = _put(saved / "tmp" / BOB_SLUG / "r.pdf", "%PDF-1.4 fake", BOB)
     monkeypatch.setattr(de, "_extract_pdf_markdown", lambda path, pages: ("# r.pdf\n\nbody", None))
-    res = await call(world, "pdf_extract", {"path": f"saved/tmp/{BOB_SLUG}/r.pdf"})
-    assert res.success and res.content.startswith("[created by “Bob”")
+    reason = await refused(world, "pdf_extract", {"path": f"saved/tmp/{BOB_SLUG}/r.pdf"})
+    assert reason.startswith(PATH_REFUSED_PREFIX)
     docx = saved / "output" / "owner-run" / "d.docx"
     with zipfile.ZipFile(docx, "w") as z:
         z.writestr("word/document.xml",
                    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/'
                    'main"><w:body><w:p><w:r><w:t>Owner doc</w:t></w:r></w:p></w:body></w:document>')
     sa.note_write(docx, None)
-    res = await call(world, "docx_extract", {"path": "saved/output/owner-run/d.docx"})
-    assert res.success and res.content.startswith(HEADER_OWNER)
+    reason = await refused(world, "docx_extract", {"path": "saved/output/owner-run/d.docx"})
+    assert reason.startswith(PATH_REFUSED_PREFIX)
+    # The owner reads Bob's with the header.
     res = await owner(world, "pdf_extract", {"path": str(pdf)})
     assert res.success and res.content.startswith("[created by “Bob”")
 
 
-# ── J20: files from before PR C ──────────────────────────────────────
+# ── another member's files, from before PR C or stamped ──────────────
 
 
-async def test_another_members_legacy_file_is_private_to_them(world, saved, monkeypatch):
+async def test_another_members_files_are_private_to_them(world, saved, monkeypatch):
     from captain_claw.tools import document_extract as de
 
     monkeypatch.setattr(de, "_extract_pdf_markdown", lambda path, pages: ("# x\n\nbody", None))
@@ -582,9 +586,11 @@ async def test_another_members_legacy_file_is_private_to_them(world, saved, monk
         reason = await refused(world, name, {"path": path})
         assert reason.startswith(PATH_REFUSED_PREFIX), name
     res = await call(world, "grep", {"pattern": "alpha", "path": "saved"})
-    assert "BOB LEGACY" not in res.content and "BOB STAMPED" in res.content
+    assert "BOB LEGACY" not in res.content and "BOB STAMPED" not in res.content
+    assert "ANA OLD" in res.content
     res = await call(world, "glob", {"pattern": "**/*", "root": "saved"})
-    assert "legacy" not in res.content and "bob.md" in res.content
+    assert "legacy" not in res.content and "bob.md" not in res.content
+    assert "old.md" in res.content
     # Bob still reads and edits it; the owner sees it.
     res = await call(world, "read", {"path": f"saved/tmp/{BOB_SLUG}/legacy.md"}, p=BOB,
                      session_id=BOB_SLUG)
@@ -596,34 +602,33 @@ async def test_another_members_legacy_file_is_private_to_them(world, saved, monk
     res = await owner(world, "read", {"path": f"saved/tmp/{BOB_SLUG}/legacy.md"})
     assert res.success and "LEGACY2" in res.content
     assert sa.visible_to_member(legacy_pdf, "u-ana") is False
-    # Bob's edit stamped it — from now on it follows D2 (in the commons).
-    res = await call(world, "read", {"path": f"saved/tmp/{BOB_SLUG}/legacy.md"})
-    assert res.success
+    # Bob's edit stamped it: still his alone.
+    reason = await refused(world, "read", {"path": f"saved/tmp/{BOB_SLUG}/legacy.md"})
+    assert reason.startswith(PATH_REFUSED_PREFIX)
 
 
-async def test_legacy_member_files_shared_when_the_constant_says_so(world, monkeypatch):
-    monkeypatch.setattr(sa, "LEGACY_MEMBER_FILES_SHARED", True)
-    res = await call(world, "read", {"path": f"saved/tmp/{BOB_SLUG}/legacy.md"})
-    assert res.success and "BOB LEGACY" in res.content
+async def test_a_removed_or_unknown_member_sees_nothing(world):
+    # A member id with no files (a removed member's successor, a typo) and an
+    # empty id: nothing in saved/ is theirs.
+    for uid in ("u-gone", ""):
+        for f in (world.owner_file, world.bob_file, world.bob_legacy, world.ana_old):
+            assert sa.visible_to_member(f, uid) is False, (uid, f)
+    assert sa.visible_to_member(world.bob_file, "u-bob") is True
+    assert sa.visible_to_member(world.ana_old, "u-ana") is True
+    assert sa.visible_to_member(world.owner_file, "u-ana") is False
 
 
-async def test_a_stamped_member_file_is_visible_either_way(world, monkeypatch):
-    for shared in (False, True):
-        monkeypatch.setattr(sa, "LEGACY_MEMBER_FILES_SHARED", shared)
-        res = await call(world, "read", {"path": f"saved/tmp/{BOB_SLUG}/bob.md"})
-        assert res.success and "BOB STAMPED" in res.content
+# ── grep over saved/ (J12) ──────────────────────────────────────────
 
 
-# ── grep over the commons (J6, J12) ──────────────────────────────────
-
-
-async def test_member_grep_over_saved_skips_hidden_and_linked_files(world, saved):
+async def test_member_grep_over_saved_finds_only_her_own_files(world, saved):
     os.symlink(world.ws / "notes.md", saved / "tmp" / "owner-run" / "link.md")
     res = await call(world, "grep", {"pattern": "alpha", "path": "saved"})
     assert res.success
-    assert "OWNER REPORT" in res.content and "BOB STAMPED" in res.content
-    assert "HIDDEN" not in res.content and "OWNER WORKSPACE" not in res.content
-    assert res.content.startswith("[some matches come from saved files other people created")
+    assert "ANA OLD" in res.content
+    for other in ("OWNER REPORT", "BOB STAMPED", "BOB LEGACY", "HIDDEN", "OWNER WORKSPACE"):
+        assert other not in res.content, other
+    assert not res.content.startswith("[some matches come from saved files other people created")
 
 
 async def test_grep_framing(world, saved):
@@ -634,7 +639,7 @@ async def test_grep_framing(world, saved):
     res = await owner(world, "grep", {"pattern": "OWNER REPORT", "path": "saved"})
     assert res.content.startswith("1 match(es) in ")                 # byte-identical
     res = await call(world, "grep", {"pattern": "OWNER REPORT", "path": "saved"})
-    assert res.content.startswith(GREP_FOREIGN_NOTE + "\n")
+    assert res.content.startswith("No matches for 'OWNER REPORT'")   # only her own searched
     res = await call(world, "grep", {"pattern": "ANA OLD", "path": "saved"})
     assert res.content.startswith("1 match(es) in ")                 # her own file
     res = await owner(world, "grep", {"pattern": "OWNER WORKSPACE", "path": "notes.md"})

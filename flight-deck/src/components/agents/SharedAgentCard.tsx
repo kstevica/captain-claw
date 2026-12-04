@@ -16,8 +16,8 @@ import { DATA_BUTTON, FILES_BUTTON, workspaceVisible } from '../../utils/sharedW
 // An agent another deck user shared with you, on the Agent Desktop. No power,
 // config or the owner's private files and memory — those stay with its owner.
 // On a process agent the member's own Google switch lives here (and in the
-// chat), and — on a deck that serves them — "Files" and "Data" open the
-// agent's saved/ folder and datastore, which everyone who uses it shares.
+// chat), and — on a deck that serves them — "Files" opens the member's own
+// files on the agent and "Data" its datastore, which everyone who uses it shares.
 // "Shared context" opens what the member shares with the agent's people.
 
 /** The member's Files panel as a dialog (Esc or the X closes it; a file
@@ -122,7 +122,7 @@ export function SharedAgentCard({ agent }: { agent: SharedAgent }) {
           <button
             onClick={() => setShowFiles(true)}
             disabled={!running}
-            title={running ? `Files saved on ${name} — everyone who uses it can open them` : `${name} is stopped — ask ${owner} to start it`}
+            title={running ? `Your files on ${name} — only you and ${owner} can open them` : `${name} is stopped — ask ${owner} to start it`}
             className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40 disabled:hover:bg-transparent"
           >
             <FolderOpen className="h-3.5 w-3.5" />

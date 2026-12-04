@@ -333,7 +333,7 @@ async def test_the_principal_is_unbound_after_each_request(http):
 # ── files: listing ───────────────────────────────────────────────────
 
 
-async def test_the_listing_shape_creators_and_what_it_skips(http, saved, tmp_path):
+async def test_the_listing_shows_only_the_members_own_files(http, saved, tmp_path):
     ws = saved.parent
     _put(saved / "output" / "run" / "owner.md", "o", None)
     time.sleep(0.01)
@@ -351,25 +351,32 @@ async def test_the_listing_shape_creators_and_what_it_skips(http, saved, tmp_pat
     data = json.loads(body)
     assert data["truncated"] is False
     ids = [f["id"] for f in data["files"]]
-    assert ids == [f"tmp/{ANA_SLUG}/mine.txt", f"downloads/{BOB_SLUG}/bob.csv", "output/run/owner.md"]
+    # Never the owner's file, Bob's, a hidden or a linked one.
+    assert ids == [f"tmp/{ANA_SLUG}/mine.txt"]
     first = data["files"][0]
     assert set(first) == {"id", "filename", "extension", "size", "modified", "mime_type",
                           "is_text", "created_by"}
     assert first["filename"] == "mine.txt" and first["extension"] == ".txt"
     assert first["size"] == 1 and first["is_text"] is True and first["mime_type"] == "text/plain"
     assert first["created_by"] == {"kind": "member", "user_id": "u-ana", "name": "Ana"}
-    assert data["files"][1]["created_by"] == {"kind": "member", "user_id": "u-bob", "name": "Bob"}
-    assert data["files"][2]["created_by"] == {"kind": "owner", "user_id": "", "name": ""}
+    for word in ("owner", "bob", "Bob"):
+        assert word not in body.decode(), word
     _no_host_paths(body.decode(), tmp_path)
+    resp, body, _ = await member(http, "GET", "/api/speaker/files", p=BOB)
+    data = json.loads(body)
+    assert [f["id"] for f in data["files"]] == [f"downloads/{BOB_SLUG}/bob.csv"]
+    assert data["files"][0]["created_by"] == {"kind": "member", "user_id": "u-bob", "name": "Bob"}
 
 
 async def test_the_listing_is_truncated_at_its_caps(http, saved, monkeypatch):
     for i in range(3):
-        _put(saved / "tmp" / "x" / f"f{i}.md", "x", None)
+        _put(saved / "tmp" / ANA_SLUG / f"f{i}.md", "x", ANA)
+    _put(saved / "tmp" / "x" / "owner.md", "x", None)       # not hers: never counted
     monkeypatch.setattr(sh, "MEMBER_FILES_LIST_MAX", 2)
     resp, body, _ = await member(http, "GET", "/api/speaker/files")
     data = json.loads(body)
     assert len(data["files"]) == 2 and data["truncated"] is True
+    (saved / "tmp" / "x" / "owner.md").unlink()             # the scan cap counts every file
     monkeypatch.setattr(sh, "MEMBER_FILES_LIST_MAX", 2000)
     monkeypatch.setattr(sh, "MEMBER_FILES_SCAN_MAX", 1)
     resp, body, _ = await member(http, "GET", "/api/speaker/files")
@@ -377,22 +384,20 @@ async def test_the_listing_is_truncated_at_its_caps(http, saved, monkeypatch):
     assert len(data["files"]) == 1 and data["truncated"] is True
 
 
-async def test_another_members_legacy_file_is_not_listed_nor_served(http, saved, monkeypatch):
+async def test_another_members_files_are_not_listed_nor_served(http, saved):
     sa.note_member_session(BOB_SLUG, "u-bob", "Bob")
     _put(saved / "tmp" / BOB_SLUG / "legacy.md", "old", "none")
     _put(saved / "tmp" / BOB_SLUG / "stamped.md", "new", BOB)
     resp, body, _ = await member(http, "GET", "/api/speaker/files")
-    ids = [f["id"] for f in json.loads(body)["files"]]
-    assert f"tmp/{BOB_SLUG}/stamped.md" in ids and f"tmp/{BOB_SLUG}/legacy.md" not in ids
-    resp, _, _ = await member(http, "GET", "/api/speaker/files/raw",
-                              params={"id": f"tmp/{BOB_SLUG}/legacy.md"})
-    assert resp.status == 404
-    # Bob sees his own.
+    assert json.loads(body)["files"] == []
+    for name in ("legacy.md", "stamped.md"):
+        resp, body, _ = await member(http, "GET", "/api/speaker/files/raw",
+                                     params={"id": f"tmp/{BOB_SLUG}/{name}"})
+        assert resp.status == 404 and json.loads(body) == {"error": "No such file"}, name
+    # Bob sees both of his.
     resp, body, _ = await member(http, "GET", "/api/speaker/files", p=BOB)
-    assert f"tmp/{BOB_SLUG}/legacy.md" in [f["id"] for f in json.loads(body)["files"]]
-    monkeypatch.setattr(sa, "LEGACY_MEMBER_FILES_SHARED", True)
-    resp, body, _ = await member(http, "GET", "/api/speaker/files")
-    assert f"tmp/{BOB_SLUG}/legacy.md" in [f["id"] for f in json.loads(body)["files"]]
+    assert sorted(f["id"] for f in json.loads(body)["files"]) == [
+        f"tmp/{BOB_SLUG}/legacy.md", f"tmp/{BOB_SLUG}/stamped.md"]
 
 
 async def test_a_raw_request_first_after_a_restart_still_hides_legacy_files(http, saved):
@@ -417,11 +422,16 @@ async def test_a_raw_request_first_after_a_restart_still_hides_legacy_files(http
 
 
 async def test_raw_bytes_and_errors(http, saved, monkeypatch):
-    _put(saved / "output" / "run" / "data.bin", b"\x00\x01payload", None)
+    _put(saved / "output" / ANA_SLUG / "data.bin", b"\x00\x01payload", ANA)
     resp, body, header = await member(http, "GET", "/api/speaker/files/raw",
-                                      params={"id": "output/run/data.bin"})
+                                      params={"id": f"output/{ANA_SLUG}/data.bin"})
     assert resp.status == 200 and body == b"\x00\x01payload" and acked(resp, header)
     assert resp.headers["Content-Type"].startswith("application/octet-stream")
+    # The owner's file reads as missing, not as "not yours".
+    _put(saved / "output" / "run" / "owner.bin", b"owner", None)
+    resp, body, _ = await member(http, "GET", "/api/speaker/files/raw",
+                                 params={"id": "output/run/owner.bin"})
+    assert resp.status == 404 and json.loads(body) == {"error": "No such file"}
     for bad in ("", "/etc/passwd", "../x", "a//b", "a/./b", ".env", "a/.git/x", "a\\b",
                 "a\x01b", "x" * 1025):
         resp, body, _ = await member(http, "GET", "/api/speaker/files/raw", params={"id": bad})
@@ -435,7 +445,7 @@ async def test_raw_bytes_and_errors(http, saved, monkeypatch):
     assert resp.status == 404
     monkeypatch.setattr(sh, "MEMBER_DOWNLOAD_MAX_BYTES", 4)
     resp, body, _ = await member(http, "GET", "/api/speaker/files/raw",
-                                 params={"id": "output/run/data.bin"})
+                                 params={"id": f"output/{ANA_SLUG}/data.bin"})
     assert resp.status == 413
     assert json.loads(body) == {"error": "That file is too large to open here (50 MB at most)"}
 
@@ -552,10 +562,11 @@ async def test_delete_own_only(http, saved):
     owners = _put(saved / "output" / "run" / "owner.md", "o", None)
     bobs = _put(saved / "downloads" / BOB_SLUG / "bob.txt", "b", BOB)
     for path in (owners, bobs):
+        # Other people's files read as missing: not even "not yours".
         rel = sa.rel_key(path)
         resp, body, header = await member(http, "POST", "/api/speaker/files/delete", json={"id": rel})
-        assert resp.status == 403 and acked(resp, header)
-        assert json.loads(body) == {"error": speaker.FILE_DELETE_NOT_YOURS}
+        assert resp.status == 404 and acked(resp, header)
+        assert json.loads(body) == {"error": "No such file"}
         assert path.exists()
     resp, body, _ = await member(http, "POST", "/api/speaker/files/delete",
                                  json={"id": "downloads/old-session/mine.txt"})
@@ -580,7 +591,7 @@ async def test_delete_under_another_spelling_is_refused(http, saved, tmp_path):
     owner_report = _put(saved / "output" / ANA_SLUG / "report.md", "owner", None)
     resp, body, _ = await member(http, "POST", "/api/speaker/files/delete",
                                  json={"id": f"output/{ANA_SLUG}/REPORT.md"})
-    assert resp.status == 403 and json.loads(body) == {"error": speaker.FILE_DELETE_NOT_YOURS}
+    assert resp.status == 404 and json.loads(body) == {"error": "No such file"}
     assert owner_report.exists()
 
 

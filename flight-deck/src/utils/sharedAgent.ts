@@ -33,7 +33,7 @@ export function sharedSliceId(chatKey: string, userId: string | null | undefined
 }
 
 /** Bumped with A2 (members use their own files, deep memory and Google), again
- *  with PR C (the agent's saved files and datastore are a commons), and with
+ *  with PR C (the agent's datastore is a commons), and with
  *  PR D (the owner's agent can look into members' chats): everybody sees the
  *  new notice once, even if they dismissed the old one. */
 export const SHARED_ACK_PREFIX = 'fd.sharedAgentAck.v4.'
@@ -182,18 +182,17 @@ export const OWNER_SHARE_NOTE: string =
   + 'Anyone on this deck who runs their own shell-capable process agent can act as any agent on '
   + "this host, including this one, and can read every user's Flight Deck files."
 
-/** The owner's side of the saved/ + datastore commons (PR C). Flight Deck
- *  sends the owner this same text once as a bell notification, so it is not
- *  to be reworded here alone. */
+/** The owner's side of members' saved files and the datastore commons (PR C).
+ *  Flight Deck sends the owner this same text once as a bell notification, so
+ *  it is not to be reworded here alone. */
 export const OWNER_WORKSPACE_NOTE: string =
-  'Members can also open everything in this agent’s saved/ folder — including what is already '
-  + 'there: files you uploaded in your own chats, screenshots and browser captures, script outputs, '
-  + 'the scripts and tools it saved for you (check them for passwords or keys), and what its '
-  + 'channels and automations saved, such as WhatsApp or email attachments — and see every table '
-  + 'and row in its datastore. They can add their own files, tables and rows, shown with their '
-  + 'name, and change or delete only what they added; you can change or delete all of it. Its '
-  + 'other files (workspace, output/, workflows/) stay yours. Your agent reads what members add, '
-  + 'so treat it as untrusted input, especially in automations.'
+  'In this agent’s saved/ folder each member opens only the files saved in their own chats: '
+  + "what you saved there, what its channels and automations saved, and other members' files stay "
+  + 'hidden from them, and you can open all of it. Members also see every table and row in its '
+  + 'datastore. They can add their own files, tables and rows, shown with their name, and change '
+  + 'or delete only what they added; you can change or delete all of it. Its other files '
+  + '(workspace, output/, workflows/) stay yours. Your agent reads what members add, so treat it '
+  + 'as untrusted input, especially in automations.'
 
 /** The owner's Share-dialog paragraph (PR D, r2) on a process agent. Says only
  *  what is enforced: replies of turns that used a member's Google or private
@@ -246,9 +245,8 @@ export function ownerShareNote(
   const workspace = memberWorkspace === true && runtime === 'process'
   const usage = sharedUsage === true
   if (!contextPacks && !workspace && !usage) return OWNER_SHARE_NOTE
-  const base = workspace
-    ? OWNER_SHARE_NOTE.replace('the shell, your files or accounts', 'the shell, your accounts or your files outside its saved/ folder')
-    : OWNER_SHARE_NOTE
+  // Members never reach the owner's files, saved/ included: the base stays.
+  const base = OWNER_SHARE_NOTE
   const paras: string[] = []
   if (contextPacks) {
     const what = runtime === 'docker' ? 'their own profile' : 'their own profile, folders and deep memory'
@@ -262,11 +260,12 @@ export function ownerShareNote(
   return `${base.slice(0, cut)}\n\n${paras.join('\n\n')}${base.slice(cut)}`
 }
 
-/** The member notice's commons paragraph (PR C): the agent's saved/ folder and
- *  its datastore are shared with everyone who uses it, and who can change what. */
+/** The member notice's files-and-data paragraph (PR C): their saved files stay
+ *  between them and the owner, the datastore is shared with everyone who uses
+ *  the agent, and who can change what. */
 export function memberWorkspaceNotice(ownerName: string): string {
   const owner = (ownerName || '').trim() || 'the owner'
-  return `Files saved in your chats here (this agent’s saved/ folder) and its data tables are shared with everyone who uses this agent: ${owner} and every other member can open what you or the agent save there — including anything it saves from your mail, Drive or deep memory — and you can open theirs. Only whoever created a file, table or row, and ${owner}, can change or delete it, and everyone sees who created it.`
+  return `Files saved in your chats here (this agent’s saved/ folder) stay between you and ${owner}: other members can't open them, and you can't open theirs. Its data tables are shared with everyone who uses this agent: ${owner} and every other member can see the tables and rows you or the agent add — including anything it saves from your mail, Drive or deep memory — and you can see theirs. Only whoever created a file, table or row, and ${owner}, can change or delete it, and everyone sees who created a table or row.`
 }
 
 /** The member notice's paragraph about the owner's agent looking into members' use (PR D, r2). */
@@ -288,7 +287,7 @@ export function memberOwnerReadsNotice(ownerName: string): string {
  *  `caps` is what their chats on it can use (`sharedCaps(row)`); chat-only —
  *  a Docker agent, an older Flight Deck, no row yet — keeps the A1 text.
  *  `workspace` (this deck serves members the agent's saved files and data)
- *  adds the commons paragraph where the agent's files are on. `ownerReads`
+ *  adds the files-and-data paragraph where the agent's files are on. `ownerReads`
  *  (this deck's owners' agents can look into members' use — `shared_usage`)
  *  adds that paragraph. */
 export function memberNoticeText(

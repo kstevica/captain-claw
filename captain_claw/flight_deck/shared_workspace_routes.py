@@ -4,8 +4,9 @@ Browser (JWT — Authorization or ``fd_token``; plain ``get_current_user``, an
 admin's act-as header doesn't reach these). The agent is named ONLY by
 ``?ref=``; any host, port or token the browser sends is ignored.
 
-* ``GET  /fd/shared-agents/files?ref=`` — every file in the agent's ``saved/``
-  commons with its creator, plus the upload limits;
+* ``GET  /fd/shared-agents/files?ref=`` — the member's own files in the
+  agent's ``saved/`` folder (never the owner's or another member's), plus the
+  upload limits;
 * ``GET  /fd/shared-agents/files/view?ref=&id=`` / ``…/download`` — one file,
   inline (sandboxed, only media keep their type) or as an attachment;
 * ``POST /fd/shared-agents/files/upload?ref=&lane=`` (multipart ``file``) —
@@ -109,7 +110,9 @@ async def list_files(ref: str = "", user: dict = Depends(get_current_user)) -> d
     files = []
     for item in body["files"]:
         entry = await _member_file(db, uid, rec, item, cache)
-        if entry is not None:
+        # The agent lists only the member's own files; an older agent may list
+        # everyone's, so anything not theirs is dropped here too.
+        if entry is not None and entry["created_by"]["kind"] == "me":
             files.append(entry)
     return {"files": files, "truncated": bool(body.get("truncated")),
             "upload": {"max_bytes": sw.MEMBER_UPLOAD_MAX_BYTES,

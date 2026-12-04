@@ -87,7 +87,7 @@ def _isolated_home(tmp_path, monkeypatch):
 
 TEXTS = {
     "MEMBER_FILES_NOTE": (
-        "Everyone who uses this agent can open these files. You can delete only the ones you added."
+        "Your files on this agent: only you and its owner can open them. Other members never see them."
     ),
     "MEMBER_DATA_NOTE": (
         "Everyone who uses this agent can see these tables. To add or change data, ask the agent "
@@ -96,7 +96,7 @@ TEXTS = {
     "CHAT_ONLY_TEXT": "A shared agent is chat only — its files and datastore stay with its owner.",
     "UPLOAD_LABEL": "Upload",
     "UPLOAD_TITLE": (
-        "Add a file to your own folder on this agent — everyone who uses it can open it"
+        "Add a file to your own folder on this agent — only you and its owner can open it"
     ),
     "NO_SHARED_FILES": "No files yet.",
     "NO_SHARED_TABLES": "No tables yet.",
@@ -115,26 +115,25 @@ _ALL_WS = [(_WS_UTILS, list(TEXTS) + _WS_HELPERS)]
 # Part 0c §1: the owner-commons text, byte for byte. "agent’s" is U+2019;
 # every other apostrophe is ASCII. FD sends the same string as a bell.
 OWNER_WORKSPACE_NOTE = (
-    "Members can also open everything in this agent’s saved/ folder — including what is "
-    "already there: files you uploaded in your own chats, screenshots and browser captures, "
-    "script outputs, the scripts and tools it saved for you (check them for passwords or "
-    "keys), and what its channels and automations saved, such as WhatsApp or email "
-    "attachments — and see every table and row in its datastore. They can add their own "
-    "files, tables and rows, shown with their name, and change or delete only what they "
-    "added; you can change or delete all of it. Its other files (workspace, output/, "
-    "workflows/) stay yours. Your agent reads what members add, so treat it as untrusted "
-    "input, especially in automations."
+    "In this agent’s saved/ folder each member opens only the files saved in their own "
+    "chats: what you saved there, what its channels and automations saved, and other "
+    "members' files stay hidden from them, and you can open all of it. Members also see "
+    "every table and row in its datastore. They can add their own files, tables and rows, "
+    "shown with their name, and change or delete only what they added; you can change or "
+    "delete all of it. Its other files (workspace, output/, workflows/) stay yours. Your "
+    "agent reads what members add, so treat it as untrusted input, especially in automations."
 )
 
 
 def _workspace_notice(owner: str) -> str:
     """Part 3 §3 `memberWorkspaceNotice`."""
     return (
-        "Files saved in your chats here (this agent’s saved/ folder) and its data tables are "
-        f"shared with everyone who uses this agent: {owner} and every other member can open "
-        "what you or the agent save there — including anything it saves from your mail, Drive "
-        "or deep memory — and you can open theirs. Only whoever created a file, table or row, "
-        f"and {owner}, can change or delete it, and everyone sees who created it."
+        f"Files saved in your chats here (this agent’s saved/ folder) stay between you and {owner}: "
+        "other members can't open them, and you can't open theirs. Its data tables are shared "
+        f"with everyone who uses this agent: {owner} and every other member can see the tables "
+        "and rows you or the agent add — including anything it saves from your mail, Drive or "
+        "deep memory — and you can see theirs. Only whoever created a file, table or row, and "
+        f"{owner}, can change or delete it, and everyone sees who created a table or row."
     )
 
 
@@ -150,8 +149,9 @@ def test_owner_workspace_note_is_the_bell_text_byte_for_byte():
     # The one typographic apostrophe; "\n"-free (FD's bell body is one line).
     assert note.count("\u2019") == 1 and "agent\u2019s saved/" in note
     assert "\n" not in note
-    for named in ("uploaded in your own chats", "screenshots and browser captures",
-                  "script outputs", "scripts and tools", "channels and automations"):
+    for named in ("only the files saved in their own chats", "what you saved there",
+                  "channels and automations", "other members' files stay hidden",
+                  "every table and row"):
         assert named in note, named
 
 
@@ -252,20 +252,16 @@ def test_owner_share_note_with_the_commons():
     assert out["plain"] == _OWNER_NOTE
     host_tail = "\n\n" + OWNER_HOST_NOTE
     main = _OWNER_NOTE[: -len(host_tail)]
-    reworded = main.replace(
-        "the shell, your files or accounts",
-        "the shell, your accounts or your files outside its saved/ folder")
-    assert reworded != main
     ws = out["ws"]
-    assert ws == reworded + "\n\n" + OWNER_WORKSPACE_NOTE + host_tail
-    assert OWNER_WORKSPACE_NOTE in ws
-    assert "your files outside its saved/ folder" in ws
-    assert "your files or accounts" not in ws
+    # Members never reach the owner's files, saved/ included: no rewording.
+    assert ws == main + "\n\n" + OWNER_WORKSPACE_NOTE + host_tail
+    assert "the shell, your files or accounts" in ws
+    assert "outside its saved/ folder" not in ws
     assert ws.endswith(host_tail)
-    # Packs first, then the commons, then the host-trust paragraph.
+    # Packs first, then the files-and-data paragraph, then the host-trust one.
     assert out["both"] == (
-        reworded + "\n\n" + _OWNER_PACKS_NOTE + "\n\n" + OWNER_WORKSPACE_NOTE + host_tail)
-    # Docker members stay chat-only: no commons paragraph, no rewording.
+        main + "\n\n" + _OWNER_PACKS_NOTE + "\n\n" + OWNER_WORKSPACE_NOTE + host_tail)
+    # Docker members stay chat-only: no files-and-data paragraph.
     assert out["dockerBoth"] == out["docker2"]
     assert out["dockerWsOnly"] == _OWNER_NOTE
     # Packs only: byte-identical to PR B.

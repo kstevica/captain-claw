@@ -1010,7 +1010,7 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
   const filesDataMenuItems = (a: SimpleAgent, always = false): AgentMenuItem[] => {
     if (a.kind === 'shared') {
       return agentPanels(a.id, memberWorkspace, sharedAgents).region === 'member'
-        ? [{ icon: FolderOpen, label: 'Files & data', hint: 'What everyone who uses it can open', tone: 'amber', group: 'work', onSelect: () => setFilesDataId(a.id) }]
+        ? [{ icon: FolderOpen, label: 'Files & data', hint: 'Your files on it and its shared data tables', tone: 'amber', group: 'work', onSelect: () => setFilesDataId(a.id) }]
         : []
     }
     if (!always && inLibraries(a)) return []
@@ -2897,7 +2897,7 @@ function EmptyChat({ hasAgents, onSpawn, locked = false, onGuide, startName, onS
 }
 
 // One agent's files over its datastore — the "Files & data" dialog's body. A shared agent: on a process agent, on a deck
-// that serves them, the member's commons panels (the agent's saved/ files and
+// that serves them, the member's panels (their own saved/ files and the agent's
 // datastore, read through Flight Deck's member routes); otherwise chat only —
 // a Docker agent, an older Flight Deck.
 function FilesDataPanels({ agentId, agentName }: { agentId: string; agentName: string }) {
