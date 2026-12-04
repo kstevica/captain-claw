@@ -1132,8 +1132,8 @@ erase driven by the external system; per-user schedules.
 - [x] The leak test passes: two users of one agent never see each other's conversations,
       memory, files or mail (P1, P3, P4, P8).
 - [x] A user's process restarts on its own port right after a stop (§4, found by P0).
-- [ ] A link's turn ends only with its answer: no background call sends "ready" while a turn
-      runs (§4, found by P0; PR #842 fixes it, tick when it merges).
+- [x] A link's turn ends only with its answer: no background call sends "ready" while a turn
+      runs (§4, found by P0; fixed by PR #842).
 
 ## 9. Decisions made in this plan (the owner can override any)
 
