@@ -56,6 +56,7 @@ import {
   CornerDownRight,
   Workflow,
   PencilLine,
+  Layers,
 } from 'lucide-react'
 import { useUIStore } from '../../stores/uiStore'
 import { openConsole, leaveKioskView, selectConsoleAdmin } from '../../stores/consoleStore'
@@ -103,8 +104,11 @@ import { CouncilPage } from '../../pages/CouncilPage'
 import { SharedFolders } from '../vfs/SharedFolders'
 import { DialogFullscreen } from '../library/dialogFullscreen'
 import { isManagedProcess } from '../../utils/managedAgents'
-import { SHARED_PREFIX, sharedCaps, sharedContainerId } from '../../utils/sharedAgent'
+import { SHARED_PREFIX, ownerShareNote, sharedCaps, sharedContainerId } from '../../utils/sharedAgent'
 import { CHAT_ONLY_TEXT, workspaceVisible } from '../../utils/sharedWorkspace'
+import { PACKS_MENU_LABEL } from '../../utils/contextPacks'
+import { ShareModal } from '../common/ShareModal'
+import { ContextPacksModal } from '../agents/ContextPacksModal'
 import { usePersistedSize } from '../../hooks/usePersistedSize'
 import { ChatPanel } from '../agents/ChatPanel'
 import { AgentFilesPanel } from '../agents/AgentFilesPanel'
@@ -195,6 +199,8 @@ interface SimpleAgent {
   managed: boolean
   /** Stopped for being idle, not by the user: still on — opening its chat wakes it. */
   asleep?: boolean
+  /** One of yours (process or Docker): the agent_ref you share it by ("⋯" → Share…). */
+  agentRef?: string
   /** Shared with you: its agent_ref, and whose it is. */
   sharedRef?: string
   /** …and its slug: the person's own name for it is kept under it. */
@@ -340,6 +346,10 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
   const memberWorkspace = useSharedAgentStore((s) => s.memberWorkspace)
   const fetchShared = useSharedAgentStore((s) => s.fetch)
   const leaveShared = useSharedAgentStore((s) => s.leave)
+  // Sharing your own agents (the same as their cards' Share… off the kiosk).
+  const sharedMine = useSharedAgentStore((s) => s.mine)
+  const packsEnabled = useSharedAgentStore((s) => s.contextPacks)
+  const sharedUsage = useSharedAgentStore((s) => s.sharedUsage)
   const setLayoutMode = useUIStore((s) => s.setLayoutMode)
   const setView = useUIStore((s) => s.setView)
   const authEnabled = useAuthStore((s) => s.authEnabled)
@@ -355,6 +365,9 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
   const [forgeOpen, setForgeOpen] = useState(false)
   // Agent bundles: an agent's ⋯ → Back up / export, and New agent → From a file.
   const [backupFor, setBackupFor] = useState<{ slug: string; name: string } | null>(null)
+  // An agent of yours shared with people on this deck (⋯ → Share…), and what they gave it (⋯ → Shared context…).
+  const [shareFor, setShareFor] = useState<{ ref: string; name: string; runtime: 'process' | 'docker' } | null>(null)
+  const [packsFor, setPacksFor] = useState<{ ref: string; name: string } | null>(null)
   // Its own browser: watch it, take control, hand back (BrowserLiveDialog).
   const [browserFor, setBrowserFor] = useState<{ slug: string; name: string } | null>(null)
   // Open: '' for a new agent, or the slug of the agent a file goes into.
@@ -595,7 +608,7 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
         description: dockerDesc[c.id] || c.description || '',
         state, reachable: state === 'running' && !!c.web_port,
         host: 'localhost', port: c.web_port ?? 0, auth: c.web_auth || '',
-        startKey: c.id, managed: false,
+        startKey: c.id, managed: false, agentRef: c.agent_ref || undefined,
       })
     }
     for (const p of processes) {
@@ -608,7 +621,7 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
         state, reachable: (state === 'running' || !!p.asleep) && !!p.web_port,
         host: 'localhost', port: p.web_port, auth: p.web_auth || '',
         startKey: p.slug, managed: isManagedProcess(p),
-        asleep: !!p.asleep,
+        asleep: !!p.asleep, agentRef: p.agent_ref || undefined,
         parent: p.parent ? `proc-${p.parent}` : undefined,
         role: p.role, madeFor: p.made_for || undefined, factory: p.factory || undefined, madeBy: p.made_by || undefined,
       })
@@ -1008,6 +1021,30 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
       onSelect: () => setFilesDataId(a.id), disabled: !up,
     }]
   }
+  // One of yours shared with people on this deck (FD_AGENT_SHARING), as its
+  // card's Share… does off the kiosk: they chat with it in their own kiosk,
+  // each in private. On a deck that offers context packs, Shared context…
+  // shows what they gave it. Not one Flight Deck runs itself.
+  const shareMenuItems = (a: SimpleAgent): AgentMenuItem[] => {
+    if (!sharingEnabled || a.managed || !a.agentRef || (a.kind !== 'process' && a.kind !== 'docker')) return []
+    const ref = a.agentRef
+    const runtime = a.kind
+    const members = sharedMine[ref]?.members ?? 0
+    const items: AgentMenuItem[] = [{
+      icon: Users, label: 'Share…', tone: 'emerald', group: 'who',
+      hint: members > 0 ? `Shared with ${members} ${members === 1 ? 'person' : 'people'} on this deck`
+        : 'Let people on this deck chat with it, each in private',
+      onSelect: () => setShareFor({ ref, name: a.name, runtime }),
+    }]
+    if (packsEnabled) {
+      items.push({
+        icon: Layers, label: PACKS_MENU_LABEL, tone: 'emerald', group: 'who',
+        hint: 'What the people you share it with gave it to use',
+        onSelect: () => setPacksFor({ ref, name: a.name }),
+      })
+    }
+    return items
+  }
   const agentMenuItems = (a: SimpleAgent): AgentMenuItem[] => {
     if (a.kind === 'shared') {
       return [
@@ -1067,6 +1104,7 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
         ...identityMenuItems(a),
         { icon: SlidersHorizontal, label: 'Settings', hint: 'Model, how it thinks, vision', tone: 'zinc', group: 'who', onSelect: () => setAgentSettingsId(a.id) },
         pictureMenuItem(a),
+        ...shareMenuItems(a),
       )
       const net = networkShareAction(netAgents[shareKeyOf(a)], {
         canShare: netCanShare, admin: netAdmin, deckName: netDeck, displayName: a.name, setShared: netSetShared,
@@ -1367,6 +1405,21 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
         <AgentBackupDialog agent={backupFor} onClose={() => setBackupFor(null)}
           onBringIn={() => { setImportOpen(backupFor.slug); setBackupFor(null) }}
           onSchedule={() => { setBackupFor(null); setBackupsOpen(true) }} />
+      )}
+      {shareFor && createPortal(
+        <ShareModal
+          resourceType="agent"
+          resourceId={shareFor.ref}
+          resourceName={shareFor.name}
+          allowEdit={false}
+          note={ownerShareNote(packsEnabled, shareFor.runtime, memberWorkspace, sharedUsage)}
+          onClose={() => { setShareFor(null); void fetchShared() }}
+        />,
+        document.body,
+      )}
+      {packsFor && createPortal(
+        <ContextPacksModal agentRef={packsFor.ref} agentName={packsFor.name} onClose={() => setPacksFor(null)} />,
+        document.body,
       )}
       {backupsOpen && (
         <AgentBackupsDialog
