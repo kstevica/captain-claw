@@ -185,7 +185,7 @@ A home is laid out exactly like today's agent HOME, so the agent's code doesn't 
   - exporting it;
   - usage totals for the manager.
 
-  P2 lists every such place.
+  The P2 notes (§7) list what each later phase must change.
 - **Features off on a serving deck,** so their owner-based routes never matter: payments,
   purchases, hosting, WhatsApp, the Telegram inbox, Swarm, Crew, deck schedules and Jev.
 - **The manager is not an admin of the serving deck.** Acting as a user (`X-FD-Act-As`) is
@@ -406,6 +406,66 @@ with the switch, the checks and the rules, and `tests/test_serving.py`. Found wh
 Test: a user's process with nothing connected asks for Gmail and gets a refusal, never the
 manager's mailbox.
 
+*Built (branch `feat/serving-p2-deck-users`, on P1, not merged):*
+`captain_claw/flight_deck/serving_deck.py` (the switch, the route wall, templates, users,
+the process entry), `serving_routes.py` (the user API) and `tests/test_serving_deck.py`.
+
+- **`FD_SERVING=1` makes a serving deck.**
+  - It refuses to start without sign-in.
+  - It forces the deck's own feature switches off: schedules, the autonomous loops, Gmail
+    auto-reply, payments, Crew and public file links.
+  - It skips a normal deck's start-up work.
+  - It starts only users' processes, never a normal agent.
+- **One wall in front of every route.** A serving deck answers only these:
+  - sign-in and the admin console;
+  - the manager's links;
+  - the external system's link routes;
+  - the deck routes a user's process calls: accounts, memory, quota and its port
+    announcement.
+
+  Everything else answers 404. The only socket it accepts is the link socket. Its UI is the
+  sign-in page and the admin console.
+- **Templates are placed by hand until P7.** Each version sits in
+  `<FD_DATA_DIR>/templates/<agent>/<version>/`. `templates/<agent>/current` names the version
+  new users start from, and a user's process keeps the version it was made with.
+- **The user API.** The external system calls it with its link key; the link names the agent,
+  and the link's owner is the manager.
+  - `POST /link/users {"user", "name"?, "start"?}` makes the user once: deck user, home and
+    process. Calling it again changes nothing.
+  - `GET /link/users/<id>`, `POST /link/users/<id>/start`.
+  - `DELETE /link/users/<id>` removes the process, the home and every deck row of the user's.
+  - A user is keyed by manager, agent and the system's id, so two managers' users never meet,
+    even with the same id.
+- **Each user is a deck user.**
+  - Their password is random and nobody is told it; their address is `@serving.invalid`.
+  - The deck never signs them in: login, refresh, pairing, and any token or key made out to
+    them are refused.
+  - Admins can't act for them (`X-FD-Act-As` answers 403).
+- **A user's process.**
+  - It runs with `HOME` = the user's home and `CLAW_TEMPLATE_DIR` = the template version.
+  - It has its own port and web token, and none of the deck's own `CLAW_*` settings.
+  - The deck's keys are held to the template's model, as for any non-admin's agent.
+  - Its log is the deck's (`serving-logs/`), never in the home.
+  - The idle controller can put it to sleep like any process.
+- **Owner-as-manager audit.** Users' processes are on no agent page: settings, start and
+  stop, export, skills, lessons and the own-keys switch all refuse them. Most other places
+  that read "owner" as "manager" sit behind routes the wall refuses, or belong to features
+  that are off. Later phases must:
+  - **P3:** find a link's process by the user the message names, not among the link owner's
+    agents; send a user's process none of the manager's fleet instructions or peers; count
+    link messages against the user's daily allowance, not the manager's.
+  - **P6:** make the review queue (proposals, the bell, the inbox, approve and dismiss) read
+    `manager`; point the lesson routes at the template's lessons; let the manager's review
+    routes through the wall.
+  - **Usage:** each user's calls are already counted as theirs; a per-manager total comes
+    with the manager's view of their users.
+  - **Families, colleagues, sharing, Course, the Line and schedules stay off.** They group
+    agents by owner.
+- **Deleting a user from the admin console** also removes their process and home.
+- **The deck's primary owner,** who inherits Google tokens kept deck-wide before per-user
+  storage, is never one of these users.
+- **No forked start:** P0 hasn't run.
+
 **P3: links with user ids (§6.6).** Includes per-user events, files and webhooks.
 
 **P4: isolation (§6.9).**
@@ -435,7 +495,7 @@ erase driven by the external system; per-user schedules.
 - [ ] Shell and code execution are off; file tools are confined.
 - [ ] No route gives a user's process the manager's credentials (P2 test).
 - [ ] Google and Microsoft tokens are sealed at rest.
-- [ ] Act-as is off for user accounts.
+- [x] Act-as is off for user accounts (P2).
 - [ ] Lessons are never drafted from turns that touched mail, Google data or files.
 - [ ] Logs carry no message or mail content at the default level.
 - [ ] Google app verified, or still under 100 users; CASA done; the privacy policy states
@@ -465,3 +525,5 @@ erase driven by the external system; per-user schedules.
    (`usage_quota.py` already does this per user), or per-user keys.
 5. **Per-user schedules and cron:** when, if ever.
 6. **Data location** (EU only?): see the compliance plan.
+7. **Deleting a manager.** Their users' accounts and homes stay, but their link goes, so the
+   external system can't reach those users. Should they move to another manager, or go too?
