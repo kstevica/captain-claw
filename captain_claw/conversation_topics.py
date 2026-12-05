@@ -10,6 +10,12 @@ The agent reaches this via the always-on ``topics`` tool (list / get / search),
 so when a thread resurfaces ("back to the Munich trip") it pulls the whole
 cluster instantly instead of re-deriving it from a long transcript.
 
+On a shared agent every topic has an OWNER (learning_scope): the agent's
+owner (``''``), one member (their messages are filed only into their own
+topics) or unattributed (``'?'``: a legacy topic holding several people's
+messages, hidden from members). A member reads the owner's topics and their
+own; reads take a ``scope``.
+
 Self-contained SQLite store (``conversation_topics.db``), sync sqlite3 + a lock,
 matching the other Captain Claw memory stores.
 """
@@ -27,7 +33,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from captain_claw import retrieval
+from captain_claw import learning_scope, retrieval
 
 log = logging.getLogger(__name__)
 
@@ -105,7 +111,8 @@ class ConversationTopicsManager:
                     starred     INTEGER NOT NULL DEFAULT 0, -- pinned to the top
                     first_seen  TEXT NOT NULL,
                     last_seen   TEXT NOT NULL,
-                    hidden      INTEGER NOT NULL DEFAULT 0  -- kept out of recall; still listed
+                    hidden      INTEGER NOT NULL DEFAULT 0, -- kept out of recall; still listed
+                    owner       TEXT DEFAULT NULL           -- learning_scope creator; NULL = not attributed yet
                 );
                 CREATE TABLE IF NOT EXISTS topic_messages (
                     id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -157,19 +164,73 @@ class ConversationTopicsManager:
                 self._c().execute("ALTER TABLE topics ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
             if tm_cols and "session_id" not in tm_cols:
                 self._c().execute("ALTER TABLE topic_messages ADD COLUMN session_id TEXT NOT NULL DEFAULT ''")
+            if t_cols and "owner" not in t_cols:
+                self._c().execute("ALTER TABLE topics ADD COLUMN owner TEXT DEFAULT NULL")
+            self._c().execute("CREATE INDEX IF NOT EXISTS idx_topics_owner ON topics(owner)")
             self._c().commit()
+        self._attribute_owners()
+
+    def _attribute_owners(self) -> None:
+        """Give every legacy topic (owner NULL) an owner from the excerpts it
+        holds: only the owner's → the owner's; only one member's → that
+        member's; several people's, or any that can't be told → unattributed
+        (hidden from members). An owner's excerpt from a session known to be a
+        member's counts as that member's; a history-backfilled one on an agent
+        that had members can't be told. A topic without excerpts is the
+        owner's only on an agent that never had a member. Never raises."""
+        try:
+            with self._lock:
+                rows = self._c().execute(
+                    "SELECT t.id, m.speaker, m.session_id, m.channel FROM topics t"
+                    " LEFT JOIN topic_messages m ON m.topic_id = t.id WHERE t.owner IS NULL"
+                ).fetchall()
+            if not rows:
+                return
+            path = learning_scope.session_db_path()
+            maps = (learning_scope.member_session_map(path) if path is not None
+                    else ({}, {}, True))
+            had = maps[2]
+            contrib: dict[str, set[str]] = {}
+            for tid, spk, sid, channel in rows:
+                seen = contrib.setdefault(str(tid), set())
+                if spk is None:
+                    continue                     # LEFT JOIN: no excerpts
+                who = str(spk or "")
+                if not who:
+                    who = learning_scope.session_creator(sid, maps) if sid else learning_scope.OWNER
+                    if not who and had and str(channel or "") == "history":
+                        who = learning_scope.UNATTRIBUTED
+                seen.add(who)
+            updates: list[tuple[str, str]] = []
+            for tid, seen in contrib.items():
+                if not seen:
+                    owner = learning_scope.UNATTRIBUTED if had else learning_scope.OWNER
+                elif seen == {learning_scope.OWNER}:
+                    owner = learning_scope.OWNER
+                elif len(seen) == 1 and learning_scope.is_member_creator(next(iter(seen))):
+                    owner = next(iter(seen))
+                else:
+                    owner = learning_scope.UNATTRIBUTED
+                updates.append((owner, tid))
+            with self._lock:
+                self._c().executemany(
+                    "UPDATE topics SET owner = ? WHERE id = ? AND owner IS NULL", updates)
+                self._c().commit()
+        except Exception as exc:
+            log.debug("topic owner attribution failed: %s", exc)
 
     # ── reads (used by the tool) ────────────────────────────────────────
 
     def list_topics(self, limit: int = 40, order: str = "recent", group: str = "",
-                    tags: list[str] | None = None, *, include_hidden: bool = False) -> list[dict[str, Any]]:
+                    tags: list[str] | None = None, *, include_hidden: bool = False,
+                    scope: Any = learning_scope.ALL) -> list[dict[str, Any]]:
         # Starred topics always float to the top; within each group, by recency
         # (newest message) or alphabetically. ``group`` and ``tags`` AND together
         # — a topic must be in the group AND carry EVERY active tag (substring
         # match against its keywords column). Hidden topics are left out unless
         # asked for (the panel lists everything; recall never sees them).
         secondary = "label COLLATE NOCASE ASC" if order == "alpha" else "last_seen DESC"
-        where, params = self._filters(group, tags, include_hidden)
+        where, params = self._filters(group, tags, include_hidden, scope=scope)
         with self._lock:
             rows = self._c().execute(
                 f"SELECT {_LIST_COLS} FROM topics t {where}"
@@ -180,9 +241,11 @@ class ConversationTopicsManager:
 
     @staticmethod
     def _filters(group: str, tags: list[str] | None, include_hidden: bool,
-                 ids: set[str] | None = None) -> tuple[str, list[Any]]:
-        """JOIN/WHERE clause (on alias ``t``) for the group, tag, hidden and
-        id (None = any) filters."""
+                 ids: set[str] | None = None, *, scope: Any = learning_scope.ALL,
+                 owner_eq: str | None = None) -> tuple[str, list[Any]]:
+        """JOIN/WHERE clause (on alias ``t``) for the group, tag, hidden,
+        id (None = any), reader (*scope*, learning_scope) and exact-owner
+        (*owner_eq*) filters."""
         joins, conds, params = "", [], []
         if ids is not None:
             if ids:
@@ -190,6 +253,13 @@ class ConversationTopicsManager:
                 params.extend(sorted(ids))
             else:
                 conds.append("0")
+        scope_cond, scope_params = learning_scope.sql(scope, "t.owner")
+        if scope_cond:
+            conds.append(scope_cond)
+            params.extend(scope_params)
+        if owner_eq is not None:
+            conds.append("t.owner = ?")
+            params.append(str(owner_eq))
         if group:
             joins = " JOIN topic_group_members m ON m.topic_id = t.id"
             conds.append("m.group_id = ?")
@@ -203,15 +273,23 @@ class ConversationTopicsManager:
         return joins + (" WHERE " + " AND ".join(conds) if conds else ""), params
 
     def get_topic(self, topic_id: str, *, max_excerpts: int = 40,
-                  speaker: str | None = None) -> dict[str, Any] | None:
+                  speaker: str | None = None,
+                  scope: Any = learning_scope.ALL) -> dict[str, Any] | None:
         """One topic with its recent excerpts. *speaker* (a str) narrows the
         excerpts to that speaker's (``''`` = the owner's); ``msg_count`` stays
-        the topic total."""
+        the topic total. A topic *scope* may not read is not found; a label
+        finds a member's own topic first."""
+        candidates = [str(topic_id)]
+        if learning_scope.is_member_creator(scope):
+            candidates.append(_member_topic_id(_slug(topic_id), str(scope)))
+        candidates.append(_slug(topic_id))   # tolerate a label being passed instead of a slug
         with self._lock:
-            r = self._c().execute("SELECT * FROM topics WHERE id = ?", (topic_id,)).fetchone()
-            if not r:
-                # tolerate a label being passed instead of a slug
-                r = self._c().execute("SELECT * FROM topics WHERE id = ?", (_slug(topic_id),)).fetchone()
+            r = None
+            for cand in dict.fromkeys(candidates):
+                row = self._c().execute("SELECT * FROM topics WHERE id = ?", (cand,)).fetchone()
+                if row is not None and learning_scope.visible(row["owner"], scope):
+                    r = row
+                    break
             if not r:
                 return None
             if speaker is None:
@@ -250,7 +328,8 @@ class ConversationTopicsManager:
 
     def search_topics(self, query: str, limit: int = 10, order: str = "recent",
                       group: str = "", tags: list[str] | None = None, *,
-                      include_hidden: bool = False, embedder: Any = None) -> list[dict[str, Any]]:
+                      include_hidden: bool = False, embedder: Any = None,
+                      scope: Any = learning_scope.ALL) -> list[dict[str, Any]]:
         """Topics for a typed search: word matches first, by bm25 (every word
         also matches as a prefix, so "Bise" finds "Biserka"), then plain
         substring matches of the whole query, then topics that only match in
@@ -258,15 +337,15 @@ class ConversationTopicsManager:
         q = (query or "").strip()
         if not q:
             return self.list_topics(limit=limit, order=order, group=group, tags=tags,
-                                    include_hidden=include_hidden)
+                                    include_hidden=include_hidden, scope=scope)
         n = max(1, min(300, limit))
         _terms, fts, vec = self.rank_legs(q, group=group, tags=tags, include_hidden=include_hidden,
-                                          embedder=embedder, prefix_all=True)
+                                          embedder=embedder, prefix_all=True, scope=scope)
         rows = fts[:n]
         have = {r["id"] for r in rows}
         if len(rows) < n:
             like = f"%{q}%"
-            where, params = self._filters(group, tags, include_hidden)
+            where, params = self._filters(group, tags, include_hidden, scope=scope)
             text_where = "(t.label LIKE ? OR t.summary LIKE ? OR t.keywords LIKE ?)"
             where = f"{where} AND {text_where}" if where else f" WHERE {text_where}"
             with self._lock:
@@ -307,7 +386,9 @@ class ConversationTopicsManager:
     def rank_legs(self, query: str, *, group: str = "", tags: list[str] | None = None,
                   include_hidden: bool = False, embedder: Any = None, max_terms: int = 8,
                   prefix_all: bool = False,
-                  ids: set[str] | None = None) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
+                  ids: set[str] | None = None, scope: Any = learning_scope.ALL,
+                  owner_eq: str | None = None,
+                  ) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
         """(terms, word matches, meaning matches) for *query*.
 
         Word matches: FTS5 bm25 over ``topics_fts`` (label x3, keywords x2,
@@ -317,9 +398,11 @@ class ConversationTopicsManager:
         each with ``cosine``; only those above an absolute floor and within
         reach of the best one; the best carries ``next_cosine``, the runner-up's
         cosine before that cut. Rows of both carry ``matched_terms``. *ids*
-        limits the candidates (None = all)."""
+        limits the candidates (None = all), as do *scope* (who reads) and
+        *owner_eq* (one owner's topics only)."""
         terms = query_terms(query, max_terms=max_terms)
-        where, params = self._filters(group, tags, include_hidden, ids)
+        where, params = self._filters(group, tags, include_hidden, ids,
+                                      scope=scope, owner_eq=owner_eq)
         fts_rows: list[dict[str, Any]] = []
         if terms:
             match = " OR ".join(_fts_term(t, prefix_all) for t in terms)
@@ -417,13 +500,15 @@ class ConversationTopicsManager:
             ).fetchall()
         return {str(r[0]) for r in rows}
 
-    def recent_topics(self, limit: int = 10, *, include_hidden: bool = False) -> list[dict[str, Any]]:
+    def recent_topics(self, limit: int = 10, *, include_hidden: bool = False,
+                      scope: Any = learning_scope.ALL,
+                      owner_eq: str | None = None) -> list[dict[str, Any]]:
         """The most recently touched topics, starred or not."""
-        where = "" if include_hidden else " WHERE t.hidden = 0"
+        where, params = self._filters("", None, include_hidden, scope=scope, owner_eq=owner_eq)
         with self._lock:
             rows = self._c().execute(
                 f"SELECT {_LIST_COLS} FROM topics t{where} ORDER BY t.last_seen DESC LIMIT ?",
-                (max(1, limit),),
+                (*params, max(1, limit)),
             ).fetchall()
         return [dict(r) for r in rows]
 
@@ -570,13 +655,18 @@ class ConversationTopicsManager:
 
     def upsert_topic(
         self, label: str, *, summary: str = "", keywords: list[str] | None = None,
+        owner: str = learning_scope.OWNER,
     ) -> str:
-        """Create or update a topic by slug. Merges summary/keywords; bumps last_seen."""
-        tid = _slug(label)
+        """Create or update *owner*'s topic by slug. Merges summary/keywords;
+        bumps last_seen. Never touches a topic someone else owns: a member's
+        topics have their own ids (the slug plus a tag of the member), and a
+        slug taken by another owner gets a numbered one."""
         now = _utcnow()
         kw = ",".join(list(dict.fromkeys(keywords or []))[:12]) if keywords else ""
+        owner = str(owner or "")
         with self._lock:
             conn = self._c()
+            tid = self._topic_id_for(conn, label, owner)
             existing = conn.execute("SELECT id, keywords FROM topics WHERE id = ?", (tid,)).fetchone()
             if existing:
                 merged_kw = existing["keywords"]
@@ -593,9 +683,9 @@ class ConversationTopicsManager:
                 )
             else:
                 conn.execute(
-                    "INSERT INTO topics (id, label, summary, keywords, msg_count, first_seen, last_seen)"
-                    " VALUES (?, ?, ?, ?, 0, ?, ?)",
-                    (tid, label[:120], summary[:1000], kw, now, now),
+                    "INSERT INTO topics (id, label, summary, keywords, msg_count, first_seen, last_seen, owner)"
+                    " VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+                    (tid, label[:120], summary[:1000], kw, now, now, owner),
                 )
             # Mirror into FTS (delete+insert is simplest for a small table).
             conn.execute("DELETE FROM topics_fts WHERE id = ?", (tid,))
@@ -607,12 +697,26 @@ class ConversationTopicsManager:
             conn.commit()
         return tid
 
+    @staticmethod
+    def _topic_id_for(conn: sqlite3.Connection, label: str, owner: str) -> str:
+        """The id *owner*'s topic called *label* is stored under."""
+        base = _slug(label)
+        first = base if owner == learning_scope.OWNER else _member_topic_id(base, owner)
+        for n in range(1, 100):
+            tid = first if n == 1 else f"{first[:56]}-{n}"
+            row = conn.execute("SELECT owner FROM topics WHERE id = ?", (tid,)).fetchone()
+            if row is None or _owns(row["owner"], owner):
+                return tid
+        raise RuntimeError("no free topic id")
+
     def add_messages(self, topic_id: str, messages: list[dict[str, Any]], *, cap: int = 40) -> None:
         """Append message excerpts to a topic, bump its count, prune to ``cap``.
 
         Pruning is per ``(topic, speaker)`` (``''`` = the owner), so one
         shared-agent member's messages never evict the owner's or another
-        member's excerpts. ``msg_count`` still counts every message.
+        member's excerpts. ``msg_count`` still counts every message. A
+        message from anyone but the topic's owner (the agent's owner may add
+        to any topic) makes it unattributed: hidden from members.
         """
         if not messages:
             return
@@ -632,6 +736,7 @@ class ConversationTopicsManager:
                 "UPDATE topics SET msg_count = msg_count + ?, last_seen = ? WHERE id = ?",
                 (len(messages), now, topic_id),
             )
+            _mark_mixed(conn, topic_id, {row[-1] for row in rows})
             # Prune oldest excerpts beyond the cap, per speaker.
             for spk in sorted({row[-1] for row in rows}):
                 conn.execute(
@@ -737,11 +842,12 @@ class ConversationTopicsManager:
         with self._lock:
             conn = self._c()
             row = conn.execute(
-                "SELECT topic_id FROM topic_messages WHERE id = ?", (rid,),
+                "SELECT topic_id, speaker FROM topic_messages WHERE id = ?", (rid,),
             ).fetchone()
             if not row:
                 return {"ok": False, "error": "message not found"}
             src_id = row["topic_id"]
+            moved_speaker = str(row["speaker"] or "")
             if not conn.execute("SELECT 1 FROM topics WHERE id = ?", (tgt,)).fetchone():
                 tgt = _slug(target_topic_id)
             if not conn.execute("SELECT 1 FROM topics WHERE id = ?", (tgt,)).fetchone():
@@ -749,6 +855,7 @@ class ConversationTopicsManager:
             if src_id == tgt:
                 return {"ok": True, "moved": False, "src": src_id, "target": tgt}
             conn.execute("UPDATE topic_messages SET topic_id = ? WHERE id = ?", (tgt, rid))
+            _mark_mixed(conn, tgt, {moved_speaker})
             now = _utcnow()
             for tid in (src_id, tgt):
                 cnt = conn.execute(
@@ -815,6 +922,7 @@ class ConversationTopicsManager:
             ).fetchall()}
             kw = [k for k in (tgt["keywords"] or "").split(",") if k]
             summary = tgt["summary"] or ""
+            merged_from: set[str] = set()
             for raw_sid in source_ids:
                 sid = _slug(raw_sid)
                 if sid == target_id:
@@ -822,6 +930,7 @@ class ConversationTopicsManager:
                 src = conn.execute("SELECT * FROM topics WHERE id = ?", (sid,)).fetchone()
                 if not src:
                     continue
+                merged_from.add(learning_scope.UNATTRIBUTED if src["owner"] is None else str(src["owner"]))
                 for sm in conn.execute(
                     "SELECT id, msg_id FROM topic_messages WHERE topic_id = ?", (sid,)
                 ).fetchall():
@@ -847,6 +956,9 @@ class ConversationTopicsManager:
                 "UPDATE topics SET msg_count = ?, keywords = ?, summary = ?, last_seen = ? WHERE id = ?",
                 (cnt, merged_kw, summary, now, target_id),
             )
+            # Another owner's topic merged in: summaries and excerpts of
+            # several people — hidden from members.
+            _mark_mixed(conn, target_id, merged_from)
             conn.execute("DELETE FROM topics_fts WHERE id = ?", (target_id,))
             conn.execute(
                 "INSERT INTO topics_fts (id, label, summary, keywords) VALUES (?, ?, ?, ?)",
@@ -877,7 +989,33 @@ class ConversationTopicsManager:
 _HIDDEN_BY_SWEEP = 2   # topics.hidden: 1 = the user hid it, 2 = the machine-text sweep did
 
 _LIST_COLS = ("t.id, t.label, t.summary, t.keywords, t.msg_count, t.starred, t.hidden,"
-              " t.first_seen, t.last_seen")
+              " t.first_seen, t.last_seen, t.owner")
+
+
+def _member_topic_id(base: str, owner: str) -> str:
+    """A member's topic id: the label's slug plus a short tag of the member,
+    so it never meets the owner's or another member's topic."""
+    return f"{base[:50]}-{hashlib.sha1(str(owner).encode('utf-8')).hexdigest()[:6]}"
+
+
+def _owns(existing: Any, owner: str) -> bool:
+    """Whether *owner* may file into a topic owned by *existing*: the agent's
+    owner into the owner's and unattributed topics, a member into their own."""
+    if owner == learning_scope.OWNER:
+        return not learning_scope.is_member_creator(existing)
+    return existing == owner
+
+
+def _mark_mixed(conn: sqlite3.Connection, topic_id: str, contributors: set[str]) -> None:
+    """A topic that now holds someone else's messages (or another owner's
+    topic) is unattributed — hidden from members. The agent's owner's own
+    messages may go anywhere (members read the owner's)."""
+    row = conn.execute("SELECT owner FROM topics WHERE id = ?", (topic_id,)).fetchone()
+    if row is None or row["owner"] in (None, learning_scope.UNATTRIBUTED):
+        return
+    owner = str(row["owner"])
+    if any(c not in (learning_scope.OWNER, owner) for c in contributors):
+        conn.execute("UPDATE topics SET owner = ? WHERE id = ?", (learning_scope.UNATTRIBUTED, topic_id))
 _CANDIDATES = 50     # per ranking leg, before fusion
 # A meaning match counts only above this cosine and within this share of the
 # best one (local model2vec: related topics score 0.4-0.8, unrelated <= 0.2).
@@ -1002,12 +1140,11 @@ def _conversation_items(agent: Any, msgs: list[dict[str, Any]]) -> list[dict[str
     notices, cron prompts, correctives), mid-turn narration, tool steps,
     replies to automated turns and members' private data stay out."""
     from captain_claw import member_privacy, msg_origin
-    from captain_claw.speaker import principal_for
 
     # A shared-agent member instance stamps its member's id on every excerpt
-    # (the owner's are ''), so the topics tool shows a member only theirs.
-    _p = principal_for(agent)
-    speaker_id = _p.speaker_id if _p is not None else ""
+    # (the owner's are ''): they are filed into that member's own topics only.
+    # One whose person can't be told is stamped unattributed and never filed.
+    speaker_id = _speaker_of(agent)
     session_id = str(getattr(getattr(agent, "session", None), "id", "") or "")
     items: list[dict[str, Any]] = []
     human_turn, turn_channel = False, ""
@@ -1045,6 +1182,13 @@ def _conversation_items(agent: Any, msgs: list[dict[str, Any]]) -> list[dict[str
             "session_id": session_id,
         })
     return items
+
+
+def _speaker_of(agent: Any) -> str:
+    """Whose topics this agent's conversation is filed into: the owner
+    (``''``), a member's id, or unattributed (never filed)."""
+    who = learning_scope.creator_for(agent)
+    return learning_scope.UNATTRIBUTED if who is None else who
 
 
 def _is_text_reply(m: dict[str, Any]) -> bool:
@@ -1105,12 +1249,10 @@ def _collect_new_messages(agent: Any, last_idx: int = 0, cap: int = 0) -> tuple[
     narration buffered since the last pass when ``include_narration`` is on
     (the buffer is drained). Returns (items, len(messages))."""
     from captain_claw.config import get_config
-    from captain_claw.speaker import principal_for
 
     items = _pending_items(agent, cap, last_idx)
     if get_config().conversation_topics.include_narration:
-        _p = principal_for(agent)
-        speaker_id = _p.speaker_id if _p is not None else ""
+        speaker_id = _speaker_of(agent)
         for t in getattr(agent, _ATTR_NARRATION, None) or []:
             if cap and len(items) >= cap:
                 break
@@ -1136,6 +1278,8 @@ async def maybe_classify_topics(agent: Any) -> int | None:
             return None
         if not agent.session or not agent.session.messages:
             return None
+        if learning_scope.creator_for(agent) is None:
+            return None                  # a conversation whose person can't be told
         last_time = getattr(agent, _ATTR_LAST_TIME, 0.0)
         if time.time() - last_time < (tc.cooldown_seconds or 120):
             return None
@@ -1176,19 +1320,44 @@ async def classify_topics(agent: Any) -> int | None:
 
 
 async def _classify_and_store(agent: Any, items: list[dict[str, Any]]) -> int:
-    """One LLM classification call over ``items`` → upsert topics + store excerpts.
-    Shared by the live pass and the backfill. Returns topics touched."""
+    """Classify ``items`` → upsert topics + store excerpts, one LLM call per
+    person whose messages are in the batch: each person's messages are filed
+    into their own topics only, by a classifier shown only their own topics
+    (a member's never reach the owner's or another member's; the owner's
+    classifier sees no topic holding members' messages). Unattributed items
+    are dropped. Shared by the live pass and the backfill. Returns topics
+    touched."""
+    from captain_claw.config import get_config
+
+    tc = get_config().conversation_topics
+    mgr = get_topics_manager()
+    by_owner: dict[str, list[dict[str, Any]]] = {}
+    for it in items:
+        who = str(it.get("speaker") or "")
+        if who == learning_scope.UNATTRIBUTED or who.startswith("\x00"):
+            continue
+        by_owner.setdefault(who, []).append(it)
+    touched = 0
+    for owner, own_items in by_owner.items():
+        touched += await _classify_group(agent, mgr, own_items, owner)
+    mgr.prune_topics(tc.max_topics)
+    return touched
+
+
+async def _classify_group(agent: Any, mgr: ConversationTopicsManager,
+                          items: list[dict[str, Any]], owner: str) -> int:
+    """One LLM classification call over one person's ``items``."""
     from captain_claw.config import get_config
     from captain_claw.llm import Message
 
     tc = get_config().conversation_topics
-    mgr = get_topics_manager()
     # The classifier sees the existing topics most relevant to this batch plus
     # the most recent ones, with whole summaries, so it reuses a topic instead
     # of minting a near-duplicate (the prompt asks it to copy a matching label
     # verbatim; upsert_topic then dedups by slug).
     batch_block = "\n".join(f"[{i}] ({it['role']}) {it['excerpt'][:300]}" for i, it in enumerate(items))
-    existing = await _classifier_topics(agent, mgr, " ".join(it["excerpt"][:300] for it in items))
+    existing = await _classifier_topics(agent, mgr, " ".join(it["excerpt"][:300] for it in items),
+                                        owner=owner)
     existing_block = "\n".join(
         f"- {t['label']}: {str(t.get('summary') or '')[:_CLASSIFIER_SUMMARY_CHARS]}" for t in existing
     ) or "(none yet)"
@@ -1227,31 +1396,33 @@ async def _classify_and_store(agent: Any, items: list[dict[str, Any]]) -> int:
         tid = mgr.upsert_topic(
             label, summary=str(g.get("summary") or ""),
             keywords=[str(k) for k in (g.get("keywords") or []) if str(k).strip()],
+            owner=owner,
         )
         mgr.add_messages(tid, [items[i] for i in idxs], cap=tc.excerpts_per_topic)
         touched += 1
-    mgr.prune_topics(tc.max_topics)
     return touched
 
 
 async def _classifier_topics(agent: Any, mgr: ConversationTopicsManager,
-                             batch_text: str) -> list[dict[str, Any]]:
+                             batch_text: str, *, owner: str = learning_scope.OWNER) -> list[dict[str, Any]]:
     """Existing topics shown to the classifier: the ``_CLASSIFIER_RELEVANT``
     best matches for the batch, then the ``_CLASSIFIER_RECENT`` most recent
-    not already listed. Hidden topics are left out."""
+    not already listed — *owner*'s own topics only (never one holding anyone
+    else's messages). Hidden topics are left out."""
     import asyncio
 
     embedder = topic_embedder(agent)
     try:
         relevant = await asyncio.to_thread(
             mgr.rank_topics, batch_text, _CLASSIFIER_RELEVANT,
-            embedder=embedder, max_terms=_CLASSIFIER_TERMS,
+            embedder=embedder, max_terms=_CLASSIFIER_TERMS, owner_eq=owner,
         )
     except Exception as exc:
         log.debug("topic ranking for the classifier failed: %s", exc)
         relevant = []
     have = {t["id"] for t in relevant}
-    recent = [t for t in mgr.recent_topics(_CLASSIFIER_RECENT + len(have)) if t["id"] not in have]
+    recent = [t for t in mgr.recent_topics(_CLASSIFIER_RECENT + len(have), owner_eq=owner)
+              if t["id"] not in have]
     return relevant + recent[:_CLASSIFIER_RECENT]
 
 
@@ -1354,14 +1525,26 @@ async def backfill_topics_from_history(agent: Any, limit: int = 200) -> dict[str
     mgr = get_topics_manager()
     done_ids = mgr.classified_msg_ids() | mgr.seen_msg_ids()
     batch = max(5, int(tc.max_messages_per_pass))
+    # The owner's topics are built from the owner's own conversations only:
+    # an archived transcript of a member's session (or of one that can't be
+    # told apart) is left out.
+    if learning_scope.creator_for(agent) != learning_scope.OWNER:
+        return {"ok": True, "classified": 0, "topics_touched": 0, "remaining": 0}
+    try:
+        owners = await learning_scope.attribute_sessions(
+            [str(s.get("session_id") or "") for s in snaps])
+    except Exception as exc:
+        log.debug("history snapshot attribution failed: %s", exc)
+        owners = {}
 
     pending: list[dict[str, Any]] = []
     for snap in snaps:
         hid = str(snap.get("history_id") or "")
-        if not hid:
+        snap_session = str(snap.get("session_id") or "")
+        if not hid or owners.get(snap_session) != learning_scope.OWNER:
             continue
         full = memory.get_history(hid)
-        if not full:
+        if not full or str(full.get("session_id") or "") != snap_session:
             continue
         created = str(full.get("created_at") or _utcnow())
         for n, raw_line in enumerate(str(full.get("text") or "").splitlines()):
@@ -1380,6 +1563,8 @@ async def backfill_topics_from_history(agent: Any, limit: int = 200) -> dict[str
                 "excerpt": content[:_MAX_EXCERPT_CHARS],
                 "msg_id": mid,
                 "ts": created,
+                "speaker": learning_scope.OWNER,
+                "session_id": snap_session,
             })
             if len(pending) >= batch:
                 break

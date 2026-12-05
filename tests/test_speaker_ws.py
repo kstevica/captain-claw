@@ -745,6 +745,39 @@ async def test_set_playbook_reports_to_the_member_only(server, monkeypatch):
     await disconnect(ws)
 
 
+async def test_welcome_and_set_playbook_only_offer_what_the_member_reads(server, monkeypatch, sm):
+    """learning_scope: a member's welcome lists the owner's playbooks and
+    their own, never another member's or a legacy one; setting another
+    member's reads as not found and leaves the mode on Auto."""
+    owner_pb = await sm.create_playbook("Owner research flow", "web-research", do_pattern="x",
+                                        creator="")
+    mine = await sm.create_playbook("Ana's own flow", "web-research", do_pattern="x",
+                                    creator="u-member")
+    theirs = await sm.create_playbook("Ben's private flow", "web-research", do_pattern="x",
+                                      creator="u-other")
+    legacy = await sm.create_playbook("Legacy mixed flow", "web-research", do_pattern="x",
+                                      creator="?")
+    ws = await connect(server, monkeypatch)
+    listed = {p["id"] for p in ws.of_type("welcome")[0]["playbooks"]}
+    assert listed == {owner_pb.id, mine.id}
+    assert "Ben's" not in json.dumps(ws.frames()) and "Legacy" not in json.dumps(ws.frames())
+
+    agent = server._speaker_agents[ws._speaker_key]
+    for pid in (theirs.id, legacy.id):
+        ws.sent.clear()
+        ws.feed({"type": "set_playbook", "playbook_id": pid})
+        await wait_for(lambda: ws.of_type("command_result"))
+        assert "not found" in ws.of_type("command_result")[0]["content"]
+        assert agent._playbook_override is None and agent._playbook_override_name == "Auto"
+        assert "Ben's" not in json.dumps(ws.frames())
+    ws.sent.clear()
+    ws.feed({"type": "set_playbook", "playbook_id": owner_pb.id})
+    await wait_for(lambda: ws.of_type("command_result"))
+    assert agent._playbook_override == owner_pb.id
+    assert agent._playbook_override_name == "Owner research flow"
+    await disconnect(ws)
+
+
 async def test_cancel_reaches_only_the_members_instance(server, monkeypatch):
     ws = await connect(server, monkeypatch)
     ws.feed({"type": "cancel"})

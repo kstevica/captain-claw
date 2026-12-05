@@ -16,7 +16,13 @@ log = get_logger(__name__)
 
 
 class TopicsTool(Tool):
-    """Browse and recall auto-clustered conversation topics."""
+    """Browse and recall auto-clustered conversation topics.
+
+    On a shared agent each topic is its owner's (learning_scope): a member
+    reads the owner's topics (summaries, no excerpts) and their own (with
+    their own excerpts), never another member's; the owner's results leave
+    members' topics out unless asked (``include_members``), and any topic
+    that may hold members' messages makes the turn private (member_privacy)."""
 
     name = "topics"
     description = (
@@ -46,6 +52,13 @@ class TopicsTool(Tool):
             "topic": {"type": "string", "description": "Topic id or label (get/pin/unpin)."},
             "limit": {"type": "integer", "description": "Max results for list/search, or excerpts for get/recall."},
             "turns": {"type": "integer", "description": "How many turns a pin lasts (default 5, max 20)."},
+            "include_members": {
+                "type": "boolean",
+                "description": (
+                    "Owner only, for list/search/get/recall: also include the topics of this "
+                    "agent's members' conversations (labelled). Off by default."
+                ),
+            },
         },
         "required": ["action"],
     }
@@ -60,50 +73,53 @@ class TopicsTool(Tool):
         **kwargs: Any,
     ) -> ToolResult:
         try:
-            from captain_claw.speaker import principal_for
+            from captain_claw import learning_scope
 
-            # A shared-agent member (None = the owner, unchanged): labels,
-            # summaries and keywords are the shared commons; excerpts are
-            # transcripts — a member sees only their OWN, and no counts.
+            # Who reads (learning_scope): a member reads the owner's topics and
+            # their own — summaries and keywords, their OWN excerpts only, no
+            # counts; the owner reads everything but members' topics unless
+            # asked for them.
             agent = kwargs.get("_agent")
-            p = principal_for(agent)
+            scope = learning_scope.scope_for(agent)
+            member = learning_scope.is_member_scope(scope)
+            if not member and learning_scope.truthy(kwargs.get("include_members")):
+                scope = learning_scope.ALL
             mgr = get_topics_manager()
             n = int(limit) if limit else 15
             if action == "list":
-                rows = mgr.list_topics(limit=n)
-                return ToolResult(success=True, content=_fmt_overview(
-                    rows, "Recent topics", show_counts=p is None))
+                rows = mgr.list_topics(limit=n, scope=scope)
+                return ToolResult(success=True, content=_shown(_fmt_overview(
+                    rows, "Recent topics", show_counts=not member, scope=scope), rows, member, agent))
             if action == "search":
                 # Ranked (FTS + embedding when available); off the event loop,
                 # since a first search may embed every topic once.
                 rows = await asyncio.to_thread(
-                    mgr.search_topics, query or "", n, embedder=topic_embedder(agent),
+                    mgr.search_topics, query or "", n, embedder=topic_embedder(agent), scope=scope,
                 )
-                return ToolResult(success=True, content=_fmt_overview(
-                    rows, f"Topics matching {query!r}", show_counts=p is None))
+                return ToolResult(success=True, content=_shown(_fmt_overview(
+                    rows, f"Topics matching {query!r}", show_counts=not member, scope=scope),
+                    rows, member, agent))
             if action == "get":
                 if not topic:
                     return ToolResult(success=False, error="'topic' (id or label) is required for get.")
-                return await _get_topic(mgr, topic, p, agent, int(limit) if limit else _GET_EXCERPTS)
+                return await _get_topic(mgr, topic, scope, agent, int(limit) if limit else _GET_EXCERPTS)
             if action == "recall":
                 if not str(query or "").strip():
                     return ToolResult(success=False, error="'query' is required for recall.")
-                # A member recalls among the topics they spoke in.
-                ids = None if p is None else (
-                    mgr.topics_with_speaker(p.speaker_id) if p.speaker_id else set())
                 rows = await asyncio.to_thread(
-                    mgr.rank_topics, str(query), 5, embedder=topic_embedder(agent), ids=ids,
+                    mgr.rank_topics, str(query), 5, embedder=topic_embedder(agent), scope=scope,
                 )
                 if not rows:
                     return ToolResult(success=True, content=f"No topic matches {query!r}.")
-                result = await _get_topic(mgr, rows[0]["id"], p, agent,
+                result = await _get_topic(mgr, rows[0]["id"], scope, agent,
                                           int(limit) if limit else _GET_EXCERPTS)
                 others = [f"[{r['id']}] {r.get('label', '')}" for r in rows[1:3]]
                 if result.success and others:
-                    result.content += "\n\nAlso close: " + "; ".join(others)
+                    result.content = _shown(result.content + "\n\nAlso close: " + "; ".join(others),
+                                            rows[1:3], member, agent)
                 return result
             if action in ("pin", "unpin"):
-                return _pin_action(mgr, action, topic, turns, p, agent)
+                return _pin_action(mgr, action, topic, turns, scope, agent)
             return ToolResult(success=False, error=f"Unknown action: {action}")
         except Exception as e:
             log.error("Topics tool error", action=action, error=str(e))
@@ -113,32 +129,40 @@ class TopicsTool(Tool):
 _GET_EXCERPTS = 12
 
 
-async def _get_topic(mgr: Any, topic: str, p: Any, agent: Any, max_excerpts: int) -> ToolResult:
-    """One topic in full, as the caller may see it."""
-    if p is None:
-        t = mgr.get_topic(topic, max_excerpts=max_excerpts)
+async def _get_topic(mgr: Any, topic: str, scope: Any, agent: Any, max_excerpts: int) -> ToolResult:
+    """One topic in full, as the caller (*scope*, learning_scope) may see it;
+    a topic they may not read is not found."""
+    from captain_claw import learning_scope
+
+    if not learning_scope.is_member_scope(scope):
+        t = mgr.get_topic(topic, max_excerpts=max_excerpts, scope=scope)
         if not t:
             return ToolResult(success=False, error=f"No topic found for {topic!r}.")
         if any(str(m.get("speaker") or "").strip() for m in t.get("messages", [])):
-            return await _owner_topic_with_members(t, agent)
-        return ToolResult(success=True, content=_fmt_topic(t))
-    if not p.speaker_id:
-        # Unverified member: never query speaker='' (the owner's rows).
-        t = mgr.get_topic(topic, max_excerpts=1)
+            result = await _owner_topic_with_members(t, agent, scope)
+        else:
+            result = ToolResult(success=True, content=_fmt_topic(t, scope=scope))
+        result.content = _shown(result.content, [t], False, agent)
+        return result
+    if not learning_scope.is_member_creator(scope):
+        # Unverified member: the owner's topics only, never an excerpt.
+        t = mgr.get_topic(topic, max_excerpts=1, scope=learning_scope.OWNER_ONLY)
         if not t:
             return ToolResult(success=False, error=f"No topic found for {topic!r}.")
         return ToolResult(success=True, content=_fmt_topic(
             t, include_messages=False, show_count=False))
-    t = mgr.get_topic(topic, max_excerpts=max_excerpts, speaker=p.speaker_id)
+    t = mgr.get_topic(topic, max_excerpts=max_excerpts, speaker=scope, scope=scope)
     if not t:
         return ToolResult(success=False, error=f"No topic found for {topic!r}.")
     return ToolResult(success=True, content=_fmt_topic(t, own_messages=True))
 
 
 def _pin_action(mgr: Any, action: str, topic: str | None, turns: int | None,
-                p: Any, agent: Any) -> ToolResult:
-    """Pin a topic into this session's context block, or drop pins."""
-    from captain_claw import topic_recall
+                scope: Any, agent: Any) -> ToolResult:
+    """Pin a topic into this session's context block, or drop pins. The
+    owner pins only the owner's own topics (what the owner's context block
+    carries); a member the owner's and their own."""
+    from captain_claw import learning_scope, topic_recall
     from captain_claw.config import get_config
 
     session = getattr(agent, "session", None)
@@ -147,17 +171,17 @@ def _pin_action(mgr: Any, action: str, topic: str | None, turns: int | None,
     if action == "unpin":
         target = None
         if topic:
-            found = mgr.get_topic(topic, max_excerpts=1)
+            found = mgr.get_topic(topic, max_excerpts=1, scope=scope)
             target = found["id"] if found else str(topic)
         removed = topic_recall.unpin(session, target)
         return ToolResult(success=True, content=(
             f"Unpinned: {', '.join(removed)}." if removed else "Nothing was pinned."))
     if not topic:
         return ToolResult(success=False, error="'topic' (id or label) is required for pin.")
-    found = mgr.get_topic(topic, max_excerpts=1)
-    if p is not None and found and found["id"] not in (
-            mgr.topics_with_speaker(p.speaker_id) if p.speaker_id else set()):
-        found = None                     # a member pins only topics they spoke in
+    found = mgr.get_topic(topic, max_excerpts=1, scope=scope)
+    if found and not learning_scope.is_member_scope(scope) and found.get("owner") != learning_scope.OWNER:
+        return ToolResult(success=False, error=(
+            f"Topic {found['id']!r} holds members' conversations and can't be pinned."))
     if not found:
         return ToolResult(success=False, error=f"No topic found for {topic!r}.")
     if found.get("hidden"):
@@ -170,7 +194,7 @@ def _pin_action(mgr: Any, action: str, topic: str | None, turns: int | None,
         "summary and latest messages ride your context until then (unpin to drop it)."))
 
 
-async def _owner_topic_with_members(t: dict[str, Any], agent: Any) -> ToolResult:
+async def _owner_topic_with_members(t: dict[str, Any], agent: Any, scope: Any = "") -> ToolResult:
     """PR D (J19): the owner's ``get`` of a topic holding members' excerpts.
 
     A current member's excerpts from since their current ``shared_at`` are
@@ -210,21 +234,51 @@ async def _owner_topic_with_members(t: dict[str, Any], agent: Any) -> ToolResult
                 continue
             members_shown += 1
         kept.append(m)
-    text = _fmt_topic({**t, "messages": kept})
+    text = _fmt_topic({**t, "messages": kept}, scope=scope)
     if members_shown:
         member_privacy.mark_private_read(agent, member_privacy.LEVEL_CONTENT)
         text = member_privacy.PRIVATE_HEADER + "\n" + text
     return ToolResult(success=True, content=text)
 
 
-def _fmt_overview(rows: list[dict[str, Any]], header: str, *, show_counts: bool = True) -> str:
+def _shown(text: str, rows: list[dict[str, Any]], member: bool, agent: Any) -> str:
+    """The owner's result holding a topic that may carry members' messages
+    (a member's, or an unattributed legacy one): a turn that read members'
+    private data (header + level, member_privacy) — never shared onwards."""
+    from captain_claw import learning_scope, member_privacy
+
+    if member or all(r.get("owner") == learning_scope.OWNER for r in rows):
+        return text
+    if text.startswith(member_privacy.PRIVATE_HEADER):
+        return text
+    member_privacy.mark_private_read(agent, member_privacy.LEVEL_CONTENT)
+    return member_privacy.PRIVATE_HEADER + "\n" + text
+
+
+def _owner_label(r: dict[str, Any], scope: Any, names: dict[str, str] | None = None) -> str:
+    """" [member: Ana]" on a member's topic in the owner's view with members
+    (*scope* None)."""
+    from captain_claw import learning_scope
+
+    if scope is not None:
+        return ""
+    return learning_scope.label(r.get("owner"), names)
+
+
+def _fmt_overview(rows: list[dict[str, Any]], header: str, *, show_counts: bool = True,
+                  scope: Any = "") -> str:
+    from captain_claw import learning_scope
+
     if not rows:
         return f"{header}: (none yet)"
+    names = (learning_scope.member_names(
+        {r.get("owner") for r in rows if learning_scope.is_member_creator(r.get("owner"))})
+        if scope is None else {})
     lines = [f"{header} ({len(rows)}):"]
     for r in rows:
         kw = (r.get("keywords") or "").replace(",", ", ")
         lines.append(
-            f"- [{r['id']}] {r['label']} — {r.get('summary', '')[:160]}"
+            f"- [{r['id']}] {r['label']}{_owner_label(r, scope, names)} — {r.get('summary', '')[:160]}"
             + (f"  · {r.get('msg_count', 0)} msgs" if show_counts and r.get("msg_count") else "")
             + (f"  · tags: {kw}" if kw else "")
         )
@@ -233,9 +287,13 @@ def _fmt_overview(rows: list[dict[str, Any]], header: str, *, show_counts: bool 
 
 
 def _fmt_topic(t: dict[str, Any], include_messages: bool = True, *,
-               show_count: bool = True, own_messages: bool = False) -> str:
+               show_count: bool = True, own_messages: bool = False, scope: Any = "") -> str:
+    from captain_claw import learning_scope
+
+    names = (learning_scope.member_names({t.get("owner")})
+             if scope is None and learning_scope.is_member_creator(t.get("owner")) else {})
     lines = [
-        f"Topic: {t['label']}  [{t['id']}]",
+        f"Topic: {t['label']}  [{t['id']}]{_owner_label(t, scope, names)}",
         f"Summary: {t.get('summary', '') or '(none)'}",
     ]
     if t.get("keywords"):
