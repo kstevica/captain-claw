@@ -765,3 +765,106 @@ async def test_turn_cache_rerenders_when_packs_turn_off(isolated, shared_files, 
     monkeypatch.setattr(get_config().web, "public_run", "chat")
     third = agent._build_messages(query="hello")[0].content
     assert "SHARED-FULL-MARKER" not in third
+
+
+# ── a member's own block: what they shared reaches their own chats only ──
+
+ANA_OWN_FULL = "## Shared by the member you are talking with\nANA-OWN-FULL-MARKER"
+ANA_OWN_COMPACT = "## Shared by the member you are talking with\nANA-OWN-COMPACT-MARKER"
+BEN = Principal("u-ben", "Ben", "Olga", "A", "process:helper:0123456789abcdef")
+
+
+def _write_own_block(home: Path, uid: str, full: str = ANA_OWN_FULL,
+                     compact: str = ANA_OWN_COMPACT) -> tuple[Path, Path]:
+    import captain_claw.tenant_context as tc
+
+    full_name, compact_name = tc.member_shared_filenames(uid)
+    d = home / ".captain-claw"
+    (d / full_name).write_text(full)
+    (d / compact_name).write_text(compact)
+    return d / full_name, d / compact_name
+
+
+def _as_member(agent, principal=PRINCIPAL):
+    agent._speaker_scoped = True
+    agent._speaker_principal = principal
+    agent._speaker_profile = ("", "")
+    return agent
+
+
+async def test_a_members_own_block_only_on_their_instance(isolated, shared_files, tmp_path):
+    _write_own_block(isolated.home, PRINCIPAL.speaker_id)
+    # the owner's instance: the owner's block, never a member's own
+    owner = await _prompt_agent(ScriptProvider(), tmp_path, isolated.sm)
+    prompt = owner._build_system_prompt()
+    assert "SHARED-FULL-MARKER" in prompt and "ANA-OWN" not in prompt
+    # Ana's instance: the owner's block, then hers, both before the split
+    ana = _as_member(await _prompt_agent(ScriptProvider(), tmp_path, isolated.sm))
+    prompt = ana._build_system_prompt()
+    assert (prompt.index("SHARED-FULL-MARKER") < prompt.index("ANA-OWN-FULL-MARKER")
+            < prompt.index(SPLIT))
+    assert "ANA-OWN-COMPACT-MARKER" not in prompt
+    # Ben's instance: the owner's block, never Ana's
+    ben = _as_member(await _prompt_agent(ScriptProvider(), tmp_path, isolated.sm), BEN)
+    prompt = ben._build_system_prompt()
+    assert "SHARED-FULL-MARKER" in prompt and "ANA-OWN" not in prompt
+
+
+async def test_a_members_own_block_without_an_owner_block(isolated, tmp_path):
+    """Only the member shared something: their instance gets their block (and
+    not the note about the owner's shared context); the owner's gets nothing."""
+    _write_own_block(isolated.home, PRINCIPAL.speaker_id)
+    owner = await _prompt_agent(ScriptProvider(), tmp_path, isolated.sm)
+    assert "ANA-OWN" not in owner._build_system_prompt()
+    ana = _as_member(await _prompt_agent(ScriptProvider(), tmp_path, isolated.sm))
+    prompt = ana._build_system_prompt()
+    assert prompt.index("ANA-OWN-FULL-MARKER") < prompt.index(SPLIT)
+    assert SHARED_CONTEXT_MEMBER_NOTE not in prompt
+    ben = _as_member(await _prompt_agent(ScriptProvider(), tmp_path, isolated.sm), BEN)
+    assert "ANA-OWN" not in ben._build_system_prompt()
+
+
+@pytest.mark.parametrize("flag", ["use_micro", "use_nano"])
+async def test_a_members_own_compact_block(isolated, shared_files, tmp_path, flag):
+    _write_own_block(isolated.home, PRINCIPAL.speaker_id)
+    ana = _as_member(await _prompt_agent(ScriptProvider(), tmp_path, isolated.sm))
+    setattr(ana.instructions, flag, True)
+    prompt = ana._build_system_prompt()
+    assert "ANA-OWN-COMPACT-MARKER" in prompt and "ANA-OWN-FULL-MARKER" not in prompt
+
+
+async def test_a_members_own_block_fails_closed(isolated, shared_files, tmp_path, monkeypatch):
+    _write_own_block(isolated.home, PRINCIPAL.speaker_id)
+    ana = _as_member(await _prompt_agent(ScriptProvider(), tmp_path, isolated.sm))
+    # another principal bound to the running task: no member block
+    token = speaker.bind(BEN)
+    try:
+        assert "ANA-OWN" not in ana._build_system_prompt()
+    finally:
+        speaker.reset(token)
+    # her own principal bound: hers
+    token = speaker.bind(PRINCIPAL)
+    try:
+        assert "ANA-OWN-FULL-MARKER" in ana._build_system_prompt()
+    finally:
+        speaker.reset(token)
+    # an instance that may not use packs, or without a verified principal: none
+    ana._public_scoped = True
+    assert "ANA-OWN" not in ana._build_system_prompt()
+    ana._public_scoped = False
+    ana._speaker_principal = None
+    assert "ANA-OWN" not in ana._build_system_prompt()
+
+
+async def test_rewriting_or_removing_a_members_block(isolated, shared_files, tmp_path):
+    full, compact = _write_own_block(isolated.home, PRINCIPAL.speaker_id)
+    ana = _as_member(await _prompt_agent(ScriptProvider(), tmp_path, isolated.sm))
+    assert "ANA-OWN-FULL-MARKER" in ana._build_system_prompt()
+    full.write_text("## Shared by the member you are talking with\nANA-REWRITTEN and more")
+    prompt = ana._build_system_prompt()
+    assert "ANA-REWRITTEN" in prompt and "ANA-OWN-FULL-MARKER" not in prompt
+    full.unlink()
+    compact.unlink()                       # removed from the agent (or left it)
+    prompt = ana._build_system_prompt()
+    assert "ANA-REWRITTEN" not in prompt and "ANA-OWN" not in prompt
+    assert "SHARED-FULL-MARKER" in prompt

@@ -4045,27 +4045,38 @@ class AgentContextMixin:
         # Flight Deck in fd_speaker_context) plus the speaker-mode note in the
         # same slot — never the owner's block.
         #
-        # Shared context (context packs): what this agent's owner and members
-        # shared with everyone who uses it, composed by Flight Deck into
+        # Shared context (context packs): what this agent's OWNER shared with
+        # everyone who uses it, composed by Flight Deck into
         # shared_context*.md. On every instance that may use packs (member
         # instances and every owner instance, every turn — never a public-
         # session, BotPort-dispatch, Iskra-body, public_run or CLAW_VFS_SCOPE
         # agent) it follows the owner / member block, before CACHE_SPLIT.
+        # What a MEMBER shared reaches only their own chats: their own block
+        # (shared_context.member-<h>*.md) is loaded on their speaker instance
+        # only, for its verified principal — never on an owner instance or
+        # another member's.
         _shared = ""
+        _own_shared = ""
         if not _is_being_body():
             try:
                 from captain_claw import pack_access
                 from captain_claw.tenant_context import (
+                    load_member_shared_context,
                     load_shared_context,
                     use_compact_tenant_context,
                 )
                 if pack_access.packs_allowed(self):
-                    _shared = load_shared_context(use_compact_tenant_context(
+                    _compact_pack = use_compact_tenant_context(
                         micro=self.instructions.use_micro,
                         nano=self.instructions.use_nano,
-                    ))
+                    )
+                    _shared = load_shared_context(_compact_pack)
+                    _own_sid = pack_access.own_block_speaker(self)
+                    if _own_sid:
+                        _own_shared = load_member_shared_context(_own_sid, _compact_pack)
             except Exception:
                 _shared = ""
+                _own_shared = ""
         if getattr(self, "_speaker_scoped", False) is True:
             try:
                 from captain_claw.speaker import principal_for, speaker_mode_note
@@ -4098,6 +4109,8 @@ class AgentContextMixin:
                 base_prompt = insert_tenant_block(base_prompt, _member_block)
                 if _shared:
                     base_prompt = insert_tenant_block(base_prompt, _shared)
+                if _own_shared:
+                    base_prompt = insert_tenant_block(base_prompt, _own_shared)
                 # Course: a member's turn gets the deck-wide goals only —
                 # never the owner's or this agent's own.
                 from captain_claw.tenant_context import load_course_deck
