@@ -108,12 +108,32 @@ async def _runner(request: Request):
         m = await speaker_grants.acting_member(request)
         if m is None:  # not reached: a marked request returns a member or raises
             raise HTTPException(403, speaker_grants.NO_TURN_DETAIL)
-        return Runner(m.user_id, m.slug, True)
+        return Runner(m.user_id, m.slug, True, public=m.public, ref=m.agent_ref)
     caller = require_agent_caller(request, what="asking the person")
     owner = caller.owner or ("" if _fd_auth_enabled() else "local")
     if not owner:
         raise HTTPException(403, "This agent has no owner on record, so it has nobody to ask.")
     return Runner(owner, caller.slug, False)
+
+
+async def asker_name(runner) -> str:
+    """The agent as the person knows it: for a public page's visitor, the
+    page's title; else its name on their deck (agent_names)."""
+    if runner.public and runner.ref:
+        from captain_claw.flight_deck.auth import get_db
+
+        try:
+            row = await get_db().get_public_agent(runner.ref)
+        except Exception:  # noqa: BLE001
+            row = None
+        from captain_claw.flight_deck.public_agents import load_settings
+
+        title = str(load_settings((row or {}).get("settings")).get("title") or "").strip()
+        if title:
+            return title
+    from captain_claw.flight_deck.agent_names import display_name
+
+    return await display_name(runner.agent, runner.user_id) or runner.agent
 
 
 @agent_router.post("")
@@ -130,12 +150,12 @@ async def agent_ask(body: AgentAskBody, request: Request) -> dict[str, Any]:
                          "open: ask in your reply instead."}
     try:
         questions = asks.check_questions(body.questions)
-        from captain_claw.flight_deck.agent_names import display_name
-
-        name = await display_name(runner.agent, runner.user_id)
+        if runner.public and any(q["kind"] == "secret" for q in questions):
+            raise asks.AskError("A public page's visitor can't be asked for a secret.")
+        name = await asker_name(runner)
         a = await asks.open_ask(runner.user_id, source="agent", title=name, agent_name=name,
                                 questions=questions, wait_s=body.wait_s, ask_id=body.ask_id,
-                                asker=runner.agent)
+                                asker=runner.agent, quiet=runner.public)
     except asks.AskError as exc:
         raise HTTPException(422, str(exc)) from None
     done = await asks.wait_answer(a, body.wait)

@@ -44,6 +44,7 @@ from fastapi import HTTPException
 
 from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck import context_packs, tenant_profile
+from captain_claw.flight_deck.auth import is_public_guest
 from captain_claw.logging import get_logger
 
 log = get_logger(__name__)
@@ -312,7 +313,8 @@ async def call_agent(db, user: dict, rec, method: str, path: str, *, lane: str =
     owner_name = await tenant_profile.owner_name(db, rec.owner)
     payload = sharing.speaker_payload(
         speaker_id=uid, name=speaker_display_name(user), owner=rec.owner,
-        owner_name=owner_name, ref=rec.ref, lane=lane, conn="http-" + secrets.token_hex(8))
+        owner_name=owner_name, ref=rec.ref, lane=lane, conn="http-" + secrets.token_hex(8),
+        kind=sharing.SPEAKER_KIND_PUBLIC if is_public_guest(user) else "")
     payload.update({"aud": HTTP_ASSERTION_AUD, "m": method, "p": path})
     header = sharing.sign_speaker_assertion(rec.web_auth, payload)
     expected_ack = sharing.speaker_ack_for(header)

@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react'
-import { X, Users, Trash2, Loader2, Check, Search, Eye, Pencil } from 'lucide-react'
+import { X, Users, Trash2, Loader2, Check, Search, Eye, Pencil, Globe } from 'lucide-react'
 import {
   listShareUsers,
   listResourceShares,
@@ -12,6 +12,9 @@ import {
   type ResourceShare,
 } from '../../services/shares'
 import { ownerGoogleBadgeTitle } from '../../utils/sharedAgent'
+import { useAuthStore } from '../../stores/authStore'
+import { useSharedAgentStore } from '../../stores/sharedAgentStore'
+import { PublicPanel } from '../publicAgents/PublicPanel'
 import { SwitchTrack } from './SwitchTrack'
 
 /** What turning "Everyone on this deck" off does, before it is done. */
@@ -45,6 +48,16 @@ export function ShareModal({ resourceType, resourceId, resourceName, allowEdit =
   const [everyone, setEveryone] = useState(false)
   const [everyoneBusy, setEveryoneBusy] = useState(false)
   const [showPeople, setShowPeople] = useState(false)
+  // Agents, on a deck with public agents: an admin's agent can instead have
+  // a page of its own (Public). Team XOR public: while it is public, the
+  // Team side says so and adds nobody.
+  const isAgent = resourceType === 'agent'
+  const publicOffered = useSharedAgentStore((s) => s.publicAgents)
+  const isAdmin = useAuthStore((s) => s.user?.role === 'admin')
+  const canPublic = isAgent && publicOffered && isAdmin
+  const isPublic = useSharedAgentStore((s) => isAgent && !!s.mine[resourceId]?.public)
+  const [side, setSide] = useState<'team' | 'public'>(() => (canPublic && isPublic ? 'public' : 'team'))
+  const onPublic = canPublic && side === 'public'
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -67,6 +80,8 @@ export function ShareModal({ resourceType, resourceId, resourceName, allowEdit =
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
+      // A dialog or menu of the Public side is open: Escape is its.
+      if (document.querySelector('[data-share-layer]')) return
       e.stopImmediatePropagation()
       e.preventDefault()
       onClose()
@@ -128,8 +143,10 @@ export function ShareModal({ resourceType, resourceId, resourceName, allowEdit =
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
       <div
-        // A long note (an agent's owner note runs to several paragraphs) needs room to be read.
-        className={`flex max-h-[85vh] w-full ${note ? 'max-w-2xl' : 'max-w-md'} flex-col overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900 shadow-2xl`}
+        // A long note (an agent's owner note runs to several paragraphs) needs room to be read;
+        // the Public side, room for its codes and a live preview of the page.
+        className={`flex w-full flex-col overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900 shadow-2xl transition-[max-width] ${
+          onPublic ? 'h-[92vh] max-w-5xl' : `max-h-[85vh] ${note ? 'max-w-2xl' : 'max-w-md'}`}`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -139,11 +156,52 @@ export function ShareModal({ resourceType, resourceId, resourceName, allowEdit =
             <div className="text-sm font-semibold text-zinc-100">Share</div>
             <div className="truncate text-xs text-zinc-500">{resourceName}</div>
           </div>
+          {canPublic && (
+            <div role="tablist" aria-label="Who it’s for" className="flex shrink-0 rounded-lg border border-zinc-800 bg-zinc-950/60 p-0.5 text-xs">
+              {([['team', 'Team', Users], ['public', 'Public', Globe]] as const).map(([value, label, Icon]) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="tab"
+                  aria-selected={side === value}
+                  onClick={() => setSide(value)}
+                  className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors ${
+                    side === value ? 'bg-zinc-800 text-zinc-100 shadow-sm' : 'text-zinc-500 hover:text-zinc-200'}`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {label}
+                  {value === 'public' && isPublic && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-label="(live)" />}
+                </button>
+              ))}
+            </div>
+          )}
           <button onClick={onClose} aria-label="Close" title="Close" className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300">
             <X className="h-4 w-4" />
           </button>
         </div>
 
+        {onPublic ? (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <PublicPanel agentRef={resourceId} />
+          </div>
+        ) : isAgent && isPublic ? (
+          <div className="p-5">
+            <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-4">
+              <div className="flex items-center gap-2 text-sm font-medium text-zinc-100">
+                <Globe className="h-4 w-4 text-sky-600 dark:text-sky-400" /> It has a public page
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
+                An agent is shared either with people on this deck or through its public page, not both. To share it here, make it private first{canPublic ? ' (Public → Settings).' : '.'}
+              </p>
+              {canPublic && (
+                <button type="button" onClick={() => setSide('public')}
+                  className="mt-3 rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800">
+                  Open its public page settings
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (<>
         {note && (
           // Capped, so the people below keep room on a short screen.
           <div className="max-h-[50vh] shrink-0 overflow-y-auto whitespace-pre-line border-b border-amber-500/25 bg-amber-500/10 px-5 py-3 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
@@ -310,6 +368,7 @@ export function ShareModal({ resourceType, resourceId, resourceName, allowEdit =
             )}
           </div>
         </div>
+        </>)}
       </div>
     </div>
   )

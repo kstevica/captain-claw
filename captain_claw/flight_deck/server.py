@@ -2510,6 +2510,14 @@ app.include_router(captain_swarm_router)
 app.include_router(system_router)
 app.include_router(deck_update_router)
 app.include_router(share_router)
+# Public agents (docs/public-agents-plan.md): the owner's API, the visitor's
+# API and socket under /fd/public/a/, and the visitor's page at /a/<slug>.
+# Before spa_catch_all.
+from captain_claw.flight_deck import public_agent_routes  # noqa: E402
+
+app.include_router(public_agent_routes.owner_router)
+app.include_router(public_agent_routes.visitor_router)
+app.include_router(public_agent_routes.page_router)
 # Public file links: owner API (port-addressed → the ownership guard above
 # covers it) + the account-free /s/{token} viewer. Before spa_catch_all.
 public_file_shares.configure(
@@ -4814,6 +4822,9 @@ async def _forget_shared_agent(agent_ref: str, owner_id: str) -> None:
 
             await get_db().delete_shares_for_resource(
                 agent_sharing.AGENT_RESOURCE, agent_ref, owner_id)
+            # Its public page, if it had one: off, every code revoked
+            # (public_agents; the guests stay for what they made).
+            await get_db().unpublish_agent(agent_ref)
     except Exception as exc:
         log.warning("Could not drop a removed agent's shares", error=str(exc))
     try:

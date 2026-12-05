@@ -101,6 +101,38 @@ def decode_access_token(token: str) -> dict:
     return payload
 
 
+# ── Public-agent guest tokens (public_agents.py) ─────────────────────
+# A visitor holding a public agent's code gets a token of its own type: every
+# route that takes a deck session (decode_access_token: type "access") refuses
+# it, and the public routes take nothing else. It names the guest, the agent,
+# the code and the page, so a token for one public agent opens no other.
+
+PUBLIC_TOKEN_TTL = timedelta(minutes=15)
+
+
+def create_public_token(guest_id: str, agent_ref: str, code_id: str, slug: str) -> str:
+    now = datetime.now(timezone.utc)
+    payload = {"sub": guest_id, "type": "public", "ref": agent_ref, "cid": code_id,
+               "slug": slug, "iat": now, "exp": now + PUBLIC_TOKEN_TTL}
+    return jwt.encode(payload, get_jwt_secret(), algorithm=ALGORITHM)
+
+
+def decode_public_token(token: str) -> dict | None:
+    """A guest token's claims, or None (invalid, expired or another type)."""
+    if not isinstance(token, str) or not token:
+        return None
+    try:
+        payload = jwt.decode(token, get_jwt_secret(), algorithms=[ALGORITHM])
+    except jwt.InvalidTokenError:
+        return None
+    if payload.get("type") != "public":
+        return None
+    if not all(isinstance(payload.get(k), str) and payload.get(k)
+               for k in ("sub", "ref", "cid", "slug")):
+        return None
+    return payload
+
+
 # ── OAuth 2.1 / MCP tokens ───────────────────────────────────────────
 # Same HS256 secret as the session JWT, but a distinct ``type`` so an
 # mcp-purpose token can never be replayed as a dashboard session (and vice
@@ -170,10 +202,28 @@ def get_db() -> FlightDeckDB:
     return _db
 
 
+def is_public_guest(user: dict | None) -> bool:
+    """A public agent's guest (public_agents.py): the users row behind one
+    code. Never a person on the deck: no deck session, key or act-as names it."""
+    if not user:
+        return False
+    meta = user.get("metadata")
+    if isinstance(meta, str):
+        try:
+            import json
+
+            meta = json.loads(meta or "{}")
+        except ValueError:
+            return False
+    return isinstance(meta, dict) and isinstance(meta.get("public"), dict)
+
+
 def _person(user: dict | None) -> dict | None:
-    """*user*, or None for a served agent's user (serving_deck.py): they never
-    sign in, so no token, key or session names them."""
-    return None if serving_deck.is_serving_user(user) else user
+    """*user*, or None for a served agent's user (serving_deck.py) or a public
+    agent's guest: they never sign in, so no token, key or session names them."""
+    if serving_deck.is_serving_user(user) or is_public_guest(user):
+        return None
+    return user
 
 
 def _fd_auth_enabled() -> bool:
@@ -285,9 +335,10 @@ async def act_as_target(request: Request, user: dict | None) -> dict | None:
     target_user = await db.get_user_by_id(target)
     if not target_user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    if serving_deck.is_serving_user(target_user):
+    if serving_deck.is_serving_user(target_user) or is_public_guest(target_user):
         # A served agent's user (serving_deck.py) is a stranger's account: an
         # admin manages their process through the serving API, never as them.
+        # A public agent's guest (public_agents.py) is nobody to act for either.
         audit.warning("act-as refused: %s is a served agent's user (%s %s)",
                       target_user["id"], request.method, request.url.path)
         raise HTTPException(

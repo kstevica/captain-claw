@@ -19,7 +19,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from captain_claw.flight_deck import agent_share_all, agent_sharing, speaker_grants
-from captain_claw.flight_deck.auth import get_current_user, get_db
+from captain_claw.flight_deck.auth import get_current_user, get_db, is_public_guest
+from captain_claw.flight_deck.db import AgentIsPublic
 from captain_claw.logging import get_logger
 
 log = get_logger(__name__)
@@ -28,6 +29,10 @@ router = APIRouter(prefix="/fd/shares", tags=["shares"])
 
 VALID_TYPES = {"archetype", "code", "basna", "council", "vfs", "external_tool"}
 VALID_PERMS = {"view", "edit"}
+# An agent is shared with deck users or public (public_agents), never both.
+PUBLIC_AGENT_DETAIL = ("This agent is public. Turn its public page off before sharing it "
+                       "with people on this deck.")
+GUEST_DETAIL = "A public agent's codes are managed on its Public tab"
 
 
 def _valid_types() -> set[str]:
@@ -106,6 +111,8 @@ async def list_resource_shares(
               if is_agent else set())
     rows = []
     for s in shares:
+        if is_agent and s.get("via_public"):
+            continue  # a public agent's guests are its codes (public_agent_routes)
         row = {
             "grantee_id": s["grantee_id"],
             "grantee_email": s.get("grantee_email", ""),
@@ -178,16 +185,20 @@ async def create_resource_share(body: ShareCreate, user: dict = Depends(get_curr
     if body.grantee_id == user["id"]:
         raise HTTPException(400, "Cannot share with yourself")
     db = get_db()
-    if not await db.get_user_by_id(body.grantee_id):
+    grantee = await db.get_user_by_id(body.grantee_id)
+    if not grantee or is_public_guest(grantee):
         raise HTTPException(404, "User not found")
     rec = None
     if is_agent:
         rec = await _own_shareable_agent(db, user["id"], body.resource_id)
     elif not await owns_resource(db, user["id"], body.resource_type, body.resource_id):
         raise HTTPException(404, "Resource not found or not yours")
-    share = await db.create_share(
-        body.resource_type, body.resource_id, user["id"], body.grantee_id, perm
-    )
+    try:
+        share = await db.create_share(
+            body.resource_type, body.resource_id, user["id"], body.grantee_id, perm
+        )
+    except AgentIsPublic:
+        raise HTTPException(409, PUBLIC_AGENT_DETAIL) from None
     if is_agent:
         # PR D: the agent's members file names its current members.
         try:
@@ -276,6 +287,26 @@ async def _revoke_agent_members(ref: str, member_ids: list[str], reason: str) ->
             log.warning("Could not close a member's shared-agent sockets", error=type(exc).__name__)
 
 
+async def stop_sharing_agent(db, user: dict, ref: str, name: str) -> int:
+    """Take one of ``user``'s agents back from everyone on this deck who has
+    it: "share with everyone" off, then each person added by hand (never a
+    public agent's guests). Each is told, as when they are removed one by
+    one. Returns how many lost it."""
+    owner = str(user["id"])
+    removed = list(await db.stop_sharing_agent_with_everyone(ref, owner))
+    for row in await db.list_agent_members(ref, owner):
+        grantee = str(row.get("grantee_id") or "")
+        if not grantee or row.get("via_public") or grantee in removed:
+            continue
+        if await db.delete_share(agent_sharing.AGENT_RESOURCE, ref, owner, grantee):
+            removed.append(grantee)
+    await _revoke_agent_members(ref, removed, "Access removed")
+    await agent_share_all.notify(
+        db, removed, f"{agent_share_all.sharer_name(user)} stopped sharing “{name}” with you",
+        name, ref)
+    return len(removed)
+
+
 class EveryoneBody(BaseModel):
     resource_type: str
     resource_id: str
@@ -308,7 +339,10 @@ async def share_with_everyone(body: EveryoneBody, user: dict = Depends(get_curre
             rec.name, ref)
         return {"ok": True, "everyone": False, "removed": len(removed)}
     rec = await _own_shareable_agent(db, owner, ref)
-    added = await db.share_agent_with_everyone(ref, owner)
+    try:
+        added = await db.share_agent_with_everyone(ref, owner)
+    except AgentIsPublic:
+        raise HTTPException(409, PUBLIC_AGENT_DETAIL) from None
     # PR D: the agent's members file names its current members; once for all.
     await agent_share_all.refresh_members(db, ref)
     await agent_share_all.notify(
@@ -326,6 +360,9 @@ async def delete_resource_share(
 ):
     """Revoke a grant I made (owner side)."""
     db = get_db()
+    if resource_type == agent_sharing.AGENT_RESOURCE and is_public_guest(
+            await db.get_user_by_id(grantee_id)):
+        raise HTTPException(400, GUEST_DETAIL)
     ok = await db.delete_share(resource_type, resource_id, user["id"], grantee_id)
     if ok and resource_type == agent_sharing.AGENT_RESOURCE:
         await _revoke_agent_member(resource_id, grantee_id, "Access removed")

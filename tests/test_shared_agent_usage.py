@@ -1255,6 +1255,35 @@ async def test_no_roster_block_off_owner_instances(isolated, members_file, tmp_p
     assert TOOL not in prompt
 
 
+VISITORS_FILE = "## Your public page\nVISITORS-MARKER: a public page with 2 active access codes."
+
+
+@pytest.mark.parametrize("kind", ["owner", "speaker", "public", "hidden", "scope", "public_run"])
+async def test_the_public_page_note_is_for_owner_instances_only(isolated, tmp_path, kind, monkeypatch):
+    import captain_claw.tenant_context as tc
+
+    (isolated.cfg_dir / tc.PUBLIC_VISITORS_FILENAME).write_text(VISITORS_FILE)
+    agent = await make_agent(isolated.sm, tmp_path)
+    if kind == "scope":
+        monkeypatch.setenv("CLAW_VFS_SCOPE", "being-x")
+    elif kind == "public_run":
+        monkeypatch.setattr(get_config().web, "public_run", "chat")
+    elif kind == "speaker":
+        agent._speaker_scoped = True
+        agent._speaker_principal = ANA_P
+        agent._speaker_profile = ("", "")
+    elif kind == "public":
+        agent._public_scoped = True
+    elif kind == "hidden":
+        agent._tenant_hidden = True
+    prompt = agent._build_system_prompt()
+    assert ("VISITORS-MARKER" in prompt) is (kind == "owner")
+    if kind == "owner":
+        assert prompt.index("VISITORS-MARKER") < prompt.index(SPLIT)
+    # Its own file: it never lists the members tool.
+    assert TOOL not in agent.tools.list_tools()
+
+
 async def test_no_file_no_block(isolated, tmp_path):
     agent = await make_agent(isolated.sm, tmp_path)
     prompt = agent._build_system_prompt()

@@ -4209,11 +4209,15 @@ class AgentContextMixin:
                     base_prompt = insert_tenant_block(base_prompt, _shared)
                 # PR D: who this agent is shared with — owner instances only.
                 from captain_claw.shared_usage import usage_instance_allowed
-                from captain_claw.tenant_context import load_shared_members
+                from captain_claw.tenant_context import load_public_visitors, load_shared_members
                 if usage_instance_allowed(self):
                     _members_block = load_shared_members()
                     if _members_block:
                         base_prompt = insert_tenant_block(base_prompt, _members_block)
+                    # Its public page, when it has one — owner instances only too.
+                    _visitors_block = load_public_visitors()
+                    if _visitors_block:
+                        base_prompt = insert_tenant_block(base_prompt, _visitors_block)
             except Exception:
                 pass
 

@@ -321,3 +321,34 @@ def test_http_assertion_is_single_use():
 def test_the_a1_vector_still_verifies_after_pr_c():
     assert verify_assertion(HEADER, WEB_AUTH, now=NOW).speaker_id == "u-member"
     assert speaker_ack_for(HEADER) == ACK
+
+
+# ── Public agents: a visitor's assertion carries kind "public" ───────
+
+
+def test_a_member_has_no_kind():
+    assert verify_assertion(HEADER, WEB_AUTH, now=NOW).kind == ""
+
+
+def test_a_visitor_is_public_on_the_socket_and_on_http():
+    p = verify_assertion(sign_assertion(_payload(kind="public"), WEB_AUTH), WEB_AUTH, now=NOW)
+    assert p.kind == "public" and speaker.is_public_principal(p)
+    h = speaker.verify_http_assertion(_http_header(kind="public", nonce="99887766554433ff"),
+                                      WEB_AUTH, "GET", HTTP_PATH, now=NOW)
+    assert h.kind == "public"
+
+
+@pytest.mark.parametrize("kind", ["member", "PUBLIC", "owner", ""])
+def test_an_unknown_kind_reads_as_a_member(kind):
+    p = verify_assertion(sign_assertion(_payload(kind=kind), WEB_AUTH), WEB_AUTH, now=NOW)
+    assert p.kind == "" and not speaker.is_public_principal(p)
+
+
+def test_kind_is_signed():
+    # A kind added to a member's payload after signing breaks the signature.
+    payload_b64 = HEADER.split(".")[1]
+    body = json.loads(base64.urlsafe_b64decode(payload_b64 + "=" * (-len(payload_b64) % 4)))
+    body["kind"] = "public"
+    forged = base64.urlsafe_b64encode(json.dumps(body).encode()).rstrip(b"=").decode()
+    with pytest.raises(SpeakerAuthError, match="bad signature"):
+        verify_assertion(f"v1.{forged}.{HEADER.split('.')[2]}", WEB_AUTH, now=NOW)

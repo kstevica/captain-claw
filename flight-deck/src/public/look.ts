@@ -1,0 +1,147 @@
+// The page's look: light, dark or the device's own, and the owner's accent.
+//
+// The owner picks a default (page.theme); a visitor may choose otherwise,
+// kept on this device for this page. The resolved theme is written to
+// <html data-theme>, the accent to --pub-accent (with a readable ink for
+// text on it), and the browser's bar colour follows the background.
+
+import { create } from 'zustand'
+import { PREVIEW, SLUG, manifestUrl, type PageView, type Theme } from './api'
+
+const KEY = `pub.${SLUG}.theme`
+const HEX = /^#[0-9a-f]{6}$/i
+const DEFAULT_ACCENT = '#8b5cf6'
+const BAR = { light: '#fafaf9', dark: '#0b0b0c' }
+
+function readChoice(): Theme | null {
+  try {
+    const v = localStorage.getItem(KEY)
+    return v === 'auto' || v === 'light' || v === 'dark' ? v : null
+  } catch {
+    return null
+  }
+}
+
+interface Look {
+  /** The visitor's own choice on this device, or null (the owner's default). */
+  choice: Theme | null
+  /** The owner's default. */
+  owner: Theme
+  resolved: 'light' | 'dark'
+}
+
+const darkQuery = typeof window !== 'undefined' && window.matchMedia
+  ? window.matchMedia('(prefers-color-scheme: dark)')
+  : null
+
+export const useLook = create<Look>(() => ({ choice: readChoice(), owner: 'auto', resolved: 'light' }))
+
+function resolve(theme: Theme): 'light' | 'dark' {
+  if (theme === 'auto') return darkQuery?.matches ? 'dark' : 'light'
+  return theme
+}
+
+function apply(): void {
+  const { choice, owner } = useLook.getState()
+  const resolved = resolve(choice ?? owner)
+  document.documentElement.dataset.theme = resolved
+  setMeta('theme-color', BAR[resolved])
+  if (useLook.getState().resolved !== resolved) useLook.setState({ resolved })
+}
+
+export function setThemeChoice(choice: Theme): void {
+  try { localStorage.setItem(KEY, choice) } catch { /* private mode */ }
+  useLook.setState({ choice })
+  apply()
+}
+
+/** The effective choice shown in the switcher. */
+export function themeChoice(): Theme {
+  const { choice, owner } = useLook.getState()
+  return choice ?? owner
+}
+
+// ── Accent ──
+
+function channel(v: number): number {
+  const c = v / 255
+  return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+}
+
+function luminance(hex: string): number {
+  const n = parseInt(hex.slice(1), 16)
+  return 0.2126 * channel((n >> 16) & 255) + 0.7152 * channel((n >> 8) & 255) + 0.0722 * channel(n & 255)
+}
+
+function mixBlack(hex: string, amount: number): string {
+  const n = parseInt(hex.slice(1), 16)
+  const f = (v: number) => Math.round(v * (1 - amount)).toString(16).padStart(2, '0')
+  return `#${f((n >> 16) & 255)}${f((n >> 8) & 255)}${f(n & 255)}`
+}
+
+/** The accent as buttons wear it, and the ink on it: white text wherever a
+ *  slightly deeper shade of the owner's colour reads well (4.5:1), else
+ *  near-black on the colour as chosen (a yellow, a light green). */
+export function accentFill(hex: string): { fill: string; ink: string } {
+  for (let amount = 0; amount <= 0.3001; amount += 0.03) {
+    const fill = amount ? mixBlack(hex, amount) : hex
+    if (1.05 / (luminance(fill) + 0.05) >= 4.5) return { fill, ink: '#ffffff' }
+  }
+  return { fill: hex, ink: '#111114' }
+}
+
+export function accentOf(page: { accent?: string } | null): string {
+  const a = page?.accent || ''
+  return HEX.test(a) ? a.toLowerCase() : DEFAULT_ACCENT
+}
+
+/** Another agent's colours, for its avatar on this page. */
+export function accentStyle(accent: string): Record<string, string> {
+  const { fill, ink } = accentFill(accentOf({ accent }))
+  return { '--pub-accent': fill, '--pub-accent-ink': ink }
+}
+
+function setMeta(name: string, content: string): void {
+  let el = document.querySelector<HTMLMetaElement>(`meta[name="${name}"]`)
+  if (!el) {
+    el = document.createElement('meta')
+    el.name = name
+    document.head.appendChild(el)
+  }
+  el.content = content
+}
+
+let manifestAdded = false
+
+/** The page's accent, theme default, title and install manifest. */
+export function applyPage(page: PageView | null): void {
+  const root = document.documentElement
+  const { fill, ink } = accentFill(accentOf(page))
+  root.style.setProperty('--pub-accent', fill)
+  root.style.setProperty('--pub-accent-ink', ink)
+  useLook.setState({ owner: page?.theme === 'light' || page?.theme === 'dark' ? page.theme : 'auto' })
+  apply()
+  if (page?.title) {
+    document.title = page.title
+    setMeta('apple-mobile-web-app-title', page.title)
+  }
+  if (page && page.status !== 'gone' && !manifestAdded && !PREVIEW) {
+    manifestAdded = true
+    const link = document.createElement('link')
+    link.rel = 'manifest'
+    link.href = manifestUrl()
+    document.head.appendChild(link)
+    setMeta('mobile-web-app-capable', 'yes')
+  }
+}
+
+/** The preview's theme, as the owner flips it (never kept). */
+export function previewTheme(choice: Theme | null): void {
+  useLook.setState({ choice })
+  apply()
+}
+
+export function initLook(): void {
+  apply()
+  darkQuery?.addEventListener?.('change', apply)
+}

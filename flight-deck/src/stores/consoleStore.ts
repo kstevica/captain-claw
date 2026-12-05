@@ -17,8 +17,10 @@ import { isManagedProcess } from '../utils/managedAgents'
 export type ConsolePage = 'overview' | 'models' | 'archetypes' | 'connections' | 'network' | 'users' | 'activity' | 'usage' | 'audit' | 'updates' | 'settings'
   // A serving deck's own (serving_lessons.py, serving_releases.py).
   | 'lessons' | 'releases'
+  // A deck with public agents (FD_PUBLIC_AGENTS).
+  | 'public'
 
-export const CONSOLE_PAGES: ConsolePage[] = ['overview', 'models', 'archetypes', 'connections', 'network', 'users', 'activity', 'usage', 'audit', 'updates', 'settings', 'lessons', 'releases']
+export const CONSOLE_PAGES: ConsolePage[] = ['overview', 'models', 'archetypes', 'connections', 'network', 'users', 'activity', 'usage', 'audit', 'updates', 'settings', 'lessons', 'releases', 'public']
 
 export const CONSOLE_PATH = '/console'
 

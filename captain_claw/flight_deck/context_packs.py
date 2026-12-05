@@ -84,6 +84,7 @@ SHARED_FULL_FILE = "shared_context.md"
 SHARED_COMPACT_FILE = "shared_context.compact.md"
 # PR D: the roster block (``shared_usage``) travels with the pack files.
 SHARED_MEMBERS_FILE = "shared_members.md"
+PUBLIC_VISITORS_FILE = "public_visitors.md"  # public_agents.compose_visitors_file
 SHARED_FULL_MAX = 12_000
 SHARED_COMPACT_MAX = 1_200
 PROFILE_FULL_CAPS = {"about_me": 600, "company": 800}
@@ -1125,7 +1126,7 @@ def remove_files(agent_dir: Path, runtime: str) -> None:
         from captain_claw.flight_deck import tenant_profile
 
         d = tenant_profile.context_dir(Path(agent_dir), runtime)
-        for name in (SHARED_FULL_FILE, SHARED_COMPACT_FILE, SHARED_MEMBERS_FILE):
+        for name in (SHARED_FULL_FILE, SHARED_COMPACT_FILE, SHARED_MEMBERS_FILE, PUBLIC_VISITORS_FILE):
             (d / name).unlink(missing_ok=True)
         _remove_member_files(d)
     except Exception as exc:
@@ -1201,9 +1202,10 @@ async def refresh_agent(db, ref: str, *, rec=None) -> bool:
                 return False
             try:
                 full, compact, own_blocks = await compose(db, ref, rec)
-                from captain_claw.flight_deck import shared_usage
+                from captain_claw.flight_deck import public_agents, shared_usage
 
                 members = await shared_usage.compose_members_file(db, rec)
+                visitors = await public_agents.compose_visitors_file(db, rec)
                 rec2 = await asyncio.to_thread(sharing.resolve_agent_record, ref)
                 if rec2 is None or rec2.ref != ref:
                     return False  # removed or respawned while composing: write nothing
@@ -1211,6 +1213,7 @@ async def refresh_agent(db, ref: str, *, rec=None) -> bool:
                 changed = write_files(d, full, compact)
                 changed = write_member_files(d, own_blocks) or changed
                 changed = shared_usage.write_members_file(d, members) or changed
+                changed = shared_usage.write_members_file(d, visitors, PUBLIC_VISITORS_FILE) or changed
                 return changed
             except Exception as exc:
                 remove_files(agent_dir, rec.runtime)
@@ -1362,3 +1365,9 @@ async def reconcile_loop(db, stop: asyncio.Event) -> None:
             await reconcile_round(db)
         except Exception as exc:
             log.warning("Shared-context reconcile round failed", error=type(exc).__name__)
+        try:  # deleted public codes whose agents couldn't clear the visitor yet
+            from captain_claw.flight_deck import public_agents
+
+            await public_agents.retry_purges(db)
+        except Exception as exc:
+            log.warning("Retrying public visitor removals failed", error=type(exc).__name__)

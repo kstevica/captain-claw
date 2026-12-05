@@ -1,0 +1,1123 @@
+"""Public agents: the owner's API, the visitor's API and the visitor's socket.
+
+See ``public_agents`` and docs/public-agents-plan.md.
+
+Owner (a deck admin, signed in; only admins may make their agents public):
+
+* ``GET    /fd/public-agents?ref=`` — the agent's public page, its codes
+  (each with its code, so the owner can copy it again), today's use, the
+  owner's other public agents (``others``: a code can open them too) and what
+  the page shows when the look leaves a field empty (``page``);
+* ``PUT    /fd/public-agents`` ``{ref, on?, slug?, settings?, paused?,
+  daily_message_cap?, daily_token_cap?, take_from_team?}`` — turn the page on
+  or off, pause it, change its address, look and caps. ``take_from_team``
+  with ``on``: first stop sharing it with people on this deck (one action);
+* ``POST   /fd/public-agents/codes`` ``{ref, count?, label?, messages_per_day?,
+  tokens_per_day?, expires_at?, also?}`` — new codes (each a guest), made on
+  ``ref`` and opening ``also`` (more of the owner's public agents) too;
+* ``PATCH  /fd/public-agents/codes/{id}`` ``{label?, messages_per_day?,
+  tokens_per_day?, expires_at?, active?, agents?}`` — change, revoke or
+  restore one, or set the agents it opens;
+* ``DELETE /fd/public-agents/codes/{id}`` — delete a code and its guest.
+
+Admin console (any admin, whoever owns the agent):
+
+* ``GET /fd/public-agents/all`` — every public agent: owner, codes, today;
+* ``PUT /fd/public-agents/admin`` ``{ref, paused?, on?: false}`` — pause,
+  resume or make private anyone's (its owner is told).
+
+Visitor (no account; ``/fd/public/a/{slug}``, under ``/fd/`` so the SPA
+catch-all never answers for it):
+
+* ``GET  …`` — the page: title, tagline, welcome, starters, colours, status;
+* ``POST …/redeem`` ``{code, remember?}`` — a guest token, and with
+  ``remember`` a refresh cookie scoped to this page (rate-limited);
+* ``POST …/refresh`` — a fresh guest token from the cookie;
+* ``POST …/signout`` — forget this device;
+* ``GET|PUT …/me`` — the visitor's name, today's allowance and the agents
+  their code opens (``agents``: this page's marked ``current``);
+* ``POST …/switch`` ``{to}`` — go to another agent the code opens: a session
+  cookie for that page (as this one's), then the visitor opens ``/a/{to}``;
+* ``WS   …/ws?lane=&token=`` — the chat: the member socket
+  (``agent_sharing_routes.serve_member_socket``) with the guest as member;
+* ``…/files``, ``…/files/view|download``, ``…/files/upload``, ``…/files/delete``
+  — the member file routes (``shared_workspace_routes``) for the guest.
+* ``GET …/datastore/tables``, ``…/tables/{name}/rows|export`` — the visitor's
+  own tables only (the owner's stay hidden), rows without who added them;
+* ``GET …/asks?wait&known`` / ``POST …/asks/{id}`` — the agent's questions and
+  approval cards for this visitor (``person_asks``), this page's agent only.
+
+Guest requests carry ``Authorization: Bearer <guest token>`` (``?token=`` for
+the file view/download links). A refusal's ``detail`` is ``{"code",
+"message"}``; the socket closes with ``fd_close`` first, as members' do:
+4001 signed out, 4403 revoked or expired, 4404 page gone, 4423 paused, 4503
+public agents off (and the member codes: 4409 stopped, 4429 capacity…).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import io
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, WebSocket
+from pydantic import BaseModel
+
+from captain_claw.flight_deck import agent_sharing as sharing
+from captain_claw.flight_deck import agent_sharing_routes as member_routes
+from captain_claw.flight_deck import person_asks, speaker_grants, usage_quota
+from captain_claw.flight_deck import public_agents as pa
+from captain_claw.flight_deck import shared_workspace_routes as swr
+from captain_claw.flight_deck.auth import (
+    create_public_token,
+    decode_public_token,
+    get_current_user,
+    get_db,
+    hash_token,
+)
+from captain_claw.flight_deck.db import AgentIsShared
+from captain_claw.logging import get_logger
+
+log = get_logger(__name__)
+
+owner_router = APIRouter(prefix="/fd/public-agents", tags=["public-agents"])
+visitor_router = APIRouter(prefix="/fd/public/a", tags=["public-agents-visitor"])
+page_router = APIRouter(tags=["public-agents-page"])
+
+# The visitor's page: a Vite entry of its own (flight-deck/public.html →
+# src/public/main.tsx), built into static/ beside the dashboard. It never
+# loads the dashboard's bundle. Module-level so tests can monkeypatch it.
+STATIC_DIR = Path(__file__).parent / "static"
+PUBLIC_PAGE = "public.html"
+PAGE_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
+            "media-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'none'; "
+            "form-action 'self'; frame-ancestors 'self'")
+_PAGE_HEADERS = {"Cache-Control": "no-store", "Content-Security-Policy": PAGE_CSP,
+                 "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"}
+
+COOKIE = "fd_pub"
+_WS_CLOSE = {"signed_out": 4001, "bad_code": 4001, "revoked": 4403, "expired": 4403,
+             "gone": 4404, "paused": 4423, "off": 4503}
+OFF_DETAIL = "Public agents are off on this Flight Deck"
+ADMIN_DETAIL = "Only an admin can make an agent public"
+SHARED_DETAIL = ("This agent is shared with people on this deck. Stop sharing it with them "
+                 "before you make it public.")
+SLUG_TAKEN_DETAIL = "Another public agent has that address"
+
+# Redeem: per client network, and per page for everyone together.
+REDEEM_LIMIT = (10, 60.0)
+REDEEM_HOURLY_LIMIT = (60, 3600.0)
+REDEEM_PAGE_LIMIT = (300, 60.0)
+
+
+def _limiters():
+    from captain_claw.flight_deck import auth_routes as ar
+
+    return ar
+
+
+_redeem_net = None
+_redeem_hourly = None
+_redeem_page = None
+
+
+def _rate_limit_redeem(request: Request, slug: str) -> None:
+    global _redeem_net, _redeem_hourly, _redeem_page
+    ar = _limiters()
+    if _redeem_net is None:
+        _redeem_net, _redeem_hourly, _redeem_page = (
+            ar._PairLimiter(), ar._PairLimiter(), ar._PairLimiter())
+    net = ar._client_network(ar._client_ip(request))
+    ar._rate_limit(_redeem_net, net, REDEEM_LIMIT)
+    ar._rate_limit(_redeem_hourly, net, REDEEM_HOURLY_LIMIT)
+    ar._rate_limit(_redeem_page, slug, REDEEM_PAGE_LIMIT)
+
+
+def _refusal(exc: pa.GuestRefused) -> HTTPException:
+    return HTTPException(exc.status, {"code": exc.code, "message": exc.reason})
+
+
+def _require_on() -> None:
+    if not pa.public_active():
+        raise HTTPException(404, {"code": "off", "message": OFF_DETAIL})
+
+
+# ── Owner ─────────────────────────────────────────────────────────────────
+
+
+def _require_admin(user: dict) -> None:
+    if not pa.public_active():
+        raise HTTPException(400, OFF_DETAIL)
+    if str(user.get("role") or "") != "admin":
+        raise HTTPException(403, ADMIN_DETAIL)
+
+
+async def _own_agent(user: dict, ref: str) -> sharing.AgentRecord:
+    """The caller's agent ``ref``, if it can be public; else the refusal."""
+    try:
+        sharing.parse_ref(ref)
+    except ValueError:
+        raise HTTPException(400, "Invalid agent reference") from None
+    rec = await asyncio.to_thread(sharing.resolve_agent_record, ref)
+    if rec is None or rec.owner != str(user["id"]):
+        raise HTTPException(404, "Agent not found")
+    reason = sharing.check_shareable(rec, rec.owner)
+    if reason:
+        raise HTTPException(400, reason)
+    if rec.runtime == "process":
+        sharing.ensure_process_instance_persisted(rec.slug)
+    return rec
+
+
+def _code_view(row: dict, slug: str, pages: dict[str, dict] | None = None) -> dict:
+    """One code for its owner. ``pages``: the owner's public agent rows by
+    ref, to name the agents the code opens."""
+    code = pa.open_code(row.get("code_enc") or "")
+    limits = pa.guest_limits(row)
+    agents = []
+    for ref in pa.code_refs(row):
+        page = (pages or {}).get(ref)
+        if page is None or not page.get("enabled"):
+            continue
+        agents.append({"ref": ref, "slug": page["slug"],
+                       "title": pa.load_settings(page.get("settings")).get("title") or ""})
+    return {
+        "id": row["id"],
+        "code": code,
+        "link": f"/a/{slug}#c={code}" if code else f"/a/{slug}",
+        "agents": agents,
+        "label": row.get("label") or "",
+        "name": row.get("guest_name") or "",
+        "status": "expired" if row["status"] == "active" and pa.expired(
+            row.get("expires_at") or "") else row["status"],
+        "expires_at": row.get("expires_at") or "",
+        "created_at": row.get("created_at") or "",
+        "last_seen_at": row.get("last_seen_at") or "",
+        "messages_per_day": limits["messages_per_day"],
+        "tokens_per_day": limits["tokens_per_day"],
+        "messages_today": int(row.get("messages_today") or 0),
+        "tokens_today": int(row.get("tokens_today") or 0),
+    }
+
+
+def _agent_view(row: dict | None) -> dict | None:
+    if row is None or not row.get("enabled"):
+        return None
+    return {
+        "slug": row["slug"],
+        "path": f"/a/{row['slug']}",
+        "paused": bool(row.get("paused")),
+        "settings": pa.load_settings(row.get("settings")),
+        "daily_message_cap": int(row.get("daily_message_cap") or 0),
+        "daily_token_cap": int(row.get("daily_token_cap") or 0),
+        "created_at": row.get("created_at") or "",
+    }
+
+
+async def _owner_pages(db, uid: str) -> dict[str, dict]:
+    """The owner's public agent rows (on or off), by ref."""
+    return {r["agent_ref"]: r for r in await db.list_public_agents(uid)}
+
+
+async def _other_pages(db, uid: str, ref: str) -> list[dict]:
+    """The owner's other public agents: a code can open them too."""
+    out = []
+    for row in await db.list_public_agents(uid):
+        if not row.get("enabled") or row["agent_ref"] == ref:
+            continue
+        rec = await asyncio.to_thread(sharing.resolve_agent_record, row["agent_ref"])
+        if rec is None or rec.owner != uid:
+            continue
+        title = pa.load_settings(row.get("settings")).get("title") or rec.name
+        out.append({"ref": row["agent_ref"], "slug": row["slug"], "title": title,
+                    "name": rec.name, "paused": bool(row.get("paused"))})
+    return out
+
+
+async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
+    uid = str(user["id"])
+    row = await db.get_public_agent(rec.ref)
+    if row is not None and row.get("owner_id") != uid:
+        row = None  # the agent changed hands: the old owner's page isn't theirs
+    members = [r for r in await db.list_agent_members(rec.ref, uid) if not r.get("via_public")]
+    view = _agent_view(row)
+    day = usage_quota.today()
+    codes = []
+    if row is not None:
+        pages = await _owner_pages(db, uid)
+        codes = [_code_view(c, row["slug"], pages)
+                 for c in await db.list_public_codes(rec.ref, uid, day)]
+    return {
+        "agent_ref": rec.ref,
+        "name": rec.name,
+        "runtime": rec.runtime,
+        "public": view,
+        "suggested_slug": pa.suggest_slug(rec.name),
+        "team": {"members": len(members),
+                 "everyone": await db.agent_shared_with_everyone(rec.ref, uid)},
+        "codes": codes,
+        "others": await _other_pages(db, uid, rec.ref),
+        # What the visitor's page shows where the look leaves a field empty,
+        # and the editor's bounds (pa.clean_settings).
+        "page": {"defaults": {"title": rec.name, "accent": pa.DEFAULT_ACCENT, "theme": "auto"},
+                 "disclaimer": await _page_disclaimer(rec),
+                 "files": rec.runtime == "process",
+                 "status": pa.page_status(row, rec) if view is not None else "",
+                 "limits": {**pa.SETTINGS_LIMITS, "starters": pa.MAX_STARTERS}},
+        "today": await db.public_agent_usage(rec.ref, day) if row is not None else
+        {"messages": 0, "tokens": 0},
+        "limits": {"max_codes": pa.MAX_CODES_PER_AGENT, "max_per_request": pa.MAX_CODES_PER_REQUEST,
+                   "default_messages_per_day": pa.DEFAULT_MESSAGES_PER_DAY,
+                   "default_tokens_per_day": pa.DEFAULT_TOKENS_PER_DAY},
+    }
+
+
+@owner_router.get("")
+async def get_public_agent(ref: str = Query(...), user: dict = Depends(get_current_user)) -> dict:
+    _require_admin(user)
+    rec = await _own_agent(user, ref)
+    return await _owner_state(get_db(), user, rec)
+
+
+class PublicAgentBody(BaseModel):
+    ref: str
+    on: bool | None = None
+    slug: str | None = None
+    settings: dict | None = None
+    paused: bool | None = None
+    daily_message_cap: Any = None
+    daily_token_cap: Any = None
+    # With on: stop sharing it with people on this deck first (one action).
+    take_from_team: bool = False
+
+
+async def _refresh_members(db, ref: str) -> None:
+    try:
+        from captain_claw.flight_deck import context_packs
+
+        await context_packs.refresh_agent(db, ref)
+    except Exception as exc:
+        log.warning("Could not update a public agent's member list", error=type(exc).__name__)
+
+
+async def _close_guests(ref: str, code: int, reason: str) -> None:
+    speaker_grants.revoke(ref)
+    sharing.invalidate_member_cache(ref)
+    await sharing.close_member_sockets(ref, code=code, reason=reason)
+
+
+async def _free_slug(db, wanted: str, ref: str) -> str:
+    """``wanted``, or ``wanted-2``, ``-3``… when another agent has it."""
+    base = wanted[:44].rstrip("-") or "agent"
+    for n in range(1, 100):
+        slug = base if n == 1 else f"{base}-{n}"
+        row = await db.get_public_agent_by_slug(slug)
+        if row is None or row["agent_ref"] == ref:
+            return slug
+    return f"{base}-{pa.new_session_token()[:6].lower()}"
+
+
+@owner_router.put("")
+async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_current_user)) -> dict:
+    _require_admin(user)
+    rec = await _own_agent(user, body.ref)
+    db = get_db()
+    uid = str(user["id"])
+    try:
+        settings = pa.clean_settings(body.settings) if body.settings is not None else None
+        slug = pa.clean_slug(body.slug) if body.slug is not None else None
+        msg_cap = (pa.clean_limit(body.daily_message_cap, 0)
+                   if body.daily_message_cap is not None else None)
+        tok_cap = (pa.clean_limit(body.daily_token_cap, 0)
+                   if body.daily_token_cap is not None else None)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+    row = await db.get_public_agent(rec.ref)
+    live = row is not None and row.get("enabled") and row.get("owner_id") == uid
+
+    if body.on is False:
+        if live:
+            gone = await db.unpublish_agent(rec.ref, uid)
+            await _close_guests(rec.ref, 4404, "This page isn't available")
+            await _refresh_members(db, rec.ref)  # its visitors' note goes too
+            log.info("Agent made private", agent=rec.slug, guests=len(gone))
+        return await _owner_state(db, user, rec)
+
+    if body.on is True and not live:
+        if body.take_from_team:
+            from captain_claw.flight_deck import share_routes
+
+            taken = await share_routes.stop_sharing_agent(db, user, rec.ref, rec.name)
+            if taken:
+                log.info("Agent taken back from the team to go public", agent=rec.slug,
+                         people=taken)
+        wanted = slug or (row["slug"] if row is not None and row.get("owner_id") == uid
+                          else await _free_slug(db, pa.suggest_slug(rec.name), rec.ref))
+        try:
+            await db.publish_agent(rec.ref, uid, wanted)
+        except AgentIsShared:
+            raise HTTPException(409, SHARED_DETAIL) from None
+        except ValueError:
+            raise HTTPException(409, SLUG_TAKEN_DETAIL) from None
+        log.info("Agent made public", agent=rec.slug)
+        live = True
+        slug = None  # set just now
+    elif not live:
+        raise HTTPException(409, "This agent isn't public")
+
+    current = await db.get_public_agent(rec.ref) or {}
+    fields: dict[str, Any] = {}
+    if settings is not None:
+        fields["settings"] = pa.json_dumps(pa.clean_settings(settings, base=pa.load_settings(
+            current.get("settings"))))
+    if slug is not None:
+        fields["slug"] = slug
+    if body.paused is not None:
+        fields["paused"] = int(bool(body.paused))
+    if msg_cap is not None:
+        fields["daily_message_cap"] = msg_cap
+    if tok_cap is not None:
+        fields["daily_token_cap"] = tok_cap
+    if fields:
+        try:
+            await db.update_public_agent(rec.ref, uid, **fields)
+        except ValueError:
+            raise HTTPException(409, SLUG_TAKEN_DETAIL) from None
+    if body.paused:
+        await _close_guests(rec.ref, 4423, "This agent is taking a break. Try again later.")
+    elif slug is not None and slug != current.get("slug"):
+        # A new address: tokens and cookies name the old one.
+        await _close_guests(rec.ref, 4001, "This page moved. Open the new link.")
+    await _refresh_members(db, rec.ref)  # the owner's agent's note on its page
+    return await _owner_state(db, user, rec)
+
+
+class NewCodesBody(BaseModel):
+    ref: str
+    count: Any = 1
+    label: str = ""
+    messages_per_day: Any = None
+    tokens_per_day: Any = None
+    expires_at: Any = None
+    # More of the owner's public agents the codes open (a visitor picks).
+    also: list[str] | None = None
+
+
+async def _own_public_refs(db, user: dict, refs: list[str] | None) -> list[str]:
+    """``refs``, each one of the admin's own agents that is public now;
+    HTTPException otherwise."""
+    out = []
+    for ref in list(dict.fromkeys(refs or [])):
+        if not isinstance(ref, str) or not ref:
+            raise HTTPException(400, "Invalid agent reference")
+        rec = await _own_agent(user, ref)
+        row = await db.get_public_agent(rec.ref)
+        if row is None or not row.get("enabled") or row.get("owner_id") != str(user["id"]):
+            raise HTTPException(409, f"Make {rec.name} public first")
+        out.append(rec.ref)
+    return out
+
+
+@owner_router.post("/codes")
+async def create_codes(body: NewCodesBody, user: dict = Depends(get_current_user)) -> dict:
+    _require_admin(user)
+    rec = await _own_agent(user, body.ref)
+    db = get_db()
+    uid = str(user["id"])
+    row = await db.get_public_agent(rec.ref)
+    if row is None or not row.get("enabled") or row.get("owner_id") != uid:
+        raise HTTPException(409, "Make the agent public first")
+    count = body.count
+    if isinstance(count, bool) or not isinstance(count, int) or not (
+            1 <= count <= pa.MAX_CODES_PER_REQUEST):
+        raise HTTPException(400, f"Make 1 to {pa.MAX_CODES_PER_REQUEST} codes at a time")
+    try:
+        msgs = pa.clean_limit(body.messages_per_day, pa.DEFAULT_MESSAGES_PER_DAY)
+        toks = pa.clean_limit(body.tokens_per_day, pa.DEFAULT_TOKENS_PER_DAY)
+        expires = pa.clean_expiry(body.expires_at)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    label = pa.one_line(body.label, pa.LABEL_MAX)
+    also = [r for r in await _own_public_refs(db, user, body.also) if r != rec.ref]
+    plain: dict[str, str] = {}
+    items = []
+    for i in range(count):
+        code = pa.new_code()
+        h = pa.code_hash(code)
+        plain[h] = code
+        items.append({"code_hash": h, "code_enc": pa.seal_code(code),
+                      "label": (f"{label} {i + 1}" if label else "") if count > 1 else label,
+                      "expires_at": expires, "messages_per_day": msgs, "tokens_per_day": toks})
+    try:
+        made = await db.create_public_codes(
+            rec.ref, uid, items, password_hash=await asyncio.to_thread(pa.unusable_password_hash),
+            max_codes=pa.MAX_CODES_PER_AGENT, also=also)
+    except LookupError:
+        raise HTTPException(409, "Make the agent public first") from None
+    except OverflowError:
+        raise HTTPException(400, f"An agent has at most {pa.MAX_CODES_PER_AGENT} codes") from None
+    for ref in [rec.ref, *also]:
+        await _refresh_members(db, ref)
+    log.info("Public codes made", agent=rec.slug, count=len(made), agents=1 + len(also))
+    out = []
+    for item, m in zip(items, made, strict=True):
+        code = plain[item["code_hash"]]
+        out.append({"id": m["id"], "code": code, "link": f"/a/{row['slug']}#c={code}",
+                    "label": m["label"], "status": "active", "expires_at": m["expires_at"],
+                    "created_at": m["created_at"], "messages_per_day": msgs,
+                    "tokens_per_day": toks, "agent_refs": m["agent_refs"]})
+    return {"codes": out}
+
+
+class CodePatch(BaseModel):
+    label: Any = None
+    messages_per_day: Any = None
+    tokens_per_day: Any = None
+    expires_at: Any = None
+    active: bool | None = None
+    # Every agent the code opens (at least one; the owner's public agents).
+    agents: list[str] | None = None
+    # Which agent's page the answer is for (its link); default the code's own.
+    ref: str | None = None
+
+
+async def _owned_code(db, user: dict, code_id: str) -> dict:
+    code = await db.get_public_code(code_id)
+    if code is None or code["owner_id"] != str(user["id"]):
+        raise HTTPException(404, "Code not found")
+    return code
+
+
+@owner_router.patch("/codes/{code_id}")
+async def update_code(code_id: str, body: CodePatch, user: dict = Depends(get_current_user)) -> dict:
+    _require_admin(user)
+    db = get_db()
+    uid = str(user["id"])
+    code = await _owned_code(db, user, code_id)
+    if body.agents is not None:
+        refs = await _own_public_refs(db, user, body.agents)
+        if not refs:
+            raise HTTPException(400, "A code opens at least one agent")
+        try:
+            changed = await db.set_public_code_agents(code_id, uid, refs)
+        except LookupError:
+            raise HTTPException(409, "Make the agent public first") from None
+        if changed is None:
+            raise HTTPException(404, "Code not found")
+        for ref in changed["removed"]:
+            await member_routes_revoke(ref, changed["user_id"], "This code no longer opens this agent")
+        for ref in changed["added"]:
+            sharing.invalidate_member_cache(ref, changed["user_id"])
+            await _refresh_members(db, ref)
+        code = await _owned_code(db, user, code_id)
+    try:
+        msgs = pa.clean_limit(body.messages_per_day, 0) if body.messages_per_day is not None else None
+        toks = pa.clean_limit(body.tokens_per_day, 0) if body.tokens_per_day is not None else None
+        expires = pa.clean_expiry(body.expires_at) if body.expires_at is not None else None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    label = pa.one_line(body.label, pa.LABEL_MAX) if body.label is not None else None
+    await db.update_public_code(code_id, uid, label=label, expires_at=expires,
+                                messages_per_day=msgs, tokens_per_day=toks)
+    refs = pa.code_refs(code)
+    if body.active is False:
+        guest = await db.revoke_public_code(code_id, uid)
+        if guest:
+            for ref in refs:
+                await member_routes_revoke(ref, guest, "This code no longer works")
+            log.info("Public code revoked", code=code_id)
+    elif body.active is True and code["status"] != "active":
+        if not await db.restore_public_code(code_id, uid):
+            raise HTTPException(409, "Make the agent public first")
+        for ref in refs:
+            sharing.invalidate_member_cache(ref, code["user_id"])
+            await _refresh_members(db, ref)
+    # The answer as the page it was asked from lists it: that agent's link.
+    pages = await _owner_pages(db, uid)
+    ref = body.ref if body.ref in refs else (code["agent_ref"] if code["agent_ref"] in refs else
+                                             (refs[0] if refs else code["agent_ref"]))
+    row = pages.get(ref)
+    fresh = next((c for c in await db.list_public_codes(ref, uid, usage_quota.today())
+                  if c["id"] == code_id), None)
+    if fresh is None or row is None:
+        raise HTTPException(404, "Code not found")
+    return _code_view(fresh, row["slug"], pages)
+
+
+async def member_routes_revoke(ref: str, guest_id: str, reason: str) -> None:
+    """A guest lost access: caches, grants, sockets, the agent's member list
+    (share_routes' revocation, as for a member)."""
+    from captain_claw.flight_deck import share_routes
+
+    await share_routes._revoke_agent_members(ref, [guest_id], reason)
+
+
+@owner_router.delete("/codes/{code_id}")
+async def delete_code(code_id: str, user: dict = Depends(get_current_user)) -> dict:
+    _require_admin(user)
+    db = get_db()
+    code = await _owned_code(db, user, code_id)
+    visitor = await db.get_user_by_id(str(code["user_id"])) or {}
+    guest = await db.delete_public_code(code_id, str(user["id"]))
+    if guest:
+        refs = pa.code_refs(code)
+        for ref in refs:
+            await member_routes_revoke(ref, guest, "This code no longer works")
+        # Their conversations, files and tables go with them (revoking keeps them).
+        later = await pa.purge_guest(db, refs, guest, pa.guest_display_name(visitor))
+        log.info("Public code deleted", code=code_id, agents_to_clear_later=len(later))
+    return {"ok": bool(guest)}
+
+
+@owner_router.get("/codes/export")
+async def export_codes(request: Request, ref: str = Query(...),
+                       user: dict = Depends(get_current_user)) -> Response:
+    """The agent's active codes as CSV: label, code, link."""
+    _require_admin(user)
+    rec = await _own_agent(user, ref)
+    db = get_db()
+    row = await db.get_public_agent(rec.ref)
+    if row is None or not row.get("enabled"):
+        raise HTTPException(409, "This agent isn't public")
+    base = str(request.base_url).rstrip("/")
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["label", "code", "link", "expires_at"])
+    for c in await db.list_public_codes(rec.ref, str(user["id"]), usage_quota.today()):
+        view = _code_view(c, row["slug"])
+        if view["status"] != "active" or not view["code"]:
+            continue
+        writer.writerow([_csv_safe(view["label"]), view["code"], base + view["link"],
+                         view["expires_at"]])
+    return Response(out.getvalue(), media_type="text/csv", headers={
+        "Content-Disposition": f'attachment; filename="{row["slug"]}-codes.csv"',
+        "Cache-Control": "no-store"})
+
+
+# ── Admin console ─────────────────────────────────────────────────────────
+
+
+async def _console_rows(db, uid: str) -> list[dict]:
+    day = usage_quota.today()
+    owners: dict[str, dict] = {}
+    out = []
+    for row in await db.list_public_agents():
+        if not row.get("enabled"):
+            continue
+        ref = row["agent_ref"]
+        rec = await asyncio.to_thread(sharing.resolve_agent_record, ref)
+        oid = str(row["owner_id"])
+        if oid not in owners:
+            owners[oid] = await db.get_user_by_id(oid) or {}
+        owner = owners[oid]
+        try:
+            name = rec.name if rec is not None else sharing.parse_ref(ref)[1]
+        except ValueError:
+            name = ref
+        settings = pa.load_settings(row.get("settings"))
+        out.append({
+            "ref": ref,
+            "name": name,
+            "runtime": rec.runtime if rec is not None else "",
+            "title": settings.get("title") or name,
+            "accent": settings.get("accent") or pa.DEFAULT_ACCENT,
+            "slug": row["slug"],
+            "path": f"/a/{row['slug']}",
+            "status": pa.page_status(row, rec),
+            "paused": bool(row.get("paused")),
+            "owner": {"id": oid, "name": owner.get("display_name") or "",
+                      "email": owner.get("email") or ""},
+            "mine": oid == uid,
+            "codes": await db.count_public_codes(ref),
+            "today": await db.public_agent_usage(ref, day),
+            "daily_message_cap": int(row.get("daily_message_cap") or 0),
+            "daily_token_cap": int(row.get("daily_token_cap") or 0),
+            "created_at": row.get("created_at") or "",
+        })
+    return out
+
+
+@owner_router.get("/all")
+async def list_all_public_agents(user: dict = Depends(get_current_user)) -> dict:
+    """Every public agent on this deck, whoever owns it (the admin console)."""
+    _require_admin(user)
+    return {"agents": await _console_rows(get_db(), str(user["id"])),
+            "day": usage_quota.today()}
+
+
+class AdminBody(BaseModel):
+    ref: str
+    paused: bool | None = None
+    # Only False: make it private. Making an agent public is its owner's call.
+    on: bool | None = None
+
+
+@owner_router.put("/admin")
+async def admin_public_agent(body: AdminBody, user: dict = Depends(get_current_user)) -> dict:
+    """Pause, resume or make private any public agent (the admin console).
+    Its owner gets a bell when it was someone else."""
+    _require_admin(user)
+    db = get_db()
+    row = await db.get_public_agent(body.ref)
+    if row is None or not row.get("enabled"):
+        raise HTTPException(404, "This agent isn't public")
+    if body.on is True:
+        raise HTTPException(400, "Only its owner can make an agent public")
+    owner = str(row["owner_id"])
+    if body.on is False:
+        gone = await db.unpublish_agent(body.ref, owner)
+        await _close_guests(body.ref, 4404, "This page isn't available")
+        if gone:
+            await _refresh_members(db, body.ref)
+        what = "made private"
+    elif body.paused is not None:
+        await db.update_public_agent(body.ref, owner, paused=int(body.paused))
+        if body.paused:
+            await _close_guests(body.ref, 4423, "This agent is taking a break. Try again later.")
+        what = "paused" if body.paused else "resumed"
+    else:
+        raise HTTPException(400, "Nothing to change")
+    log.info("Public agent changed from the console", ref=body.ref, change=what)
+    if owner != str(user["id"]):
+        from captain_claw.flight_deck import agent_share_all
+
+        title = pa.load_settings(row.get("settings")).get("title") or row["slug"]
+        await agent_share_all.notify(
+            db, [owner], f"{agent_share_all.sharer_name(user)} {what} the public page “{title}”",
+            f"/a/{row['slug']}", body.ref)
+    return {"agents": await _console_rows(db, str(user["id"])), "day": usage_quota.today()}
+
+
+def _csv_safe(text: str) -> str:
+    """A cell a spreadsheet won't run as a formula."""
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+# ── Visitor ───────────────────────────────────────────────────────────────
+
+
+def _bearer(request: Request) -> str:
+    auth = request.headers.get("Authorization") or ""
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return request.query_params.get("token") or ""
+
+
+async def _guest(request: Request, slug: str):
+    """``(guest, public row, record, code)`` for the guest token on this request."""
+    _require_on()
+    claims = decode_public_token(_bearer(request))
+    if claims is None:
+        raise HTTPException(401, {"code": "signed_out", "message": "Enter your code again"})
+    try:
+        return await pa.check_guest(get_db(), claims, slug)
+    except pa.GuestRefused as exc:
+        raise _refusal(exc) from None
+
+
+def _speaking(guest: dict) -> dict:
+    """The guest as the agent sees them: the name they typed."""
+    return {**guest, "display_name": pa.guest_display_name(guest)}
+
+
+async def _me(db, guest: dict, rec: sharing.AgentRecord, code: dict) -> dict:
+    st = await usage_quota.status(db, guest, agent_owner=rec.owner)
+    return {"name": str(guest.get("display_name") or ""), "quota": usage_quota.guest_view(st),
+            "agents": await pa.code_agents(db, code, rec.ref)}
+
+
+async def _session_payload(db, guest: dict, row: dict, rec: sharing.AgentRecord,
+                           code: dict) -> dict:
+    token = create_public_token(str(guest["id"]), row["agent_ref"], code["id"], row["slug"])
+    return {"token": token, "expires_in": 15 * 60, "me": await _me(db, guest, rec, code)}
+
+
+def _set_cookie(response: Response, slug: str, value: str, *, remember: bool) -> None:
+    """The page's refresh cookie: kept SESSION_TTL with "remember me", else
+    until the browser closes (its DB session ends after SHORT_SESSION_TTL)."""
+    from captain_claw.flight_deck.auth_routes import _cookie_secure
+
+    response.set_cookie(key=COOKIE, value=value,
+                        max_age=int(pa.SESSION_TTL.total_seconds()) if remember else None,
+                        httponly=True, samesite="strict", path=f"/fd/public/a/{slug}",
+                        secure=_cookie_secure())
+
+
+def _clear_cookie(response: Response, slug: str) -> None:
+    response.delete_cookie(key=COOKIE, path=f"/fd/public/a/{slug}")
+
+
+async def _page_disclaimer(rec: sharing.AgentRecord) -> str:
+    if rec.runtime != "process":
+        return ""
+    try:
+        from captain_claw.flight_deck import server as srv
+        from captain_claw.flight_deck.archetypes import disclaimer_text
+
+        entry = srv._load_process_registry().get(rec.slug) or {}
+        return disclaimer_text(str(entry.get("disclaimer") or ""))
+    except Exception:
+        return ""
+
+
+@visitor_router.get("/{slug}")
+async def public_page(slug: str) -> dict:
+    _require_on()
+    db = get_db()
+    try:
+        row, rec = await pa.resolve_public(db, slug)
+    except pa.GuestRefused as exc:
+        if exc.code != "paused":
+            raise _refusal(exc) from None
+        row = await db.get_public_agent_by_slug(slug)
+        rec = await asyncio.to_thread(sharing.resolve_agent_record, row["agent_ref"])
+    return pa.page_view(row, rec, disclaimer=await _page_disclaimer(rec))
+
+
+@visitor_router.get("/{slug}/manifest.webmanifest")
+async def page_manifest(slug: str) -> Response:
+    """The page as an installable app (its own name, colour and start URL)."""
+    from captain_claw.flight_deck.glasses_bridge import _PNG_ICONS
+
+    view = await public_page(slug)
+    body = {
+        "name": view["title"],
+        "short_name": view["title"][:24],
+        "description": view["tagline"],
+        "start_url": f"/a/{view['slug']}",
+        "scope": f"/a/{view['slug']}",
+        "display": "standalone",
+        "background_color": "#0b0b0c" if view["theme"] == "dark" else "#fafaf9",
+        "theme_color": view["accent"],
+        "icons": _PNG_ICONS,
+    }
+    return Response(content=pa.json_dumps(body).encode("utf-8"),
+                    media_type="application/manifest+json",
+                    headers={"Cache-Control": "no-cache"})
+
+
+class RedeemBody(BaseModel):
+    code: Any = ""
+    remember: bool = True
+
+
+@visitor_router.post("/{slug}/redeem")
+async def redeem(slug: str, body: RedeemBody, request: Request, response: Response) -> dict:
+    _require_on()
+    _rate_limit_redeem(request, slug)
+    db = get_db()
+    try:
+        guest, row, rec, code = await pa.redeem(db, slug, body.code)
+    except pa.GuestRefused as exc:
+        raise _refusal(exc) from None
+    # Always a session, so the 15-minute token can be renewed; "remember me"
+    # keeps it on this device for SESSION_TTL, else until the browser closes.
+    token = pa.new_session_token()
+    await db.create_guest_session(code["id"], hash_token(token),
+                                  pa.session_expiry(remember=body.remember),
+                                  remember=body.remember)
+    _set_cookie(response, row["slug"], token, remember=body.remember)
+    await db.touch_public_code(code["id"])
+    response.headers["Cache-Control"] = "no-store"
+    return await _session_payload(db, guest, row, rec, code)
+
+
+@visitor_router.post("/{slug}/refresh")
+async def refresh(slug: str, request: Request, response: Response) -> dict:
+    _require_on()
+    response.headers["Cache-Control"] = "no-store"
+    raw = request.cookies.get(COOKIE) or ""
+    db = get_db()
+    session = await db.get_guest_session(hash_token(raw)) if raw else None
+    if session is None or pa.expired(session["expires_at"]):
+        if session is not None:
+            await db.delete_guest_session(hash_token(raw))
+        _clear_cookie(response, slug)
+        raise HTTPException(401, {"code": "signed_out", "message": "Enter your code"})
+    code = await db.get_public_code(session["code_id"])
+    try:
+        row, rec = await pa.resolve_public(db, slug)
+        guest, row, rec, code = await pa._check_code(db, code, row, rec)
+    except pa.GuestRefused as exc:
+        if exc.code in ("revoked", "expired", "signed_out"):
+            await db.delete_guest_session(hash_token(raw))
+            _clear_cookie(response, slug)
+        raise _refusal(exc) from None
+    if session.get("remember", 1):  # a browser-session cookie's session doesn't slide
+        await db.extend_guest_session(session["id"], pa.session_expiry())
+    await db.touch_public_code(code["id"])
+    return await _session_payload(db, guest, row, rec, code)
+
+
+@visitor_router.post("/{slug}/signout")
+async def signout(slug: str, request: Request, response: Response) -> dict:
+    raw = request.cookies.get(COOKIE) or ""
+    if raw:
+        await get_db().delete_guest_session(hash_token(raw))
+    _clear_cookie(response, slug)
+    return {"ok": True}
+
+
+@visitor_router.get("/{slug}/me")
+async def get_me(slug: str, request: Request) -> dict:
+    guest, _row, rec, code = await _guest(request, slug)
+    return await _me(get_db(), guest, rec, code)
+
+
+class NameBody(BaseModel):
+    name: Any = ""
+
+
+@visitor_router.put("/{slug}/me")
+async def set_me(slug: str, request: Request, body: NameBody = Body(...)) -> dict:
+    guest, _row, rec, code = await _guest(request, slug)
+    try:
+        name = pa.clean_name(body.name)
+    except ValueError as exc:
+        raise HTTPException(400, {"code": "invalid", "message": str(exc)}) from None
+    db = get_db()
+    await db.set_guest_name(str(guest["id"]), name)
+    return await _me(db, {**guest, "display_name": name}, rec, code)
+
+
+class SwitchBody(BaseModel):
+    to: Any = ""
+
+
+@visitor_router.post("/{slug}/switch")
+async def switch_agent(slug: str, request: Request, response: Response,
+                       body: SwitchBody = Body(...)) -> dict:
+    """Go to another agent the visitor's code opens: a session for that
+    page, remembered as this page's is, its cookie set for that page's path.
+    The visitor then opens ``/a/{to}`` and signs in from the cookie."""
+    guest, _row, _rec, code = await _guest(request, slug)
+    db = get_db()
+    to = body.to if isinstance(body.to, str) else ""
+    try:
+        row, rec = await pa.resolve_public(db, to)
+        guest, row, rec, code = await pa._check_code(db, code, row, rec, str(guest["id"]))
+    except pa.GuestRefused as exc:
+        if exc.code == "signed_out":  # the code doesn't open that one
+            raise HTTPException(404, {"code": "gone", "message": "This page isn't available"}) from None
+        raise _refusal(exc) from None
+    raw = request.cookies.get(COOKIE) or ""
+    here = await db.get_guest_session(hash_token(raw)) if raw else None
+    remember = bool(here.get("remember", 1)) if here is not None and here["code_id"] == code["id"] else False
+    token = pa.new_session_token()
+    await db.create_guest_session(code["id"], hash_token(token), pa.session_expiry(remember=remember),
+                                  remember=remember)
+    _set_cookie(response, row["slug"], token, remember=remember)
+    response.headers["Cache-Control"] = "no-store"
+    return {"slug": row["slug"], "path": f"/a/{row['slug']}"}
+
+
+# Files: the member routes, for the guest, on this page's agent only.
+
+
+@visitor_router.get("/{slug}/files")
+async def guest_files(slug: str, request: Request) -> dict:
+    guest, row, _rec, _code = await _guest(request, slug)
+    return await swr.list_files(ref=row["agent_ref"], user=_speaking(guest))
+
+
+@visitor_router.get("/{slug}/files/view")
+async def guest_file_view(slug: str, request: Request, file_id: str = Query("", alias="id")):
+    guest, row, _rec, _code = await _guest(request, slug)
+    return await swr.view_file(ref=row["agent_ref"], file_id=file_id, user=_speaking(guest))
+
+
+@visitor_router.get("/{slug}/files/download")
+async def guest_file_download(slug: str, request: Request, file_id: str = Query("", alias="id")):
+    guest, row, _rec, _code = await _guest(request, slug)
+    return await swr.download_file(ref=row["agent_ref"], file_id=file_id, user=_speaking(guest))
+
+
+@visitor_router.post("/{slug}/files/upload")
+async def guest_file_upload(slug: str, request: Request, lane: str = "A") -> dict:
+    guest, row, _rec, _code = await _guest(request, slug)
+    return await swr.upload_file(request, ref=row["agent_ref"], lane=lane, user=_speaking(guest))
+
+
+@visitor_router.post("/{slug}/files/delete")
+async def guest_file_delete(slug: str, request: Request, body: swr.FileIdBody) -> dict:
+    guest, row, _rec, _code = await _guest(request, slug)
+    return await swr.delete_file(body=body, ref=row["agent_ref"], user=_speaking(guest))
+
+
+# Tables: the visitor's OWN tables in the agent's datastore, read-only here
+# (the agent creates and changes them in chat). Never the owner's tables —
+# what a member may browse (an owner's reference data) can hold other people's
+# details on a page anyone with a code opens — and never a name: each row says
+# only whether the visitor added it.
+
+_TABLE_FIELDS = ("name", "columns", "row_count", "created_at", "updated_at")
+NO_TABLE_DETAIL = "No such table"
+
+
+async def _own_tables(guest: dict, row: dict) -> list[dict]:
+    tables = await swr.list_tables(ref=row["agent_ref"], user=_speaking(guest))
+    return [{k: t.get(k) for k in _TABLE_FIELDS} for t in tables
+            if isinstance(t, dict) and (t.get("created_by") or {}).get("kind") == "me"]
+
+
+async def _require_own_table(guest: dict, row: dict, name: str) -> None:
+    if not any(t["name"] == name for t in await _own_tables(guest, row)):
+        raise HTTPException(404, NO_TABLE_DETAIL)
+
+
+@visitor_router.get("/{slug}/datastore/tables")
+async def guest_tables(slug: str, request: Request) -> dict:
+    guest, row, _rec, _code = await _guest(request, slug)
+    return {"tables": await _own_tables(guest, row)}
+
+
+@visitor_router.get("/{slug}/datastore/tables/{name}/rows")
+async def guest_table_rows(slug: str, name: str, request: Request, limit: int = 50, offset: int = 0,
+                           order_by: str = "_id", order_dir: str = "asc") -> dict:
+    guest, row, _rec, _code = await _guest(request, slug)
+    await _require_own_table(guest, row, name)
+    body = await swr.table_rows(name=name, ref=row["agent_ref"], limit=limit, offset=offset,
+                                order_by=order_by, order_dir=order_dir, user=_speaking(guest))
+    rows = []
+    for r in body.get("rows") or []:
+        creator = r.get("_creator") if isinstance(r.get("_creator"), dict) else {}
+        rows.append({**{k: v for k, v in r.items() if k != "_creator"},
+                     "_mine": creator.get("kind") == "me"})
+    return {**body, "rows": rows}
+
+
+@visitor_router.get("/{slug}/datastore/tables/{name}/export")
+async def guest_table_export(slug: str, name: str, request: Request,
+                             fmt: str = Query("csv", alias="format")) -> Response:
+    guest, row, _rec, _code = await _guest(request, slug)
+    await _require_own_table(guest, row, name)
+    return await swr.table_export(name=name, ref=row["agent_ref"], fmt=fmt, user=_speaking(guest))
+
+
+
+# The agent's questions and approval cards (ask_user, approvals.py): they open
+# on the visitor's page, which long-polls them, and are answered there. Only
+# this page's agent's, never another one the code opens.
+
+
+class GuestAnswerBody(BaseModel):
+    answers: dict[str, Any] | None = None
+    declined: bool = False
+
+
+def _asked_by(rec: sharing.AgentRecord):
+    return lambda a: bool(a.asker) and a.asker == rec.slug
+
+
+@visitor_router.get("/{slug}/asks")
+async def guest_asks(slug: str, request: Request, wait: float = Query(0, ge=0, le=25),
+                     known: str = Query("", max_length=2000)) -> dict:
+    guest, _row, rec, _code = await _guest(request, slug)
+    seen = {k for k in known.split(",") if k}
+    return {"asks": await person_asks.wait_for_change(str(guest["id"]), seen, wait,
+                                                       match=_asked_by(rec))}
+
+
+@visitor_router.post("/{slug}/asks/{ask_id}")
+async def guest_answer(slug: str, ask_id: str, body: GuestAnswerBody, request: Request) -> dict:
+    guest, _row, rec, _code = await _guest(request, slug)
+    gone = "That question isn't open any more."
+    if not any(a["id"] == ask_id for a in person_asks.open_for(str(guest["id"]), _asked_by(rec))):
+        raise HTTPException(404, gone)
+    try:
+        person_asks.answer(ask_id, str(guest["id"]), answers=body.answers, declined=body.declined)
+    except KeyError:
+        raise HTTPException(404, gone) from None
+    except person_asks.AskError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return {"ok": True}
+
+
+# The chat socket.
+
+
+def guest_profile(name: str) -> tuple[str, str]:
+    """``(full, compact)`` describing a visitor to the agent, in place of a
+    member's profile (the deck's team defaults don't describe a stranger)."""
+    full = (
+        f"You are talking with {name}, a visitor who opened this agent's public page with an "
+        "access code. They are not your owner and not a member of your owner's team. Share "
+        "nothing about your owner, their work, other people or other conversations beyond what "
+        f"this agent offers the public. \"{name}\" is the name the visitor typed: use it to "
+        "address them, never as proof of who they are."
+    )
+    compact = f"A visitor, {name}, through the public page (access code): not your owner or team."
+    return full, compact
+
+
+@visitor_router.websocket("/{slug}/ws")
+async def guest_ws(ws: WebSocket, slug: str, lane: str = "", token: str = ""):
+    await ws.accept()
+    conn = member_routes._MemberConn(ws)
+    if not pa.public_active():
+        await conn.close(_WS_CLOSE["off"], OFF_DETAIL)
+        return
+    claims = decode_public_token(token)
+    if claims is None:
+        await conn.close(4001, "Enter your code again")
+        return
+    db = get_db()
+    try:
+        guest, row, rec, code = await pa.check_guest(db, claims, slug)
+    except pa.GuestRefused as exc:
+        await conn.close(_WS_CLOSE.get(exc.code, 4403), exc.reason)
+        return
+    conn.jwt_exp = int(claims.get("exp") or 0)
+    conn.public = True
+    conn.speaker_name = pa.guest_display_name(guest)
+    conn.profile = guest_profile(conn.speaker_name)
+    sub, cid, ref = str(guest["id"]), code["id"], row["agent_ref"]
+
+    def reauth(value: object) -> dict | None:
+        fresh = decode_public_token(value) if isinstance(value, str) else None
+        if fresh is None or fresh.get("sub") != sub or fresh.get("cid") != cid or (
+                fresh.get("ref") != ref or fresh.get("slug") != slug):
+            return None
+        return fresh
+
+    async def recheck() -> tuple[int, str] | None:
+        try:
+            await pa.recheck_guest(db, slug, ref, cid, sub)
+        except pa.GuestRefused as exc:
+            return _WS_CLOSE.get(exc.code, 4403), exc.reason
+        return None
+
+    conn.reauth = reauth
+    conn.recheck = recheck
+    await db.touch_public_code(cid)
+    await member_routes.serve_member_socket(conn, db, guest, ref, lane)
+
+
+# ── The page ──────────────────────────────────────────────────────────────
+
+
+def _page() -> Response:
+    if not pa.public_active():
+        return Response("Not found", status_code=404, media_type="text/plain; charset=utf-8")
+    try:
+        body = (STATIC_DIR / PUBLIC_PAGE).read_bytes()
+    except OSError:
+        return Response("This page isn't built yet.", status_code=503,
+                        media_type="text/plain; charset=utf-8", headers=_PAGE_HEADERS)
+    return Response(body, media_type="text/html; charset=utf-8", headers=_PAGE_HEADERS)
+
+
+@page_router.get("/a/{slug}")
+async def visitor_page(slug: str) -> Response:
+    # The slug is the page's to check (GET /fd/public/a/{slug}): the shell is
+    # the same for every agent, so a probe learns nothing here.
+    return _page()
+
+
+@page_router.get("/a/{slug}/")
+async def visitor_page_slash(slug: str) -> Response:
+    return _page()

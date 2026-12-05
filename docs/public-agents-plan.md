@@ -1,0 +1,463 @@
+# Public agents — plan
+
+An owner makes one of their agents **public**: anyone holding an access code can open a
+link, enter the code and chat with the agent in a clean, standalone page, with no Flight
+Deck account. Behind that page, each code is a user of the deck, and the code holder is a
+member of the agent exactly as a teammate on a shared agent is. The shared-agent system
+(A1/A2, PR B–D) does the heavy lifting. This plan adds a second way in, plus the limits a
+public door needs.
+
+Written 2026-12-05. The owner made the decisions in §9 that day. P1 (backend core) is
+done, behind `FD_PUBLIC_AGENTS=1`. P2 (the visitor app at `/a/<slug>`) is done, including
+codes that open several agents (§5.3a). P3 (the owner and admin UI) is done: the Share
+dialog's Public side, the console's Public agents page and the Public badges (§6.2, §6.3).
+P4 (depth) is done: the visitor's tables (§5.6), approval cards and questions in the visitor
+chat (§5.8), the owner's agent told about its page (§5.9) and purge on delete (§5.11).
+
+Related:
+- `agent_sharing.py`, `agent_sharing_routes.py`, `speaker_grants.py`, `shared_workspace*.py`:
+  the member path this reuses.
+- [serving-closed-agents-plan.md](serving-closed-agents-plan.md): the precedent for deck
+  users made for people who never sign in (`metadata.serving`, `_DECK_PEOPLE`,
+  `auth._person`).
+- The old public "Computer" mode (`web.public_run`) is **not** reused. It had 6-character
+  codes that could be brute-forced, revocation that didn't revoke a live cookie, no limits,
+  the full tool registry and auto-approve. It lived inside the agent's own web server; this
+  plan lives in Flight Deck.
+
+---
+
+## 1. Goal
+
+- An owner turns on **Public** for an agent, makes codes, and hands out a link (with or
+  without the code built in).
+- A visitor opens `https://<deck>/a/<slug>`, enters a code and chats. They can come back
+  later, on any device, with the same code and find their conversations.
+- **Each code is treated as an internal user:** it gets its own private conversations,
+  files, tables and quota, under the same per-member privacy members have today.
+- **An agent is either shared with deck users or public, never both.** This is enforced on
+  the server in both directions.
+- The visitor UI is fast, beautiful and works on a phone. It is a separate, lean page, not
+  the 11.7 MB dashboard bundle.
+
+## 2. Words
+
+- **Owner:** the deck user whose agent it is.
+- **Member:** a deck user an agent is shared with (what exists today).
+- **Guest:** the deck user that stands behind one code. It is never signed in and never
+  listed as a person on the deck.
+- **Visitor:** the human holding a code.
+- **Audience** of an agent: *private*, *team* (shared with users or with everyone), or
+  *public*.
+
+## 3. What exists and what this reuses
+
+A guest is a member with a different front door. Once the visitor holds a guest token, the
+existing member path runs unchanged:
+
+| Already built for members | Used for guests |
+|---|---|
+| `_serve_member`: signed `X-FD-Speaker`, ack gate, allowlisted frames, watchdog, revocation | as is |
+| Agent side: an instance and private sessions per speaker, lanes A/B/C, `/new`, replay | as is |
+| Per-member privacy in `saved/`, the datastore, insights, playbooks and topics (PR C) | as is |
+| Per-member anonymize vault (`ChatRestorer`) | as is |
+| Daily message and token allowances per user (`usage_quota`, metadata overrides) | per code, plus owner roll-up (§5.7) |
+| Member file and datastore routes (`shared_workspace_routes`) | the same handlers, behind public auth |
+| Idle agents wake when a member opens them (`agent_idle.wake`) | as is |
+| `AgentChatWS` shared mode (already reused by the lean HUD) | with a token provider for guests |
+
+What is new: the audience switch, codes, guest users, public auth, limits that protect
+whoever pays, hiding guests from the rest of the deck, and the two UIs.
+
+## 4. Shape
+
+```
+Visitor ── /a/<slug> (public.html, lean app)
+   │  POST /fd/public/a/<slug>/redeem {code}  → guest token (type "public") + refresh cookie
+   │  WS   /fd/public/a/<slug>/ws?lane&token  → _serve_member(guest, agent)  ─┐
+   │  GET  /fd/public/a/<slug>/files…          → shared_workspace handlers    │
+   ▼                                                                          ▼
+Flight Deck: public_agents + public_codes ── guest = users row ── resource_shares row ── agent
+```
+
+## 5. Design
+
+### 5.1 Audience: team XOR public
+
+- A new table `public_agents` holds one row per public agent: `agent_ref` (PK), `owner_id`,
+  `slug` (unique, the URL), `enabled`, `paused`, `settings` (JSON for the page's look, §6.2),
+  `daily_message_cap`, `daily_token_cap`, `created_at` and `updated_at`.
+- **Making an agent public is refused (409)** while it has any team member row
+  (`via_public = 0`) or "share with everyone" is on. The UI offers "Stop sharing with N
+  people and make it public" as one action: `PUT /fd/public-agents {ref, on: true,
+  take_from_team: true}` stops "share with everyone", removes each team member (each is
+  told, as a Stop sharing would), then publishes. `take_from_team` does nothing on any
+  other change.
+- **Sharing with a person or with everyone is refused (409)** while the agent is public
+  (`create_resource_share`, `share_with_everyone`).
+- Both checks run inside the same DB transaction as the write, so two tabs can't race the
+  agent into both audiences.
+- `check_shareable` rules apply unchanged: no managed workers, no unowned agents, and the
+  agent needs a token.
+
+### 5.2 Guests are users
+
+- Every code gets one `users` row:
+  - email `pub-<code id>@public.invalid` (never deliverable);
+  - an unusable random password hash;
+  - role `user`;
+  - `metadata = {"public": {"ref", "owner", "code"}, "messages_per_day": n,
+    "tokens_per_day": n}`. `rate_limiter.get_user_limits` already reads those two
+    overrides.
+- It also gets one `resource_shares` row (`agent`, `view`) with a new column
+  `via_public = 1`. Every membership check, member count and revocation then works with no
+  changes.
+- A helper `is_public_guest(user)`, next to `is_serving_user`.
+
+### 5.3 Codes
+
+- **Format:** `XXXX-XXXX-XXXX` in Crockford base32 (no I/L/O/U), 60 bits. That makes
+  guessing infeasible even before rate limits. Input ignores case, dashes and spaces.
+- **Table `public_codes`:** `id`, `agent_ref`, `owner_id`, `user_id` (the guest, unique),
+  `code_hash` (sha256, unique, used for lookup), `code_enc` (`fd_crypto`, so the owner can
+  copy it again, see §9), `label`, `status` (`active` / `revoked`), `messages_per_day`,
+  `tokens_per_day`, `expires_at`, `created_at` and `last_seen_at`.
+- Owners create codes one at a time or in bulk (up to 500), with a label or label prefix,
+  per-code daily limits and an optional expiry. They can export a CSV of codes and links.
+- **Magic link:** `https://<deck>/a/<slug>#c=XXXX-XXXX-XXXX`. The fragment never reaches
+  the server or its logs. The page redeems it and then removes it from the address bar.
+- Codes are never logged. Only the hash and the encrypted copy are stored.
+
+### 5.3a One code, several agents
+
+A code can open more than one of its owner's public agents: say an intake assistant and a
+tax desk for the same client. It is still **one guest user**, a member of each agent.
+
+- **Table `public_code_agents`** (`code_id`, `agent_ref`, `added_at`) lists the agents a
+  code opens. `public_codes.agent_ref` stays as the agent the code was made on. Existing
+  codes are backfilled with that one agent.
+- **Owner API:**
+  - `POST /fd/public-agents/codes {ref, …, also: [ref…]}` makes codes that also open the
+    other agents.
+  - `PATCH /fd/public-agents/codes/<id> {agents: [ref…]}` sets the list.
+  - Each listed agent must be public and the owner's own. Code views carry
+    `agent_refs` and `agents: [{ref, slug, title}]`.
+  - Taking an agent off a code closes the guest's sockets there ("This code no longer
+    opens this agent").
+- **Unpublishing** one agent takes it off its codes. A code that opened only that agent is
+  revoked. A code that also opens other agents keeps working there.
+- **Limits:** the code's daily limits cover all its agents together, because the guest is
+  one user. An agent's cap (§5.7, gate 3) counts the guests of every code that opens it,
+  and is checked against the agent the visitor is talking to.
+- **Visitor:**
+  - `GET/PUT /fd/public/a/<slug>/me` lists the code's agents (`agents: [{slug, title,
+    tagline, accent, status, current}]`).
+  - `POST /fd/public/a/<slug>/switch {to}` sets the other page's session cookie (path
+    `/fd/public/a/<to>/`, keeping "remember me"). The page then opens `/a/<to>`.
+  - Each agent keeps its own page, look and conversations.
+
+### 5.4 Visitor session
+
+- `POST /fd/public/a/<slug>/redeem {code}`:
+  - Rate-limited per client network (10 a minute, 100 a day) and per agent.
+  - Takes the same time whether a code is wrong or unknown.
+  - Returns a **guest token**: a JWT with `type: "public"` and claims `sub` (the guest),
+    `ref`, `cid` (the code) and `slug`, valid for 15 minutes.
+  - Sets an httpOnly, `SameSite=Strict` refresh cookie scoped to `/fd/public/a/<slug>/`,
+    stored in `public_guest_sessions`.
+  - With **Remember me**, the session lasts 30 days and slides on each refresh. Without it,
+    the cookie is a browser-session cookie and the session ends after 12 hours, with no
+    sliding.
+- `type: "public"` is refused by `decode_access_token` (which requires `"access"`), so a
+  guest token opens **no** existing Flight Deck route.
+- As a second wall, `auth._person()` returns None for guests, so even a minted access token,
+  personal access token or MCP token for a guest user opens nothing.
+- Each refresh re-checks that the code is active and not expired, and that the agent is
+  still public and not paused.
+- "Forget this code on this device" deletes that session row and clears the cookie.
+
+### 5.5 Chat socket
+
+- `WS /fd/public/a/<slug>/ws?lane=&token=` decodes the guest token, checks that its `ref`
+  is this slug's agent, and then calls **the same** `_serve_member`.
+- The auth preamble of `agent_ws_shared` moves into one function that both routes call.
+  The watchdog and `fd_auth` token rotation accept the token type that opened the socket.
+- Close codes keep today's meaning (4403 revoked, 4409 stopped, 4429 capacity…). The
+  visitor page maps them to friendly states (§6.1).
+
+### 5.6 Files and data
+
+- `/fd/public/a/<slug>/files`, `…/files/view|download`, `…/files/upload` and
+  `…/files/delete` (and later the datastore reads) mount the existing
+  `shared_workspace_routes` handlers behind a dependency that returns the guest and pins
+  `ref` to the slug's agent.
+- The agent decides who may change what, as it does for members today.
+- Upload limits and the sandboxed inline view are unchanged.
+- **Tables (P4):** `…/datastore/tables`, `…/tables/<name>/rows` and `…/export` show the
+  visitor **their own tables only**, read-only and with no creator names. The owner's tables
+  stay out of the panel because on a public page they could hold other people's details.
+  The agent can still read the owner's tables in chat, as for a member.
+- A visitor's file tools work on their `saved/` files; folders (`vfs:`) are refused with a
+  visitor-specific message.
+
+### 5.7 Limits and who pays
+
+A public link is the first way strangers can spend tokens on this deck, so each turn passes
+three gates:
+
+1. **Per code:** the guest's own daily messages and tokens, from the code. A guest is never
+   `exempt`, and the owner bringing their own keys doesn't lift a code's limits, because
+   the owner set them.
+2. **Owner:** a guest turn also counts against the **owner's** daily allowance, because the
+   owner pays (unless they run on their own keys, as today). Tokens reported for a guest
+   turn are recorded on the guest and on the owner.
+3. **Per agent:** an optional cap on all guests together per day (`daily_message_cap`,
+   `daily_token_cap`).
+
+These sit on top of what members already have: 6 sockets per member, 2 outstanding turns,
+a 100k-character message cap, one `btw` a second, and the agent-side cap of 32 live
+member instances (idle ones are evicted, least recently used first).
+
+The deck turns the feature on with `FD_PUBLIC_AGENTS=1` (it also needs `FD_AGENT_SHARING`
+and sign-in on). Only deck admins may make an agent public (§9).
+
+### 5.8 What a guest has vs. a member
+
+The same as a member: private conversations, their own `saved/` files and uploads, their
+own tables, what the agent learns from them, quotas, and deliverables.
+
+Not, because a guest has no account behind it:
+- Google;
+- deep memory;
+- their own VFS folders and context packs;
+- custom tools.
+
+The grant-aware routes check `ActingMember.public` and refuse those calls. The agent is
+told so in the prompt (§5.9).
+
+**Approval cards and questions (P4)** reach the visitor in the public chat: one long poll
+on `/fd/public/a/<slug>/asks` while the chat is open, answered with
+`POST …/asks/<id>`. A visitor only ever sees asks their own turns opened. Differences from
+a member:
+- an approval offers "Allow once", "Allow for this conversation" and "Don't allow", never
+  "Always allow here", since that would change the owner's agent for everyone;
+- the agent can't ask a visitor for a secret (`request_secret` is not among their tools,
+  and Flight Deck refuses one anyway);
+- the card is titled with the page's title, and the ask is quiet: no bell or Line item for
+  anyone else.
+
+**Learnings are read-only for visitors.** `insights` and `playbooks` keep their search and
+list actions for a visitor's turns; anything that writes is refused, so a stranger can't put
+text into what the agent tells everyone else.
+
+### 5.9 Agent side (small)
+
+- The speaker assertion gets a signed `kind: "public"`. An agent that doesn't know the field
+  still fails closed, because Flight Deck refuses the personal capabilities anyway.
+- `PUBLIC_MODE_NOTE` tells the agent it is talking with a visitor through a public link and
+  that it has no Google, deep memory or VFS. The agent drops those tools for `kind=public`.
+- Guests are never on the agent's roster (`shared_usage.roster` skips `via_public` rows), so
+  no visitor's typed name reaches the members file (`shared_members.md`), the owner's member
+  tools or another visitor (P1).
+- **The owner's agent knows about its page (P4).** `public_visitors.md`, written with the
+  shared context (`context_packs.refresh_agent`), tells the owner's own turns the page's
+  title and link, how many codes are active and used, that each visitor's conversations and
+  data are private to them, and that nothing a visitor says goes into insights, playbooks
+  or files. Only owner instances read it (`usage_instance_allowed`), never a visitor's or a
+  member's turn. It has no "today" numbers, so it changes rarely and keeps the prompt
+  cache warm; those numbers are in Flight Deck.
+
+### 5.10 Keeping guests out of the rest of the deck
+
+| Place | Change |
+|---|---|
+| `_DECK_PEOPLE`, `_join_everyone_shares` | also skip `metadata.public` |
+| `db.list_users` | excludes guests by default (`include_guests=False`); this covers about 15 callers in one place: share roster, admin users, Google and Microsoft, idle pause, user activity, deck update, shared usage |
+| `auth._person`, `act_as_target`, password login and reset (`auth_routes` 315/358) | refuse guests, the way they refuse served users |
+| Notifications, share bells, onboarding mails | never to a guest |
+| Admin console | guests appear under **Public agents** (§6.3), not under Users |
+
+A test enumerates every `list_users` / `FROM users` caller so a new one can't leak guests
+silently.
+
+### 5.11 Revoke, pause, delete
+
+- **Revoke a code:** deletes its share row, then runs the existing
+  `_revoke_agent_members` (cache, grants and live sockets, closed now). It also deletes the
+  guest's refresh sessions. The visitor sees "This code no longer works". Their data stays
+  for the owner.
+- **Delete a code:** revoke, plus delete the guest user and their data on every agent the
+  code opened (P4). Flight Deck signs `POST /api/speaker/purge` as the visitor (only a
+  `kind: "public"` principal is accepted). The agent, running as the owner, removes the
+  visitor's conversations and their pointers, their `saved/` files (stamped as theirs or in
+  their session folders, never the owner's), their tables and any instance held for them.
+  An agent that is stopped, unreachable or too old for the route goes on a pending list
+  (`fd:public-purge-pending`), retried each reconcile round for 30 days. An agent that has
+  been removed needs nothing. Visitors can't write insights, topics or playbooks, so there is
+  nothing of theirs there to remove. A Docker agent's purge clears what its own server holds.
+- **Pause the agent:** every guest socket closes, redeem and refresh are refused, and the
+  page says "Temporarily unavailable". **Unpublish** = pause + revoke all codes.
+- **The agent is removed or changes hands:** the existing watchdog and reconcile close
+  everything, and `public_agents` is disabled.
+
+### 5.12 Security checklist
+
+- 60-bit codes, rate-limited redeem, codes never logged, only hashes looked up.
+- Guest tokens are their own type and can't open any `get_current_user` route. Guest users
+  can't be acted for, signed in or reset.
+- Refresh cookies are path-scoped per agent, httpOnly and SameSite=Strict, and survive
+  nothing once a code is revoked.
+- The page is same-origin. Agent files render sandboxed (existing view route). The page
+  ships a strict CSP (no inline script, `connect-src 'self'`).
+- `/fd/public/*` stays under `/fd/`, so the SPA catch-all can't turn an API 404 into HTML
+  (the Iskra precedent).
+- Every limit in §5.7 is checked on the server. The UI only displays them.
+
+## 6. UI
+
+### 6.1 Visitor: `/a/<slug>`
+
+A third Vite entry, `public.html` → `src/public/main.tsx`, built like the HUD and served
+by a small route before the catch-all. It must never import dashboard stores. Budget: under
+300 KB gzipped on first load, with KaTeX and the file viewer loaded only when needed.
+
+- **Arrival:**
+  - The agent's avatar, name and tagline, in the owner's accent colour.
+  - When the code opens several agents (§5.3a), a **"Who would you like to talk to?"** step
+    after the name, with this page's agent first. The visitor can switch later from the
+    header (the agent's name opens a menu) or from the drawer.
+  - A code field in three blocks that takes a pasted code, auto-advances and reads
+    case-insensitive.
+  - "Remember me on this device".
+  - After the code, the visitor types the name the agent will call them (§9).
+  - The privacy line: "The agent's owner can see your conversations."
+  - A magic link skips straight to chat with a short "Welcome" transition.
+- **Chat:**
+  - A centred column on desktop, full-bleed on a phone, light, dark or auto.
+  - **Live token streaming:** the relay already forwards `response_stream`. The dashboard
+    shows whole messages only; this page renders text as it arrives.
+  - Calm tool and progress lines (from `narration` and `monitor`), a Stop button, and the
+    markdown, code, tables and math the dashboard renders.
+  - Starter prompts on an empty chat.
+  - **Drop a file into the composer:** it uploads to the visitor's folder and attaches to
+    the message.
+  - Deliverables show as file cards (image lightbox, Open, Download).
+- **Conversations:**
+  - A slim drawer: "New chat" (`/new`), past sessions (replay from the agent) and up to
+    3 parallel ones (lanes).
+  - A quiet "12 of 30 messages today" meter that turns amber at 80%.
+- **States, each with its own screen** rather than a raw error: waking up, busy (capacity),
+  quota spent ("resets at 02:00"), code revoked or expired, agent paused, and connection
+  lost (auto-retry).
+- **Polish:** an installable PWA manifest per agent, `prefers-reduced-motion`, keyboard-first
+  (⌘/Ctrl-Enter, Esc to stop) and accessible contrast in both themes.
+
+### 6.2 Owner: the Share dialog gets an audience switch
+
+`ShareModal` (agents only) shows a segmented control, **Team · Public**, to admins when
+public agents are on (`/fd/shared-agents` reports `public_agents`). It opens on Public when
+the agent already is public. The side not in use explains why it is locked and offers the
+one-click switch (§5.1). The owner state (`GET /fd/public-agents?ref=`) carries what the
+dialog needs: `others` (the owner's other public agents, for "Also opens") and `page`
+(default title, accent and theme, the disclaimer, whether files are on, the live status
+and the field limits).
+
+As built (`components/publicAgents/`):
+- Before publishing: what a public page is, the address (checked as typed), and either
+  "Make it public" or, for a team-shared agent, "Stop sharing with N people and make it
+  public" after a confirm.
+- Once public: a header with the avatar in the accent colour, the status, the URL (copy,
+  QR, open) and an **Open to visitors** switch (off = paused). Tabs: **Codes · Page ·
+  Settings**.
+- **Live preview:** the real visitor bundle in an iframe at `/a/_preview` (`_` is never
+  valid in an address). In that mode (`public/preview.ts`) the page only listens to its
+  same-origin parent, which posts `{type: 'fd-public-preview', page, screen, theme}`; every
+  API call, file fetch, upload, connect and send is a no-op. Arrival/Chat and light/dark
+  toggles; it updates as the owner types.
+- QR codes: `uqr` (MIT, loaded only when a QR is opened), drawn as SVG, downloadable as
+  SVG or PNG. CSV for a fresh batch is built in the browser; the agent's active codes come from
+  `GET /fd/public-agents/codes/export?ref=`.
+- Inner dialogs (new codes, edit, QR) sit above the Share dialog and take Escape first.
+
+The **Public** tab has:
+- **Link:** the URL, Copy, a QR code (a small generator, about 20 KB) and an on/off and
+  pause switch.
+- **Page look:**
+  - title, tagline, welcome text, up to 4 starter prompts, accent colour and theme;
+  - a live phone-sized preview;
+  - the agent's existing avatar and disclaimer.
+- **Codes:**
+  - A table: label, code (masked, reveal and copy), Copy link (magic), status, last seen,
+    the agents it opens (§5.3a), and messages today against the limit.
+  - Row actions also include "Opens…": pick the owner's other public agents (`agents` on
+    the PATCH). The Create sheet has the same picker (`also`).
+  - Row actions: revoke, delete, change limits.
+  - A **Create codes** sheet: how many, label prefix, daily limits and expiry, then CSV
+    download.
+- **Agent caps:** the per-day limits for all guests together.
+
+Agent cards and the kiosk menu show a **Public** badge.
+
+### 6.3 Admin
+
+A console page, **Public agents** (People group, shown when public agents are on), lists
+every public agent on the deck: title, address, status, owner, active and total codes,
+today's messages and tokens against the page caps, and Pause/Resume and Make private for
+any of them. Totals sit on top.
+- `GET /fd/public-agents/all` (admin) → `{agents, day}`.
+- `PUT /fd/public-agents/admin {ref, paused?, on?}` (admin): `paused` pauses or resumes
+  (pausing closes live visitor sockets); `on: false` makes it private (closes them too).
+  `on: true` is refused: only its owner makes an agent public. The owner is notified when
+  it isn't the admin's own agent.
+
+Agent cards show **Public** (or **Public · paused**) in place of the shared count, and the
+kiosk menu's Share item gives the page's address.
+
+## 7. Phases
+
+| Phase | What | Done when |
+|---|---|---|
+| **P1 Backend core** | tables; guests; codes; mutual exclusion; redeem, refresh and socket; `_serve_member` shared; §5.7 gates; §5.10 hiding; owner REST (`/fd/public-agents*`); tests | a visitor can chat through a bare test page; every leak test passes |
+| **P2 Visitor app** ✓ | `public.html` lean entry; arrival, agent picker, chat, streaming, files, drawer, states, themes, mobile; codes for several agents | the §6.1 flows work on a phone and on desktop under budget (≈145 KB gz first load) |
+| **P3 Owner + admin UI** ✓ | Share dialog Public tab, codes, page look with preview, QR, CSV; console page | an owner goes from private to a shared link in under a minute |
+| **P4 Depth** ✓ | agent `kind=public` note and tools; the owner's page summary (`public_visitors.md`); approval cards and questions in the visitor chat; datastore panel; purge on delete | a deleted code leaves nothing of its visitor on the agent |
+
+P1 and P2 can overlap once the P1 API is frozen. Each phase is its own branch and PR.
+
+**Is it much hassle?** The backend is moderate, because the member path already does the
+hard parts (isolation, privacy, revocation and quotas). The real work, and the real risks,
+are:
+- the two UIs, which are most of the effort;
+- keeping guests out of every deck-wide user list (§5.10);
+- getting who pays right (§5.7), since a public link is the first way strangers can spend
+  tokens on this deck.
+
+## 8. Tests
+
+- Mutual exclusion both ways, including concurrent requests.
+- A guest token is refused by a sample of `get_current_user`, admin, MCP and act-as routes.
+  A guest can't sign in, reset a password, or appear in the roster, the users list, the
+  everyone shares or notifications.
+- Revoke, expire and pause each close a live socket within one tick, and refresh fails.
+- The three quota gates, BYOK on and off, and token roll-up to the owner.
+- Redeem rate limits, and no timing difference between wrong and unknown codes.
+- Privacy: guest A never sees guest B's files, tables or sessions (the PR C tests, run as
+  guests).
+- Visitor app: Playwright flows for code entry, magic link, chat, upload and every closed
+  state.
+- Several agents: one code opens both; switching sets only the other page's cookie and only
+  to an agent the code opens; revoke and restore cover every agent; unpublishing one keeps
+  the code for the others; an agent's cap applies to the agent being talked to.
+
+## 9. Decisions (owner, 2026-12-05)
+
+1. **Who may publish:** admins only. Only a deck admin can make one of their agents public
+   (no console setting in v1).
+2. **Who pays:** guest turns also count against the owner's daily allowance, on top of the
+   per-code and per-agent limits (§5.7).
+3. **Codes:** stored encrypted, so the owner can copy a code or its link again at any time.
+4. **Visitor display name:** the visitor types their own name (bounded, one line). The
+   agent sees that name. The owner sees it next to the code's label.
+5. **Docker agents:** chat only for guests, as for members. The work focuses on process
+   agents.
+6. **Not in v1:** an "open door" with no code.

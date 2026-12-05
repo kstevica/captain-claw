@@ -1270,6 +1270,30 @@ class DatastoreManager:
             self._sys_ok.discard(internal)
             return True
 
+    async def purge_member(self, user_id: str) -> int:
+        """Drop every table member *user_id* created, whatever rows are in it
+        (a public page's visitor whose code was deleted). The owner's call
+        only — refused with a member bound. Returns how many were dropped."""
+        if current_actor().kind != "owner":
+            raise MemberDeniedError(DS_MEMBER_UNAVAILABLE)
+        uid = str(user_id or "")
+        if not uid:
+            return 0
+        await self._ensure_db()
+        async with self._writing():
+            assert self._db is not None
+            async with self._db.execute(
+                    "SELECT name FROM _ds_tables WHERE created_by = ?", (uid,)) as cur:
+                names = [str(r[0]) for r in await cur.fetchall()]
+            for safe in names:
+                internal = self._internal_name(safe)
+                await self._db.execute(f'DROP TABLE IF EXISTS "{internal}"')
+                await self._db.execute("DELETE FROM _ds_columns WHERE table_name = ?", (safe,))
+                await self._db.execute("DELETE FROM _ds_tables WHERE name = ?", (safe,))
+                self._sys_ok.discard(internal)
+            await self._db.commit()
+        return len(names)
+
     async def rename_table(self, old_name: str, new_name: str) -> TableInfo:
         """Rename a user table (both meta-data and the physical SQLite table)."""
         actor = current_actor()

@@ -136,6 +136,11 @@ async def roster(db, rec, *, with_packs: bool = True) -> tuple[list[RosterMember
             uid = str(row.get("grantee_id") or "")
             if not uid or uid == rec.owner or uid in seen:
                 continue
+            if row.get("via_public"):
+                # A public agent's visitor (public_agents): never on the
+                # roster, so no visitor's name reaches the agent's members
+                # file, the owner's member tools or another visitor.
+                continue
             seen.add(uid)
             if not await sharing.member_check(db, rec.ref, rec.owner, uid):
                 continue
@@ -218,10 +223,11 @@ async def compose_members_file(db, rec) -> str:
     return tenant_profile._snip(text, MEMBERS_FILE_MAX)
 
 
-def write_members_file(d: Path, text: str) -> bool:
-    """Write (or, for an empty ``text``, remove) ``shared_members.md`` in ``d``;
-    a file already holding the text is left alone. True when anything changed."""
-    target = Path(d) / cp.SHARED_MEMBERS_FILE
+def write_members_file(d: Path, text: str, name: str = "") -> bool:
+    """Write (or, for an empty ``text``, remove) ``shared_members.md`` (or
+    *name*: ``public_visitors.md``) in ``d``; a file already holding the text
+    is left alone. True when anything changed."""
+    target = Path(d) / (name or cp.SHARED_MEMBERS_FILE)
     if not text.strip():
         if target.is_symlink() or target.exists():
             target.unlink(missing_ok=True)

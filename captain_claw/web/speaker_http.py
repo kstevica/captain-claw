@@ -21,6 +21,7 @@ so tests can pass a stub server.
 from __future__ import annotations
 
 import asyncio
+import json
 import mimetypes
 import os
 import re
@@ -73,6 +74,8 @@ NO_UPLOAD_MESSAGE = "No file in the upload"
 BAD_FOLDER_MESSAGE = "Invalid upload folder"
 NO_FREE_NAME_MESSAGE = "Try again in a second"
 BAD_TABLE_MESSAGE = "Invalid table name"
+PURGE_PATH = "/api/speaker/purge"
+PURGE_VISITORS_ONLY_MESSAGE = "Only a public page's visitor is removed this way"
 NO_TABLE_MESSAGE = "No such table"
 UNKNOWN_COLUMN_MESSAGE = "Unknown column"
 BAD_PAGE_MESSAGE = "Invalid limit, offset or order"
@@ -130,7 +133,8 @@ async def _run_member_handler(
 ) -> web.StreamResponse:
     if server.config.web.public_run:
         return _error(PUBLIC_AGENT_MESSAGE, 403)
-    if not p.speaker_id or speaker.runtime_of(p) != "process":
+    if not p.speaker_id or (speaker.runtime_of(p) != "process" and request.path != PURGE_PATH):
+        # (A visitor's conversations are removed on every runtime.)
         return _error(NOT_AVAILABLE_MESSAGE, 403)
     request["fd_speaker"] = p
     tok = speaker.bind(p)
@@ -535,6 +539,79 @@ def _json_dumps(obj: Any) -> str:
     return json.dumps(obj, default=str)
 
 
+# ── a deleted visitor ────────────────────────────────────────────────
+
+
+async def purge_visitor(server: Any, speaker_id: str) -> dict[str, int]:
+    """Remove everything a public page's visitor has on this agent: their
+    conversations (and the pointers to them), their saved/ files and their
+    tables, and any instance still held for them. Runs as the owner (no
+    principal bound). Each part is best effort; the counts say what went."""
+    from captain_claw.session import get_session_manager
+
+    out = {"sessions": 0, "files": 0, "tables": 0}
+    for lane in ("A", "B", "C"):
+        try:
+            server._drop_speaker_agent((speaker_id, lane))
+        except Exception:  # noqa: BLE001
+            pass
+        getattr(server, "_speaker_lane_locks", {}).pop((speaker_id, lane), None)
+    getattr(server, "_speaker_session_locks", {}).pop(speaker_id, None)
+
+    sm = get_session_manager()
+    try:
+        await sm._ensure_db()
+        async with sm._db.execute(
+                "SELECT id FROM sessions WHERE (CASE WHEN json_valid(metadata) THEN "
+                "json_extract(metadata, '$.speaker_id') END) = ?", (speaker_id,)) as cur:
+            ids = {str(r[0]) for r in await cur.fetchall()}
+        try:
+            listed = json.loads(await sm.get_app_state(f"speaker_sessions:{speaker_id}") or "[]")
+        except (TypeError, ValueError):
+            listed = []
+        if isinstance(listed, list):
+            ids.update(i for i in listed if isinstance(i, str) and i)
+        for sid in sorted(ids):
+            session = await sm.load_session(sid)
+            if session is not None and (session.metadata or {}).get("speaker_id") not in (None, speaker_id):
+                continue  # never anyone else's
+            if await sm.delete_session(sid):
+                out["sessions"] += 1
+        for lane in ("A", "B", "C"):
+            await sm.delete_app_state(f"speaker_session:{speaker_id}|{lane}")
+        await sm.delete_app_state(f"speaker_sessions:{speaker_id}")
+    except Exception as exc:
+        log.warning("Couldn't remove a visitor's conversations", error=type(exc).__name__)
+
+    out["files"] = await asyncio.to_thread(saved_attribution.purge_member, speaker_id)
+    try:
+        from captain_claw.datastore import get_datastore_manager
+
+        out["tables"] = await get_datastore_manager().purge_member(speaker_id)
+    except Exception as exc:
+        log.warning("Couldn't remove a visitor's tables", error=type(exc).__name__)
+    return out
+
+
+def make_purge_handler(server: Any):
+    async def purge(request: web.Request) -> web.Response:
+        """``POST /api/speaker/purge``: Flight Deck deleted this visitor's code."""
+        p = _principal(request)
+        if p is None:
+            return _error(ONLY_MEMBERS_MESSAGE, 403)
+        if not speaker.is_public_principal(p):
+            return _error(PURGE_VISITORS_ONLY_MESSAGE, 403)
+        tok = speaker.bind(None)  # the owner's own clean-up, not the visitor's call
+        try:
+            out = await purge_visitor(server, p.speaker_id)
+        finally:
+            speaker.reset(tok)
+        log.info("Removed a public page visitor's data", **out)
+        return web.json_response({"ok": True, **out})
+
+    return purge
+
+
 # ── wiring ───────────────────────────────────────────────────────────
 
 
@@ -548,3 +625,4 @@ def register_speaker_routes(app: web.Application, server: Any) -> None:
     app.router.add_get("/api/speaker/datastore/tables", list_tables)
     app.router.add_get("/api/speaker/datastore/tables/{name}/rows", table_rows)
     app.router.add_get("/api/speaker/datastore/tables/{name}/export", export_table)
+    app.router.add_post(PURGE_PATH, make_purge_handler(server))

@@ -1157,6 +1157,7 @@ class TestMemberSocketHandshake:
             p = ws_deck.agent.wait_requests(1)[0]["payload"]
             assert p is not None
             assert p["name"].startswith("Mia Member xxx") and len(p["name"]) == 120
+            assert "kind" not in p  # a member's assertion reads exactly as before
         finally:
             cm.__exit__(None, None, None)
 

@@ -173,6 +173,12 @@ async def person_name(db: Any, user_id: str) -> str:
         user = None
     if not user:
         return "the person"
+    from captain_claw.flight_deck.auth import is_public_guest
+
+    if is_public_guest(user):  # the name the visitor typed, never the code's address
+        from captain_claw.flight_deck.public_agents import guest_display_name
+
+        return guest_display_name(user)
     return str(user.get("display_name") or user.get("email") or "the person")
 
 
@@ -209,15 +215,17 @@ async def preview(db: Any, *, user_id: str, agent: str, kind: str, origin: str,
 
 async def request(db: Any, *, user_id: str, agent: str, agent_name: str, kind: str, summary: str,
                   origin: str, session_id: str, ask_id: str = "", wait_s: float = DEFAULT_WAIT_S,
-                  ) -> tuple[dict[str, Any] | None, asks.Ask | None]:
+                  public: bool = False) -> tuple[dict[str, Any] | None, asks.Ask | None]:
     """Decide a call of *kind* for the person *user_id* on *agent*: the decision
-    at once, or ``(None, ask)`` while the card waits for them."""
+    at once, or ``(None, ask)`` while the card waits for them. A public agent's
+    visitor (*public*) answers on their page: never "always", and no bell."""
     decided = await preview(db, user_id=user_id, agent=agent, kind=kind, origin=origin, session_id=session_id)
     if decided["decision"] != "ask":
         decided.pop("mode", None)
         return decided, None
     mode = decided["mode"]
-    choices = [ONCE, CONVERSATION, ALWAYS, DENY] if mode == "ask" else [ONCE, DENY]
+    choices = ([ONCE, CONVERSATION] + ([] if public else [ALWAYS]) + [DENY]
+               if mode == "ask" else [ONCE, DENY])
     question = {"id": "decision", "question": f"Let {agent_name} {KIND_VERBS[kind]}?",
                 "help": summary, "choices": choices}
     detail = {"kind": kind, "kind_label": KIND_LABELS[kind], "summary": summary, "mode": mode}
@@ -225,7 +233,7 @@ async def request(db: Any, *, user_id: str, agent: str, agent_name: str, kind: s
             "Allow it or not in Flight Deck: the card is open there.")
     a = await asks.open_ask(user_id, source="approval", title=agent_name, agent_name=agent_name,
                             questions=asks.check_questions([question]), wait_s=wait_s,
-                            ask_id=ask_id, ring=ring, detail=detail)
+                            ask_id=ask_id, ring=ring, detail=detail, asker=agent, quiet=public)
     _PENDING[a.id] = Pending(user_id, agent, session_id, kind, decided["by"])
     return None, a
 

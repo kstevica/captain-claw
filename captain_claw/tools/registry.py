@@ -1130,11 +1130,7 @@ class ToolRegistry:
             bound = _speaker.current()
             principal = bound or _speaker.principal_for(agent) or _speaker.UNKNOWN_PRINCIPAL
             if name not in _speaker.allowed_tools(principal):
-                raise ToolBlockedError(
-                    name,
-                    _speaker.FILES_UNAVAILABLE_MESSAGE
-                    if name in _speaker.SPEAKER_FILE_TOOLS else _speaker.NOT_ALLOWED_MESSAGE,
-                )
+                raise ToolBlockedError(name, _speaker.blocked_message(principal, name))
             arguments, rule_error = _speaker.apply_tool_rules(name, arguments, agent)
             if rule_error:
                 raise ToolBlockedError(name, rule_error)

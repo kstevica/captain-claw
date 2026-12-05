@@ -1030,9 +1030,11 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
     const ref = a.agentRef
     const runtime = a.kind
     const members = sharedMine[ref]?.members ?? 0
+    const pub = sharedMine[ref]?.public
     const items: AgentMenuItem[] = [{
       icon: Users, label: 'Share…', tone: 'emerald', group: 'who',
-      hint: sharedMine[ref]?.everyone ? 'Shared with everyone on this deck'
+      hint: pub ? `Public page /a/${pub.slug}${pub.paused ? ' (paused)' : ''}`
+        : sharedMine[ref]?.everyone ? 'Shared with everyone on this deck'
         : members > 0 ? `Shared with ${members} ${members === 1 ? 'person' : 'people'} on this deck`
         : 'Let people on this deck chat with it, each in private',
       onSelect: () => setShareFor({ ref, name: a.name, runtime }),

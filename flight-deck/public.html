@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- A public agent's page (/a/<slug>): a visitor with an access code chats
+         with someone's agent. Served by Flight Deck (public_agent_routes.py);
+         its own lean bundle, never the dashboard's (budget: < 300 KB gz). -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Assistant</title>
+    <link rel="icon" type="image/png" sizes="96x96" href="/icon-96.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <style>
+      /* First paint, before the bundle: the page's calm background and a soft
+         pulse — never a white flash in the dark. */
+      html, body, #root { height: 100%; margin: 0; }
+      html { background: #fafaf9; color: #1c1917; }
+      @media (prefers-color-scheme: dark) { html { background: #0b0b0c; color: #f5f5f4; } }
+      .pub-boot { display: flex; height: 100%; align-items: center; justify-content: center; }
+      .pub-boot span { width: 44px; height: 44px; border-radius: 14px; background: currentColor;
+        opacity: .08; animation: pub-boot 1.4s ease-in-out infinite; }
+      @keyframes pub-boot { 50% { opacity: .18; transform: scale(.94); } }
+      @media (prefers-reduced-motion: reduce) { .pub-boot span { animation: none; } }
+    </style>
+  </head>
+  <body>
+    <div id="root"><div class="pub-boot" aria-label="Loading"><span></span></div></div>
+    <script type="module" src="/src/public/main.tsx"></script>
+  </body>
+</html>
