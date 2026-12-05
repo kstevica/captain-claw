@@ -410,6 +410,9 @@ async def delete_file(request: web.Request) -> web.Response:
 
 
 # ── datastore (the agent's global store, read-only here) ─────────────
+# A member sees only their own tables and the owner's, and in each only their
+# own rows and the owner's (``DatastoreManager``'s member view); another
+# member's tables and rows read as not found / not there.
 
 
 def _table_payload(t: Any) -> dict:
@@ -427,7 +430,8 @@ def _table_payload(t: Any) -> dict:
 
 
 async def list_tables(request: web.Request) -> web.Response:
-    """GET /api/speaker/datastore/tables — every table, with its creator."""
+    """GET /api/speaker/datastore/tables — the tables the member sees (their
+    own and the owner's, by the names the member knows), with the creator."""
     if _principal(request) is None:
         return _error(NOT_AVAILABLE_MESSAGE, 403)
     from captain_claw.datastore import get_datastore_manager
@@ -446,10 +450,12 @@ def _int_param(raw: str, default: int) -> int | None:
 
 
 async def table_rows(request: web.Request) -> web.Response:
-    """GET /api/speaker/datastore/tables/{name}/rows — a page, each row with ``_creator``."""
+    """GET /api/speaker/datastore/tables/{name}/rows — a page of the rows the
+    member sees, each with ``_creator`` (the owner or the member). Sorted by
+    ``_id`` or a column of the table — never by who added a row."""
     if _principal(request) is None:
         return _error(NOT_AVAILABLE_MESSAGE, 403)
-    from captain_claw.datastore import SYSTEM_COLUMNS, get_datastore_manager
+    from captain_claw.datastore import get_datastore_manager
 
     name = request.match_info.get("name", "")
     if not _TABLE_RE.fullmatch(name):
@@ -466,8 +472,7 @@ async def table_rows(request: web.Request) -> web.Response:
         info = await dm.describe_table(name)
     except ValueError:
         return _error(NO_TABLE_MESSAGE, 404)
-    if order_by != "_id" and order_by not in SYSTEM_COLUMNS \
-            and order_by not in {c.name for c in info.columns}:
+    if order_by != "_id" and order_by not in {c.name for c in info.columns}:
         return _error(UNKNOWN_COLUMN_MESSAGE, 400)
     try:
         result = await dm.query(
@@ -493,8 +498,9 @@ async def table_rows(request: web.Request) -> web.Response:
 
 
 async def export_table(request: web.Request) -> web.Response:
-    """GET /api/speaker/datastore/tables/{name}/export?format= — every cell
-    that could run as a spreadsheet formula is defused (J13)."""
+    """GET /api/speaker/datastore/tables/{name}/export?format= — the rows the
+    member sees; every cell that could run as a spreadsheet formula is
+    defused (J13)."""
     if _principal(request) is None:
         return _error(NOT_AVAILABLE_MESSAGE, 403)
     from captain_claw.datastore import get_datastore_manager

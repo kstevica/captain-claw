@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from captain_claw import msg_origin
+from captain_claw import learning_scope, msg_origin
 
 PIN_KEY = "pinned_topics"
 MAX_PIN_TURNS = 20
@@ -42,7 +42,7 @@ def decide(
     *,
     embedder: Any = None,
     live_ids: set[str] | frozenset[str] = frozenset(),
-    speaker: str | None = None,
+    scope: Any = learning_scope.OWNER_ONLY,
     min_cosine: float = 0.5,
     agree_min_cosine: float = 0.35,
     cosine_margin: float = 0.15,
@@ -57,16 +57,19 @@ def decide(
     topic; ``meaning`` — close in meaning and well ahead of the next topic.
     Ties never count as a lead.
 
-    *speaker* None = the agent's owner; a member's id limits recall to topics
-    holding that member's messages; ``""`` for a member (unverified) recalls
-    nothing. Returns ``{"topic": id|None, "rule", "reason", "terms",
+    *scope* is who reads (learning_scope): the owner's recall
+    (:data:`~learning_scope.OWNER_ONLY`, the default) reads only the owner's
+    own topics — never one holding members' messages; a member's id reads
+    the owner's topics and their own; any other scope (an unverified member)
+    recalls nothing. Returns ``{"topic": id|None, "rule", "reason", "terms",
     "candidates"}`` — candidates as compact dicts for the trace."""
     decision: dict[str, Any] = {"topic": None, "rule": "", "reason": "", "terms": [], "candidates": []}
-    if speaker == "":
+    if scope == learning_scope.OWNER:
+        scope = learning_scope.OWNER_ONLY          # automatic: never a topic holding members' messages
+    if scope != learning_scope.OWNER_ONLY and not learning_scope.is_member_creator(scope):
         decision["reason"] = "unverified member"
         return decision
-    ids = mgr.topics_with_speaker(speaker) if speaker else None
-    terms, fts, vec = mgr.rank_legs(text, embedder=embedder, ids=ids)
+    terms, fts, vec = mgr.rank_legs(text, embedder=embedder, scope=scope)
     decision["terms"] = terms
     seen: dict[str, dict[str, Any]] = {}
     for rank, row in enumerate(fts[:3], 1):
@@ -97,8 +100,8 @@ def decide(
         decision["reason"] = "no clear match"
         return decision
 
-    recent = mgr.get_topic(chosen["id"], max_excerpts=3,
-                           speaker=speaker if speaker else "") or {}
+    own = str(scope) if learning_scope.is_member_creator(scope) else learning_scope.OWNER
+    recent = mgr.get_topic(chosen["id"], max_excerpts=3, speaker=own, scope=scope) or {}
     if any(str(m.get("msg_id") or "") in live_ids for m in recent.get("messages", [])):
         decision["reason"] = "already in this conversation"
         decision["rule"] = rule

@@ -116,6 +116,38 @@ def test_loader_is_mtime_cached(home, monkeypatch):
     assert tc.load_tenant_context(compact=False) == ""
 
 
+# ── a member's own shared-context pair (their chats only) ────────────
+
+
+def test_member_shared_filenames():
+    import hashlib
+
+    h = hashlib.sha256(b"u-ana").hexdigest()[:32]
+    assert tc.member_shared_filenames("u-ana") == (f"shared_context.member-{h}.md",
+                                                   f"shared_context.member-{h}.compact.md")
+    assert tc.member_shared_filenames("u-ben") != tc.member_shared_filenames("u-ana")
+    assert "u-ana" not in "".join(tc.member_shared_filenames("u-ana"))   # names say nothing
+    for bad in ("", "   ", None, 7, ["u-ana"]):
+        assert tc.member_shared_filenames(bad) is None
+
+
+def test_load_member_shared_context(home):
+    full_name, compact_name = tc.member_shared_filenames("u-ana")
+    assert tc.load_member_shared_context("u-ana", False) == ""
+    _write(home / full_name, "## Shared by the member\nANA-FULL\n")
+    assert tc.load_member_shared_context("u-ana", False) == "## Shared by the member\nANA-FULL"
+    assert tc.load_member_shared_context("u-ana", True) == "## Shared by the member\nANA-FULL"
+    _write(home / compact_name, "ANA-COMPACT")
+    assert tc.load_member_shared_context("u-ana", True) == "ANA-COMPACT"
+    # another member, an empty id, or the owner's shared pair: never Ana's
+    assert tc.load_member_shared_context("u-ben", False) == ""
+    assert tc.load_member_shared_context("", False) == ""
+    assert tc.load_shared_context(False) == "" and tc.load_shared_context(True) == ""
+    (home / full_name).unlink()
+    (home / compact_name).unlink()
+    assert tc.load_member_shared_context("u-ana", False) == ""
+
+
 # ── helpers: where the block goes, which file is chosen ──────────────
 
 

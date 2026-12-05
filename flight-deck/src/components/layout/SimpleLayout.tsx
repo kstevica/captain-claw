@@ -1010,7 +1010,7 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
   const filesDataMenuItems = (a: SimpleAgent, always = false): AgentMenuItem[] => {
     if (a.kind === 'shared') {
       return agentPanels(a.id, memberWorkspace, sharedAgents).region === 'member'
-        ? [{ icon: FolderOpen, label: 'Files & data', hint: 'Your files on it and its shared data tables', tone: 'amber', group: 'work', onSelect: () => setFilesDataId(a.id) }]
+        ? [{ icon: FolderOpen, label: 'Files & data', hint: 'Your files and data on it', tone: 'amber', group: 'work', onSelect: () => setFilesDataId(a.id) }]
         : []
     }
     if (!always && inLibraries(a)) return []

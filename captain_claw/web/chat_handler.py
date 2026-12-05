@@ -2212,13 +2212,15 @@ async def _run_agent(
         # OWN memory and would just be parallel generations for a headless worker
         # — skip for ALL FD workers (Basna/Vatra/Council/Code + beings). A being
         # already dreams and reflects through its tick engine.
-        # On a member's turn these still run (open commons, A2 part 0 N8).
+        # On a member's turn only insights and topics run, stamped as that
+        # member's and read by no other member (learning_scope); reflection and
+        # dreaming are the owner's alone and never run on a member's turn.
         # PR D: a turn that read members' private data feeds no shared learnings (U3).
         # Nor does an exam's question: it keeps nothing (exam_turn).
         _private = bool(_private_level) or exam
         if not _worker and not _private:
-            # Auto-reflection (admin only).
-            if not is_public:
+            # Auto-reflection (admin only; never a member's turn).
+            if not is_public and not speaker_key:
                 try:
                     from captain_claw.reflections import maybe_auto_reflect
                     _post_turn(maybe_auto_reflect(agent))
@@ -2232,12 +2234,13 @@ async def _run_agent(
             except Exception:
                 pass
 
-            # Nervous system dreaming (background synthesis).
-            try:
-                from captain_claw.nervous_system import maybe_dream
-                _post_turn(maybe_dream(agent))
-            except Exception:
-                pass
+            # Nervous system dreaming (background synthesis; the owner's only).
+            if not speaker_key:
+                try:
+                    from captain_claw.nervous_system import maybe_dream
+                    _post_turn(maybe_dream(agent))
+                except Exception:
+                    pass
 
             # Conversation topic classification (background; clusters comms
             # traffic into persistent topics recalled via the `topics` tool).

@@ -82,6 +82,19 @@ def source_note(item: dict[str, Any]) -> str:
     return f" (from {file} — {section})" if section else f" (from {file})"
 
 
+# Reads and writes without an explicit scope/creator take them from the
+# running context (learning_scope.scope_for / creator_for): a member's turn
+# reads the owner's insights and their own, the owner's everything that isn't
+# a member's.
+_FROM_CONTEXT: Any = object()
+
+
+def _resolve_scope(scope: Any) -> Any:
+    from captain_claw import learning_scope
+
+    return learning_scope.scope_for() if scope is _FROM_CONTEXT else scope
+
+
 # ── InsightsManager ──────────────────────────────────────────────────
 
 class InsightsManager:
@@ -95,6 +108,9 @@ class InsightsManager:
             self.db_path = Path(db_path).expanduser()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._db: aiosqlite.Connection | None = None
+        # Whether the table carries the creator stamp (a serving template's
+        # may not: then every row is its owner's).
+        self._has_creator = True
 
     # ── lifecycle ────────────────────────────────────────────────────
 
@@ -234,7 +250,39 @@ class InsightsManager:
             "CREATE INDEX IF NOT EXISTS idx_insights_pending_category ON insights_pending(category)"
         )
 
+        # Migration: whose insight it is — "" the owner's, a shared-agent
+        # member's speaker_id, "?" a legacy one that can't be tied to either
+        # (learning_scope). NULL = not looked at yet.
+        try:
+            await self._db.execute("ALTER TABLE insights ADD COLUMN creator TEXT DEFAULT NULL")
+        except Exception:
+            pass  # column already exists
+        await self._db.execute("CREATE INDEX IF NOT EXISTS idx_insights_creator ON insights(creator)")
+
         await self._db.commit()
+        await self._attribute_legacy()
+
+    async def _attribute_legacy(self) -> None:
+        """Stamp insights from before the creator column by the session they
+        came from (learning_scope.attribute_sessions). Never raises: rows it
+        can't stamp stay NULL — hidden from members, tried again next start."""
+        assert self._db is not None
+        try:
+            rows = await self._db.execute_fetchall(
+                "SELECT id, source_session, source_tool FROM insights WHERE creator IS NULL")
+            if not rows:
+                return
+            from captain_claw import learning_scope
+
+            stamps = await learning_scope.attribute_sessions([r[1] or "" for r in rows])
+            await self._db.executemany(
+                "UPDATE insights SET creator = ? WHERE id = ? AND creator IS NULL",
+                [(stamps.get(r[1] or "", learning_scope.UNATTRIBUTED), r[0]) for r in rows],
+            )
+            await self._db.commit()
+            log.info("Insights attributed to their creators", count=len(rows))
+        except Exception as exc:
+            log.warning("Insight attribution skipped", error=str(exc))
 
     async def _index_rule_context(self) -> None:
         """Rebuild insights_fts with the why / how_to_apply columns (once)."""
@@ -292,12 +340,25 @@ class InsightsManager:
         polarity: str | None = None,
         source_file: str | None = None,
         source_section: str | None = None,
+        creator: Any = _FROM_CONTEXT,
     ) -> str | None:
         """Insert a new insight.  Returns the insight ID, or None if deduped.
         ``source_file`` / ``source_section``: the file it came from (a
-        document's name, a path, a URL) and where in it."""
+        document's name, a path, a URL) and where in it. ``creator``: whose
+        it is (learning_scope; default: the running context's — None there
+        means it can't be told, and nothing is stored). Dedup only looks at
+        what the creator reads, and replaces only their own."""
+        from captain_claw import learning_scope
+
+        if creator is _FROM_CONTEXT:
+            creator = learning_scope.creator_for()
+        if creator is None:
+            log.info("Insight not stored: whose it is can't be told")
+            return None
+        creator = str(creator)
         await self._ensure_db()
         assert self._db is not None
+        read_scope = learning_scope.OWNER if creator == learning_scope.OWNER else creator
 
         category = category.lower().strip()
         if category not in VALID_CATEGORIES:
@@ -313,7 +374,7 @@ class InsightsManager:
 
         # Dedup: entity_key exact match → supersede existing (preserves lineage).
         if entity_key:
-            existing = await self.find_by_entity_key(entity_key)
+            existing = await self._own_by_entity_key(entity_key, creator)
             if existing:
                 supersedes_id = existing["id"]
                 await self.delete(existing["id"])
@@ -323,17 +384,19 @@ class InsightsManager:
         # Dedup: exact repeat (case and whitespace aside) → keep the stored one.
         # Also covers content the FTS check has no search words for.
         if not supersedes_id:
-            twin = await self.find_exact(content)
+            twin = await self.find_exact(content, scope=read_scope)
             if twin:
-                await self._fill_source(twin, source_file, source_section)
+                if self._owns(twin, creator):
+                    await self._fill_source(twin, source_file, source_section)
                 log.debug("Insight deduped as exact repeat", id=twin["id"])
                 return None
 
         # Dedup: FTS similarity check.
         if not supersedes_id:
-            similar = await self.find_similar(content, limit=1)
+            similar = await self.find_similar(content, limit=1, scope=read_scope)
             if similar:
-                await self._fill_source(similar[0], source_file, source_section)
+                if self._owns(similar[0], creator):
+                    await self._fill_source(similar[0], source_file, source_section)
                 log.debug("Insight deduped via FTS similarity", score=similar[0].get("rank"))
                 return None
 
@@ -345,17 +408,19 @@ class InsightsManager:
                (id, content, category, entity_key, importance, source_tool,
                 source_session, created_at, updated_at, expires_at, tags,
                 source_message_id, supersedes_id, project_id,
-                why, how_to_apply, polarity, source_file, source_section)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                why, how_to_apply, polarity, source_file, source_section, creator)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (insight_id, content, category, entity_key, importance,
              source_tool, source_session, now, now, expires_at, tags,
              source_message_id, supersedes_id, project_id or "",
              why, how_to_apply, polarity,
-             _source_text(source_file, 500), _source_text(source_section, 200)),
+             _source_text(source_file, 500), _source_text(source_section, 200), creator),
         )
         await self._db.commit()
         log.debug("Insight stored", id=insight_id, category=category,
                   supersedes=supersedes_id, project_id=project_id)
+        if creator != learning_scope.OWNER:
+            return insight_id  # a member's (or unattributed): never the owner's external memory
         # Into the owner's external memory too, when one is connected in
         # Flight Deck (background; never fails the store).
         from captain_claw import external_memory_client
@@ -376,8 +441,10 @@ class InsightsManager:
         *,
         category: str | None = None,
         limit: int = 10,
+        scope: Any = _FROM_CONTEXT,
     ) -> list[dict[str, Any]]:
-        """Search insights — tries FTS5 prefix match first, falls back to LIKE."""
+        """Search insights — tries FTS5 prefix match first, falls back to LIKE.
+        *scope*: who reads (learning_scope; default from the context)."""
         await self._ensure_db()
         assert self._db is not None
 
@@ -386,6 +453,10 @@ class InsightsManager:
         if category:
             cat_filter = "AND i.category = ?"
             cat_params = [category.lower().strip()]
+        who, who_params = self._scope_sql(scope, "i.creator")
+        if who:
+            cat_filter = f"{cat_filter} AND {who}"
+            cat_params = [*cat_params, *who_params]
 
         # Build FTS query: add * to each token for prefix matching.
         tokens = query.strip().split()
@@ -429,30 +500,37 @@ class InsightsManager:
         limit: int = 20,
         *,
         category: str | None = None,
+        scope: Any = _FROM_CONTEXT,
     ) -> list[dict[str, Any]]:
-        """List most recent insights."""
+        """List most recent insights (*scope*: who reads, default from the context)."""
         await self._ensure_db()
         assert self._db is not None
 
+        conds: list[str] = []
+        params: list[Any] = []
         if category:
-            rows = await self._db.execute_fetchall(
-                "SELECT * FROM insights WHERE category = ? ORDER BY created_at DESC LIMIT ?",
-                (category.lower().strip(), limit),
-            )
-        else:
-            rows = await self._db.execute_fetchall(
-                "SELECT * FROM insights ORDER BY created_at DESC LIMIT ?",
-                (limit,),
-            )
+            conds.append("category = ?")
+            params.append(category.lower().strip())
+        who, who_params = self._scope_sql(scope)
+        if who:
+            conds.append(who)
+            params.extend(who_params)
+        where = (" WHERE " + " AND ".join(conds)) if conds else ""
+        rows = await self._db.execute_fetchall(
+            f"SELECT * FROM insights{where} ORDER BY created_at DESC LIMIT ?",
+            (*params, limit),
+        )
         return [self._row_to_dict(r) for r in rows]
 
-    async def get(self, insight_id: str) -> dict[str, Any] | None:
-        """Get a single insight by ID."""
+    async def get(self, insight_id: str, *, scope: Any = _FROM_CONTEXT) -> dict[str, Any] | None:
+        """Get a single insight by ID (None when *scope* doesn't read it)."""
         await self._ensure_db()
         assert self._db is not None
 
+        who, who_params = self._scope_sql(scope)
         row = await self._db.execute_fetchall(
-            "SELECT * FROM insights WHERE id = ?", (insight_id,),
+            "SELECT * FROM insights WHERE id = ?" + (f" AND {who}" if who else ""),
+            (insight_id, *who_params),
         )
         return self._row_to_dict(row[0]) if row else None
 
@@ -506,10 +584,12 @@ class InsightsManager:
         text: str,
         *,
         limit: int = 1,
+        scope: Any = _FROM_CONTEXT,
     ) -> list[dict[str, Any]]:
         """Insights that state the same fact as *text*, best match first:
         FTS finds candidates by *text*'s search words, ``retrieval.same_fact``
-        decides ("within 14 days" and "within 30 days" stay two)."""
+        decides ("within 14 days" and "within 30 days" stay two). Only among
+        what *scope* reads."""
         from captain_claw import retrieval
 
         await self._ensure_db()
@@ -518,13 +598,15 @@ class InsightsManager:
         terms = retrieval.query_terms(retrieval.uncontract(text), max_terms=32)
         if not terms:
             return []
+        who, who_params = self._scope_sql(scope, "i.creator")
+        who_and = f"AND {who}" if who else ""
         try:
             rows = await self._db.execute_fetchall(
-                """SELECT i.*, bm25(insights_fts) AS rank
+                f"""SELECT i.*, bm25(insights_fts) AS rank
                    FROM insights_fts JOIN insights i ON i.rowid = insights_fts.rowid
-                   WHERE insights_fts MATCH ?
+                   WHERE insights_fts MATCH ? {who_and}
                    ORDER BY rank LIMIT 20""",
-                ("{content} : (" + retrieval.fts_match(terms) + ")",),
+                ("{content} : (" + retrieval.fts_match(terms) + ")", *who_params),
             )
         except Exception as exc:
             log.debug("Insight similarity query failed", error=str(exc))
@@ -534,16 +616,19 @@ class InsightsManager:
                  if retrieval.same_fact(text, item.get("content") or "")]
         return found[:limit]
 
-    async def find_exact(self, text: str) -> dict[str, Any] | None:
-        """An insight with the same content, ignoring case and whitespace."""
+    async def find_exact(self, text: str, *, scope: Any = _FROM_CONTEXT) -> dict[str, Any] | None:
+        """An insight with the same content, ignoring case and whitespace,
+        among what *scope* reads."""
         await self._ensure_db()
         assert self._db is not None
 
         norm = _norm_content(text)
         if not norm:
             return None
+        who, who_params = self._scope_sql(scope)
         rows = await self._db.execute_fetchall(
-            "SELECT * FROM insights WHERE cc_norm(content) = ? LIMIT 1", (norm,),
+            "SELECT * FROM insights WHERE cc_norm(content) = ?" + (f" AND {who}" if who else "")
+            + " LIMIT 1", (norm, *who_params),
         )
         return self._row_to_dict(rows[0]) if rows else None
 
@@ -558,16 +643,49 @@ class InsightsManager:
                               source_section=_source_text(source_section, 200))
             log.debug("Insight source filled from a repeat", id=stored["id"])
 
-    async def find_by_entity_key(self, entity_key: str) -> dict[str, Any] | None:
-        """Exact match on entity_key."""
+    async def find_by_entity_key(self, entity_key: str, *, scope: Any = _FROM_CONTEXT) -> dict[str, Any] | None:
+        """Exact match on entity_key, among what *scope* reads."""
         await self._ensure_db()
         assert self._db is not None
 
+        who, who_params = self._scope_sql(scope)
         rows = await self._db.execute_fetchall(
-            "SELECT * FROM insights WHERE entity_key = ? LIMIT 1",
-            (entity_key,),
+            "SELECT * FROM insights WHERE entity_key = ?" + (f" AND {who}" if who else "") + " LIMIT 1",
+            (entity_key, *who_params),
         )
         return self._row_to_dict(rows[0]) if rows else None
+
+    async def _own_by_entity_key(self, entity_key: str, creator: str) -> dict[str, Any] | None:
+        """The insight with *entity_key* that *creator* may replace: the
+        owner's (or a legacy one) for the owner, a member's own for a member."""
+        from captain_claw import learning_scope
+
+        assert self._db is not None
+        own, own_params = learning_scope.own_sql(creator) if self._has_creator else ("", [])
+        rows = await self._db.execute_fetchall(
+            "SELECT * FROM insights WHERE entity_key = ?" + (f" AND {own}" if own else "") + " LIMIT 1",
+            (entity_key, *own_params),
+        )
+        return self._row_to_dict(rows[0]) if rows else None
+
+    def _owns(self, item: dict[str, Any], creator: str) -> bool:
+        """Whether *creator* may change *item* (fill in its source)."""
+        from captain_claw import learning_scope
+
+        if not self._has_creator:
+            return True
+        stamp = item.get("creator")
+        if creator == learning_scope.OWNER:
+            return not learning_scope.is_member_creator(stamp)
+        return stamp == creator
+
+    def _scope_sql(self, scope: Any, col: str = "creator") -> tuple[str, list[Any]]:
+        """The creator condition for *scope* (none on a table without stamps)."""
+        from captain_claw import learning_scope
+
+        if not self._has_creator:
+            return "", []
+        return learning_scope.sql(_resolve_scope(scope), col)
 
     # ── context / maintenance ────────────────────────────────────────
 
@@ -577,15 +695,17 @@ class InsightsManager:
         *,
         limit: int = 8,
         project_id: str = "",
+        scope: Any = _FROM_CONTEXT,
     ) -> list[dict[str, Any]]:
         """Retrieve insights for context injection.
 
         If *project_id* is given, returns project-scoped insights merged with
         global insights (project_id='').  If *query* is given, does FTS search;
-        otherwise returns top by importance + recency.
+        otherwise returns top by importance + recency. *scope*: who reads.
         """
+        scope = _resolve_scope(scope)
         if query:
-            results = await self.search(query, limit=limit)
+            results = await self.search(query, limit=limit, scope=scope)
             if project_id:
                 # Filter to project + global insights.
                 return [r for r in results if r.get("project_id", "") in ("", project_id)]
@@ -596,17 +716,20 @@ class InsightsManager:
 
         now = datetime.now(UTC).isoformat(timespec="seconds")
         live = "(expires_at IS NULL OR expires_at = '' OR expires_at >= ?)"
+        who, who_params = self._scope_sql(scope)
+        if who:
+            live = f"{live} AND {who}"
         if project_id:
             rows = await self._db.execute_fetchall(
                 f"""SELECT * FROM insights
                    WHERE project_id IN ('', ?) AND {live}
                    ORDER BY importance DESC, created_at DESC LIMIT ?""",
-                (project_id, now, limit),
+                (project_id, now, *who_params, limit),
             )
         else:
             rows = await self._db.execute_fetchall(
                 f"SELECT * FROM insights WHERE {live} ORDER BY importance DESC, created_at DESC LIMIT ?",
-                (now, limit),
+                (now, *who_params, limit),
             )
         return [self._row_to_dict(r) for r in rows]
 
@@ -617,8 +740,9 @@ class InsightsManager:
         limit: int = 8,
         core: int = 3,
         project_id: str = "",
+        scope: Any = _FROM_CONTEXT,
     ) -> list[dict[str, Any]]:
-        """Insights for one turn. Always: the *core* most important ones and
+        """Insights for one turn (among what *scope* reads). Always: the *core* most important ones and
         every behaviour rule (feedback, preference) of importance 8+ — rules
         apply whatever is asked. Then those the turn's words match (content,
         tags, and a rule's why / how-to-apply), ranked by bm25 weighted by
@@ -635,6 +759,10 @@ class InsightsManager:
         if project_id:
             where.append("project_id IN ('', ?)")
             params.append(project_id)
+        who, who_params = self._scope_sql(scope)
+        if who:
+            where.append(who)
+            params.extend(who_params)
         live = " AND ".join(where)
         top = await self._db.execute_fetchall(
             f"SELECT * FROM insights WHERE {live} ORDER BY importance DESC, created_at DESC LIMIT ?",
@@ -655,7 +783,8 @@ class InsightsManager:
             return picked
         have = {p["id"] for p in picked}
         match = "{content tags why how_to_apply} : (" + retrieval.fts_match(terms) + ")"
-        live_i = live.replace("expires_at", "i.expires_at").replace("project_id", "i.project_id")
+        live_i = (live.replace("expires_at", "i.expires_at").replace("project_id", "i.project_id")
+                  .replace("creator", "i.creator"))
         try:
             rows = await self._db.execute_fetchall(
                 f"""SELECT i.*, bm25(insights_fts) AS rank
@@ -714,9 +843,10 @@ class InsightsManager:
         project_id: str,
         *,
         limit: int = 10,
+        scope: Any = _FROM_CONTEXT,
     ) -> list[dict[str, Any]]:
         """Search insights scoped to a specific project + global."""
-        results = await self.search(query, limit=limit * 2)
+        results = await self.search(query, limit=limit * 2, scope=scope)
         filtered = [
             r for r in results
             if r.get("project_id", "") in ("", project_id)
@@ -729,25 +859,26 @@ class InsightsManager:
         *,
         limit: int = 20,
         category: str | None = None,
+        scope: Any = _FROM_CONTEXT,
     ) -> list[dict[str, Any]]:
         """List insights belonging to a specific project."""
         await self._ensure_db()
         assert self._db is not None
 
+        conds, params = ["project_id = ?"], [project_id]
         if category:
-            rows = await self._db.execute_fetchall(
-                """SELECT * FROM insights
-                   WHERE project_id = ? AND category = ?
-                   ORDER BY importance DESC, created_at DESC LIMIT ?""",
-                (project_id, category.lower().strip(), limit),
-            )
-        else:
-            rows = await self._db.execute_fetchall(
-                """SELECT * FROM insights
-                   WHERE project_id = ?
-                   ORDER BY importance DESC, created_at DESC LIMIT ?""",
-                (project_id, limit),
-            )
+            conds.append("category = ?")
+            params.append(category.lower().strip())
+        who, who_params = self._scope_sql(scope)
+        if who:
+            conds.append(who)
+            params.extend(who_params)
+        rows = await self._db.execute_fetchall(
+            f"""SELECT * FROM insights
+               WHERE {" AND ".join(conds)}
+               ORDER BY importance DESC, created_at DESC LIMIT ?""",
+            (*params, limit),
+        )
         return [self._row_to_dict(r) for r in rows]
 
     async def prune_expired(self) -> int:
@@ -773,18 +904,22 @@ class InsightsManager:
         *,
         min_importance: int = 0,
         include_expired: bool = False,
+        scope: Any = None,
     ) -> list[dict[str, Any]]:
         """Dump all insights as plain dicts for cross-machine transfer.
 
         ``min_importance`` filters out low-value rows (use 7+ for dev→prod).
         ``include_expired`` keeps rows whose ``expires_at`` is in the past.
+        Every row carries its ``creator``, so an import keeps members' apart.
         """
         await self._ensure_db()
         assert self._db is not None
 
+        who, who_params = self._scope_sql(scope)
         rows = await self._db.execute_fetchall(
-            "SELECT * FROM insights WHERE importance >= ? ORDER BY importance DESC, created_at DESC",
-            (int(min_importance),),
+            "SELECT * FROM insights WHERE importance >= ?" + (f" AND {who}" if who else "")
+            + " ORDER BY importance DESC, created_at DESC",
+            (int(min_importance), *who_params),
         )
         items = [self._row_to_dict(r) for r in rows]
         if include_expired:
@@ -903,6 +1038,7 @@ class InsightsManager:
                 expires_at=expires_at,
                 source_file=item.get("source_file") or None,
                 source_section=item.get("source_section") or None,
+                creator=_imported_creator(item),
             )
             if insight_id:
                 stats["stored"] += 1
@@ -1034,8 +1170,8 @@ class InsightsManager:
             """INSERT INTO insights
                (id, content, category, entity_key, importance, source_tool,
                 source_session, created_at, updated_at, expires_at, tags,
-                source_message_id, supersedes_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                source_message_id, supersedes_id, creator)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 insight_id,
                 pending["content"],
@@ -1049,6 +1185,8 @@ class InsightsManager:
                 pending.get("tags"),
                 None,
                 pending.get("conflicts_with") if supersede else None,
+                # An import's provenance is unknown: kept from members (learning_scope).
+                "?",
             ),
         )
         await self._db.execute(
@@ -1061,7 +1199,7 @@ class InsightsManager:
             new_id=insight_id,
             superseded=pending.get("conflicts_with") if supersede else None,
         )
-        return await self.get(insight_id)
+        return await self.get(insight_id, scope=None)
 
     async def reject_pending(self, pending_id: str) -> bool:
         """Drop a staged conflict without promoting it. Returns True if found."""
@@ -1108,18 +1246,19 @@ class InsightsManager:
                 d["conflict_snapshot"] = None
         return d
 
-    async def count(self) -> int:
-        """Total insight count."""
+    async def count(self, *, scope: Any = _FROM_CONTEXT) -> int:
+        """How many insights *scope* reads."""
         await self._ensure_db()
         assert self._db is not None
 
-        rows = await self._db.execute_fetchall("SELECT COUNT(*) FROM insights")
+        who, who_params = self._scope_sql(scope)
+        rows = await self._db.execute_fetchall(
+            "SELECT COUNT(*) FROM insights" + (f" WHERE {who}" if who else ""), tuple(who_params))
         return rows[0][0] if rows else 0
 
     # ── internal ─────────────────────────────────────────────────────
 
-    @staticmethod
-    def _row_to_dict(row: Any) -> dict[str, Any]:
+    def _row_to_dict(self, row: Any) -> dict[str, Any]:
         """Convert an aiosqlite Row to a plain dict."""
         cols = [
             "id", "content", "category", "entity_key", "importance",
@@ -1128,6 +1267,8 @@ class InsightsManager:
             "project_id", "why", "how_to_apply", "polarity",
             "source_file", "source_section",
         ]
+        if self._has_creator:
+            cols.append("creator")
         d: dict[str, Any] = {}
         for i, col in enumerate(cols):
             if i < len(row):
@@ -1135,7 +1276,18 @@ class InsightsManager:
         # rank column may be appended by FTS joins.
         if len(row) > len(cols):
             d["rank"] = row[len(cols)]
+        if not self._has_creator:
+            d["creator"] = ""          # a serving template's: its owner's
         return d
+
+
+def _imported_creator(item: dict[str, Any]) -> str:
+    """Whose an imported insight is: the export's stamp when it has one (a
+    member's stays theirs), else unattributed — kept from members."""
+    stamp = item.get("creator")
+    if isinstance(stamp, str) and stamp != "?":
+        return stamp
+    return "?"
 
 
 class TemplateInsights(InsightsManager):
@@ -1145,6 +1297,7 @@ class TemplateInsights(InsightsManager):
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
         self._db = None
+        self._has_creator = False
 
     async def _ensure_db(self) -> None:
         if self._db is not None:
@@ -1153,6 +1306,11 @@ class TemplateInsights(InsightsManager):
 
         self._db = await aiosqlite.connect(serving.read_only_uri(self.db_path), uri=True)
         await self._db.create_function("cc_norm", 1, _norm_content, deterministic=True)
+        try:
+            cols = await self._db.execute_fetchall("PRAGMA table_info(insights)")
+            self._has_creator = any(str(c[1]) == "creator" for c in cols)
+        except Exception:
+            self._has_creator = False
 
 
 # ── Singleton ────────────────────────────────────────────────────────
@@ -1249,11 +1407,25 @@ async def extract_insights(
     trigger: str = "periodic",
     tool_context: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Extract new insights from recent conversation context via LLM."""
+    """Extract new insights from recent conversation context via LLM.
+
+    What is learned belongs to whoever the conversation is: a shared-agent
+    member's session makes that member's insights (only they and the owner
+    see them), the owner's makes the owner's. The extractor is shown only
+    the insights that person reads. A conversation whose person can't be
+    told (an unverified member, a lost speaker context) teaches nothing."""
+    from captain_claw import learning_scope
     from captain_claw.llm import LLMResponse, Message
     from captain_claw.session import get_session_manager
 
     cfg = get_config()
+    creator = learning_scope.creator_for(agent)
+    if creator is None:
+        log.info("Insight extraction skipped: whose conversation it is can't be told")
+        setattr(agent, _ATTR_LAST_TIME, time.time())
+        setattr(agent, _ATTR_RUNNING, False)
+        return []
+    read_scope = learning_scope.OWNER if creator == learning_scope.OWNER else creator
 
     # Use session-specific manager in public mode.
     if cfg.web.public_run and agent.session:
@@ -1286,8 +1458,8 @@ async def extract_insights(
     if tool_context:
         tool_section = f"\nTool output to analyze:\n{tool_context[:3000]}\n"
 
-    # 3. Load recent insights for dedup context.
-    existing = await mgr.list_recent(limit=20)
+    # 3. Load recent insights for dedup context — only those this person reads.
+    existing = await mgr.list_recent(limit=20, scope=read_scope)
     existing_text = ""
     if existing:
         existing_text = "\n".join(_known_insight_line(i) for i in existing)
@@ -1370,6 +1542,7 @@ async def extract_insights(
             polarity=(item.get("polarity") or None),
             source_file=source_file,
             source_section=_source_text(item.get("source_section"), 200) if source_file else None,
+            creator=creator,
         )
         if insight_id:
             stored.append(item)
@@ -1419,7 +1592,8 @@ async def extract_insights(
             _emit("💡 Insight extraction done — nothing new to store", tool="insights", phase="tool")
 
     # Sister session hook — check if any insights involve approaching deadlines.
-    if stored:
+    # Never from a member's insights: a proactive task is the owner's work.
+    if stored and creator == learning_scope.OWNER:
         try:
             from captain_claw.sister_session import on_insights_stored
             await on_insights_stored(agent, stored)

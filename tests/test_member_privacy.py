@@ -660,8 +660,9 @@ async def test_semantic_memory_session_documents(private_turn, isolated):
     docs = idx._collect_session_documents()
     own = next(d for d in docs if d.reference == agent.session.id)
     _check(own.text)
-    ana_doc = [d for d in docs if SECRET in d.text]
-    assert ana_doc and all(d.reference != agent.session.id for d in ana_doc)   # NB6: member's own
+    # A member's own session never reaches the agent's semantic index: what is
+    # learnt from a member's chats stays theirs (learning_scope).
+    assert not [d for d in docs if SECRET in d.text]
 
 
 async def test_compaction_summarizes_only_learnable_messages(private_turn, monkeypatch):
@@ -983,9 +984,12 @@ async def test_owner_topics_get(isolated, fd, tmp_path):
     fd.down = True
     agent2 = await make_agent(isolated.sm, tmp_path)
     res = await TopicsTool().execute(action="get", topic=tid, _agent=agent2)
-    assert not res.content.startswith(PRIVATE_HEADER)
     assert "OWNER-EXCERPT" in res.content and "ANA-EXCERPT" not in res.content
-    assert member_privacy.turn_level(agent2) == ""
+    # The topic holds members' messages (owner '?'), so its label and summary
+    # may carry their words: still marked private, roster or not.
+    assert res.content.startswith(PRIVATE_HEADER + "\n")
+    assert member_privacy.turn_level(agent2) == "content"
+    agent2 = await make_agent(isolated.sm, tmp_path)
 
     own = mgr.upsert_topic("Owner only")
     mgr.add_messages(own, [{"role": "user", "excerpt": "MINE", "ts": at(3), "speaker": ""}])
@@ -997,7 +1001,19 @@ async def test_owner_topics_get(isolated, fd, tmp_path):
     member = await make_agent(isolated.sm, tmp_path)
     member._speaker_scoped = True
     member._speaker_principal = ANA_P
+    # A topic mixing several people's messages (owner '?') is hidden from
+    # every member, Ana included (learning_scope: fail closed).
     res = await TopicsTool().execute(action="get", topic=tid, _agent=member)
+    assert not res.success and "EXCERPT" not in str(res)
+    # Her own topic shows her excerpts, nobody else's.
+    ana = mgr.upsert_topic("Mixed", owner="u-ana")
+    assert ana != tid
+    mgr.add_messages(ana, [
+        {"role": "user", "excerpt": "ANA-EXCERPT", "ts": at(3), "speaker": "u-ana",
+         "msg_id": "m-ana-new"},
+        {"role": "user", "excerpt": "ANA-OLD-EXCERPT", "ts": at(1, 8), "speaker": "u-ana",
+         "msg_id": "m-ana-old"}])
+    res = await TopicsTool().execute(action="get", topic=ana, _agent=member)
     assert "ANA-EXCERPT" in res.content and "ANA-OLD-EXCERPT" in res.content
     assert "OWNER-EXCERPT" not in res.content and "GONE-EXCERPT" not in res.content
     assert not res.content.startswith(PRIVATE_HEADER)
@@ -1044,16 +1060,17 @@ async def test_owner_topics_get_shows_only_what_read_conversation_shows(isolated
     for hidden in ("CAL-SECRET", "NUDGE-TEXT", "NARRATION-TEXT", "NO-ID-TEXT", "UNKNOWN-ID-TEXT"):
         assert hidden not in res.content, hidden
     assert member_privacy.turn_level(agent) == "content"
-    # Only hidden member excerpts: no header, no level, the owner's still show.
+    # Only hidden member excerpts: the owner's still show. The topic holds a
+    # member's message (owner '?'), so it is still marked private.
     only = mgr.upsert_topic("Grounded only")
     mgr.add_messages(only, [
         {**row, "role": "agent", "excerpt": "Tomorrow: CAL-SECRET dentist", "msg_id": "g1"},
         {"role": "user", "excerpt": "OWNER-EXCERPT", "ts": at(3), "speaker": ""}])
+    assert mgr.get_topic(only, scope=None)["owner"] == "?"
     agent2 = await make_agent(isolated.sm, tmp_path)
     res = await TopicsTool().execute(action="get", topic=only, _agent=agent2)
     assert "CAL-SECRET" not in res.content and "OWNER-EXCERPT" in res.content
-    assert not res.content.startswith(PRIVATE_HEADER)
-    assert member_privacy.turn_level(agent2) == ""
+    assert res.content.startswith(PRIVATE_HEADER + "\n")
 
 
 # ── 8. member instances ──────────────────────────────────────────────

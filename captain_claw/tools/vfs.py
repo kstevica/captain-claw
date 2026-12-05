@@ -139,7 +139,7 @@ class VfsTool(Tool):
                     for p in (packs or [])
                 ]
                 pack_section = (
-                    "\n\nShared with everyone who uses this agent (read-only):\n"
+                    "\n\nShared on this agent (read-only):\n"
                     + "\n".join(pack_lines)
                 ) if pack_lines else ""
                 if not projects:

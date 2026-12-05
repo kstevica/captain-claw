@@ -427,6 +427,46 @@ def note_member_session(session_id: str, speaker_id: str, name: str) -> None:
         log.debug("saved attribution: note_member_session failed", error=type(exc).__name__)
 
 
+def member_session_slugs() -> dict[str, str]:
+    """Every recorded member session: slug -> member id (``{}`` on error, or
+    when no attribution DB exists yet — it is never created here)."""
+    try:
+        if str(db_path()) not in _CONNS and not db_path().is_file():
+            return {}
+        with _LOCK:
+            conn = _connect_locked()
+            rows = conn.execute("SELECT slug, speaker_id FROM member_sessions").fetchall()
+        return {str(slug): str(uid) for slug, uid in rows if slug and uid}
+    except Exception as exc:
+        log.debug("saved attribution: member_session_slugs failed", error=type(exc).__name__)
+        return {}
+
+
+def member_names(ids: Any) -> dict[str, str]:
+    """member id -> their latest recorded display name (``{}`` on error)."""
+    try:
+        wanted = sorted({str(i) for i in (ids or []) if i})
+        if not wanted or (str(db_path()) not in _CONNS and not db_path().is_file()):
+            return {}
+        out: dict[str, str] = {}
+        with _LOCK:
+            conn = _connect_locked()
+            for start in range(0, len(wanted), 500):
+                chunk = wanted[start:start + 500]
+                rows = conn.execute(
+                    "SELECT speaker_id, name FROM member_sessions WHERE speaker_id IN "
+                    f"({','.join('?' * len(chunk))}) ORDER BY created_at",
+                    chunk,
+                ).fetchall()
+                for uid, name in rows:
+                    if name:
+                        out[str(uid)] = str(name)
+        return out
+    except Exception as exc:
+        log.debug("saved attribution: member_names failed", error=type(exc).__name__)
+        return {}
+
+
 async def ensure_member_sessions() -> None:
     """Once per attribution DB: record every member session the session store
     already has (sessions from before PR C, tagged ``speaker_id``)."""

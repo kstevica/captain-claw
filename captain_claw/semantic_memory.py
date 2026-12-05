@@ -513,7 +513,8 @@ class SemanticMemoryIndex:
             include_all_sessions=False,
             project_session_ids=project_session_ids,
         )
-        return list(self._merge_hybrid(keyword_hits, vector_hits, max_results=effective_max))
+        return self._without_member_sessions(
+            list(self._merge_hybrid(keyword_hits, vector_hits, max_results=effective_max)))
 
     def set_summarizer(self, fn: Any) -> None:
         """Set a callable ``fn(text: str) -> tuple[str, str]`` that returns (L1, L2) summaries."""
@@ -634,11 +635,52 @@ class SemanticMemoryIndex:
         # Verbatim transcript snapshots need a higher bar in the passive note too —
         # a weak keyword match on a past, unrelated session must not be injected.
         merged = [
-            r for r in merged
+            r for r in self._without_member_sessions(merged)
             if r.source != "session_history" or r.relevance >= self.history_min_score
         ][:effective_max]
         self._cache[key] = (time.time() + self.cache_ttl_seconds, merged)
         return list(merged)
+
+    def _member_session_maps(self) -> tuple[dict[str, str], dict[str, str], bool]:
+        from captain_claw import learning_scope
+
+        return learning_scope.cached_member_session_map(self.session_db_path)
+
+    def _without_member_sessions(self, results: list[SemanticMemoryResult]) -> list[SemanticMemoryResult]:
+        """Hits without a shared-agent member's conversation: this index is
+        the owner's (members' sessions are not indexed; this drops any left
+        from before, and archived history of a member's session). What the
+        agent learns from a member is that member's alone."""
+        if not results:
+            return results
+        from captain_claw import learning_scope
+
+        maps = self._member_session_maps()
+        if not (maps[0] or maps[1]):
+            return results
+        history_refs = [r.reference for r in results if r.source == "session_history"]
+        history_sessions: dict[str, str] = {}
+        if history_refs:
+            try:
+                with self._db_lock:
+                    rows = self._conn_or_raise().execute(
+                        f"SELECT history_id, session_id FROM memory_history WHERE history_id IN "
+                        f"({','.join('?' * len(history_refs))})", tuple(history_refs),
+                    ).fetchall()
+                history_sessions = {str(r[0]): str(r[1]) for r in rows}
+            except Exception:
+                return [r for r in results if r.source not in ("session", "session_history")]
+        kept: list[SemanticMemoryResult] = []
+        for r in results:
+            if r.source == "session":
+                owner = learning_scope.session_creator(r.reference, maps)
+            elif r.source == "session_history":
+                owner = learning_scope.session_creator(history_sessions.get(r.reference, ""), maps)
+            else:
+                owner = learning_scope.OWNER
+            if not learning_scope.is_member_creator(owner):
+                kept.append(r)
+        return kept
 
     def search_files(
         self,
@@ -721,7 +763,8 @@ class SemanticMemoryIndex:
             active_session_reference=ref,
             include_all_sessions=False,
         )
-        return list(self._merge_hybrid(keyword_hits, vector_hits, max_results=effective_max))
+        return self._without_member_sessions(
+            list(self._merge_hybrid(keyword_hits, vector_hits, max_results=effective_max)))
 
     def promote(self, chunk_ids: list[str], layer: str = "l3") -> list[SemanticMemoryResult]:
         """Fetch specific chunks at the requested detail layer.
@@ -1549,24 +1592,37 @@ class SemanticMemoryIndex:
                 )
 
     def _collect_session_documents(self) -> list[_Document]:
+        """The owner's sessions as documents. A shared-agent member's session
+        is never indexed (what the agent learns from a member is theirs)."""
         if not self.session_db_path.exists():
             return []
-        rows: list[tuple[str, str, str, str]] = []
+        rows: list[tuple[str, str, str, str, str]] = []
         try:
             with sqlite3.connect(str(self.session_db_path)) as session_conn:
-                cursor = session_conn.execute(
-                    "SELECT id, name, messages, updated_at FROM sessions ORDER BY updated_at DESC"
-                )
-                rows = [(str(r[0]), str(r[1]), str(r[2]), str(r[3])) for r in cursor.fetchall()]
+                try:
+                    cursor = session_conn.execute(
+                        "SELECT id, name, messages, updated_at, metadata FROM sessions"
+                        " ORDER BY updated_at DESC"
+                    )
+                except sqlite3.OperationalError:     # a store without metadata
+                    cursor = session_conn.execute(
+                        "SELECT id, name, messages, updated_at, '' FROM sessions ORDER BY updated_at DESC"
+                    )
+                rows = [(str(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4] or ""))
+                        for r in cursor.fetchall()]
         except Exception as exc:
             log.debug("Skipping session-memory sync; cannot read session db", error=str(exc))
             return []
 
-        from captain_claw import member_privacy
+        from captain_claw import learning_scope, member_privacy
         from captain_claw.msg_origin import is_model_hidden_tool, is_turned_down
 
+        maps = learning_scope.member_session_map(self.session_db_path)
         documents: list[_Document] = []
-        for sid, name, raw_messages, updated_at in rows:
+        for sid, name, raw_messages, updated_at, meta in rows:
+            if learning_scope._speaker_from_meta(meta) or learning_scope.is_member_creator(
+                    learning_scope.session_creator(sid, maps)):
+                continue                 # a shared-agent member's session
             try:
                 messages = json.loads(raw_messages)
             except Exception:
@@ -1685,11 +1741,16 @@ class SemanticMemoryIndex:
         except Exception as exc:
             log.debug("Skipping history sync; cannot read history table", error=str(exc))
             return []
+        from captain_claw import learning_scope
+
+        maps = learning_scope.member_session_map(self.session_db_path)
         documents: list[_Document] = []
         for history_id, session_id, session_name, text, message_count, created_at in rows:
             text = str(text or "")
             if not text.strip():
                 continue
+            if learning_scope.is_member_creator(learning_scope.session_creator(session_id, maps)):
+                continue                 # a shared-agent member's conversation
             safe_name = re.sub(r"[^a-zA-Z0-9_.-]+", "-", str(session_name)).strip("-") or str(session_id)
             documents.append(
                 _Document(
@@ -1731,7 +1792,8 @@ class SemanticMemoryIndex:
             )
             if h.get("source") == "session_history"
         ]
-        merged = self._merge_hybrid(keyword_hits, vector_hits, max_results=effective_max)
+        merged = self._without_member_sessions(
+            self._merge_hybrid(keyword_hits, vector_hits, max_results=effective_max))
         # Apply the stricter history floor — better to return nothing than an
         # off-topic snapshot the model would treat as current context.
         return [r for r in merged if r.relevance >= self.history_min_score]

@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpcore
 import pytest
 
-from captain_claw import speaker
+from captain_claw import learning_scope, speaker
 from captain_claw.exceptions import ToolBlockedError
 from captain_claw.llm import LLMProvider, LLMResponse
 from captain_claw.speaker import (
@@ -521,21 +521,31 @@ async def test_playbooks_info_hides_the_source_session_from_a_member(sm):
 
 
 class _Topics:
-    """A1 hid every excerpt from members; A2 shows a member only THEIR OWN
-    (`speaker=` narrows the rows, as ConversationTopicsManager.get_topic)."""
+    """A member reads the owner's topics (no excerpts) and their own topics
+    with only their own excerpts; another member's reads as not found
+    (learning_scope). `speaker=` narrows the rows and `scope=` hides what the
+    reader may not see, as ConversationTopicsManager.get_topic."""
 
-    MESSAGES = [
-        {"ts": "2026-10-01T10:00", "role": "user", "speaker": "",
-         "excerpt": "SECRET EXCERPT from someone's chat"},
-        {"ts": "2026-10-01T10:05", "role": "user", "speaker": "u-member",
-         "excerpt": "ANA OWN EXCERPT"},
-    ]
+    TOPICS = {
+        "t1": {"owner": "", "label": "Munich trip", "summary": "Planning the Munich trip",
+               "messages": [{"ts": "2026-10-01T10:00", "role": "user", "speaker": "",
+                             "excerpt": "SECRET EXCERPT from someone's chat"}]},
+        "t2": {"owner": "u-member", "label": "Ana's Munich notes", "summary": "Ana's own plans",
+               "messages": [{"ts": "2026-10-01T10:05", "role": "user", "speaker": "u-member",
+                             "excerpt": "ANA OWN EXCERPT"}]},
+        "t3": {"owner": "u-ben", "label": "Ben's offsite", "summary": "Ben's venue shortlist",
+               "messages": [{"ts": "2026-10-01T10:07", "role": "user", "speaker": "u-ben",
+                             "excerpt": "BEN OWN EXCERPT"}]},
+    }
 
-    def get_topic(self, topic, max_excerpts=40, speaker=None):
-        rows = [m for m in self.MESSAGES if speaker is None or m["speaker"] == speaker]
+    def get_topic(self, topic, max_excerpts=40, speaker=None, scope=None):
+        t = self.TOPICS.get(topic)
+        if t is None or not learning_scope.visible(t["owner"], scope):
+            return None
+        rows = [m for m in t["messages"] if speaker is None or m["speaker"] == speaker]
         return {
-            "id": "t1", "label": "Munich trip", "summary": "Planning the Munich trip",
-            "keywords": "travel,munich", "msg_count": 2,
+            "id": topic, "label": t["label"], "summary": t["summary"], "owner": t["owner"],
+            "keywords": "travel,munich", "msg_count": len(t["messages"]),
             "messages": rows,
         }
 
@@ -550,13 +560,16 @@ async def test_topics_get_shows_no_excerpts_to_a_member(monkeypatch, member_via)
     try:
         kwargs = {"_agent": _speaker_agent()} if member_via == "agent" else {}
         res = await tool.execute(action="get", topic="t1", **kwargs)
+        own = await tool.execute(action="get", topic="t2", **kwargs)
+        other = await tool.execute(action="get", topic="t3", **kwargs)
     finally:
         if tok is not None:
             speaker.reset(tok)
     assert res.success
     assert "Munich trip" in res.content and "Planning the Munich trip" in res.content
-    assert "SECRET EXCERPT" not in res.content
-    assert "ANA OWN EXCERPT" in res.content            # A2: their own excerpts
+    assert "SECRET EXCERPT" not in res.content         # the owner's topic: summary only
+    assert own.success and "ANA OWN EXCERPT" in own.content     # their own topic
+    assert not other.success and "BEN" not in str(other)        # another member's: not found
 
 
 async def test_topics_get_still_shows_excerpts_to_the_owner(monkeypatch):
@@ -565,6 +578,10 @@ async def test_topics_get_still_shows_excerpts_to_the_owner(monkeypatch):
     monkeypatch.setattr("captain_claw.tools.conversation_topics.get_topics_manager", _Topics)
     res = await TopicsTool().execute(action="get", topic="t1")
     assert "SECRET EXCERPT" in res.content
+    # Members' topics only when asked for, labelled as theirs.
+    assert not (await TopicsTool().execute(action="get", topic="t2")).success
+    res = await TopicsTool().execute(action="get", topic="t2", include_members=True)
+    assert res.success and "member" in res.content.lower()
 
 
 # ── SSRF-safe web_fetch ──────────────────────────────────────────────
@@ -813,6 +830,9 @@ async def test_topics_get_by_session_key_alone_shows_no_excerpts(monkeypatch):
     res = await reg.execute("topics", {"action": "get", "topic": "t1"}, session_id=SPK_SESSION)
     assert res.success and "Munich trip" in res.content
     assert "SECRET EXCERPT" not in res.content
+    # Which member this is can't be told: no member's topic at all.
+    res = await reg.execute("topics", {"action": "get", "topic": "t2"}, session_id=SPK_SESSION)
+    assert not res.success and "ANA" not in str(res)
 
 
 async def test_member_web_fetch_by_session_key_alone_stays_public_only(fake_net, no_deep_fetch):
@@ -864,8 +884,9 @@ async def test_playbooks_add_records_the_members_own_session(sm):
         session_id="anything",
     )
     assert result.success
-    items = await sm.list_playbooks(limit=10)
+    items = await sm.list_playbooks(limit=10, scope=None)
     assert [i.source_session for i in items] == [member.id]
+    assert [i.creator for i in items] == ["u-member"]       # the member's own (learning_scope)
 
 
 async def test_playbooks_add_by_a_member_links_no_scripts(sm):
@@ -884,7 +905,7 @@ async def test_playbooks_add_by_a_member_links_no_scripts(sm):
         session_id="anything",
     )
     assert result.success
-    assert [i.script_ids for i in await sm.list_playbooks(limit=10)] in ([None], [""])
+    assert [i.script_ids for i in await sm.list_playbooks(limit=10, scope=None)] in ([None], [""])
 
 
 def test_playbooks_add_rule_drops_script_ids():

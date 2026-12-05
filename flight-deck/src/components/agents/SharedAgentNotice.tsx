@@ -6,9 +6,9 @@ import { CHAT_ONLY_CAPS, memberNoticeText, sharedAckKey, type SharedCaps } from 
 // What a member should know before chatting with an agent somebody shared
 // with them: whose it is, who can read along, what the agent keeps — and, on
 // a process agent, that it works with their own files, deep memory and (if
-// they turn it on) their Google during their chats, that the agent's saved/
-// folder and datastore are shared with everyone who uses it, and that the
-// owner's agent can look into their use of it and their chats. Shown
+// they turn it on) their Google during their chats, that their files and data
+// on it stay between them and the owner, and that the owner's agent can look
+// into their use of it and their chats. Shown
 // until dismissed, once per agent per deck user in this browser — several
 // members can share one machine (a kiosk), and each must see it themselves.
 // Storage is a convenience only — blocked storage just means the notice shows
@@ -43,8 +43,8 @@ export function SharedAgentNotice({ agentRef, agentName, ownerName, hostWarning,
   hostWarning: string
   /** What member chats on this agent can use (`sharedCaps(row)`). */
   caps?: SharedCaps
-  /** The deck serves members the agent's saved files and datastore (the
-   *  commons): the notice says they are shared with everyone who uses it. */
+  /** The deck serves members their files and data on the agent: the notice
+   *  says they stay between the member and the owner. */
   workspace?: boolean
   /** The deck's owners' agents can look into members' use: the notice says so. */
   ownerReads?: boolean

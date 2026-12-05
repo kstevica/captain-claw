@@ -2,9 +2,9 @@
 // member of a process agent sees them (PR C).
 //
 // Members see only their own files in the agent's saved/ folder (the owner
-// sees all of them), and every table and row in its datastore, the owner's and
-// every member's, each with who created it; they change only what they
-// created (the agent enforces it — the UI only shows it). A member's panel never sees a host path: a file is named by its
+// sees all of them), and in its datastore the owner's tables (read-only) and
+// their own, never another member's; they change only what they created (the
+// agent enforces it — the UI only shows it). A member's panel never sees a host path: a file is named by its
 // id relative to saved/. Kept free of imports so the Node tests can lift these
 // declarations straight out of the source.
 
@@ -14,7 +14,7 @@
 export interface Creator { kind: 'owner' | 'member' | 'me'; name: string; user_id?: string }
 
 export const MEMBER_FILES_NOTE = 'Your files on this agent: only you and its owner can open them. Other members never see them.'
-export const MEMBER_DATA_NOTE = 'Everyone who uses this agent can see these tables. To add or change data, ask the agent in chat — you can change only what you added.'
+export const MEMBER_DATA_NOTE = 'Your own tables, and the owner’s, which you can only read. Other members never see yours, and you never see theirs. To add or change data, ask the agent in chat — you can change only what you added.'
 export const CHAT_ONLY_TEXT = 'A shared agent is chat only — its files and datastore stay with its owner.'
 export const UPLOAD_LABEL = 'Upload'
 export const UPLOAD_TITLE = 'Add a file to your own folder on this agent — only you and its owner can open it'
@@ -45,7 +45,7 @@ export function ownerBadgeTitle(c?: Creator | null): string {
 }
 
 export function deleteConfirmText(filename: string): string {
-  return `Delete “${filename}”? Everyone who uses this agent loses it.`
+  return `Delete “${filename}”? You and the agent’s owner lose it.`
 }
 
 /** Why this file can't be uploaded ('' when it can) — checked before any

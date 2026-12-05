@@ -4,7 +4,9 @@ UI (JWT, plain ``get_current_user`` — an admin's act-as header doesn't reach
 these):
 
 * ``GET /fd/context-packs?agent_ref=`` — what is shared on one agent I own or
-  am a member of, what I share there, and what I could share;
+  am a member of, what I share there, and what I could share. The agent's
+  owner sees every pack on it; a member sees the owner's packs and their own
+  (another member's never appear: no name, alias, tags or count);
 * ``POST /fd/context-packs`` — publish one of my own resources there;
 * ``DELETE /fd/context-packs/{pack_id}`` — stop sharing (the publisher, or
   the agent's owner for anyone's pack); works with sharing off;
@@ -12,8 +14,10 @@ these):
   with sharing off.
 
 Agent (no JWT): ``POST /fd/context-packs/agent/vfs`` — the roots of the
-shared folders a tool call names, computed live (grant-aware: a member's turn
-sends its grant). Never returns or logs a token; roots go only to the agent.
+shared folders a tool call names, computed live for the caller's scope
+(grant-aware: a member's turn sends its grant and gets the owner's folders and
+its own; an owner instance the owner's). Never returns or logs a token; roots
+go only to the agent.
 """
 
 from __future__ import annotations
@@ -35,7 +39,10 @@ log = get_logger(__name__)
 
 router = APIRouter(tags=["context-packs"])
 
-_ALIAS_UNIQUE = "UNIQUE constraint failed: context_packs.agent_ref, context_packs.alias"
+# An alias clash the DB's own index caught (older index text, and the scoped
+# index of db.py by name).
+_ALIAS_UNIQUE = ("UNIQUE constraint failed: context_packs.agent_ref, context_packs.alias",
+                 "idx_context_packs_alias")
 
 
 class PackCreate(BaseModel):
@@ -91,9 +98,10 @@ def _pack_row(*, pack_id: str, kind: str, pack_owner: str, owner_name: str, proj
               owner_tag: str = "") -> dict:
     """The UI's PackRow. ``owner_id`` only on the caller's own rows and for the
     agent's owner (members never learn other members' ids); never a root,
-    path, key, token or email. ``owner_tag`` is the collision tag the agent's
-    prompt gives this publisher (``ActivePack.tag``: set only when two
-    publishers on the agent share a name, else "")."""
+    path, key, token or email. ``owner_tag`` is the collision tag of the
+    caller's scope (``ActivePack.tag``: set only when two publishers of the
+    same role in what the caller sees share a name — so only in the owner's
+    listing, for namesake members; else "")."""
     mine = pack_owner == uid
     is_agent_owner = bool(agent_owner) and uid == agent_owner
     return {
@@ -133,13 +141,20 @@ def _tag_of(packs: list[cp.ActivePack], pack_owner: str) -> str:
     return next((p.tag for p in packs if p.pack_owner == pack_owner), "")
 
 
+def _viewer(role: str, uid: str):
+    """Whose view a listing shows: the agent's owner sees every pack on it, a
+    member the owner's packs and their own."""
+    return cp.EVERYONE if role == "owner" else uid
+
+
 async def _active_state(db, ref: str, rec, uid: str) -> tuple[set[str], str]:
-    """(ids of the packs in effect on ``ref`` whose folder, for vfs, still
-    resolves as the same folder; ``uid``'s collision tag there)."""
+    """(ids of ``uid``'s view of the packs in effect on ``ref`` whose folder,
+    for vfs, still resolves as the same folder; ``uid``'s collision tag
+    there)."""
     if rec is None or not sharing.sharing_active():
         return set(), ""
     ids: set[str] = set()
-    packs = await cp.active_packs(db, ref, rec=rec)
+    packs = await cp.active_packs(db, ref, rec=rec, viewer=uid)
     for p in packs:
         if p.kind == "vfs" and await asyncio.to_thread(
                 cp.pack_project_root, p.pack_owner, p.project, p.resource_key) is None:
@@ -183,7 +198,8 @@ async def list_my_packs(user: dict = Depends(get_current_user)) -> dict:
 
 @router.get("/fd/context-packs")
 async def list_packs(agent_ref: str = "", user: dict = Depends(get_current_user)) -> dict:
-    """What is shared on one agent, what I share there, and what I could share."""
+    """What is shared on one agent (the owner: every pack; a member: the
+    owner's and their own), what I share there, and what I could share."""
     if not sharing.sharing_active():
         raise HTTPException(400, cp.SHARING_OFF_DETAIL)
     db = get_db()
@@ -191,7 +207,7 @@ async def list_packs(agent_ref: str = "", user: dict = Depends(get_current_user)
     role, rec = await _role(db, uid, agent_ref)
     process = rec.runtime == "process"
     kinds = list(cp.PACK_KINDS) if process else ["profile"]
-    active = await cp.active_packs(db, agent_ref, rec=rec)
+    active = await cp.active_packs(db, agent_ref, rec=rec, viewer=_viewer(role, uid))
     packs: list[dict] = []
     active_ids: set[str] = set()
     for p in active:
@@ -265,15 +281,24 @@ async def create_pack(body: PackCreate, user: dict = Depends(get_current_user)) 
             raise HTTPException(409, cp.DUPLICATE_DETAIL)
         prefix = cp.alias_prefix(caller_name)
         tombstones = await db.list_pack_aliases(ref)
+        # Aliases clash within a scope only (db.create_context_pack has the
+        # rule): the owner's with everyone's, a member's with the owner's and
+        # their own — never with another member's, whose aliases a member must
+        # not learn (nor that they exist).
+        def _clashes(holder: str) -> bool:
+            return role == "owner" or holder in (rec.owner, uid)
+
         alias = (body.alias or "").strip()
         if alias:
             if not cp.alias_ok_for(alias, prefix):
                 raise HTTPException(400, cp.ALIAS_DETAIL.format(prefix=prefix))
-            if tombstones.get(alias, uid) != uid:
+            holder = tombstones.get(alias, uid)
+            if holder != uid and _clashes(holder):
                 raise HTTPException(409, cp.ALIAS_TAKEN_DETAIL)
         else:
-            taken = {str(r.get("alias") or "") for r in rows if r.get("alias")}
-            taken |= {a for a, owner in tombstones.items() if owner != uid}
+            taken = {str(r.get("alias") or "") for r in rows
+                     if r.get("alias") and _clashes(str(r.get("pack_owner") or ""))}
+            taken |= {a for a, holder in tombstones.items() if holder != uid and _clashes(holder)}
             alias = cp.derive_alias(prefix, project, taken)
             if not alias:
                 raise HTTPException(409, cp.ALIAS_TAKEN_DETAIL)
@@ -293,7 +318,7 @@ async def create_pack(body: PackCreate, user: dict = Depends(get_current_user)) 
             max_vfs_per_owner=cp.MAX_VFS_PACKS_PER_OWNER)
     except sqlite3.IntegrityError as exc:
         msg = str(exc)
-        if _ALIAS_UNIQUE in msg:
+        if any(text in msg for text in _ALIAS_UNIQUE):
             raise HTTPException(409, cp.ALIAS_TAKEN_DETAIL) from None
         if "UNIQUE constraint failed" in msg:
             raise HTTPException(409, cp.DUPLICATE_DETAIL) from None
@@ -316,7 +341,7 @@ async def create_pack(body: PackCreate, user: dict = Depends(get_current_user)) 
     await cp.refresh_agent(db, ref)
     await cp.notify_owner_of_publish(db, rec, uid, kind, project)
     log.info("Context pack published", agent=rec.slug, publisher=uid, kind=kind)
-    owner_tag = _tag_of(await cp.active_packs(db, ref, rec=rec), uid)
+    owner_tag = _tag_of(await cp.active_packs(db, ref, rec=rec, viewer=uid), uid)
     return {"pack": _pack_row(pack_id=res["id"], kind=kind, pack_owner=uid,
                               owner_name=caller_name, project=resource_id, alias=alias,
                               tags=tags, created_at=res["created_at"], uid=uid,
@@ -360,7 +385,9 @@ async def delete_pack(pack_id: str, user: dict = Depends(get_current_user)) -> d
 @router.post(cp.VFS_PACK_ROUTE)
 async def agent_vfs_packs(body: VfsResolveBody, request: Request) -> dict:
     """The roots of the shared folders a tool call names (``[]`` = all), for the
-    calling agent, computed live. An alias that isn't in effect is absent."""
+    calling agent, computed live for the caller's scope: an owner instance
+    gets the owner's folders, a member's turn the owner's and that member's
+    own. An alias that isn't in effect — or is someone else's — is absent."""
     if not sharing.sharing_active():
         raise HTTPException(403, cp.SHARING_OFF_DETAIL)
     db = get_db()
@@ -378,7 +405,14 @@ async def agent_vfs_packs(body: VfsResolveBody, request: Request) -> dict:
     if rec.runtime != "process":
         raise HTTPException(403, cp.PROCESS_ONLY_DETAIL)
     aliases = _check_aliases(body)
-    packs = await cp.active_packs(db, rec.ref, rec=rec, kinds={"vfs"})
+    viewer = acting.user_id if acting is not None else rec.owner
+    packs = await cp.active_packs(db, rec.ref, rec=rec, kinds={"vfs"}, viewer=viewer)
+    # One scope never holds an alias twice (db.create_context_pack); should
+    # it anyway, neither is given (fail closed).
+    counts: dict[str, int] = {}
+    for p in packs:
+        counts[p.alias] = counts.get(p.alias, 0) + 1
+    packs = [p for p in packs if counts[p.alias] == 1]
     if aliases:
         wanted = set(aliases)
         packs = [p for p in packs if p.alias in wanted]

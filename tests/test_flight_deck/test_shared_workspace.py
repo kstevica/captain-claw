@@ -71,15 +71,17 @@ BOX_TOK = "box-tok"
 SLEEPY_REF = "process:sleepy:4444444444444444"   # a stopped process agent of OWNER
 SHARED_SECRET = "test-agent-shared-secret"
 
-# Part 0c §1, verbatim (U+2019 in "agent’s", ASCII apostrophes elsewhere).
+# Part 0c §1, verbatim (ASCII apostrophes only).
 COMMONS_TEXT = (
-    "In this agent’s saved/ folder each member opens only the files saved in their own chats: "
-    "what you saved there, what its channels and automations saved, and other members' files "
-    "stay hidden from them, and you can open all of it. Members also see every table and row in "
-    "its datastore. They can add their own files, tables and rows, shown with their name, and "
-    "change or delete only what they added; you can change or delete all of it. Its other "
-    "files (workspace, output/, workflows/) stay yours. Your agent reads what members add, so "
-    "treat it as untrusted input, especially in automations.")
+    "Everything a member does on this agent stays between them and you: the files saved in "
+    "their chats, the data tables and rows they add, the context they give it and what it "
+    "learns from their chats. Other members never see any of it, and you can open all of it. "
+    "Members can read your data tables and what the agent learned from your own chats "
+    "(insights, playbooks, topics), but not change them; what you saved in its saved/ folder, "
+    "and what its channels and automations saved there, stays hidden from them. They can change "
+    "or delete only what they added; you can change or delete all of it. Its other files "
+    "(workspace, output/, workflows/) stay yours. Your agent reads what members add, so treat "
+    "it as untrusted input, especially in automations.")
 
 UPLOAD_BLOCK = {"max_bytes": 26214400, "extensions": [
     ".avi", ".bmp", ".csv", ".doc", ".docx", ".gif", ".jpeg", ".jpg", ".m4v", ".md", ".mkv",
@@ -174,7 +176,9 @@ AGENT_TABLES = [
      "created_by": _creator("owner")},
     {"name": "mine", "columns": [], "row_count": 0, "created_at": "", "updated_at": "",
      "created_by": _creator("member", MEMBER, "Mia")},
-    {"name": "legacy", "columns": [], "row_count": 0, "created_at": "", "updated_at": ""},
+    {"name": "legacy", "columns": [], "row_count": 0, "created_at": "", "updated_at": "",
+     "created_by": _creator("owner")},
+    {"name": "unstamped", "columns": [], "row_count": 0, "created_at": "", "updated_at": ""},
 ]
 
 AGENT_ROWS = {
@@ -185,6 +189,7 @@ AGENT_ROWS = {
         {"_id": 2, "name": "b", "_created_by": "", "_created_by_name": "",
          "_creator": _creator("owner")},
         {"_id": 3, "name": "c", "_creator": _creator("member", MEMBER, "Mia")},
+        {"_id": 4, "name": "d"},
     ],
     "total": 3, "offset": 0, "limit": 500,
 }
@@ -416,6 +421,15 @@ class TestPureHelpers:
         assert await sw.creator_display_name(db, GONE, "Zed", cache) == "Zed (former member)"
         assert await sw.creator_display_name(db, GONE, "Zoe", cache) == "Zoe (former member)"
 
+    def test_member_may_see(self):
+        assert sw.member_may_see(MEMBER, _creator("owner"))
+        assert sw.member_may_see(MEMBER, _creator("member", MEMBER, "Mia"))
+        assert not sw.member_may_see(MEMBER, _creator("member", M2, "old"))
+        assert not sw.member_may_see(MEMBER, _creator("member", "", ""))
+        assert not sw.member_may_see("", _creator("member", "", ""))
+        for bad in (None, "owner", {}, {"kind": "me"}, {"kind": "group", "user_id": MEMBER}):
+            assert not sw.member_may_see(MEMBER, bad), bad
+
     def test_rate_limit(self, monkeypatch):
         now = [1000.0]
         monkeypatch.setattr(sw.time, "monotonic", lambda: now[0])
@@ -451,8 +465,9 @@ class TestPureHelpers:
         assert ".html" not in sw.MEMBER_UPLOAD_EXTENSIONS
         assert ".svg" not in sw.MEMBER_UPLOAD_EXTENSIONS
         assert sw.OWNER_COMMONS_BELL_BODY == COMMONS_TEXT
-        assert "’" in sw.OWNER_COMMONS_BELL_BODY
-        assert sw.OWNER_COMMONS_BELL_BODY.count("’") == 1
+        assert "’" not in sw.OWNER_COMMONS_BELL_BODY
+        # v2: owners told the commons rule (v1) hear the private one once.
+        assert sw.COMMONS_NOTICE_KEY == "shared_workspace_commons_notice_v2"
 
 
 # ── The refusal ladder ────────────────────────────────────────────────────
@@ -944,17 +959,16 @@ class TestDatastore:
         async with _client() as c:
             r = await _hit(c, "tables")
         assert r.status_code == 200
+        # Another member's table and an unstamped one never reach a member,
+        # even from an agent that lists them.
         assert r.json() == [
-            {"name": "people", "columns": [{"name": "name", "type": "text", "position": 0}],
-             "row_count": 3, "created_at": "2026-10-01T00:00:00Z",
-             "updated_at": "2026-10-02T00:00:00Z",
-             "created_by": {"kind": "member", "name": "Max Member"}},
             {"name": "mine", "columns": [], "row_count": 0, "created_at": "", "updated_at": "",
              "created_by": {"kind": "me", "name": ""}},
             {"name": "legacy", "columns": [], "row_count": 0, "created_at": "", "updated_at": "",
              "created_by": {"kind": "owner", "name": "Olga Owner"}},
         ]
         assert "u-member" not in r.text and "@" not in r.text
+        assert "Max Member" not in r.text and "people" not in r.text
 
     async def test_rows(self, wdeck, agent):
         async with _client() as c:
@@ -965,12 +979,12 @@ class TestDatastore:
         assert r.json() == {
             "columns": ["_id", "name"],
             "rows": [
-                {"_id": 1, "name": "a", "_creator": {"kind": "member", "name": "Max Member"}},
                 {"_id": 2, "name": "b", "_creator": {"kind": "owner", "name": "Olga Owner"}},
                 {"_id": 3, "name": "c", "_creator": {"kind": "me", "name": ""}},
             ],
             "total": 3, "offset": 0, "limit": 500}
         assert "u-member" not in r.text and "_created_by" not in r.text
+        assert "Max Member" not in r.text and '"d"' not in r.text
         (q,) = agent.requests
         assert q["path"] == "/api/speaker/datastore/tables/people/rows" == q["payload"]["p"]
         assert {k: q["params"][k] for k in ("limit", "offset", "order_by", "order_dir")} == {
@@ -1260,7 +1274,7 @@ class TestOwnerBell:
         assert len(notes) == 1
         (n,) = notes
         assert n["type"] == "share"
-        assert n["title"] == "Members of “Helper” can now open its datastore and their own saved files"
+        assert n["title"] == "Members of “Helper” now work privately on it"
         assert n["body"] == COMMONS_TEXT
         assert (n["ref_type"], n["ref_id"]) == ("agent", REF)
         for uid in (OTHER, MEMBER, M2, ADMIN):

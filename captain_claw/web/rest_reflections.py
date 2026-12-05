@@ -98,6 +98,7 @@ async def update_reflection_api(server: WebServer, request: web.Request) -> web.
     import captain_claw.reflections as _ref_mod
     _ref_mod._cached_reflection = None
     _ref_mod._cached_mtime = 0.0
+    _ref_mod._cached_owner = None
 
     return web.json_response(reflection_to_dict(r))
 

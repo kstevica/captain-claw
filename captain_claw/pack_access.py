@@ -27,10 +27,14 @@ request, what is live. This module is how the agent reaches those packs:
   or write anything.
 
 The profile text and the deep-memory note travel as files Flight Deck writes
-(``tenant_context.load_shared_context``); deep-memory hits come back from
-Flight Deck already attributed. This module imports ``speaker``, ``vfs``,
-``fd_client`` and ``config`` lazily inside functions (``vfs.py`` and
-``speaker.py`` import it lazily too).
+(``tenant_context.load_shared_context`` — the owner's packs, every instance;
+``load_member_shared_context`` — a member's own packs, only that member's
+speaker instance, :func:`own_block_speaker`); deep-memory hits come back from
+Flight Deck already attributed. Flight Deck answers every folder and
+deep-memory request for the caller's scope: an owner instance gets the
+owner's packs, a member's turn the owner's and that member's own. This
+module imports ``speaker``, ``vfs``, ``fd_client`` and ``config`` lazily
+inside functions (``vfs.py`` and ``speaker.py`` import it lazily too).
 """
 
 from __future__ import annotations
@@ -385,6 +389,33 @@ def packs_allowed(agent) -> bool:
     return True
 
 
+def own_block_speaker(agent) -> str:
+    """The member whose own shared-context block (what they shared on this
+    agent — their chats only) *agent* may load: the speaker id of the
+    principal recorded on a member's speaker instance. "" (no block) for an
+    owner instance, a Telegram-group principal, an instance without a
+    verified principal, or when the principal bound to the running task is
+    someone else's (fail closed). Depends only on the agent object and the
+    task's own principal."""
+    try:
+        from captain_claw import speaker as _speaker
+
+        if agent is None or getattr(agent, "_speaker_scoped", False) is not True:
+            return ""
+        rec = getattr(agent, "_speaker_principal", None)
+        if not isinstance(rec, _speaker.Principal):
+            return ""
+        sid = rec.speaker_id
+        if not isinstance(sid, str) or not sid or sid.startswith(_speaker.GROUP_SPEAKER_PREFIX):
+            return ""
+        bound = _speaker.current()
+        if bound is not None and bound.speaker_id != sid:
+            return ""
+        return sid
+    except Exception:
+        return ""
+
+
 def fd_headers() -> dict[str, str]:
     """``X-Agent-Auth`` (this agent's web_auth) plus, for a member, the turn's
     grant. Raises :class:`~captain_claw.speaker.SpeakerGrantMissing` like A2.
@@ -600,17 +631,23 @@ async def prepare_call(name: str, arguments: dict, agent, context: contextvars.C
     return None
 
 
-def shared_folders_hinted() -> bool:
-    """Whether the shared-context files the prompt loads
-    (``tenant_context.load_shared_context``, either variant) name a shared
-    folder. Flight Deck rewrites them whenever a pack changes and deletes
-    them when nothing is shared, so no mention means there is nothing to
-    list. A hint only: resolving an actual ``vfs:@…`` path always asks
-    Flight Deck. Any error → True (ask)."""
+def shared_folders_hinted(agent=None) -> bool:
+    """Whether the shared-context files the prompt loads name a shared folder:
+    the owner's pair (``tenant_context.load_shared_context``, either variant)
+    and, on a member's speaker instance, that member's own pair
+    (:func:`own_block_speaker`). Flight Deck rewrites them whenever a pack
+    changes and deletes them when nothing is shared, so no mention means
+    there is nothing to list. A hint only: resolving an actual ``vfs:@…``
+    path always asks Flight Deck, which answers for the caller's scope. Any
+    error → True (ask)."""
     try:
-        from captain_claw.tenant_context import load_shared_context
+        from captain_claw.tenant_context import load_member_shared_context, load_shared_context
 
-        return any(SHARED_FOLDER_MARK in load_shared_context(compact) for compact in (False, True))
+        if any(SHARED_FOLDER_MARK in load_shared_context(compact) for compact in (False, True)):
+            return True
+        sid = own_block_speaker(agent)
+        return bool(sid) and any(SHARED_FOLDER_MARK in load_member_shared_context(sid, compact)
+                                 for compact in (False, True))
     except Exception:
         return True
 
@@ -629,7 +666,7 @@ async def list_vfs_packs(agent) -> list[dict] | None:
         return None
     if not fd_client.is_under_flight_deck():
         return None
-    if not shared_folders_hinted():
+    if not shared_folders_hinted(agent):
         return None
     try:
         headers = fd_headers()

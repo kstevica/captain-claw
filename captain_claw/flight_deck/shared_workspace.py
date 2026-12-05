@@ -1,11 +1,11 @@
 """Shared-agent workspace (PR C) — a member's files and data on a shared agent.
 
-On a shared PROCESS agent each member sees only their own files in its
-``saved/`` folder (their uploads and what the agent saved in their chats; the
-owner sees all of them), and its datastore is a commons: members see every
-table and row, add their own, and change only what they added (the owner
-changes all of it). Every item shows its creator. Docker agents stay
-chat-only.
+On a shared PROCESS agent everything a member does stays between them and the
+owner. Each member sees only their own files in its ``saved/`` folder (their
+uploads and what the agent saved in their chats; the owner sees all of them).
+In its datastore a member sees the owner's tables, read-only, and their own
+tables and rows, never another member's; they change only what they added
+(the owner changes all of it). Docker agents stay chat-only.
 
 FD never reaches the agent's owner routes (``/api/files*``, ``/api/datastore*``)
 for a member. It calls the agent's member routes (``/api/speaker/*``) with the
@@ -94,17 +94,20 @@ LENGTH_DETAIL      = "The upload's size is missing — try again"
 UPLOAD_BODY_SLACK  = 64 * 1024   # multipart overhead allowed over MEMBER_UPLOAD_MAX_BYTES
 
 # The one-time owner bell (part 1b §1; the body is part 0c §1, verbatim).
-COMMONS_NOTICE_KEY = "shared_workspace_commons_notice_v1"
-OWNER_COMMONS_BELL_TITLE = "Members of “{name}” can now open its datastore and their own saved files"
+# v2: members' work became private to each member (v1 described a commons),
+# so owners told before hear the new rule once.
+COMMONS_NOTICE_KEY = "shared_workspace_commons_notice_v2"
+OWNER_COMMONS_BELL_TITLE = "Members of “{name}” now work privately on it"
 OWNER_COMMONS_BELL_BODY = (
-    "In this agent’s saved/ folder each member opens only the files saved in their own "
-    "chats: what you saved there, what its channels and automations saved, and other "
-    "members' files stay hidden from them, and you can open all of it. Members also see "
-    "every table and row in its datastore. They can add their own files, tables and rows, "
-    "shown with their name, and change or delete only what they added; you can change or "
-    "delete all of it. Its other files (workspace, output/, workflows/) stay yours. Your "
-    "agent reads what members add, so treat it as untrusted input, especially in "
-    "automations.")
+    "Everything a member does on this agent stays between them and you: the files saved "
+    "in their chats, the data tables and rows they add, the context they give it and what "
+    "it learns from their chats. Other members never see any of it, and you can open all "
+    "of it. Members can read your data tables and what the agent learned from your own "
+    "chats (insights, playbooks, topics), but not change them; what you saved in its "
+    "saved/ folder, and what its channels and automations saved there, stays hidden from "
+    "them. They can change or delete only what they added; you can change or delete all "
+    "of it. Its other files (workspace, output/, workflows/) stay yours. Your agent reads "
+    "what members add, so treat it as untrusted input, especially in automations.")
 
 _TABLE_NAME = re.compile(TABLE_NAME_RE)
 _ORDER_BY = re.compile(ORDER_BY_RE)
@@ -375,6 +378,18 @@ async def _owner_display(db, rec, cache: dict) -> str:
     if _OWNER_KEY not in cache:
         cache[_OWNER_KEY] = await tenant_profile.owner_name(db, rec.owner)
     return cache[_OWNER_KEY]
+
+
+def member_may_see(uid: str, creator: object) -> bool:
+    """Whether a member may see an item the agent stamped with ``creator``:
+    the owner's, or their own. Another member's — and anything malformed or
+    unstamped — stays hidden (the agent filters too; this is the second lock)."""
+    if not isinstance(creator, dict):
+        return False
+    kind = creator.get("kind")
+    if kind == "owner":
+        return True
+    return kind == "member" and bool(uid) and str(creator.get("user_id") or "") == uid
 
 
 async def member_creator(db, uid: str, rec, creator: object, cache: dict) -> dict:

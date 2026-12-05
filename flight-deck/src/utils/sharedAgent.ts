@@ -33,10 +33,11 @@ export function sharedSliceId(chatKey: string, userId: string | null | undefined
 }
 
 /** Bumped with A2 (members use their own files, deep memory and Google), again
- *  with PR C (the agent's datastore is a commons), and with
- *  PR D (the owner's agent can look into members' chats): everybody sees the
- *  new notice once, even if they dismissed the old one. */
-export const SHARED_ACK_PREFIX = 'fd.sharedAgentAck.v4.'
+ *  with PR C (files and data on the agent), with PR D (the owner's agent can
+ *  look into members' chats), and when each member's work became private to
+ *  them and the owner: everybody sees the new notice once, even if they
+ *  dismissed the old one. */
+export const SHARED_ACK_PREFIX = 'fd.sharedAgentAck.v5.'
 
 /** localStorage key recording that this user dismissed this agent's notice. */
 export function sharedAckKey(userId: string | null | undefined, agentRef: string): string {
@@ -173,26 +174,31 @@ export const OWNER_SHARE_NOTE: string =
   + "not from you or the deck's admins. On a process agent, during a member's chat the agent works "
   + 'with THEIR deep memory, THEIR own files and, only if they turn it on, THEIR Google account — '
   + 'never yours. On a Docker agent, member chats can only search the web, read public pages and '
-  + "use the shared insights, playbooks and topics. In member chats it can't use the shell, your "
-  + "files or accounts, MCP servers, scheduled jobs or your fleet. What it learns from anyone's "
-  + "chats — yours, and what it reads from members' own mail, files and deep memory — becomes "
-  + 'shared knowledge for everyone using it. Member chats use your LLM keys. If this agent was '
+  + "use its insights, playbooks and topics: yours, read-only, and their own. In member chats it "
+  + "can't use the shell, your files or accounts, MCP servers, scheduled jobs or your fleet. What "
+  + 'it learns from your chats can be read by every member; what it learns from a member’s chats '
+  + '— including what it reads from their own mail, files and deep memory — stays between that '
+  + 'member and you. Member chats use your LLM keys. If this agent was '
   + 'running before sharing (or this update) was turned on, restart it once so members can '
   + 'connect.\n\n'
   + 'Anyone on this deck who runs their own shell-capable process agent can act as any agent on '
   + "this host, including this one, and can read every user's Flight Deck files."
 
-/** The owner's side of members' saved files and the datastore commons (PR C).
+/** The owner's side of members' private work (PR C): each member's files,
+ *  data, context and what the agent learns from them stay between that member
+ *  and the owner; members read the owner's tables and learnings, read-only.
  *  Flight Deck sends the owner this same text once as a bell notification, so
  *  it is not to be reworded here alone. */
 export const OWNER_WORKSPACE_NOTE: string =
-  'In this agent’s saved/ folder each member opens only the files saved in their own chats: '
-  + "what you saved there, what its channels and automations saved, and other members' files stay "
-  + 'hidden from them, and you can open all of it. Members also see every table and row in its '
-  + 'datastore. They can add their own files, tables and rows, shown with their name, and change '
-  + 'or delete only what they added; you can change or delete all of it. Its other files '
-  + '(workspace, output/, workflows/) stay yours. Your agent reads what members add, so treat it '
-  + 'as untrusted input, especially in automations.'
+  'Everything a member does on this agent stays between them and you: the files saved in their '
+  + 'chats, the data tables and rows they add, the context they give it and what it learns from '
+  + 'their chats. Other members never see any of it, and you can open all of it. Members can read '
+  + 'your data tables and what the agent learned from your own chats (insights, playbooks, '
+  + 'topics), but not change them; what you saved in its saved/ folder, and what its channels and '
+  + 'automations saved there, stays hidden from them. They can change or delete only what they '
+  + 'added; you can change or delete all of it. Its other files (workspace, output/, workflows/) '
+  + 'stay yours. Your agent reads what members add, so treat it as untrusted input, especially in '
+  + 'automations.'
 
 /** The owner's Share-dialog paragraph (PR D, r2) on a process agent. Says only
  *  what is enforced: replies of turns that used a member's Google or private
@@ -206,32 +212,33 @@ export const OWNER_USAGE_NOTE: string =
   + 'leaves out replies from turns where it used a member’s Google account or private deep memory, '
   + 'though a later reply can repeat what it found there. Members are told. Anyone who can talk to '
   + 'this agent through your channels, the API or your other agents can ask it the same. A turn that '
-  + 'reads members’ data adds nothing to the shared insights, playbooks or topics, and can’t save to '
-  + 'the datastore or write files with its write and edit tools; after reading their conversations '
-  + 'the agent also holds back actions that send or change things until your next message. Whatever '
-  + 'you then ask it to save to files, the datastore, insights or playbooks is visible to every '
-  + 'member. Treat members’ conversations as untrusted input.'
+  + 'reads members’ data adds nothing to the insights, playbooks or topics members can read, and '
+  + 'can’t save to the datastore or write files with its write and edit tools; after reading their '
+  + 'conversations the agent also holds back actions that send or change things until your next '
+  + 'message. Whatever you then ask it to save to the datastore, insights or playbooks can be read '
+  + 'by every member. Treat members’ conversations as untrusted input.'
 
 /** The same paragraph on a Docker agent: its members have no Google or deep
- *  memory and no saved/ or datastore commons — only insights, playbooks and
- *  topics are shared. */
+ *  memory, files or data — only the owner's insights, playbooks and topics,
+ *  read-only, and their own. */
 export const OWNER_USAGE_NOTE_DOCKER: string =
   'Your agent can also tell you who it is shared with and look into how they use it whenever you '
   + 'ask — in your Flight Deck chats, your channels and your automations: each member’s activity '
   + 'and token use, what they shared with it, and their private conversations with it. Members are '
   + 'told. Anyone who can talk to this agent through your channels, the API or your other agents can '
-  + 'ask it the same. A turn that reads members’ data adds nothing to the shared insights, playbooks '
-  + 'or topics; after reading their conversations the agent also holds back actions that send or '
-  + 'change things until your next message. Whatever you then ask it to save to insights or '
-  + 'playbooks is visible to every member. Treat members’ conversations as untrusted input.'
+  + 'ask it the same. A turn that reads members’ data adds nothing to the insights, playbooks or '
+  + 'topics members can read; after reading their conversations the agent also holds back actions '
+  + 'that send or change things until your next message. Whatever you then ask it to save to '
+  + 'insights or playbooks can be read by every member. Treat members’ conversations as untrusted '
+  + 'input.'
 
 /** The owner's Share dialog note. On a deck with context packs ("Shared
- *  context") it also says, before the closing host-trust paragraph, that
- *  members can publish their own context to the agent and that it is used on
- *  every turn — the owner's channels and automations too. A Docker agent takes
- *  members' profiles only. On a deck that serves members the agent's saved
- *  files and datastore (`memberWorkspace`), a process agent's note says so
- *  too, and that only the owner's files outside saved/ stay out of reach. On
+ *  context") it also says, before the closing host-trust paragraph, that what
+ *  the owner shares there reaches every member's chats and that a member's own
+ *  context stays in their own chats. A Docker agent shares profiles only. On a deck that serves members
+ *  their files and data on the agent (`memberWorkspace`), a process agent's
+ *  note says what stays private to each member and what they read of the
+ *  owner's. On
  *  a deck whose owners' agents can look into members' use (`sharedUsage`,
  *  `shared_agent_usage`), either runtime's note says that last, before the
  *  host-trust paragraph: packs, workspace, usage (a Docker agent's own
@@ -249,10 +256,10 @@ export function ownerShareNote(
   const base = OWNER_SHARE_NOTE
   const paras: string[] = []
   if (contextPacks) {
-    const what = runtime === 'docker' ? 'their own profile' : 'their own profile, folders and deep memory'
-    paras.push(`Members can also share ${what} with this agent. That is used on every turn, `
-      + "including your channels and automations. You're notified and can remove any of it under "
-      + 'Shared context.')
+    const what = runtime === 'docker' ? 'your profile' : 'your profile, folders and deep memory'
+    paras.push(`What you share under Shared context (${what}) is used in every member's chats `
+      + "too. A member's own context is used only in their own chats — never in yours, your "
+      + "channels or automations, nor other members'.")
   }
   if (workspace) paras.push(OWNER_WORKSPACE_NOTE)
   if (usage) paras.push(runtime === 'docker' ? OWNER_USAGE_NOTE_DOCKER : OWNER_USAGE_NOTE)
@@ -260,12 +267,12 @@ export function ownerShareNote(
   return `${base.slice(0, cut)}\n\n${paras.join('\n\n')}${base.slice(cut)}`
 }
 
-/** The member notice's files-and-data paragraph (PR C): their saved files stay
- *  between them and the owner, the datastore is shared with everyone who uses
- *  the agent, and who can change what. */
+/** The member notice's files-and-data paragraph (PR C): their files and data
+ *  stay between them and the owner; they read the owner's tables, read-only;
+ *  and who can change what. */
 export function memberWorkspaceNotice(ownerName: string): string {
   const owner = (ownerName || '').trim() || 'the owner'
-  return `Files saved in your chats here (this agent’s saved/ folder) stay between you and ${owner}: other members can't open them, and you can't open theirs. Its data tables are shared with everyone who uses this agent: ${owner} and every other member can see the tables and rows you or the agent add — including anything it saves from your mail, Drive or deep memory — and you can see theirs. Only whoever created a file, table or row, and ${owner}, can change or delete it, and everyone sees who created a table or row.`
+  return `Files saved in your chats here (this agent’s saved/ folder) and the data tables and rows you or the agent add — including anything it saves from your mail, Drive or deep memory — stay between you and ${owner}: other members can't see them, and you can't see theirs. You can read ${owner}'s data tables but not change them. Only you and ${owner} can change or delete what you added.`
 }
 
 /** The member notice's paragraph about the owner's agent looking into members' use (PR D, r2). */
@@ -303,9 +310,10 @@ export function memberNoticeText(
   const ownData = !!caps && (caps.files || caps.deep_memory || caps.google)
   const head = `**${agent} belongs to ${owner}.** Your conversations here are private from other members, `
     + `but not from ${owner} or this deck's admins. The agent can see the profile you set in Flight Deck. `
-    + 'What it learns from your chats becomes shared knowledge for everyone using it, including '
+    + `What it learns from your chats is used only in your own chats here: ${owner} can see it, other `
+    + 'members never do'
   const body = ownData
-    ? `${owner}'s own chats with it — and that includes anything it reads from your mail, calendar, `
+    ? ' — and that includes anything it reads from your mail, calendar, '
       + 'Drive, files or deep memory during a chat. During your chats it can read, change and delete '
       + `your own files (your VFS folders) and use your deep memory — never ${owner}'s — and it uses `
       + 'your Google account, including your Drive folders in Flight Deck, only if you turn that on '
@@ -314,8 +322,8 @@ export function memberNoticeText(
       + `answering you (up to 20 minutes), ${owner}'s agent process acts with those; your VFS folders `
       + `are files on this computer, so ${owner}, who controls the agent, can read them at any time. `
       + "It can't run commands, use MCP servers or other agents, or schedule anything."
-    : `${owner}'s own chats with it. In shared chats it can only search the web, read public pages and use its `
-      + 'shared insights, playbooks and topics.'
+    : `. In shared chats it can only search the web, read public pages and use its insights, playbooks `
+      + `and topics: ${owner}'s, read-only, and your own.`
   const commons = ownData && workspace === true && caps.files === true
     ? ' ' + memberWorkspaceNotice(owner)
     : ''
@@ -348,8 +356,8 @@ export function googleOptInWarning(agentName: string, ownerName: string): string
     + 'covers everything you allowed when you connected '
     + `Google and stays valid for about an hour, so ${owner}, who controls the agent, could `
     + 'keep using your account for up to about an hour and a half after your message.\n\n'
-    + 'Anything the agent reads from your mail, calendar or Drive can also become shared knowledge '
-    + `that other members and ${owner} see.\n\n`
+    + 'Anything the agent reads from your mail, calendar or Drive can also end up in what it keeps '
+    + `for your chats, which ${owner} can see — other members can't.\n\n`
     + `Turn this on only if you trust ${owner}. You can turn it off at any time.`
 }
 

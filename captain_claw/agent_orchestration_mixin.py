@@ -2377,7 +2377,7 @@ class AgentOrchestrationMixin:
             await self._refresh_scripts_context_cache()
             await self._refresh_apis_context_cache()
             await self._refresh_datastore_context_cache()
-        # Insights (the shared commons) follow what this turn is about; so do the owner's lessons.
+        # Insights (the owner's, plus a member's own on their turn) follow what this turn is about; so do the owner's lessons.
         _turn_query = msg_origin.model_view_text({"content": user_input})
         # The owner's external memory (Flight Deck) is asked at the same time:
         # a network round trip, so it runs while the local lookups do.

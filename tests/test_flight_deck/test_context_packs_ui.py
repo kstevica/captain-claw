@@ -19,7 +19,9 @@ Pinned here:
 * the dialog: asks before publishing (never before stopping), builds the folder
   name from the publisher's fixed prefix, offers only existing tags, lets the
   owner remove a member's pack after a confirm, shows the outdated / not-running
-  notes, keeps its data and shows FD's reason on failure, closes on Esc;
+  notes, keeps its data and shows FD's reason on failure, closes on Esc; a
+  member is not offered publishing (their own context reaches only their own
+  chats) but can still stop a pack they published before;
 * the Profile card lists my packs everywhere, marks inactive ones, stops one —
   and with sharing off lists them as paused (still stoppable) instead of
   hiding them; the page warns above About me / My company while my profile is
@@ -70,6 +72,7 @@ def _isolated_home(tmp_path, monkeypatch):
 # Part 3 §3, exact.
 TEXTS = {
     "PACKS_TITLE": "Share with this agent’s people",
+    "MEMBER_PACKS_TITLE": "What this agent’s owner shares",
     "PACKS_BUTTON": "Shared context",
     "PACKS_MENU_LABEL": "Shared context…",
     "PROFILE_PACK_LABEL": "My profile (about me, company)",
@@ -128,8 +131,8 @@ TEXTS = {
     "NO_PACKS_TEXT": "Nothing is shared on this agent yet.",
     "MY_PACKS_HEADING": "Shared with agents’ people",
     "MY_PACKS_EMPTY": (
-        "You don’t share anything with an agent’s people yet. Open an agent (yours or one "
-        "shared with you) and choose “Shared context”."
+        "You don’t share anything with an agent’s people yet. Open one of your agents and "
+        "choose “Shared context”."
     ),
     "INACTIVE_HINT": (
         "Inactive: you no longer have access to that agent, it changed owner, or the "
@@ -156,12 +159,11 @@ _TAIL = (
     "chats and channels, and it stays after you stop sharing — stopping doesn’t make the agent "
     "unlearn."
 )
-# The owner also learns what members can publish to their agent (process: all
-# three kinds; Docker: profile only).
+# The owner also learns that members' own context stays in their own chats
+# (process: all three kinds; Docker: profiles only).
 _OWNER_MEMBERS = (
-    " Members can also share their own profile, folders and deep memory with this agent. That "
-    "is used on every turn, including your channels and automations. You’re notified and can "
-    "remove any of it under “Shared on this agent” below."
+    " Members’ own profiles, folders and deep memory are used only in their own chats — never "
+    "in yours, your channels or automations, nor other members’."
 )
 _CONFIRM_TAIL = (
     "\n\n" + CHANNELS_NOTE
@@ -202,17 +204,15 @@ def test_disclosure_for_a_member_names_the_owner_and_the_channels():
       };
     """)
     member = out["member"]
+    # A member publishes nothing: the owner's packs reach them, their own
+    # context already stays in their own chats.
     assert member == (
-        "What you share here is available to everyone who uses Helper: Olga, everywhere the "
-        "agent answers or works for them (their Flight Deck chats, its channels and its "
-        "automations), and every member, in their own chats. " + CHANNELS_NOTE
-        + " Who can reach it there is up to Olga. " + _TAIL
+        "Olga shares what is listed below with everyone who uses Helper, and it is used in "
+        "your chats here. Your own profile, folders and deep memory are already used in your "
+        "own chats here, so there is nothing for you to share: other members never see them, "
+        "and you never see theirs."
     )
-    for part in ("Olga", "every member", CHANNELS_NOTE, "WhatsApp", "glasses", "Telegram",
-                 "Slack", "Discord", "the API", "automations", "the owner’s other agents",
-                 "anyone it emails or messages", "may see what you share", "up to Olga",
-                 "Your name", "unlearn"):
-        assert part in member, part
+    assert CHANNELS_NOTE not in member
 
     owner = out["owner"]
     assert owner == (
@@ -222,22 +222,22 @@ def test_disclosure_for_a_member_names_the_owner_and_the_channels():
         + " Who can reach it there is up to you. " + _TAIL + _OWNER_MEMBERS
     )
     for part in ("you, everywhere the agent answers", CHANNELS_NOTE, "up to you",
-                 "including your channels and automations", "remove any of it"):
+                 "only in their own chats", "nor other members’"):
         assert part in owner, part
-    # Only the owner is told about members' packs; a Docker agent takes profiles only.
-    assert "Members can also share" not in member
+    # Only the owner is told about members' context; Docker agents: profiles only.
+    assert "Members’ own" not in member
     assert out["dockerOwner"] == owner.replace(
-        "their own profile, folders and deep memory", "their own profile")
-    assert out["dockerMember"] == member
+        "profiles, folders and deep memory are", "profiles are")
+    assert out["dockerMember"] == member.replace(
+        "profile, folders and deep memory are", "profile is")
 
     # r2's Flight-Deck-only wording is gone (r3: packs reach channels and automations).
     for text in (member, owner):
         for old in ("isn’t used", "main lane (A)", "in Flight Deck:"):
             assert old not in text, old
 
-    assert out["blank"].startswith("What you share here is available to everyone who uses "
-                                   "this agent: its owner, everywhere")
-    assert "up to its owner. " in out["blank"]
+    assert out["blank"].startswith("Its owner shares what is listed below with everyone who "
+                                   "uses this agent,")
     assert out["blankOwner"].startswith("What you share here is available to everyone who uses "
                                         "this agent: you,")
 
@@ -385,6 +385,8 @@ def test_profile_shared_note_names_the_agents():
         two: profileSharedNote(profilePackAgents([row({}), row({ agent_name: 'Scout' })])),
         three: profileSharedNote(['Helper', 'Scout', 'Ops']),
         inactive: profilePackAgents([row({ active: false }), row({ agent_name: 'Scout' })]),
+        // A pack I published as a member reaches only my own chats: not "shared".
+        member: profilePackAgents([row({ role: 'member' }), row({ agent_name: 'Scout', role: 'owner' })]),
         blankName: profilePackAgents([row({ agent_name: '' })]),
       };
     """)
@@ -396,6 +398,7 @@ def test_profile_shared_note_names_the_agents():
     assert "everyone who uses Helper and Scout — including" in out["two"]
     assert "everyone who uses Helper, Scout and Ops — including" in out["three"]
     assert out["inactive"] == ["Scout"]
+    assert out["member"] == ["Scout"]
     assert out["blankName"] == ["an agent"]
 
 
@@ -571,7 +574,7 @@ const row = (over) => ({ id: 'p' + Math.random().toString(16).slice(2, 10), kind
   owner_id: '', owner_name: 'Ana', role: 'member', mine: true, project: '', alias: '', tags: [],
   created_at: '', can_remove: true, active: true, ...over });
 const base = (over) => ({
-  agent_ref: REF, agent_name: 'Helper', runtime: 'process', role: 'member', owner_name: 'Olga',
+  agent_ref: REF, agent_name: 'Helper', runtime: 'process', role: 'owner', owner_name: 'Ana',
   kinds: ['profile', 'vfs', 'deep_memory'], packs: [], mine: [],
   eligible_projects: ['notes', 'plans'], agent_supports_packs: true, alias_prefix: 'ana',
   deep_memory_tags: [{ tag: 'finance', count: 12 }, { tag: 'domain:legal', count: 3 },
@@ -623,7 +626,9 @@ def _modal(body: str):
 def test_modal_shows_the_disclosure_and_who_shares_what():
     out = _modal("""
       hostWarning = 'HOST WARNING';
-      await open(base({ packs: [
+      // A member: Olga's pack, and a folder Ana published before members' packs
+      // became their own.
+      await open(base({ role: 'member', owner_name: 'Olga', packs: [
         row({ id: 'a1', mine: false, owner_name: 'Olga', role: 'owner', can_remove: false }),
         row({ id: 'a2', kind: 'vfs', project: 'notes', alias: 'ana-notes', mine: true }),
       ] }));
@@ -633,18 +638,24 @@ def test_modal_shows_the_disclosure_and_who_shares_what():
         title: text(find(tree, (n) => n.type === 'div' && n.props.className === 'text-sm font-semibold text-zinc-100')),
         removers: findAll(tree, (n) => n.type === 'button'
           && ['Stop sharing', 'Remove from this agent'].includes(n.props.title)).length,
+        switches: findAll(tree, (n) => n.props.role === 'switch').length,
+        shareButtons: findAll(tree, (n) => n.type === 'button' && text(n).trim() === 'Share').length,
       };
     """)
     all_ = out["all"]
     assert out["gets"] == 1
-    assert out["title"] == TEXTS["PACKS_TITLE"]
-    assert ("What you share here is available to everyone who uses Helper: Olga," in all_)
-    assert CHANNELS_NOTE in all_
+    assert out["title"] == TEXTS["MEMBER_PACKS_TITLE"]
+    assert "Olga shares what is listed below with everyone who uses Helper" in all_
+    # Nothing to publish: no switches, no folder picker, no "What you share".
+    assert out["switches"] == 0 and out["shareButtons"] == 0
+    assert "What you share" not in all_
+    assert CHANNELS_NOTE not in all_
     assert TEXTS["ACTIVE_PACKS_HEADING"] in all_
     # Name, then FD's role badge (on every row), then what is shared.
     assert "“Olga” owner · Profile (about me, company)" in all_
     assert "You member · Folder “notes” as vfs:@ana-notes" in all_
-    # Only my own row can be removed here (Olga's isn't removable by a member).
+    # Only my own row can be removed here (Olga's isn't removable by a member):
+    # a pack I published before can still be stopped.
     assert out["removers"] == 1
     assert all_.index(TEXTS["REVOKE_NOTE"]) < all_.index("HOST WARNING")
     # Agent understands packs: no capability note.
@@ -686,13 +697,15 @@ def test_modal_rows_badge_the_role_and_never_trust_the_name():
 def test_modal_capability_notes():
     out = _modal("""
       const res = {};
-      for (const [k, v, over] of [['old', false, {}], ['down', null, {}],
-                                  ['ownerOld', false, { role: 'owner' }],
+      for (const [k, v, over] of [['old', false, { role: 'member', owner_name: 'Olga' }],
+                                  ['down', null, {}],
+                                  ['ownerOld', false, {}],
                                   ['unchecked', null, { agent_running: true }]]) {
         await open(base({ agent_supports_packs: v, ...over }));
         const amber = find(tree, (n) => n.type === 'div' && String(n.props.className || '').includes('bg-amber-500/10'));
+        const sw = switchNamed('My profile (about me, company)');
         res[k] = { all: text(tree), amber: amber ? text(amber) : null,
-                   canShare: !switchNamed('My profile (about me, company)').props.disabled };
+                   canShare: sw ? !sw.props.disabled : null };
       }
       out = res;
     """)
@@ -704,9 +717,11 @@ def test_modal_capability_notes():
     # Running but unchecked: a warning, and never "isn't running".
     assert out["unchecked"]["amber"] == TEXTS["AGENT_UNCHECKED_NOTE"]
     assert TEXTS["AGENT_NOT_RUNNING_NOTE"] not in out["unchecked"]["all"]
-    # Publishing stays possible either way (takes effect after the restart).
-    for k in ("old", "down", "ownerOld", "unchecked"):
+    # The owner can publish either way (takes effect after the restart); a
+    # member is never offered it.
+    for k in ("down", "ownerOld", "unchecked"):
         assert out[k]["canShare"] is True, k
+    assert out["old"]["canShare"] is None
 
 
 def test_modal_profile_switch_asks_before_publishing_only():
