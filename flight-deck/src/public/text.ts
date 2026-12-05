@@ -164,6 +164,7 @@ const TOOL_WORDS: Record<string, string> = {
   playbooks: 'Checking its playbooks',
   topics: 'Checking its topics',
   datastore: 'Checking its tables',
+  ask_user: 'Waiting for your answer',
   scripts: 'Running a script',
   shell: 'Running a command',
 }

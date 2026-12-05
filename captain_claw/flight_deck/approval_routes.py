@@ -139,15 +139,15 @@ async def agent_request(body: AgentBody, request: Request) -> dict[str, Any]:
         raise HTTPException(422, "Unknown kind.")
     runner = await _runner(request)
     db = get_db()
-    from captain_claw.flight_deck.agent_names import display_name
+    from captain_claw.flight_deck.ask_routes import asker_name
 
-    name = await display_name(runner.agent, runner.user_id) or runner.agent
+    name = await asker_name(runner)
     summary = body.summary.strip() or body.tool
     try:
         decided, a = await approvals.request(
             db, user_id=runner.user_id, agent=runner.agent, agent_name=name, kind=body.kind,
             summary=summary, origin=body.origin, session_id=body.session_id, ask_id=body.ask_id,
-            wait_s=body.wait_s)
+            wait_s=body.wait_s, public=runner.public)
     except asks.AskError as exc:
         return approvals._deny(f"The card couldn't be shown: {exc}", scope="error")
     if decided is not None:

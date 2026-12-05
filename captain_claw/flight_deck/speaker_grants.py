@@ -82,9 +82,14 @@ GRANT_AWARE_PATHS = frozenset({
 })  # exact match on the path with root_path removed, rstrip("/")
 
 # A public agent's guest (public_agents) has no account behind it: no Google,
-# deep memory, folders, custom tools, questions or approval cards. Their turns
-# reach only these grant-aware routes; every other one refuses them.
-GUEST_GRANT_PATHS = frozenset({"/fd/quota/agent/usage"})
+# deep memory, folders, custom tools or secrets. Their turns reach only these
+# grant-aware routes (the allowance; the agent's questions and approval cards,
+# which open in the visitor's page); every other one refuses them.
+GUEST_GRANT_PATHS = frozenset({
+    "/fd/quota/agent/usage",
+    "/fd/asks/agent", "/fd/asks/agent/follow", "/fd/asks/agent/cancel",
+    "/fd/approvals/agent", "/fd/approvals/agent/follow", "/fd/approvals/agent/cancel",
+})
 GUEST_REFUSED_DETAIL = "Not available to a public agent's visitors"
 
 NO_TURN_DETAIL = "No active shared-agent turn for this request"

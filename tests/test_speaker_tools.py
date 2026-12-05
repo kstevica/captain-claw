@@ -1013,7 +1013,7 @@ def test_member_fetch_limits_are_the_agreed_values():
 VISITOR = Principal("u-guest", "Alex", "Olga", "A", "process:helper:0123456789abcdef", kind="public")
 VISITOR_DOCKER = Principal("u-guest", "Alex", "Olga", "A", "docker:helper:0123456789abcdef", kind="public")
 ACCOUNT_TOOLS = ["google_mail", "google_drive", "google_calendar", "typesense", "vfs",
-                 "custom_tools", "anonymize"]
+                 "custom_tools", "anonymize", "request_secret"]
 
 
 def test_a_visitors_tools_are_their_own_files_tables_and_questions():

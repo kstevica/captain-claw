@@ -766,6 +766,11 @@ export function flash(text: string): void {
   toastTimer = setTimeout(() => set({ toast: '' }), 3200)
 }
 
+/** A fresh token now (after a 401): false when the session is gone. */
+export function renewSession(): Promise<boolean> {
+  return renew()
+}
+
 /** A token good for a moment more (renewed first when it's about to lapse). */
 export async function freshToken(): Promise<string> {
   if (token && tokenExpAt - Date.now() < 60_000) await renew()

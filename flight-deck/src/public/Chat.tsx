@@ -4,6 +4,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AlertCircle, ArrowDown, ArrowUpRight, Check, ChevronDown, Clock, Copy, Menu, SquarePen, Upload } from 'lucide-react'
 import { AgentMenu } from './Agents'
+import { PREVIEW } from './api'
+import { useAskPoll } from './askActions'
+import { AskDock } from './asks'
 import { Composer } from './Composer'
 import { addFiles } from './uploads'
 import { Drawer } from './Drawer'
@@ -296,6 +299,8 @@ export function Chat() {
   const title = useStore((s) => s.page?.title || 'Assistant')
   const [menu, setMenu] = useState(false)
   const [dragging, setDragging] = useState(false)
+  // The agent's questions and approval cards, docked above the message box.
+  useAskPoll(!PREVIEW)
   const [away, setAway] = useState(false)
   const scroller = useRef<HTMLDivElement | null>(null)
   const pinned = useRef(true)
@@ -313,6 +318,16 @@ export function Chat() {
     if (last?.role === 'user') pinned.current = true
     if (pinned.current) toBottom()
   }, [messages.length, last?.role, draft, busy])
+
+  // The conversation's box shrinks (a question docks above the message box,
+  // a phone's keyboard opens): a visitor at the end stays there.
+  useEffect(() => {
+    const el = scroller.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => { if (pinned.current) el.scrollTo({ top: el.scrollHeight }) })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
 
   const onScroll = () => {
     const el = scroller.current
@@ -390,6 +405,7 @@ export function Chat() {
       </div>
 
       <div className="mx-auto w-full max-w-3xl shrink-0 px-3 pb-[max(.75rem,env(safe-area-inset-bottom))] sm:px-6">
+        <AskDock />
         <Composer />
         <PrivacyLine className="mt-2 mb-0.5" />
       </div>

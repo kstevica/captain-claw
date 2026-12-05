@@ -21,6 +21,7 @@ import asyncio
 import re
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -312,6 +313,8 @@ class Ask:
     # An approval card's facts for the dialog (approvals.py): kind, what it
     # does; an MCP server's question (mcp_elicitation.py): server, message.
     detail: dict[str, Any] = field(default_factory=dict)
+    # A public agent's visitor: no bell or Line item (their page polls).
+    quiet: bool = False
 
     def view(self) -> dict[str, Any]:
         out = {"id": self.id, "source": self.source, "title": self.title, "owner_name": self.owner_name,
@@ -349,11 +352,12 @@ def _changed(user_id: str) -> None:
         ev.set()
 
 
-def open_for(user_id: str) -> list[dict[str, Any]]:
-    """The person's open questions, oldest first."""
+def open_for(user_id: str, match: Callable[[Ask], bool] | None = None) -> list[dict[str, Any]]:
+    """The person's open questions (those *match* keeps), oldest first."""
     now = time.time()
     return [a.view() for a in sorted(_ASKS.values(), key=lambda a: a.created)
-            if a.user_id == user_id and a.state == "open" and a.deadline > now]
+            if a.user_id == user_id and a.state == "open" and a.deadline > now
+            and (match is None or match(a))]
 
 
 def asking(user_id: str) -> bool:
@@ -371,7 +375,8 @@ async def _finish(a: Ask) -> dict[str, Any]:
             _DONE.pop(old, None)
         _DONE[a.id] = (a.user_id, now, a.outcome())
         _changed(a.user_id)
-        await _settle(a)
+        if not a.quiet:
+            await _settle(a)
     return a.outcome()
 
 
@@ -382,13 +387,14 @@ async def _sweep(user_id: str) -> None:
         await _finish(a)
 
 
-async def wait_for_change(user_id: str, known: set[str], wait: float) -> list[dict[str, Any]]:
-    """The open questions once they differ from *known* (what the tab shows),
-    or after *wait* seconds."""
+async def wait_for_change(user_id: str, known: set[str], wait: float,
+                          match: Callable[[Ask], bool] | None = None) -> list[dict[str, Any]]:
+    """The open questions (those *match* keeps) once they differ from *known*
+    (what the tab shows), or after *wait* seconds."""
     deadline = time.monotonic() + max(0.0, wait)
     while True:
         await _sweep(user_id)
-        now = open_for(user_id)
+        now = open_for(user_id, match)
         if {a["id"] for a in now} != known:
             return now
         left = deadline - time.monotonic()
@@ -426,10 +432,11 @@ async def open_ask(user_id: str, *, title: str, questions: list[dict[str, Any]],
                    source: str = "tool", call_id: str = "", owner_name: str = "", agent_name: str = "",
                    label: str = "", ask_id: str = "", asker: str = "",
                    ring: tuple[str, str] | None = None,
-                   detail: dict[str, Any] | None = None) -> Ask:
-    """Put *questions* to *user_id*: in their tabs and their bell. *ask_id* is
-    the asker's own id for it (an agent's, so it can cancel it before it
-    hears back); refused when that id was cancelled already."""
+                   detail: dict[str, Any] | None = None, quiet: bool = False) -> Ask:
+    """Put *questions* to *user_id*: in their tabs and their bell (not with
+    *quiet*: a public agent's visitor, whose page polls). *ask_id* is the
+    asker's own id for it (an agent's, so it can cancel it before it hears
+    back); refused when that id was cancelled already."""
     if ask_id and (not ASK_ID_RE.match(ask_id) or ask_id in _ASKS or ask_id in _DONE):
         raise AskError("That question id is taken.")
     if ask_id and _CANCELLED.pop(ask_id, None) is not None:
@@ -440,10 +447,11 @@ async def open_ask(user_id: str, *, title: str, questions: list[dict[str, Any]],
     a = Ask(id=ask_id or "xa_" + secrets.token_hex(8), user_id=user_id, call_id=call_id, title=title,
             owner_name=owner_name, agent_name=agent_name, label=label, questions=questions, created=time.time(),
             deadline=time.time() + wait_s, source=source, asker=asker, ring=ring,
-            detail=dict(detail or {}))
+            detail=dict(detail or {}), quiet=quiet)
     _ASKS[a.id] = a
     _changed(user_id)
-    await _ring(a)
+    if not quiet:
+        await _ring(a)
     return a
 
 

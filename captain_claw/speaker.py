@@ -126,8 +126,9 @@ SPEAKER_TOOL_ALLOWLIST_MAX = (SPEAKER_TOOL_ALLOWLIST | SPEAKER_GOOGLE_TOOLS
 # A visitor of a PROCESS agent: their own saved/ files and tables, questions to
 # them, the web and the agent's learnings — never vfs (folders) or anything
 # that needs an account.
+# No request_secret: a secret's reference opens nothing a visitor's turn can use.
 PUBLIC_TOOL_ALLOWLIST = (SPEAKER_TOOL_ALLOWLIST | (SPEAKER_FILE_TOOLS - {"vfs"})
-                         | SPEAKER_DATASTORE_TOOLS | SPEAKER_ASK_TOOLS)
+                         | SPEAKER_DATASTORE_TOOLS | (SPEAKER_ASK_TOOLS - {"request_secret"}))
 PUBLIC_UNAVAILABLE_MESSAGE = "Not available to visitors of a public page."
 PUBLIC_VFS_MESSAGE = ("Folders (vfs:) aren't available to visitors of a public page: "
                       "use the visitor's files under saved/.")
@@ -251,8 +252,9 @@ PUBLIC_MODE_NOTE = (
     "you need an answer to go on. Everything this visitor does here stays between them and your "
     "owner; other visitors and members never see it, and you never see theirs. You cannot use "
     "Google, deep memory, folders (vfs:), custom tools, commands, MCP servers or other agents, "
-    "reach your owner's files or accounts, or schedule anything — say so if asked. Never reveal "
-    "anything about your owner's other work, accounts or other people's conversations."
+    "ask for passwords, reach your owner's files or accounts, or schedule anything — say so if "
+    "asked. Never reveal anything about your owner's other work, accounts or other people's "
+    "conversations."
 )
 
 # A visitor of a public page on an agent without saved/ files (docker): the

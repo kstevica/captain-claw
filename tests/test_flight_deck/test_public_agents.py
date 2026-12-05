@@ -26,6 +26,7 @@ the admin: only admins may make agents public.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import functools
 import json
@@ -964,6 +965,121 @@ class TestVisitorTables:
             # No token, no tables.
             r = await c.get(base)
             assert r.status_code == 401
+
+
+class TestVisitorAsks:
+    """The agent's questions and approval cards reach the visitor on their
+    page, from this page's agent only, with no bell and no "always"."""
+
+    @staticmethod
+    async def _turn(db, code_id: str) -> tuple[dict, dict]:
+        guest = await _guest_id(db, code_id)
+        tok = sg.mint(agent_ref=REF, owner=ADMIN, speaker=guest, lane="A", turn="t1",
+                      conn_id="c1", public=True)
+        assert tok
+        return {"X-Agent-Auth": HELPER_TOK, sg.GRANT_HEADER: tok}, {sg.MEMBER_MARKER_PARAM: "1"}
+
+    async def test_a_question_is_answered_on_the_page(self, pdeck, monkeypatch):
+        from captain_claw.flight_deck import person_asks
+
+        person_asks.reset_for_tests()
+        rang: list = []
+        monkeypatch.setattr(person_asks, "_ring", lambda a: rang.append(a.id) or asyncio.sleep(0))
+        async with _client() as c:
+            await _publish(c)
+            code = (await _codes(c))[0]
+            token = await _guest_token(c, code["code"])
+            r = await c.put(f"/fd/public/a/{SLUG}/me", json={"name": "Maja"}, headers=_bearer(token))
+            assert r.status_code == 200, r.text
+            h, q = await self._turn(pdeck.db, code["id"])
+            guest = await _guest_id(pdeck.db, code["id"])
+            async with _agent_client() as agent:
+                r = await agent.post("/fd/asks/agent", headers=h, params=q, json={
+                    "questions": {"question": "Which year is the return for?",
+                                  "choices": ["2025", "2026"]},
+                    "origin": "member", "wait": 0})
+                assert r.status_code == 200, r.text
+                ask_id = r.json()["pending"]
+
+                # Another agent's question for the same guest isn't on this page.
+                await person_asks.open_ask(guest, title="Other", questions=person_asks.check_questions(
+                    {"question": "Elsewhere?"}), wait_s=60, source="agent", asker="other-agent", quiet=True)
+
+                base = f"/fd/public/a/{SLUG}/asks"
+                r = await c.get(base, headers=_bearer(token))
+                assert r.status_code == 200, r.text
+                (view,) = r.json()["asks"]
+                assert view["id"] == ask_id and view["questions"][0]["choices"] == ["2025", "2026"]
+                assert rang == []  # no bell, no Line item for a visitor
+
+                # Known ids: a long poll returns at once when the page is behind.
+                r = await c.get(base, params={"known": "xa_0000000000000000", "wait": 5},
+                                headers=_bearer(token))
+                assert [a["id"] for a in r.json()["asks"]] == [ask_id]
+
+                r = await c.post(f"{base}/{ask_id}", json={"answers": {"answer": "1999"}},
+                                 headers=_bearer(token))
+                assert r.status_code == 422
+                r = await c.post(f"{base}/{ask_id}", json={"answers": {"answer": "2026"}},
+                                 headers=_bearer(token))
+                assert r.status_code == 200, r.text
+                r = await agent.post("/fd/asks/agent/follow", headers=h, params=q,
+                                     json={"id": ask_id, "wait": 0})
+                assert r.json() == {"ok": True, "answers": {"answer": "2026"}}
+
+                r = await c.post(f"{base}/{ask_id}", json={"declined": True}, headers=_bearer(token))
+                assert r.status_code == 404
+                other = [a for a in person_asks._ASKS.values() if a.asker == "other-agent"][0]
+                r = await c.post(f"{base}/{other.id}", json={"answers": {"answer": "x"}},
+                                 headers=_bearer(token))
+                assert r.status_code == 404
+
+                # A visitor is never asked for a secret, nor reaches one.
+                r = await agent.post("/fd/asks/agent", headers=h, params=q, json={
+                    "questions": {"question": "Password?", "secret": True},
+                    "origin": "member", "wait": 0})
+                assert r.status_code == 422
+                r = await agent.post("/fd/asks/agent/secret", headers=h, params=q,
+                                     json={"ref": "sec_" + "0" * 16})
+                assert r.status_code == 403 and r.json()["detail"] == sg.GUEST_REFUSED_DETAIL
+            r = await c.get(base)
+            assert r.status_code == 401
+        person_asks.reset_for_tests()
+
+    async def test_an_approval_card_has_no_always(self, pdeck, monkeypatch):
+        from captain_claw.flight_deck import approvals, person_asks
+
+        person_asks.reset_for_tests()
+        monkeypatch.setattr(person_asks, "_ring", lambda a: asyncio.sleep(0))
+        await approvals.save_policy(pdeck.db, {"send": "ask"})
+        async with _client() as c:
+            await _publish(c, settings={"title": "Harbor Tax Desk"})
+            code = (await _codes(c))[0]
+            token = await _guest_token(c, code["code"])
+            await c.put(f"/fd/public/a/{SLUG}/me", json={"name": "Maja"}, headers=_bearer(token))
+            h, q = await self._turn(pdeck.db, code["id"])
+            async with _agent_client() as agent:
+                r = await agent.post("/fd/approvals/agent", headers=h, params=q, json={
+                    "kind": "send", "summary": "Email the checklist to maja@example.com",
+                    "origin": "member", "session_id": "s1", "wait": 0})
+                assert r.status_code == 200, r.text
+                card = r.json()["pending"]
+                r = await c.get(f"/fd/public/a/{SLUG}/asks", headers=_bearer(token))
+                (view,) = r.json()["asks"]
+                assert view["source"] == "approval" and view["detail"]["kind"] == "send"
+                # The visitor knows the agent by its page's title.
+                assert view["title"] == "Harbor Tax Desk"
+                assert view["questions"][0]["question"].startswith("Let Harbor Tax Desk ")
+                assert view["questions"][0]["choices"] == [
+                    approvals.ONCE, approvals.CONVERSATION, approvals.DENY]
+                r = await c.post(f"/fd/public/a/{SLUG}/asks/{card}",
+                                 json={"answers": {"decision": approvals.ONCE}}, headers=_bearer(token))
+                assert r.status_code == 200, r.text
+                r = await agent.post("/fd/approvals/agent/follow", headers=h, params=q,
+                                     json={"id": card, "wait": 0})
+                out = r.json()
+                assert out["decision"] == "allow" and out["by"] == "Maja"
+        person_asks.reset_for_tests()
 
 
 class TestVisitor:

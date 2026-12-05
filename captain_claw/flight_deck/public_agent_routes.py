@@ -42,6 +42,10 @@ catch-all never answers for it):
   (``agent_sharing_routes.serve_member_socket``) with the guest as member;
 * ``…/files``, ``…/files/view|download``, ``…/files/upload``, ``…/files/delete``
   — the member file routes (``shared_workspace_routes``) for the guest.
+* ``GET …/datastore/tables``, ``…/tables/{name}/rows|export`` — the visitor's
+  own tables only (the owner's stay hidden), rows without who added them;
+* ``GET …/asks?wait&known`` / ``POST …/asks/{id}`` — the agent's questions and
+  approval cards for this visitor (``person_asks``), this page's agent only.
 
 Guest requests carry ``Authorization: Bearer <guest token>`` (``?token=`` for
 the file view/download links). A refusal's ``detail`` is ``{"code",
@@ -63,9 +67,9 @@ from pydantic import BaseModel
 
 from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck import agent_sharing_routes as member_routes
+from captain_claw.flight_deck import person_asks, speaker_grants, usage_quota
 from captain_claw.flight_deck import public_agents as pa
 from captain_claw.flight_deck import shared_workspace_routes as swr
-from captain_claw.flight_deck import speaker_grants, usage_quota
 from captain_claw.flight_deck.auth import (
     create_public_token,
     decode_public_token,
@@ -988,6 +992,45 @@ async def guest_table_export(slug: str, name: str, request: Request,
     guest, row, _rec, _code = await _guest(request, slug)
     await _require_own_table(guest, row, name)
     return await swr.table_export(name=name, ref=row["agent_ref"], fmt=fmt, user=_speaking(guest))
+
+
+
+# The agent's questions and approval cards (ask_user, approvals.py): they open
+# on the visitor's page, which long-polls them, and are answered there. Only
+# this page's agent's, never another one the code opens.
+
+
+class GuestAnswerBody(BaseModel):
+    answers: dict[str, Any] | None = None
+    declined: bool = False
+
+
+def _asked_by(rec: sharing.AgentRecord):
+    return lambda a: bool(a.asker) and a.asker == rec.slug
+
+
+@visitor_router.get("/{slug}/asks")
+async def guest_asks(slug: str, request: Request, wait: float = Query(0, ge=0, le=25),
+                     known: str = Query("", max_length=2000)) -> dict:
+    guest, _row, rec, _code = await _guest(request, slug)
+    seen = {k for k in known.split(",") if k}
+    return {"asks": await person_asks.wait_for_change(str(guest["id"]), seen, wait,
+                                                       match=_asked_by(rec))}
+
+
+@visitor_router.post("/{slug}/asks/{ask_id}")
+async def guest_answer(slug: str, ask_id: str, body: GuestAnswerBody, request: Request) -> dict:
+    guest, _row, rec, _code = await _guest(request, slug)
+    gone = "That question isn't open any more."
+    if not any(a["id"] == ask_id for a in person_asks.open_for(str(guest["id"]), _asked_by(rec))):
+        raise HTTPException(404, gone)
+    try:
+        person_asks.answer(ask_id, str(guest["id"]), answers=body.answers, declined=body.declined)
+    except KeyError:
+        raise HTTPException(404, gone) from None
+    except person_asks.AskError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return {"ok": True}
 
 
 # The chat socket.

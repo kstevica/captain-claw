@@ -534,6 +534,8 @@ class Runner:
     user_id: str     # whose tools, secrets and files
     agent: str       # the calling agent's slug
     member: bool     # a shared agent's member, not its owner
+    public: bool = False  # a public agent's visitor (no bell, no "always")
+    ref: str = ""         # the agent's ref, for a visitor's turn (its public page)
 
 
 async def runner_of(request: Request) -> Runner:

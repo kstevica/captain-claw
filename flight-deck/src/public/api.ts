@@ -126,6 +126,41 @@ function errorFrom(status: number, body: unknown): ApiError {
   return new ApiError(status, 'error', typeof detail === 'string' && detail ? detail : 'Something went wrong.')
 }
 
+export interface AskQuestion {
+  id: string
+  question: string
+  kind: 'text' | 'choice' | 'multiple' | 'confirm' | 'secret' | 'number'
+  optional?: boolean
+  help?: string
+  choices?: string[]
+  min?: number
+  max?: number
+  lines?: number
+  min_length?: number
+  max_length?: number
+  format?: string
+  min_value?: number
+  max_value?: number
+  integer?: boolean
+  default?: unknown
+  suggested?: unknown
+  suggested_from?: string
+}
+
+/** A question or approval card from this page's agent, waiting for the visitor. */
+export interface OpenAsk {
+  id: string
+  source: 'agent' | 'approval' | 'tool' | 'mcp'
+  title: string
+  agent_name: string
+  questions: AskQuestion[]
+  created: number
+  seconds_left: number
+  detail?: { kind?: string; kind_label?: string; summary?: string }
+}
+
+export type AskReply = { answers: Record<string, unknown> } | { declined: true }
+
 async function call<T>(path: string, init: RequestInit = {}, token = ''): Promise<T> {
   if (PREVIEW) throw new ApiError(0, 'preview', PREVIEW_MESSAGE)
   const headers = new Headers(init.headers)
@@ -194,6 +229,14 @@ export const listTables = (token: string) => call<{ tables: VisitorTable[] }>('/
 
 export const tableRows = (token: string, name: string, offset: number, limit = 50) =>
   call<TableRows>(`/datastore/tables/${encodeURIComponent(name)}/rows?offset=${offset}&limit=${limit}`, {}, token)
+
+/** The agent's open questions: at once when they differ from *known*, else
+ *  after *wait* seconds (a long poll, aborted with *signal*). */
+export const listAsks = (token: string, known: string[], wait: number, signal?: AbortSignal) =>
+  call<{ asks: OpenAsk[] }>(`/asks?wait=${wait}&known=${encodeURIComponent(known.join(','))}`, { signal }, token)
+
+export const answerAsk = (token: string, id: string, reply: AskReply) =>
+  call<{ ok: boolean }>(`/asks/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify(reply) }, token)
 
 /** A table of the visitor's as a file (every formula-like cell defused). */
 export const exportTable = (token: string, name: string, format: ExportFormat) =>
