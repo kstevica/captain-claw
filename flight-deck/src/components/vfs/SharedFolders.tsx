@@ -56,6 +56,8 @@ import { formatSize, getFileTypeGroup, isEditable, isViewable, type AgentFile } 
 import { fmtRelative, fmtWhen } from '../../services/schedulerApi'
 import { leaveShare } from '../../services/shares'
 import { FileViewer } from '../agents/FileViewer'
+import { PublicLinkDialog } from '../agents/PublicLinkDialog'
+import { usePublicLinksEnabled, type FolderTarget } from '../../services/publicLinks'
 import { FileActionSheet } from '../agents/FileActionSheet'
 import { DatastoreBrowser } from '../agents/DatastoreBrowser'
 import { ShareModal } from '../common/ShareModal'
@@ -77,7 +79,9 @@ import { OneDriveConnect } from './OneDriveConnect'
 // made for its team, folders linked from this computer, Google Drive and
 // OneDrive folders// and the ones other people shared. Open one and walk it like a file
 // browser: preview a file beside the list, open, edit, rename or download
-// it, drop files in. Search finds a file by name in every folder at once,
+// it, drop files in. A file or a folder of the user's own (or of one shared
+// with them to edit) can get a public link: a copy of the file, or of the
+// folder as a .zip. Search finds a file by name in every folder at once,
 // and Recent files shows what the agents wrote last.
 //
 // The person's own folders are in the File and Data libraries too: a
@@ -128,6 +132,7 @@ type Dialog =
   | { kind: 'onedrive' }
   | { kind: 'link' }
   | { kind: 'anonymize'; target: AnonTarget }
+  | { kind: 'publicLink'; target: FolderTarget }
 
 const refKey = (r: FolderRef) => `${r.owner}\0${r.project}`
 const itemKey = (i: FileItem) => `${refKey(i.ref)}\0${i.path}`
@@ -171,6 +176,16 @@ function writable(p: VFSProject | undefined): boolean {
   if (p.kind === 'gdrive' || p.kind === 'onedrive') return false
   if (p.kind === 'link') return p.mode !== 'ro' && !p.missing
   return true
+}
+
+/** A public link can be made to its files and folders: the user's own folder,
+ *  one an agent run made, one shared with them to edit — not one linked from
+ *  this computer or mounted from Drive / OneDrive (Flight Deck refuses those
+ *  too, and says why). */
+function canPublish(p: VFSProject | undefined): boolean {
+  if (!p) return false
+  const g = groupOf(p)
+  return g === 'mine' || g === 'runs' || (g === 'shared' && p.permission === 'edit')
 }
 
 /** What a folder's name becomes on disk (vfs.safe_name): its agents' address. */
@@ -303,6 +318,9 @@ export function SharedFolders({
   const [viewing, setViewing] = useState<{ item: FileItem; edit: boolean } | null>(null)
   const [sharingFile, setSharingFile] = useState<FileItem | null>(null)
   const [dialog, setDialog] = useState<Dialog | null>(null)
+  const publicLinks = usePublicLinksEnabled()
+  const linkFolder = (ref: FolderRef, path: string, name: string, size: number) =>
+    setDialog({ kind: 'publicLink', target: { ref, path, name, size, isDir: true } })
   const [uploading, setUploading] = useState(0)
   const [dragging, setDragging] = useState(false)
   const uploadInput = useRef<HTMLInputElement | null>(null)
@@ -675,6 +693,8 @@ export function SharedFolders({
   const folderMenu = (p: VFSProject, inside: boolean): AgentMenuItem[] => {
     const g = groupOf(p)
     const items: AgentMenuItem[] = []
+    // Inside one of its folders: that folder, not the whole of it.
+    const sub = inside && open && sameRef(open.ref, refOf(p)) ? open.path : ''
     if (!inside) items.push({ icon: FolderOpen, label: 'Open', onSelect: () => openAt(refOf(p)) })
     // A Drive or OneDrive folder's files on disk are stand-ins until read: no .zip.
     if (onOpenLibrary && inLibraries(p) && inLibrary(p.name)) {
@@ -685,6 +705,13 @@ export function SharedFolders({
     }
     if (g === 'mine' || g === 'runs') {
       items.push({ icon: Share2, label: 'Share with people', hint: 'They can open it here, to view or edit', onSelect: () => setDialog({ kind: 'share', folder: p }) })
+    }
+    if (publicLinks && canPublish(p) && (p.files || sub)) {
+      items.push({
+        icon: Globe, label: sub ? 'Public link to this folder' : 'Public link',
+        hint: 'Anyone with the link can download it as a .zip',
+        onSelect: () => linkFolder(refOf(p), sub, sub ? sub.split('/').pop() || sub : titleOf(p), sub ? 0 : p.bytes),
+      })
     }
     if (g === 'shared') {
       items.push({ icon: FolderInput, label: 'Copy to my folders', hint: 'So your agents can work with it', onSelect: () => copyShared(p) })
@@ -698,7 +725,6 @@ export function SharedFolders({
       })
     }
     {
-      const sub = inside && open && sameRef(open.ref, refOf(p)) ? open.path : ''
       items.push({
         icon: ShieldCheck, label: sub ? 'Anonymize this folder' : 'Anonymize the whole folder',
         hint: 'An anonymized copy beside it — the folder isn\'t changed',
@@ -1223,6 +1249,10 @@ export function SharedFolders({
                                 onSelect: () => setDialog({ kind: 'anonymize', target: {
                                   kind: 'vfs-folder', project: open.ref.project, path: e.path, owner: open.ref.owner, name: e.name,
                                 } }) },
+                              ...(publicLinks && canPublish(p) ? [
+                                { icon: Globe, label: 'Public link', hint: 'Anyone with the link can download it as a .zip',
+                                  onSelect: () => linkFolder(open.ref, e.path, e.name, 0) },
+                              ] : []),
                               ...(canWrite ? [
                                 { icon: TextCursorInput, label: 'Rename', onSelect: () => renameItem(open.ref, e.path, e.name, true) },
                                 { icon: Trash2, label: 'Delete', danger: true, onSelect: () => deleteItem(open.ref, e.path, e.name, true) },
@@ -1269,6 +1299,9 @@ export function SharedFolders({
       onShare={() => setSharingFile(selected)}
       onCopyAddress={(a) => copyAddress(a)}
       onSaveToDrive={() => saveToDrive(selected)}
+      onPublicLink={publicLinks && canPublish(selFolder) ? () => setDialog({ kind: 'publicLink', target: {
+        ref: selected.ref, path: selected.path, name: selected.name, size: selected.size, isDir: false,
+      } }) : undefined}
       onAnonymize={anonymizable(selected.name) ? () => setDialog({ kind: 'anonymize', target: {
         kind: 'vfs-file', project: selected.ref.project, path: selected.path, owner: selected.ref.owner, name: selected.name,
       } }) : undefined}
@@ -1317,6 +1350,7 @@ export function SharedFolders({
       {dialog?.kind === 'anonymize' && (
         <AnonymizeHereDialog target={dialog.target} onClose={() => setDialog(null)} onDone={afterChange} />
       )}
+      {dialog?.kind === 'publicLink' && <PublicLinkDialog target={dialog.target} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'confirm' && <ConfirmDialog {...dialog} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'share' && (
         <ShareModal
@@ -1413,7 +1447,7 @@ export function SharedFolders({
 
 function FileDetail({
   item, folder, phone, terms, writable: canWrite, viewerOpen, inFolder,
-  onClose, onOpen, onEdit, onDownload, onShare, onCopyAddress, onSaveToDrive, onAnonymize, onRename, onDelete, onShowInFolder, onOpenInLibrary,
+  onClose, onOpen, onEdit, onDownload, onShare, onCopyAddress, onSaveToDrive, onPublicLink, onAnonymize, onRename, onDelete, onShowInFolder, onOpenInLibrary,
   libraryPick,
 }: {
   item: FileItem
@@ -1427,6 +1461,8 @@ function FileDetail({
   inFolder: boolean
   onClose: () => void; onOpen: () => void; onEdit: () => void; onDownload: () => void; onShare: () => void
   onCopyAddress: (address: string) => void; onSaveToDrive: () => void; onAnonymize?: () => void; onRename: () => void; onDelete: () => void
+  /** A public link to a copy of the file (its folder allows one). */
+  onPublicLink?: () => void
   onShowInFolder: () => void
   /** The file in the File library: its summary, tags, and the library's actions. */
   onOpenInLibrary?: () => void
@@ -1529,6 +1565,7 @@ function FileDetail({
           </button>
         )}
         {phone && canShareFiles && <button onClick={onShare} className={btn}><Share2 className="h-4 w-4" />Share</button>}
+        {onPublicLink && <button onClick={onPublicLink} className={btn} title="Share — public link"><Globe className="h-4 w-4" />Public link</button>}
         {folder?.kind !== 'gdrive' && <button onClick={onSaveToDrive} className={btn} title="A copy into your Google Drive (My Drive)"><CloudUpload className="h-4 w-4" />To Drive</button>}
         {onAnonymize && <button onClick={onAnonymize} className={btn} title="An anonymized copy beside it"><ShieldCheck className="h-4 w-4" />Anonymize</button>}
         {canWrite && <button onClick={onRename} className={btn}><TextCursorInput className="h-4 w-4" />Rename</button>}

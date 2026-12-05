@@ -1,4 +1,5 @@
-"""Public file links — publish ONE agent file to anyone holding the link.
+"""Public file links — publish ONE agent file, or one shared-folder file or
+folder, to anyone holding the link.
 
 Two halves, deliberately kept apart:
 
@@ -7,8 +8,10 @@ Two halves, deliberately kept apart:
   unguessable token. The path is port-addressed (``/fd/agent-…/{host}/{port}``)
   so the server's ownership guard applies exactly as it does to downloads: a
   user can only publish a file of an agent they own, and a shared-agent member
-  (speaker grant) is refused before reaching it. ``/fd/public-shares`` lists
-  and revokes the caller's links.
+  (speaker grant) is refused before reaching it. ``/fd/vfs-share`` does the
+  same for the shared folders (vfs:<folder>/): a file is copied, a folder is
+  zipped (see "Shared folders" below). ``/fd/public-shares`` lists and revokes
+  the caller's links.
 
 * **Public side** (no account): ``/s/{token}`` and its ``/raw`` + ``/download``.
   It reads ONLY the snapshot the token names. It never contacts an agent, takes
@@ -34,7 +37,7 @@ import re
 import secrets
 import time
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -255,6 +258,7 @@ def _is_expired(row: dict) -> bool:
 
 def _owner_view(row: dict) -> dict:
     """What the OWNER sees about one of their links (never sent publicly)."""
+    folder = _vfs_ref_parts(row["agent_ref"])
     return {
         "token": row["token"],
         "path": f"/s/{row['token']}",
@@ -263,6 +267,8 @@ def _owner_view(row: dict) -> dict:
         "size": row["size"],
         "agent_ref": row["agent_ref"],
         "agent_name": row["agent_name"],
+        # Where it came from: an agent's files, or a shared folder.
+        "source": "folder" if folder else "agent",
         "source_path": row["source_path"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -282,13 +288,15 @@ async def _drop(db, token: str) -> None:
 
 
 async def _sweep(db) -> None:
-    """Expire links past their date and delete snapshots no row names (a
-    revoked link, a removed user's links, an interrupted copy)."""
-    rows = await db.list_public_file_shares()
-    for r in rows:
-        if _is_expired(r):
+    """Expire links past their date, end links to a folder their publisher may
+    no longer edit, and delete snapshots no row names (a revoked link, a
+    removed user's links, an interrupted copy)."""
+    live: set[str] = set()
+    for r in await db.list_public_file_shares():
+        if _is_expired(r) or not await _grant_holds(db, r):
             await _drop(db, r["token"])
-    live = {r["token"] for r in rows if not _is_expired(r)}
+        else:
+            live.add(r["token"])
     cutoff = time.time() - 3600
     for f in _store_dir().iterdir():
         try:
@@ -412,6 +420,8 @@ async def create_agent_file_share(host: str, port: int, req: ShareRequest, reque
                                   user: dict = Depends(get_current_user)):
     """Copy the file out of the agent and publish it (or refresh the copy and
     expiry of the caller's existing link to it — the URL stays the same)."""
+    if req.agent_ref.startswith(_VFS_REF):
+        raise HTTPException(400, "Not an agent")   # a shared folder's link key
     await note_browser_origin(request, user["id"])
     # A resolved token only for the agent's own address, never a host the caller named.
     agent_auth = req.agent_auth or _resolve_auth(port, host=host)
@@ -426,20 +436,38 @@ async def _publish(*, owner: str, agent_ref: str, agent_name: str, host: str, po
     """Snapshot ``path`` from the agent and save the owner's link to it — a new
     token, or the existing link's token when this owner already shared this
     file from this agent (the URL stays the same)."""
-    _require_enabled()
     path = path.strip()
     if not path:
+        _require_enabled()
         raise HTTPException(400, "Missing path")
+    filename = _clean_filename(path)
+
+    async def snapshot(token: str) -> tuple[str, str, int]:
+        size = await _snapshot_from_agent(host, port, agent_auth, path, token)
+        return filename, file_kind(filename), size
+
+    return await _save_link(owner=owner, agent_ref=agent_ref, agent_name=agent_name,
+                            key_path=path, expires_days=expires_days, via=via, snapshot=snapshot)
+
+
+async def _save_link(*, owner: str, agent_ref: str, agent_name: str, key_path: str,
+                     expires_days: int | None, via: str,
+                     snapshot: Callable[[str], Awaitable[tuple[str, str, int]]]) -> dict:
+    """Take a fresh snapshot (``snapshot(token)`` → filename, kind, size) and
+    save the owner's link to it — a new token, or the existing link's when this
+    owner already shared ``key_path`` from ``agent_ref`` (the URL stays the
+    same)."""
+    _require_enabled()
     if expires_days is not None and expires_days not in expiry_options():
         raise HTTPException(400, f"expires_days must be one of {expiry_options()} "
                                  "(0 = never, where this deck allows it)")
     db = get_db()
     await _sweep(db)
 
-    existing = await db.find_public_file_share(owner, agent_ref, path)
+    agent_ref = agent_ref[:200]
+    existing = await db.find_public_file_share(owner, agent_ref, key_path)
     token = existing["token"] if existing else secrets.token_urlsafe(24)
-    filename = _clean_filename(path)
-    size = await _snapshot_from_agent(host, port, agent_auth, path, token)
+    filename, kind, size = await snapshot(token)
 
     now = _utcnow()
     if expires_days is None:
@@ -451,11 +479,11 @@ async def _publish(*, owner: str, agent_ref: str, agent_name: str, host: str, po
     row = await db.save_public_file_share({
         "token": token,
         "owner_id": owner,
-        "agent_ref": agent_ref[:200],
+        "agent_ref": agent_ref,
         "agent_name": agent_name[:200],
-        "source_path": path,
+        "source_path": key_path,
         "filename": filename,
-        "kind": file_kind(filename),
+        "kind": kind,
         "size": size,
         "created_at": existing["created_at"] if existing else now.isoformat(),
         "updated_at": now.isoformat(),
@@ -661,6 +689,218 @@ async def _snapshot_from_agent(host: str, port: int, auth: str, path: str, token
         tmp.unlink(missing_ok=True)
 
 
+# ── Shared folders (vfs:<folder>/) ───────────────────────────────────
+#
+# A file in one of the person's shared folders, or a folder (a whole one or
+# one inside it), published the same way as an agent's file: a file is copied
+# as it is, a folder is zipped, and its page lists what the zip holds beside
+# one Download. The public side still takes nothing but the token: a folder's
+# files are named on its page, never served one by one.
+#
+# Who may: the folder's owner, or someone it is shared with to EDIT
+# (vfs_routes._eff_owner with write=True); a view-only share, or none, is
+# refused. Only physical folders in the folder owner's VFS root: one linked in
+# from this computer or a Google Drive / OneDrive mount is refused, the folder
+# itself must not be a symlink, and the path is resolved by the VFS's own
+# safe_join, so neither ".." nor a symlink leads out of the folder. A zip walks
+# without following symlinks and leaves out hidden entries (names starting with
+# "."): they hold Flight Deck's and the agents' own bookkeeping, such as the
+# sidecar naming which agent wrote each file. A link to someone else's folder
+# lasts only while its publisher may still edit that folder: the grant is
+# checked again on every view.
+#
+# A link is keyed by ``vfs:<folder owner>/<folder>`` and the path in it, so
+# sharing the same file or folder again refreshes the same link.
+
+_VFS_REF = "vfs:"
+_FOLDER_MAX_FILES = 5000
+_FOLDER_PAGE_ROWS = 1000      # files a folder's page names; the zip holds them all
+
+
+def _vfs_ref(folder_owner: str, project: str) -> str:
+    return f"{_VFS_REF}{folder_owner}/{project}"
+
+
+def _vfs_ref_parts(ref: str) -> tuple[str, str] | None:
+    """(folder owner, folder) of a shared folder's link key; None for an agent's."""
+    if not ref.startswith(_VFS_REF):
+        return None
+    owner, _, project = ref[len(_VFS_REF):].partition("/")
+    return (owner, project) if owner and project else None
+
+
+async def _grant_holds(db, row: dict) -> bool:
+    """False when ``row`` publishes someone else's folder and its publisher
+    may no longer edit it (the share was withdrawn or made view-only)."""
+    parts = _vfs_ref_parts(row.get("agent_ref") or "")
+    if not parts or parts[0] == row["owner_id"]:
+        return True
+    try:
+        share = await db.get_share_for_grantee("vfs", parts[1], row["owner_id"], parts[0])
+    except Exception:  # noqa: BLE001 — unsure means no
+        return False
+    return bool(share) and (share.get("permission") or "view") == "edit"
+
+
+class VfsShareRequest(BaseModel):
+    project: str
+    path: str = ""                    # "" = the whole folder
+    owner: str = ""                   # a folder shared with the caller: its owner's id
+    expires_days: int | None = None   # None: keep the link's expiry (new: default_days())
+
+
+async def _vfs_target(user: dict, project: str, path: str, owner: str) -> tuple[str, str, str, Path]:
+    """(folder owner, folder, path in it, resolved target) of a shared-folder
+    file or folder the caller may publish; HTTPException for anything else."""
+    from captain_claw.flight_deck import vfs_routes
+    from captain_claw.vfs import META_FILENAME, path_within, safe_name
+
+    project, owner = project.strip(), owner.strip()
+    if not project or project.startswith(".") or safe_name(project, fallback="") != project:
+        raise HTTPException(400, "Not a shared folder")
+    try:
+        oid = await vfs_routes._eff_owner(user["id"], project, owner, write=True)
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            raise HTTPException(403, "This folder is shared with you to view only. Only its owner, "
+                                     "or someone who may edit it, can make a public link.") from exc
+        raise
+    if len(_vfs_ref(oid, project)) > 200:     # the key must fit, whole, where links are kept
+        raise HTTPException(400, "This folder's name is too long for a public link")
+    if vfs_routes._link_entry(oid, project) is not None:
+        raise HTTPException(403, "A linked, Google Drive or OneDrive folder can't get a public "
+                                 "link. Copy what you want to share into one of your own folders.")
+    vfs_routes._refuse_reserved(path)
+    user_root = vfs_routes._user_root(oid)
+    top = user_root / project
+    if top.is_symlink() or not top.is_dir():
+        raise HTTPException(404, "Folder not found")
+    root = top.resolve()
+    if not path_within(root, user_root) or root == user_root:
+        raise HTTPException(403, "That folder isn't in your shared folders")
+    target = vfs_routes._resolve(oid, project, path)
+    if not path_within(target, root):
+        raise HTTPException(400, "invalid path (escapes project root)")
+    rel = target.relative_to(root).as_posix() if target != root else ""
+    if META_FILENAME in rel.split("/"):
+        raise HTTPException(400, "That file is Flight Deck's own")
+    if not target.exists():
+        raise HTTPException(404, "Not found")
+    return oid, project, rel, target
+
+
+def _copy_file_capped(src: Path, token: str) -> int:
+    limit = _max_bytes()
+    dest = _snapshot_path(token)
+    tmp = dest.with_name(f".{token}.{secrets.token_hex(4)}.part")
+    written = 0
+    too_big = HTTPException(413, f"File is larger than the {limit // (1024 * 1024)} MB limit")
+    try:
+        if src.stat().st_size > limit:
+            raise too_big
+        with src.open("rb") as inp, tmp.open("wb") as out:
+            while chunk := inp.read(1024 * 1024):
+                written += len(chunk)
+                if written > limit:
+                    raise too_big
+                out.write(chunk)
+        os.replace(tmp, dest)
+        return written
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _folder_files(src: Path) -> list[tuple[Path, str]]:
+    """``[(file, path in the folder)]`` a folder link zips: every regular file,
+    hidden entries and symlinks left out, within the deck's size limit."""
+    limit = _max_bytes()
+    out: list[tuple[Path, str]] = []
+    total = 0
+    for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
+        here = Path(dirpath)
+        dirnames[:] = sorted(d for d in dirnames
+                             if not d.startswith(".") and not (here / d).is_symlink())
+        for name in sorted(filenames):
+            if name.startswith("."):
+                continue
+            f = here / name
+            try:
+                if f.is_symlink() or not f.is_file():
+                    continue
+                total += f.stat().st_size
+            except OSError:
+                continue
+            if total > limit:
+                raise HTTPException(413, f"The folder holds more than the "
+                                         f"{limit // (1024 * 1024)} MB limit for public links")
+            out.append((f, f.relative_to(src).as_posix()))
+            if len(out) > _FOLDER_MAX_FILES:
+                raise HTTPException(413, f"The folder holds more than {_FOLDER_MAX_FILES} files")
+    if not out:
+        raise HTTPException(400, "This folder has no files to share")
+    return out
+
+
+def _zip_folder(src: Path, arc_root: str, token: str) -> int:
+    """Zip the folder's files into the token's snapshot; its size."""
+    import zipfile
+
+    files = _folder_files(src)
+    dest = _snapshot_path(token)
+    tmp = dest.with_name(f".{token}.{secrets.token_hex(4)}.part")
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+            for f, rel in files:
+                zf.write(f, arcname=f"{arc_root}/{rel}")
+        os.replace(tmp, dest)
+        return dest.stat().st_size
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@owner_router.get("/fd/vfs-share")
+async def get_vfs_share(project: str, path: str = "", owner: str = "",
+                        user: dict = Depends(get_current_user)):
+    """The caller's existing link to this shared-folder file or folder, if any,
+    and whether they may make one (``reason`` says why not)."""
+    db = get_db()
+    row, reason = None, ""
+    try:
+        oid, proj, rel, _target = await _vfs_target(user, project, path, owner)
+        row = await db.find_public_file_share(user["id"], _vfs_ref(oid, proj), rel)
+    except HTTPException as exc:
+        reason = str(exc.detail)
+    if row and (_is_expired(row) or not await _grant_holds(db, row)):
+        await _drop(db, row["token"])
+        row = None
+    return {"share": _owner_view(row) if row else None, "can_share": not reason,
+            "reason": reason, **_config()}
+
+
+@owner_router.post("/fd/vfs-share")
+async def create_vfs_share(req: VfsShareRequest, request: Request,
+                           user: dict = Depends(get_current_user)):
+    """Publish a copy of a shared-folder file, or a zip of a folder (or refresh
+    the copy and expiry of the caller's existing link to it — same URL)."""
+    import asyncio
+
+    _require_enabled()
+    oid, proj, rel, target = await _vfs_target(user, req.project, req.path, req.owner)
+    await note_browser_origin(request, user["id"])
+    is_dir = target.is_dir()
+    name = _clean_filename(rel or proj)
+
+    async def snapshot(token: str) -> tuple[str, str, int]:
+        if is_dir:
+            return f"{name}.zip", "folder", await asyncio.to_thread(_zip_folder, target, name, token)
+        return name, file_kind(name), await asyncio.to_thread(_copy_file_capped, target, token)
+
+    row = await _save_link(owner=user["id"], agent_ref=_vfs_ref(oid, proj), agent_name=proj,
+                           key_path=rel, expires_days=req.expires_days, via="folder",
+                           snapshot=snapshot)
+    return {"share": _owner_view(row), **_config()}
+
+
 # ── Public side ──────────────────────────────────────────────────────
 
 async def _live_row(token: str) -> dict | None:
@@ -671,7 +911,7 @@ async def _live_row(token: str) -> dict | None:
     row = await db.get_public_file_share(token)
     if not row:
         return None
-    if _is_expired(row):
+    if _is_expired(row) or not await _grant_holds(db, row):
         await _drop(db, token)
         return None
     if not _snapshot_path(token).is_file():
@@ -712,7 +952,7 @@ async def public_share_raw(token: str):
     headers = {**_COMMON_HEADERS, "Content-Disposition": _disposition("inline", row["filename"])}
     if csp:
         headers["Content-Security-Policy"] = csp
-    if row["kind"] == "other":
+    if row["kind"] in ("other", "folder"):
         headers["Content-Disposition"] = _disposition("attachment", row["filename"])
     return FileResponse(_snapshot_path(token), media_type=ctype, headers=headers)
 
@@ -760,26 +1000,57 @@ def _read_text(path: Path) -> str:
     return path.read_bytes().decode("utf-8", errors="replace")
 
 
+def _zip_entries(path: Path) -> list[tuple[str, int]]:
+    """(path in the folder, size) of each file a folder link's zip holds."""
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return [(i.filename.partition("/")[2] or i.filename, i.file_size)
+                    for i in zf.infolist() if not i.is_dir()]
+    except (OSError, zipfile.BadZipFile):
+        return []
+
+
+def _folder_body(name: str, entries: list[tuple[str, int]]) -> str:
+    rows = "".join(f'<li><span class="fname">{html.escape(p)}</span>'
+                   f'<span class="fsize">{_fmt_size(n)}</span></li>'
+                   for p, n in entries[:_FOLDER_PAGE_ROWS])
+    more = len(entries) - _FOLDER_PAGE_ROWS
+    note = (f'<p class="muted">…and {more} more — all of them are in the download.</p>'
+            if more > 0 else "")
+    count = f'{len(entries)} file{"" if len(entries) == 1 else "s"}'
+    return (f'<main class="doc"><h1 class="folder">{html.escape(name)}</h1>'
+            f'<p class="muted">A folder · {count} · {_fmt_size(sum(n for _, n in entries))}'
+            f'</p><ul class="files">{rows}</ul>{note}</main>')
+
+
 def _render_page(row: dict) -> str:
     token, kind, name = row["token"], row["kind"], row["filename"]
     base = f"/s/{token}"
-    esc_name = html.escape(name)
     raw, dl = f"{base}/raw", f"{base}/download"
     snap = _snapshot_path(token)
     too_big = row["size"] > _PREVIEW_MAX_BYTES
+    if kind == "folder":
+        # Named as the folder; the download is its .zip.
+        name = name[:-4] if name.lower().endswith(".zip") else name
+    esc_name = html.escape(name)
 
     open_full = (f'<a class="btn" href="{raw}" target="_blank" rel="noopener noreferrer">'
                  "Open full page</a>") if kind in ("html", "pdf") else ""
+    dl_label = "Download .zip" if kind == "folder" else "Download"
     bar = (f'<header class="bar"><div class="title"><span class="name" title="{esc_name}">'
            f'{esc_name}</span><span class="meta">{_fmt_size(row["size"])}</span></div>'
-           f'<nav>{open_full}<a class="btn primary" href="{dl}">Download</a></nav></header>')
+           f'<nav>{open_full}<a class="btn primary" href="{dl}">{dl_label}</a></nav></header>')
 
     def card(msg: str) -> str:
         return (f'<div class="center"><div class="card"><div class="big">{esc_name}</div>'
                 f'<p class="muted">{_fmt_size(row["size"])}</p><p>{msg}</p>'
                 f'<a class="btn primary" href="{dl}">Download</a></div></div>')
 
-    if kind == "markdown" and not too_big:
+    if kind == "folder":
+        body = _folder_body(name, _zip_entries(snap))
+    elif kind == "markdown" and not too_big:
         body = f'<main class="doc"><article class="md">{_markdown_html(_read_text(snap))}</article></main>'
     elif kind in _TEXT_KINDS and not too_big:
         body = f'<main class="doc"><pre class="text">{html.escape(_read_text(snap))}</pre></main>'
@@ -865,5 +1136,12 @@ font:.9em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .md th,.md td{border:1px solid var(--line);padding:6px 12px}
 .md th{background:var(--code)}
 .md hr{border:0;border-top:1px solid var(--line);margin:2em 0}
+h1.folder{font-size:22px;margin:0 0 2px;word-break:break-word}
+ul.files{list-style:none;margin:16px 0 0;padding:0;border:1px solid var(--line);border-radius:10px;
+background:var(--panel)}
+ul.files li{display:flex;gap:12px;align-items:baseline;padding:7px 14px;border-top:1px solid var(--line)}
+ul.files li:first-child{border-top:0}
+.fname{flex:1;min-width:0;word-break:break-all;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.fsize{color:var(--muted);font-size:12px;white-space:nowrap}
 @media (max-width:560px){.meta{display:none}.bar{padding:8px 12px}}
 """
