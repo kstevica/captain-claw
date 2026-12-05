@@ -65,7 +65,7 @@ OWNER_STATES = ("running", "paused", "stopped", "retired")
 _CREATE_FIELDS = ("template", "title", "charter", "runner", "runner_config", "triggers", "grants",
                   "budget", "checks", "goal_id", "share", "priority", "note")
 _VERSION_FIELDS = ("charter", "runner", "runner_config", "triggers", "grants", "budget", "checks")
-_FACTORY_FIELDS = ("title", "share", "priority", "goal_id", "run_tokens")
+_FACTORY_FIELDS = ("title", "share", "priority", "goal_id", "run_tokens", "run_ceiling")
 
 
 def _uid(user: dict) -> str:
@@ -367,6 +367,7 @@ async def get_factory(factory_id: str, user: dict = Depends(allowed_user)):
             "archived_runs": store.archived_runs(factory_id),
             "check": store.active_check(factory_id),
             "run_cap": runs.run_cap(store, view, store.live(factory_id)),
+            "safety_stop": _safety_stop(),
             "data": fm_data.items(factory_id),
             "events": store.events(factory_id, limit=50),
             "satisfaction": store.satisfaction(factory_id),
@@ -375,6 +376,13 @@ async def get_factory(factory_id: str, user: dict = Depends(allowed_user)):
             "signals": store.signals(factory_id, limit=20),
             "drafts": [{k: d[k] for k in ("id", "run_id", "subject", "status", "similarity", "created_at")}
                        for d in store.drafts(factory_id, limit=20)]}
+
+
+def _safety_stop() -> dict[str, Any]:
+    """What a run with no cap stops at when its factory sets no ceiling (the
+    deck's, 0 = never), and the range a factory may set."""
+    from captain_claw.flight_deck import bat_loop
+    return {"deck": bat_loop.token_ceiling(), "range": list(fms.CEILING_RANGE)}
 
 
 def _ladder(store: fms.FirstMateStore, view: dict[str, Any]) -> dict[str, Any]:
@@ -398,8 +406,8 @@ async def patch_factory(factory_id: str, body: Any = Body(...), user: dict = Dep
         saved = fms.get_store().update_factory(factory_id, "owner", **body)
     except FirstMateError as exc:
         raise _err(exc) from None
-    if "run_tokens" in body:
-        await runs.sync_caps(_uid(user), factory_id)  # its going run follows the new cap now
+    if "run_tokens" in body or "run_ceiling" in body:
+        await runs.sync_caps(_uid(user), factory_id)  # its going run follows the new cap / ceiling now
     return saved
 
 

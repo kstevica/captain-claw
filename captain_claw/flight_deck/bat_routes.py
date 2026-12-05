@@ -234,6 +234,7 @@ class BatStartReq(_BatAgentReq):
     per_item_usd: float = 0.0       # purchases at/below this auto-approve; above → owner
     worker_mode: str = "plain"      # plain = generic full-toolset worker; archetype = specialist per step
     steps: list[str] = Field(default_factory=list)
+    token_ceiling: int = 0          # the run's safety ceiling in tokens; 0 = the deck's, -1 = none
     origin_platform: str = "web"
     origin_user_id: str = ""
     origin_chat_id: int = 0
@@ -2568,6 +2569,14 @@ bat_loop.set_step_check(_course_check)
 
 # ── routes ─────────────────────────────────────────────────────────────
 
+def _asked_ceiling(value: int) -> int:
+    """The safety ceiling a start asked for (:func:`bat_loop.clean_ceiling`), or 400."""
+    try:
+        return bat_loop.clean_ceiling(value)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
 def _resolve(body: _BatAgentReq) -> str:
     from captain_claw.flight_deck.basna_routes import _AgentReq, _resolve_owner
     return _resolve_owner(_AgentReq(source_port=body.source_port, web_auth=body.web_auth,
@@ -2580,6 +2589,7 @@ async def agent_start(body: BatStartReq):
     task = (body.task or "").strip()
     if not task:
         raise HTTPException(400, "task is required")
+    ceiling = _asked_ceiling(body.token_ceiling)
     store = _store()
     active = sum(1 for r in await store.list_runs(owner, limit=100) if r["status"] in RUNNING_STATES)
     if active >= _BAT_MAX_RUNS_PER_OWNER:
@@ -2593,7 +2603,8 @@ async def agent_start(body: BatStartReq):
                 "steps": [str(s) for s in (body.steps or []) if str(s).strip()],
                 "real_usd_cap": float(body.real_usd_cap or 0.0),
                 "per_item_usd": float(body.per_item_usd or 0.0),
-                "worker_mode": _norm_worker_mode(body.worker_mode)},
+                "worker_mode": _norm_worker_mode(body.worker_mode),
+                **({"token_ceiling": ceiling} if ceiling else {})},
         origin={"platform": body.origin_platform, "user_id": body.origin_user_id,
                 "chat_id": body.origin_chat_id, "kind": body.origin_kind,
                 "address": body.origin_address},
@@ -2841,6 +2852,7 @@ class _UiStartReq(BaseModel):
     per_item_usd: float = 0.0
     worker_mode: str = "plain"
     steps: list[str] = Field(default_factory=list)
+    token_ceiling: int = 0
 
 
 def _run_summary(r: dict) -> dict:
@@ -2851,6 +2863,11 @@ def _run_summary(r: dict) -> dict:
             "cumulative_usd": r.get("cumulative_usd", 0.0),
             "llm_usd_cap": r.get("llm_usd_cap", 0.0),
             "real_usd_cap": cfg.get("real_usd_cap", 0.0),
+            "cumulative_tokens": int(r.get("cumulative_tokens") or 0),
+            # Its safety ceiling: its own (0 = the deck's, -1 = none) and the token
+            # count it stops at now (0 = it doesn't: a cap of its own, or no ceiling).
+            "token_ceiling": bat_loop.own_ceiling(r),
+            "stops_at_tokens": bat_loop.ceiling_for(r),
             "stopped_reason": r.get("stopped_reason", "")}
 
 
@@ -2896,6 +2913,7 @@ async def ui_start(body: _UiStartReq, user: dict = Depends(get_current_user)):
     task = (body.task or "").strip()
     if not task:
         raise HTTPException(400, "task is required")
+    ceiling = _asked_ceiling(body.token_ceiling)
     store = _store()
     active = sum(1 for r in await store.list_runs(owner, limit=100) if r["status"] in RUNNING_STATES)
     if active >= _BAT_MAX_RUNS_PER_OWNER:
@@ -2908,7 +2926,8 @@ async def ui_start(body: _UiStartReq, user: dict = Depends(get_current_user)):
                 "steps": [str(s) for s in (body.steps or []) if str(s).strip()],
                 "real_usd_cap": float(body.real_usd_cap or 0.0),
                 "per_item_usd": float(body.per_item_usd or 0.0),
-                "worker_mode": _norm_worker_mode(body.worker_mode)},
+                "worker_mode": _norm_worker_mode(body.worker_mode),
+                **({"token_ceiling": ceiling} if ceiling else {})},
         origin={"platform": "web", "kind": "", "address": ""},
         source_host="localhost", source_port=0,
         llm_usd_cap=_llm_cap(body.llm_usd_cap), status="planning")
