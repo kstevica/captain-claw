@@ -71,6 +71,9 @@ interface State {
   tables: api.VisitorTable[] | null
   /** On the way to another agent's page (its title), after a switch. */
   leaving: string
+  /** The code the page just made for a new visitor: shown once, on the
+   *  name step, so they can keep it. */
+  newCode: string
 }
 
 export const useStore = create<State>(() => ({
@@ -94,6 +97,7 @@ export const useStore = create<State>(() => ({
   files: null,
   tables: null,
   leaving: '',
+  newCode: '',
 }))
 
 const get = useStore.getState
@@ -192,7 +196,7 @@ function toGate(notice = ''): void {
   token = ''
   if (renewTimer) clearTimeout(renewTimer)
   set({ phase: 'gate', gateNotice: notice, blocked: null, messages: [], draft: '', busy: false,
-    activity: '', me: null, quota: null, files: null, tables: null })
+    activity: '', me: null, quota: null, files: null, tables: null, newCode: '' })
 }
 
 // ── Boot ──
@@ -254,6 +258,25 @@ export async function enterCode(code: string, remember: boolean, fromLink = fals
   return true
 }
 
+/** A new visitor, no code: the page makes them one of their own (when its
+ *  owner turned that on) and signs them in. The code is shown once, on the
+ *  name step. A page that stopped making codes shows the code field. */
+export async function startNew(remember: boolean): Promise<void> {
+  let s: api.Started
+  try {
+    s = await api.start(remember)
+  } catch (e) {
+    const err = e as api.ApiError
+    if (err.code === 'paused' || err.code === 'gone' || err.code === 'off') return onRefused(err)
+    const page = get().page
+    if (err.code === 'no_auto' && page) set({ page: { ...page, auto: false } })
+    throw err
+  }
+  adoptSession(s)
+  set({ newCode: s.code })
+  afterSignIn(true)
+}
+
 /** The other agents the visitor's code opens. */
 export function otherAgents(me: Me | null = get().me): AgentChoice[] {
   return (me?.agents || []).filter((a) => !a.current)
@@ -282,7 +305,7 @@ function welcome(ms: number): void {
 
 export async function saveName(name: string): Promise<void> {
   const me = await api.setName(token, name)
-  set({ me, quota: me.quota ?? get().quota })
+  set({ me, quota: me.quota ?? get().quota, newCode: '' })
   if (otherAgents(me).length) set({ phase: 'pick' })
   else welcome(1300)
 }

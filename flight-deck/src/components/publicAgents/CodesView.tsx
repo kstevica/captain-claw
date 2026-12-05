@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Ban, Download, Eye, EyeOff, KeyRound, Link2, MoreHorizontal, Pencil, Plus, QrCode, RotateCcw, Search,
-  Trash2, UserRound,
+  Sparkles, Trash2, UserRound,
 } from 'lucide-react'
 import {
   deleteCode, downloadCodesCsv, pageUrl, updateCode, type PublicCode, type PublicState,
@@ -17,7 +17,7 @@ import { CreateCodes } from './CreateCodes'
 import { QrDialog } from './QrCode'
 import { EXPIRY_CHOICES, compact, dateValue, expiryIso, seen, shortDate, tomorrowValue, type ExpiryChoice } from './when'
 
-type Filter = 'all' | 'active' | 'off'
+type Filter = 'all' | 'active' | 'off' | 'auto'
 
 function masked(code: string): string {
   return code ? `${code.slice(0, 4)}-••••-••••` : '—'
@@ -91,8 +91,13 @@ function CodeRow({ c, st, onEdit, onQr, onToggle, onDelete, busy }: {
     <li className={`group flex flex-col gap-3 px-4 py-3 transition-colors hover:bg-zinc-900/40 sm:flex-row sm:items-center ${busy ? 'opacity-50' : ''}`}>
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">
-          <span className={`truncate text-sm font-medium ${off ? 'text-zinc-500' : 'text-zinc-100'}`}>{c.label || 'Code'}</span>
+          <span className={`truncate text-sm font-medium ${off ? 'text-zinc-500' : 'text-zinc-100'}`}>
+            {c.label || (c.origin === 'auto' ? 'New visitor' : 'Code')}
+          </span>
           <StatusPill c={c} />
+          {c.origin === 'auto' && (
+            <Pill tone="violet" icon={Sparkles} title="The visitor got this code from the page: no one made it">Automatic</Pill>
+          )}
         </div>
         <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-zinc-500">
           {c.name && <span className="inline-flex items-center gap-1 text-zinc-400"><UserRound className="h-3 w-3" />{c.name}</span>}
@@ -268,12 +273,14 @@ export function CodesView({ st, reload, onError }: {
     all: st.codes.length,
     active: st.codes.filter((c) => c.status === 'active').length,
     off: st.codes.filter((c) => c.status !== 'active').length,
+    auto: st.codes.filter((c) => c.origin === 'auto').length,
   }), [st.codes])
   const visitorsToday = st.codes.filter((c) => c.messages_today > 0).length
 
   const shown = st.codes.filter((c) => {
     if (filter === 'active' && c.status !== 'active') return false
     if (filter === 'off' && c.status === 'active') return false
+    if (filter === 'auto' && c.origin !== 'auto') return false
     const s = q.trim().toLowerCase()
     if (!s) return true
     return c.label.toLowerCase().includes(s) || c.name.toLowerCase().includes(s)
@@ -330,7 +337,8 @@ export function CodesView({ st, reload, onError }: {
 
       <div className="flex flex-wrap items-center gap-2">
         <div role="radiogroup" aria-label="Show" className="inline-flex rounded-xl border border-zinc-800 bg-zinc-950/60 p-0.5 text-xs">
-          {([['all', 'All'], ['active', 'Active'], ['off', 'Revoked or expired']] as const).map(([v, l]) => (
+          {([['all', 'All'], ['active', 'Active'], ['off', 'Revoked or expired'], ['auto', 'New visitors']] as const)
+            .filter(([v]) => v !== 'auto' || counts.auto > 0 || filter === 'auto').map(([v, l]) => (
             <button key={v} type="button" role="radio" aria-checked={filter === v} onClick={() => setFilter(v)}
               className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-medium transition-colors ${filter === v ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500 hover:text-zinc-200'}`}>
               {l}<span className="tabular-nums text-zinc-500">{counts[v]}</span>
@@ -354,7 +362,9 @@ export function CodesView({ st, reload, onError }: {
           </span>
           <div className="mt-3 text-sm font-medium text-zinc-200">No codes yet</div>
           <p className="mt-1 max-w-sm text-xs leading-relaxed text-zinc-500">
-            A code lets one person in. Make one for each person you want to invite, and send them the code or a link with it.
+            {st.public?.auto_codes.on
+              ? 'New visitors get a code of their own from the page, and show up here. You can also make codes to invite people.'
+              : 'A code lets one person in. Make one for each person you want to invite, and send them the code or a link with it.'}
           </p>
           <Button className="mt-4" icon={Plus} variant="primary" onClick={() => setCreating(true)}>Make the first code</Button>
         </div>

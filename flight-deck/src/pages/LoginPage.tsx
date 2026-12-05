@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { ArrowRight, AtSign, CheckCircle2, KeyRound, Loader2, Lock, Mail, User, UserCheck } from 'lucide-react'
 import { checkAuthStatus, joinWaitlist, loginUser, registerUser, useAuthStore } from '../stores/authStore'
 import { AuthCard, AuthError, AuthField, AuthShell } from '../components/auth/AuthShell'
+import { PublicAgentsList } from '../components/auth/PublicAgentsList'
 
 type Mode = 'login' | 'register' | 'waitlist' | 'applied'
 
@@ -244,6 +245,8 @@ export function LoginPage() {
           </div>
         )}
       </AuthCard>
+      {/* The deck's public agents: no account needed (none on a first run). */}
+      {!firstRun && <PublicAgentsList />}
     </AuthShell>
   )
 }

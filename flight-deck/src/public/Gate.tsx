@@ -1,10 +1,12 @@
-// Arrival: the agent's card and the access code; then the visitor's name;
-// then a short welcome before the chat.
+// Arrival: the agent's card and the access code — or, on a page that makes
+// codes for new visitors, a Start button (the code field one tap away); then
+// the visitor's name (and a new visitor's code, to keep); then a short
+// welcome before the chat.
 
 import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
-import { ArrowRight, Info } from 'lucide-react'
+import { ArrowRight, Check, Copy, Info, KeyRound } from 'lucide-react'
 import type { ApiError, PageStatus } from './api'
-import { enterCode, saveName, useStore } from './store'
+import { enterCode, saveName, startNew, useStore } from './store'
 import { Avatar, PrimaryButton, PrivacyLine, Stage } from './ui'
 
 const GROUPS = 3
@@ -186,9 +188,25 @@ function StatusPill({ status }: { status: PageStatus }) {
   )
 }
 
+/** A text link inside the arrival card (Start ↔ the code field). */
+function SwapLink({ onClick, disabled, children }: { onClick: () => void; disabled?: boolean; children: string }) {
+  return (
+    <button type="button" onClick={onClick} disabled={disabled}
+      className="mx-auto mt-4 block rounded-lg px-2 py-1 text-sm font-medium text-pub-accent-text underline-offset-4 transition hover:underline disabled:opacity-50">
+      {children}
+    </button>
+  )
+}
+
 export function Arrival() {
   const page = useStore((s) => s.page)
   const notice = useStore((s) => s.gateNotice)
+  const auto = !!page?.auto
+  // A page that makes codes opens on Start; a notice (a link's code that
+  // didn't work, signed out) is about a code: the field.
+  const [chosen, setMode] = useState<'new' | 'code'>(auto && !notice ? 'new' : 'code')
+  // A page that stopped making codes meanwhile: the field.
+  const mode = auto ? chosen : 'code'
   const [code, setCode] = useState('')
   const [remember, setRemember] = useState(true)
   const [error, setError] = useState('')
@@ -199,8 +217,25 @@ export function Arrival() {
   useEffect(() => {
     // The first block, ready to type into (not on a phone: the keyboard
     // would cover the card before the visitor has read it).
-    if (window.matchMedia('(pointer: fine)').matches) document.getElementById('code-0')?.focus()
-  }, [])
+    if (mode === 'code' && window.matchMedia('(pointer: fine)').matches) document.getElementById('code-0')?.focus()
+  }, [mode])
+
+  const swap = (next: 'new' | 'code') => {
+    setMode(next)
+    setError('')
+  }
+
+  const begin = async () => {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await startNew(remember)
+    } catch (err) {
+      setError((err as ApiError).message || 'Something went wrong. Try again.')
+      setBusy(false)
+    }
+  }
 
   const submit = async (whole = code) => {
     const ready = whole.length === GROUPS * GROUP_LEN
@@ -244,24 +279,44 @@ export function Arrival() {
             <span>{notice}</span>
           </p>
         )}
-        <label htmlFor="code-0" className="text-sm font-medium text-pub-ink">Your access code</label>
-        <CodeField
-          value={code}
-          onChange={(v) => { setCode(v); if (error) setError('') }}
-          onSubmit={(whole) => void submit(whole)}
-          invalid={!!error}
-          shake={shake}
-          disabled={busy}
-        />
-        <p className={`mt-2 min-h-5 text-sm ${error ? 'text-pub-danger' : 'text-pub-faint'}`} role={error ? 'alert' : undefined}>
-          {error || 'You’ll find it in the message that brought you here.'}
-        </p>
-        <div className="mt-3 border-t border-pub-line pt-4">
-          <Switch checked={remember} onChange={setRemember} label="Remember me on this device" />
-        </div>
-        <PrimaryButton type="submit" className="mt-5 w-full" busy={busy} disabled={!complete}>
-          Continue <ArrowRight size={18} aria-hidden="true" />
-        </PrimaryButton>
+        {mode === 'new' ? (
+          <>
+            <p className="text-[15px] font-medium text-pub-ink">New here?</p>
+            <p className="mt-1 text-sm leading-relaxed text-pub-soft">
+              Start right away — no sign-up. You’ll get an access code of your own, to come back to your conversations later.
+            </p>
+            <p className="mt-2 min-h-5 text-sm text-pub-danger" role={error ? 'alert' : undefined}>{error}</p>
+            <div className="mt-1 border-t border-pub-line pt-4">
+              <Switch checked={remember} onChange={setRemember} label="Remember me on this device" />
+            </div>
+            <PrimaryButton type="button" className="mt-5 w-full" busy={busy} onClick={() => void begin()} autoFocus>
+              Start chatting <ArrowRight size={18} aria-hidden="true" />
+            </PrimaryButton>
+            <SwapLink onClick={() => swap('code')} disabled={busy}>I have an access code</SwapLink>
+          </>
+        ) : (
+          <>
+            <label htmlFor="code-0" className="text-sm font-medium text-pub-ink">Your access code</label>
+            <CodeField
+              value={code}
+              onChange={(v) => { setCode(v); if (error) setError('') }}
+              onSubmit={(whole) => void submit(whole)}
+              invalid={!!error}
+              shake={shake}
+              disabled={busy}
+            />
+            <p className={`mt-2 min-h-5 text-sm ${error ? 'text-pub-danger' : 'text-pub-faint'}`} role={error ? 'alert' : undefined}>
+              {error || (auto ? 'The code you got here before, or from the agent’s owner.' : 'You’ll find it in the message that brought you here.')}
+            </p>
+            <div className="mt-3 border-t border-pub-line pt-4">
+              <Switch checked={remember} onChange={setRemember} label="Remember me on this device" />
+            </div>
+            <PrimaryButton type="submit" className="mt-5 w-full" busy={busy} disabled={!complete}>
+              Continue <ArrowRight size={18} aria-hidden="true" />
+            </PrimaryButton>
+            {auto && <SwapLink onClick={() => swap('new')} disabled={busy}>New here? Start without a code</SwapLink>}
+          </>
+        )}
       </form>
 
       <PrivacyLine className="pub-fade mt-6 max-w-xs" />
@@ -269,8 +324,38 @@ export function Arrival() {
   )
 }
 
+/** A new visitor's code, just made: shown once, to keep. */
+function NewCode({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false)
+  const copy = () => {
+    void navigator.clipboard?.writeText(code).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1600)
+    })
+  }
+  return (
+    <div className="pub-rise mt-7 w-full rounded-2xl bg-pub-surface/85 p-4 text-left shadow-[var(--pub-shadow)] ring-1 ring-pub-line" style={{ animationDelay: '40ms' }}>
+      <p className="flex items-center gap-1.5 text-xs font-medium text-pub-soft">
+        <KeyRound size={13} className="text-pub-accent-text" aria-hidden="true" /> Your access code
+      </p>
+      <div className="mt-1.5 flex items-center justify-between gap-3">
+        <span className="select-all font-mono text-[20px] font-semibold tracking-[0.12em] text-pub-ink">{code}</span>
+        <button type="button" onClick={copy}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-sm font-medium text-pub-ink ring-1 ring-pub-line transition hover:bg-pub-hover">
+          {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+          <span aria-live="polite">{copied ? 'Copied' : 'Copy'}</span>
+        </button>
+      </div>
+      <p className="mt-2 text-xs leading-relaxed text-pub-faint">
+        Keep it: it brings you back to your conversations on another device, or after you sign out.
+      </p>
+    </div>
+  )
+}
+
 export function NameStep() {
   const title = useStore((s) => s.page?.title || 'the assistant')
+  const newCode = useStore((s) => s.newCode)
   const [name, setName] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -298,7 +383,8 @@ export function NameStep() {
           {title} will use this name when it talks with you.
         </p>
       </div>
-      <form onSubmit={submit} className="pub-rise mt-8 w-full" style={{ animationDelay: '80ms' }}>
+      {newCode && <NewCode code={newCode} />}
+      <form onSubmit={submit} className={`pub-rise w-full ${newCode ? 'mt-5' : 'mt-8'}`} style={{ animationDelay: '80ms' }}>
         <input
           autoFocus
           value={name}

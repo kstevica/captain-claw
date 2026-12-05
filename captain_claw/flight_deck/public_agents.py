@@ -26,6 +26,13 @@ with a different front door:
 * **The owner's agent knows.** ``public_visitors.md`` (:func:`compose_visitors_file`,
   written with the shared context) tells the owner's own turns about the
   page and its codes — never a visitor's turns.
+* **New visitors without a code.** With ``auto_codes`` on (the owner's
+  choice, per agent), a visitor presses Start and Flight Deck makes them a
+  code of their own (``origin = 'auto'``) with the limits the owner set for
+  new visitors: no one has to make or hand out codes. Rate-limited per
+  network, capped per day per agent (:data:`AUTO_DEFAULTS`).
+* **The sign-in page.** A public agent that is ``listed`` (the default), on
+  and not paused is shown on the deck's sign-in page (:func:`listing_view`).
 * **A deleted code takes its visitor's data.** :func:`purge_guest` asks each
   agent the code opened to remove the visitor's conversations, files and
   tables (``POST /api/speaker/purge``); an agent that's stopped or too old
@@ -149,6 +156,7 @@ def unusable_password_hash() -> str:
 # ── Limits ────────────────────────────────────────────────────────────────
 
 MAX_CODES_PER_AGENT = 2000
+MAX_AUTO_CODES_PER_AGENT = 10_000  # codes new visitors got (owner-made ones count apart)
 MAX_CODES_PER_REQUEST = 500
 DEFAULT_MESSAGES_PER_DAY = 50
 DEFAULT_TOKENS_PER_DAY = 500_000
@@ -221,6 +229,73 @@ def expired(expires_at: str, now: datetime | None = None) -> bool:
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)
     return (now or datetime.now(UTC)) >= when
+
+
+# New visitors' own codes (``public_agents.auto_codes``): off until the owner
+# turns it on. ``per_day``: new visitors a day on this page (0: no cap);
+# ``expires_days``: each such code stops working that many days after it was
+# made (0: never). Lower daily limits than an owner's codes: these are
+# strangers.
+AUTO_DEFAULTS: dict = {"on": False, "messages_per_day": 20, "tokens_per_day": 200_000,
+                       "per_day": 100, "expires_days": 0}
+AUTO_PER_DAY_MAX = 100_000
+
+
+def load_auto(raw: object) -> dict:
+    """An agent's new-visitor settings, with the defaults filled in."""
+    try:
+        data = json.loads(raw or "{}") if isinstance(raw, str) else (raw or {})
+    except ValueError:
+        data = {}
+    out = dict(AUTO_DEFAULTS)
+    if isinstance(data, dict):
+        out["on"] = bool(data.get("on", False))
+        for key in ("messages_per_day", "tokens_per_day", "per_day", "expires_days"):
+            value = data.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                out[key] = value
+    return out
+
+
+def clean_auto(value: object, *, base: dict | None = None) -> dict:
+    """New-visitor settings from the owner, validated; keys not sent keep
+    ``base``'s. ValueError otherwise."""
+    out = load_auto(base or {})
+    if not isinstance(value, dict):
+        raise ValueError("Invalid settings for new visitors")
+    if "on" in value:
+        if not isinstance(value["on"], bool):
+            raise ValueError("Invalid settings for new visitors")
+        out["on"] = value["on"]
+    for key in ("messages_per_day", "tokens_per_day"):
+        if key in value:
+            out[key] = clean_limit(value[key], out[key])
+    if "per_day" in value:
+        per_day = value["per_day"]
+        if isinstance(per_day, bool) or not isinstance(per_day, int) or not (
+                0 <= per_day <= AUTO_PER_DAY_MAX):
+            raise ValueError(f"New visitors a day: 0 (no limit) to {AUTO_PER_DAY_MAX:,}")
+        out["per_day"] = per_day
+    if "expires_days" in value:
+        days = value["expires_days"]
+        if isinstance(days, bool) or not isinstance(days, int) or not 0 <= days <= EXPIRY_MAX_DAYS:
+            raise ValueError(f"A new visitor's code lasts 0 (for good) to {EXPIRY_MAX_DAYS} days")
+        out["expires_days"] = days
+    return out
+
+
+def auto_expiry(auto: dict, now: datetime | None = None) -> str:
+    """When a code made for a new visitor now stops working ("" never)."""
+    days = int(auto.get("expires_days") or 0)
+    if days <= 0:
+        return ""
+    return ((now or datetime.now(UTC)) + timedelta(days=days)).isoformat()
+
+
+def day_start(now: datetime | None = None) -> str:
+    """The current UTC day's midnight, as stored timestamps compare."""
+    now = now or datetime.now(UTC)
+    return datetime(now.year, now.month, now.day, tzinfo=UTC).isoformat()
 
 
 def guest_limits(row: dict) -> dict[str, int]:
@@ -350,7 +425,22 @@ def page_view(row: dict, rec: sharing.AgentRecord | None, *, disclaimer: str = "
         "disclaimer": disclaimer,
         "status": page_status(row, rec),
         "files": bool(rec is not None and rec.runtime == "process"),
+        # A visitor without a code can press Start and get one.
+        "auto": bool(load_auto(row.get("auto_codes"))["on"]),
     }
+
+
+def listing_view(row: dict, rec: sharing.AgentRecord | None) -> dict | None:
+    """A public agent as the deck's sign-in page lists it, or None when it
+    isn't open to visitors now (paused, gone, or a stopped Docker agent).
+    Only what its page shows anyone anyway."""
+    status = page_status(row, rec)
+    if status not in ("open", "asleep"):
+        return None
+    view = page_view(row, rec)
+    return {"slug": view["slug"], "path": f"/a/{view['slug']}", "title": view["title"],
+            "tagline": view["tagline"], "accent": view["accent"], "status": status,
+            "auto": view["auto"]}
 
 
 def page_status(row: dict | None, rec: sharing.AgentRecord | None) -> str:
@@ -377,6 +467,7 @@ VISITORS_TEXT = (
     "page's limits and today's numbers are too. Never pass one visitor's conversation on to "
     "another, and never put who a visitor is or anything you learn from them into insights, "
     "playbooks, topics or files.")
+VISITORS_AUTO = "anyone can come in: a new visitor gets a code of their own automatically"
 VISITORS_PAUSED = " The page is paused right now: visitors can't chat until your owner turns it back on."
 
 
@@ -401,8 +492,11 @@ async def compose_visitors_file(db, rec: sharing.AgentRecord) -> str:
     if row is None or not row.get("enabled") or row.get("owner_id") != rec.owner:
         return ""
     title = one_line(load_settings(row.get("settings")).get("title") or rec.name or "Assistant", 80)
-    text = VISITORS_HEADING + "\n" + VISITORS_TEXT.format(
-        title=title, slug=row["slug"], codes=codes_phrase(await db.count_public_codes(rec.ref)))
+    # With new visitors' own codes on, the count changes with every visitor:
+    # say what the door is instead, so the note (cached prompt) stays put.
+    codes = (VISITORS_AUTO if load_auto(row.get("auto_codes"))["on"]
+             else codes_phrase(await db.count_public_codes(rec.ref)))
+    text = VISITORS_HEADING + "\n" + VISITORS_TEXT.format(title=title, slug=row["slug"], codes=codes)
     if row.get("paused"):
         text += VISITORS_PAUSED
     return text[:VISITORS_FILE_MAX]
@@ -461,6 +555,12 @@ async def _check_code(db, code: dict | None, row: dict, rec: sharing.AgentRecord
     if guest is None or guest_info(guest).get("code") != code["id"]:
         raise GuestRefused("revoked", 403, "This code no longer works")
     return guest, row, rec, code
+
+
+# Why a new visitor gets no code of their own (GuestRefused reasons).
+NO_AUTO_REASON = "This page needs an access code."
+DOOR_FULL_REASON = "This page has taken all the new visitors it can today. Try again tomorrow."
+DOOR_CLOSED_REASON = "This page can't take new visitors right now. Enter a code if you have one."
 
 
 async def redeem(db, slug: str, raw_code: object) -> tuple[dict, dict, sharing.AgentRecord, dict]:

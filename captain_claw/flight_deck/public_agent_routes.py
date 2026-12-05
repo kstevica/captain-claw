@@ -9,9 +9,13 @@ Owner (a deck admin, signed in; only admins may make their agents public):
   owner's other public agents (``others``: a code can open them too) and what
   the page shows when the look leaves a field empty (``page``);
 * ``PUT    /fd/public-agents`` ``{ref, on?, slug?, settings?, paused?,
-  daily_message_cap?, daily_token_cap?, take_from_team?}`` — turn the page on
-  or off, pause it, change its address, look and caps. ``take_from_team``
-  with ``on``: first stop sharing it with people on this deck (one action);
+  daily_message_cap?, daily_token_cap?, auto_codes?, listed?,
+  take_from_team?}`` — turn the page on or off, pause it, change its address,
+  look and caps, whether new visitors get a code of their own
+  (``auto_codes``: ``{on, messages_per_day, tokens_per_day, per_day,
+  expires_days}``) and whether the deck's sign-in page shows it
+  (``listed``). ``take_from_team`` with ``on``: first stop sharing it with
+  people on this deck (one action);
 * ``POST   /fd/public-agents/codes`` ``{ref, count?, label?, messages_per_day?,
   tokens_per_day?, expires_at?, also?}`` — new codes (each a guest), made on
   ``ref`` and opening ``also`` (more of the owner's public agents) too;
@@ -32,6 +36,9 @@ catch-all never answers for it):
 * ``GET  …`` — the page: title, tagline, welcome, starters, colours, status;
 * ``POST …/redeem`` ``{code, remember?}`` — a guest token, and with
   ``remember`` a refresh cookie scoped to this page (rate-limited);
+* ``POST …/start`` ``{remember?}`` — a new visitor's own code, made by the
+  page when its owner turned that on: a guest token and cookie as redeem's,
+  and the code once (rate-limited per network, capped per day per page);
 * ``POST …/refresh`` — a fresh guest token from the cookie;
 * ``POST …/signout`` — forget this device;
 * ``GET|PUT …/me`` — the visitor's name, today's allowance and the agents
@@ -47,6 +54,10 @@ catch-all never answers for it):
 * ``GET …/asks?wait&known`` / ``POST …/asks/{id}`` — the agent's questions and
   approval cards for this visitor (``person_asks``), this page's agent only.
 
+The deck's sign-in page (no account):
+
+* ``GET  /fd/public/agents`` — the public agents it shows (listed, open).
+
 Guest requests carry ``Authorization: Bearer <guest token>`` (``?token=`` for
 the file view/download links). A refusal's ``detail`` is ``{"code",
 "message"}``; the socket closes with ``fd_close`` first, as members' do:
@@ -59,6 +70,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import time
 from pathlib import Path
 from typing import Any
 
@@ -77,7 +89,7 @@ from captain_claw.flight_deck.auth import (
     get_db,
     hash_token,
 )
-from captain_claw.flight_deck.db import AgentIsShared
+from captain_claw.flight_deck.db import AgentIsShared, PublicDoorFull
 from captain_claw.logging import get_logger
 
 log = get_logger(__name__)
@@ -85,6 +97,7 @@ log = get_logger(__name__)
 owner_router = APIRouter(prefix="/fd/public-agents", tags=["public-agents"])
 visitor_router = APIRouter(prefix="/fd/public/a", tags=["public-agents-visitor"])
 page_router = APIRouter(tags=["public-agents-page"])
+listing_router = APIRouter(prefix="/fd/public", tags=["public-agents-listing"])
 
 # The visitor's page: a Vite entry of its own (flight-deck/public.html →
 # src/public/main.tsx), built into static/ beside the dashboard. It never
@@ -111,6 +124,12 @@ SLUG_TAKEN_DETAIL = "Another public agent has that address"
 REDEEM_LIMIT = (10, 60.0)
 REDEEM_HOURLY_LIMIT = (60, 3600.0)
 REDEEM_PAGE_LIMIT = (300, 60.0)
+# A new visitor's own code: few per network (each is a guest that can spend
+# the owner's tokens), and per page for everyone together.
+START_HOURLY_LIMIT = (5, 3600.0)
+START_DAILY_LIMIT = (20, 86400.0)
+START_PAGE_LIMIT = (30, 60.0)
+START_TOO_MANY = "Too many new codes from your network. Try again later, or enter a code you have."
 
 
 def _limiters():
@@ -134,6 +153,26 @@ def _rate_limit_redeem(request: Request, slug: str) -> None:
     ar._rate_limit(_redeem_net, net, REDEEM_LIMIT)
     ar._rate_limit(_redeem_hourly, net, REDEEM_HOURLY_LIMIT)
     ar._rate_limit(_redeem_page, slug, REDEEM_PAGE_LIMIT)
+
+
+_start_hourly = None
+_start_daily = None
+_start_page = None
+
+
+def _rate_limit_start(request: Request, slug: str) -> None:
+    global _start_hourly, _start_daily, _start_page
+    ar = _limiters()
+    if _start_hourly is None:
+        _start_hourly, _start_daily, _start_page = (
+            ar._PairLimiter(), ar._PairLimiter(), ar._PairLimiter())
+    net = ar._client_network(ar._client_ip(request))
+    try:
+        ar._rate_limit(_start_page, slug, START_PAGE_LIMIT)
+        ar._rate_limit(_start_hourly, net, START_HOURLY_LIMIT)
+        ar._rate_limit(_start_daily, net, START_DAILY_LIMIT)
+    except HTTPException:
+        raise HTTPException(429, {"code": "rate_limited", "message": START_TOO_MANY}) from None
 
 
 def _refusal(exc: pa.GuestRefused) -> HTTPException:
@@ -200,6 +239,8 @@ def _code_view(row: dict, slug: str, pages: dict[str, dict] | None = None) -> di
         "tokens_per_day": limits["tokens_per_day"],
         "messages_today": int(row.get("messages_today") or 0),
         "tokens_today": int(row.get("tokens_today") or 0),
+        # "auto": a new visitor got it from the page, no one made it.
+        "origin": row.get("origin") or "owner",
     }
 
 
@@ -213,6 +254,8 @@ def _agent_view(row: dict | None) -> dict | None:
         "settings": pa.load_settings(row.get("settings")),
         "daily_message_cap": int(row.get("daily_message_cap") or 0),
         "daily_token_cap": int(row.get("daily_token_cap") or 0),
+        "auto_codes": pa.load_auto(row.get("auto_codes")),
+        "listed": bool(row.get("listed", 1)),
         "created_at": row.get("created_at") or "",
     }
 
@@ -269,9 +312,15 @@ async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
                  "limits": {**pa.SETTINGS_LIMITS, "starters": pa.MAX_STARTERS}},
         "today": await db.public_agent_usage(rec.ref, day) if row is not None else
         {"messages": 0, "tokens": 0},
+        # Codes new visitors got from the page today (auto_codes.per_day).
+        "new_visitors_today": await db.count_auto_codes(rec.ref, pa.day_start())
+        if row is not None else 0,
         "limits": {"max_codes": pa.MAX_CODES_PER_AGENT, "max_per_request": pa.MAX_CODES_PER_REQUEST,
                    "default_messages_per_day": pa.DEFAULT_MESSAGES_PER_DAY,
-                   "default_tokens_per_day": pa.DEFAULT_TOKENS_PER_DAY},
+                   "default_tokens_per_day": pa.DEFAULT_TOKENS_PER_DAY,
+                   "max_auto_codes": pa.MAX_AUTO_CODES_PER_AGENT,
+                   "max_new_visitors_per_day": pa.AUTO_PER_DAY_MAX,
+                   "max_expiry_days": pa.EXPIRY_MAX_DAYS},
     }
 
 
@@ -290,6 +339,11 @@ class PublicAgentBody(BaseModel):
     paused: bool | None = None
     daily_message_cap: Any = None
     daily_token_cap: Any = None
+    # New visitors get a code of their own: {on, messages_per_day,
+    # tokens_per_day, per_day, expires_days} (keys not sent are kept).
+    auto_codes: Any = None
+    # Shown on the deck's sign-in page.
+    listed: bool | None = None
     # With on: stop sharing it with people on this deck first (one action).
     take_from_team: bool = False
 
@@ -333,8 +387,11 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
                    if body.daily_message_cap is not None else None)
         tok_cap = (pa.clean_limit(body.daily_token_cap, 0)
                    if body.daily_token_cap is not None else None)
+        if body.auto_codes is not None:
+            pa.clean_auto(body.auto_codes)  # refused before anything changes
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+    _forget_listing()
 
     row = await db.get_public_agent(rec.ref)
     live = row is not None and row.get("enabled") and row.get("owner_id") == uid
@@ -382,6 +439,11 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
         fields["daily_message_cap"] = msg_cap
     if tok_cap is not None:
         fields["daily_token_cap"] = tok_cap
+    if body.auto_codes is not None:
+        fields["auto_codes"] = pa.json_dumps(pa.clean_auto(body.auto_codes,
+                                                           base=pa.load_auto(current.get("auto_codes"))))
+    if body.listed is not None:
+        fields["listed"] = int(body.listed)
     if fields:
         try:
             await db.update_public_agent(rec.ref, uid, **fields)
@@ -667,6 +729,7 @@ async def admin_public_agent(body: AdminBody, user: dict = Depends(get_current_u
         raise HTTPException(404, "This agent isn't public")
     if body.on is True:
         raise HTTPException(400, "Only its owner can make an agent public")
+    _forget_listing()
     owner = str(row["owner_id"])
     if body.on is False:
         gone = await db.unpublish_agent(body.ref, owner)
@@ -824,6 +887,59 @@ async def redeem(slug: str, body: RedeemBody, request: Request, response: Respon
     await db.touch_public_code(code["id"])
     response.headers["Cache-Control"] = "no-store"
     return await _session_payload(db, guest, row, rec, code)
+
+
+class StartBody(BaseModel):
+    remember: bool = True
+
+
+@visitor_router.post("/{slug}/start")
+async def start(slug: str, request: Request, response: Response,
+                body: StartBody | None = Body(None)) -> dict:
+    """A new visitor, no code: when the page's owner turned it on, the page
+    makes them a code of their own — a guest as one the owner made, with the
+    limits set for new visitors — and signs them in, as redeem does. The code
+    comes back this once, so they can use it on another device."""
+    _require_on()
+    _rate_limit_start(request, slug)
+    remember = body.remember if body is not None else True
+    db = get_db()
+    try:
+        row, rec = await pa.resolve_public(db, slug)
+    except pa.GuestRefused as exc:
+        raise _refusal(exc) from None
+    auto = pa.load_auto(row.get("auto_codes"))
+    if not auto["on"]:
+        raise HTTPException(403, {"code": "no_auto", "message": pa.NO_AUTO_REASON})
+    code = pa.new_code()
+    item = {"code_hash": pa.code_hash(code), "code_enc": pa.seal_code(code), "label": "",
+            "expires_at": pa.auto_expiry(auto), "messages_per_day": auto["messages_per_day"],
+            "tokens_per_day": auto["tokens_per_day"]}
+    try:
+        (made,) = await db.create_public_codes(
+            row["agent_ref"], str(row["owner_id"]), [item],
+            password_hash=await asyncio.to_thread(pa.unusable_password_hash),
+            max_codes=pa.MAX_AUTO_CODES_PER_AGENT, origin="auto",
+            day_cap=auto["per_day"], day_start=pa.day_start())
+    except LookupError:
+        raise HTTPException(404, {"code": "gone", "message": "This page isn't available"}) from None
+    except PublicDoorFull:
+        raise HTTPException(429, {"code": "full", "message": pa.DOOR_FULL_REASON}) from None
+    except OverflowError:
+        raise HTTPException(429, {"code": "full", "message": pa.DOOR_CLOSED_REASON}) from None
+    try:
+        guest, row, rec, stored = await pa._check_code(db, await db.get_public_code(made["id"]),
+                                                       row, rec)
+    except pa.GuestRefused as exc:
+        raise _refusal(exc) from None
+    token = pa.new_session_token()
+    await db.create_guest_session(stored["id"], hash_token(token),
+                                  pa.session_expiry(remember=remember), remember=remember)
+    _set_cookie(response, row["slug"], token, remember=remember)
+    await db.touch_public_code(stored["id"])
+    response.headers["Cache-Control"] = "no-store"
+    log.info("A new visitor got a code", agent=rec.slug)
+    return {**await _session_payload(db, guest, row, rec, stored), "code": code}
 
 
 @visitor_router.post("/{slug}/refresh")
@@ -1095,6 +1211,42 @@ async def guest_ws(ws: WebSocket, slug: str, lane: str = "", token: str = ""):
     conn.recheck = recheck
     await db.touch_public_code(cid)
     await member_routes.serve_member_socket(conn, db, guest, ref, lane)
+
+
+# ── The deck's sign-in page ───────────────────────────────────────────────
+
+# The list is the same for everyone and changes rarely: kept a few seconds,
+# so a busy sign-in page doesn't look up every agent on every load.
+LISTING_TTL_S = 15.0
+_listing: tuple[float, list[dict]] | None = None
+
+
+def _forget_listing() -> None:
+    global _listing
+    _listing = None
+
+
+@listing_router.get("/agents")
+async def listed_agents(response: Response) -> dict:
+    """The public agents the deck's sign-in page shows, for anyone: each
+    listed one that is on, not paused and can chat now — what its page shows
+    anyone anyway (title, tagline, colour, address, whether a new visitor
+    gets a code). Empty when public agents are off."""
+    global _listing
+    response.headers["Cache-Control"] = "no-store"
+    if not pa.public_active():
+        return {"agents": []}
+    now = time.monotonic()
+    if _listing is not None and now - _listing[0] < LISTING_TTL_S:
+        return {"agents": _listing[1]}
+    out = []
+    for row in await get_db().list_listed_public_agents():
+        rec = await asyncio.to_thread(sharing.resolve_agent_record, row["agent_ref"])
+        view = pa.listing_view(row, rec)
+        if view is not None:
+            out.append(view)
+    _listing = (now, out)
+    return {"agents": out}
 
 
 # ── The page ──────────────────────────────────────────────────────────────

@@ -3,11 +3,13 @@
 // an access code can use. Before: what it means, and the one action (taking
 // it back from the team first when it is shared there). After: the link, a
 // live switch, and three tabs — the codes, the page's look with a live
-// preview, and the address, limits and "make private".
+// preview, and the settings: address, the sign-in page, new visitors' own
+// codes, limits and "make private".
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  ExternalLink, Eye, Gauge, Globe, KeyRound, Loader2, Palette, QrCode, RotateCcw, Settings2, ShieldAlert,
+  ExternalLink, Eye, Gauge, Globe, KeyRound, LogIn, Loader2, Palette, QrCode, RotateCcw, Settings2, ShieldAlert,
+  Sparkles,
 } from 'lucide-react'
 import {
   getPublicAgent, pageUrl, setPublicAgent, type PageSettings, type PublicChange, type PublicState,
@@ -148,6 +150,98 @@ function GoPublic({ st, busy, onPublish }: {
 
 // ── After: settings ──
 
+const digits = (v: string) => v.replace(/[^\d]/g, '').slice(0, 10)
+
+/** New visitors get a code of their own from the page: the switch, and each
+ *  new visitor's limits. */
+function NewVisitors({ st, busy, apply }: {
+  st: PublicState
+  busy: string
+  apply: (change: PublicChange, what: string, confirm?: string) => Promise<void>
+}) {
+  const pub = st.public!
+  const auto = pub.auto_codes
+  const [msgs, setMsgs] = useState(String(auto.messages_per_day))
+  const [toks, setToks] = useState(String(auto.tokens_per_day))
+  const [perDay, setPerDay] = useState(String(auto.per_day))
+  const [days, setDays] = useState(String(auto.expires_days))
+  const fields = [msgs, toks, perDay, days]
+  const changed = msgs !== String(auto.messages_per_day) || toks !== String(auto.tokens_per_day)
+    || perDay !== String(auto.per_day) || days !== String(auto.expires_days)
+  const tooLong = Number(days) > st.limits.max_expiry_days
+  const tooMany = Number(perDay) > st.limits.max_new_visitors_per_day
+  const noCaps = !pub.daily_message_cap && !pub.daily_token_cap
+  const gotOne = st.codes.filter((c) => c.origin === 'auto' && c.status === 'active').length
+
+  const turn = (on: boolean) => void apply({ auto_codes: { on } }, 'auto', on
+    ? `Let anyone with the page’s link in? Each new visitor gets a code of their own with ${auto.messages_per_day ? `${auto.messages_per_day} messages a day` : 'no daily message limit'}${auto.per_day ? `, up to ${auto.per_day} new visitors a day` : ''}. Their turns count against your own allowance.`
+    : undefined)
+
+  return (
+    <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5">
+      <div className="flex items-start gap-3">
+        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 text-violet-600 dark:text-violet-400">
+          <Sparkles className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h4 className="text-sm font-semibold text-zinc-100">New visitors get a code automatically</h4>
+          <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">
+            Anyone with the page’s link can press Start and get a code of their own — no one has to make or send it. Each one shows up under Codes, with its own private conversations.
+          </p>
+        </div>
+        <Switch on={auto.on} busy={busy === 'auto'} label="New visitors get a code automatically" onChange={turn} />
+      </div>
+      {!auto.on && gotOne > 0 && (
+        <p className="mt-3 text-[11px] text-zinc-500">
+          {gotOne === 1 ? 'One code a new visitor got still works' : `${gotOne} codes new visitors got still work`}. Revoke them under Codes if you want them gone.
+        </p>
+      )}
+      {auto.on && (
+        <>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="pub-auto-msgs" className={labelCls}>Messages a day, each visitor</label>
+              <input id="pub-auto-msgs" className={inputCls} inputMode="numeric" value={msgs} onChange={(e) => setMsgs(digits(e.target.value))} />
+            </div>
+            <div>
+              <label htmlFor="pub-auto-toks" className={labelCls}>Tokens a day, each visitor</label>
+              <input id="pub-auto-toks" className={inputCls} inputMode="numeric" value={toks} onChange={(e) => setToks(digits(e.target.value))} />
+            </div>
+            <div>
+              <label htmlFor="pub-auto-perday" className={labelCls}>New visitors a day</label>
+              <input id="pub-auto-perday" className={inputCls} inputMode="numeric" value={perDay} onChange={(e) => setPerDay(digits(e.target.value))} />
+              <p className={`mt-1 text-[11px] ${tooMany ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-500'}`}>
+                {tooMany ? `At most ${st.limits.max_new_visitors_per_day.toLocaleString()}` : `Today: ${st.new_visitors_today}`}
+              </p>
+            </div>
+            <div>
+              <label htmlFor="pub-auto-days" className={labelCls}>A visitor’s code lasts (days)</label>
+              <input id="pub-auto-days" className={inputCls} inputMode="numeric" value={days} onChange={(e) => setDays(digits(e.target.value))} />
+              <p className={`mt-1 text-[11px] ${tooLong ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-500'}`}>
+                {tooLong ? `At most ${st.limits.max_expiry_days}` : '0 keeps it working for good'}
+              </p>
+            </div>
+          </div>
+          <p className="mt-2 text-[11px] text-zinc-500">0 for no limit. Changes apply to visitors who come in from now on.</p>
+          {noCaps && (
+            <p className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
+              Anyone can come in now. Set limits for all visitors together below, so strangers can’t spend more than you mean to.
+            </p>
+          )}
+          <div className="mt-3 flex justify-end">
+            <Button busy={busy === 'auto-limits'} disabled={!changed || fields.includes('') || tooLong || tooMany}
+              onClick={() => void apply({ auto_codes: {
+                messages_per_day: Number(msgs), tokens_per_day: Number(toks), per_day: Number(perDay), expires_days: Number(days),
+              } }, 'auto-limits')}>
+              Save
+            </Button>
+          </div>
+        </>
+      )}
+    </section>
+  )
+}
+
 function SettingsView({ st, busy, apply }: {
   st: PublicState
   busy: string
@@ -160,7 +254,7 @@ function SettingsView({ st, busy, apply }: {
   const slugBad = slugProblem(slug)
   const capsChanged = msgCap !== String(pub.daily_message_cap) || tokCap !== String(pub.daily_token_cap)
   const activeCodes = st.codes.filter((c) => c.status === 'active').length
-  const digits = (v: string) => v.replace(/[^\d]/g, '').slice(0, 10)
+  const title = pub.settings.title || st.page.defaults.title
 
   return (
     <div className="mx-auto max-w-2xl space-y-4">
@@ -180,6 +274,26 @@ function SettingsView({ st, busy, apply }: {
           </p>
         )}
       </section>
+
+      <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5">
+        <div className="flex items-start gap-3">
+          <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-zinc-800 text-zinc-400">
+            <LogIn className="h-4 w-4" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <h4 className="text-sm font-semibold text-zinc-100">Show on the sign-in page</h4>
+            <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">
+              People who open this deck’s sign-in page see {title} there and can open its page — {pub.auto_codes.on
+                ? 'new visitors start chatting right away'
+                : 'they still need a code to chat'}. Not while the page is paused.
+            </p>
+          </div>
+          <Switch on={pub.listed} busy={busy === 'listed'} label="Show on the sign-in page"
+            onChange={(on) => void apply({ listed: on }, 'listed')} />
+        </div>
+      </section>
+
+      <NewVisitors key={JSON.stringify(pub.auto_codes)} st={st} busy={busy} apply={apply} />
 
       <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5">
         <h4 className="text-sm font-semibold text-zinc-100">Limits for all visitors together</h4>
@@ -283,6 +397,7 @@ export function PublicPanel({ agentRef }: { agentRef: string }) {
       disclaimer: st.page.disclaimer,
       status: st.page.status,
       files: st.page.files,
+      auto: !!st.public?.auto_codes?.on,
     }
   }, [st, draft])
 
@@ -357,7 +472,7 @@ export function PublicPanel({ agentRef }: { agentRef: string }) {
           <label className="flex w-full shrink-0 items-center justify-between gap-2.5 rounded-xl border border-zinc-800 bg-zinc-900/50 py-1.5 pl-3 pr-2 sm:w-auto">
             <span className="text-xs">
               <span className="block font-medium text-zinc-200">{pub.paused ? 'Paused' : 'Open to visitors'}</span>
-              <span className="block text-[11px] text-zinc-500">{pub.paused ? 'Nobody can chat' : 'With a code'}</span>
+              <span className="block text-[11px] text-zinc-500">{pub.paused ? 'Nobody can chat' : pub.auto_codes.on ? 'Anyone with the link' : 'With a code'}</span>
             </span>
             <Switch on={!pub.paused} busy={busy === 'pause'} label="Open to visitors"
               onChange={(on) => void apply({ paused: !on }, 'pause')} />
