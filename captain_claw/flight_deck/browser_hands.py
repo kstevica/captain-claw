@@ -54,6 +54,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import secrets
 import time
 from collections import deque
@@ -178,6 +179,12 @@ class _Act:
     doing: str = ""
     did: str = ""
     site: str = ""
+    # The same said in full for the dialog's log ("Looked for “Post”"), and
+    # the page its tab was on (host and path, its title).
+    says_doing: str = ""
+    says_did: str = ""
+    page: str = ""
+    title: str = ""
 
 
 _CONNS: dict[str, list[_Conn]] = {}
@@ -187,13 +194,18 @@ _ACTS: dict[str, _Act] = {}
 # ── What the person's Chrome is doing, for Flight Deck's sidebar ──────
 #
 # The acts running now are ``_ACTS``; the ones that ended are kept here, a
-# few per person, in memory only (a restart forgets them). An agent's own
-# headless browser isn't the person's Chrome: its acts stay out.
+# few dozen per person, in memory only (a restart forgets them). An agent's
+# own headless browser isn't the person's Chrome: its acts stay out.
+#
+# Each is said twice: short for the sidebar's row ("Clicked"), and in full for
+# the dialog's log ("Clicked button “Post”", "Looked for “Post” · 3 matches"),
+# with the page its tab was on, how long it took and, when it failed, why.
+# Typed text, a field's value, scripts and plain keys are never repeated.
 
-RECENT_KEEP = 12
+RECENT_KEEP = 60   # the dialog's log scrolls through these; the sidebar's row needs the newest only
 QUIET_ACTS = {"status", "release"}   # bookkeeping, not something done on a page
 _RECENT: dict[str, deque] = {}
-_LAST_SITE: dict[tuple[str, str], str] = {}   # (person, agent) → the site its tab is on
+_LAST_PAGE: dict[tuple[str, str], dict] = {}   # (person, agent) → {site, page, title} its tab is on
 
 
 def host_of(url: Any) -> str:
@@ -210,14 +222,31 @@ def host_of(url: Any) -> str:
     return host[4:] if host.startswith("www.") else host
 
 
+def page_of(url: Any) -> str:
+    """``booking.com/hotel/x`` for ``https://www.booking.com/hotel/x/?q=1#top``:
+    the host and the path, never the query or the fragment."""
+    from urllib.parse import unquote, urlsplit
+
+    host = host_of(url)
+    if not host:
+        return ""
+    raw = str(url).strip()
+    try:
+        path = unquote(urlsplit(raw if "://" in raw else "https://" + raw).path).rstrip("/")
+    except ValueError:
+        path = ""
+    return one_line(host + path, 80)
+
+
 # action → (doing, did). Typed text, keys and scripts are never repeated.
 _ACT_WORDS: dict[str, tuple[str, str]] = {
     "tab_new": ("Opening a new tab", "Opened a new tab"),
     "tab_close": ("Closing a tab", "Closed a tab"),
+    "tab_select": ("Switching tabs", "Switched tabs"),
     "click": ("Clicking", "Clicked"),
-    "double_click": ("Clicking", "Clicked"),
-    "right_click": ("Clicking", "Clicked"),
-    "triple_click": ("Clicking", "Clicked"),
+    "double_click": ("Double-clicking", "Double-clicked"),
+    "right_click": ("Right-clicking", "Right-clicked"),
+    "triple_click": ("Triple-clicking", "Triple-clicked"),
     "hover": ("Pointing at something", "Pointed at something"),
     "drag": ("Dragging", "Dragged"),
     "type": ("Typing", "Typed"),
@@ -238,6 +267,7 @@ _ACT_WORDS: dict[str, tuple[str, str]] = {
     "console": ("Reading the page's console", "Read the page's console"),
     "network_requests": ("Reading the page's network log", "Read the page's network log"),
     "upload_file": ("Attaching a file", "Attached a file"),
+    "resize": ("Resizing the window", "Resized the window"),
 }
 
 
@@ -253,6 +283,8 @@ def act_words(action: str, args: dict | None = None) -> tuple[str, str, str]:
         site = host_of(url)
         if site:
             return f"Opening {site}", f"Opened {site}", site
+    if action in ("back", "forward"):
+        return f"Going {action}", f"Went {action}", ""
     if action in _ACT_WORDS:
         doing, did = _ACT_WORDS[action]
         return doing, did, ""
@@ -260,31 +292,213 @@ def act_words(action: str, args: dict | None = None) -> tuple[str, str, str]:
     return f"Doing {plain}", f"Did {plain}", ""
 
 
+# A key said by name: Enter, Tab, an arrow … or a shortcut (cmd+a). A letter
+# alone may be part of a word being typed: never repeated.
+_KEY_NAMES = {"enter", "return", "tab", "escape", "esc", "backspace", "delete", "del", "space", "up", "down",
+              "left", "right", "arrowup", "arrowdown", "arrowleft", "arrowright", "home", "end", "pageup",
+              "pagedown", "page_up", "page_down", "insert"} | {f"f{i}" for i in range(1, 13)}
+_KEY_MODS = {"cmd", "command", "meta", "ctrl", "control", "alt", "option", "opt", "shift"}
+
+
+def keys_said(raw: Any) -> str:
+    """``Enter``, ``cmd+a``, ``Tab Tab Enter`` for press_key — '' when any of it may be text."""
+    combos = str(raw or "").split()
+    if not 0 < len(combos) <= 6:
+        return ""
+    for combo in combos:
+        *mods, key = combo.lower().split("+")
+        if any(m not in _KEY_MODS for m in mods):
+            return ""
+        if key in _KEY_NAMES or (len(key) == 1 and any(m != "shift" for m in mods)):
+            continue
+        return ""
+    return " ".join(combos)
+
+
+def _quoted(text: Any, limit: int = 60) -> str:
+    return f"“{one_line(text, limit)}”"
+
+
+def act_says(action: str, args: dict | None = None) -> dict:
+    """The act said in full before it's answered — ``{says_doing, says_did, page}``
+    from what the agent asked for (an address, what to look for, a key's name)."""
+    args = args if isinstance(args, dict) else {}
+    doing, did, _ = act_words(action, args)
+    page = ""
+    if action in ("navigate", "tab_new"):
+        page = page_of(args.get("url"))
+        if page:
+            doing, did = f"Opening {page}", f"Opened {page}"
+    elif action == "find":
+        wanted = one_line(args.get("query") or args.get("text"), 60)
+        if wanted:
+            doing, did = f"Looking for {_quoted(wanted)}", f"Looked for {_quoted(wanted)}"
+    elif action == "press_key":
+        keys = keys_said(args.get("key") or args.get("text"))
+        if keys:
+            doing, did = f"Pressing {keys}", f"Pressed {keys}"
+    elif action == "scroll":
+        way = str(args.get("scroll_direction") or "down").lower()
+        if way in ("up", "down", "left", "right"):
+            doing, did = f"Scrolling {way}", f"Scrolled {way}"
+    elif action == "read":
+        raw = args.get("urls") if isinstance(args.get("urls"), list) else [args.get("url")] if args.get("url") else []
+        urls = list(dict.fromkeys(str(u or "").strip() for u in raw if str(u or "").strip()))
+        if len(urls) == 1 and page_of(urls[0]):
+            doing, did = f"Reading {page_of(urls[0])}", f"Read {page_of(urls[0])}"
+        elif urls:
+            doing, did = f"Reading {len(urls)} pages", f"Read {len(urls)} pages"
+    elif action == "upload_file":
+        f = args.get("file") if isinstance(args.get("file"), dict) else {}
+        name = one_line(f.get("name"), 60)
+        if name:
+            doing, did = f"Attaching {name}", f"Attached {name}"
+    return {"says_doing": doing, "says_did": did, "page": page}
+
+
+# What the extension answers starts with a sentence like
+# ``Clicked button "Post" [ref_4].`` — an element is its role, then its name as
+# JSON. A field's name past a label's length may be what's in it (an
+# unlabelled editor is named by its text): left out.
+_ELEMENT = re.compile(r'([a-z][a-z0-9-]*)(?: ("(?:[^"\\]|\\.)*"))?')
+_EDITABLE = {"textbox", "searchbox", "combobox", "spinbutton", "input", "textarea"}
+_CLICKED = re.compile(r"^(?:Clicked|Double-clicked|Triple-clicked|Right-clicked) (.+)$")
+_POINTED = re.compile(r"^The pointer is on (.+)$")
+_SCROLLED_TO = re.compile(r"^Scrolled to (.+)$")
+_TYPED = re.compile(r"^Typed (\d+) characters?(?: into (.+))?")
+_PICKED = re.compile(r'^Picked .* in ([a-z][a-z0-9-]*(?: "(?:[^"\\]|\\.)*")?)\.$')
+_TICKED = re.compile(r"^ (?:is now|is) (checked|unchecked|on|off)\.$")
+_FOUND = re.compile(r"^(\d+) match(?:es)? for ")
+_NOT_FOUND = re.compile(r"^Nothing (?:on the page|in the page itself) matches")
+# A line that says which page the tab is on now: "<how>: <title> — <address>".
+_ON_PAGE = re.compile(r"^(?:Opened in tab \d+|Opened tab \d+ \(now current\)|Went (?:back|forward)|"
+                      r"Tab \d+ is now your current tab|Now at|It opened a new tab \d+ — now your current tab|"
+                      r"Screenshot of tab \d+): (.*) — (\S+)$")
+
+
+def element_said(text: str) -> tuple[str, str]:
+    """``('button “Post”', rest)`` for ``button "Post" [ref_4] …`` ('' when it isn't one)."""
+    m = _ELEMENT.match(text or "")
+    if not m:
+        return "", text
+    role, name = m.group(1), ""
+    if m.group(2):
+        try:
+            name = one_line(json.loads(m.group(2)), 200)
+        except ValueError:
+            return "", text
+    rest = text[m.end():]
+    if rest and not rest.startswith((" [", ".", " (", ",", " is ", " now ", ";")):
+        return "", text   # a word, not an element ("the point …")
+    if role in _EDITABLE and len(name) > 40:
+        name = ""
+    return (f"{role} {_quoted(name, 48)}" if name else role), rest
+
+
+def _answer_says(act: _Act, first: str) -> str:
+    """The act said in full from the first line of the browser's answer ('' when it doesn't say more)."""
+    action = act.action
+    if action in ("click", "double_click", "triple_click", "right_click", "hover", "scroll_to"):
+        m = (_POINTED if action == "hover" else _SCROLLED_TO if action == "scroll_to" else _CLICKED).match(first)
+        what = element_said(m.group(1))[0] if m else ""
+        if what:
+            verb = {"hover": "Pointed at", "scroll_to": "Scrolled to"}.get(action, _ACT_WORDS[action][1])
+            return f"{verb} {what}"
+    elif action == "type":
+        m = _TYPED.match(first)
+        if m:
+            n = int(m.group(1))
+            into = element_said(m.group(2) or "")[0]
+            return f"Typed {n} character{'' if n == 1 else 's'}" + (f" into {into}" if into else "")
+    elif action == "form_input":
+        m = _PICKED.match(first)
+        if m:
+            what = element_said(m.group(1))[0]
+            return f"Picked an option in {what}" if what else ""
+        what, rest = element_said(first[7:] if first.startswith("Filled ") else first)
+        if not what:
+            return ""
+        m = _TICKED.match(rest)
+        if m:
+            return {"checked": "Ticked", "unchecked": "Unticked", "on": "Turned on", "off": "Turned off"}[m.group(1)] + f" {what}"
+        return f"Filled in {what}"
+    elif action == "find":
+        m = _FOUND.match(first)
+        if m:
+            n = int(m.group(1))
+            return f"{act.says_did} · {n} match{'' if n == 1 else 'es'}"
+        if _NOT_FOUND.match(first):
+            return f"{act.says_did} · nothing found"
+    return ""
+
+
+def _answer_page(action: str, content: str, data: dict) -> tuple[str, str]:
+    """``(address, title)`` of the page the tab is on after an act, as the answer says it."""
+    lines = content.split("\n")
+    if action == "page_text" and len(lines) > 1 and lines[0].startswith("# ") and "://" in lines[1]:
+        return lines[1].strip(), lines[0][2:]
+    url, title = "", ""
+    for line in lines[:12]:
+        m = _ON_PAGE.match(line.strip())
+        if m:
+            title, url = m.group(1), m.group(2)
+    if not url and data.get("url"):
+        url = str(data.get("url"))
+    return url, title
+
+
+def describe(act: _Act, doing: str, did: str, site: str = "", *, says_doing: str = "", says_did: str = "",
+             page: str = "") -> None:
+    """Put the words on *act*; an act without a site of its own is on the
+    page that agent's tab was on last."""
+    key = (act.user_id, act.slug)
+    if act.action in BACKGROUND_ACTS:
+        here = {"site": site, "page": page or site, "title": ""}
+    else:
+        if site:
+            _LAST_PAGE[key] = {"site": site, "page": page or site, "title": ""}
+        here = _LAST_PAGE.get(key) or {}
+    act.doing, act.did = doing, did
+    act.says_doing, act.says_did = says_doing or doing, says_did or did
+    act.site, act.page, act.title = here.get("site", ""), here.get("page", ""), here.get("title", "")
+
+
 BACKGROUND_ACTS = {"search", "fetch"}   # in a tab of their own: the agent's tab stays where it was
 
 
-def describe(act: _Act, doing: str, did: str, site: str = "") -> None:
-    """Put the words on *act*; an act without a site of its own is on the
-    site that agent's tab was on last."""
-    key = (act.user_id, act.slug)
-    if site and act.action not in BACKGROUND_ACTS:
-        _LAST_SITE[key] = site
-    act.doing, act.did, act.site = doing, did, site or _LAST_SITE.get(key, "")
+def _error_said(result: dict | None) -> str:
+    if result is None:
+        return "No answer from the browser."
+    return one_line(str(result.get("error") or "").split("\n", 1)[0], 160) or "It didn't work."
 
 
 def finish(act: _Act, result: dict | None) -> None:
     """Note an act that ended (``result`` None: it never got an answer)."""
     if act.conn.agent_slug or act.action in QUIET_ACTS or not act.did:
         return
-    result = result if isinstance(result, dict) else {}
-    data = result.get("data") if isinstance(result.get("data"), dict) else {}
-    landed = host_of(data.get("url")) if data.get("url") and act.action not in BACKGROUND_ACTS else ""
-    if landed:
-        _LAST_SITE[(act.user_id, act.slug)] = landed
+    answered = result if isinstance(result, dict) else {}
+    ok = bool(answered.get("ok"))
+    data = answered.get("data") if isinstance(answered.get("data"), dict) else {}
+    content = answered.get("content") if isinstance(answered.get("content"), str) else ""
+    site, page, title = act.site, act.page, act.title
+    if act.action not in BACKGROUND_ACTS:
+        url, said_title = _answer_page(act.action, content, data)
+        if host_of(url):
+            site, page, title = host_of(url), page_of(url), one_line(said_title, 100)
+            _LAST_PAGE[(act.user_id, act.slug)] = {"site": site, "page": page, "title": title}
+    says = (_answer_says(act, content.split("\n", 1)[0].strip()) if ok else "") or act.says_did or act.did
+    if act.files:
+        n, size = len(act.files), human_size(act.file_bytes)
+        if act.action == "download":
+            says = f"Downloaded {one_line(act.files[0].get('name'), 60) if n == 1 else f'{n} files'} ({size})"
+        else:
+            says = f"{says} · {n} file{'' if n == 1 else 's'}, {size}"
     robot = act.robot or {}
-    row = {"agent": act.agent_name, "slug": act.slug, "did": act.did, "site": landed or act.site,
-           "at": datetime.now(UTC).isoformat(), "took_s": round(_now() - act.started, 1),
-           "ok": bool(result.get("ok")), "browser": act.conn.browser}
+    row = {"agent": act.agent_name, "slug": act.slug, "did": act.did, "says": one_line(says, 160), "site": site,
+           "page": page, "title": title, "at": datetime.now(UTC).isoformat(), "took_s": round(_now() - act.started, 1),
+           "ok": ok, "browser": act.conn.browser}
+    if not ok:
+        row["error"] = _error_said(result)
     if robot.get("outcome"):
         row["robot"] = {"site": str(robot.get("site") or ""), "outcome": str(robot.get("outcome") or "")}
     kept = _RECENT.get(act.user_id)
@@ -293,19 +507,21 @@ def finish(act: _Act, result: dict | None) -> None:
     kept.append(row)
 
 
-def activity(user_id: str) -> dict:
+def activity(user_id: str, recent: int = RECENT_KEEP) -> dict:
     """What the person's Chrome does for their agents now, and did last
-    (newest first): ``{"now": [...], "recent": [...]}``."""
+    (newest first, at most *recent* of them): ``{"now": [...], "recent": [...]}``."""
     now = _now()
     acts = sorted((a for a in _ACTS.values() if a.user_id == str(user_id) and not a.conn.agent_slug
                    and a.action not in QUIET_ACTS and a.doing), key=lambda a: a.started)
+    done = list(reversed(_RECENT.get(str(user_id)) or ()))
     return {
-        "now": [{"agent": a.agent_name, "slug": a.slug, "doing": a.doing, "site": a.site,
+        "now": [{"agent": a.agent_name, "slug": a.slug, "doing": a.doing, "says": one_line(a.says_doing or a.doing, 160),
+                 "site": a.site, "page": a.page, "title": a.title,
                  "for_s": int(now - a.started), "browser": a.conn.browser,
                  # A robot check handed to the person: it waits for them.
                  "needs_you": bool(a.robot and a.robot.get("outcome") == "waiting")}
                 for a in acts],
-        "recent": list(reversed(_RECENT.get(str(user_id)) or ())),
+        "recent": done[:max(0, recent)],
     }
 
 
@@ -740,7 +956,7 @@ async def agent_act(body: ActBody, request: Request) -> dict:
     name = await display_name(slug, owner) or slug or "Agent"
     act = _Act(id="ha_" + secrets.token_hex(10), user_id=owner, slug=slug, agent_name=name,
                action=body.action, conn=conn, future=asyncio.get_running_loop().create_future())
-    describe(act, *act_words(body.action, body.args))
+    describe(act, *act_words(body.action, body.args), **act_says(body.action, body.args))
     _ACTS[act.id] = act
     result: dict | None = None
     try:

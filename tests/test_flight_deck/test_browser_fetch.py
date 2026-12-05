@@ -126,6 +126,8 @@ async def test_a_page_is_read_in_the_owners_chrome(deck):
         got = await _fetch(c, when="first")
         assert got == {"ok": True, "mode": "always", "browser": "Chrome on macOS", "url": "https://www.linkedin.com/in/someone",
                        "title": "Jane Doe | LinkedIn", "html": PAGE}
+        logged = bh.activity("alice")["recent"][0]
+        assert (logged["says"], logged["page"]) == ("Read linkedin.com/in/someone", "linkedin.com/in/someone")
         sent = [m for m in chrome.got if m["type"] == "fetch"]
         assert len(sent) == 1 and sent[0]["id"].startswith("hf_") and sent[0]["agent"] == {"slug": "scout", "name": "Scout"}
         # Read for web_fetch only: an agent's browser tool never gets it.

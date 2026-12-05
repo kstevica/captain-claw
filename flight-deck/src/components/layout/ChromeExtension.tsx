@@ -313,43 +313,109 @@ function Connected({ data }: { data: ChromeActivity }) {
         </div>
       ))}
 
-      <Section title="Now" aside={data.now.length > 0 ? <span className="fd-count">{data.now.length}</span> : undefined}>
-        {data.now.length === 0 ? (
-          <p className="text-sm text-zinc-500">Nothing right now. Your agents use it when a task needs your signed-in browser.</p>
+      <ActivityLog data={data} />
+    </>
+  )
+}
+
+// ── The activity log ─────────────────────────────────────────────────
+//
+// One box of a fixed height that scrolls: what runs now pinned on top, then
+// what ended, newest first — each said in full ("Clicked button “Post”"),
+// with the agent, the page it was on, how long it took and, when it failed,
+// why. The dialog keeps its size however many there are.
+
+/** The clock time today; the date too for older ones. */
+function clockOf(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  if (d.toDateString() === new Date().toDateString()) return time
+  return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+}
+
+function tookOf(s: number): string {
+  if (s < 0.1) return 'under 0.1 s'
+  if (s < 10) return `${s.toFixed(1)} s`
+  if (s < 60) return `${Math.round(s)} s`
+  return `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`
+}
+
+const ROBOT: Record<string, string> = {
+  waiting: 'waiting for you to answer its robot check',
+  solved: 'you answered its robot check',
+  timeout: "its robot check wasn't answered in time",
+  closed: 'the robot check tab was closed',
+  cancelled: 'the agent stopped waiting for its robot check',
+}
+
+/** The second line: the agent, the page (unless the first line says it), and more. */
+function contextOf(parts: { agent: string; says: string; page: string; site: string; title: string }, more: string[]): string {
+  const where = parts.page || parts.site
+  return [parts.agent, parts.title, where && !parts.says.includes(where) ? where : '', ...more].filter(Boolean).join(' · ')
+}
+
+function ActivityLog({ data }: { data: ChromeActivity }) {
+  const several = data.browsers.length > 1
+  const running = [...data.now].reverse()
+  const empty = running.length === 0 && data.recent.length === 0
+  return (
+    <Section title="Activity" aside={running.length > 0
+      ? <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">{running.length} running</span>
+      : data.recent.length > 0 ? <span className="text-[11px] tabular-nums text-zinc-500">last {data.recent.length}</span> : undefined}>
+      <div role="log" aria-label="What your Chrome did for your agents"
+        className="h-[clamp(12rem,34vh,20rem)] overflow-y-auto overscroll-contain rounded-xl border border-zinc-800 bg-zinc-900/30">
+        {empty ? (
+          <p className="flex h-full items-center justify-center px-6 text-center text-sm text-zinc-500">
+            Nothing yet. Your agents use it when a task needs your signed-in browser — each step shows up here.
+          </p>
         ) : (
-          <ul className="divide-y divide-zinc-800 rounded-xl border border-zinc-800">
-            {[...data.now].reverse().map((a, i) => (
-              <li key={`${a.slug}-${i}`} className="flex items-center gap-3 px-3 py-2.5">
-                <span className={`h-2 w-2 shrink-0 animate-pulse rounded-full ${a.needs_you ? 'bg-[var(--fd-accent)]' : 'bg-amber-500 dark:bg-amber-400'}`} />
+          <ul className="divide-y divide-zinc-800/70">
+            {running.map((a, i) => (
+              <li key={`now-${a.slug}-${i}`} className="flex gap-2.5 bg-amber-500/5 px-3 py-2">
+                <span className={`mt-1.5 h-2 w-2 shrink-0 animate-pulse rounded-full ${a.needs_you ? 'bg-[var(--fd-accent)]' : 'bg-amber-500 dark:bg-amber-400'}`} />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm text-zinc-100"><b className="font-semibold">{a.agent}</b> · {doingLine(a)}</div>
+                  <div className="flex items-baseline gap-2">
+                    <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-zinc-100" title={a.says || a.doing}>{a.says || a.doing}…</span>
+                    <span className="shrink-0 text-[11px] tabular-nums text-amber-700 dark:text-amber-400">{a.for_s} s</span>
+                  </div>
+                  <div className="truncate text-[11px] text-zinc-500">
+                    {contextOf({ ...a, says: a.says || a.doing }, several ? [a.browser] : [])}
+                  </div>
                   {a.needs_you && <div className="text-xs font-medium text-[var(--fd-accent-text)]">A robot check is open in your Chrome — answer it there and the agent carries on.</div>}
                 </div>
-                <span className="shrink-0 text-[11px] tabular-nums text-zinc-500">{a.for_s}s</span>
               </li>
             ))}
+            {data.recent.map((r, i) => {
+              const says = r.says || r.did
+              const context = contextOf({ ...r, says }, [tookOf(r.took_s), several ? r.browser : ''])
+              const robot = r.robot?.outcome ? ROBOT[r.robot.outcome] || `robot check: ${r.robot.outcome}` : ''
+              return (
+                <li key={`${r.at}-${i}`} className="flex gap-2.5 px-3 py-2">
+                  {r.ok ? <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-label="Done" />
+                    : <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500 dark:text-red-400" aria-label="Didn't work" />}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-baseline gap-2">
+                      <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-100" title={says}>{says}</span>
+                      <time dateTime={r.at} title={`${new Date(r.at).toLocaleString()} · ${timeAgo(r.at)}`}
+                        className="shrink-0 text-[11px] tabular-nums text-zinc-500">{clockOf(r.at)}</time>
+                    </div>
+                    <div className="truncate text-[11px] text-zinc-500" title={context}>{context}</div>
+                    {!r.ok && (
+                      <div className="truncate text-[11px] text-red-600 dark:text-red-400" title={r.error}>
+                        {r.error || "Didn't work."}
+                      </div>
+                    )}
+                    {robot && <div className="truncate text-[11px] text-zinc-400">{r.robot?.site ? `${r.robot.site}: ` : ''}{robot}</div>}
+                  </div>
+                </li>
+              )
+            })}
           </ul>
         )}
-      </Section>
-
-      {data.recent.length > 0 && (
-        <Section title="Recently">
-          <ul className="space-y-1">
-            {data.recent.slice(0, 8).map((r, i) => (
-              <li key={`${r.at}-${i}`} className="flex items-center gap-2.5 text-sm">
-                {r.ok ? <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  : <XCircle className="h-3.5 w-3.5 shrink-0 text-red-500 dark:text-red-400" />}
-                <span className="min-w-0 flex-1 truncate text-zinc-300">
-                  <span className="text-zinc-100">{r.agent}</span> · {r.site && !r.did.includes(r.site) ? `${r.did} · ${r.site}` : r.did}
-                  {!r.ok && <span className="text-zinc-500"> — didn't work</span>}
-                </span>
-                <span className="shrink-0 text-[11px] text-zinc-500">{timeAgo(r.at)}</span>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      )}
-    </>
+      </div>
+      <p className="text-[11px] text-zinc-500">Typed text, form values and scripts are never shown. Kept until Flight Deck restarts.</p>
+    </Section>
   )
 }
 

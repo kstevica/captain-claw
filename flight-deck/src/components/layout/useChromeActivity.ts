@@ -22,7 +22,8 @@ export function useChromeActivity(watching: boolean, enabled = true): ChromeActi
       busy = true
       let next = 30000
       try {
-        const d = await getChromeActivity()
+        // The row needs the newest act only; the open dialog's log, all the deck keeps.
+        const d = await getChromeActivity(watching ? undefined : 1)
         if (!live) return
         setData(d)
         next = watching || d.now.length ? 2500 : d.state === 'connected' ? 6000 : 15000

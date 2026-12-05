@@ -544,7 +544,8 @@ def _clean_code(value: str, pattern: str) -> str:
     return value if re.fullmatch(pattern, value) else ""
 
 
-async def _load_page(conn: Any, owner: str, slug: str, name: str, engine: Engine, url: str) -> dict:
+async def _load_page(conn: Any, owner: str, slug: str, name: str, engine: Engine, url: str,
+                     query: str = "", page: int = 0) -> dict:
     """One result page in the person's browser: ``{ok, html, url} | {ok: False, error}``.
     A robot check on it is handed to the person when the agent can wait
     (browser_waits.py): then this waits as long as they're given."""
@@ -554,7 +555,11 @@ async def _load_page(conn: Any, owner: str, slug: str, name: str, engine: Engine
     act = hands._Act(id="hs_" + secrets.token_hex(10), user_id=owner, slug=slug, agent_name=name,
                      action="search", conn=conn, future=asyncio.get_running_loop().create_future(),
                      job=waits.current(), page_wait_s=PAGE_WAIT_S)
-    hands.describe(act, f"Searching {engine.name}", f"Searched {engine.name}", hands.host_of(engine.host))
+    # In full for the dialog's log: the words searched for (what the agent asked, not the person).
+    asked = f" for “{hands.one_line(query, 60)}”" if query.strip() else ""
+    later = f" (page {page + 1})" if page else ""
+    hands.describe(act, f"Searching {engine.name}", f"Searched {engine.name}", hands.host_of(engine.host),
+                   says_doing=f"Searching {engine.name}{asked}{later}", says_did=f"Searched {engine.name}{asked}{later}")
     hands._ACTS[act.id] = act
     msg: dict | None = None
 
@@ -648,7 +653,7 @@ async def search_in_browser(owner: str, slug: str, body: SearchBody) -> dict:
                 break
             url = engine.build(body.query.strip(), first + i, lang, country, fresh, safe)
             began = loop.time()
-            msg = await _load_page(conn, owner, slug, name, engine, url)
+            msg = await _load_page(conn, owner, slug, name, engine, url, body.query.strip(), first + i)
             data = msg.get("data") if isinstance(msg.get("data"), dict) else {}
             robot = data.get("robot") if isinstance(data.get("robot"), dict) else None
             if robot:

@@ -964,15 +964,17 @@ async def list_browsers(user: dict = Depends(get_current_user)):
 
 
 @owner_router.get("/activity")
-async def browser_activity(user: dict = Depends(get_current_user)):
+async def browser_activity(user: dict = Depends(get_current_user), recent: int | None = None):
     """Captain for Chrome in Flight Deck's sidebar: whether the person's Chrome
     is connected, what it does for their agents now, and what it did last.
 
     ``state``: ``connected`` (a browser of theirs has its socket open),
     ``offline`` (paired, but none is open now — Chrome closed, or nothing in
     it lent to the agents) or ``not_set_up`` (never paired, or disconnected).
-    ``lent``: one that's connected lets the agents' browser tool use it."""
-    from captain_claw.flight_deck.browser_hands import activity, live_connections
+    ``lent``: one that's connected lets the agents' browser tool use it.
+    ``recent``: how many of the acts that ended to send (the sidebar's row
+    needs the newest only; the dialog's log, all that are kept)."""
+    from captain_claw.flight_deck.browser_hands import RECENT_KEEP, activity, live_connections
 
     uid = str(user["id"])
     rows = [r for r in await get_db().list_pats(uid) if token_kind(r.get("name")) == "browser"]
@@ -989,7 +991,8 @@ async def browser_activity(user: dict = Depends(get_current_user)):
                "last_used_at": r.get("last_used_at")} for r in rows]
     state = "connected" if live else "offline" if rows else "not_set_up"
     return {"state": state, "lent": any(c.hands for c in live), "browsers": browsers, "paired": paired,
-            **activity(uid), "extension_version": served, "download": extension_dir() is not None}
+            **activity(uid, RECENT_KEEP if recent is None else max(0, min(recent, RECENT_KEEP))),
+            "extension_version": served, "download": extension_dir() is not None}
 
 
 @owner_router.delete("/{token_id}")

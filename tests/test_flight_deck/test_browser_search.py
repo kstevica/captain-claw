@@ -274,6 +274,9 @@ async def test_a_search_runs_in_the_owners_chrome_and_the_page_is_read_here(deck
         got = await _search(c, "asyncio gather timeout", count=3, search_lang="en", country="US")
         assert got["ok"] and got["engine"] == "Google" and got["browser"] == "Chrome on macOS"
         assert [h["title"] for h in got["results"]] == ["Timeouts in asyncio", "Waiting in asyncio", "asyncio in 10 minutes"]
+        # Flight Deck's log says what was searched for, and where.
+        logged = bh.activity("alice")["recent"][0]
+        assert (logged["says"], logged["site"]) == ("Searched Google for “asyncio gather timeout”", "google.com")
         sent = [m for m in chrome.got if m["type"] == "search"]
         assert len(sent) == 1 and sent[0]["engine"] == "google" and sent[0]["id"].startswith("hs_")
         assert sent[0]["url"] == "https://www.google.com/search?q=asyncio+gather+timeout&hl=en&gl=us"
