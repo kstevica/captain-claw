@@ -90,8 +90,9 @@ TEXTS = {
         "Your files on this agent: only you and its owner can open them. Other members never see them."
     ),
     "MEMBER_DATA_NOTE": (
-        "Everyone who uses this agent can see these tables. To add or change data, ask the agent "
-        "in chat — you can change only what you added."
+        "Your own tables, and the owner’s, which you can only read. Other members never see "
+        "yours, and you never see theirs. To add or change data, ask the agent in chat — you can "
+        "change only what you added."
     ),
     "CHAT_ONLY_TEXT": "A shared agent is chat only — its files and datastore stay with its owner.",
     "UPLOAD_LABEL": "Upload",
@@ -115,25 +116,26 @@ _ALL_WS = [(_WS_UTILS, list(TEXTS) + _WS_HELPERS)]
 # Part 0c §1: the owner-commons text, byte for byte. "agent’s" is U+2019;
 # every other apostrophe is ASCII. FD sends the same string as a bell.
 OWNER_WORKSPACE_NOTE = (
-    "In this agent’s saved/ folder each member opens only the files saved in their own "
-    "chats: what you saved there, what its channels and automations saved, and other "
-    "members' files stay hidden from them, and you can open all of it. Members also see "
-    "every table and row in its datastore. They can add their own files, tables and rows, "
-    "shown with their name, and change or delete only what they added; you can change or "
-    "delete all of it. Its other files (workspace, output/, workflows/) stay yours. Your "
-    "agent reads what members add, so treat it as untrusted input, especially in automations."
+    "Everything a member does on this agent stays between them and you: the files saved in "
+    "their chats, the data tables and rows they add, the context they give it and what it "
+    "learns from their chats. Other members never see any of it, and you can open all of it. "
+    "Members can read your data tables and what the agent learned from your own chats "
+    "(insights, playbooks, topics), but not change them; what you saved in its saved/ folder, "
+    "and what its channels and automations saved there, stays hidden from them. They can change "
+    "or delete only what they added; you can change or delete all of it. Its other files "
+    "(workspace, output/, workflows/) stay yours. Your agent reads what members add, so treat "
+    "it as untrusted input, especially in automations."
 )
 
 
 def _workspace_notice(owner: str) -> str:
     """Part 3 §3 `memberWorkspaceNotice`."""
     return (
-        f"Files saved in your chats here (this agent’s saved/ folder) stay between you and {owner}: "
-        "other members can't open them, and you can't open theirs. Its data tables are shared "
-        f"with everyone who uses this agent: {owner} and every other member can see the tables "
-        "and rows you or the agent add — including anything it saves from your mail, Drive or "
-        "deep memory — and you can see theirs. Only whoever created a file, table or row, and "
-        f"{owner}, can change or delete it, and everyone sees who created a table or row."
+        "Files saved in your chats here (this agent’s saved/ folder) and the data tables and "
+        "rows you or the agent add — including anything it saves from your mail, Drive or deep "
+        f"memory — stay between you and {owner}: other members can't see them, and you can't see "
+        f"theirs. You can read {owner}'s data tables but not change them. Only you and {owner} "
+        "can change or delete what you added."
     )
 
 
@@ -146,12 +148,12 @@ def test_owner_workspace_note_is_the_bell_text_byte_for_byte():
     note = _lift([(_SHARED, ["OWNER_WORKSPACE_NOTE"])], "out = OWNER_WORKSPACE_NOTE;")
     assert note == OWNER_WORKSPACE_NOTE
     assert note.encode("utf-8") == OWNER_WORKSPACE_NOTE.encode("utf-8")
-    # The one typographic apostrophe; "\n"-free (FD's bell body is one line).
-    assert note.count("\u2019") == 1 and "agent\u2019s saved/" in note
+    # ASCII apostrophes only; "\n"-free (FD's bell body is one line).
+    assert "\u2019" not in note
     assert "\n" not in note
-    for named in ("only the files saved in their own chats", "what you saved there",
-                  "channels and automations", "other members' files stay hidden",
-                  "every table and row"):
+    for named in ("stays between them and you", "Other members never see any of it",
+                  "Members can read your data tables", "but not change them",
+                  "channels and automations", "you can open all of it"):
         assert named in note, named
 
 
@@ -207,12 +209,12 @@ def test_member_notice_adds_the_commons_paragraph_only_with_the_flag_and_files()
     assert "saved/" not in out["nulled"]
 
 
-def test_ack_prefix_is_v4():
+def test_ack_prefix_is_v5():
     out = _lift([(_SHARED, ["SHARED_ACK_PREFIX", "sliceUser", "sharedAckKey"])], """
       out = { prefix: SHARED_ACK_PREFIX, key: sharedAckKey('u1', 'process:x:0123456789abcdef') };
     """)
-    assert out == {"prefix": "fd.sharedAgentAck.v4.",
-                   "key": "fd.sharedAgentAck.v4.u1.process:x:0123456789abcdef"}
+    assert out == {"prefix": "fd.sharedAgentAck.v5.",
+                   "key": "fd.sharedAgentAck.v5.u1.process:x:0123456789abcdef"}
 
 
 def test_shared_caps_carry_the_datastore():
@@ -302,7 +304,7 @@ def test_creator_labels_and_owner_badges():
         "Added by a member (a member of this shared agent)", "", "",
     ]
     assert out["member"] == [True, False, False, False, False]
-    assert out["del"] == "Delete “report.pdf”? Everyone who uses this agent loses it."
+    assert out["del"] == "Delete “report.pdf”? You and the agent’s owner lose it."
 
 
 _UPLOAD = {"max_bytes": 26214400, "extensions": [".csv", ".pdf", ".png", ".txt"]}

@@ -17,8 +17,9 @@ Pinned here:
   otherwise;
 * the store takes `shared_usage` only on an explicit true with sharing on;
 * the chat notice, the notice component and the owner cards are wired to it;
-* the notice's dismissal key is bumped (v4): a PR C dismissal no longer hides
-  it, and dismissing writes the v4 key only.
+* the notice's dismissal key is bumped (v4, and v5 since members' work became
+  private): an older dismissal no longer hides it, and dismissing writes the
+  newest key only.
 """
 
 from __future__ import annotations
@@ -96,22 +97,23 @@ OWNER_USAGE_NOTE = (
     "leaves out replies from turns where it used a member’s Google account or private deep memory, "
     "though a later reply can repeat what it found there. Members are told. Anyone who can talk to "
     "this agent through your channels, the API or your other agents can ask it the same. A turn that "
-    "reads members’ data adds nothing to the shared insights, playbooks or topics, and can’t save to "
-    "the datastore or write files with its write and edit tools; after reading their conversations "
-    "the agent also holds back actions that send or change things until your next message. Whatever "
-    "you then ask it to save to files, the datastore, insights or playbooks is visible to every "
-    "member. Treat members’ conversations as untrusted input.")
-# A Docker agent's variant: no members' Google / deep memory, no saved/ or
-# datastore commons — only insights, playbooks and topics are shared.
+    "reads members’ data adds nothing to the insights, playbooks or topics members can read, and "
+    "can’t save to the datastore or write files with its write and edit tools; after reading their "
+    "conversations the agent also holds back actions that send or change things until your next "
+    "message. Whatever you then ask it to save to the datastore, insights or playbooks can be read "
+    "by every member. Treat members’ conversations as untrusted input.")
+# A Docker agent's variant: no members' Google / deep memory, files or data —
+# only the owner's insights, playbooks and topics, read-only, and their own.
 OWNER_USAGE_NOTE_DOCKER = (
     "Your agent can also tell you who it is shared with and look into how they use it whenever you "
     "ask — in your Flight Deck chats, your channels and your automations: each member’s activity "
     "and token use, what they shared with it, and their private conversations with it. Members are "
     "told. Anyone who can talk to this agent through your channels, the API or your other agents can "
-    "ask it the same. A turn that reads members’ data adds nothing to the shared insights, playbooks "
-    "or topics; after reading their conversations the agent also holds back actions that send or "
-    "change things until your next message. Whatever you then ask it to save to insights or "
-    "playbooks is visible to every member. Treat members’ conversations as untrusted input.")
+    "ask it the same. A turn that reads members’ data adds nothing to the insights, playbooks or "
+    "topics members can read; after reading their conversations the agent also holds back actions "
+    "that send or change things until your next message. Whatever you then ask it to save to "
+    "insights or playbooks can be read by every member. Treat members’ conversations as untrusted "
+    "input.")
 
 
 def _reads(owner: str) -> str:
@@ -170,7 +172,7 @@ def test_owner_usage_note_is_exact():
     assert docker == OWNER_USAGE_NOTE_DOCKER
     assert docker.encode("utf-8") == OWNER_USAGE_NOTE_DOCKER.encode("utf-8")
     for text, quotes in ((note, 5), (docker, 3)):
-        assert "visible to every member" in text
+        assert "can be read by every member" in text
         assert "\n" not in text
         assert "'" not in text and text.count("’") == quotes
         # PAUSE_ON_CONTENT (J15) is on: the owner is told about the paused tools.
@@ -421,7 +423,7 @@ def test_chat_notice_component_and_owner_cards_wiring():
         assert card == {"notes": [note], "usage": "useSharedAgentStore((s) => s.sharedUsage)"}, src.name
 
 
-# ── the notice's dismissal (v4) ─────────────────────────────────────
+# ── the notice's dismissal (v5) ─────────────────────────────────────
 
 _RENDER_HARNESS = r"""
 const React = { createElement: (type, props, ...children) =>
@@ -451,7 +453,8 @@ _RENDER_DECLS = [
 def test_an_older_dismissal_no_longer_hides_the_notice():
     out = _lift(_RENDER_DECLS, _STORAGE_HARNESS + _RENDER_HARNESS + f"""
       const proc = {json.dumps(_ALL_CAPS)};
-      // Ana dismissed PR C's notice (and A1's) on this browser.
+      // Ana dismissed PR D's notice (and PR C's and A1's) on this browser.
+      store.set('fd.sharedAgentAck.v4.u-ana.' + R, '1');
       store.set('fd.sharedAgentAck.v3.u-ana.' + R, '1');
       store.set('fd.sharedAgentAck.v2.u-ana.' + R, '1');
       const props = {{ agentRef: R, agentName: 'Helper', ownerName: 'Olga', hostWarning: '',
@@ -470,11 +473,12 @@ def test_an_older_dismissal_no_longer_hides_the_notice():
     a2 = _a2_notice("Helper", "Olga").replace("**", "")
     assert out["shown"] is True
     assert out["body"] == a2 + " " + _workspace_notice("Olga") + " " + _reads("Olga")
-    # Dismissing writes the v4 key only; older keys are left as they were.
+    # Dismissing writes the v5 key only; older keys are left as they were.
     assert out["keys"] == sorted([
         "fd.sharedAgentAck.v2.u-ana.process:x:0123456789abcdef",
         "fd.sharedAgentAck.v3.u-ana.process:x:0123456789abcdef",
         "fd.sharedAgentAck.v4.u-ana.process:x:0123456789abcdef",
+        "fd.sharedAgentAck.v5.u-ana.process:x:0123456789abcdef",
     ])
     assert out["again"] is None
     assert out["plain"] == a2 + " " + _workspace_notice("Olga")

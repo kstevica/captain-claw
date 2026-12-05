@@ -17,8 +17,9 @@ import { DATA_BUTTON, FILES_BUTTON, workspaceVisible } from '../../utils/sharedW
 // config or the owner's private files and memory — those stay with its owner.
 // On a process agent the member's own Google switch lives here (and in the
 // chat), and — on a deck that serves them — "Files" opens the member's own
-// files on the agent and "Data" its datastore, which everyone who uses it shares.
-// "Shared context" opens what the member shares with the agent's people.
+// files on the agent and "Data" their own tables there plus the owner's
+// (read-only). "Shared context" opens what the owner shares there and what the
+// member gives it for their own chats.
 
 /** The member's Files panel as a dialog (Esc or the X closes it; a file
  *  viewer open inside handles its own Esc first). */
@@ -133,7 +134,7 @@ export function SharedAgentCard({ agent }: { agent: SharedAgent }) {
           <button
             onClick={() => setShowData(true)}
             disabled={!running}
-            title={running ? `${name}'s data tables — everyone who uses it can see them` : `${name} is stopped — ask ${owner} to start it`}
+            title={running ? `Your data tables on ${name}, and ${owner}'s (read-only)` : `${name} is stopped — ask ${owner} to start it`}
             className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40 disabled:hover:bg-transparent"
           >
             <Database className="h-3.5 w-3.5" />
@@ -143,7 +144,7 @@ export function SharedAgentCard({ agent }: { agent: SharedAgent }) {
         {contextPacks && (
           <button
             onClick={() => setShowPacks(true)}
-            title={`What you share with everyone who uses ${name}`}
+            title={`Shared context on ${name}: ${owner}'s, and yours for your own chats`}
             className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
           >
             <Layers className="h-3.5 w-3.5" />

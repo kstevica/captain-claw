@@ -71,15 +71,17 @@ BOX_TOK = "box-tok"
 SLEEPY_REF = "process:sleepy:4444444444444444"   # a stopped process agent of OWNER
 SHARED_SECRET = "test-agent-shared-secret"
 
-# Part 0c §1, verbatim (U+2019 in "agent’s", ASCII apostrophes elsewhere).
+# Part 0c §1, verbatim (ASCII apostrophes only).
 COMMONS_TEXT = (
-    "In this agent’s saved/ folder each member opens only the files saved in their own chats: "
-    "what you saved there, what its channels and automations saved, and other members' files "
-    "stay hidden from them, and you can open all of it. Members also see every table and row in "
-    "its datastore. They can add their own files, tables and rows, shown with their name, and "
-    "change or delete only what they added; you can change or delete all of it. Its other "
-    "files (workspace, output/, workflows/) stay yours. Your agent reads what members add, so "
-    "treat it as untrusted input, especially in automations.")
+    "Everything a member does on this agent stays between them and you: the files saved in "
+    "their chats, the data tables and rows they add, the context they give it and what it "
+    "learns from their chats. Other members never see any of it, and you can open all of it. "
+    "Members can read your data tables and what the agent learned from your own chats "
+    "(insights, playbooks, topics), but not change them; what you saved in its saved/ folder, "
+    "and what its channels and automations saved there, stays hidden from them. They can change "
+    "or delete only what they added; you can change or delete all of it. Its other files "
+    "(workspace, output/, workflows/) stay yours. Your agent reads what members add, so treat "
+    "it as untrusted input, especially in automations.")
 
 UPLOAD_BLOCK = {"max_bytes": 26214400, "extensions": [
     ".avi", ".bmp", ".csv", ".doc", ".docx", ".gif", ".jpeg", ".jpg", ".m4v", ".md", ".mkv",
@@ -451,8 +453,9 @@ class TestPureHelpers:
         assert ".html" not in sw.MEMBER_UPLOAD_EXTENSIONS
         assert ".svg" not in sw.MEMBER_UPLOAD_EXTENSIONS
         assert sw.OWNER_COMMONS_BELL_BODY == COMMONS_TEXT
-        assert "’" in sw.OWNER_COMMONS_BELL_BODY
-        assert sw.OWNER_COMMONS_BELL_BODY.count("’") == 1
+        assert "’" not in sw.OWNER_COMMONS_BELL_BODY
+        # v2: owners told the commons rule (v1) hear the private one once.
+        assert sw.COMMONS_NOTICE_KEY == "shared_workspace_commons_notice_v2"
 
 
 # ── The refusal ladder ────────────────────────────────────────────────────
@@ -1260,7 +1263,7 @@ class TestOwnerBell:
         assert len(notes) == 1
         (n,) = notes
         assert n["type"] == "share"
-        assert n["title"] == "Members of “Helper” can now open its datastore and their own saved files"
+        assert n["title"] == "Members of “Helper” now work privately on it"
         assert n["body"] == COMMONS_TEXT
         assert (n["ref_type"], n["ref_id"]) == ("agent", REF)
         for uid in (OTHER, MEMBER, M2, ADMIN):
