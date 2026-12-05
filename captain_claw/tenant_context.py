@@ -145,6 +145,22 @@ def load_shared_members() -> str:
     return _read_cached(base / SHARED_MEMBERS_FILENAME)
 
 
+# The owner's public page (Flight Deck's public_agents.compose_visitors_file):
+# what the page is and how many access codes it has, for the OWNER's
+# instances only (never a member's or a visitor's turn). Removed when the
+# agent isn't public.
+PUBLIC_VISITORS_FILENAME = "public_visitors.md"
+
+
+def load_public_visitors() -> str:
+    """Return the public-page block for the owner's prompt ("" when none)."""
+    try:
+        base = Path.home() / ".captain-claw"
+    except RuntimeError:  # no resolvable home directory
+        return ""
+    return _read_cached(base / PUBLIC_VISITORS_FILENAME)
+
+
 # Course (flight_deck/course_carrier.py): what the agent's work is for. The
 # owner's turns get the deck-wide goals, the owner's and the agent's own
 # (course_context*.md); a shared agent's member turns get the deck-wide goals

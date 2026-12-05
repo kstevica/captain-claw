@@ -1044,6 +1044,32 @@ def test_a_visitor_gets_the_public_mode_note():
     assert "public page" in note and "cannot use Google, deep memory, folders" in note
 
 
+@pytest.mark.parametrize("name,action,ok", [
+    ("insights", "search", True), ("insights", "list", True), ("insights", "add", False),
+    ("playbooks", "list", True), ("playbooks", "info", True), ("playbooks", "add", False),
+    ("playbooks", "rate", False), ("topics", "search", True),
+])
+def test_a_visitor_reads_the_agents_learnings_only(name, action, ok):
+    """What a visitor added would reach the owner's and other visitors' prompts."""
+    agent = types.SimpleNamespace(_speaker_scoped=True, _speaker_principal=VISITOR,
+                                  session=types.SimpleNamespace(id="s1"))
+    tok = speaker.bind(VISITOR)
+    try:
+        _args, err = speaker.apply_tool_rules(name, {"action": action}, agent)
+    finally:
+        speaker.reset(tok)
+    assert (err is None) is ok
+    if not ok:
+        assert err == speaker.PUBLIC_READ_ONLY_MESSAGE
+    # A member still adds.
+    tok = speaker.bind(PRINCIPAL)
+    try:
+        assert speaker.apply_tool_rules(name, {"action": action},
+                                        types.SimpleNamespace(**{**vars(agent), "_speaker_principal": PRINCIPAL}))[1] is None
+    finally:
+        speaker.reset(tok)
+
+
 def test_a_visitor_has_no_vfs_folders():
     tok = speaker.bind(VISITOR)
     try:

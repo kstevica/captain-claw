@@ -4981,14 +4981,16 @@ class FlightDeckDB:
         return [dict(r) for r in rows]
 
     async def count_public_codes(self, agent_ref: str) -> dict[str, int]:
-        """``{"active": n, "total": n}``: the codes that open one agent."""
+        """``{"active": n, "total": n, "used": n}``: the codes that open one
+        agent (``used``: active ones a visitor has signed in with)."""
         assert self._db is not None
         rows = await self._db.execute_fetchall(
-            "SELECT COUNT(*), SUM(c.status = 'active') FROM public_codes c"
+            "SELECT COUNT(*), SUM(c.status = 'active'),"
+            " SUM(c.status = 'active' AND c.last_seen_at != '') FROM public_codes c"
             " JOIN public_code_agents a ON a.code_id = c.id WHERE a.agent_ref = ?",
             (agent_ref,))
-        total, active = (rows[0][0], rows[0][1]) if rows else (0, 0)
-        return {"total": int(total or 0), "active": int(active or 0)}
+        total, active, used = (rows[0][0], rows[0][1], rows[0][2]) if rows else (0, 0, 0)
+        return {"total": int(total or 0), "active": int(active or 0), "used": int(used or 0)}
 
     async def revoke_public_code(self, code_id: str, owner_id: str) -> str | None:
         """Revoke one of ``owner_id``'s codes: its member rows (on every agent

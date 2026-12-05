@@ -629,7 +629,7 @@ class TestSeveralAgents:
                              json={"ref": REF, "also": ["process:others:5555555555555555"]},
                              headers=_hdr(ADMIN))
             assert r.status_code in (403, 404)
-            assert await pdeck.db.count_public_codes(REF) == {"total": 0, "active": 0}
+            assert await pdeck.db.count_public_codes(REF) == {"total": 0, "active": 0, "used": 0}
 
     async def test_revoke_and_restore_cover_every_agent(self, pdeck):
         async with _client() as c:
@@ -777,9 +777,9 @@ class TestConsole:
             mine, theirs = rows[REF], rows[SLEEPY_REF]
             assert mine["mine"] is True and theirs["mine"] is False
             assert mine["title"] == "Ask Ana" and mine["path"] == "/a/helper"
-            assert mine["codes"] == {"total": 2, "active": 1}
+            assert mine["codes"] == {"total": 2, "active": 1, "used": 0}
             assert mine["owner"]["name"] == "Ada Admin"
-            assert theirs["owner"]["id"] == OWNER and theirs["codes"] == {"total": 0, "active": 0}
+            assert theirs["owner"]["id"] == OWNER and theirs["codes"] == {"total": 0, "active": 0, "used": 0}
             assert theirs["status"] in ("open", "asleep", "stopped")
             assert set(mine["today"]) == {"messages", "tokens"}
             # Never the codes themselves.
@@ -857,6 +857,39 @@ class TestGuestsHidden:
         members, _ = await shared_usage.roster(pdeck.db, rec)
         assert members == []
         assert await shared_usage.compose_members_file(pdeck.db, rec) == ""
+
+    async def test_the_owners_agent_is_told_about_its_page(self, pdeck):
+        """public_visitors.md: the page and its codes for the owner's turns,
+        no daily numbers (the block is in the prompt's cached part), gone
+        once the agent is private."""
+        rec = sharing.resolve_agent_record(REF)
+        assert await pa.compose_visitors_file(pdeck.db, rec) == ""
+        async with _client() as c:
+            await _publish(c, settings={"title": "Harbor Tax Desk"})
+            text = await pa.compose_visitors_file(pdeck.db, rec)
+            assert text.startswith(pa.VISITORS_HEADING + "\n")
+            assert "“Harbor Tax Desk”, at /a/helper" in text
+            assert "no access codes are active yet" in text
+            a, _b = await _codes(c, 2)
+            assert "2 active access codes, not used yet" in await pa.compose_visitors_file(pdeck.db, rec)
+            await _guest_token(c, a["code"])
+            text = await pa.compose_visitors_file(pdeck.db, rec)
+            assert "2 active access codes, 1 of them used so far" in text
+            assert "today" not in text.split("(")[1].split(")")[0]
+            await _set(c, paused=True)
+            assert (await pa.compose_visitors_file(pdeck.db, rec)).endswith(pa.VISITORS_PAUSED)
+            # The members file stays away: no members tool for a public agent.
+            from captain_claw.flight_deck import shared_usage
+
+            assert await shared_usage.compose_members_file(pdeck.db, rec) == ""
+            await _set(c, on=False)
+            assert await pa.compose_visitors_file(pdeck.db, rec) == ""
+
+    def test_codes_phrase(self):
+        assert pa.codes_phrase({}) == "no access codes are active yet"
+        assert pa.codes_phrase({"active": 1}) == "1 active access code, not used yet"
+        assert pa.codes_phrase({"active": 1, "used": 1}) == "1 active access code, already used"
+        assert pa.codes_phrase({"active": 5, "used": 2}) == "5 active access codes, 2 of them used so far"
 
     async def test_no_deck_route_or_session(self, pdeck):
         async with _client() as c:
@@ -1575,3 +1608,92 @@ class TestVisitorSocket:
             _expect_close(s, 4423, timeout=3)
         finally:
             cm.__exit__(None, None, None)
+
+
+class TestDeletedCodePurge:
+    """Deleting a code takes its visitor's conversations, files and tables
+    off every agent it opened: now when the agent is up, else once it is."""
+
+    @staticmethod
+    def _fake_agent(monkeypatch, seen: list, status: int = 200):
+        from captain_claw.flight_deck import shared_workspace as sw
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            header = request.headers.get(sharing.SPEAKER_HEADER, "")
+            body = header.split(".")[1]
+            payload = json.loads(__import__("base64").urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+            seen.append((request.method, request.url.port, request.url.path, payload))
+            resp = (httpx.Response(200, json={"ok": True, "sessions": 2, "files": 1, "tables": 1})
+                    if status == 200 else httpx.Response(status, text="Not Found"))
+            if status == 200:
+                resp.headers[sw.SPEAKER_ACK_HEADER] = sharing.speaker_ack_for(header)
+            return resp
+
+        monkeypatch.setattr(sw, "_agent_client", lambda timeout: httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), timeout=timeout, trust_env=False))
+
+    async def test_now_on_a_running_agent_later_on_a_sleeping_one(self, pdeck, monkeypatch):
+        seen: list = []
+        self._fake_agent(monkeypatch, seen)
+        async with _client() as c:
+            await _publish_both(c)
+            (code,) = await _codes(c, also=[SLEEPY_REF])
+            token = await _guest_token(c, code["code"])
+            r = await c.put(f"/fd/public/a/{SLUG}/me", json={"name": "Mira"}, headers=_bearer(token))
+            assert r.status_code == 200, r.text
+            guest = await _guest_id(pdeck.db, code["id"])
+            r = await c.delete(f"/fd/public-agents/codes/{code['id']}", headers=_hdr(ADMIN))
+            assert r.json() == {"ok": True}
+
+        ((method, port, path, claims),) = seen            # the helper only: sleepy is asleep
+        assert (method, port, path) == ("POST", 24987, "/api/speaker/purge")
+        assert (claims["sub"], claims["kind"], claims["ref"]) == (guest, "public", REF)
+        assert claims["name"] == "Mira"
+        pending = json.loads(await pdeck.db.get_system_setting(pa.PURGE_PENDING_KEY))
+        assert [(p["ref"], p["guest"], p["name"]) for p in pending] == [(SLEEPY_REF, guest, "Mira")]
+
+        assert await pa.retry_purges(pdeck.db) == 1            # still asleep: kept, not called
+        assert len(seen) == 1
+        pdeck.running.add("sleepy")
+        assert await pa.retry_purges(pdeck.db) == 0
+        (_m, port, path, claims) = seen[-1]
+        assert (port, path, claims["sub"], claims["ref"]) == (24901, "/api/speaker/purge",
+                                                              guest, SLEEPY_REF)
+        assert json.loads(await pdeck.db.get_system_setting(pa.PURGE_PENDING_KEY)) == []
+
+    async def test_an_older_agent_is_asked_again_and_a_removed_one_is_not(self, pdeck, monkeypatch):
+        seen: list = []
+        self._fake_agent(monkeypatch, seen, status=404)        # no purge route: an old agent
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            guest = await _guest_id(pdeck.db, code["id"])
+            assert (await c.delete(f"/fd/public-agents/codes/{code['id']}",
+                                   headers=_hdr(ADMIN))).json() == {"ok": True}
+        assert len(seen) == 1
+        pending = json.loads(await pdeck.db.get_system_setting(pa.PURGE_PENDING_KEY))
+        assert [(p["ref"], p["guest"]) for p in pending] == [(REF, guest)]
+        assert await pa.retry_purges(pdeck.db) == 1 and len(seen) == 2
+
+        reg = server._load_process_registry()                  # the agent is deleted
+        del reg["helper"]
+        server._save_process_registry(reg)
+        assert await pa.retry_purges(pdeck.db) == 0 and len(seen) == 2
+
+    async def test_a_revoked_code_keeps_its_visitors_data(self, pdeck, monkeypatch):
+        seen: list = []
+        self._fake_agent(monkeypatch, seen)
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            r = await c.patch(f"/fd/public-agents/codes/{code['id']}", json={"active": False},
+                              headers=_hdr(ADMIN))
+            assert r.json()["status"] == "revoked"
+        assert seen == []
+        assert await pdeck.db.get_system_setting(pa.PURGE_PENDING_KEY) is None
+
+    async def test_old_entries_are_dropped(self, pdeck):
+        old = (datetime.now(UTC) - timedelta(days=pa.PURGE_KEEP_DAYS + 1)).isoformat()
+        await pdeck.db.set_system_setting(pa.PURGE_PENDING_KEY, json.dumps(
+            [{"ref": SLEEPY_REF, "guest": "g-old", "name": "", "at": old}]))
+        assert await pa.retry_purges(pdeck.db) == 0

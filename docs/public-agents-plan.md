@@ -11,7 +11,8 @@ Written 2026-12-05. The owner made the decisions in §9 that day. P1 (backend co
 done, behind `FD_PUBLIC_AGENTS=1`. P2 (the visitor app at `/a/<slug>`) is done, including
 codes that open several agents (§5.3a). P3 (the owner and admin UI) is done: the Share
 dialog's Public side, the console's Public agents page and the Public badges (§6.2, §6.3).
-P4 is next.
+P4 (depth) is done: the visitor's tables (§5.6), approval cards and questions in the visitor
+chat (§5.8), the owner's agent told about its page (§5.9) and purge on delete (§5.11).
 
 Related:
 - `agent_sharing.py`, `agent_sharing_routes.py`, `speaker_grants.py`, `shared_workspace*.py`:
@@ -192,6 +193,12 @@ tax desk for the same client. It is still **one guest user**, a member of each a
   `ref` to the slug's agent.
 - The agent decides who may change what, as it does for members today.
 - Upload limits and the sandboxed inline view are unchanged.
+- **Tables (P4):** `…/datastore/tables`, `…/tables/<name>/rows` and `…/export` show the
+  visitor **their own tables only**, read-only and with no creator names. The owner's tables
+  stay out of the panel because on a public page they could hold other people's details.
+  The agent can still read the owner's tables in chat, as for a member.
+- A visitor's file tools work on their `saved/` files; folders (`vfs:`) are refused with a
+  visitor-specific message.
 
 ### 5.7 Limits and who pays
 
@@ -228,8 +235,20 @@ Not, because a guest has no account behind it:
 The grant-aware routes check `ActingMember.public` and refuse those calls. The agent is
 told so in the prompt (§5.9).
 
-Approval cards and questions during a turn reach the visitor in the public chat in P4.
-Until then, a guest turn that needs one gets "not available here".
+**Approval cards and questions (P4)** reach the visitor in the public chat: one long poll
+on `/fd/public/a/<slug>/asks` while the chat is open, answered with
+`POST …/asks/<id>`. A visitor only ever sees asks their own turns opened. Differences from
+a member:
+- an approval offers "Allow once", "Allow for this conversation" and "Don't allow", never
+  "Always allow here", since that would change the owner's agent for everyone;
+- the agent can't ask a visitor for a secret (`request_secret` is not among their tools,
+  and Flight Deck refuses one anyway);
+- the card is titled with the page's title, and the ask is quiet: no bell or Line item for
+  anyone else.
+
+**Learnings are read-only for visitors.** `insights` and `playbooks` keep their search and
+list actions for a visitor's turns; anything that writes is refused, so a stranger can't put
+text into what the agent tells everyone else.
 
 ### 5.9 Agent side (small)
 
@@ -239,7 +258,14 @@ Until then, a guest turn that needs one gets "not available here".
   that it has no Google, deep memory or VFS. The agent drops those tools for `kind=public`.
 - Guests are never on the agent's roster (`shared_usage.roster` skips `via_public` rows), so
   no visitor's typed name reaches the members file (`shared_members.md`), the owner's member
-  tools or another visitor (P1). P4 may add one summary line ("N public visitors, M today").
+  tools or another visitor (P1).
+- **The owner's agent knows about its page (P4).** `public_visitors.md`, written with the
+  shared context (`context_packs.refresh_agent`), tells the owner's own turns the page's
+  title and link, how many codes are active and used, that each visitor's conversations and
+  data are private to them, and that nothing a visitor says goes into insights, playbooks
+  or files. Only owner instances read it (`usage_instance_allowed`), never a visitor's or a
+  member's turn. It has no "today" numbers, so it changes rarely and keeps the prompt
+  cache warm; those numbers are in Flight Deck.
 
 ### 5.10 Keeping guests out of the rest of the deck
 
@@ -260,8 +286,15 @@ silently.
   `_revoke_agent_members` (cache, grants and live sockets, closed now). It also deletes the
   guest's refresh sessions. The visitor sees "This code no longer works". Their data stays
   for the owner.
-- **Delete a code:** revoke, plus delete the guest user and their data on the agent (a new
-  `/api/speaker/purge`, P4).
+- **Delete a code:** revoke, plus delete the guest user and their data on every agent the
+  code opened (P4). Flight Deck signs `POST /api/speaker/purge` as the visitor (only a
+  `kind: "public"` principal is accepted). The agent, running as the owner, removes the
+  visitor's conversations and their pointers, their `saved/` files (stamped as theirs or in
+  their session folders, never the owner's), their tables and any instance held for them.
+  An agent that is stopped, unreachable or too old for the route goes on a pending list
+  (`fd:public-purge-pending`), retried each reconcile round for 30 days. An agent that has
+  been removed needs nothing. Visitors can't write insights, topics or playbooks, so there is
+  nothing of theirs there to remove. A Docker agent's purge clears what its own server holds.
 - **Pause the agent:** every guest socket closes, redeem and refresh are refused, and the
   page says "Temporarily unavailable". **Unpublish** = pause + revoke all codes.
 - **The agent is removed or changes hands:** the existing watchdog and reconcile close
@@ -387,7 +420,7 @@ kiosk menu's Share item gives the page's address.
 | **P1 Backend core** | tables; guests; codes; mutual exclusion; redeem, refresh and socket; `_serve_member` shared; §5.7 gates; §5.10 hiding; owner REST (`/fd/public-agents*`); tests | a visitor can chat through a bare test page; every leak test passes |
 | **P2 Visitor app** ✓ | `public.html` lean entry; arrival, agent picker, chat, streaming, files, drawer, states, themes, mobile; codes for several agents | the §6.1 flows work on a phone and on desktop under budget (≈145 KB gz first load) |
 | **P3 Owner + admin UI** ✓ | Share dialog Public tab, codes, page look with preview, QR, CSV; console page | an owner goes from private to a shared link in under a minute |
-| **P4 Depth** | agent `kind=public` note and tools; members-file summary; approval cards and questions in the visitor chat; datastore panel; purge on delete | — |
+| **P4 Depth** ✓ | agent `kind=public` note and tools; the owner's page summary (`public_visitors.md`); approval cards and questions in the visitor chat; datastore panel; purge on delete | a deleted code leaves nothing of its visitor on the agent |
 
 P1 and P2 can overlap once the P1 API is frozen. Each phase is its own branch and PR.
 

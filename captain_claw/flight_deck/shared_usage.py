@@ -223,10 +223,11 @@ async def compose_members_file(db, rec) -> str:
     return tenant_profile._snip(text, MEMBERS_FILE_MAX)
 
 
-def write_members_file(d: Path, text: str) -> bool:
-    """Write (or, for an empty ``text``, remove) ``shared_members.md`` in ``d``;
-    a file already holding the text is left alone. True when anything changed."""
-    target = Path(d) / cp.SHARED_MEMBERS_FILE
+def write_members_file(d: Path, text: str, name: str = "") -> bool:
+    """Write (or, for an empty ``text``, remove) ``shared_members.md`` (or
+    *name*: ``public_visitors.md``) in ``d``; a file already holding the text
+    is left alone. True when anything changed."""
+    target = Path(d) / (name or cp.SHARED_MEMBERS_FILE)
     if not text.strip():
         if target.is_symlink() or target.exists():
             target.unlink(missing_ok=True)

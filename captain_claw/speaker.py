@@ -910,6 +910,12 @@ def speaker_commands() -> list[dict]:
 _INSIGHTS_ACTIONS = frozenset({"search", "list", "add"})
 _PLAYBOOKS_ACTIONS = frozenset({"add", "list", "search", "info", "rate"})
 _TOPICS_ACTIONS = frozenset({"list", "search", "get"})
+# A public page's visitor reads the agent's learnings and never adds to them:
+# what they'd add would reach the owner's and every other visitor's prompts.
+_VISITOR_INSIGHTS_ACTIONS = frozenset({"search", "list"})
+_VISITOR_PLAYBOOKS_ACTIONS = frozenset({"list", "search", "info"})
+PUBLIC_READ_ONLY_MESSAGE = ("Visitors of a public page can read the agent's insights and "
+                            "playbooks, not add to them.")
 
 
 def _action_of(arguments: dict) -> str:
@@ -946,12 +952,15 @@ def apply_tool_rules(name: str, arguments: dict, agent: Any) -> tuple[dict, str 
     """
     args = dict(arguments or {})
     action = _action_of(args)
+    visitor = name in ("insights", "playbooks") and is_public_principal(principal_for(agent))
 
     if name == "insights":
         if action.strip().lower() in ("update", "delete"):
             return args, "Only the agent's owner can change or delete insights."
         if action not in _INSIGHTS_ACTIONS:
             return args, NOT_ALLOWED_MESSAGE
+        if visitor and action not in _VISITOR_INSIGHTS_ACTIONS:
+            return args, PUBLIC_READ_ONLY_MESSAGE
         return args, None
 
     if name == "playbooks":
@@ -959,6 +968,8 @@ def apply_tool_rules(name: str, arguments: dict, agent: Any) -> tuple[dict, str 
             return args, "Only the agent's owner can change or remove playbooks."
         if action not in _PLAYBOOKS_ACTIONS:
             return args, NOT_ALLOWED_MESSAGE
+        if visitor and action not in _VISITOR_PLAYBOOKS_ACTIONS:
+            return args, PUBLIC_READ_ONLY_MESSAGE
         session = getattr(agent, "session", None) if is_speaker_agent(agent) else None
         sid = getattr(session, "id", None)
         own_sid = sid if isinstance(sid, str) and sid else None

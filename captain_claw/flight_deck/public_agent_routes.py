@@ -343,8 +343,7 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
         if live:
             gone = await db.unpublish_agent(rec.ref, uid)
             await _close_guests(rec.ref, 4404, "This page isn't available")
-            if gone:
-                await _refresh_members(db, rec.ref)
+            await _refresh_members(db, rec.ref)  # its visitors' note goes too
             log.info("Agent made private", agent=rec.slug, guests=len(gone))
         return await _owner_state(db, user, rec)
 
@@ -393,6 +392,7 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
     elif slug is not None and slug != current.get("slug"):
         # A new address: tokens and cookies name the old one.
         await _close_guests(rec.ref, 4001, "This page moved. Open the new link.")
+    await _refresh_members(db, rec.ref)  # the owner's agent's note on its page
     return await _owner_state(db, user, rec)
 
 
@@ -561,11 +561,15 @@ async def delete_code(code_id: str, user: dict = Depends(get_current_user)) -> d
     _require_admin(user)
     db = get_db()
     code = await _owned_code(db, user, code_id)
+    visitor = await db.get_user_by_id(str(code["user_id"])) or {}
     guest = await db.delete_public_code(code_id, str(user["id"]))
     if guest:
-        for ref in pa.code_refs(code):
+        refs = pa.code_refs(code)
+        for ref in refs:
             await member_routes_revoke(ref, guest, "This code no longer works")
-        log.info("Public code deleted", code=code_id)
+        # Their conversations, files and tables go with them (revoking keeps them).
+        later = await pa.purge_guest(db, refs, guest, pa.guest_display_name(visitor))
+        log.info("Public code deleted", code=code_id, agents_to_clear_later=len(later))
     return {"ok": bool(guest)}
 
 

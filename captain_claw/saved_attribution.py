@@ -442,6 +442,67 @@ def member_session_slugs() -> dict[str, str]:
         return {}
 
 
+def purge_member(speaker_id: str) -> int:
+    """Delete every saved/ file member *speaker_id* created — their stamped
+    files, and the unstamped ones in their sessions' folders — then forget
+    them and their sessions (a public page's visitor whose code was deleted).
+    Files are removed before the session rows, so none of theirs is ever read
+    as the owner's. Blocking (the caller runs it in a thread); never raises.
+    Returns how many files were removed."""
+    uid = str(speaker_id or "")
+    removed = 0
+    if not uid:
+        return 0
+    try:
+        if str(db_path()) not in _CONNS and not db_path().is_file():
+            return 0
+        base = saved_base()
+        real_base = os.path.realpath(base)
+        with _LOCK:
+            conn = _connect_locked()
+            stamped = [str(r[0]) for r in conn.execute(
+                "SELECT rel FROM saved_files WHERE base = ? AND kind = 'member' AND user_id = ?",
+                (str(base), uid))]
+            slugs = [str(r[0]) for r in conn.execute(
+                "SELECT slug FROM member_sessions WHERE speaker_id = ?", (uid,))]
+        folders = [base / cat / slug for slug in slugs for cat in sorted(CATEGORIES) if slug]
+        targets = {base / rel for rel in stamped}
+        for folder in folders:
+            if folder.is_dir() and not folder.is_symlink():
+                targets.update(p for p in folder.rglob("*") if p.is_file() and not p.is_symlink())
+        for path in sorted(targets):
+            real = os.path.realpath(path)
+            if not real.startswith(real_base + os.sep) or path.is_symlink():
+                continue
+            c = creator_of(path)
+            if c.kind != "member" or c.user_id != uid:
+                continue  # the owner's (or someone else's) file in their folder stays
+            rel = _rel_key(path, base)
+            try:
+                os.unlink(path)
+            except OSError:
+                continue
+            note_delete(path, rel)
+            removed += 1
+        for folder in folders:
+            if not folder.is_dir() or folder.is_symlink():
+                continue
+            for d, _subdirs, _files in sorted(os.walk(folder, topdown=False), reverse=False):
+                try:
+                    os.rmdir(d)  # only once empty
+                except OSError:
+                    pass
+        with _LOCK:
+            conn = _connect_locked()
+            conn.execute("DELETE FROM saved_files WHERE base = ? AND kind = 'member' AND user_id = ?",
+                         (str(base), uid))
+            conn.execute("DELETE FROM member_sessions WHERE speaker_id = ?", (uid,))
+            conn.commit()
+    except Exception as exc:
+        log.debug("saved attribution: purge_member failed", error=type(exc).__name__)
+    return removed
+
+
 def member_names(ids: Any) -> dict[str, str]:
     """member id -> their latest recorded display name (``{}`` on error)."""
     try:

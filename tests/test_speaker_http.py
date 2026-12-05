@@ -170,6 +170,8 @@ def assertion(method: str, path: str, p: Principal = ANA, **over) -> str:
         "conn": "http-" + secrets.token_hex(8), "iat": now, "exp": now + 60,
         "nonce": secrets.token_hex(8), "aud": "http", "m": method, "p": path,
     }
+    if p.kind:
+        payload["kind"] = p.kind
     for k, v in over.items():
         if v is None:
             payload.pop(k, None)
@@ -926,3 +928,64 @@ async def test_owner_export_defuses_only_member_rows(owner_api, dm):
                                params={"token": TOKEN, "format": "json"})
     assert [r["v"] for r in json.loads(await resp.text())] == [
         "=SUM(A1:A9)", "=HYPERLINK(\"http://x\",\"y\")"]
+
+
+# ── a deleted visitor (public pages, P4) ─────────────────────────────
+
+VISITOR = Principal("u-guest", "Mira", "Olga", "A", REF, kind=speaker.PUBLIC_KIND)
+VISITOR_SLUG = "spk-u-guest-A"
+
+
+async def test_a_deleted_visitor_takes_their_sessions_files_and_tables(http, dm, saved):
+    from captain_claw.session import get_session_manager
+
+    sm = get_session_manager()
+    theirs = await sm.create_session("visitor", metadata={"speaker_id": "u-guest"})
+    listed = await sm.create_session("visitor-2")
+    anas = await sm.create_session("ana", metadata={"speaker_id": "u-ana"})
+    owners = await sm.create_session("owner")
+    await sm.set_app_state("speaker_sessions:u-guest", json.dumps([listed.id, anas.id]))
+    await sm.set_app_state("speaker_session:u-guest|A", theirs.id)
+    sa.note_member_session(VISITOR_SLUG, "u-guest", "Mira")
+    mine = _put(saved / "tmp" / VISITOR_SLUG / "notes.md", "visitor", VISITOR)
+    upload = _put(saved / "downloads" / "statement.csv", "1,2", VISITOR)
+    owner_file = _put(saved / "output" / VISITOR_SLUG / "owner.md", "owner", None)
+    anas_file = _put(saved / "tmp" / ANA_SLUG / "ana.md", "ana", ANA)
+    await dm.create_table("owners", COLS)
+    with speaker_bound(VISITOR):
+        await dm.create_table("mira_budget", COLS)
+        await dm.insert_rows("mira_budget", [{"k": "rent", "v": "900"}])
+    with speaker_bound(ANA):
+        await dm.create_table("anas", COLS)
+    http.stub._drop_speaker_agent = lambda key: http.stub.broadcasts.append(("dropped", key))
+
+    resp, body, header = await member(http, "POST", sh.PURGE_PATH, p=VISITOR)
+    assert resp.status == 200 and acked(resp, header)
+    out = json.loads(body)
+    assert out == {"ok": True, "sessions": 2, "files": 2, "tables": 1}
+    assert await sm.load_session(theirs.id) is None
+    assert await sm.load_session(listed.id) is None
+    assert await sm.load_session(anas.id) is not None        # another speaker's, never theirs
+    assert await sm.load_session(owners.id) is not None
+    assert await sm.get_app_state("speaker_sessions:u-guest") is None
+    assert await sm.get_app_state("speaker_session:u-guest|A") is None
+    assert not mine.exists() and not upload.exists()
+    assert owner_file.exists() and anas_file.exists()
+    assert sa.creator_of(owner_file).kind == "owner"          # no longer read as theirs
+    assert VISITOR_SLUG not in sa.member_session_slugs()
+    names = {t.name for t in await dm.list_tables()}
+    assert "mira_budget" not in names and {"owners", "anas"} <= names
+    assert ("dropped", ("u-guest", "A")) in http.stub.broadcasts
+    _no_host_paths(body.decode(), saved)
+
+
+async def test_only_a_visitor_can_be_purged(http, dm, saved):
+    anas = _put(saved / "tmp" / ANA_SLUG / "ana.md", "ana", ANA)
+    with speaker_bound(ANA):
+        await dm.create_table("anas", COLS)
+    resp, body, _ = await member(http, "POST", sh.PURGE_PATH)
+    assert resp.status == 403
+    assert json.loads(body)["error"] == sh.PURGE_VISITORS_ONLY_MESSAGE
+    assert anas.exists() and "anas" in {t.name for t in await dm.list_tables()}
+    resp = await http.client.post(sh.PURGE_PATH, params={"token": TOKEN})
+    assert resp.status == 403                                   # no assertion: not the owner's call either

@@ -23,6 +23,14 @@ with a different front door:
 * **What a guest can't reach.** Nothing personal: a guest has no Google,
   deep memory, folders or custom tools, so the grant-aware routes refuse
   them (``speaker_grants.GUEST_GRANT_PATHS``).
+* **The owner's agent knows.** ``public_visitors.md`` (:func:`compose_visitors_file`,
+  written with the shared context) tells the owner's own turns about the
+  page and its codes — never a visitor's turns.
+* **A deleted code takes its visitor's data.** :func:`purge_guest` asks each
+  agent the code opened to remove the visitor's conversations, files and
+  tables (``POST /api/speaker/purge``); an agent that's stopped or too old
+  is asked again from the reconcile loop (:func:`retry_purges`). Revoking a
+  code keeps the data for the owner.
 
 Only admins may make their agents public (owner's decision, 2026-12-05). Off
 unless ``FD_PUBLIC_AGENTS`` is set, agent sharing is active and the deck has
@@ -31,6 +39,7 @@ accounts (:func:`public_active`). Codes are never logged.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -357,6 +366,48 @@ def page_status(row: dict | None, rec: sharing.AgentRecord | None) -> str:
     return "asleep" if rec.runtime == "process" else "stopped"
 
 
+# ── What the owner's agent is told (public_visitors.md) ──────────────────
+
+VISITORS_FILE_MAX = 1_500
+VISITORS_HEADING = "## Your public page"
+VISITORS_TEXT = (
+    "Your owner has made a public page for you, “{title}”, at /a/{slug}. Visitors open it with "
+    "an access code and chat with you there ({codes}). Each visitor has their own private "
+    "conversations, files and tables, which your owner can read in Flight Deck, where the "
+    "page's limits and today's numbers are too. Never pass one visitor's conversation on to "
+    "another, and never put who a visitor is or anything you learn from them into insights, "
+    "playbooks, topics or files.")
+VISITORS_PAUSED = " The page is paused right now: visitors can't chat until your owner turns it back on."
+
+
+def codes_phrase(counts: dict) -> str:
+    """"3 active access codes, 2 of them used so far"; stable through the day
+    (no daily numbers: the block sits in the cached part of the prompt)."""
+    active, used = int(counts.get("active") or 0), int(counts.get("used") or 0)
+    if not active:
+        return "no access codes are active yet"
+    noun = "access code" if active == 1 else "access codes"
+    if not used:
+        return f"{active} active {noun}, not used yet"
+    if active == 1:
+        return "1 active access code, already used"
+    return f"{active} active {noun}, {used} of them used so far"
+
+
+async def compose_visitors_file(db, rec: sharing.AgentRecord) -> str:
+    """``public_visitors.md`` for agent ``rec``: "" unless it's public (the
+    file is then removed). Only the owner's instances read it."""
+    row = await db.get_public_agent(rec.ref)
+    if row is None or not row.get("enabled") or row.get("owner_id") != rec.owner:
+        return ""
+    title = one_line(load_settings(row.get("settings")).get("title") or rec.name or "Assistant", 80)
+    text = VISITORS_HEADING + "\n" + VISITORS_TEXT.format(
+        title=title, slug=row["slug"], codes=codes_phrase(await db.count_public_codes(rec.ref)))
+    if row.get("paused"):
+        text += VISITORS_PAUSED
+    return text[:VISITORS_FILE_MAX]
+
+
 # ── The guest a request is for ────────────────────────────────────────────
 
 
@@ -474,6 +525,114 @@ async def code_agents(db, code: dict, current_ref: str) -> list[dict]:
                     "accent": view["accent"], "status": view["status"],
                     "current": ref == current_ref})
     return out
+
+
+# ── Purging a deleted code's visitor ─────────────────────────────────────
+
+PURGE_PATH = "/api/speaker/purge"
+PURGE_PENDING_KEY = "fd:public-purge-pending"
+PURGE_KEEP_DAYS = 30
+PURGE_PENDING_MAX = 500
+PURGE_TIMEOUT_S = 15.0
+_PURGE_LOCK = asyncio.Lock()
+
+
+def _purge_user(guest_id: str, name: str) -> dict:
+    """The guest as call_agent signs for them (their users row is gone)."""
+    return {"id": guest_id, "display_name": name or "Visitor", "metadata": {"public": {}}}
+
+
+async def _purge_on(db, ref: str, guest_id: str, name: str) -> str:
+    """Ask one agent to remove one visitor: ``"done"``, ``"retry"`` (stopped,
+    unreachable, too old for the route) or ``"drop"`` (it refused for good)."""
+    from fastapi import HTTPException
+
+    from captain_claw.flight_deck import shared_workspace as sw
+
+    try:
+        rec = await asyncio.to_thread(sharing.resolve_agent_record, ref, strict=True)
+    except sharing.RecordUnavailable:
+        return "retry"
+    if rec is None:
+        return "done"  # the agent itself is gone, and its data with it
+    if not rec.running:
+        return "retry"
+    try:
+        resp = await sw.call_agent(db, _purge_user(guest_id, name), rec, "POST", PURGE_PATH,
+                                   timeout=PURGE_TIMEOUT_S)
+    except HTTPException as exc:
+        if exc.status_code in (426, 502, 503, 504):
+            return "retry"
+        log.warning("An agent refused to remove a deleted code's visitor", agent=rec.slug,
+                    status=exc.status_code)
+        return "drop"
+    try:
+        counts = resp.json()
+    except ValueError:
+        counts = None
+    counts = counts if isinstance(counts, dict) else {}
+    log.info("Removed a deleted code's visitor from an agent", agent=rec.slug,
+             **{k: counts.get(k) for k in ("sessions", "files", "tables")})
+    return "done"
+
+
+def _pending_list(raw: str | None) -> list[dict]:
+    try:
+        items = json.loads(raw or "[]")
+    except ValueError:
+        return []
+    return [i for i in items if isinstance(i, dict) and isinstance(i.get("ref"), str)
+            and isinstance(i.get("guest"), str)] if isinstance(items, list) else []
+
+
+async def _change_pending(db, *, add: list[dict] = (), done: set = frozenset()) -> None:
+    async with _PURGE_LOCK:
+        items = _pending_list(await db.get_system_setting(PURGE_PENDING_KEY))
+        cutoff = (datetime.now(UTC) - timedelta(days=PURGE_KEEP_DAYS)).isoformat()
+        keep = [i for i in items if (i["ref"], i["guest"]) not in done
+                and str(i.get("at") or "") >= cutoff]
+        have = {(i["ref"], i["guest"]) for i in keep}
+        keep += [i for i in add if (i["ref"], i["guest"]) not in have]
+        if keep != items:
+            await db.set_system_setting(PURGE_PENDING_KEY, json.dumps(keep[-PURGE_PENDING_MAX:]))
+
+
+async def purge_guest(db, refs, guest_id: str, name: str = "") -> list[str]:
+    """Remove a deleted code's visitor from every agent in ``refs`` now, and
+    queue the agents that can't be asked right now. Returns those refs."""
+    later: list[str] = []
+    for ref in dict.fromkeys(refs):
+        try:
+            outcome = await _purge_on(db, ref, guest_id, name)
+        except Exception as exc:  # noqa: BLE001 — never fail the delete over it
+            log.warning("Couldn't ask an agent to remove a visitor", error=type(exc).__name__)
+            outcome = "retry"
+        if outcome == "retry":
+            later.append(ref)
+    if later:
+        now = datetime.now(UTC).isoformat()
+        await _change_pending(db, add=[{"ref": r, "guest": guest_id, "name": name, "at": now}
+                                       for r in later])
+    return later
+
+
+async def retry_purges(db) -> int:
+    """Ask again for the visitors still queued (each reconcile round).
+    Returns how many are still waiting."""
+    items = _pending_list(await db.get_system_setting(PURGE_PENDING_KEY))
+    if not items:
+        return 0
+    done: set = set()
+    for item in items:
+        try:
+            outcome = await _purge_on(db, item["ref"], item["guest"], str(item.get("name") or ""))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Couldn't ask an agent to remove a visitor", error=type(exc).__name__)
+            continue
+        if outcome != "retry":
+            done.add((item["ref"], item["guest"]))
+    await _change_pending(db, done=done)
+    return len(_pending_list(await db.get_system_setting(PURGE_PENDING_KEY)))
 
 
 def json_dumps(data: dict) -> str:
