@@ -428,3 +428,196 @@ def test_old_links_that_never_expired_get_a_date_and_owners_are_told(env, monkey
     assert len(posted) == 1 and posted[0][0] == OWNER["id"]
     assert "2 public links" in posted[0][1] and "old.md" in posted[0][2]
     assert asyncio.run(pfs.cap_open_links(db)) == 0  # once only
+
+
+# ── Shared folders (vfs:<folder>/) ───────────────────────────────────
+
+VFS = "/fd/vfs-share"
+
+
+@pytest.fixture()
+def folders(env, monkeypatch):
+    """OWNER's and OTHER's shared-folder roots under the test's data dir."""
+    from captain_claw.flight_deck import vfs_routes
+    from captain_claw.vfs import safe_name
+
+    client, _files, _seen, current, db, tmp = env
+    base = (tmp / "vfs").resolve()
+    monkeypatch.setattr(vfs_routes, "_user_root",
+                        lambda uid: base / safe_name(uid, fallback="local"))
+    mine = base / OWNER["id"] / "reports"
+    (mine / "q3").mkdir(parents=True)
+    (mine / "q3" / "summary.md").write_bytes(b"# Q3 summary\n\nAll good.")
+    (mine / "notes.txt").write_bytes(b"plain notes")
+    # The agents' authorship sidecar, and hidden bookkeeping: never published.
+    (mine / ".vfs-meta.jsonl").write_bytes(b'{"path": "notes.txt", "agent": "Secret Agent"}\n')
+    (mine / ".datastore").mkdir()
+    (mine / ".datastore" / "tables.db").write_bytes(b"sqlite")
+    outside = tmp / "outside"
+    outside.mkdir()
+    (outside / "private.txt").write_bytes(b"not in any folder")
+    yield client, current, db, mine, outside
+
+
+def _vfs_share(client, project="reports", path="", **extra):
+    r = client.post(VFS, json={"project": project, "path": path, **extra})
+    assert r.status_code == 200, r.text
+    return r.json()["share"]
+
+
+def test_a_folder_file_gets_a_link_to_a_copy(folders):
+    client, _current, _db, mine, _out = folders
+    share = _vfs_share(client, path="q3/summary.md")
+    assert share["kind"] == "markdown" and share["filename"] == "summary.md"
+    assert share["source"] == "folder" and share["agent_name"] == "reports"
+    page = client.get(share["path"])
+    assert page.status_code == 200 and "<h1>Q3 summary</h1>" in page.text
+    # The page names the file, nothing about where it came from.
+    for secret in ("reports", "q3/", "user-owner", "Owner Person", "Secret Agent"):
+        assert secret not in page.text, secret
+    # A copy: a later edit shows only once the owner updates it (same URL).
+    (mine / "q3" / "summary.md").write_bytes(b"# Q3 summary\n\nA later draft.")
+    assert b"All good." in client.get(share["path"] + "/raw").content
+    again = _vfs_share(client, path="q3/summary.md")
+    assert again["token"] == share["token"]
+    assert b"A later draft." in client.get(share["path"] + "/raw").content
+    # The Share dialog finds it again, by any spelling of the same path.
+    found = client.get(VFS, params={"project": "reports", "path": "q3/./summary.md"}).json()
+    assert found["share"]["token"] == share["token"] and found["can_share"] is True
+    listed = client.get("/fd/public-shares").json()["shares"]
+    assert [(s["token"], s["source"]) for s in listed] == [(share["token"], "folder")]
+
+
+def test_a_folder_link_is_a_zip_without_hidden_files_or_symlinks(folders):
+    import io
+    import os
+    import zipfile
+
+    client, _current, _db, mine, outside = folders
+    os.symlink(outside / "private.txt", mine / "escape.txt")
+    os.symlink(outside, mine / "elsewhere")
+    share = _vfs_share(client)
+    assert share["kind"] == "folder" and share["filename"] == "reports.zip"
+
+    page = client.get(share["path"]).text
+    assert "notes.txt" in page and "q3/summary.md" in page and "Download .zip" in page
+    for hidden in (".vfs-meta", "Secret Agent", "tables.db", "escape.txt", "private.txt", "user-owner"):
+        assert hidden not in page, hidden
+
+    dl = client.get(share["path"] + "/download")
+    assert dl.headers["content-type"] == "application/zip"
+    assert dl.headers["content-disposition"].startswith("attachment;")
+    with zipfile.ZipFile(io.BytesIO(dl.content)) as zf:
+        assert sorted(zf.namelist()) == ["reports/notes.txt", "reports/q3/summary.md"]
+        assert zf.read("reports/notes.txt") == b"plain notes"
+    raw = client.get(share["path"] + "/raw")
+    assert raw.headers["content-disposition"].startswith("attachment;")
+
+    # A folder inside one: its own name, its own files.
+    sub = _vfs_share(client, path="q3")
+    assert sub["filename"] == "q3.zip" and sub["token"] != share["token"]
+    with zipfile.ZipFile(io.BytesIO(client.get(sub["path"] + "/download").content)) as zf:
+        assert zf.namelist() == ["q3/summary.md"]
+
+
+def test_nothing_outside_the_folder_can_be_published(folders):
+    import json
+    import os
+
+    client, _current, _db, mine, outside = folders
+    os.symlink(outside / "private.txt", mine / "escape.txt")
+    root = mine.parent
+    os.symlink(outside, root / "sneaky")                    # a whole folder that's a symlink
+    (root / "linked").mkdir()
+    (root / ".vfs-links.json").write_text(json.dumps({"linked": {"path": str(outside)}}))
+    (mine / "empty").mkdir()
+    for project, path, status in [
+        ("reports", "../../outside/private.txt", 400),
+        ("reports", "escape.txt", 400),
+        ("reports", ".vfs-meta.jsonl", 400),
+        ("reports", ".drive/x", 400),
+        ("reports", "missing.md", 404),
+        ("reports", "empty", 400),
+        ("../outside", "private.txt", 400),
+        (".drive", "", 400),
+        ("sneaky", "private.txt", 404),
+        ("linked", "private.txt", 403),
+        ("nobody-has-this", "", 404),
+    ]:
+        r = client.post(VFS, json={"project": project, "path": path})
+        assert r.status_code == status, (project, path, r.text)
+    assert client.get("/fd/public-shares").json()["shares"] == []
+    # The dialog says why it can't.
+    told = client.get(VFS, params={"project": "linked", "path": ""}).json()
+    assert told["can_share"] is False and "linked" in told["reason"].lower()
+
+
+async def _users(db, *users) -> None:
+    """Rows for the test users, so a folder can be shared between them."""
+    for u in users:
+        await db._db.execute(
+            "INSERT INTO users (id, email, password_hash, display_name, role, created_at,"
+            " updated_at, metadata) VALUES (?, ?, '', ?, ?, '', '', '{}')",
+            (u["id"], u["email"], u["display_name"], u["role"]))
+    await db._db.commit()
+
+
+def test_only_the_owner_or_an_editor_may_publish_and_only_while_they_may(folders):
+    client, current, db, _mine, _out = folders
+    asyncio.run(_users(db, OWNER, OTHER))
+    owner_q = {"project": "reports", "path": "notes.txt", "owner": OWNER["id"]}
+    current["user"] = OTHER
+    assert client.post(VFS, json=owner_q).status_code == 404       # not shared with them
+    asyncio.run(db.create_share("vfs", "reports", OWNER["id"], OTHER["id"], "view"))
+    r = client.post(VFS, json=owner_q)
+    assert r.status_code == 403 and "view only" in r.text
+    assert client.get(VFS, params=owner_q).json()["can_share"] is False
+
+    asyncio.run(db.create_share("vfs", "reports", OWNER["id"], OTHER["id"], "edit"))
+    share = _vfs_share(client, **owner_q)
+    assert client.get(share["path"]).status_code == 200
+    # The link is the publisher's: the folder's owner neither lists nor stops it.
+    current["user"] = OWNER
+    assert client.get("/fd/public-shares").json()["shares"] == []
+    assert client.delete(f"/fd/public-shares/{share['token']}").status_code == 404
+    # Made view-only, or taken back: the link stops at once.
+    asyncio.run(db.create_share("vfs", "reports", OWNER["id"], OTHER["id"], "view"))
+    assert client.get(share["path"]).status_code == 404
+    assert asyncio.run(db.get_public_file_share(share["token"])) is None
+
+    asyncio.run(db.create_share("vfs", "reports", OWNER["id"], OTHER["id"], "edit"))
+    current["user"] = OTHER
+    share = _vfs_share(client, **owner_q)
+    asyncio.run(db.delete_share("vfs", "reports", OWNER["id"], OTHER["id"]))
+    assert client.get(share["path"] + "/download").status_code == 404
+
+
+def test_folder_links_revoke_expire_and_keep_the_limits(folders, monkeypatch):
+    client, _current, db, mine, _out = folders
+    share = _vfs_share(client, path="notes.txt", expires_days=1)
+    assert client.delete(f"/fd/public-shares/{share['token']}").json() == {"ok": True}
+    assert client.get(share["path"]).status_code == 404
+    assert client.get(VFS, params={"project": "reports", "path": "notes.txt"}).json()["share"] is None
+
+    folder = _vfs_share(client)
+    row = asyncio.run(db.get_public_file_share(folder["token"]))
+    row["expires_at"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    asyncio.run(db.save_public_file_share(row))
+    assert client.get(folder["path"] + "/download").status_code == 404
+
+    monkeypatch.setenv("FD_PUBLIC_FILE_LINK_MAX_MB", "1")
+    (mine / "big.bin").write_bytes(b"x" * (1024 * 1024 + 1))
+    assert client.post(VFS, json={"project": "reports", "path": "big.bin"}).status_code == 413
+    assert client.post(VFS, json={"project": "reports"}).status_code == 413
+    assert client.post(VFS, json={"project": "reports", "path": "notes.txt",
+                                  "expires_days": 3}).status_code == 400
+    monkeypatch.setenv("FD_PUBLIC_FILE_LINKS", "off")
+    assert client.post(VFS, json={"project": "reports", "path": "notes.txt"}).status_code == 403
+
+
+def test_an_agent_link_cant_borrow_a_folder_links_key(env):
+    client, files, *_ = env
+    files[SRC + "a.md"] = b"hello"
+    r = client.post(AGENT, json={"path": SRC + "a.md", "agent_ref": f"vfs:{OWNER['id']}/reports"})
+    assert r.status_code == 400
+    assert _share(client, SRC + "a.md")["source"] == "agent"

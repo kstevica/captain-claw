@@ -46,7 +46,7 @@ import type { AgentEndpoint, AgentFile } from '../../services/fileTransfer'
 import {
   formatSize, getDeckUrl, getFileTypeGroup, isEditable, isViewable, listAgentFiles, processEndpoint,
 } from '../../services/fileTransfer'
-import { usePublicLinksEnabled } from '../../services/publicLinks'
+import { usePublicLinksEnabled, type FolderTarget } from '../../services/publicLinks'
 import { isMemberCreated, type Creator } from '../../utils/sharedWorkspace'
 import { fmtRelative, fmtWhen } from '../../services/schedulerApi'
 import {
@@ -78,9 +78,10 @@ import { isUntrustedFile } from '../../utils/untrustedContent'
 // looks for new files in the background; the list fills in as they're read.
 //
 // The person's own shared folders (vfs:<folder>/) are here beside the
-// agents, read the same way. A folder's file is edited through the folder
-// (no agent stands behind it), and what only an agent does — present a page
-// as a deck, make a public link — isn't offered for it.
+// agents, read the same way. A folder's file is edited and given a public
+// link through the folder (no agent stands behind it) — and so is the whole
+// folder, from the list of its files — while what only an agent does,
+// present a page as a deck, isn't offered for it.
 //
 // The pictures the browser tool saves while it works are kept apart: they
 // aren't in the list, its counts or its search, but in their own section,
@@ -309,9 +310,9 @@ export function FileLibrary({ phone = false, initialAgent, initialFile, onClose,
   const [selected, setSelected] = useState<LibraryItem | null>(null)
   const [viewing, setViewing] = useState<LibraryItem | null>(null)
   // Edit and Public link go through the file's agent, captured when tapped;
-  // a shared folder's file is edited through its folder (no agent).
+  // a shared folder's file (or the folder) through its folder (no agent).
   const [editing, setEditing] = useState<{ item: LibraryItem; agent: AgentEndpoint | null } | null>(null)
-  const [linking, setLinking] = useState<{ item: LibraryItem; agent: AgentEndpoint } | null>(null)
+  const [linking, setLinking] = useState<{ item: LibraryItem; agent: AgentEndpoint } | { target: FolderTarget } | null>(null)
   const [sharing, setSharing] = useState<LibraryItem | null>(null)
   const [anonymizing, setAnonymizing] = useState<LibraryItem | null>(null)
   const [filtersOpen, setFiltersOpen] = useState(false)
@@ -470,6 +471,13 @@ export function FileLibrary({ phone = false, initialAgent, initialFile, onClose,
   // One agent's files, while it runs (and is up): the way to everything it keeps.
   const agentRunning = useProcessStore((s) => !!agent && s.processes.some((p) => p.slug === agent && p.status === 'running'))
   const openLive = onOpenLive && agent && agentRunning && (liveReady?.(agent) ?? true) ? () => onOpenLive(agent) : undefined
+  // Filtered to one of the person's shared folders: a public link to all of it.
+  const publicLinks = usePublicLinksEnabled()
+  const folderLink = publicLinks && !shots && isFolderSourceId(agent) ? () => {
+    const folder = agent.slice(4)
+    const label = facets?.folders?.find((f) => f.id === agent)?.label || folder
+    setLinking({ target: { ref: { project: folder, owner: '' }, path: '', name: label, size: 0, isDir: true } })
+  } : undefined
   const viewable = items.filter((i) => isViewable(toAgentFile(i)) && getFileTypeGroup(toAgentFile(i)) !== 'pdf')
   const viewIdx = viewing ? viewable.findIndex((i) => i.id === viewing.id) : -1
   const creatorOf = useFileCreators(items)
@@ -566,6 +574,7 @@ export function FileLibrary({ phone = false, initialAgent, initialFile, onClose,
       onClear={clearFilters}
       onRetry={() => load()}
       onLive={openLive}
+      onFolderLink={folderLink}
     />
   )
 
@@ -585,7 +594,9 @@ export function FileLibrary({ phone = false, initialAgent, initialFile, onClose,
       onOutOfLibrary={() => { setSelected(null); void load(true) }}
       onDownload={() => download(selected)}
       onShare={() => setSharing(selected)}
-      onPublicLink={(a) => setLinking({ item: selected, agent: a })}
+      onPublicLink={(a) => setLinking(a ? { item: selected, agent: a } : {
+        target: { ref: folderRef(selected), path: selected.rel_path, name: selected.filename, size: selected.size, isDir: false },
+      })}
       onResummarize={() => resummarize(selected)}
       onAnonymize={() => setAnonymizing(selected)}
       onTag={(t) => setQuery(t)}
@@ -639,13 +650,15 @@ export function FileLibrary({ phone = false, initialAgent, initialFile, onClose,
           onDone={() => load(true)}
         />
       )}
-      {linking && (
+      {linking && ('target' in linking ? (
+        <PublicLinkDialog target={linking.target} onClose={() => setLinking(null)} />
+      ) : (
         <PublicLinkDialog
           agent={linking.agent}
           file={toAgentFile(linking.item, creatorOf(linking.item))}
           onClose={() => setLinking(null)}
         />
-      )}
+      ))}
       {/* Phone: hand the file itself to the share sheet (Messages, Mail…). */}
       {sharing && (
         <FileActionSheet
@@ -791,8 +804,21 @@ function LiveLink({ onClick }: { onClick: () => void }) {
   )
 }
 
+/** A public link to the shared folder the list is filtered to. */
+function FolderLinkButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      onClick={onClick}
+      title="Share the whole folder — anyone with the link can download it as a .zip"
+      className="flex shrink-0 items-center gap-1 text-[11px] font-medium text-violet-600 hover:underline dark:text-violet-400"
+    >
+      <Globe className="h-3.5 w-3.5" />Public link to the folder
+    </button>
+  )
+}
+
 function ResultList({
-  items, total, state, loading, error, filtered, agentOnly, folderOnly, shots, terms, selectedId, loadingMore, creatorOf, onSelect, onMore, onClear, onRetry, onLive,
+  items, total, state, loading, error, filtered, agentOnly, folderOnly, shots, terms, selectedId, loadingMore, creatorOf, onSelect, onMore, onClear, onRetry, onLive, onFolderLink,
 }: {
   items: LibraryItem[]; total: number; state: LibraryState | null; loading: boolean; error: string
   /** Only one agent's or shared folder's files (`folderOnly`: a folder's). */
@@ -804,6 +830,8 @@ function ResultList({
   onSelect: (i: LibraryItem) => void; onMore: () => void; onClear: () => void; onRetry: () => void
   /** The agent filtered to, live (it runs, in the kiosk). */
   onLive?: () => void
+  /** The shared folder filtered to: a public link to all of it. */
+  onFolderLink?: () => void
 }) {
   if (loading && items.length === 0) {
     return <div className="flex h-full justify-center pt-16 text-zinc-500"><Loader2 className="h-5 w-5 animate-spin" /></div>
@@ -871,6 +899,7 @@ function ResultList({
           </button>
         )}
         {onLive && <div className="mt-3"><LiveLink onClick={onLive} /></div>}
+        {onFolderLink && !filtered && <div className="mt-3"><FolderLinkButton onClick={onFolderLink} /></div>}
       </div>
     )
   }
@@ -880,7 +909,10 @@ function ResultList({
         <span className="min-w-0 truncate">
           {total} {shots ? 'screenshot' : 'file'}{total === 1 ? '' : 's'}{terms.length ? <> for “{terms.join(' ')}”</> : null}
         </span>
-        {onLive && <LiveLink onClick={onLive} />}
+        <span className="flex shrink-0 items-center gap-3">
+          {onFolderLink && <FolderLinkButton onClick={onFolderLink} />}
+          {onLive && <LiveLink onClick={onLive} />}
+        </span>
       </div>
       <ul className="flex flex-col gap-1.5">
         {items.map((i) => (
@@ -988,7 +1020,8 @@ function FileDetail({
   viewerOpen: boolean
   /** Edit through the running agent — or, for a shared folder's file, through the folder (null). */
   onClose: () => void; onOpen: () => void; onEdit: (agent: AgentEndpoint | null) => void
-  onDownload: () => void; onShare: () => void; onPublicLink: (agent: AgentEndpoint) => void
+  /** Through the running agent — or, for a shared folder's file, through the folder (null). */
+  onDownload: () => void; onShare: () => void; onPublicLink: (agent: AgentEndpoint | null) => void
   onResummarize: () => Promise<void>; onAnonymize: () => void; onTag: (t: string) => void; onAgent: () => void
   onOpenAgent?: () => void
   /** A shared folder's file, shown where it is in Shared folders. */
@@ -998,11 +1031,11 @@ function FileDetail({
 }) {
   const notify = useNotificationStore((s) => s.add)
   const [busy, setBusy] = useState(false)
-  // A shared folder's file has no agent behind it: edited through the folder,
-  // never presented or linked through an agent.
+  // A shared folder's file has no agent behind it: edited and linked through
+  // the folder, never presented through an agent.
   const inFolder = isFolderItem(item)
   const agent = useRunningAgent(inFolder ? '' : item.agent_slug)
-  const publicLinks = usePublicLinksEnabled() && !inFolder
+  const publicLinks = usePublicLinksEnabled()
   const file = toAgentFile(item, creator)
   const canView = isViewable(file)
   // What the Files panel offers on a phone: no editing, no decks.
@@ -1011,7 +1044,7 @@ function FileDetail({
   const canDeck = !phone && !inFolder && getFileTypeGroup(file) === 'html' && !isMemberCreated(creator)
   const offTitle = `Start ${item.agent_name} first — this goes through the agent`
   // Said under the buttons too: a phone has no hover for their titles.
-  const viaAgent = [canEdit && !inFolder && 'edit', canDeck && 'present', publicLinks && 'make a public link']
+  const viaAgent = [canEdit && !inFolder && 'edit', canDeck && 'present', publicLinks && !inFolder && 'make a public link']
     .filter((a): a is string => !!a)
   const offNote = viaAgent.length > 1
     ? `${viaAgent.slice(0, -1).join(', ')} or ${viaAgent[viaAgent.length - 1]}`
@@ -1179,11 +1212,15 @@ function FileDetail({
         {phone && canShareFiles && (
           <button onClick={onShare} className={btn}><Share2 className="h-4 w-4" />Share</button>
         )}
-        {publicLinks && (
+        {publicLinks && (inFolder ? (
+          <button onClick={() => onPublicLink(null)} className={btn} title="Share — public link">
+            <Globe className="h-4 w-4" />Public link
+          </button>
+        ) : (
           <button onClick={() => agent && onPublicLink(agent)} disabled={!agent} className={btn} title={agent ? 'Share — public link' : offTitle}>
             <Globe className="h-4 w-4" />Public link
           </button>
-        )}
+        ))}
         {onOpenAgent && (
           <button onClick={onOpenAgent} className={btn} title={`Chat with ${item.agent_name}`}>
             <MessageSquare className="h-4 w-4" />Agent chat
