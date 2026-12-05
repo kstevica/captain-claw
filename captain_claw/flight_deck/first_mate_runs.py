@@ -440,9 +440,13 @@ class BatRunner:
                   "note": "" if s.get("status") in ("done", "skipped")
                   else bat_routes.read_progress(b, s["step_key"], PROGRESS_NOTE_MAX)}
                  for s in await store.list_steps(child_id)]
+        from captain_claw.flight_deck import bat_messages
+        messages = [{k: m.get(k) for k in ("id", "ts", "text", "files", "told")}
+                    for m in await bat_messages.for_run(child_id)]  # the owner's, while it went
         return {"status": b["status"], "steps": steps, "events": events,
                 "next": (events[-1]["i"] + 1) if events else max(int(since), start),
-                "workers": _workers(worker_prefix(child_id)), "files": bat_routes._project_of(b)}
+                "workers": _workers(worker_prefix(child_id)), "files": bat_routes._project_of(b),
+                "messages": messages}
 
 
 PROGRESS_EVENTS = 300
@@ -723,6 +727,48 @@ async def why_not_continue(run: dict[str, Any]) -> str:
         return await check(run["child_id"])
     except FirstMateError as exc:
         return str(exc)
+
+
+# ── the owner's messages to a run ──────────────────────────────────────
+
+async def why_not_message(run: dict[str, Any]) -> str:
+    """Why a run won't take a message from its owner, or "" when it will: one that
+    is going, or stopped and can go on (it reads them when it does)."""
+    if run["runner"] not in fms.BAT_RUNNERS:
+        return "only a Bat run takes messages"
+    if not run.get("child_id"):
+        return "it hasn't started yet: send it once it has"
+    if run["status"] in fms.ACTIVE_RUN:
+        return ""
+    if await why_not_continue(run):
+        return "it has finished: a message goes to a run that is going, or stopped and can go on"
+    return ""
+
+
+async def send_message(run_id: str, owner_id: str, uploader: str, text: str,
+                       ids: list[str] | None = None) -> dict[str, Any]:
+    """The owner's message to one of their runs: words, staged uploads (``ids``,
+    which go into its ``extra/`` folder), or both. The step working now gets it
+    at once, every step after it in its prompt (:mod:`bat_messages`). Returns the
+    message, with ``told``: the steps that got it mid-turn."""
+    from captain_claw.flight_deck import bat_messages
+    from captain_claw.flight_deck import first_mate_data as fm_data
+    store = fms.get_store()
+    run = store.get_run(run_id)
+    if run is None or run["owner_id"] != fms.norm_user(owner_id):
+        raise FirstMateError("no such run")
+    why = await why_not_message(run)
+    if why:
+        raise FirstMateError(why)
+    bat = await BatRunner._store().get_run(run["child_id"])
+    if bat is None:
+        raise FirstMateError("its Bat run is gone")
+    try:
+        await bat_messages.check(bat["id"], text, bool(ids))  # refused here, no file has moved
+        names = await asyncio.to_thread(fm_data.add_to_run, uploader, run, ids) if ids else []
+        return await bat_messages.send(bat, text, names)
+    except bat_messages.MessageError as exc:
+        raise FirstMateError(str(exc)) from None
 
 
 async def continue_run(run_id: str, owner_id: str) -> dict[str, Any]:

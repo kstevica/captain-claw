@@ -1070,6 +1070,29 @@ async def run_progress(run_id: str, since: int = 0, user: dict = Depends(allowed
         raise _err(exc) from None
 
 
+MESSAGE_KEYS = ("text", "ids")
+
+
+@router.post("/fd/first-mate/runs/{run_id}/messages", status_code=201)
+async def send_run_message(run_id: str, body: Any = Body(default={}), user: dict = Depends(allowed_user)):
+    """A message from the owner to a run that is going (or stopped and can go on):
+    ``text``, staged uploads in ``ids`` (they go into its folder's ``extra/``), or
+    both. The step working now gets it at once; every step after it does too."""
+    body = _object(body)
+    _only(body, MESSAGE_KEYS)
+    text = body.get("text", "")
+    ids = body.get("ids") or []
+    if not isinstance(text, str):
+        raise HTTPException(400, "text must be a string")
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise HTTPException(400, "ids must be a list of staged upload ids")
+    try:
+        message = await runs.send_message(run_id, _uid(user), _raw_uid(user), text, ids)
+    except FirstMateError as exc:
+        raise _err(exc) from None
+    return {"message": message}
+
+
 @router.post("/fd/first-mate/runs/{run_id}/stop")
 async def stop_run(run_id: str, user: dict = Depends(allowed_user)):
     try:

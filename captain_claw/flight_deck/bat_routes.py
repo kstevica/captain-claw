@@ -50,7 +50,7 @@ from pydantic import BaseModel, Field
 from captain_claw import mail_authority
 from captain_claw.flight_deck.auth import get_current_user
 
-from captain_claw.flight_deck import bat_loop, bat_nested, human_ask
+from captain_claw.flight_deck import bat_loop, bat_messages, bat_nested, human_ask
 from captain_claw.flight_deck.bat_judge import Check, evaluate as _judge_evaluate
 from captain_claw.flight_deck.bat_store import RUNNING_STATES
 
@@ -724,7 +724,8 @@ def _factory_run(run: dict) -> bool:
     return bool((run.get("config") or {}).get("factory_id"))
 
 
-def _build_step_prompt(run: dict, step: dict, prior: list[dict], human_input: str = "") -> str:
+def _build_step_prompt(run: dict, step: dict, prior: list[dict], human_input: str = "",
+                       messages: list[dict] | None = None) -> str:
     factory = _factory_run(run)
     lines = [_FACTORY_STEP_SYSTEM if factory else _STEP_SYSTEM, f"\n# Goal\n{run.get('task', '')}",
              f"\n# Your step\n{step.get('title') or step.get('step_key')}"]
@@ -765,6 +766,9 @@ def _build_step_prompt(run: dict, step: dict, prior: list[dict], human_input: st
         lines.append("\n# What earlier steps produced (context)")
         for s in done:
             lines.append(f"\n## {s.get('title') or s.get('step_key')}\n{(s.get('output') or '')[:2000]}")
+    said = bat_messages.section(run, messages or [])
+    if said:
+        lines.append(said)
     if human_input:
         lines.append(f"\n# The human just provided this (use it to continue)\n{human_input}")
     if (run.get("config") or {}).get("account_allowed"):
@@ -801,8 +805,8 @@ _VOTE_SYSTEM = (
 )
 
 
-def _vote_prompt(lens: str, task: str, deliverable: str) -> str:
-    return (f"Judge through this lens: {lens}\n\n# Task\n{task[:2000]}\n\n"
+def _vote_prompt(lens: str, task: str, deliverable: str, owner: str = "") -> str:
+    return (f"Judge through this lens: {lens}\n\n# Task\n{task[:2000]}{owner}\n\n"
             f"# Delivered result\n{deliverable[:16000]}\n\n"
             f"Is the task genuinely and fully done?")
 
@@ -1718,6 +1722,7 @@ async def _plan_steps(run: dict) -> list[dict]:
                 for i, s in enumerate(explicit) if str(s).strip()][:12]
     archetype_mode = (cfg.get("worker_mode") or "plain") == "archetype"
     why = "no model is set up to plan with"
+    said = bat_messages.section(run, await bat_messages.for_run(run.get("id", "")))
     try:
         from captain_claw.flight_deck.basna_routes import _load_owner_tiers, _provider_call
         from captain_claw.flight_deck.auth import get_db
@@ -1743,7 +1748,7 @@ async def _plan_steps(run: dict) -> list[dict]:
                         'A step that needs none gets "after": []. Steps that don\'t need each other run at the '
                         "same time, so say so wherever order doesn't matter, and keep such steps to separate "
                         "files. No prose." + workers_note(tiers, run))),
-                    Message(role="user", content=run.get("task", "") + extra_section(run)),
+                    Message(role="user", content=run.get("task", "") + extra_section(run) + said),
                 ], temperature=0.2, max_tokens=mt)
             except Exception as e:  # noqa: BLE001 — asked again, then the fallback
                 why = f"{type(e).__name__}: {str(e)[:160]}"
@@ -1793,7 +1798,8 @@ async def _plan_with_archetypes(run: dict, db, creds: dict) -> list[dict]:
             "\"after\": [<1-based numbers of the earlier steps it needs>]}, max 12, no prose. A step that "
             "needs none gets \"after\": []; steps that don't need each other run at the same time, so keep "
             "those to separate files." + workers_note(tiers, run) + "\n\n## Agent catalog\n" + catalog)),
-        Message(role="user", content=run.get("task", "") + extra_section(run)),
+        Message(role="user", content=run.get("task", "") + extra_section(run)
+                + bat_messages.section(run, await bat_messages.for_run(run.get("id", "")))),
     ], temperature=0.2, max_tokens=mt)
     steps, arch_map = _parse_archetype_plan(resp.content or "", valid)
     if not steps:
@@ -1868,6 +1874,7 @@ async def _bat_attempt(run: dict, step: dict) -> dict:
     await _label_worker(slug, run, key)  # whose it is (agent_family)
     store = bat_loop.get_store()
     bat_nested.worker_started(sid, key, port=port, slug=slug)
+    bat_messages.worker_up(sid, key, port, auth)  # the owner's messages reach it mid-turn
     worker_model = (tiers.get(tier) or {}).get("model", "") if tiers else ""
     # What this turn has spent so far: the agent reports it after every model call,
     # so the budget watch sees a long turn while it's happening.
@@ -1905,7 +1912,8 @@ async def _bat_attempt(run: dict, step: dict) -> dict:
         # lives only in memory (consumed once), a non-secret was stashed in config.
         human_input = _SECRET_ANSWERS.pop((sid, key), "") or \
             ((run.get("config") or {}).get("answers") or {}).get(key, "")
-        prompt = _build_step_prompt(run, step, prior, human_input=human_input)
+        prompt = _build_step_prompt(run, step, prior, human_input=human_input,
+                                    messages=await bat_messages.for_run(sid))
         # Mail-write / organize grants come only from the owner's approval of
         # THIS run's plan (see _bat_automation).
         automation = _bat_automation(run)
@@ -1945,6 +1953,7 @@ async def _bat_attempt(run: dict, step: dict) -> dict:
         _RUN_USAGE.pop(usage_key, None)
         _run_sid.reset(token)
         bat_nested.worker_ended(sid, key, port=port, slug=slug)
+        bat_messages.worker_down(sid, key, port)
         _teardown([slug])
 
 
@@ -2052,6 +2061,7 @@ async def _bat_judge(run: dict, steps: list[dict]) -> dict:
         rules = ("## Acceptance rules: every one must hold\n" + "\n".join(f"- {r['text']}" for r in open_rules)
                  if open_rules else "")
         to_judge = deliverable or ("" if _NO_FILES in evidence else evidence)
+        owner_said = bat_messages.judge_note(run, await bat_messages.for_run(sid))
         if creds and to_judge.strip():
             lenses = ["correctness and completeness",
                       "whether it ACTUALLY did the task vs merely described it",
@@ -2063,7 +2073,7 @@ async def _bat_judge(run: dict, steps: list[dict]) -> dict:
                 prov, mt = think_call(creds, temperature=0.0)
                 resp = await prov.complete(messages=[
                     Message(role="system", content=_VOTE_SYSTEM),
-                    Message(role="user", content=_vote_prompt(lens, task, shown)),
+                    Message(role="user", content=_vote_prompt(lens, task, shown, owner_said)),
                 ], temperature=0.0, max_tokens=mt)
                 return _parse_vote(resp.content or "")
 
@@ -2185,6 +2195,7 @@ async def _bat_replan(run: dict, steps: list[dict], verdict: dict, round_no: int
 
     findings = _findings(verdict)
     stands = await _standing_block(run)
+    said = bat_messages.section(run, await bat_messages.for_run(run.get("id", "")))
     split = any(s.get("status") == "failed" and bat_loop.size_failure(s.get("error")) for s in steps)
     limit = _MAX_SPLIT_STEPS if split else _MAX_FIX_STEPS
     plan: list[dict] = []
@@ -2200,6 +2211,7 @@ async def _bat_replan(run: dict, steps: list[dict], verdict: dict, round_no: int
                 resp = await prov.complete(messages=[
                     Message(role="system", content=_replan_system(limit) + workers_note(tiers, run)),
                     Message(role="user", content=(f"# Goal\n{str(run.get('task', ''))[:4000]}\n\n"
+                                                  + (f"{said.strip()}\n\n" if said else "")
                                                   + (f"{stands}\n\n" if stands else "")
                                                   + f"# The work so far\n{so_far[-10000:]}\n\n"
                                                   f"# What the check found\n{findings}")),
