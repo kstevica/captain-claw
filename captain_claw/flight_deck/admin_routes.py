@@ -9,7 +9,7 @@ import os
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from captain_claw.flight_deck.auth import get_current_user, get_db, hash_password
+from captain_claw.flight_deck.auth import get_current_user, get_db, hash_password_async
 from captain_claw.flight_deck.rate_limiter import (
     PLAN_LIMITS, PLAN_FIELDS, canonical_plan, update_plan_limits, get_plan_limits_json,
 )
@@ -108,7 +108,7 @@ async def create_user(body: CreateUserRequest, admin: dict = Depends(require_adm
     if body.must_change_password:
         meta[MUST_CHANGE_PASSWORD] = True
     user = await db.create_user(
-        email=email, password_hash=hash_password(body.password),
+        email=email, password_hash=await hash_password_async(body.password),
         display_name=display, role=body.role, metadata=meta,
     )
     return {
@@ -151,7 +151,7 @@ async def update_user(
     if body.password:
         if len(body.password) < 6:
             raise HTTPException(400, "Password must be at least 6 characters")
-        updates["password_hash"] = hash_password(body.password)
+        updates["password_hash"] = await hash_password_async(body.password)
 
     # Plan & limit overrides go into metadata
     meta = {}

@@ -324,7 +324,7 @@ async def authorize_post(request: Request):
     ok = False
     if user and user.get("password_hash"):
         try:
-            ok = A.verify_password(password, user["password_hash"])
+            ok = await A.verify_password_async(password, user["password_hash"])
         except Exception:
             ok = False
     if not user or not ok:

@@ -29,9 +29,9 @@ from captain_claw.flight_deck.auth import (
     create_refresh_token,
     get_current_user,
     get_db,
-    hash_password,
+    hash_password_async,
     hash_token,
-    verify_password,
+    verify_password_async,
 )
 from captain_claw.flight_deck.rate_limiter import _SlidingWindow
 
@@ -161,7 +161,7 @@ async def register(body: RegisterRequest, response: Response):
                   else "Registration is closed. Ask an administrator to create your account.")
         raise HTTPException(status_code=403, detail=detail)
 
-    pw_hash = hash_password(body.password)
+    pw_hash = await hash_password_async(body.password)
     display = body.display_name or body.email.split("@")[0]
 
     role = "admin" if user_count == 0 else "user"
@@ -280,7 +280,7 @@ async def join_waitlist(body: WaitlistRequest, request: Request):
 
     try:
         await db.create_waitlist_entry(
-            email=email, display_name=name, password_hash=hash_password(body.password),
+            email=email, display_name=name, password_hash=await hash_password_async(body.password),
             referrer_name=referrer_name, referrer_email=referrer_email, cohort=wl["cohort"],
         )
     except sqlite3.IntegrityError:  # the same email applied a moment ago
@@ -297,12 +297,12 @@ async def login(body: LoginRequest, response: Response):
         # An applicant signing in with the password they applied with learns
         # they're still waiting; anyone else gets the usual answer.
         entry = await db.get_pending_waitlist_entry(body.email)
-        if entry and entry.get("password_hash") and verify_password(body.password, entry["password_hash"]):
+        if entry and entry.get("password_hash") and await verify_password_async(body.password, entry["password_hash"]):
             raise HTTPException(
                 status_code=403,
                 detail="Your waitlist application is still waiting for an administrator's approval.",
             )
-    if not user or not verify_password(body.password, user["password_hash"]):
+    if not user or not await verify_password_async(body.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
     return await _issue_session(db, user, response)
@@ -430,7 +430,7 @@ async def update_me(body: UpdateProfileRequest, request: Request,
             raise HTTPException(status_code=400, detail="Current password required")
         _rate_limit(_password_change_limiter, f"pw:{user['id']}", PASSWORD_CHANGE_LIMIT)
         full_user = await db.get_user_by_email(user["email"])
-        if not full_user or not verify_password(body.current_password, full_user["password_hash"]):
+        if not full_user or not await verify_password_async(body.current_password, full_user["password_hash"]):
             raise HTTPException(status_code=400, detail="Current password is incorrect")
         if len(body.password) < 6:
             raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
@@ -444,7 +444,7 @@ async def update_me(body: UpdateProfileRequest, request: Request,
                                     detail="Choose a new password, not the one you were given")
             meta.pop(MUST_CHANGE_PASSWORD, None)
             updates["metadata"] = json.dumps(meta)
-        updates["password_hash"] = hash_password(body.password)
+        updates["password_hash"] = await hash_password_async(body.password)
 
     if updates:
         await db.update_user(user["id"], **updates)

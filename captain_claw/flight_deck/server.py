@@ -1292,7 +1292,7 @@ async def _init_fd_db() -> FlightDeckDB:
         import secrets
 
         await db.ensure_local_user(
-            _auth._LOCAL_USER["id"], _auth.hash_password(secrets.token_urlsafe(32)),
+            _auth._LOCAL_USER["id"], await _auth.hash_password_async(secrets.token_urlsafe(32)),
         )
     # Prime the Typesense connection (Connections → Typesense) before any
     # request lands — an agent's proxied search may well be the first one.
