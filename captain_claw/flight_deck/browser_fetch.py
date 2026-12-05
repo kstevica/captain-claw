@@ -259,8 +259,9 @@ async def fetch_in_browser(owner: str, slug: str, body: FetchBody) -> dict:
     act = hands._Act(id="hf_" + secrets.token_hex(10), user_id=owner, slug=slug, agent_name=name,
                      action="fetch", conn=conn, future=asyncio.get_running_loop().create_future(),
                      content_limit=MAX_HTML_CHARS, job=waits.current(), page_wait_s=PAGE_WAIT_S)
-    site = hands.host_of(url)
-    hands.describe(act, f"Reading {site or 'a page'}", f"Read {site or 'a page'}", site)
+    site, page = hands.host_of(url), hands.page_of(url)
+    hands.describe(act, f"Reading {site or 'a page'}", f"Read {site or 'a page'}", site,
+                   says_doing=f"Reading {page or 'a page'}", says_did=f"Read {page or 'a page'}", page=page)
     hands._ACTS[act.id] = act
     msg: dict | None = None
 

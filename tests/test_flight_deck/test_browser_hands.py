@@ -68,7 +68,7 @@ async def deck(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(bh, "_CONNS", {})
     monkeypatch.setattr(bh, "_ACTS", {})
     monkeypatch.setattr(bh, "_RECENT", {})
-    monkeypatch.setattr(bh, "_LAST_SITE", {})
+    monkeypatch.setattr(bh, "_LAST_PAGE", {})
     from captain_claw.flight_deck import browser_waits
     monkeypatch.setattr(browser_waits, "_JOBS", {})
     monkeypatch.setattr(bh, "_MINTED", {})
@@ -646,3 +646,86 @@ def test_acts_are_said_in_plain_words_and_typed_text_is_never_repeated():
     assert bh.act_words("press_key", {"key": "Enter"})[0] == "Pressing a key"
     assert bh.act_words("something_new", {})[0] == "Doing something new"
     assert bh.host_of("nope") == "nope" and bh.host_of("") == "" and bh.host_of("back") == ""
+
+
+# The extension's answers, as hands.js / hands-page.js word them.
+_SAID = {
+    "navigate": 'Opened in tab 7: Home / X — https://x.com/home?s=20#top',
+    "find": '3 matches for "post button":\n- button "Post" [ref_9]\n- link "Post all" [ref_10]\n- button "Posts" [ref_11]',
+    "click": 'Clicked button "Post" [ref_9].\nNow at: Compose new post / X — https://x.com/compose/post',
+    "type": 'Typed 15 characters into textbox "Post text" [ref_12], replacing what was there.\n'
+            'textbox "Post text" now reads "my secret words".',
+    "form_input": 'textbox "Email" is now "alice@example.org".',
+    "press_key": "Pressed Enter.",
+    "hover": 'The pointer is on menuitem "More" [ref_3].',
+}
+
+
+async def test_the_log_says_each_act_in_full_and_never_what_is_typed(deck):
+    c, jwt = deck["client"], deck["jwt"]
+    pat = await deck["pat"]()
+
+    async def answer(act):
+        if act["action"] == "javascript":
+            return {"ok": False, "error": "SyntaxError: Unexpected token '}'\n    at <anonymous>:1:9"}
+        return {"ok": True, "content": _SAID.get(act["action"], f"did {act['action']}")}
+
+    async with FakeBrowser(deck["ws"], pat, answer=answer):
+        await _act(c, "navigate", {"url": "https://www.x.com/home?s=20"})
+        await _act(c, "find", {"query": "post button"})
+        await _act(c, "click", {"ref": "ref_9"})
+        await _act(c, "type", {"ref": "ref_12", "text": "my secret words"})
+        await _act(c, "form_input", {"ref": "ref_2", "value": "alice@example.org"})
+        await _act(c, "press_key", {"key": "Enter"})
+        await _act(c, "press_key", {"key": "h"})   # a letter may be part of a word: not said
+        await _act(c, "hover", {"ref": "ref_3"})
+        await _act(c, "javascript", {"code": "document.cookie"})
+        seen = (await c.get("/fd/browsers/activity", headers=jwt)).json()
+        newest = (await c.get("/fd/browsers/activity?recent=1", headers=jwt)).json()
+    rows = list(reversed(seen["recent"]))
+    assert [r["says"] for r in rows] == [
+        "Opened x.com/home",
+        "Looked for “post button” · 3 matches",
+        "Clicked button “Post”",
+        "Typed 15 characters into textbox “Post text”",
+        "Filled in textbox “Email”",
+        "Pressed Enter",
+        "Pressed a key",
+        "Pointed at menuitem “More”",
+        "Ran a script",
+    ]
+    # The page each was on: the address without its query, and its title, as the answers said.
+    assert (rows[0]["page"], rows[0]["title"]) == ("x.com/home", "Home / X")
+    assert (rows[1]["page"], rows[1]["title"]) == ("x.com/home", "Home / X")
+    assert (rows[2]["page"], rows[2]["title"]) == ("x.com/compose/post", "Compose new post / X")
+    assert rows[3]["page"] == "x.com/compose/post" and rows[3]["site"] == "x.com"
+    # Why it failed: the first line of the error.
+    assert rows[-1]["ok"] is False and rows[-1]["error"] == "SyntaxError: Unexpected token '}'"
+    assert all(r["ok"] for r in rows[:-1]) and all("error" not in r for r in rows[:-1])
+    assert all(isinstance(r["took_s"], float) for r in rows)
+    text = json.dumps(seen)
+    assert "secret" not in text and "alice@example.org" not in text and "cookie" not in text and "s=20" not in text
+    # The sidebar's row asks for the newest only.
+    assert [r["says"] for r in newest["recent"]] == ["Ran a script"]
+
+
+def test_an_act_is_said_in_full_from_what_the_agent_asked():
+    assert bh.act_says("navigate", {"url": "https://www.booking.com/hotel/hr/x.html?aid=1"}) == {
+        "says_doing": "Opening booking.com/hotel/hr/x.html", "says_did": "Opened booking.com/hotel/hr/x.html",
+        "page": "booking.com/hotel/hr/x.html"}
+    assert bh.act_says("find", {"query": "Sign in"})["says_did"] == "Looked for “Sign in”"
+    assert bh.act_says("scroll", {"scroll_direction": "up"})["says_doing"] == "Scrolling up"
+    assert bh.act_says("read", {"urls": ["https://a.org/x", "https://b.org/"]})["says_did"] == "Read 2 pages"
+    assert bh.act_says("upload_file", {"file": {"name": "cv.pdf", "data": "…"}})["says_did"] == "Attached cv.pdf"
+    assert bh.act_says("type", {"text": "hunter2"})["says_did"] == "Typed"
+    assert bh.act_says("javascript", {"code": "alert(1)"})["says_did"] == "Ran a script"
+    # Keys: by name, or a shortcut — never a letter that may be part of a word.
+    assert bh.keys_said("Enter") == "Enter" and bh.keys_said("Tab Tab Enter") == "Tab Tab Enter"
+    assert bh.keys_said("cmd+a") == "cmd+a" and bh.keys_said("ctrl+shift+ArrowLeft") == "ctrl+shift+ArrowLeft"
+    assert bh.keys_said("a") == "" and bh.keys_said("shift+a") == "" and bh.keys_said("h i") == ""
+    assert bh.keys_said("") == "" and bh.keys_said("cmd++") == ""
+    # An element: its role and name; a field's long name may be what's in it.
+    assert bh.element_said('button "Say \\"hi\\"" [ref_1].')[0] == "button “Say \"hi\"”"
+    assert bh.element_said('textbox "' + "x" * 41 + '" [ref_2]')[0] == "textbox"
+    assert bh.element_said("the point (3, 4)")[0] == ""
+    assert bh.page_of("https://www.x.com/") == "x.com" and bh.page_of("back") == ""

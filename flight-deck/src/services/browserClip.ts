@@ -233,8 +233,14 @@ export interface ChromeBrowserLive {
 export interface ChromeActNow {
   agent: string
   slug: string
+  /** Short, for the sidebar's row ("Clicking"). */
   doing: string
+  /** In full, for the dialog's log ("Looking for “Post”"). */
+  says: string
   site: string
+  /** The page its tab is on: host and path, never the query. */
+  page: string
+  title: string
   for_s: number
   browser: string
   /** A robot check is open in their Chrome, waiting for them. */
@@ -244,12 +250,20 @@ export interface ChromeActNow {
 export interface ChromeActDone {
   agent: string
   slug: string
+  /** Short ("Clicked"). */
   did: string
+  /** In full ("Clicked button “Post”", "Looked for “Post” · 3 matches"). */
+  says: string
   site: string
+  /** The page its tab was on: host and path, never the query. */
+  page: string
+  title: string
   at: string
   took_s: number
   ok: boolean
   browser: string
+  /** Why it didn't work (its first line). */
+  error?: string
   robot?: { site: string; outcome: string }
 }
 
@@ -267,4 +281,6 @@ export interface ChromeActivity {
   download: boolean
 }
 
-export const getChromeActivity = () => fdFetch<ChromeActivity>('/fd/browsers/activity')
+/** `recent`: how many finished acts to send — the sidebar's row needs the newest only. */
+export const getChromeActivity = (recent?: number) =>
+  fdFetch<ChromeActivity>(`/fd/browsers/activity${recent === undefined ? '' : `?recent=${recent}`}`)
