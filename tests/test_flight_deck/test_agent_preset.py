@@ -1806,6 +1806,32 @@ def test_a_csv_is_one_table_whatever_its_separator_and_encoding(tmp_path):
     assert ptables.count_tables(path) == 1
 
 
+def test_a_setups_table_room_counts_the_owners_tables_only(tmp_path):
+    # A shared agent's members' tables have their own budget: they never take
+    # the room a setup has, but their names stay taken.
+    import sqlite3
+    from captain_claw.flight_deck.data_library import datastore_file
+
+    agent = tmp_path / "agent"
+    db = datastore_file(agent)
+    db.parent.mkdir(parents=True)
+    with sqlite3.connect(db) as c:
+        c.execute("CREATE TABLE _ds_tables (name TEXT, created_by TEXT NOT NULL DEFAULT '')")
+        c.executemany("INSERT INTO _ds_tables VALUES (?, ?)",
+                      [("prices", ""), ("notes", "u-ana"), ("notes_2", "u-ben")])
+    assert ptables.existing_tables(agent) == {"prices", "notes", "notes_2"}
+    assert ptables.owner_tables(agent) == {"prices"}
+    # A store from before creators were recorded: every table is the owner's.
+    old = tmp_path / "old"
+    db = datastore_file(old)
+    db.parent.mkdir(parents=True)
+    with sqlite3.connect(db) as c:
+        c.execute("CREATE TABLE _ds_tables (name TEXT)")
+        c.executemany("INSERT INTO _ds_tables VALUES (?)", [("a",), ("b",)])
+    assert ptables.owner_tables(old) == {"a", "b"}
+    assert ptables.owner_tables(tmp_path / "none") == set()
+
+
 def test_table_names_come_from_the_document_and_sheet():
     assert ptables.table_name("Cjenik usluga – čišćenje & đon.xlsx", "Paketi") == "cjenik_usluga_ciscenje_djon_paketi"
     assert ptables.table_name("2026 prices.csv", None) == "t_2026_prices"

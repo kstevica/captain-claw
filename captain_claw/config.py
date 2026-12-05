@@ -1633,7 +1633,11 @@ class DatastoreConfig(BaseModel):
     path: str = "~/.captain-claw/datastore.db"
     inject_table_list: bool = True
     max_rows_per_table: int = 100_000
+    # The owner's tables. Shared-agent members' tables are private to each
+    # member and counted apart (max_member_tables, all members together; at
+    # most 10 per member), so members never use up the owner's room.
     max_tables: int = 50
+    max_member_tables: int = 1_000
     max_query_rows: int = 500
     max_export_rows: int = 50_000
     # Hard ceiling on the characters ONE query result may add to the context.

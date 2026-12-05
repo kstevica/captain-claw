@@ -559,18 +559,31 @@ async def test_a_member_creates_at_most_ten_tables(dm):
         await dm.create_table("bobs", COLS)       # per member
 
 
-async def test_the_owner_keeps_ten_table_slots(dm, monkeypatch):
-    monkeypatch.setattr(get_config().datastore, "max_tables", 12)
-    await dm.create_table("o1", COLS)
+async def test_members_tables_have_their_own_budget_apart_from_the_owners(dm, monkeypatch):
+    # Members' tables are private to each member, so they never take the
+    # owner's room, and all members together share max_member_tables.
+    monkeypatch.setattr(get_config().datastore, "max_tables", 3)
+    monkeypatch.setattr(get_config().datastore, "max_member_tables", 3)
     with _Bound(ANA):
         await dm.create_table("a1", COLS)
+        await dm.create_table("a2", COLS)
+    with _Bound(BOB):
+        await dm.create_table("b1", COLS)
         with pytest.raises(MemberDeniedError) as info:
-            await dm.create_table("a2", COLS)
+            await dm.create_table("b2", COLS)
     assert str(info.value) == DS_MEMBER_NO_ROOM
-    for i in range(2, 12):
-        await dm.create_table(f"o{i}", COLS)     # the owner fills the rest
+    for i in range(1, 4):
+        await dm.create_table(f"o{i}", COLS)     # the owner's three, untouched
     with pytest.raises(ValueError, match="Table limit"):
-        await dm.create_table("o13", COLS)
+        await dm.create_table("o4", COLS)
+    with _Bound(ANA), pytest.raises(MemberDeniedError) as info:
+        await dm.create_table("a3", COLS)
+    assert str(info.value) == DS_MEMBER_NO_ROOM
+    # Dropping one frees a member slot.
+    with _Bound(BOB):
+        await dm.drop_table("b1")
+    with _Bound(ANA):
+        await dm.create_table("a3", COLS)
 
 
 async def test_a_member_adds_at_most_ten_thousand_rows(dm, monkeypatch):

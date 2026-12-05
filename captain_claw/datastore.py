@@ -75,7 +75,6 @@ class MemberDeniedError(ProtectedError):
 
 SYSTEM_COLUMNS = ("_created_by", "_created_by_name")
 MEMBER_MAX_TABLES = 10
-MEMBER_TABLE_HEADROOM = 10
 MEMBER_MAX_ROWS = 10_000
 MEMBER_NAME_MAX = 120
 MEMBER_ROW_HEADROOM_DIVISOR = 10   # member rows stop at max_rows_per_table - max_rows_per_table // 10
@@ -1156,19 +1155,26 @@ class DatastoreManager:
         assert self._db is not None
         cfg = get_config()
 
-        async with self._db.execute("SELECT COUNT(*) FROM _ds_tables") as cur:
-            existing = int((await cur.fetchone())[0])
+        # Each member's tables are private to them, so members' tables have a
+        # budget of their own (all members together) and never take the
+        # owner's room; the owner's max_tables counts the owner's tables.
         if actor.kind == "member":
             async with self._db.execute(
-                "SELECT COUNT(*) FROM _ds_tables WHERE created_by = ?", (actor.user_id,)
+                "SELECT COUNT(*), COALESCE(SUM(created_by = ?), 0) FROM _ds_tables "
+                "WHERE COALESCE(created_by, '') != ''", (actor.user_id,)
             ) as cur:
-                own = (await cur.fetchone())[0]
-            if own >= MEMBER_MAX_TABLES:
+                members_total, own = await cur.fetchone()
+            if int(own) >= MEMBER_MAX_TABLES:
                 raise MemberDeniedError(DS_MEMBER_TABLE_LIMIT)
-            if existing >= cfg.datastore.max_tables - MEMBER_TABLE_HEADROOM:
+            if int(members_total) >= cfg.datastore.max_member_tables:
                 raise MemberDeniedError(DS_MEMBER_NO_ROOM)
-        if existing >= cfg.datastore.max_tables:
-            raise ValueError(f"Table limit ({cfg.datastore.max_tables}) reached")
+        else:
+            async with self._db.execute(
+                "SELECT COUNT(*) FROM _ds_tables WHERE COALESCE(created_by, '') = ''"
+            ) as cur:
+                owners = int((await cur.fetchone())[0])
+            if owners >= cfg.datastore.max_tables:
+                raise ValueError(f"Table limit ({cfg.datastore.max_tables}) reached")
 
         # The name the creator sees (a member: their label) must be new to
         # them; a member's table is stored under a free registry name.
