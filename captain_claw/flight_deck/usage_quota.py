@@ -39,7 +39,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from captain_claw.flight_deck.admin_routes import require_admin
-from captain_claw.flight_deck.auth import get_current_user, get_db
+from captain_claw.flight_deck.auth import get_current_user, get_db, is_public_guest
 from captain_claw.flight_deck.rate_limiter import (
     STANDALONE_MODE, get_user_limits, get_user_plan,
 )
@@ -193,7 +193,10 @@ async def status(db, user_or_id: dict | str, *, agent_owner: str = "") -> dict:
     tok_limit = max(0, int(limits.get("tokens_per_day") or 0))
     may_bring_keys = await byok.allowed(db)
     own_keys = may_bring_keys and await byok.active(db, agent_owner or uid)
-    free = exempt(user) or own_keys
+    guest = is_public_guest(user)
+    # A public agent's guest is held to its code's limits whoever pays: the
+    # owner set them (public_agents).
+    free = (exempt(user) or own_keys) and not guest
     blocked = None
     warning = None
     if not free:
@@ -208,7 +211,7 @@ async def status(db, user_or_id: dict | str, *, agent_owner: str = "") -> dict:
     # Spent, but the job in hand may finish: one more message, shown as a
     # warning (the chat keeps its composer open), counted in admit_message.
     finish = None
-    if blocked and _finish_open(meta):
+    if blocked and not guest and _finish_open(meta):
         finish, blocked, warning = blocked, None, "finish"
     return {
         "plan": plan,
@@ -322,6 +325,57 @@ async def _tell_refused_once(user_id: str, st: dict) -> None:
         log.debug("Allowance refusal not put on the Line", error=type(exc).__name__)
 
 
+GUEST_AGENT_LIMIT_TEXT = ("This agent has reached its limit for today. "
+                          "Try again after midnight UTC{when}.")
+
+
+def guest_limit_text(st: dict) -> str:
+    """What a public agent's visitor is told when a turn is refused: their
+    code's allowance, or the agent's (its caps, or its owner's own)."""
+    until = _until(st.get("resets_at") or "")
+    when = f" (in {until})" if until else ""
+    if st.get("blocked") == "agent":
+        return GUEST_AGENT_LIMIT_TEXT.format(when=when)
+    if st.get("blocked") == "tokens":
+        what = f"today's {_fmt_tokens(st['tokens']['limit'])} AI tokens"
+    else:
+        what = f"today's {_messages(st['messages']['limit'])}"
+    return f"You've used {what} for this code. It resets at midnight UTC{when}."
+
+
+async def _admit_guest(db, user: dict, agent_owner: str) -> tuple[bool, dict | None]:
+    """:func:`admit_message` for a public agent's guest: their code's limits,
+    then the agent's caps for all its guests together, then the owner's own
+    allowance (they pay). Counts the message on the guest when it may go."""
+    from captain_claw.flight_deck import public_agents
+
+    uid = str(user["id"])
+    st = await status(db, user, agent_owner=agent_owner)
+    if st["blocked"]:
+        st["message"] = guest_limit_text(st)
+        return False, st
+    info = public_agents.guest_info(user)
+    ref, owner = str(info.get("ref") or ""), str(info.get("owner") or agent_owner or "")
+    row = await db.get_public_agent(ref) if ref else None
+    if row is not None:
+        msg_cap = max(0, int(row.get("daily_message_cap") or 0))
+        tok_cap = max(0, int(row.get("daily_token_cap") or 0))
+        if msg_cap or tok_cap:
+            used = await db.public_agent_usage(ref, st["day"])
+            if (msg_cap and used["messages"] >= msg_cap) or (tok_cap and used["tokens"] >= tok_cap):
+                st = {**st, "blocked": "agent", "warning": None}
+                st["message"] = guest_limit_text(st)
+                return False, st
+    if owner:
+        owner_st = await status(db, owner, agent_owner=owner)
+        if owner_st["blocked"]:
+            st = {**st, "blocked": "agent", "warning": None}
+            st["message"] = guest_limit_text(st)
+            return False, st
+    await db.add_daily_usage(uid, st["day"], messages=1)
+    return True, await status(db, user, agent_owner=agent_owner)
+
+
 async def admit_message(user_or_id: dict | str, content: Any = "", *,
                         agent_owner: str = "") -> tuple[bool, dict | None]:
     """May this human message go to an agent? Counts it when it may.
@@ -338,6 +392,8 @@ async def admit_message(user_or_id: dict | str, content: Any = "", *,
         user = await _user(db, user_or_id)
         if user is None:
             return True, None
+        if is_public_guest(user):
+            return await _admit_guest(db, user, agent_owner)
         st = await status(db, user, agent_owner=agent_owner)
         if st["finish"]:
             if await db.use_finish_message(str(user["id"]), st["day"]):
@@ -379,7 +435,8 @@ def owner_of_port(port: int) -> str:
 
 def refusal_frame(st: dict) -> dict:
     """The chat-socket frame that refuses a turn over the allowance."""
-    return {"type": "error", "code": "quota_exceeded", "message": limit_text(st), "quota": st}
+    return {"type": "error", "code": "quota_exceeded",
+            "message": st.get("message") or limit_text(st), "quota": st}
 
 
 async def screen_chat_frame(user_id: str, text: str) -> tuple[bool, dict | None]:
@@ -499,7 +556,17 @@ def _reporting_agent_on_own_keys(request: Request) -> bool:
 async def agent_usage(body: AgentUsage, request: Request) -> dict:
     """An agent reports LLM tokens it just spent."""
     uid = await _reporting_user(request)
-    await record_tokens(get_db(), uid, body.tokens, byok=_reporting_agent_on_own_keys(request))
+    db = get_db()
+    on_own_keys = _reporting_agent_on_own_keys(request)
+    await record_tokens(db, uid, body.tokens, byok=on_own_keys)
+    # A public agent's guest turn: the owner pays, so it counts for them too.
+    guest = await db.get_user_by_id(uid) if uid else None
+    if is_public_guest(guest):
+        from captain_claw.flight_deck import public_agents
+
+        owner = str(public_agents.guest_info(guest).get("owner") or "")
+        if owner:
+            await record_tokens(db, owner, body.tokens, byok=on_own_keys)
     return {"ok": True}
 
 

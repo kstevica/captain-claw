@@ -81,6 +81,12 @@ GRANT_AWARE_PATHS = frozenset({
     "/fd/mcp/agent/calls",
 })  # exact match on the path with root_path removed, rstrip("/")
 
+# A public agent's guest (public_agents) has no account behind it: no Google,
+# deep memory, folders, custom tools, questions or approval cards. Their turns
+# reach only these grant-aware routes; every other one refuses them.
+GUEST_GRANT_PATHS = frozenset({"/fd/quota/agent/usage"})
+GUEST_REFUSED_DETAIL = "Not available to a public agent's visitors"
+
 NO_TURN_DETAIL = "No active shared-agent turn for this request"
 NOT_MEMBER_DETAIL = "This member no longer has access to this agent"
 GOOGLE_OFF_DETAIL = ("Not enabled for this agent: the member hasn't turned on "
@@ -113,6 +119,7 @@ class Grant:
     issued_at: float    # time.monotonic()
     expires_at: float   # issued_at + GRANT_TTL_S, may be cut by conn_dropped
     closed: bool = False
+    public: bool = False  # the speaker is a public agent's guest (GUEST_GRANT_PATHS)
 
 
 _GRANTS: dict[str, Grant] = {}
@@ -146,7 +153,7 @@ def valid_token_format(token: object) -> bool:
 
 
 def mint(*, agent_ref: str, owner: str, speaker: str, lane: str, turn: str, conn_id: str,
-         now: float | None = None) -> str:
+         now: float | None = None, public: bool = False) -> str:
     """A fresh grant token for one member turn, or "" when a cap is reached (or
     an identifier is missing). Never evicts: an evicted grant could belong to a
     running turn."""
@@ -178,7 +185,7 @@ def mint(*, agent_ref: str, owner: str, speaker: str, lane: str, turn: str, conn
         key = grant_key(token)
     _GRANTS[key] = Grant(key=key, agent_ref=agent_ref, owner=owner, speaker=speaker,
                          lane=lane, turn=turn, conn_id=conn_id, issued_at=t,
-                         expires_at=t + GRANT_TTL_S)
+                         expires_at=t + GRANT_TTL_S, public=bool(public))
     return token
 
 
@@ -298,6 +305,7 @@ class ActingMember:
     turn: str
     slug: str
     name: str
+    public: bool = False
 
 
 def _header_names(request) -> list[str]:
@@ -403,6 +411,10 @@ async def acting_member(request: Request, *, google: bool = False) -> ActingMemb
         agent_sharing.invalidate_member_cache(ref, g.speaker)
         raise HTTPException(status_code=403, detail=NOT_MEMBER_DETAIL)
 
+    # 7b. a public agent's guest reaches only what needs no account of theirs
+    if g.public and _scope_path(request.scope) not in GUEST_GRANT_PATHS:
+        raise HTTPException(status_code=403, detail=GUEST_REFUSED_DETAIL)
+
     # 8. Google needs the member's opt-in for this agent under this owner
     if google and not await google_opted_in(db, g.speaker, ref, g.owner):
         raise HTTPException(status_code=403, detail=GOOGLE_OFF_DETAIL)
@@ -415,7 +427,7 @@ async def acting_member(request: Request, *, google: bool = False) -> ActingMemb
     log.info("Shared-agent member request", route=_route(request), agent=rec.slug,
              owner=g.owner, member=g.speaker)
     return ActingMember(user_id=g.speaker, owner=g.owner, agent_ref=ref, lane=g.lane,
-                        turn=g.turn, slug=rec.slug, name=rec.name)
+                        turn=g.turn, slug=rec.slug, name=rec.name, public=g.public)
 
 
 # ── Middleware ────────────────────────────────────────────────────────────

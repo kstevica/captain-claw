@@ -35,6 +35,7 @@ import hmac
 import json
 import secrets
 import time
+from collections.abc import Awaitable, Callable
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket
@@ -43,7 +44,12 @@ from pydantic import BaseModel
 from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck.archetypes import disclaimer_text
 from captain_claw.flight_deck import agent_idle, speaker_grants, tenant_profile, usage_quota
-from captain_claw.flight_deck.auth import decode_access_token, get_current_user, get_db
+from captain_claw.flight_deck.auth import (
+    decode_access_token,
+    get_current_user,
+    get_db,
+    is_public_guest,
+)
 from captain_claw.logging import get_logger
 
 log = get_logger(__name__)
@@ -89,6 +95,10 @@ async def _mine(db, uid: str) -> dict:
         grantee = str(row.get("grantee_id") or "")
         if not ref or not grantee:
             continue
+        if row.get("via_public"):  # a public agent's code (public_agents)
+            mine.setdefault(ref, {"members": 0, "google": 0})
+            mine[ref]["guests"] = mine[ref].get("guests", 0) + 1
+            continue
         if ref not in google:  # one read per agent, not one per member
             google[ref] = await speaker_grants.google_optins(db, ref, uid)
         entry = mine.setdefault(ref, {"members": 0, "google": 0})
@@ -98,6 +108,14 @@ async def _mine(db, uid: str) -> dict:
     # Shared with everyone on this deck, even before anyone else has an account.
     for ref in everyone:
         mine.setdefault(ref, {"members": 0, "google": 0})["everyone"] = True
+    # Public (public_agents), even before its first code.
+    try:
+        for row in await db.list_public_agents(uid):
+            if row.get("enabled"):
+                entry = mine.setdefault(row["agent_ref"], {"members": 0, "google": 0})
+                entry["public"] = {"slug": row["slug"], "paused": bool(row.get("paused"))}
+    except Exception as exc:
+        log.warning("Could not list the caller's public agents", error=type(exc).__name__)
     return mine
 
 
@@ -234,6 +252,14 @@ class _MemberConn:
         self.last_btw: float | None = None  # monotonic time the last `btw` went upstream
         # Set once the socket is registered (A2: the grant tuple of its turns).
         self.ref = self.sub = self.lane = self.conn_id = self.owner = self.runtime = self.slug = ""
+        # A public agent's guest (public_agents): its own token type for
+        # ``fd_auth``, what the agent calls them, the profile it gets, and the
+        # extra re-check (code still active, agent still public, not paused).
+        self.public = False
+        self.reauth: Callable[[object], dict | None] = _decode_jwt
+        self.speaker_name = ""
+        self.profile: tuple[str, str] | None = None
+        self.recheck: Callable[[], Awaitable[tuple[int, str] | None]] | None = None
 
     async def send(self, frame: dict) -> None:
         await self.ws.send_text(json.dumps(frame))
@@ -302,11 +328,19 @@ async def agent_ws_shared(ws: WebSocket, ref: str = "", lane: str = "", fd_token
         user = await db.get_user_by_id(sub)
     except Exception:
         user = None
-    if not user:
+    if not user or is_public_guest(user):
         await conn.close(4001, "User not found")
         return
     conn.jwt_exp = _jwt_exp(payload)
+    await serve_member_socket(conn, db, user, ref, lane)
 
+
+async def serve_member_socket(conn: _MemberConn, db, user: dict, ref: str, lane: str) -> None:
+    """A member socket whose caller is known (``user``, and ``conn.jwt_exp``
+    from their token): the agent checks, registration and the relay, until
+    it closes. The deck's members come through ``agent_ws_shared``; a public
+    agent's guests through ``public_agent_routes`` with ``conn.public`` set."""
+    sub = str(user["id"])
     try:
         sharing.parse_ref(ref)
     except ValueError:
@@ -378,7 +412,8 @@ async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRec
     from websockets.exceptions import ConnectionClosed
 
     sub = str(user["id"])
-    display = str(user.get("display_name") or "").strip() or _email_local(user.get("email", ""))
+    display = (conn.speaker_name or str(user.get("display_name") or "").strip()
+               or _email_local(user.get("email", "")))
     # One line, bounded: display names have no length limit, and an oversized
     # name would push the X-FD-Speaker header past the agent's header limit.
     display = " ".join(display.split())[:_SPEAKER_NAME_MAX]
@@ -433,11 +468,14 @@ async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRec
         return
 
     await conn.ws.send_text(welcome_text)
-    try:
-        full, compact = await tenant_profile.compose_for_speaker(db, sub, rec.owner)
-    except Exception as exc:
-        log.warning("Could not compose the member profile", error=type(exc).__name__)
-        full, compact = "", ""
+    if conn.profile is not None:
+        full, compact = conn.profile
+    else:
+        try:
+            full, compact = await tenant_profile.compose_for_speaker(db, sub, rec.owner)
+        except Exception as exc:
+            log.warning("Could not compose the member profile", error=type(exc).__name__)
+            full, compact = "", ""
     try:
         await upstream.send(json.dumps(
             {"type": "fd_speaker_context", "profile_full": full, "profile_compact": compact}))
@@ -490,7 +528,7 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
         agent_idle.touch(rec.slug)  # a member at work keeps it up
 
         if ftype == "fd_auth":  # a rotated FD token; consumed here, never forwarded
-            fresh = _decode_jwt(data.get("fd_token"))
+            fresh = conn.reauth(data.get("fd_token"))
             if fresh is not None and str(fresh.get("sub")) == sub:
                 conn.jwt_exp = _jwt_exp(fresh)
                 await conn.send({"type": "fd_auth_ok", "exp": conn.jwt_exp})
@@ -563,7 +601,8 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
             if (rec.runtime == "process" and stripped and not stripped.startswith("/")
                     and not conn.closed):
                 token = speaker_grants.mint(agent_ref=ref, owner=rec.owner, speaker=sub,
-                                            lane=conn.lane, turn=tid, conn_id=conn.conn_id)
+                                            lane=conn.lane, turn=tid, conn_id=conn.conn_id,
+                                            public=conn.public)
                 if token:
                     frame[speaker_grants.CHAT_GRANT_FIELD] = token
 
@@ -672,6 +711,16 @@ async def _watchdog(conn: _MemberConn, db, rec: sharing.AgentRecord, ref: str, s
             speaker_grants.revoke(ref, sub)
             await conn.close(4403, "Access removed")
             return
+        if conn.recheck is not None:
+            try:
+                closing = await conn.recheck()
+            except Exception as exc:
+                log.warning("Public guest re-check failed", error=type(exc).__name__)
+                continue  # can't tell right now: check again next tick
+            if closing is not None:
+                speaker_grants.revoke(ref, sub)
+                await conn.close(*closing)
+                return
 
 
 async def _forget_agent_grants(db, ref: str) -> None:

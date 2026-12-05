@@ -7,8 +7,8 @@ member of the agent exactly as a teammate on a shared agent is. The shared-agent
 (A1/A2, PR B–D) does the heavy lifting. This plan adds a second way in, plus the limits a
 public door needs.
 
-Written 2026-12-05 as a proposal. Nothing is built yet. §9 lists the decisions that need
-the owner's answer before P1 starts.
+Written 2026-12-05. The owner made the decisions in §9 that day. P1 (backend core) is
+done, behind `FD_PUBLIC_AGENTS=1`; P2 (the visitor app) is next.
 
 Related:
 - `agent_sharing.py`, `agent_sharing_routes.py`, `speaker_grants.py`, `shared_workspace*.py`:
@@ -174,8 +174,8 @@ These sit on top of what members already have: 6 sockets per member, 2 outstandi
 a 100k-character message cap, one `btw` a second, and the agent-side cap of 32 live
 member instances (idle ones are evicted, least recently used first).
 
-Deck admins control the feature with `FD_PUBLIC_AGENTS=1` (it also needs
-`FD_AGENT_SHARING` and sign-in on) and a console setting for **who may publish** (§9).
+The deck turns the feature on with `FD_PUBLIC_AGENTS=1` (it also needs `FD_AGENT_SHARING`
+and sign-in on). Only deck admins may make an agent public (§9).
 
 ### 5.8 What a guest has vs. a member
 
@@ -200,8 +200,9 @@ Until then, a guest turn that needs one gets "not available here".
   still fails closed, because Flight Deck refuses the personal capabilities anyway.
 - `PUBLIC_MODE_NOTE` tells the agent it is talking with a visitor through a public link and
   that it has no Google, deep memory or VFS. The agent drops those tools for `kind=public`.
-- The members file (`shared_members.md`) lists guests as one line ("N public visitors, M
-  today") instead of naming hundreds of codes.
+- Guests are never on the agent's roster (`shared_usage.roster` skips `via_public` rows), so
+  no visitor's typed name reaches the members file (`shared_members.md`), the owner's member
+  tools or another visitor (P1). P4 may add one summary line ("N public visitors, M today").
 
 ### 5.10 Keeping guests out of the rest of the deck
 
@@ -255,6 +256,7 @@ by a small route before the catch-all. It must never import dashboard stores. Bu
   - A code field in three blocks that takes a pasted code, auto-advances and reads
     case-insensitive.
   - "Remember me on this device".
+  - After the code, the visitor types the name the agent will call them (§9).
   - The privacy line: "The agent's owner can see your conversations."
   - A magic link skips straight to chat with a short "Welcome" transition.
 - **Chat:**
@@ -302,7 +304,7 @@ Agent cards and the kiosk menu show a **Public** badge.
 ### 6.3 Admin
 
 A console page lists public agents: owner, codes, today's usage, and pause or unpublish
-for any of them. The console setting for who may publish lives here too.
+for any of them.
 
 ## 7. Phases
 
@@ -337,17 +339,15 @@ are:
 - Visitor app: Playwright flows for code entry, magic link, chat, upload and every closed
   state.
 
-## 9. Decisions for the owner
+## 9. Decisions (owner, 2026-12-05)
 
-1. **Who may publish:** admins only, or any user (recommended: an admin setting, default
-   admins only).
-2. **Who pays:** guest turns also count against the owner's daily allowance (recommended),
-   or only against the per-code limits.
-3. **Codes:** stored encrypted so the owner can copy them again (recommended), or shown
-   once only.
-4. **Visitor display name:** the code's label only (recommended for v1), or the visitor
-   may type their own.
-5. **Docker agents:** chat only for guests, as for members today (recommended), or process
-   agents only.
-6. **Later, not v1:** an "open door" with no code, where each browser gets its own guest,
-   rate-limited by network.
+1. **Who may publish:** admins only. Only a deck admin can make one of their agents public
+   (no console setting in v1).
+2. **Who pays:** guest turns also count against the owner's daily allowance, on top of the
+   per-code and per-agent limits (§5.7).
+3. **Codes:** stored encrypted, so the owner can copy a code or its link again at any time.
+4. **Visitor display name:** the visitor types their own name (bounded, one line). The
+   agent sees that name. The owner sees it next to the code's label.
+5. **Docker agents:** chat only for guests, as for members. The work focuses on process
+   agents.
+6. **Not in v1:** an "open door" with no code.

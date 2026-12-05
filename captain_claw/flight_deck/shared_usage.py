@@ -136,6 +136,11 @@ async def roster(db, rec, *, with_packs: bool = True) -> tuple[list[RosterMember
             uid = str(row.get("grantee_id") or "")
             if not uid or uid == rec.owner or uid in seen:
                 continue
+            if row.get("via_public"):
+                # A public agent's visitor (public_agents): never on the
+                # roster, so no visitor's name reaches the agent's members
+                # file, the owner's member tools or another visitor.
+                continue
             seen.add(uid)
             if not await sharing.member_check(db, rec.ref, rec.owner, uid):
                 continue

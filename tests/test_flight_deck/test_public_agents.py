@@ -1,0 +1,1018 @@
+"""Public agents, P1 (docs/public-agents-plan.md): the backend core.
+
+Pinned here:
+
+* codes: format, what a visitor may type, the stored hash, sealing; the
+  cleaners for slugs, names, limits, expiry and the page's look;
+* the owner's routes: admins only, team XOR public both ways (and in the DB),
+  addresses, the page settings, codes (made, listed again with their code,
+  changed, revoked, restored, deleted, exported), pause and unpublish;
+* guests are never people on the deck: hidden from the share roster, the
+  admin users list, counts, "everyone" and an agent's member list; no deck
+  route, sign-in or refresh accepts them;
+* the visitor's routes: the page (never the owner, ref, port or token),
+  redeem (rate-limited), the refresh cookie, sign-out, the name;
+* who pays: a code's limits, the agent's caps, its owner's allowance; tokens
+  count for the guest and the owner; a guest's grant reaches only the usage
+  report;
+* the socket: the member socket with the visitor's name and a visitor's
+  profile, a public grant per turn, every refusal, and revoke / pause /
+  unpublish / expiry closing it.
+
+The deck is ``test_agent_sharing``'s (real FlightDeckDB and process registry in
+tmp dirs, a fake agent on an ephemeral port), with its helper agent owned by
+the admin: only admins may make agents public.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import functools
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import anyio
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from captain_claw.flight_deck import agent_sharing as sharing
+from captain_claw.flight_deck import auth as fd_auth
+from captain_claw.flight_deck import fd_crypto, server, usage_quota
+from captain_claw.flight_deck import public_agent_routes as par
+from captain_claw.flight_deck import public_agents as pa
+from captain_claw.flight_deck import speaker_grants as sg
+from captain_claw.flight_deck.auth import create_access_token, create_public_token, set_auth_db
+from captain_claw.flight_deck.db import AgentIsPublic, AgentIsShared, FlightDeckDB
+from test_flight_deck.test_agent_sharing import (
+    ADMIN,
+    HELPER_TOK,
+    HTTP_FD,
+    MEMBER,
+    OTHER,
+    OWNER,
+    REF,
+    WS_FD,
+    FakeAgent,
+    _add_users,
+    _client,
+    _expect_close,
+    _hdr,
+    _patch_deck,
+    _recv,
+    _recv_json,
+)
+
+CODE_RE = re.compile(r"^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$")
+SLEEPY_REF = "process:sleepy:4444444444444444"   # OWNER's (a user, not an admin)
+SLUG = "helper"
+
+
+def _public_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pa, "PUBLIC_ENABLED", True)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("CAPTAIN_CLAW_FD_HOME", str(tmp_path / "fd-home"))
+    monkeypatch.setenv("FD_DATA_KEY_FILE", str(tmp_path / "fd-data.key"))
+    monkeypatch.setenv("FD_COOKIE_SECURE", "false")
+    monkeypatch.setenv("FD_USAGE_FINISH_MINUTES", "0")
+    monkeypatch.setattr(fd_crypto, "_fernet", None)
+    for name in ("_redeem_net", "_redeem_hourly", "_redeem_page"):
+        monkeypatch.setattr(par, name, None)
+    sg._reset_for_tests()
+    # Only admins may make their agents public: the helper is the admin's.
+    reg = server._load_process_registry()
+    reg["helper"]["owner"] = ADMIN
+    server._save_process_registry(reg)
+
+
+@pytest.fixture
+async def pdeck(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    prev = fd_auth._db
+    db = FlightDeckDB(tmp_path / "fd.db")
+    await db.init()
+    set_auth_db(db)
+    await _add_users(db)
+    env = _patch_deck(tmp_path, monkeypatch, 24987)
+    _public_env(tmp_path, monkeypatch)
+    env.db = db
+    try:
+        yield env
+    finally:
+        sg._reset_for_tests()
+        await db.close()
+        fd_auth._db = prev
+
+
+def _agent_client() -> httpx.AsyncClient:
+    """An agent's view of FD: loopback, no Origin / Sec-Fetch-*."""
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=server.app, client=("127.0.0.1", 50123)),
+        base_url="http://fd.test")
+
+
+async def _publish(c: httpx.AsyncClient, **kw) -> dict:
+    r = await c.put("/fd/public-agents", json={"ref": REF, "on": True, **kw}, headers=_hdr(ADMIN))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def _set(c: httpx.AsyncClient, **kw) -> httpx.Response:
+    return await c.put("/fd/public-agents", json={"ref": REF, **kw}, headers=_hdr(ADMIN))
+
+
+async def _codes(c: httpx.AsyncClient, count: int = 1, **kw) -> list[dict]:
+    r = await c.post("/fd/public-agents/codes", json={"ref": REF, "count": count, **kw},
+                     headers=_hdr(ADMIN))
+    assert r.status_code == 200, r.text
+    return r.json()["codes"]
+
+
+async def _state(c: httpx.AsyncClient) -> dict:
+    r = await c.get("/fd/public-agents", params={"ref": REF}, headers=_hdr(ADMIN))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def _redeem(c: httpx.AsyncClient, code: str, slug: str = SLUG, **kw) -> httpx.Response:
+    return await c.post(f"/fd/public/a/{slug}/redeem", json={"code": code, **kw})
+
+
+async def _guest_token(c: httpx.AsyncClient, code: str) -> str:
+    r = await _redeem(c, code, remember=False)
+    assert r.status_code == 200, r.text
+    return r.json()["token"]
+
+
+def _bearer(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def _guest_id(db, code_id: str) -> str:
+    return (await db.get_public_code(code_id))["user_id"]
+
+
+# ── Unit: codes and cleaners ──────────────────────────────────────────────
+
+
+class TestCodes:
+    def test_format(self):
+        codes = {pa.new_code() for _ in range(200)}
+        assert len(codes) == 200
+        assert all(CODE_RE.fullmatch(c) for c in codes)
+
+    def test_what_a_visitor_may_type(self):
+        code = pa.new_code()
+        assert pa.normalize_code(code) == code
+        assert pa.normalize_code(code.lower().replace("-", " ")) == code
+        assert pa.normalize_code(" " + code.replace("-", "") + "\n") == code
+        assert pa.normalize_code("0O1I-L234-5678") == "0011-1234-5678"
+        assert pa.normalize_code("uuuu-0000-0000") == "VVVV-0000-0000"
+
+    @pytest.mark.parametrize("value", ["", "ABCD-EFGH", "ABCD-EFGH-JKMN-P", "ABCD-EFGH-JK!N",
+                                       None, 123, ["ABCD-EFGH-JKMN"], "A" * 65])
+    def test_not_a_code(self, value):
+        assert pa.normalize_code(value) is None
+
+    def test_hash_is_domain_separated(self):
+        import hashlib
+
+        code = pa.new_code()
+        assert pa.code_hash(code) == pa.code_hash(code)
+        assert pa.code_hash(code) != hashlib.sha256(code.encode()).hexdigest()
+        assert len(pa.code_hash(code)) == 64
+
+    def test_seal_round_trip(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("FD_DATA_KEY_FILE", str(tmp_path / "k"))
+        monkeypatch.setattr(fd_crypto, "_fernet", None)
+        code = pa.new_code()
+        sealed = pa.seal_code(code)
+        assert sealed and code not in sealed
+        assert pa.open_code(sealed) == code
+        assert pa.open_code("") == "" and pa.open_code("garbage") == ""
+
+
+class TestCleaners:
+    @pytest.mark.parametrize("value,want", [("helper", "helper"), (" My-Agent2 ", "my-agent2"),
+                                            ("a", "a"), ("a" * 48, "a" * 48)])
+    def test_slug_ok(self, value, want):
+        assert pa.clean_slug(value) == want
+
+    @pytest.mark.parametrize("value", ["", "-a", "a-", "a--b", "a_b", "a b", "a" * 49, "fd",
+                                       "api", "assets", None, 3, "ä"])
+    def test_slug_refused(self, value):
+        with pytest.raises(ValueError):
+            pa.clean_slug(value)
+
+    def test_suggest_slug(self):
+        assert pa.suggest_slug("Helper") == "helper"
+        assert pa.suggest_slug("  Ask Ana!  ") == "ask-ana"
+        assert pa.suggest_slug("¿¿") == "agent"
+
+    def test_name(self):
+        assert pa.clean_name("  Ana   Horvat ") == "Ana Horvat"
+        assert pa.clean_name("Ana\nHorvat‮") == "Ana Horvat"
+        for bad in ("", "   ", "​", None, 5, "x" * (pa.NAME_MAX + 1)):
+            with pytest.raises(ValueError):
+                pa.clean_name(bad)
+
+    def test_limits(self):
+        assert pa.clean_limit(None, 7) == 7
+        assert pa.clean_limit(0, 7) == 0
+        for bad in (-1, True, 1.5, "10", pa.MAX_LIMIT + 1):
+            with pytest.raises(ValueError):
+                pa.clean_limit(bad, 7)
+
+    def test_expiry(self):
+        assert pa.clean_expiry(None) == "" and pa.clean_expiry("") == ""
+        soon = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+        assert not pa.expired(pa.clean_expiry(soon))
+        for bad in ("2020-01-01T00:00:00Z", "tomorrow", 5,
+                    (datetime.now(UTC) + timedelta(days=400)).isoformat()):
+            with pytest.raises(ValueError):
+                pa.clean_expiry(bad)
+        assert pa.expired("not a date")  # fails closed
+
+    def test_settings(self):
+        out = pa.clean_settings({"title": " Ask\nAna ", "starters": ["a", " ", "b"],
+                                 "accent": "#ABCDEF", "theme": "dark"})
+        assert out == {"title": "Ask Ana", "starters": ["a", "b"], "accent": "#abcdef",
+                       "theme": "dark"}
+        assert pa.clean_settings({"tagline": "t"}, base=out)["title"] == "Ask Ana"
+        for bad in ({"accent": "red"}, {"theme": "neon"}, {"starters": ["1"] * 5},
+                    {"welcome": "x" * 2001}, "nope"):
+            with pytest.raises(ValueError):
+                pa.clean_settings(bad)
+
+
+# ── Owner routes ──────────────────────────────────────────────────────────
+
+
+class TestFlag:
+    async def test_off(self, pdeck, monkeypatch):
+        monkeypatch.setattr(pa, "PUBLIC_ENABLED", False)
+        async with _client() as c:
+            r = await c.get("/fd/public-agents", params={"ref": REF}, headers=_hdr(ADMIN))
+            assert r.status_code == 400
+            r = await c.get(f"/fd/public/a/{SLUG}")
+            assert r.status_code == 404 and r.json()["detail"]["code"] == "off"
+            r = await _redeem(c, pa.new_code())
+            assert r.status_code == 404
+            r = await c.get(f"/a/{SLUG}")
+            assert r.status_code == 404
+
+    async def test_needs_agent_sharing(self, pdeck, monkeypatch):
+        monkeypatch.setattr(sharing, "SHARING_ENABLED", False)
+        assert not pa.public_active()
+
+
+class TestPublish:
+    async def test_admins_only(self, pdeck):
+        async with _client() as c:
+            r = await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "on": True},
+                            headers=_hdr(OWNER))
+            assert r.status_code == 403 and r.json()["detail"] == par.ADMIN_DETAIL
+            # An admin can't publish someone else's agent either.
+            r = await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "on": True},
+                            headers=_hdr(ADMIN))
+            assert r.status_code == 404
+
+    async def test_publish_and_state(self, pdeck):
+        async with _client() as c:
+            st = await _state(c)
+            assert st["public"] is None and st["suggested_slug"] == SLUG and st["codes"] == []
+            st = await _publish(c)
+            assert st["public"]["slug"] == SLUG and st["public"]["path"] == "/a/helper"
+            assert st["public"]["paused"] is False
+            assert st["team"] == {"members": 0, "everyone": False}
+            assert (await _state(c))["public"] == st["public"]
+            # Publishing again changes nothing.
+            assert (await _publish(c))["public"]["slug"] == SLUG
+
+    async def test_refused_while_shared_with_the_team(self, pdeck):
+        await pdeck.db.create_share("agent", REF, ADMIN, MEMBER, "view")
+        async with _client() as c:
+            r = await _set(c, on=True)
+            assert r.status_code == 409 and r.json()["detail"] == par.SHARED_DETAIL
+            await pdeck.db.delete_share("agent", REF, ADMIN, MEMBER)
+            await pdeck.db.share_agent_with_everyone(REF, ADMIN)
+            r = await _set(c, on=True)
+            assert r.status_code == 409
+        with pytest.raises(AgentIsShared):
+            await pdeck.db.publish_agent(REF, ADMIN, SLUG)
+
+    async def test_team_sharing_refused_while_public(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            r = await c.post("/fd/shares", json={"resource_type": "agent", "resource_id": REF,
+                                                 "grantee_id": MEMBER}, headers=_hdr(ADMIN))
+            assert r.status_code == 409
+            r = await c.put("/fd/shares/everyone", json={"resource_type": "agent",
+                                                         "resource_id": REF, "on": True},
+                            headers=_hdr(ADMIN))
+            assert r.status_code == 409
+            with pytest.raises(AgentIsPublic):
+                await pdeck.db.create_share("agent", REF, ADMIN, MEMBER, "view")
+            with pytest.raises(AgentIsPublic):
+                await pdeck.db.share_agent_with_everyone(REF, ADMIN)
+            # Private again: the team may have it.
+            r = await _set(c, on=False)
+            assert r.status_code == 200 and r.json()["public"] is None
+            await pdeck.db.create_share("agent", REF, ADMIN, MEMBER, "view")
+
+    async def test_address(self, pdeck):
+        # Another agent already has "helper".
+        await pdeck.db.publish_agent("process:other:" + "9" * 16, OTHER, SLUG)
+        async with _client() as c:
+            st = await _publish(c)
+            assert st["public"]["slug"] == "helper-2"
+            r = await _set(c, slug=SLUG)
+            assert r.status_code == 409 and r.json()["detail"] == par.SLUG_TAKEN_DETAIL
+            for bad in ("fd", "Bad Slug", "a--b"):
+                r = await _set(c, slug=bad)
+                assert r.status_code == 400
+            r = await _set(c, slug="ask-ana")
+            assert r.status_code == 200 and r.json()["public"]["slug"] == "ask-ana"
+            assert (await c.get("/fd/public/a/helper-2")).status_code == 404
+            assert (await c.get("/fd/public/a/ask-ana")).status_code == 200
+
+    async def test_settings_and_page(self, pdeck):
+        async with _client() as c:
+            await _publish(c, settings={"title": "Ask Ana", "tagline": "Bridges, explained",
+                                        "welcome": "Hi!", "starters": ["What is a truss?"],
+                                        "accent": "#112233", "theme": "light"})
+            r = await c.get(f"/fd/public/a/{SLUG}")
+            assert r.status_code == 200
+            page = r.json()
+            assert page == {"slug": SLUG, "title": "Ask Ana", "tagline": "Bridges, explained",
+                            "welcome": "Hi!", "starters": ["What is a truss?"],
+                            "accent": "#112233", "theme": "light", "disclaimer": "",
+                            "status": "open", "files": True}
+            for secret in (HELPER_TOK, REF, ADMIN, "24987"):
+                assert secret not in r.text
+            # Only the keys sent change.
+            r = await _set(c, settings={"tagline": "New"})
+            assert r.json()["public"]["settings"]["title"] == "Ask Ana"
+            r = await _set(c, settings={"accent": "red"})
+            assert r.status_code == 400
+            r = await _set(c, daily_message_cap=-1)
+            assert r.status_code == 400
+
+    async def test_page_status(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            pdeck.running.discard("helper")
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["status"] == "asleep"
+            pdeck.running.add("helper")
+            await _set(c, paused=True)
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["status"] == "paused"
+            await _set(c, paused=False)
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["status"] == "open"
+            # The agent changed hands: the page is gone.
+            reg = server._load_process_registry()
+            reg["helper"]["owner"] = OTHER
+            server._save_process_registry(reg)
+            assert (await c.get(f"/fd/public/a/{SLUG}")).status_code == 404
+            assert (await c.get("/fd/public/a/no-such-page")).status_code == 404
+
+    async def test_needs_public_first(self, pdeck):
+        async with _client() as c:
+            r = await c.post("/fd/public-agents/codes", json={"ref": REF}, headers=_hdr(ADMIN))
+            assert r.status_code == 409
+            r = await _set(c, paused=True)
+            assert r.status_code == 409
+
+
+class TestCodeRoutes:
+    async def test_make_and_list_again(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            made = await _codes(c, 3, label="Class")
+            assert [m["label"] for m in made] == ["Class 1", "Class 2", "Class 3"]
+            assert all(CODE_RE.fullmatch(m["code"]) for m in made)
+            assert all(m["link"] == f"/a/{SLUG}#c={m['code']}" for m in made)
+            st = await _state(c)
+            assert {x["code"] for x in st["codes"]} == {m["code"] for m in made}
+            one = st["codes"][0]
+            assert one["status"] == "active" and one["name"] == ""
+            assert one["messages_per_day"] == pa.DEFAULT_MESSAGES_PER_DAY
+            assert one["tokens_per_day"] == pa.DEFAULT_TOKENS_PER_DAY
+            assert one["messages_today"] == 0
+            # Only the hash and the sealed code are stored.
+            rows = await pdeck.db._db.execute_fetchall("SELECT code_hash, code_enc FROM public_codes")
+            stored = " ".join(str(v) for r in rows for v in tuple(r))
+            assert not any(m["code"] in stored for m in made)
+
+    @pytest.mark.parametrize("count", [0, 501, True, "3", 1.5])
+    async def test_count_refused(self, pdeck, count):
+        async with _client() as c:
+            await _publish(c)
+            r = await c.post("/fd/public-agents/codes", json={"ref": REF, "count": count},
+                             headers=_hdr(ADMIN))
+            assert r.status_code == 400
+
+    async def test_cap_per_agent(self, pdeck, monkeypatch):
+        monkeypatch.setattr(pa, "MAX_CODES_PER_AGENT", 3)
+        async with _client() as c:
+            await _publish(c)
+            await _codes(c, 2)
+            r = await c.post("/fd/public-agents/codes", json={"ref": REF, "count": 2},
+                             headers=_hdr(ADMIN))
+            assert r.status_code == 400
+            assert len((await _state(c))["codes"]) == 2
+
+    async def test_change_revoke_restore_delete(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            cid = code["id"]
+            r = await c.patch(f"/fd/public-agents/codes/{cid}",
+                              json={"label": "Ana", "messages_per_day": 5}, headers=_hdr(ADMIN))
+            assert r.status_code == 200
+            assert (r.json()["label"], r.json()["messages_per_day"]) == ("Ana", 5)
+            assert r.json()["code"] == code["code"]
+            r = await c.patch(f"/fd/public-agents/codes/{cid}", json={"active": False},
+                              headers=_hdr(ADMIN))
+            assert r.json()["status"] == "revoked"
+            r = await _redeem(c, code["code"])
+            assert r.status_code == 403 and r.json()["detail"]["code"] == "revoked"
+            r = await c.patch(f"/fd/public-agents/codes/{cid}", json={"active": True},
+                              headers=_hdr(ADMIN))
+            assert r.json()["status"] == "active"
+            assert (await _redeem(c, code["code"])).status_code == 200
+            guest = await _guest_id(pdeck.db, cid)
+            r = await c.delete(f"/fd/public-agents/codes/{cid}", headers=_hdr(ADMIN))
+            assert r.json() == {"ok": True}
+            assert await pdeck.db.get_user_by_id(guest) is None
+            assert await pdeck.db.get_public_code(cid) is None
+            assert (await _redeem(c, code["code"])).status_code == 401
+
+    async def test_others_codes_are_not_found(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            await pdeck.db._db.execute("UPDATE users SET role = 'admin' WHERE id = ?", (OTHER,))
+            await pdeck.db._db.commit()
+            r = await c.delete(f"/fd/public-agents/codes/{code['id']}", headers=_hdr(OTHER))
+            assert r.status_code == 404
+            r = await c.patch(f"/fd/public-agents/codes/{code['id']}", json={"active": False},
+                              headers=_hdr(OTHER))
+            assert r.status_code == 404
+
+    async def test_expired(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            soon = (datetime.now(UTC) + timedelta(days=2)).isoformat()
+            (code,) = await _codes(c, expires_at=soon)
+            assert (await _redeem(c, code["code"])).status_code == 200
+            past = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+            await pdeck.db._db.execute("UPDATE public_codes SET expires_at = ?", (past,))
+            await pdeck.db._db.commit()
+            r = await _redeem(c, code["code"])
+            assert r.status_code == 403 and r.json()["detail"]["code"] == "expired"
+            assert (await _state(c))["codes"][0]["status"] == "expired"
+
+    async def test_export(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            made = await _codes(c, 2, label="=SUM(A1)")
+            r = await c.get("/fd/public-agents/codes/export", params={"ref": REF},
+                            headers=_hdr(ADMIN))
+            assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
+            lines = r.text.strip().splitlines()
+            assert lines[0] == "label,code,link,expires_at"
+            assert len(lines) == 3
+            assert all(line.startswith("'=SUM(A1)") for line in lines[1:])
+            assert {m["code"] for m in made} <= set(re.findall(r"[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}",
+                                                               r.text))
+
+    async def test_unpublish_revokes_every_code(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            made = await _codes(c, 2)
+            token = await _guest_token(c, made[0]["code"])
+            await _set(c, on=False)
+            assert (await _redeem(c, made[1]["code"])).status_code == 404
+            r = await c.get(f"/fd/public/a/{SLUG}/me", headers=_bearer(token))
+            assert r.status_code == 404
+            # Public again: the old codes stay revoked, the address is kept.
+            st = await _publish(c)
+            assert st["public"]["slug"] == SLUG
+            assert {x["status"] for x in st["codes"]} == {"revoked"}
+            assert (await _redeem(c, made[1]["code"])).status_code == 403
+
+
+# ── Guests are never people on the deck ───────────────────────────────────
+
+
+class TestGuestsHidden:
+    async def test_rosters_counts_and_everyone(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            made = await _codes(c, 3)
+            guests = {await _guest_id(pdeck.db, m["id"]) for m in made}
+            r = await c.get("/fd/shares/users", headers=_hdr(OWNER))
+            assert not guests & {u["id"] for u in r.json()["users"]}
+            r = await c.get("/fd/admin/users", headers=_hdr(ADMIN))
+            assert r.status_code == 200
+            body = r.json()
+            assert not guests & {u["id"] for u in body["users"]} and body["total"] == 4
+            assert await pdeck.db.count_users() == 4
+            everyone = await pdeck.db.list_users(limit=100, include_guests=True)
+            assert guests <= {u["id"] for u in everyone}
+            # The owner's share list shows no guest (they are the codes).
+            r = await c.get("/fd/shares", params={"resource_type": "agent", "resource_id": REF},
+                            headers=_hdr(ADMIN))
+            assert r.json()["shares"] == []
+            # "Everyone on this deck" for another agent never adds a guest.
+            added = await pdeck.db.share_agent_with_everyone(SLEEPY_REF, OWNER)
+            assert not guests & set(added)
+            # And no team member can share with a guest.
+            r = await c.post("/fd/shares", json={"resource_type": "agent",
+                                                 "resource_id": SLEEPY_REF,
+                                                 "grantee_id": next(iter(guests))},
+                             headers=_hdr(OWNER))
+            assert r.status_code == 404
+
+    async def test_never_on_the_agents_roster(self, pdeck):
+        from captain_claw.flight_deck import shared_usage
+
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            token = await _guest_token(c, code["code"])
+            await c.put(f"/fd/public/a/{SLUG}/me", json={"name": "Ana"}, headers=_bearer(token))
+        rec = sharing.resolve_agent_record(REF)
+        members, _ = await shared_usage.roster(pdeck.db, rec)
+        assert members == []
+        assert await shared_usage.compose_members_file(pdeck.db, rec) == ""
+
+    async def test_no_deck_route_or_session(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            token = await _guest_token(c, code["code"])
+            guest = await _guest_id(pdeck.db, code["id"])
+            # The guest token opens no deck route.
+            for path in ("/fd/shares/users", "/fd/auth/me", "/fd/shared-agents"):
+                r = await c.get(path, headers=_bearer(token))
+                assert r.status_code == 401, (path, r.status_code)
+            # Nor would a deck token naming the guest.
+            r = await c.get("/fd/shares/users", headers=_hdr(guest))
+            assert r.status_code == 401
+            # No sign-in.
+            user = await pdeck.db.get_user_by_id(guest)
+            r = await c.post("/fd/auth/login", json={"email": user["email"], "password": "x"})
+            assert r.status_code == 401
+            assert user["email"].endswith("@public.invalid")
+            # A deck user's token is no guest token.
+            r = await c.get(f"/fd/public/a/{SLUG}/me", headers=_hdr(MEMBER))
+            assert r.status_code == 401
+
+    async def test_deleting_the_owner_deletes_the_guests(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+        guest = await _guest_id(pdeck.db, code["id"])
+        await pdeck.db.delete_user(ADMIN)
+        assert await pdeck.db.get_user_by_id(guest) is None
+
+
+# ── Visitor routes ────────────────────────────────────────────────────────
+
+
+class TestVisitor:
+    async def test_redeem_and_cookie(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            typed = " " + code["code"].lower().replace("-", " ") + " "
+            r = await _redeem(c, typed)
+            assert r.status_code == 200
+            body = r.json()
+            assert body["expires_in"] == 900 and body["me"]["name"] == ""
+            assert body["me"]["quota"]["messages"]["limit"] == pa.DEFAULT_MESSAGES_PER_DAY
+            claims = fd_auth.decode_public_token(body["token"])
+            assert claims["slug"] == SLUG and claims["ref"] == REF and claims["cid"] == code["id"]
+            cookie = r.headers["set-cookie"]
+            assert cookie.startswith(f"{par.COOKIE}=")
+            assert "Path=/fd/public/a/helper" in cookie and "HttpOnly" in cookie
+            assert "SameSite=strict" in cookie or "SameSite=Strict" in cookie
+            assert r.headers["cache-control"] == "no-store"
+
+            # The cookie gets a fresh token, until sign-out.
+            r = await c.post(f"/fd/public/a/{SLUG}/refresh")
+            assert r.status_code == 200 and fd_auth.decode_public_token(r.json()["token"])
+            r = await c.post(f"/fd/public/a/{SLUG}/signout")
+            assert r.json() == {"ok": True}
+            r = await c.post(f"/fd/public/a/{SLUG}/refresh")
+            assert r.status_code == 401 and r.json()["detail"]["code"] == "signed_out"
+
+    async def test_no_cookie_when_not_remembered(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            r = await _redeem(c, code["code"], remember=False)
+            assert r.status_code == 200 and "set-cookie" not in r.headers
+            r = await c.post(f"/fd/public/a/{SLUG}/refresh")
+            assert r.status_code == 401
+
+    async def test_refresh_after_revoke_forgets_the_device(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            assert (await _redeem(c, code["code"])).status_code == 200
+            await c.patch(f"/fd/public-agents/codes/{code['id']}", json={"active": False},
+                          headers=_hdr(ADMIN))
+            r = await c.post(f"/fd/public/a/{SLUG}/refresh")
+            assert r.status_code == 401  # its session went with the revoke
+            rows = await pdeck.db._db.execute_fetchall("SELECT * FROM public_guest_sessions")
+            assert list(rows) == []
+
+    @pytest.mark.parametrize("typed", ["", "nope", "ABCD-EFGH-JKMN", None, 12])
+    async def test_bad_codes_get_one_answer(self, pdeck, typed):
+        async with _client() as c:
+            await _publish(c)
+            await _codes(c)
+            r = await _redeem(c, typed)
+            assert r.status_code == 401
+            assert r.json()["detail"] == {
+                "code": "bad_code", "message": "That code doesn't work here. Check it and try again."}
+
+    async def test_redeem_is_rate_limited(self, pdeck, monkeypatch):
+        monkeypatch.setattr(par, "REDEEM_LIMIT", (3, 60.0))
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            for _ in range(3):
+                assert (await _redeem(c, "ABCD-EFGH-JKMN")).status_code == 401
+            r = await _redeem(c, code["code"])
+            assert r.status_code == 429
+
+    async def test_paused(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            token = await _guest_token(c, code["code"])
+            await _set(c, paused=True)
+            r = await _redeem(c, code["code"])
+            assert r.status_code == 503 and r.json()["detail"]["code"] == "paused"
+            r = await c.get(f"/fd/public/a/{SLUG}/me", headers=_bearer(token))
+            assert r.status_code == 503
+            await _set(c, paused=False)
+            r = await c.get(f"/fd/public/a/{SLUG}/me", headers=_bearer(token))
+            assert r.status_code == 200
+
+    async def test_name(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            token = await _guest_token(c, code["code"])
+            r = await c.put(f"/fd/public/a/{SLUG}/me", json={"name": "  Ana\nHorvat "},
+                            headers=_bearer(token))
+            assert r.status_code == 200 and r.json()["name"] == "Ana Horvat"
+            r = await c.get(f"/fd/public/a/{SLUG}/me", headers=_bearer(token))
+            assert r.json()["name"] == "Ana Horvat"
+            r = await c.put(f"/fd/public/a/{SLUG}/me", json={"name": " "}, headers=_bearer(token))
+            assert r.status_code == 400
+            assert (await _state(c))["codes"][0]["name"] == "Ana Horvat"
+
+    async def test_token_is_for_its_page_and_code(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            guest = await _guest_id(pdeck.db, code["id"])
+            # Signed for another code, or another page.
+            wrong = create_public_token(guest, REF, "not-the-code", SLUG)
+            r = await c.get(f"/fd/public/a/{SLUG}/me", headers=_bearer(wrong))
+            assert r.status_code == 401
+            wrong = create_public_token(guest, "process:x:" + "1" * 16, code["id"], SLUG)
+            r = await c.get(f"/fd/public/a/{SLUG}/me", headers=_bearer(wrong))
+            assert r.status_code == 401
+            # A moved page: the old token names the old address.
+            token = await _guest_token(c, code["code"])
+            await _set(c, slug="moved")
+            r = await c.get(f"/fd/public/a/{SLUG}/me", headers=_bearer(token))
+            assert r.status_code == 404
+            r = await c.get("/fd/public/a/moved/me", headers=_bearer(token))
+            assert r.status_code == 401
+
+    async def test_page_shell(self, pdeck, monkeypatch, tmp_path):
+        async with _client() as c:
+            monkeypatch.setattr(par, "STATIC_DIR", tmp_path / "no-static")
+            r = await c.get(f"/a/{SLUG}")
+            assert r.status_code == 503
+            static = tmp_path / "static"
+            static.mkdir()
+            (static / "public.html").write_text("<!doctype html><title>x</title>")
+            monkeypatch.setattr(par, "STATIC_DIR", static)
+            r = await c.get("/a/anything")
+            assert r.status_code == 200 and r.text.startswith("<!doctype html>")
+            assert r.headers["cache-control"] == "no-store"
+            assert "frame-ancestors 'self'" in r.headers["content-security-policy"]
+            assert r.headers["referrer-policy"] == "no-referrer"
+
+
+# ── Who pays ──────────────────────────────────────────────────────────────
+
+
+async def _guest(db, code_id: str) -> dict:
+    return await db.get_user_by_id(await _guest_id(db, code_id))
+
+
+class TestQuota:
+    async def test_code_limit(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c, messages_per_day=2)
+        guest = await _guest(pdeck.db, code["id"])
+        for _ in range(2):
+            ok, _st = await usage_quota.admit_message(guest, "hi", agent_owner=ADMIN)
+            assert ok
+        ok, st = await usage_quota.admit_message(guest, "hi", agent_owner=ADMIN)
+        assert not ok and st["blocked"] == "messages"
+        assert "for this code" in st["message"]
+        frame = usage_quota.refusal_frame(st)
+        assert frame["message"] == st["message"]
+
+    async def test_guests_are_never_exempt(self, pdeck, monkeypatch):
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c, messages_per_day=1)
+        guest = await _guest(pdeck.db, code["id"])
+        # Their owner is an admin (exempt): the guest is limited all the same.
+        assert usage_quota.exempt(await pdeck.db.get_user_by_id(ADMIN))
+        ok, _ = await usage_quota.admit_message(guest, "one", agent_owner=ADMIN)
+        assert ok
+        ok, st = await usage_quota.admit_message(guest, "two", agent_owner=ADMIN)
+        assert not ok and st["blocked"] == "messages"
+
+    async def test_agent_cap_for_all_guests(self, pdeck):
+        async with _client() as c:
+            await _publish(c, daily_message_cap=1)
+            a, b = await _codes(c, 2)
+        ga, gb = await _guest(pdeck.db, a["id"]), await _guest(pdeck.db, b["id"])
+        ok, _ = await usage_quota.admit_message(ga, "hi", agent_owner=ADMIN)
+        assert ok
+        ok, st = await usage_quota.admit_message(gb, "hi", agent_owner=ADMIN)
+        assert not ok and st["blocked"] == "agent"
+        assert st["message"].startswith("This agent has reached its limit for today.")
+        # Nothing was counted for the refused one.
+        used = await pdeck.db.get_daily_usage(gb["id"], usage_quota.today())
+        assert used["messages"] == 0
+
+    async def test_owner_allowance(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+        guest = await _guest(pdeck.db, code["id"])
+        # The owner is no longer an admin (exempt) and has spent their day.
+        await pdeck.db._db.execute("UPDATE users SET role = 'user' WHERE id = ?", (ADMIN,))
+        await pdeck.db._db.commit()
+        st = await usage_quota.status(pdeck.db, ADMIN)
+        await pdeck.db.add_daily_usage(ADMIN, usage_quota.today(),
+                                       messages=st["messages"]["limit"])
+        ok, st = await usage_quota.admit_message(guest, "hi", agent_owner=ADMIN)
+        assert not ok and st["blocked"] == "agent"
+
+    async def test_tokens_count_for_guest_and_owner(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+        guest = await _guest_id(pdeck.db, code["id"])
+        tok = sg.mint(agent_ref=REF, owner=ADMIN, speaker=guest, lane="A", turn="t1",
+                      conn_id="c1", public=True)
+        assert tok
+        h = {"X-Agent-Auth": HELPER_TOK, sg.GRANT_HEADER: tok}
+        q = {sg.MEMBER_MARKER_PARAM: "1"}
+        async with _agent_client() as c:
+            r = await c.post("/fd/quota/agent/usage", json={"tokens": 1234}, headers=h, params=q)
+            assert r.status_code == 200, r.text
+            day = usage_quota.today()
+            assert (await pdeck.db.get_daily_usage(guest, day))["tokens"] == 1234
+            assert (await pdeck.db.get_daily_usage(ADMIN, day))["tokens"] == 1234
+            assert (await pdeck.db.public_agent_usage(REF, day))["tokens"] == 1234
+            # Every other grant-aware route refuses a guest's turn.
+            r = await c.get("/fd/google/agent_status", headers=h, params=q)
+            assert r.status_code == 403 and r.json()["detail"] == sg.GUEST_REFUSED_DETAIL
+            r = await c.post("/fd/deep-memory/agent/search", json={"query": "q"}, headers=h,
+                             params=q)
+            assert r.status_code == 403
+            assert sg.lookup(tok) is not None  # refused, not revoked
+
+
+# ── The socket ────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def pws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """test_agent_sharing's ws_deck, with the helper the admin's and public,
+    and one code: one event loop (a portal) runs FD, the fake agent its own."""
+    agent = FakeAgent(HELPER_TOK)
+    prev = fd_auth._db
+    try:
+        with anyio.from_thread.start_blocking_portal() as portal:
+            db = FlightDeckDB(tmp_path / "fd.db")
+            portal.call(db.init)
+            set_auth_db(db)
+            portal.call(_add_users, db)
+            env = _patch_deck(tmp_path, monkeypatch, agent.port)
+            _public_env(tmp_path, monkeypatch)
+            client = TestClient(server.app)
+            client.portal = portal
+            env.db, env.portal, env.client, env.agent = db, portal, client, agent
+            r = client.put(f"{HTTP_FD}/fd/public-agents", json={"ref": REF, "on": True},
+                           headers=_hdr(ADMIN))
+            assert r.status_code == 200, r.text
+            env.code = _make_code(env)
+            try:
+                yield env
+            finally:
+                sg._reset_for_tests()
+                portal.call(db.close)
+    finally:
+        fd_auth._db = prev
+        agent.stop()
+
+
+def _make_code(env, **kw) -> dict:
+    r = env.client.post(f"{HTTP_FD}/fd/public-agents/codes", json={"ref": REF, **kw},
+                        headers=_hdr(ADMIN))
+    assert r.status_code == 200, r.text
+    return r.json()["codes"][0]
+
+
+def _visitor_token(env, code: dict | None = None, name: str = "") -> str:
+    code = code or env.code
+    r = env.client.post(f"{HTTP_FD}/fd/public/a/{SLUG}/redeem",
+                        json={"code": code["code"], "remember": False})
+    assert r.status_code == 200, r.text
+    token = r.json()["token"]
+    if name:
+        r = env.client.put(f"{HTTP_FD}/fd/public/a/{SLUG}/me", json={"name": name},
+                           headers=_bearer(token))
+        assert r.status_code == 200, r.text
+    return token
+
+
+@contextlib.contextmanager
+def _visitor(env, token: str, slug: str = SLUG, lane: str = "A"):
+    with env.client.websocket_connect(
+            f"{WS_FD}/fd/public/a/{slug}/ws?lane={lane}&token={token}") as sess:
+        yield sess
+
+
+def _open_visitor(env, token: str, **kw):
+    cm = _visitor(env, token, **kw)
+    sess = cm.__enter__()
+    try:
+        welcome = _recv_json(sess)
+        assert welcome["type"] == "welcome", welcome
+    except BaseException:
+        cm.__exit__(None, None, None)
+        raise
+    return cm, sess, welcome
+
+
+class TestVisitorSocket:
+    def test_chat_end_to_end(self, pws):
+        token = _visitor_token(pws, name="Ana")
+        guest = pws.portal.call(_guest_id, pws.db, pws.code["id"])
+        cm, s, welcome = _open_visitor(pws, token)
+        try:
+            p = pws.agent.wait_requests(1)[0]["payload"]
+            assert p is not None
+            assert (p["sub"], p["name"], p["owner"], p["ref"], p["lane"]) == (
+                guest, "Ana", ADMIN, REF, "A")
+            assert welcome["speaker"]["name"] == "Ana"
+            s.send_json({"type": "chat", "content": "hello"})
+            frames = pws.agent.wait_frames(2)
+            ctx, chat = frames[0], frames[1]
+            assert ctx["type"] == "fd_speaker_context"
+            assert "a visitor who opened this agent's public page" in ctx["profile_full"]
+            assert "Ana" in ctx["profile_compact"]
+            assert chat["type"] == "chat" and chat["content"] == "hello"
+            g = sg.lookup(chat[sg.CHAT_GRANT_FIELD])
+            assert g is not None and g.public and g.speaker == guest and g.owner == ADMIN
+            quota = json.loads(_recv(s)["text"])
+            assert quota["type"] == "fd_quota" and quota["quota"]["messages"]["used"] == 1
+            # The message counts for the guest; the owner's messages don't move.
+            day = usage_quota.today()
+            assert pws.portal.call(pws.db.get_daily_usage, guest, day)["messages"] == 1
+            assert pws.portal.call(pws.db.get_daily_usage, ADMIN, day)["messages"] == 0
+        finally:
+            cm.__exit__(None, None, None)
+
+    def test_unnamed_visitor(self, pws):
+        cm, s, welcome = _open_visitor(pws, _visitor_token(pws))
+        try:
+            assert pws.agent.wait_requests(1)[0]["payload"]["name"] == "Visitor"
+        finally:
+            cm.__exit__(None, None, None)
+
+    def test_code_limit_on_the_socket(self, pws):
+        code = _make_code(pws, messages_per_day=1)
+        cm, s, _ = _open_visitor(pws, _visitor_token(pws, code))
+        try:
+            s.send_json({"type": "chat", "content": "one"})
+            assert json.loads(_recv(s)["text"])["type"] == "fd_quota"
+            s.send_json({"type": "chat", "content": "two"})
+            refused = _recv_json(s)
+            assert refused["type"] == "error" and refused["code"] == "quota_exceeded"
+            assert "for this code" in refused["message"]
+            end = _recv_json(s)
+            assert end["type"] == "status" and end["turn_end"]
+            chats = [f for f in pws.agent.wait_frames(2) if f["type"] == "chat"]
+            assert [c["content"] for c in chats] == ["one"]
+        finally:
+            cm.__exit__(None, None, None)
+
+    @pytest.mark.parametrize("token,slug,code", [
+        ("", SLUG, 4001),
+        ("not-a-token", SLUG, 4001),
+        (None, "no-such-page", 4404),
+    ])
+    def test_refusals(self, pws, token, slug, code):
+        token = _visitor_token(pws) if token is None else token
+        with _visitor(pws, token, slug=slug) as s:
+            assert len(_expect_close(s, code)) == 1
+        assert pws.agent.requests == []
+
+    def test_deck_token_is_refused(self, pws):
+        with _visitor(pws, create_access_token(MEMBER)) as s:
+            _expect_close(s, 4001)
+
+    def test_guest_cannot_use_the_member_socket(self, pws):
+        guest = pws.portal.call(_guest_id, pws.db, pws.code["id"])
+        url = f"{WS_FD}/fd/agent-ws-shared?ref={REF}&fd_token={create_access_token(guest)}"
+        with pws.client.websocket_connect(url) as s:
+            _expect_close(s, 4001)
+        assert pws.agent.requests == []
+
+    def test_flag_off(self, pws, monkeypatch):
+        token = _visitor_token(pws)
+        monkeypatch.setattr(pa, "PUBLIC_ENABLED", False)
+        with _visitor(pws, token) as s:
+            _expect_close(s, 4503)
+
+    def test_paused_at_connect(self, pws):
+        token = _visitor_token(pws)
+        pws.client.put(f"{HTTP_FD}/fd/public-agents", json={"ref": REF, "paused": True},
+                       headers=_hdr(ADMIN))
+        with _visitor(pws, token) as s:
+            _expect_close(s, 4423)
+
+    def test_revoke_closes(self, pws):
+        cm, s, _ = _open_visitor(pws, _visitor_token(pws))
+        try:
+            r = pws.client.patch(f"{HTTP_FD}/fd/public-agents/codes/{pws.code['id']}",
+                                 json={"active": False}, headers=_hdr(ADMIN))
+            assert r.status_code == 200
+            frames = _expect_close(s, 4403, timeout=3)
+            assert frames[-1]["reason"] == "This code no longer works"
+        finally:
+            cm.__exit__(None, None, None)
+
+    def test_pause_closes(self, pws):
+        cm, s, _ = _open_visitor(pws, _visitor_token(pws))
+        try:
+            pws.client.put(f"{HTTP_FD}/fd/public-agents", json={"ref": REF, "paused": True},
+                           headers=_hdr(ADMIN))
+            _expect_close(s, 4423, timeout=3)
+        finally:
+            cm.__exit__(None, None, None)
+
+    def test_unpublish_closes(self, pws):
+        cm, s, _ = _open_visitor(pws, _visitor_token(pws))
+        try:
+            pws.client.put(f"{HTTP_FD}/fd/public-agents", json={"ref": REF, "on": False},
+                           headers=_hdr(ADMIN))
+            _expect_close(s, 4404, timeout=3)
+        finally:
+            cm.__exit__(None, None, None)
+
+    def test_expiry_closes_within_a_watchdog_tick(self, pws, monkeypatch):
+        monkeypatch.setattr(sharing, "RECHECK_INTERVAL_S", 0.1)
+        cm, s, _ = _open_visitor(pws, _visitor_token(pws))
+        try:
+            past = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+
+            async def _expire():
+                await pws.db._db.execute("UPDATE public_codes SET expires_at = ?", (past,))
+                await pws.db._db.commit()
+
+            pws.portal.call(_expire)
+            frames = _expect_close(s, 4403, timeout=3)
+            assert frames[-1]["reason"] == "This code has expired"
+        finally:
+            cm.__exit__(None, None, None)
+
+    def test_pause_in_the_db_closes_within_a_watchdog_tick(self, pws, monkeypatch):
+        monkeypatch.setattr(sharing, "RECHECK_INTERVAL_S", 0.1)
+        cm, s, _ = _open_visitor(pws, _visitor_token(pws))
+        try:
+            pws.portal.call(functools.partial(pws.db.update_public_agent, REF, ADMIN, paused=1))
+            _expect_close(s, 4423, timeout=3)
+        finally:
+            cm.__exit__(None, None, None)

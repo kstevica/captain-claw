@@ -31,6 +31,7 @@ from captain_claw.flight_deck.auth import (
     get_db,
     hash_password_async,
     hash_token,
+    is_public_guest,
     verify_password_async,
 )
 from captain_claw.flight_deck.rate_limiter import _SlidingWindow
@@ -302,7 +303,8 @@ async def login(body: LoginRequest, response: Response):
                 status_code=403,
                 detail="Your waitlist application is still waiting for an administrator's approval.",
             )
-    if not user or not await verify_password_async(body.password, user["password_hash"]):
+    if not user or is_public_guest(user) or not await verify_password_async(
+            body.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
     return await _issue_session(db, user, response)
@@ -311,8 +313,9 @@ async def login(body: LoginRequest, response: Response):
 async def _issue_session(db, user: dict, response: Response) -> TokenResponse:
     """Sign *user* in on this response: a fresh access token, a new refresh
     session row and the refresh cookie. Shared by login and device pairing.
-    A served agent's user (serving_deck.py) is never signed in."""
-    if serving_deck.is_serving_user(user):
+    A served agent's user (serving_deck.py) and a public agent's guest
+    (public_agents.py) are never signed in."""
+    if serving_deck.is_serving_user(user) or is_public_guest(user):
         raise HTTPException(status_code=401, detail="Invalid credentials")
     access_token = create_access_token(user["id"], role=user["role"])
     refresh_token = create_refresh_token()
@@ -355,7 +358,7 @@ async def refresh(request: Request, response: Response):
         raise HTTPException(status_code=401, detail="Refresh token expired")
 
     user = await db.get_user_by_id(session["user_id"])
-    if not user or serving_deck.is_serving_user(user):
+    if not user or serving_deck.is_serving_user(user) or is_public_guest(user):
         await db.delete_refresh_session(session["id"])
         _clear_refresh_cookie(response)
         raise HTTPException(status_code=401, detail="User not found")

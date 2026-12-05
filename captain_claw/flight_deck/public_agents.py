@@ -1,0 +1,446 @@
+"""Public agents: an owner's agent opened to anyone holding one of its codes.
+
+docs/public-agents-plan.md. A public agent is a shared agent (agent_sharing)
+with a different front door:
+
+* **Team XOR public.** An agent is shared with deck users or public, never
+  both: ``FlightDeckDB.publish_agent`` refuses an agent with members, and
+  ``create_share`` / ``share_agent_with_everyone`` refuse a public one, each
+  in one transaction.
+* **Guests are users.** Each code is a ``users`` row (``metadata.public``),
+  a member of the agent through a ``resource_shares`` row marked
+  ``via_public``. Everything a member has (their own conversations, files,
+  tables and quota) is the guest's, unchanged. A guest is never a person on
+  the deck: ``auth._person`` and the sign-in routes refuse them, and
+  ``list_users`` / ``count_users`` / "everyone" leave them out.
+* **Their own door.** A visitor redeems a code for a guest token
+  (``auth.create_public_token``, type ``public``: no deck route accepts it)
+  and a refresh cookie scoped to the agent's page. The chat socket is the
+  member socket (``agent_sharing_routes.serve_member_socket``).
+* **Who pays.** Each guest turn passes the code's own daily limits, the
+  agent's caps for all its guests together, and the owner's own allowance;
+  its tokens count for the guest and for the owner (``usage_quota``).
+* **What a guest can't reach.** Nothing personal: a guest has no Google,
+  deep memory, folders or custom tools, so the grant-aware routes refuse
+  them (``speaker_grants.GUEST_GRANT_PATHS``).
+
+Only admins may make their agents public (owner's decision, 2026-12-05). Off
+unless ``FD_PUBLIC_AGENTS`` is set, agent sharing is active and the deck has
+accounts (:func:`public_active`). Codes are never logged.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import secrets
+from datetime import UTC, datetime, timedelta
+
+from captain_claw.flight_deck import agent_sharing as sharing
+from captain_claw.logging import get_logger
+
+log = get_logger(__name__)
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
+
+
+PUBLIC_ENABLED: bool = _env_flag("FD_PUBLIC_AGENTS")
+
+
+def public_active() -> bool:
+    """Public agents are on: the flag, and agent sharing active (which needs
+    the deck's accounts)."""
+    return PUBLIC_ENABLED and sharing.sharing_active()
+
+
+# ── Codes ─────────────────────────────────────────────────────────────────
+
+# Crockford base32: no I, L, O or U. 12 characters = 60 bits.
+CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+CODE_GROUPS = 3
+CODE_GROUP_LEN = 4
+CODE_LEN = CODE_GROUPS * CODE_GROUP_LEN
+_CODE_HASH_INFO = "captain-claw/public-code/v1|"
+# What a visitor may type for a letter that isn't in the alphabet.
+_CODE_LOOKALIKES = str.maketrans({"I": "1", "L": "1", "O": "0", "U": "V"})
+_CODE_STRIP_RE = re.compile(r"[\s\-_.]+")
+
+
+def new_code() -> str:
+    """A fresh code, ``XXXX-XXXX-XXXX``."""
+    raw = "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LEN))
+    return format_code(raw)
+
+
+def format_code(raw: str) -> str:
+    return "-".join(raw[i:i + CODE_GROUP_LEN] for i in range(0, CODE_LEN, CODE_GROUP_LEN))
+
+
+def normalize_code(value: object) -> str | None:
+    """The canonical code a visitor meant (case, spaces, dashes and look-alike
+    letters forgiven), or None when it can't be a code."""
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    raw = _CODE_STRIP_RE.sub("", value).upper().translate(_CODE_LOOKALIKES)
+    if len(raw) != CODE_LEN or any(ch not in CODE_ALPHABET for ch in raw):
+        return None
+    return format_code(raw)
+
+
+def code_hash(code: str) -> str:
+    """What is stored and looked up for a canonical code."""
+    return hashlib.sha256((_CODE_HASH_INFO + code).encode("ascii")).hexdigest()
+
+
+def seal_code(code: str) -> str:
+    """The code, encrypted at rest so the owner can copy it again; "" when
+    encryption isn't available on this deck (the code is then shown once)."""
+    try:
+        from captain_claw.flight_deck import fd_crypto
+
+        if not fd_crypto.available():
+            return ""
+        return fd_crypto.seal_text(code)
+    except Exception as exc:
+        log.warning("Could not seal a public code", error=type(exc).__name__)
+        return ""
+
+
+def open_code(stored: str) -> str:
+    if not stored:
+        return ""
+    try:
+        from captain_claw.flight_deck import fd_crypto
+
+        if not fd_crypto.is_sealed(stored):
+            return ""  # seal_code writes nothing else
+        return fd_crypto.open_text(stored) or ""
+    except Exception:
+        return ""
+
+
+_UNUSABLE_HASH = ""
+
+
+def unusable_password_hash() -> str:
+    """A real bcrypt hash of a secret nobody keeps: the guests' password
+    column. Made once per process (bcrypt is slow), shared by every guest."""
+    global _UNUSABLE_HASH
+    if not _UNUSABLE_HASH:
+        from captain_claw.flight_deck.auth import hash_password
+
+        _UNUSABLE_HASH = hash_password(secrets.token_urlsafe(32))
+    return _UNUSABLE_HASH
+
+
+# ── Limits ────────────────────────────────────────────────────────────────
+
+MAX_CODES_PER_AGENT = 2000
+MAX_CODES_PER_REQUEST = 500
+DEFAULT_MESSAGES_PER_DAY = 50
+DEFAULT_TOKENS_PER_DAY = 500_000
+MAX_LIMIT = 1_000_000_000
+LABEL_MAX = 80
+NAME_MAX = 60
+SESSION_TTL = timedelta(days=30)
+EXPIRY_MAX_DAYS = 366
+
+
+def clean_limit(value: object, default: int) -> int:
+    """A daily limit: a whole number from 0 (unlimited) to MAX_LIMIT."""
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("A daily limit must be a whole number")
+    if value < 0 or value > MAX_LIMIT:
+        raise ValueError("A daily limit must be between 0 and 1,000,000,000")
+    return int(value)
+
+
+def one_line(value: object, cap: int) -> str:
+    """One line of text, whitespace collapsed, at most ``cap`` characters."""
+    text = " ".join(str(value or "").split())
+    return text[:cap]
+
+
+def clean_name(value: object) -> str:
+    """A visitor's name: one line, 1–NAME_MAX characters, no control or
+    format characters. ValueError otherwise."""
+    if not isinstance(value, str):
+        raise ValueError("Type your name")
+    text = "".join(ch if ch.isprintable() else " " for ch in value)
+    text = " ".join(text.split())
+    if not text:
+        raise ValueError("Type your name")
+    if len(text) > NAME_MAX:
+        raise ValueError(f"A name has at most {NAME_MAX} characters")
+    return text
+
+
+def clean_expiry(value: object) -> str:
+    """An ISO expiry in the future (at most EXPIRY_MAX_DAYS ahead), or "" for none."""
+    if value in (None, ""):
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("Invalid expiry")
+    try:
+        when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError("Invalid expiry") from None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    now = datetime.now(UTC)
+    if when <= now:
+        raise ValueError("The expiry must be in the future")
+    if when > now + timedelta(days=EXPIRY_MAX_DAYS):
+        raise ValueError(f"A code expires at most {EXPIRY_MAX_DAYS} days ahead")
+    return when.astimezone(UTC).isoformat()
+
+
+def expired(expires_at: str, now: datetime | None = None) -> bool:
+    if not expires_at:
+        return False
+    try:
+        when = datetime.fromisoformat(expires_at)
+    except ValueError:
+        return True  # unreadable: fail closed
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return (now or datetime.now(UTC)) >= when
+
+
+def guest_limits(row: dict) -> dict[str, int]:
+    """A code row's guest limits, from its guest's metadata."""
+    try:
+        meta = json.loads(row.get("guest_metadata") or "{}")
+    except (TypeError, ValueError):
+        meta = {}
+    out = {}
+    for key in ("messages_per_day", "tokens_per_day"):
+        try:
+            out[key] = max(0, int(meta.get(key) or 0))
+        except (TypeError, ValueError):
+            out[key] = 0
+    return out
+
+
+def guest_info(user: dict | None) -> dict:
+    """``metadata.public`` of a guest (``ref``, ``owner``, ``code``), else {}."""
+    if not user:
+        return {}
+    meta = user.get("metadata")
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta or "{}")
+        except ValueError:
+            return {}
+    info = meta.get("public") if isinstance(meta, dict) else None
+    return info if isinstance(info, dict) else {}
+
+
+# ── Page: slug and settings ───────────────────────────────────────────────
+
+SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$")
+RESERVED_SLUGS = frozenset({"api", "fd", "ws", "assets", "admin", "console", "static", "new"})
+
+SETTINGS_LIMITS = {"title": 80, "tagline": 160, "welcome": 2000, "starter": 160}
+MAX_STARTERS = 4
+THEMES = ("auto", "light", "dark")
+_ACCENT_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+DEFAULT_ACCENT = "#7c5cff"
+
+
+def clean_slug(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("Invalid address")
+    slug = value.strip().lower()
+    if not SLUG_RE.fullmatch(slug) or "--" in slug:
+        raise ValueError("The address uses 1–48 lowercase letters, digits and single dashes")
+    if slug in RESERVED_SLUGS:
+        raise ValueError("That address is reserved")
+    return slug
+
+
+def suggest_slug(name: str) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")[:40].strip("-")
+    return base or "agent"
+
+
+def clean_settings(value: object, *, base: dict | None = None) -> dict:
+    """The page's look, validated: ``title``, ``tagline``, ``welcome``,
+    ``starters`` (up to 4), ``accent`` (#rrggbb) and ``theme``. Keys not sent
+    keep ``base``'s values."""
+    out = dict(base or {})
+    if value is None:
+        return out
+    if not isinstance(value, dict):
+        raise ValueError("Invalid page settings")
+    for key in ("title", "tagline"):
+        if key in value:
+            out[key] = one_line(value[key], SETTINGS_LIMITS[key])
+    if "welcome" in value:
+        text = str(value["welcome"] or "").strip()
+        if len(text) > SETTINGS_LIMITS["welcome"]:
+            raise ValueError(f"The welcome text has at most {SETTINGS_LIMITS['welcome']} characters")
+        out["welcome"] = text
+    if "starters" in value:
+        starters = value["starters"]
+        if not isinstance(starters, list) or len(starters) > MAX_STARTERS:
+            raise ValueError(f"Up to {MAX_STARTERS} starter prompts")
+        out["starters"] = [s for s in (one_line(x, SETTINGS_LIMITS["starter"]) for x in starters) if s]
+    if "accent" in value:
+        accent = str(value["accent"] or "")
+        if accent and not _ACCENT_RE.fullmatch(accent):
+            raise ValueError("The accent colour is #rrggbb")
+        out["accent"] = accent.lower()
+    if "theme" in value:
+        if value["theme"] not in THEMES:
+            raise ValueError("The theme is auto, light or dark")
+        out["theme"] = value["theme"]
+    return out
+
+
+def load_settings(raw: object) -> dict:
+    try:
+        data = json.loads(raw or "{}") if isinstance(raw, str) else (raw or {})
+    except ValueError:
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def page_view(row: dict, rec: sharing.AgentRecord | None, *, disclaimer: str = "") -> dict:
+    """What the visitor's page shows before and after the code: never the
+    owner, the agent's ref, host, port or token."""
+    settings = load_settings(row.get("settings"))
+    name = rec.name if rec is not None else ""
+    return {
+        "slug": row["slug"],
+        "title": settings.get("title") or name or "Assistant",
+        "tagline": settings.get("tagline") or "",
+        "welcome": settings.get("welcome") or "",
+        "starters": list(settings.get("starters") or []),
+        "accent": settings.get("accent") or DEFAULT_ACCENT,
+        "theme": settings.get("theme") or "auto",
+        "disclaimer": disclaimer,
+        "status": page_status(row, rec),
+        "files": bool(rec is not None and rec.runtime == "process"),
+    }
+
+
+def page_status(row: dict | None, rec: sharing.AgentRecord | None) -> str:
+    """``open`` | ``asleep`` (wakes on chat) | ``stopped`` | ``paused`` | ``gone``."""
+    if row is None or not row.get("enabled") or rec is None or rec.owner != row.get("owner_id"):
+        return "gone"
+    if sharing.check_shareable(rec, rec.owner) is not None:
+        return "gone"
+    if row.get("paused"):
+        return "paused"
+    if rec.running:
+        return "open"
+    return "asleep" if rec.runtime == "process" else "stopped"
+
+
+# ── The guest a request is for ────────────────────────────────────────────
+
+
+class GuestRefused(Exception):  # noqa: N818 — reads as the condition
+    """Why a visitor can't go on (``code``, ``status`` HTTP, ``reason`` shown)."""
+
+    def __init__(self, code: str, status: int, reason: str):
+        super().__init__(reason)
+        self.code, self.status, self.reason = code, status, reason
+
+
+async def resolve_public(db, slug: str) -> tuple[dict, sharing.AgentRecord]:
+    """The public agent at ``slug`` and its record, open to visitors now;
+    GuestRefused otherwise (the same answer for "no such page" and "not
+    public anymore", so slugs can't be probed for past agents)."""
+    import asyncio
+
+    row = await db.get_public_agent_by_slug(slug) if isinstance(slug, str) else None
+    if row is None or not row.get("enabled"):
+        raise GuestRefused("gone", 404, "This page isn't available")
+    rec = await asyncio.to_thread(sharing.resolve_agent_record, row["agent_ref"])
+    status = page_status(row, rec)
+    if status == "gone" or rec is None:
+        raise GuestRefused("gone", 404, "This page isn't available")
+    if status == "paused":
+        raise GuestRefused("paused", 503, "This agent is taking a break. Try again later.")
+    return row, rec
+
+
+async def check_guest(db, claims: dict, slug: str) -> tuple[dict, dict, sharing.AgentRecord, dict]:
+    """``(guest user, public agent row, agent record, code row)`` for a guest
+    token's claims on ``slug``'s page, every one still valid; else GuestRefused."""
+    row, rec = await resolve_public(db, slug)
+    if claims.get("slug") != slug or claims.get("ref") != row["agent_ref"]:
+        raise GuestRefused("signed_out", 401, "Enter your code again")
+    code = await db.get_public_code(str(claims.get("cid") or ""))
+    return await _check_code(db, code, row, rec, str(claims.get("sub") or ""))
+
+
+async def _check_code(db, code: dict | None, row: dict, rec: sharing.AgentRecord,
+                      guest_id: str = "") -> tuple[dict, dict, sharing.AgentRecord, dict]:
+    if code is None or code["agent_ref"] != row["agent_ref"] or code["owner_id"] != row["owner_id"]:
+        raise GuestRefused("signed_out", 401, "Enter your code again")
+    if guest_id and code["user_id"] != guest_id:
+        raise GuestRefused("signed_out", 401, "Enter your code again")
+    if code["status"] != "active":
+        raise GuestRefused("revoked", 403, "This code no longer works")
+    if expired(code.get("expires_at") or ""):
+        raise GuestRefused("expired", 403, "This code has expired")
+    guest = await db.get_user_by_id(code["user_id"])
+    if guest is None or guest_info(guest).get("code") != code["id"]:
+        raise GuestRefused("revoked", 403, "This code no longer works")
+    return guest, row, rec, code
+
+
+async def redeem(db, slug: str, raw_code: object) -> tuple[dict, dict, sharing.AgentRecord, dict]:
+    """The guest behind a typed code on ``slug``'s page; GuestRefused with the
+    same answer for a malformed, unknown or other agent's code."""
+    row, rec = await resolve_public(db, slug)
+    code = normalize_code(raw_code)
+    stored = await db.get_public_code_by_hash(code_hash(code)) if code else None
+    if stored is None or stored["agent_ref"] != row["agent_ref"]:
+        raise GuestRefused("bad_code", 401, "That code doesn't work here. Check it and try again.")
+    return await _check_code(db, stored, row, rec)
+
+
+def guest_display_name(guest: dict) -> str:
+    """What the agent calls the visitor: the name they typed, else "Visitor"."""
+    return one_line(guest.get("display_name") or "", NAME_MAX) or "Visitor"
+
+
+def session_expiry() -> str:
+    return (datetime.now(UTC) + SESSION_TTL).isoformat()
+
+
+def new_session_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+async def recheck_guest(db, slug: str, ref: str, code_id: str, guest_id: str) -> None:
+    """An open guest socket's re-check, from the DB only (the agent's record
+    is the member watchdog's own check): the page at ``slug`` still public,
+    not paused and still ``ref``'s; the code still this guest's, active and
+    unexpired. GuestRefused otherwise."""
+    row = await db.get_public_agent_by_slug(slug)
+    if row is None or not row.get("enabled") or row["agent_ref"] != ref:
+        raise GuestRefused("gone", 404, "This page isn't available")
+    if row.get("paused"):
+        raise GuestRefused("paused", 503, "This agent is taking a break. Try again later.")
+    code = await db.get_public_code(code_id)
+    if code is None or code["user_id"] != guest_id or code["agent_ref"] != ref:
+        raise GuestRefused("signed_out", 401, "Enter your code again")
+    if code["status"] != "active":
+        raise GuestRefused("revoked", 403, "This code no longer works")
+    if expired(code.get("expires_at") or ""):
+        raise GuestRefused("expired", 403, "This code has expired")
+
+
+def json_dumps(data: dict) -> str:
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
