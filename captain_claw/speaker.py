@@ -129,6 +129,8 @@ SPEAKER_TOOL_ALLOWLIST_MAX = (SPEAKER_TOOL_ALLOWLIST | SPEAKER_GOOGLE_TOOLS
 PUBLIC_TOOL_ALLOWLIST = (SPEAKER_TOOL_ALLOWLIST | (SPEAKER_FILE_TOOLS - {"vfs"})
                          | SPEAKER_DATASTORE_TOOLS | SPEAKER_ASK_TOOLS)
 PUBLIC_UNAVAILABLE_MESSAGE = "Not available to visitors of a public page."
+PUBLIC_VFS_MESSAGE = ("Folders (vfs:) aren't available to visitors of a public page: "
+                      "use the visitor's files under saved/.")
 # = google_drive._SAVED_CATEGORIES and the write tool's saved/ categories.
 SAVED_CATEGORIES = frozenset({"downloads", "media", "output", "scripts", "showcase",
                               "skills", "summaries", "tmp", "tools"})
@@ -564,6 +566,13 @@ def allowed_tools(p: Principal | None) -> frozenset[str]:
 def is_public_principal(p: Principal | None) -> bool:
     """A public agent's visitor (Flight Deck signed ``kind: "public"``)."""
     return isinstance(p, Principal) and p.kind == PUBLIC_KIND
+
+
+def blocked_message(p: Principal | None, name: str) -> str:
+    """What a speaker sees when *name* isn't in their tool set."""
+    if is_public_principal(p):
+        return PUBLIC_VFS_MESSAGE if name == "vfs" else PUBLIC_UNAVAILABLE_MESSAGE
+    return FILES_UNAVAILABLE_MESSAGE if name in SPEAKER_FILE_TOOLS else NOT_ALLOWED_MESSAGE
 
 
 def prompt_tools(p: Principal | None) -> frozenset[str]:
@@ -1165,6 +1174,12 @@ class SpeakerRoots:
     saved_roots: tuple[Path, ...]  # realpath(saved_base / cat / session_slug) per SAVED_CATEGORIES
     runtime_base: Path             # realpath of the registry's effective_base_path
     speaker_id: str = ""           # PR C: whose own files these are (saved/ commons ownership)
+    public: bool = False           # a public page's visitor: saved/ only, never vfs:
+
+
+def _vfs_off(roots: SpeakerRoots) -> str:
+    """Why a ``vfs:`` path can't be used: a visitor has no folders at all."""
+    return PUBLIC_VFS_MESSAGE if roots.public else FILES_UNAVAILABLE_MESSAGE
 
 
 def speaker_roots(
@@ -1201,14 +1216,17 @@ def speaker_roots(
         from captain_claw import vfs
         from captain_claw.tools.write import WriteTool
 
-        vfs_root = Path(vfs.user_root()).resolve()
+        public = is_public_principal(p)
+        # A visitor has no Flight Deck folders (vfs_member_segment refuses
+        # them): saved/ only, every vfs: path refused with its own message.
+        vfs_root = None if public else Path(vfs.user_root()).resolve()
         saved = Path(saved_base).resolve()
         slug = WriteTool._normalize_session_id(sid)
         saved_roots = tuple((saved / cat / slug).resolve() for cat in sorted(SAVED_CATEGORIES))
         return SpeakerRoots(
             vfs_root=vfs_root, saved_base=saved, session_slug=slug,
             saved_roots=saved_roots, runtime_base=Path(runtime_base).resolve(),
-            speaker_id=p.speaker_id,
+            speaker_id=p.speaker_id, public=public,
         )
     except (PermissionError, ValueError, OSError, RuntimeError):  # RuntimeError: symlink loop
         return None
@@ -1293,7 +1311,7 @@ _VFS_RESERVED_FOLDED = frozenset(n.casefold() for n in VFS_RESERVED_NAMES)
 def _vfs_checks(resolved: Path, roots: SpeakerRoots, cls: str) -> str | None:
     """Part 2b §1 step 4 VFS checks on a resolved path; an error or None."""
     if roots.vfs_root is None:
-        return FILES_UNAVAILABLE_MESSAGE
+        return _vfs_off(roots)
     try:
         rel = resolved.relative_to(roots.vfs_root).parts
     except ValueError:
@@ -1316,7 +1334,7 @@ def _vfs_checks(resolved: Path, roots: SpeakerRoots, cls: str) -> str | None:
 def _resolve_vfs_value(value: str, roots: SpeakerRoots, cls: str) -> Path:
     """Resolve a ``vfs:`` value as the member and run the VFS checks."""
     if roots.vfs_root is None:
-        raise _PathRefusedError(FILES_UNAVAILABLE_MESSAGE)
+        raise _PathRefusedError(_vfs_off(roots))
     from captain_claw import vfs
 
     target = vfs.resolve_vfs_path(value)
@@ -1601,7 +1619,7 @@ def _check_one(
     if kind == "glob":
         if is_vfs:
             if roots.vfs_root is None:
-                raise _PathRefusedError(FILES_UNAVAILABLE_MESSAGE)
+                raise _PathRefusedError(_vfs_off(roots))
             project, rel = vfs.split_scheme(value)
             rel_n = str(rel or "").replace("\\", "/")
             parts = rel_n.split("/")

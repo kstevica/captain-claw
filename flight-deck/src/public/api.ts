@@ -1,6 +1,6 @@
 // The visitor's side of Flight Deck's public-agent API (public_agent_routes.py):
 // the page, the code, the session cookie, the visitor's name and allowance,
-// and their own files on the agent. Every route is under /fd/public/a/<slug>.
+// and their own files and tables on the agent. Every route is under /fd/public/a/<slug>.
 //
 // The guest token (15 minutes) travels as a Bearer header: a file is fetched
 // as a blob, so no token lands in history or a Referer. Only the socket takes
@@ -64,6 +64,28 @@ export interface FileList {
   truncated: boolean
   upload: { max_bytes: number; extensions: string[] }
 }
+
+/** One of the visitor's own tables in the agent's datastore (read-only here:
+ *  the agent makes and changes them in the chat). */
+export interface VisitorTable {
+  name: string
+  columns: { name: string; type?: string }[] | null
+  row_count: number | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+/** A page of a table's rows. ``_mine``: the visitor added it (else the
+ *  agent's owner did); ``_id`` is the row's number. */
+export interface TableRows {
+  columns: string[] | null
+  rows: (Record<string, unknown> & { _id?: unknown; _mine?: boolean })[]
+  total: number | null
+  offset: number | null
+  limit: number | null
+}
+
+export type ExportFormat = 'csv' | 'xlsx'
 
 export class ApiError extends Error {
   status: number
@@ -146,12 +168,11 @@ export const listFiles = (token: string) => call<FileList>('/files', {}, token)
 export const deleteFile = (token: string, id: string) =>
   call<{ ok: boolean }>('/files/delete', { method: 'POST', body: JSON.stringify({ id }) }, token)
 
-/** A file of the visitor's, as a blob (view: as the browser shows it). */
-export async function fetchFile(token: string, id: string, mode: 'view' | 'download'): Promise<Blob> {
+async function fetchBlob(path: string, token: string): Promise<Blob> {
   if (PREVIEW) throw new ApiError(0, 'preview', PREVIEW_MESSAGE)
   let r: Response
   try {
-    r = await fetch(`${BASE}/files/${mode}?id=${encodeURIComponent(id)}`, {
+    r = await fetch(BASE + path, {
       headers: { Authorization: `Bearer ${token}` }, credentials: 'same-origin', cache: 'no-store',
     })
   } catch {
@@ -164,6 +185,19 @@ export async function fetchFile(token: string, id: string, mode: 'view' | 'downl
   }
   return r.blob()
 }
+
+/** A file of the visitor's, as a blob (view: as the browser shows it). */
+export const fetchFile = (token: string, id: string, mode: 'view' | 'download') =>
+  fetchBlob(`/files/${mode}?id=${encodeURIComponent(id)}`, token)
+
+export const listTables = (token: string) => call<{ tables: VisitorTable[] }>('/datastore/tables', {}, token)
+
+export const tableRows = (token: string, name: string, offset: number, limit = 50) =>
+  call<TableRows>(`/datastore/tables/${encodeURIComponent(name)}/rows?offset=${offset}&limit=${limit}`, {}, token)
+
+/** A table of the visitor's as a file (every formula-like cell defused). */
+export const exportTable = (token: string, name: string, format: ExportFormat) =>
+  fetchBlob(`/datastore/tables/${encodeURIComponent(name)}/export?format=${format}`, token)
 
 /** Upload into the visitor's own folder on the agent, with progress (0–1).
  *  A FormData body, so the browser sends a Content-Length (Flight Deck

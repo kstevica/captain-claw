@@ -891,6 +891,81 @@ class TestGuestsHidden:
 # ── Visitor routes ────────────────────────────────────────────────────────
 
 
+class TestVisitorTables:
+    """The visitor's own tables, read-only, with no names: never the owner's
+    tables, which on a public page could hold other people's details."""
+
+    @staticmethod
+    def _fake_agent(monkeypatch, seen: list):
+        from captain_claw.flight_deck import shared_workspace as sw
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            header = request.headers.get(sharing.SPEAKER_HEADER, "")
+            body = header.split(".")[1]
+            payload = json.loads(__import__("base64").urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+            seen.append((request.url.path, payload))
+            me = {"kind": "member", "user_id": payload["sub"], "name": "Ana"}
+            owner = {"kind": "owner", "user_id": "", "name": ""}
+            path = request.url.path
+            if path == "/api/speaker/datastore/tables":
+                resp = httpx.Response(200, json={"tables": [
+                    {"name": "clients", "columns": [], "row_count": 9, "created_by": owner},
+                    {"name": "my_receipts", "columns": [{"name": "amount", "type": "real"}],
+                     "row_count": 2, "created_at": "2026-12-01", "updated_at": "2026-12-02",
+                     "created_by": me}]})
+            elif path == "/api/speaker/datastore/tables/my_receipts/rows":
+                resp = httpx.Response(200, json={
+                    "columns": ["_id", "amount"], "total": 2, "offset": 0, "limit": 50,
+                    "rows": [{"_id": 1, "amount": 12.5, "_creator": me},
+                             {"_id": 2, "amount": 3.0, "_creator": owner}]})
+            elif path == "/api/speaker/datastore/tables/my_receipts/export":
+                resp = httpx.Response(200, content=b"amount\n12.5\n3.0\n")
+            else:
+                resp = httpx.Response(404, json={"error": "No such table"})
+            resp.headers[sw.SPEAKER_ACK_HEADER] = sharing.speaker_ack_for(header)
+            return resp
+
+        monkeypatch.setattr(sw, "_agent_client", lambda timeout: httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), timeout=timeout, trust_env=False))
+
+    async def test_only_their_own_tables_and_no_names(self, pdeck, monkeypatch):
+        seen: list = []
+        self._fake_agent(monkeypatch, seen)
+        async with _client() as c:
+            await _publish(c)
+            code = (await _codes(c))[0]
+            token = await _guest_token(c, code["code"])
+            guest = await _guest_id(pdeck.db, code["id"])
+            base = f"/fd/public/a/{SLUG}/datastore/tables"
+
+            r = await c.get(base, headers=_bearer(token))
+            assert r.status_code == 200, r.text
+            assert [t["name"] for t in r.json()["tables"]] == ["my_receipts"]
+            assert "created_by" not in r.json()["tables"][0]
+
+            r = await c.get(f"{base}/my_receipts/rows", headers=_bearer(token))
+            assert r.status_code == 200, r.text
+            rows = r.json()["rows"]
+            assert [(x["_id"], x["_mine"]) for x in rows] == [(1, True), (2, False)]
+            assert all("_creator" not in x for x in rows)
+
+            r = await c.get(f"{base}/my_receipts/export", params={"format": "csv"},
+                            headers=_bearer(token))
+            assert r.status_code == 200 and r.content.startswith(b"amount")
+
+            # The owner's table is not there for a visitor, by name either.
+            for path in (f"{base}/clients/rows", f"{base}/clients/export"):
+                r = await c.get(path, headers=_bearer(token))
+                assert r.status_code == 404
+            assert not any("/clients/" in p for p, _ in seen)
+
+            # Every call speaks as the visitor, signed public.
+            assert {(p["sub"], p.get("kind")) for _, p in seen} == {(guest, "public")}
+            # No token, no tables.
+            r = await c.get(base)
+            assert r.status_code == 401
+
+
 class TestVisitor:
     async def test_redeem_and_cookie(self, pdeck):
         async with _client() as c:

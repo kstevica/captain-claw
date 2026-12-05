@@ -7,6 +7,7 @@ import { FileViewer } from './files'
 import { Arrival, BootScreen, NameStep, Welcome } from './Gate'
 import { StateScreen } from './StateScreen'
 import { useStore } from './store'
+import { TableViewer } from './tables'
 import { Toast } from './ui'
 
 export function PublicApp() {
@@ -21,6 +22,7 @@ export function PublicApp() {
       {phase === 'chat' && <Chat />}
       {phase === 'blocked' && <StateScreen />}
       <FileViewer />
+      <TableViewer />
       <Leaving />
       <Toast />
     </>

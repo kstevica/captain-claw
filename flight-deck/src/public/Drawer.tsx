@@ -1,9 +1,10 @@
 // The side panel: the visitor's three conversations, today's allowance,
-// their files, their name, the page's look, and signing out.
+// their files and tables, their name, the page's look, and signing out.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Check, Download, FileText, Image as ImageIcon, LogOut, Monitor, Moon, Pencil, Plus, Sun, Trash2, Video, X,
+  Check, ChevronRight, Download, FileText, Image as ImageIcon, LogOut, Monitor, Moon, Pencil, Plus, Sun, Table2, Trash2,
+  Video, X,
 } from 'lucide-react'
 import { AgentList } from './Agents'
 import { deleteFile, type Theme, type VisitorFile } from './api'
@@ -11,8 +12,9 @@ import { downloadFile, fileKind, openFile } from './fileActions'
 import { setThemeChoice, themeChoice, useLook } from './look'
 import { compact, level, meters, spentLine } from './quota'
 import {
-  LANES, flash, forgetDevice, freshToken, loadFiles, newChat, renameMe, switchLane, useStore, type Lane,
+  LANES, flash, forgetDevice, freshToken, loadFiles, loadTables, newChat, renameMe, switchLane, useStore, type Lane,
 } from './store'
+import { openTable, tableTitle } from './tableActions'
 import { formatBytes, resetsWhen, toMs, uploadName } from './text'
 import { Avatar, Spinner } from './ui'
 
@@ -185,6 +187,42 @@ function Files() {
   )
 }
 
+// The visitor's own tables in the agent's datastore (read-only: the agent
+// keeps them in the chat). Shown only once there is one.
+function Tables({ onOpen }: { onOpen: () => void }) {
+  const on = useStore((s) => !!s.page?.files)
+  const tables = useStore((s) => s.tables)
+  useEffect(() => { if (on) void loadTables() }, [on])
+  if (!on || !tables?.length) return null
+  return (
+    <Section title="Your tables">
+      <ul className="-mx-2 space-y-0.5">
+        {tables.map((t) => {
+          const rows = Number(t.row_count) || 0
+          const at = toMs(t.updated_at || t.created_at || '')
+          return (
+            <li key={t.name}>
+              <button type="button" onClick={() => { onOpen(); void openTable(t.name) }} title={t.name}
+                className="flex w-full items-center gap-3 rounded-2xl px-2 py-1.5 text-left hover:bg-pub-hover">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-pub-raised text-pub-accent-text">
+                  <Table2 size={17} aria-hidden="true" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13px] font-medium text-pub-ink">{tableTitle(t.name)}</span>
+                  <span className="block text-[11px] text-pub-faint">
+                    {rows.toLocaleString()} {rows === 1 ? 'row' : 'rows'}{at ? ` · ${ago(at)}` : ''}
+                  </span>
+                </span>
+                <ChevronRight size={16} className="text-pub-faint" aria-hidden="true" />
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </Section>
+  )
+}
+
 function You() {
   const name = useStore((s) => s.me?.name || '')
   const [editing, setEditing] = useState(false)
@@ -288,6 +326,7 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
           <Conversations onPick={onClose} />
           <Allowance />
           <Files />
+          <Tables onOpen={onClose} />
           <Appearance />
         </div>
         <div className="mt-auto border-t border-pub-line px-5 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">

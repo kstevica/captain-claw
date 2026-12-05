@@ -917,6 +917,37 @@ async def test_docker_members_get_no_file_tools(world):
                    runtime_base=world.ws, saved_base=world.saved) is None
 
 
+VISITOR = Principal("u-member", "Ana", "Olga", "A", "process:helper:0123456789abcdef", kind="public")
+
+
+async def test_a_visitor_keeps_saved_files_but_never_folders(world):
+    """A public page's visitor has no Flight Deck folders (vfs: refused with
+    its own message) and still reads and writes their own saved/ files."""
+    import contextvars
+
+    ctx = contextvars.copy_context()
+    ctx.run(speaker.bind, VISITOR)
+    roots = ctx.run(speaker.speaker_roots, _member_agent(VISITOR), VISITOR, session_id=SLUG,
+                    runtime_base=world.ws, saved_base=world.saved)
+    assert roots is not None and roots.public and roots.vfs_root is None
+    assert world.saved / "tmp" / SLUG in roots.saved_roots
+
+    result = await call(world, "read", {"path": f"saved/tmp/{SLUG}/x.md"}, p=VISITOR)
+    assert result.success and "member saved alpha" in result.content
+    result = await call(world, "write", {"path": "visit.md", "content": "hello visitor"}, p=VISITOR)
+    assert result.success
+    assert (world.saved / "tmp" / SLUG / "visit.md").read_text() == "hello visitor"
+
+    for name, args in (("read", {"path": "vfs:p/a.md"}), ("write", {"path": "vfs:p/n.md", "content": "x"}),
+                       ("glob", {"pattern": "vfs:p/*"})):
+        assert await refused(world, name, args, p=VISITOR) == speaker.PUBLIC_VFS_MESSAGE
+    assert await refused(world, "vfs", {"action": "info"}, p=VISITOR) == speaker.PUBLIC_VFS_MESSAGE
+    assert await refused(world, "typesense", {"action": "search", "query": "x"},
+                         p=VISITOR) == speaker.PUBLIC_UNAVAILABLE_MESSAGE
+    reason = await refused(world, "read", {"path": "saved/tmp/other-session/x.md"}, p=VISITOR)
+    assert reason.startswith(PATH_REFUSED_PREFIX) and "OTHER SESSION" not in reason
+
+
 def test_speaker_roots_need_the_members_own_instance(world):
     import contextvars
 

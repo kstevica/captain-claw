@@ -67,6 +67,8 @@ interface State {
   replaying: boolean
   toast: string
   files: FileList | null
+  /** The visitor's own tables (null until loaded). */
+  tables: api.VisitorTable[] | null
   /** On the way to another agent's page (its title), after a switch. */
   leaving: string
 }
@@ -90,6 +92,7 @@ export const useStore = create<State>(() => ({
   replaying: false,
   toast: '',
   files: null,
+  tables: null,
   leaving: '',
 }))
 
@@ -189,7 +192,7 @@ function toGate(notice = ''): void {
   token = ''
   if (renewTimer) clearTimeout(renewTimer)
   set({ phase: 'gate', gateNotice: notice, blocked: null, messages: [], draft: '', busy: false,
-    activity: '', me: null, quota: null, files: null })
+    activity: '', me: null, quota: null, files: null, tables: null })
 }
 
 // ── Boot ──
@@ -742,6 +745,16 @@ export async function loadFiles(): Promise<void> {
     const err = e as api.ApiError
     if (err.status === 401) { await renew(); return }
     set({ files: { files: [], truncated: false, upload: { max_bytes: 0, extensions: [] } } })
+  }
+}
+
+export async function loadTables(): Promise<void> {
+  try {
+    set({ tables: (await api.listTables(token)).tables })
+  } catch (e) {
+    const err = e as api.ApiError
+    if (err.status === 401) { await renew(); return }
+    set({ tables: [] })
   }
 }
 

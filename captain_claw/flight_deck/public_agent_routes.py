@@ -940,6 +940,56 @@ async def guest_file_delete(slug: str, request: Request, body: swr.FileIdBody) -
     return await swr.delete_file(body=body, ref=row["agent_ref"], user=_speaking(guest))
 
 
+# Tables: the visitor's OWN tables in the agent's datastore, read-only here
+# (the agent creates and changes them in chat). Never the owner's tables —
+# what a member may browse (an owner's reference data) can hold other people's
+# details on a page anyone with a code opens — and never a name: each row says
+# only whether the visitor added it.
+
+_TABLE_FIELDS = ("name", "columns", "row_count", "created_at", "updated_at")
+NO_TABLE_DETAIL = "No such table"
+
+
+async def _own_tables(guest: dict, row: dict) -> list[dict]:
+    tables = await swr.list_tables(ref=row["agent_ref"], user=_speaking(guest))
+    return [{k: t.get(k) for k in _TABLE_FIELDS} for t in tables
+            if isinstance(t, dict) and (t.get("created_by") or {}).get("kind") == "me"]
+
+
+async def _require_own_table(guest: dict, row: dict, name: str) -> None:
+    if not any(t["name"] == name for t in await _own_tables(guest, row)):
+        raise HTTPException(404, NO_TABLE_DETAIL)
+
+
+@visitor_router.get("/{slug}/datastore/tables")
+async def guest_tables(slug: str, request: Request) -> dict:
+    guest, row, _rec, _code = await _guest(request, slug)
+    return {"tables": await _own_tables(guest, row)}
+
+
+@visitor_router.get("/{slug}/datastore/tables/{name}/rows")
+async def guest_table_rows(slug: str, name: str, request: Request, limit: int = 50, offset: int = 0,
+                           order_by: str = "_id", order_dir: str = "asc") -> dict:
+    guest, row, _rec, _code = await _guest(request, slug)
+    await _require_own_table(guest, row, name)
+    body = await swr.table_rows(name=name, ref=row["agent_ref"], limit=limit, offset=offset,
+                                order_by=order_by, order_dir=order_dir, user=_speaking(guest))
+    rows = []
+    for r in body.get("rows") or []:
+        creator = r.get("_creator") if isinstance(r.get("_creator"), dict) else {}
+        rows.append({**{k: v for k, v in r.items() if k != "_creator"},
+                     "_mine": creator.get("kind") == "me"})
+    return {**body, "rows": rows}
+
+
+@visitor_router.get("/{slug}/datastore/tables/{name}/export")
+async def guest_table_export(slug: str, name: str, request: Request,
+                             fmt: str = Query("csv", alias="format")) -> Response:
+    guest, row, _rec, _code = await _guest(request, slug)
+    await _require_own_table(guest, row, name)
+    return await swr.table_export(name=name, ref=row["agent_ref"], fmt=fmt, user=_speaking(guest))
+
+
 # The chat socket.
 
 
