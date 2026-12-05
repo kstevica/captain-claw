@@ -739,12 +739,16 @@ class TestMembersFile:
         assert text.startswith(MEMBERS_HEADING_0B + "\nYour owner shares this agent with ")
 
     async def test_compose_error_removes_all_three_files(self, udeck, monkeypatch):
+        """…and every member's own pair."""
         db = udeck.db
+        await tp.save_profile(db, OWNER, {"about_me": "Olga about."})
         await tp.save_profile(db, MEMBER, {"about_me": "Mia about."})
         async with _client() as c:
+            await _publish(c, OWNER, kind="profile")
             await _publish(c, MEMBER, kind="profile")
         d = _cdir(udeck)
-        names = (cp.SHARED_FULL_FILE, cp.SHARED_COMPACT_FILE, MEMBERS_FILE)
+        names = (cp.SHARED_FULL_FILE, cp.SHARED_COMPACT_FILE, MEMBERS_FILE,
+                 *cp.member_file_names({MEMBER: ("x", "y")}))
         assert all((d / n).is_file() for n in names)
 
         async def boom(db, rec):

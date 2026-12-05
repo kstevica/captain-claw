@@ -1165,14 +1165,16 @@ async def test_member_shared_context(world, tmp_path, fd):
     text = (await call(agent, action="member_shared_context", member="Ana")).content
     assert text.splitlines() == [
         COMMONS_HEADER,
-        "What “Ana Kovač” (a member) shared with everyone who uses this agent:",
+        "What “Ana Kovač” (a member) shared on this agent — used only in their own chats "
+        "with you, never in your owner's or other members':",
         "About them:", "> ANA-ABOUT line1", "> line2",
         "Their company:", "> Kovač d.o.o.",
-        "Shared folders (read-only):",
-        "- Folder “notes”: vfs:@ana-notes/ — read it with read, glob, grep or vfs ls.",
-        "Deep memory: your deep-memory search (typesense, action search) also covers theirs "
-        "(only entries tagged domain:legal).",
+        "Folders (read-only, in their own chats):",
+        "- Folder “notes”: vfs:@ana-notes/",
+        "Deep memory: theirs (only entries tagged domain:legal), searched in their own chats.",
     ]
+    # the owner's turn is never told how to read their folder or search their pool
+    assert "read it with" not in text and "action search" not in text
     assert member_privacy.turn_level(agent) == ""
     fd.context = {"profile": None, "folders": [], "deep_memory": None}
     text = (await call(agent, action="member_shared_context", member="Marko")).content

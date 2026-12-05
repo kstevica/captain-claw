@@ -1512,7 +1512,7 @@ async def test_list_projects_lists_live_packs(world, fd, tmp_path, monkeypatch):
     _hint_folders()
     res = await VfsTool().execute(action="list_projects", _agent=OWNER)
     assert res.content.endswith(
-        "\n\nShared with everyone who uses this agent (read-only):\n"
+        "\n\nShared on this agent (read-only):\n"
         f"  vfs:@{ALIAS}  ·  folder “notes” shared by {LABEL}\n"
         "  vfs:@olga-plans  ·  folder “plans” shared by “Olga” "
         "(the agent's owner)")
@@ -1626,6 +1626,71 @@ async def test_list_projects_reuses_one_flight_deck_client(world, fd, monkeypatc
     err, table, _ = await _prepare("read", {"path": f"{P}/a.md"}, OWNER)
     assert err is None and ALIAS in table
     assert len(fd.resolves()) == 4 and len(built) == 1
+
+
+# ── a member's own block (what they shared: their own chats only) ────
+
+BEN = Principal("u-ben", "Ben", "Olga", "A", "process:helper:0123456789abcdef")
+
+
+def test_own_block_speaker():
+    """Only a member's speaker instance, for its own verified principal,
+    loads a member's own block; everything else fails closed."""
+    sid = PRINCIPAL.speaker_id
+    assert pack_access.own_block_speaker(_member_agent()) == sid
+    assert pack_access.own_block_speaker(_member_agent(BEN)) == "u-ben"
+    for agent in (None, OWNER, types.SimpleNamespace(_speaker_scoped=1, _speaker_principal=PRINCIPAL),
+                  types.SimpleNamespace(_speaker_scoped=True, _speaker_principal=None),
+                  types.SimpleNamespace(_speaker_scoped=True, _speaker_principal=types.SimpleNamespace(
+                      speaker_id=sid)),
+                  _member_agent(Principal("", "Ana", "Olga", "A", PRINCIPAL.agent_ref)),
+                  _member_agent(Principal(f"{speaker.GROUP_SPEAKER_PREFIX}-100123", "Group", "Olga",
+                                          "A", PRINCIPAL.agent_ref))):
+        assert pack_access.own_block_speaker(agent) == "", agent
+    with _Bound(PRINCIPAL):                        # the task's own principal: fine
+        assert pack_access.own_block_speaker(_member_agent()) == sid
+    with _Bound(BEN):                              # someone else's bound: nobody's block
+        assert pack_access.own_block_speaker(_member_agent()) == ""
+
+
+def test_folder_mark_is_in_a_members_own_block_too():
+    from captain_claw.flight_deck import context_packs as cp
+
+    def ap(kind, **kw):
+        return cp.ActivePack(
+            id="4" * 32, agent_ref="process:helper", pack_owner="u-member", owner_name="Ana",
+            label=cp.publisher_label("Ana", "member"), kind=kind, project=kw.get("project", ""),
+            resource_key=kw.get("key", ""), alias=kw.get("alias", ""), tags=(),
+            created_at="2026-01-01", role="member")
+
+    folder = [ap("vfs", project="notes", alias=ALIAS, key="1:2")]
+    full = cp.compose_full([], folder, [], heading=cp.MEMBER_HEADING, intro=cp.MEMBER_INTRO)
+    compact = cp.compose_compact([], folder, [], heading=cp.MEMBER_HEADING,
+                                 intro=cp.MEMBER_COMPACT_INTRO)
+    for text in (full, compact):
+        assert text.startswith(cp.MEMBER_HEADING) and pack_access.SHARED_FOLDER_MARK in text
+
+
+async def test_list_projects_asks_for_a_members_own_folder_on_their_instance_only(world, fd):
+    """A folder named only in Ana's own block: her instance asks Flight Deck;
+    the owner's instance and Ben's never do (and FD would answer for their
+    scope anyway)."""
+    from captain_claw.tenant_context import member_shared_filenames
+    from captain_claw.tools.vfs import VfsTool
+
+    full_name, _compact_name = member_shared_filenames(PRINCIPAL.speaker_id)
+    _hint_folders(name=full_name)
+    assert pack_access.shared_folders_hinted(_member_agent()) is True
+    assert pack_access.shared_folders_hinted(OWNER) is False
+    assert pack_access.shared_folders_hinted(_member_agent(BEN)) is False
+    assert pack_access.shared_folders_hinted() is False
+    res = await VfsTool().execute(action="list_projects", _agent=OWNER)
+    assert fd.calls == [] and "Shared with" not in res.content
+    reg = _registry(world)
+    await member_call(world, reg, "vfs", {"action": "list_projects"}, p=BEN)
+    assert fd.resolves() == []
+    res = await member_call(world, reg, "vfs", {"action": "list_projects"})
+    assert len(fd.resolves()) == 1 and f"vfs:@{ALIAS}" in res.content
 
 
 # ── /api/version ─────────────────────────────────────────────────────

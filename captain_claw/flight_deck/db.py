@@ -1113,8 +1113,8 @@ class FlightDeckDB:
                 created_at   TEXT NOT NULL,
                 UNIQUE(agent_ref, pack_owner, kind, resource_id)
             );
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_context_packs_alias
-                ON context_packs(agent_ref, alias) WHERE alias != '';
+            -- (The alias index, unique per scope, is made by
+            -- _scope_context_pack_aliases below.)
             CREATE INDEX IF NOT EXISTS idx_context_packs_owner
                 ON context_packs(pack_owner);
             -- Alias tombstones: an alias, once used on an agent, stays that
@@ -1334,9 +1334,32 @@ class FlightDeckDB:
                 "Earlier feedback requests not taken into user_contacts", error=str(exc))
         await self._db.execute(
             "CREATE INDEX IF NOT EXISTS idx_line_items_thread ON line_items(user_id, thread_id)")
+        await self._scope_context_pack_aliases()
         await self._copy_bell_into_line()
         await self._thread_line_items()
         await self._db.commit()
+
+    # A context pack's alias is unique within its scope (context_packs.py):
+    # the agent owner's packs form one scope, each member's another, so two
+    # members may hold the same alias without learning of each other.
+    _PACK_ALIAS_INDEX_SQL = (
+        "CREATE UNIQUE INDEX idx_context_packs_alias ON context_packs(agent_ref, alias,"
+        " (CASE WHEN pack_owner = agent_owner THEN '' ELSE pack_owner END)) WHERE alias != ''")
+
+    async def _scope_context_pack_aliases(self) -> None:
+        """Make the scoped alias index, replacing the agent-wide one of older
+        builds under the SAME name: an older build started on this DB (a
+        rollback) then finds an index by that name and keeps it, rather than
+        failing to build its agent-wide one over two members' equal aliases."""
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_context_packs_alias'",
+        ) as cur:
+            row = await cur.fetchone()
+        if row is not None and "CASE WHEN" in str(row[0] or ""):
+            return
+        await self._db.execute("DROP INDEX IF EXISTS idx_context_packs_alias")
+        await self._db.execute(self._PACK_ALIAS_INDEX_SQL)
 
     # The newest bell row the Line has taken in: a deck that ran an older
     # build in between (a rollback) wrote bell rows the Line never saw.
@@ -4576,11 +4599,24 @@ class FlightDeckDB:
         ``"vfs_limit"``. Single statements, no explicit transaction (FD shares
         one connection, so a ROLLBACK would undo other coroutines' work): every
         check sits inside the statement that writes. ``sqlite3.IntegrityError``
-        (duplicate, alias clash, a deleted user) propagates after a commit."""
+        (duplicate, a deleted user) propagates after a commit.
+
+        Scopes (context_packs.py): the agent owner's packs reach everyone, a
+        member's only that member, and another member must not learn of it.
+        So an alias clashes within a scope only — the owner's with anyone's,
+        a member's with the owner's and their own, never with another
+        member's — and so do reservations: a member's keeps the owner off the
+        alias (the owner sees every pack anyway), the owner's keeps everyone
+        off. ``max_per_agent`` caps what one viewer can see: a member's pack
+        counts the owner's and that member's; the owner's counts theirs plus
+        the largest member's."""
         assert self._db is not None
         now = _utcnow()
+        by_owner = 1 if pack_owner == agent_owner else 0
         if alias:
-            # Reserve the alias for this publisher (a no-op when it already is).
+            # Reserve the alias for this publisher (a no-op when it already is,
+            # or when another member holds it — that reservation already keeps
+            # the owner, the only other scope that sees both, off it).
             await self._db.execute(
                 "INSERT INTO context_pack_aliases (agent_ref, alias, pack_owner, created_at)"
                 " VALUES (?, ?, ?, ?) ON CONFLICT(agent_ref, alias) DO NOTHING",
@@ -4591,22 +4627,39 @@ class FlightDeckDB:
                 (agent_ref, alias),
             ) as cur:
                 row = await cur.fetchone()
-            if row is None or row[0] != pack_owner:
+            holder = None if row is None else str(row[0])
+            if holder is None or (holder != pack_owner and (by_owner or holder == agent_owner)):
                 await self._db.commit()
                 return "alias_taken"
+        # A live pack whose alias clashes in this pack's scope.
+        alias_clash = (" EXISTS (SELECT 1 FROM context_packs WHERE agent_ref = ? AND alias = ?"
+                       " AND (? = 1 OR pack_owner = ? OR pack_owner = ?))")
+        alias_args = (agent_ref, alias, by_owner, agent_owner, pack_owner)
+        if by_owner:
+            scope_count = (
+                "(SELECT COUNT(*) FROM context_packs WHERE agent_ref = ? AND pack_owner = ?)"
+                " + COALESCE((SELECT MAX(n) FROM (SELECT COUNT(*) AS n FROM context_packs"
+                " WHERE agent_ref = ? AND pack_owner != ? GROUP BY pack_owner)), 0)")
+            scope_args: tuple = (agent_ref, agent_owner, agent_ref, agent_owner)
+        else:
+            scope_count = ("(SELECT COUNT(*) FROM context_packs WHERE agent_ref = ?"
+                           " AND (pack_owner = ? OR pack_owner = ?))")
+            scope_args = (agent_ref, agent_owner, pack_owner)
         pid = _uuid()
         try:
             async with self._db.execute(
                 "INSERT INTO context_packs (id, agent_ref, agent_owner, pack_owner, kind,"
                 " resource_id, resource_key, alias, slice, created_at)"
                 " SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
-                " WHERE (SELECT COUNT(*) FROM context_packs WHERE agent_ref = ?) < ?"
+                f" WHERE {scope_count} < ?"
                 " AND (? != 'vfs' OR (SELECT COUNT(*) FROM context_packs WHERE agent_ref = ?"
-                " AND pack_owner = ? AND kind = 'vfs') < ?)",
+                " AND pack_owner = ? AND kind = 'vfs') < ?)"
+                f" AND (? = '' OR NOT{alias_clash})",
                 (pid, agent_ref, agent_owner, pack_owner, kind, resource_id, resource_key,
                  alias, slice_json, now,
-                 agent_ref, int(max_per_agent),
-                 kind, agent_ref, pack_owner, int(max_vfs_per_owner)),
+                 *scope_args, int(max_per_agent),
+                 kind, agent_ref, pack_owner, int(max_vfs_per_owner),
+                 alias, *alias_args),
             ) as cur:
                 inserted = int(cur.rowcount or 0)
         except Exception:
@@ -4614,6 +4667,11 @@ class FlightDeckDB:
             raise
         await self._db.commit()
         if inserted == 0:
+            if alias:
+                async with self._db.execute(f"SELECT{alias_clash}", alias_args) as cur:
+                    row = await cur.fetchone()
+                if row and int(row[0]):
+                    return "alias_taken"
             if kind == "vfs":
                 async with self._db.execute(
                     "SELECT COUNT(*) FROM context_packs WHERE agent_ref = ? AND pack_owner = ?"

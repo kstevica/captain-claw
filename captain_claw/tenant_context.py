@@ -70,13 +70,28 @@ def load_tenant_context(compact: bool) -> str:
     return ""
 
 
-# Shared context (PR B context packs): what the agent's owner and members chose
-# to share with everyone who uses the agent — composed by Flight Deck into the
-# same config home, read by every instance (owner lanes and member instances)
-# and inserted after the owner/member block on instances that may use packs
-# (pack_access.packs_allowed).
+# Shared context (PR B context packs): what the agent's OWNER chose to share
+# with everyone who uses the agent — composed by Flight Deck into the same
+# config home, read by every instance (owner lanes and member instances) and
+# inserted after the owner/member block on instances that may use packs
+# (pack_access.packs_allowed). What a MEMBER shared reaches only their own
+# chats: Flight Deck writes it to a pair named for that member
+# (:func:`member_shared_filenames`), which only their speaker instance reads.
 SHARED_FULL_FILENAME = "shared_context.md"
 SHARED_COMPACT_FILENAME = "shared_context.compact.md"
+MEMBER_SHARED_PREFIX = "shared_context.member-"
+
+
+def member_shared_filenames(speaker_id: str) -> tuple[str, str] | None:
+    """(full, compact) file names of member ``speaker_id``'s own shared-context
+    pair — named by a hash of their Flight Deck user id, so the names say
+    nothing about who they are. None for an empty or non-string id."""
+    if not isinstance(speaker_id, str) or not speaker_id.strip():
+        return None
+    import hashlib
+
+    h = hashlib.sha256(speaker_id.encode("utf-8")).hexdigest()[:32]
+    return f"{MEMBER_SHARED_PREFIX}{h}.md", f"{MEMBER_SHARED_PREFIX}{h}.compact.md"
 
 
 def load_shared_context(compact: bool) -> str:
@@ -99,6 +114,17 @@ def load_shared_context(compact: bool) -> str:
         if text:
             return text
     return ""
+
+
+def load_member_shared_context(speaker_id: str, compact: bool) -> str:
+    """Return member ``speaker_id``'s own shared-context block ("" when none) —
+    for THAT member's speaker instance only (the caller passes its verified
+    principal's id). Same lookup, cache, guard and fallback order as
+    :func:`load_shared_context`."""
+    names = member_shared_filenames(speaker_id)
+    if names is None:
+        return ""
+    return _load_pair(names[0], names[1], compact)
 
 
 # Who the agent is shared with (PR D): Flight Deck composes a short roster
