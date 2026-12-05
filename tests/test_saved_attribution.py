@@ -468,10 +468,12 @@ async def owner(w, name, args):
 
 async def test_members_read_only_their_own_files(world):
     # Neither the owner's file nor another member's, and nothing of theirs in
-    # the refusal.
+    # the refusal: it reads exactly like a file that isn't there.
+    missing = await refused(world, "read", {"path": f"saved/tmp/{BOB_SLUG}/none.md"})
+    assert missing == PATH_REFUSED_PREFIX + speaker._NO_SUCH
     for path in ("saved/output/owner-run/report.md", f"saved/tmp/{BOB_SLUG}/bob.md"):
         reason = await refused(world, "read", {"path": path})
-        assert reason == PATH_REFUSED_PREFIX + speaker._OUTSIDE, path
+        assert reason == missing, path
     res = await call(world, "read", {"path": f"saved/tmp/{OLD}/old.md"})
     assert res.success and "[created by" not in res.content       # her own
     # The owner reads all of it, other people's with a header.
@@ -498,12 +500,14 @@ async def test_editing_someone_elses_file_is_refused(world):
         reason = await refused(world, "edit", {"path": path, "old_string": "alpha",
                                                "new_string": "pwned"})
         assert reason in (PATH_REFUSED_PREFIX + FILE_NOT_YOURS_WHY,
-                          PATH_REFUSED_PREFIX + speaker._OUTSIDE), path
+                          PATH_REFUSED_PREFIX + speaker._NO_SUCH_FILE), path
     assert "pwned" not in world.bob_file.read_text() + world.owner_file.read_text()
-    # Another member's file reads as outside her folders: not even "not yours".
+    # Another member's file reads as missing: not even "not yours".
     reason = await refused(world, "edit", {"path": f"saved/tmp/{BOB_SLUG}/bob.md",
                                            "old_string": "alpha", "new_string": "x"})
-    assert reason == PATH_REFUSED_PREFIX + speaker._OUTSIDE
+    missing = await refused(world, "edit", {"path": f"saved/tmp/{BOB_SLUG}/none.md",
+                                            "old_string": "alpha", "new_string": "x"})
+    assert reason == missing == PATH_REFUSED_PREFIX + speaker._NO_SUCH_FILE
 
 
 async def test_editing_own_file_in_an_older_session_and_the_record_follows(world):

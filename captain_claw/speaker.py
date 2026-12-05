@@ -1167,6 +1167,9 @@ def _refuse(why: str) -> _PathRefusedError:
 _ADDRESS_AS_VFS = "address your VFS files as vfs:<project>/…"
 _OUTSIDE = ("only your VFS folders (vfs:<project>/…) and this agent's saved/ "
             "folder are available")
+# Another member's file reads exactly like one that isn't there.
+_NO_SUCH = "no such file or folder in your folders"
+_NO_SUCH_FILE = "no such file in your folders"
 
 
 def _within(path: Path, root: Path) -> bool:
@@ -1290,9 +1293,11 @@ def _own_current(real: Path, roots: SpeakerRoots) -> bool:
     return any(_within(real, r) for r in roots.saved_roots)
 
 
-def _require_readable(resolved: Path, roots: SpeakerRoots) -> None:
+def _require_readable(resolved: Path, roots: SpeakerRoots, hidden_why: str = _OUTSIDE) -> None:
     """Read-class location check: the member's current folders, or their own
-    files elsewhere in saved/ (never the owner's or another member's)."""
+    files elsewhere in saved/ (never the owner's or another member's). A file
+    hidden from them is refused with *hidden_why* — the caller's own "no such
+    file" text, so it can't be told from a missing one."""
     if _own_current(resolved, roots):
         return
     if _commons_ok(resolved, roots):
@@ -1301,7 +1306,7 @@ def _require_readable(resolved: Path, roots: SpeakerRoots) -> None:
         if resolved.is_file() and not saved_attribution.visible_to_member(
             resolved, roots.speaker_id,
         ):
-            raise _refuse(_OUTSIDE)
+            raise _refuse(hidden_why)
         return
     if roots.vfs_root is not None and _within(resolved, roots.vfs_root):
         raise _refuse(_ADDRESS_AS_VFS)
@@ -1460,9 +1465,9 @@ def _check_one(
             resolved = _resolve_vfs_value(value, roots, "read")
         else:
             resolved = _resolve_plain_value(value, roots)
-            _require_readable(resolved, roots)
+            _require_readable(resolved, roots, _NO_SUCH)
         if not resolved.exists():
-            raise _refuse("no such file or folder in your folders")
+            raise _refuse(_NO_SUCH)
         if kind == "dir":
             if not resolved.is_dir():
                 raise _refuse("that's not a folder")
@@ -1476,9 +1481,9 @@ def _check_one(
                 raise _refuse("no such file in your folders")
             return None
         resolved = _resolve_plain_value(value, roots)
-        _require_readable(resolved, roots)
+        _require_readable(resolved, roots, _NO_SUCH_FILE)
         if not resolved.exists():
-            raise _refuse("no such file in your folders")
+            raise _refuse(_NO_SUCH_FILE)
         _require_owned(resolved, roots)
         return None
 

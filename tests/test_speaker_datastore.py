@@ -1083,16 +1083,22 @@ def _stamp_as(p: Principal | None, path: Path) -> None:
     ctx.run(saved_attribution.note_write, path, None)
 
 
-async def test_import_from_another_members_saved_file(world):
+async def test_import_from_another_members_saved_file_is_refused(world):
+    # Members' saved files are private: Ana can't import Bob's, and the refusal
+    # reads the same as for a file that isn't there.
     src = world.saved / "downloads" / BOB_SLUG / "data.csv"
     src.parent.mkdir(parents=True)
     src.write_text("k,v\nfrom-bob,1\n")
     _stamp_as(BOB, src)
-    res = await call(world, {"action": "import_file", "file_path": f"saved/downloads/{BOB_SLUG}/data.csv",
-                             "table": "imported"})
-    assert res.success, res.error
-    assert await _creators(world.dm, "imported") == [("from-bob", "u-ana", "Ana")]
-    assert (await world.dm.describe_table("imported")).created_by == "u-ana"
+    reason = await refused(world, {"action": "import_file",
+                                   "file_path": f"saved/downloads/{BOB_SLUG}/data.csv",
+                                   "table": "imported"})
+    missing = await refused(world, {"action": "import_file",
+                                    "file_path": f"saved/downloads/{BOB_SLUG}/none.csv",
+                                    "table": "imported"})
+    assert reason == missing
+    assert "from-bob" not in reason
+    assert "imported" not in {t.name for t in await world.dm.list_tables()}
 
 
 async def test_export_lands_in_the_members_folder_stamped_and_shown_relative(world):
