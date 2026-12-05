@@ -965,7 +965,7 @@ CONVENTIONS_MAX = 3000
 _HOW_TEXT = {
     "vatra": ("a Vatra team", 'the `basna` tool, action "start" with mode "vatra"'),
     "basna": ("a Basna ensemble", 'the `basna` tool, action "start" with mode "basna"'),
-    "code": ("a coding session", "the `code_session` tool"),
+    "code": ("a coding session", 'the `code` tool, action "start"'),
     "crew": ("a coding agent (Crew)", "the `crew` tool"),
 }
 
