@@ -22,8 +22,24 @@ function hudDevRewrite(): Plugin {
   }
 }
 
+// A public agent's page (public.html → src/public/main.tsx), served by Flight
+// Deck at /a/<slug>. In dev, rewrite /a/<slug> to that page; its API is under
+// /fd (proxied below).
+function publicDevRewrite(): Plugin {
+  return {
+    name: 'public-dev-rewrite',
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        const m = /^\/a\/[^/?#]+\/?(\?.*)?$/.exec(req.url || '')
+        if (m) req.url = '/public.html' + (m[1] || '')
+        next()
+      })
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), hudDevRewrite()],
+  plugins: [react(), tailwindcss(), hudDevRewrite(), publicDevRewrite()],
   build: {
     outDir: '../captain_claw/flight_deck/static',
     // CRITICAL: do NOT empty this directory on build.
@@ -44,12 +60,14 @@ export default defineConfig({
     // when the disk usage ever becomes annoying.
     emptyOutDir: false,
     rollupOptions: {
-      // Two pages: the dashboard and the lean smart-glasses HUD. They share
-      // only small chunks (react, the auth store) — the HUD must never pull
-      // the dashboard's three.js / web-llm / xyflow graph.
+      // Three pages: the dashboard, the lean smart-glasses HUD and a public
+      // agent's page. They share only small chunks (react, markdown) — the
+      // HUD and the public page must never pull the dashboard's three.js /
+      // web-llm / xyflow graph.
       input: {
         index: fileURLToPath(new URL('./index.html', import.meta.url)),
         hud: fileURLToPath(new URL('./hud.html', import.meta.url)),
+        public: fileURLToPath(new URL('./public.html', import.meta.url)),
       },
     },
   },

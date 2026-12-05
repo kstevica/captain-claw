@@ -147,6 +147,7 @@ MAX_LIMIT = 1_000_000_000
 LABEL_MAX = 80
 NAME_MAX = 60
 SESSION_TTL = timedelta(days=30)
+SHORT_SESSION_TTL = timedelta(hours=12)  # without "remember me": this browser session
 EXPIRY_MAX_DAYS = 366
 
 
@@ -226,6 +227,18 @@ def guest_limits(row: dict) -> dict[str, int]:
         except (TypeError, ValueError):
             out[key] = 0
     return out
+
+
+def code_refs(code: dict) -> list[str]:
+    """The agents a code row opens (``agent_refs``, oldest first)."""
+    raw = code.get("agent_refs")
+    try:
+        refs = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        refs = None
+    if isinstance(refs, list):
+        return [str(r) for r in refs if r]
+    return [str(code["agent_ref"])] if code.get("agent_ref") else []
 
 
 def guest_info(user: dict | None) -> dict:
@@ -385,7 +398,7 @@ async def check_guest(db, claims: dict, slug: str) -> tuple[dict, dict, sharing.
 
 async def _check_code(db, code: dict | None, row: dict, rec: sharing.AgentRecord,
                       guest_id: str = "") -> tuple[dict, dict, sharing.AgentRecord, dict]:
-    if code is None or code["agent_ref"] != row["agent_ref"] or code["owner_id"] != row["owner_id"]:
+    if code is None or row["agent_ref"] not in code_refs(code) or code["owner_id"] != row["owner_id"]:
         raise GuestRefused("signed_out", 401, "Enter your code again")
     if guest_id and code["user_id"] != guest_id:
         raise GuestRefused("signed_out", 401, "Enter your code again")
@@ -405,7 +418,7 @@ async def redeem(db, slug: str, raw_code: object) -> tuple[dict, dict, sharing.A
     row, rec = await resolve_public(db, slug)
     code = normalize_code(raw_code)
     stored = await db.get_public_code_by_hash(code_hash(code)) if code else None
-    if stored is None or stored["agent_ref"] != row["agent_ref"]:
+    if stored is None or row["agent_ref"] not in code_refs(stored):
         raise GuestRefused("bad_code", 401, "That code doesn't work here. Check it and try again.")
     return await _check_code(db, stored, row, rec)
 
@@ -415,8 +428,8 @@ def guest_display_name(guest: dict) -> str:
     return one_line(guest.get("display_name") or "", NAME_MAX) or "Visitor"
 
 
-def session_expiry() -> str:
-    return (datetime.now(UTC) + SESSION_TTL).isoformat()
+def session_expiry(*, remember: bool = True) -> str:
+    return (datetime.now(UTC) + (SESSION_TTL if remember else SHORT_SESSION_TTL)).isoformat()
 
 
 def new_session_token() -> str:
@@ -434,12 +447,33 @@ async def recheck_guest(db, slug: str, ref: str, code_id: str, guest_id: str) ->
     if row.get("paused"):
         raise GuestRefused("paused", 503, "This agent is taking a break. Try again later.")
     code = await db.get_public_code(code_id)
-    if code is None or code["user_id"] != guest_id or code["agent_ref"] != ref:
+    if code is None or code["user_id"] != guest_id or ref not in code_refs(code):
         raise GuestRefused("signed_out", 401, "Enter your code again")
     if code["status"] != "active":
         raise GuestRefused("revoked", 403, "This code no longer works")
     if expired(code.get("expires_at") or ""):
         raise GuestRefused("expired", 403, "This code has expired")
+
+
+async def code_agents(db, code: dict, current_ref: str) -> list[dict]:
+    """The agents a visitor's code opens that they can go to now, as the
+    page shows them (title, tagline, accent, status; ``current``: this
+    page's). An agent no longer public, or its owner's no more, is left out."""
+    import asyncio
+
+    out = []
+    for ref in code_refs(code):
+        row = await db.get_public_agent(ref)
+        if row is None or not row.get("enabled") or row.get("owner_id") != code["owner_id"]:
+            continue
+        rec = await asyncio.to_thread(sharing.resolve_agent_record, ref)
+        view = page_view(row, rec)
+        if view["status"] == "gone":
+            continue
+        out.append({"slug": view["slug"], "title": view["title"], "tagline": view["tagline"],
+                    "accent": view["accent"], "status": view["status"],
+                    "current": ref == current_ref})
+    return out
 
 
 def json_dumps(data: dict) -> str:

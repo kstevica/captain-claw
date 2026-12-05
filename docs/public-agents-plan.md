@@ -8,7 +8,8 @@ member of the agent exactly as a teammate on a shared agent is. The shared-agent
 public door needs.
 
 Written 2026-12-05. The owner made the decisions in §9 that day. P1 (backend core) is
-done, behind `FD_PUBLIC_AGENTS=1`; P2 (the visitor app) is next.
+done, behind `FD_PUBLIC_AGENTS=1`. P2 (the visitor app at `/a/<slug>`) is done, including
+codes that open several agents (§5.3a). P3 (the owner and admin UI) is next.
 
 Related:
 - `agent_sharing.py`, `agent_sharing_routes.py`, `speaker_grants.py`, `shared_workspace*.py`:
@@ -121,6 +122,34 @@ Flight Deck: public_agents + public_codes ── guest = users row ── resour
   the server or its logs. The page redeems it and then removes it from the address bar.
 - Codes are never logged. Only the hash and the encrypted copy are stored.
 
+### 5.3a One code, several agents
+
+A code can open more than one of its owner's public agents: say an intake assistant and a
+tax desk for the same client. It is still **one guest user**, a member of each agent.
+
+- **Table `public_code_agents`** (`code_id`, `agent_ref`, `added_at`) lists the agents a
+  code opens. `public_codes.agent_ref` stays as the agent the code was made on. Existing
+  codes are backfilled with that one agent.
+- **Owner API:**
+  - `POST /fd/public-agents/codes {ref, …, also: [ref…]}` makes codes that also open the
+    other agents.
+  - `PATCH /fd/public-agents/codes/<id> {agents: [ref…]}` sets the list.
+  - Each listed agent must be public and the owner's own. Code views carry
+    `agent_refs` and `agents: [{ref, slug, title}]`.
+  - Taking an agent off a code closes the guest's sockets there ("This code no longer
+    opens this agent").
+- **Unpublishing** one agent takes it off its codes. A code that opened only that agent is
+  revoked. A code that also opens other agents keeps working there.
+- **Limits:** the code's daily limits cover all its agents together, because the guest is
+  one user. An agent's cap (§5.7, gate 3) counts the guests of every code that opens it,
+  and is checked against the agent the visitor is talking to.
+- **Visitor:**
+  - `GET/PUT /fd/public/a/<slug>/me` lists the code's agents (`agents: [{slug, title,
+    tagline, accent, status, current}]`).
+  - `POST /fd/public/a/<slug>/switch {to}` sets the other page's session cookie (path
+    `/fd/public/a/<to>/`, keeping "remember me"). The page then opens `/a/<to>`.
+  - Each agent keeps its own page, look and conversations.
+
 ### 5.4 Visitor session
 
 - `POST /fd/public/a/<slug>/redeem {code}`:
@@ -129,7 +158,10 @@ Flight Deck: public_agents + public_codes ── guest = users row ── resour
   - Returns a **guest token**: a JWT with `type: "public"` and claims `sub` (the guest),
     `ref`, `cid` (the code) and `slug`, valid for 15 minutes.
   - Sets an httpOnly, `SameSite=Strict` refresh cookie scoped to `/fd/public/a/<slug>/`,
-    stored in the existing `user_sessions` table (the guest is a user) and valid for 30 days.
+    stored in `public_guest_sessions`.
+  - With **Remember me**, the session lasts 30 days and slides on each refresh. Without it,
+    the cookie is a browser-session cookie and the session ends after 12 hours, with no
+    sliding.
 - `type: "public"` is refused by `decode_access_token` (which requires `"access"`), so a
   guest token opens **no** existing Flight Deck route.
 - As a second wall, `auth._person()` returns None for guests, so even a minted access token,
@@ -253,6 +285,9 @@ by a small route before the catch-all. It must never import dashboard stores. Bu
 
 - **Arrival:**
   - The agent's avatar, name and tagline, in the owner's accent colour.
+  - When the code opens several agents (§5.3a), a **"Who would you like to talk to?"** step
+    after the name, with this page's agent first. The visitor can switch later from the
+    header (the agent's name opens a menu) or from the drawer.
   - A code field in three blocks that takes a pasted code, auto-advances and reads
     case-insensitive.
   - "Remember me on this device".
@@ -293,7 +328,9 @@ The **Public** tab has:
   - the agent's existing avatar and disclaimer.
 - **Codes:**
   - A table: label, code (masked, reveal and copy), Copy link (magic), status, last seen,
-    and messages today against the limit.
+    the agents it opens (§5.3a), and messages today against the limit.
+  - Row actions also include "Opens…": pick the owner's other public agents (`agents` on
+    the PATCH). The Create sheet has the same picker (`also`).
   - Row actions: revoke, delete, change limits.
   - A **Create codes** sheet: how many, label prefix, daily limits and expiry, then CSV
     download.
@@ -311,7 +348,7 @@ for any of them.
 | Phase | What | Done when |
 |---|---|---|
 | **P1 Backend core** | tables; guests; codes; mutual exclusion; redeem, refresh and socket; `_serve_member` shared; §5.7 gates; §5.10 hiding; owner REST (`/fd/public-agents*`); tests | a visitor can chat through a bare test page; every leak test passes |
-| **P2 Visitor app** | `public.html` lean entry; arrival, chat, streaming, files, drawer, states, themes, mobile | the §6.1 flows work on a phone and on desktop under budget |
+| **P2 Visitor app** ✓ | `public.html` lean entry; arrival, agent picker, chat, streaming, files, drawer, states, themes, mobile; codes for several agents | the §6.1 flows work on a phone and on desktop under budget (≈145 KB gz first load) |
 | **P3 Owner + admin UI** | Share dialog Public tab, codes, page look with preview, QR, CSV; console page | an owner goes from private to a shared link in under a minute |
 | **P4 Depth** | agent `kind=public` note and tools; members-file summary; approval cards and questions in the visitor chat; datastore panel; purge on delete | — |
 
@@ -338,6 +375,9 @@ are:
   guests).
 - Visitor app: Playwright flows for code entry, magic link, chat, upload and every closed
   state.
+- Several agents: one code opens both; switching sets only the other page's cookie and only
+  to an agent the code opens; revoke and restore cover every agent; unpublishing one keeps
+  the code for the others; an agent's cap applies to the agent being talked to.
 
 ## 9. Decisions (owner, 2026-12-05)
 

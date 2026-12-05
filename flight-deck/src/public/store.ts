@@ -1,0 +1,755 @@
+// The public page's state: the page, the visitor's session, and the chat
+// with the agent over Flight Deck's guest socket (/fd/public/a/<slug>/ws).
+//
+// The socket is the member socket (agent_sharing_routes.serve_member_socket):
+// the agent's own frames, relayed — welcome, replay_batch/replay_done,
+// chat_message, status (… turn_end), thinking, narration, monitor,
+// response_stream, next_steps, command_result, error — plus Flight Deck's
+// fd_quota, fd_pong, fd_auth_ok and fd_close. A visitor sends chat, cancel,
+// fd_ping and fd_auth (a renewed guest token) only.
+//
+// Three conversations (lanes A, B, C), one socket at a time: switching lanes
+// reconnects and the agent replays that lane's conversation.
+
+import { create } from 'zustand'
+import * as api from './api'
+import type { AgentChoice, FileList, Me, PageView, Quota, Session } from './api'
+import {
+  activityLine, attachmentLines, cleanDraft, cleanReply, isBackgroundStatus, isIdleStatus,
+  splitSent, toMs, type SentFile,
+} from './text'
+
+export type Lane = 'A' | 'B' | 'C'
+export const LANES: Lane[] = ['A', 'B', 'C']
+
+export type Phase = 'boot' | 'gate' | 'name' | 'pick' | 'welcome' | 'chat' | 'blocked'
+export type Conn = 'idle' | 'connecting' | 'open' | 'reconnecting'
+
+export type BlockedKind =
+  | 'gone' | 'paused' | 'revoked' | 'expired' | 'off' | 'stopped' | 'restart' | 'capacity' | 'unreachable'
+
+export interface Blocked { kind: BlockedKind; message: string }
+
+export interface Msg {
+  id: string
+  role: 'user' | 'assistant' | 'system' | 'error'
+  text: string
+  ts: number
+  files?: SentFile[]
+  /** An error card's kind: quota (allowance spent) or other. */
+  kind?: 'quota'
+}
+
+export interface Step { label: string; action: string }
+
+export interface LaneInfo { preview: string; at: number }
+
+interface State {
+  page: PageView | null
+  phase: Phase
+  blocked: Blocked | null
+  /** A message on the code screen (signed out, a code that no longer works). */
+  gateNotice: string
+  me: Me | null
+  quota: Quota | null
+  lane: Lane
+  lanes: Record<Lane, LaneInfo>
+  conn: Conn
+  /** The agent was asleep and is starting for this visit. */
+  waking: boolean
+  messages: Msg[]
+  /** The reply as the model writes it (live streaming), cleaned. */
+  draft: string
+  busy: boolean
+  activity: string
+  nextSteps: Step[]
+  /** The transcript is being replayed by the agent (show a skeleton). */
+  replaying: boolean
+  toast: string
+  files: FileList | null
+  /** On the way to another agent's page (its title), after a switch. */
+  leaving: string
+}
+
+export const useStore = create<State>(() => ({
+  page: null,
+  phase: 'boot',
+  blocked: null,
+  gateNotice: '',
+  me: null,
+  quota: null,
+  lane: 'A',
+  lanes: { A: { preview: '', at: 0 }, B: { preview: '', at: 0 }, C: { preview: '', at: 0 } },
+  conn: 'idle',
+  waking: false,
+  messages: [],
+  draft: '',
+  busy: false,
+  activity: '',
+  nextSteps: [],
+  replaying: false,
+  toast: '',
+  files: null,
+  leaving: '',
+}))
+
+const get = useStore.getState
+const set = useStore.setState
+
+// ── Session (the guest token) ──
+
+let token = ''
+let tokenExpAt = 0
+let renewTimer: ReturnType<typeof setTimeout> | null = null
+let renewing: Promise<boolean> | null = null
+
+export function currentToken(): string {
+  return token
+}
+
+function storageKey(what: string): string {
+  const { sub } = api.tokenClaims(token)
+  return `pub.${api.SLUG}.${sub || 'anon'}.${what}`
+}
+
+function readLocal<T>(what: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(storageKey(what))
+    return raw ? (JSON.parse(raw) as T) : fallback
+  } catch {
+    return fallback
+  }
+}
+
+function writeLocal(what: string, value: unknown): void {
+  try { localStorage.setItem(storageKey(what), JSON.stringify(value)) } catch { /* private mode */ }
+}
+
+function adoptSession(s: Session): void {
+  token = s.token
+  tokenExpAt = Date.now() + Math.max(60, s.expires_in) * 1000
+  set({ me: s.me, quota: s.me.quota })
+  scheduleRenew()
+}
+
+function scheduleRenew(): void {
+  if (renewTimer) clearTimeout(renewTimer)
+  // Three minutes early; the socket allows thirty seconds' grace after expiry.
+  const wait = Math.max(15_000, tokenExpAt - Date.now() - 180_000)
+  renewTimer = setTimeout(() => { void renew() }, wait)
+}
+
+/** A fresh guest token from the page's session cookie. False when there is
+ *  no session any more (the visitor is shown the code screen). */
+function renew(): Promise<boolean> {
+  if (renewing) return renewing
+  renewing = (async () => {
+    try {
+      const s = await api.refreshSession()
+      adoptSession(s)
+      sendRaw({ type: 'fd_auth', fd_token: token })
+      return true
+    } catch (e) {
+      const err = e as api.ApiError
+      if (err.status === 0 || err.status >= 500 && err.code !== 'paused') {
+        // Offline or a hiccup: try again soon, the socket's grace covers it.
+        if (renewTimer) clearTimeout(renewTimer)
+        renewTimer = setTimeout(() => { void renew() }, 20_000)
+        return false
+      }
+      onRefused(err)
+      return false
+    } finally {
+      renewing = null
+    }
+  })()
+  return renewing
+}
+
+/** Flight Deck refused the session or the code: the matching screen. */
+function onRefused(err: api.ApiError): void {
+  const code = err.code
+  if (code === 'gone' || code === 'off') return block('gone', err.message)
+  if (code === 'paused') return block('paused', err.message)
+  if (code === 'revoked' || code === 'expired') {
+    closeSocket()
+    token = ''
+    return block(code, err.message)
+  }
+  toGate(code === 'signed_out' ? '' : err.message)
+}
+
+function block(kind: BlockedKind, message = ''): void {
+  closeSocket()
+  set({ phase: 'blocked', blocked: { kind, message }, busy: false, draft: '', activity: '' })
+}
+
+function toGate(notice = ''): void {
+  closeSocket()
+  token = ''
+  if (renewTimer) clearTimeout(renewTimer)
+  set({ phase: 'gate', gateNotice: notice, blocked: null, messages: [], draft: '', busy: false,
+    activity: '', me: null, quota: null, files: null })
+}
+
+// ── Boot ──
+
+/** The page, then a session from the cookie, or the code screen. A code in
+ *  the link (#c=XXXX-XXXX-XXXX) is redeemed at once and taken out of the
+ *  address bar. */
+export async function boot(): Promise<void> {
+  let page: PageView
+  try {
+    page = await api.getPage()
+  } catch (e) {
+    const err = e as api.ApiError
+    set({ page: null })
+    return block(err.code === 'network' ? 'unreachable' : 'gone', err.message)
+  }
+  set({ page })
+  if (page.status === 'paused') return block('paused')
+
+  const linkCode = readLinkCode()
+  if (linkCode) {
+    const ok = await enterCode(linkCode, true, true)
+    if (ok) return
+  }
+  try {
+    adoptSession(await api.refreshSession())
+    afterSignIn(false)
+  } catch (e) {
+    const err = e as api.ApiError
+    if (err.status === 401 || err.code === 'signed_out') return toGate()
+    onRefused(err)
+  }
+}
+
+function readLinkCode(): string {
+  const m = window.location.hash.match(/(?:^#|&)c=([^&]+)/)
+  if (!m) return ''
+  history.replaceState(null, '', window.location.pathname + window.location.search)
+  try { return decodeURIComponent(m[1]) } catch { return m[1] }
+}
+
+/** Redeem a code. Returns true when the visitor is in. */
+export async function enterCode(code: string, remember: boolean, fromLink = false): Promise<boolean> {
+  try {
+    adoptSession(await api.redeem(code, remember))
+  } catch (e) {
+    const err = e as api.ApiError
+    if (err.code === 'paused' || err.code === 'gone' || err.code === 'off') {
+      onRefused(err)
+      return true // a screen of its own, not the code field's error
+    }
+    if (fromLink) {
+      toGate(err.code === 'bad_code' ? 'The code in that link doesn’t work here.' : err.message)
+      return false
+    }
+    throw err
+  }
+  afterSignIn(true)
+  return true
+}
+
+/** The other agents the visitor's code opens. */
+export function otherAgents(me: Me | null = get().me): AgentChoice[] {
+  return (me?.agents || []).filter((a) => !a.current)
+}
+
+/** In: the name first (once per code), then — just after a code, when it
+ *  opens more than one agent — a choice of agent, then a short welcome. A
+ *  visitor coming back on a remembered device goes straight to the chat. */
+function afterSignIn(fresh: boolean): void {
+  const lanes = readLocal<Record<Lane, LaneInfo>>('lanes', get().lanes)
+  const lane = readLocal<Lane>('lane', 'A')
+  set({ lanes, lane: LANES.includes(lane) ? lane : 'A', gateNotice: '' })
+  if (!get().me?.name) {
+    set({ phase: 'name' })
+    return
+  }
+  if (!fresh) return startChat()
+  if (otherAgents().length) return set({ phase: 'pick' })
+  welcome(1100)
+}
+
+function welcome(ms: number): void {
+  set({ phase: 'welcome' })
+  setTimeout(() => { if (get().phase === 'welcome') startChat() }, ms)
+}
+
+export async function saveName(name: string): Promise<void> {
+  const me = await api.setName(token, name)
+  set({ me, quota: me.quota ?? get().quota })
+  if (otherAgents(me).length) set({ phase: 'pick' })
+  else welcome(1300)
+}
+
+/** The picker: this page's agent, or another one the code opens (its page,
+ *  signed in from the cookie Flight Deck sets for it). */
+export async function chooseAgent(slug: string): Promise<void> {
+  if (slug === api.SLUG) {
+    if (get().phase === 'pick') welcome(1100)
+    return
+  }
+  const target = (get().me?.agents || []).find((a) => a.slug === slug)
+  set({ leaving: target?.title || 'the assistant' })
+  try {
+    const { path } = await api.switchAgent(await freshToken(), slug)
+    closeSocket()
+    window.location.assign(path)
+  } catch (e) {
+    set({ leaving: '' })
+    flash((e as api.ApiError).message || 'Couldn’t open that one. Try again.')
+  }
+}
+
+export async function renameMe(name: string): Promise<void> {
+  const me = await api.setName(token, name)
+  set({ me, quota: me.quota ?? get().quota })
+  flash('Saved. New conversations use your new name.')
+}
+
+function startChat(): void {
+  set({ phase: 'chat', blocked: null })
+  connect()
+}
+
+export async function forgetDevice(): Promise<void> {
+  try { await api.signOut() } catch { /* the cookie goes anyway */ }
+  toGate('Signed out on this device.')
+}
+
+/** "Enter another code" from a blocked screen. */
+export async function startOver(): Promise<void> {
+  try { await api.signOut() } catch { /* ignore */ }
+  toGate()
+}
+
+/** "Try again" from a blocked screen: the page again, then the chat. */
+export async function retry(): Promise<void> {
+  set({ phase: 'boot', blocked: null })
+  retries = 0
+  await boot()
+}
+
+// ── Socket ──
+
+let ws: WebSocket | null = null
+let welcomed = false
+let retries = 0
+let retryTimer: ReturnType<typeof setTimeout> | null = null
+let pingTimer: ReturnType<typeof setInterval> | null = null
+let lastHeard = 0
+let streamDraft = ''
+let lastStatus = ''
+/** Messages typed while the socket was down: sent on the next welcome. */
+let outbox: string[] = []
+let localSeq = 0
+
+const MAX_RETRIES = 7
+const PING_EVERY_MS = 25_000
+const DEAD_AFTER_MS = 60_000
+const ANSWER_LABELS = new Set(['conversation', 'user_turn'])
+
+function localId(prefix: string): string {
+  localSeq += 1
+  return `${prefix}${Date.now().toString(36)}${localSeq}`
+}
+
+function sendRaw(frame: Record<string, unknown>): boolean {
+  if (!ws || ws.readyState !== WebSocket.OPEN || !welcomed) return false
+  ws.send(JSON.stringify(frame))
+  return true
+}
+
+function closeSocket(): void {
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null }
+  if (pingTimer) { clearInterval(pingTimer); pingTimer = null }
+  const sock = ws
+  ws = null
+  welcomed = false
+  if (sock) {
+    sock.onclose = null
+    sock.onmessage = null
+    try { sock.close(1000) } catch { /* already closed */ }
+  }
+  set({ conn: 'idle' })
+}
+
+function connect(): void {
+  closeSocket()
+  if (!token) return toGate()
+  const { page } = get()
+  set({
+    conn: retries ? 'reconnecting' : 'connecting',
+    waking: !retries && page?.status === 'asleep',
+    replaying: !get().messages.length,
+  })
+  const sock = new WebSocket(api.socketUrl(token, get().lane))
+  ws = sock
+  lastHeard = Date.now()
+  sock.onmessage = (ev) => {
+    if (ws !== sock) return
+    lastHeard = Date.now()
+    let data: Record<string, unknown>
+    try { data = JSON.parse(String(ev.data)) } catch { return }
+    if (data && typeof data === 'object') onFrame(data)
+  }
+  sock.onclose = (ev) => {
+    if (ws !== sock) return
+    ws = null
+    welcomed = false
+    if (pingTimer) { clearInterval(pingTimer); pingTimer = null }
+    onClosed(ev.code, ev.reason)
+  }
+  pingTimer = setInterval(() => {
+    if (ws !== sock) return
+    if (Date.now() - lastHeard > DEAD_AFTER_MS) {
+      try { sock.close() } catch { /* ignore */ }
+      return
+    }
+    if (welcomed) sock.send(JSON.stringify({ type: 'fd_ping' }))
+  }, PING_EVERY_MS)
+}
+
+function scheduleReconnect(): void {
+  if (retries >= MAX_RETRIES) return block('unreachable')
+  const delay = Math.min(15_000, 800 * 2 ** retries)
+  retries += 1
+  set({ conn: 'reconnecting' })
+  if (retryTimer) clearTimeout(retryTimer)
+  retryTimer = setTimeout(() => {
+    retryTimer = null
+    if (get().phase === 'chat') connect()
+  }, delay)
+}
+
+function onClosed(code: number, reason: string): void {
+  turnOver()
+  switch (code) {
+    case 4001:
+      // The token or the session: renew, else the code screen. Offline, the
+      // socket keeps trying with backoff (each try renews again).
+      void renew().then((ok) => {
+        if (get().phase !== 'chat') return
+        if (ok) connect()
+        else if (token) scheduleReconnect()
+      })
+      return
+    // The socket's reason is written for the deck's members: each screen
+    // has its own words for a visitor.
+    case 4403:
+      closeSocket()
+      token = ''
+      return block(/expired/i.test(reason) ? 'expired' : 'revoked')
+    case 4404: return block('gone')
+    case 4423: return block('paused')
+    case 4503: return block('off')
+    case 4409: return block('stopped')
+    case 4426: return block('restart')
+    case 4429: return block('capacity')
+    case 4400: return block('gone')
+    default:
+      scheduleReconnect()
+  }
+}
+
+/** The visitor came back to the tab: a dead socket reconnects now, a token
+ *  close to expiry is renewed. */
+export function onVisible(): void {
+  if (get().phase !== 'chat') return
+  if (token && tokenExpAt - Date.now() < 240_000) void renew()
+  if (!ws && !retryTimer) { retries = 0; connect() }
+  else if (ws && Date.now() - lastHeard > DEAD_AFTER_MS) { try { ws.close() } catch { /* ignore */ } }
+}
+
+// ── Frames ──
+
+type Data = Record<string, unknown>
+
+function str(v: unknown): string {
+  return typeof v === 'string' ? v : v == null ? '' : String(v)
+}
+
+function turnOver(): void {
+  streamDraft = ''
+  lastStatus = ''
+  set({ busy: false, draft: '', activity: '' })
+}
+
+function appendMsg(m: Msg): void {
+  set({ messages: [...get().messages, m] })
+}
+
+function rememberLane(preview: string): void {
+  const lane = get().lane
+  const lanes = { ...get().lanes, [lane]: { preview: preview.slice(0, 90), at: Date.now() } }
+  set({ lanes })
+  writeLocal('lanes', lanes)
+}
+
+function replayRow(o: Data): Msg | null {
+  const role = o.role
+  const origin = str(o.origin)
+  const ts = toMs(o.timestamp)
+  if (role === 'assistant') {
+    if (origin === 'rejected' || o.step) return null
+    const text = cleanReply(o.content)
+    return text ? { id: localId('r'), role: 'assistant', text, ts } : null
+  }
+  if (role !== 'user') return null
+  if (origin && origin !== 'human') return null // the agent's own machinery
+  const sent = splitSent(o.content)
+  if (!sent.text && !sent.files.length) return null
+  return { id: localId('r'), role: 'user', text: sent.text, files: sent.files, ts }
+}
+
+function onFrame(d: Data): void {
+  switch (d.type) {
+    case 'welcome': return onWelcome(d)
+    case 'replay_batch': return onReplay(d)
+    case 'replay_done': {
+      set({ replaying: false })
+      flushOutbox()
+      return
+    }
+    case 'chat_message': return onChatMessage(d)
+    case 'status': return onStatus(d)
+    case 'thinking': {
+      const line = activityLine(str(d.text), str(d.tool))
+      if (line && get().busy) set({ activity: line })
+      return
+    }
+    case 'monitor': {
+      if (d.replay || !get().busy) return
+      const line = activityLine('', str(d.tool_name))
+      if (line) set({ activity: line })
+      return
+    }
+    case 'narration': return
+    case 'response_stream': {
+      if (!ANSWER_LABELS.has(str(d.label) || 'conversation')) return
+      streamDraft += str(d.text)
+      set({ draft: cleanDraft(streamDraft), busy: true, activity: 'Writing…' })
+      return
+    }
+    case 'next_steps': return onNextSteps(d)
+    case 'command_result': return onCommandResult(d)
+    case 'fd_quota': {
+      const q = d.quota as Quota | undefined
+      if (q && typeof q === 'object') set({ quota: q })
+      return
+    }
+    case 'error': return onError(d)
+    case 'session_info': return onSessionInfo(d)
+    default:
+      return
+  }
+}
+
+const sessionIds: Partial<Record<Lane, string>> = {}
+
+function onWelcome(d: Data): void {
+  welcomed = true
+  retries = 0
+  const s = d.session && typeof d.session === 'object' ? (d.session as Data) : {}
+  const id = str(s.id)
+  const lane = get().lane
+  if (id && sessionIds[lane] && sessionIds[lane] !== id) set({ messages: [] })
+  if (id) sessionIds[lane] = id
+  const empty = Number(s.message_count) === 0
+  set({ conn: 'open', waking: false, replaying: !empty })
+  if (empty) {
+    set({ messages: [] })
+  }
+  if (d.busy === true) set({ busy: true, activity: 'Working…' })
+}
+
+function onReplay(d: Data): void {
+  const items = Array.isArray(d.messages) ? (d.messages as unknown[]) : []
+  const rows: Msg[] = []
+  for (const it of items) {
+    if (!it || typeof it !== 'object') continue
+    const o = it as Data
+    if (o.type !== 'chat_message') continue
+    const row = replayRow(o)
+    if (row) rows.push(row)
+  }
+  set({ messages: rows.slice(-400), replaying: false })
+  const lastUser = [...rows].reverse().find((m) => m.role === 'user')
+  if (lastUser && !get().lanes[get().lane].preview) rememberLane(lastUser.text)
+}
+
+function onChatMessage(d: Data): void {
+  if (d.replay) {
+    const row = replayRow(d)
+    if (row) appendMsg(row)
+    return
+  }
+  if (d.role !== 'assistant') return // our own echo: already shown
+  const sideline = !!d.automation_lane || d.notification === true || d.proactive === true
+  const text = cleanReply(d.content)
+  streamDraft = ''
+  set({ draft: '' })
+  if (!sideline && get().busy) set({ activity: 'Finishing…' })
+  if (text) appendMsg({ id: localId('a'), role: 'assistant', text, ts: toMs(d.timestamp) })
+}
+
+function onStatus(d: Data): void {
+  const raw = str(d.text || d.status).trim()
+  if (d.turn_end || isIdleStatus(raw)) {
+    if (isIdleStatus(raw) || d.turn_end) turnOver()
+    return
+  }
+  if (!raw || isBackgroundStatus(raw)) return
+  if (!get().busy && /^Calling LLM\b[^·]*·/i.test(raw)) return // background work
+  // A new model call: what streamed before (a preamble to a tool) is done.
+  if (/^Calling LLM/i.test(raw) && lastStatus && !/^⚡/.test(raw)) {
+    streamDraft = ''
+    set({ draft: '' })
+  }
+  lastStatus = raw
+  set({ busy: true, activity: activityLine(raw) || get().activity || 'Thinking…' })
+}
+
+function onNextSteps(d: Data): void {
+  const opts = Array.isArray(d.options) ? (d.options as unknown[]) : []
+  const steps: Step[] = []
+  for (const o of opts) {
+    if (!o || typeof o !== 'object') continue
+    const label = str((o as Data).label).trim()
+    const action = str((o as Data).action).trim() || label
+    if (label && action && steps.length < 4) steps.push({ label, action })
+  }
+  set({ nextSteps: steps })
+}
+
+function onCommandResult(d: Data): void {
+  const command = str(d.command).trim()
+  const content = str(d.content).trim()
+  if (/^\/(?:new|clear)\b/i.test(command) || /New session created/i.test(content)) {
+    set({ messages: [], nextSteps: [] })
+    const lane = get().lane
+    delete sessionIds[lane]
+    rememberLane('')
+  } else if (content && !/^\/(?:stop|cancel)\b/i.test(command)) {
+    appendMsg({ id: localId('s'), role: 'system', text: content.slice(0, 2000), ts: Date.now() })
+  }
+  turnOver()
+}
+
+function onSessionInfo(d: Data): void {
+  const id = str(d.id)
+  const lane = get().lane
+  if (!id) return
+  const prev = sessionIds[lane]
+  sessionIds[lane] = id
+  if (prev && prev !== id) set({ messages: [], nextSteps: [] })
+}
+
+function onError(d: Data): void {
+  const code = str(d.code)
+  const message = str(d.message || d.text || d.error).trim()
+  if (code === 'quota_exceeded') {
+    const q = d.quota as Quota | undefined
+    if (q && typeof q === 'object') set({ quota: q })
+    // The refused message comes back to the composer.
+    const msgs = get().messages
+    const last = msgs[msgs.length - 1]
+    if (last && last.role === 'user') set({ messages: msgs.slice(0, -1) })
+    pendingDraft = last && last.role === 'user' ? last.text : ''
+    appendMsg({ id: localId('e'), role: 'error', kind: 'quota', text: message, ts: Date.now() })
+    turnOver()
+    return
+  }
+  if (code === 'busy') {
+    flash('One moment — the agent is still answering.')
+    return
+  }
+  if (code === 'not_allowed') {
+    flash('That isn’t available here.')
+    return
+  }
+  if (!welcomed) return
+  appendMsg({ id: localId('e'), role: 'error', text: message || 'Something went wrong.', ts: Date.now() })
+  turnOver()
+}
+
+/** The text of a message refused for the allowance, for the composer. */
+let pendingDraft = ''
+
+export function takePendingDraft(): string {
+  const t = pendingDraft
+  pendingDraft = ''
+  return t
+}
+
+// ── Actions ──
+
+export function send(text: string, files: SentFile[] = []): boolean {
+  const body = text.trim()
+  if (!body && !files.length) return false
+  if (get().busy) return false
+  const content = files.length ? [body, attachmentLines(files)].filter(Boolean).join('\n\n') : body
+  appendMsg({ id: localId('u'), role: 'user', text: body, files, ts: Date.now() })
+  set({ busy: true, activity: 'Thinking…', nextSteps: [], draft: '' })
+  streamDraft = ''
+  lastStatus = ''
+  rememberLane(body || files.map((f) => f.name).join(', '))
+  if (!sendRaw({ type: 'chat', content })) {
+    outbox.push(content)
+    if (!ws) { retries = 0; connect() }
+  }
+  return true
+}
+
+function flushOutbox(): void {
+  const pending = outbox
+  outbox = []
+  for (const content of pending) sendRaw({ type: 'chat', content })
+}
+
+export function stop(): void {
+  sendRaw({ type: 'cancel' })
+  set({ activity: 'Stopping…' })
+}
+
+export function newChat(): void {
+  if (get().busy) stop()
+  set({ messages: [], nextSteps: [], draft: '' })
+  if (!sendRaw({ type: 'chat', content: '/new' })) outbox.push('/new')
+  rememberLane('')
+}
+
+export function switchLane(lane: Lane): void {
+  if (lane === get().lane) return
+  outbox = []
+  set({ lane, messages: [], nextSteps: [], draft: '', busy: false, activity: '' })
+  writeLocal('lane', lane)
+  retries = 0
+  connect()
+}
+
+export async function loadFiles(): Promise<void> {
+  try {
+    set({ files: await api.listFiles(token) })
+  } catch (e) {
+    const err = e as api.ApiError
+    if (err.status === 401) { await renew(); return }
+    set({ files: { files: [], truncated: false, upload: { max_bytes: 0, extensions: [] } } })
+  }
+}
+
+let toastTimer: ReturnType<typeof setTimeout> | null = null
+
+export function flash(text: string): void {
+  if (toastTimer) clearTimeout(toastTimer)
+  set({ toast: text })
+  toastTimer = setTimeout(() => set({ toast: '' }), 3200)
+}
+
+/** A token good for a moment more (renewed first when it's about to lapse). */
+export async function freshToken(): Promise<string> {
+  if (token && tokenExpAt - Date.now() < 60_000) await renew()
+  return token
+}

@@ -503,6 +503,191 @@ class TestCodeRoutes:
             assert (await _redeem(c, made[1]["code"])).status_code == 403
 
 
+# ── One code, several agents ──────────────────────────────────────────────
+
+SLEEPY_SLUG = "sleepy-desk"
+
+
+def _second_agent() -> None:
+    """The admin's second agent (asleep: a process that isn't running)."""
+    reg = server._load_process_registry()
+    reg["sleepy"]["owner"] = ADMIN
+    server._save_process_registry(reg)
+
+
+async def _publish_both(c: httpx.AsyncClient) -> None:
+    _second_agent()
+    await _publish(c, settings={"title": "Ask Ana"})
+    r = await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "on": True, "slug": SLEEPY_SLUG,
+                                               "settings": {"title": "Sleepy desk", "accent": "#0d9488"}},
+                    headers=_hdr(ADMIN))
+    assert r.status_code == 200, r.text
+
+
+async def _members(db, ref: str) -> set[str]:
+    rows = await db._db.execute_fetchall(
+        "SELECT grantee_id FROM resource_shares WHERE resource_type = 'agent' AND resource_id = ?"
+        " AND via_public = 1", (ref,))
+    return {str(r[0]) for r in rows}
+
+
+class TestSeveralAgents:
+    async def test_code_opens_both_and_the_visitor_sees_both(self, pdeck):
+        async with _client() as c:
+            await _publish_both(c)
+            (code,) = await _codes(c, also=[SLEEPY_REF])
+            guest = await _guest_id(pdeck.db, code["id"])
+            assert await _members(pdeck.db, REF) == {guest} == await _members(pdeck.db, SLEEPY_REF)
+            # Listed on both agents, naming both.
+            for ref in (REF, SLEEPY_REF):
+                r = await c.get("/fd/public-agents", params={"ref": ref}, headers=_hdr(ADMIN))
+                (view,) = r.json()["codes"]
+                assert [a["slug"] for a in view["agents"]] == [SLUG, SLEEPY_SLUG]
+            # The code works on either page; me lists both, this page's marked.
+            for slug, current in ((SLUG, "Ask Ana"), (SLEEPY_SLUG, "Sleepy desk")):
+                r = await _redeem(c, code["code"], slug=slug)
+                assert r.status_code == 200, r.text
+                agents = r.json()["me"]["agents"]
+                assert [a["title"] for a in agents] == ["Ask Ana", "Sleepy desk"]
+                assert [a["title"] for a in agents if a["current"]] == [current]
+                assert {a["status"] for a in agents} <= {"open", "asleep"}
+                assert set(agents[0]) == {"slug", "title", "tagline", "accent", "status", "current"}
+
+    async def test_a_single_agent_code_lists_just_that_one(self, pdeck):
+        async with _client() as c:
+            await _publish_both(c)
+            (code,) = await _codes(c)
+            r = await _redeem(c, code["code"])
+            assert [a["slug"] for a in r.json()["me"]["agents"]] == [SLUG]
+            assert (await _redeem(c, code["code"], slug=SLEEPY_SLUG)).status_code == 401
+
+    async def test_switch_sets_the_other_pages_cookie(self, pdeck):
+        async with _client() as c:
+            await _publish_both(c)
+            (code,) = await _codes(c, also=[SLEEPY_REF])
+            r = await _redeem(c, code["code"], remember=False)
+            token = r.json()["token"]
+            r = await c.post(f"/fd/public/a/{SLUG}/switch", json={"to": SLEEPY_SLUG},
+                             headers=_bearer(token))
+            assert r.status_code == 200, r.text
+            assert r.json() == {"slug": SLEEPY_SLUG, "path": f"/a/{SLEEPY_SLUG}"}
+            cookie = r.headers["set-cookie"]
+            assert f"Path=/fd/public/a/{SLEEPY_SLUG}" in cookie
+            assert "max-age" not in cookie.lower()  # remembered as this page's session was
+            # That page signs in from its cookie, as the same visitor.
+            r = await c.post(f"/fd/public/a/{SLEEPY_SLUG}/refresh")
+            assert r.status_code == 200, r.text
+            claims = fd_auth.decode_public_token(r.json()["token"])
+            assert claims["slug"] == SLEEPY_SLUG and claims["ref"] == SLEEPY_REF
+            assert claims["sub"] == fd_auth.decode_public_token(token)["sub"]
+
+    async def test_switch_only_to_an_agent_the_code_opens(self, pdeck):
+        async with _client() as c:
+            await _publish_both(c)
+            (code,) = await _codes(c)
+            token = (await _redeem(c, code["code"])).json()["token"]
+            for to in (SLEEPY_SLUG, "nope", "", None):
+                r = await c.post(f"/fd/public/a/{SLUG}/switch", json={"to": to}, headers=_bearer(token))
+                assert r.status_code == 404 and r.json()["detail"]["code"] == "gone"
+                assert "set-cookie" not in r.headers
+            r = await c.post(f"/fd/public/a/{SLUG}/switch", json={"to": SLEEPY_SLUG})
+            assert r.status_code == 401
+
+    async def test_owner_sets_the_agents(self, pdeck):
+        async with _client() as c:
+            await _publish_both(c)
+            (code,) = await _codes(c)
+            guest = await _guest_id(pdeck.db, code["id"])
+            r = await c.patch(f"/fd/public-agents/codes/{code['id']}",
+                              json={"agents": [REF, SLEEPY_REF]}, headers=_hdr(ADMIN))
+            assert r.status_code == 200, r.text
+            assert [a["ref"] for a in r.json()["agents"]] == [REF, SLEEPY_REF]
+            assert guest in await _members(pdeck.db, SLEEPY_REF)
+            # Taking the first one away: the code works on the second only.
+            r = await c.patch(f"/fd/public-agents/codes/{code['id']}",
+                              json={"agents": [SLEEPY_REF]}, headers=_hdr(ADMIN))
+            assert r.status_code == 200 and r.json()["link"].startswith(f"/a/{SLEEPY_SLUG}#c=")
+            assert guest not in await _members(pdeck.db, REF)
+            assert (await _redeem(c, code["code"])).status_code == 401
+            assert (await _redeem(c, code["code"], slug=SLEEPY_SLUG)).status_code == 200
+            for bad, status in (([], 400), (["process:nope:0"], 400), ([SLEEPY_REF, ""], 400)):
+                r = await c.patch(f"/fd/public-agents/codes/{code['id']}", json={"agents": bad},
+                                  headers=_hdr(ADMIN))
+                assert r.status_code == status, (bad, r.text)
+
+    async def test_only_the_owners_public_agents(self, pdeck):
+        async with _client() as c:
+            _second_agent()
+            await _publish(c)
+            # Not public yet.
+            r = await c.post("/fd/public-agents/codes", json={"ref": REF, "also": [SLEEPY_REF]},
+                             headers=_hdr(ADMIN))
+            assert r.status_code == 409
+            # Someone else's agent.
+            r = await c.post("/fd/public-agents/codes",
+                             json={"ref": REF, "also": ["process:others:5555555555555555"]},
+                             headers=_hdr(ADMIN))
+            assert r.status_code in (403, 404)
+            assert await pdeck.db.count_public_codes(REF) == {"total": 0, "active": 0}
+
+    async def test_revoke_and_restore_cover_every_agent(self, pdeck):
+        async with _client() as c:
+            await _publish_both(c)
+            (code,) = await _codes(c, also=[SLEEPY_REF])
+            guest = await _guest_id(pdeck.db, code["id"])
+            r = await c.patch(f"/fd/public-agents/codes/{code['id']}", json={"active": False},
+                              headers=_hdr(ADMIN))
+            assert r.status_code == 200 and r.json()["status"] == "revoked"
+            assert guest not in await _members(pdeck.db, REF) | await _members(pdeck.db, SLEEPY_REF)
+            r = await c.patch(f"/fd/public-agents/codes/{code['id']}", json={"active": True},
+                              headers=_hdr(ADMIN))
+            assert r.status_code == 200 and r.json()["status"] == "active"
+            assert guest in await _members(pdeck.db, REF) & await _members(pdeck.db, SLEEPY_REF)
+
+    async def test_unpublishing_one_keeps_the_code_for_the_other(self, pdeck):
+        async with _client() as c:
+            await _publish_both(c)
+            both, only = await _codes(c, 2)
+            await c.patch(f"/fd/public-agents/codes/{both['id']}",
+                          json={"agents": [REF, SLEEPY_REF]}, headers=_hdr(ADMIN))
+            assert (await _set(c, on=False)).status_code == 200  # REF private
+            assert (await pdeck.db.get_public_code(both["id"]))["status"] == "active"
+            assert (await pdeck.db.get_public_code(only["id"]))["status"] == "revoked"
+            r = await _redeem(c, both["code"], slug=SLEEPY_SLUG)
+            assert r.status_code == 200
+            assert [a["slug"] for a in r.json()["me"]["agents"]] == [SLEEPY_SLUG]
+            # Public again: the multi-agent code doesn't open it by itself.
+            assert (await _set(c, on=True)).status_code == 200
+            assert (await _redeem(c, both["code"])).status_code == 401
+            assert pa.code_refs(await pdeck.db.get_public_code(both["id"])) == [SLEEPY_REF]
+
+    async def test_agent_cap_is_the_agent_talked_to(self, pdeck):
+        async with _client() as c:
+            await _publish_both(c)
+            (code,) = await _codes(c, also=[SLEEPY_REF])
+            assert (await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "daily_message_cap": 1},
+                                headers=_hdr(ADMIN))).status_code == 200
+            guest = await pdeck.db.get_user_by_id(await _guest_id(pdeck.db, code["id"]))
+            ok, _ = await usage_quota.admit_message(guest, "hi", agent_owner=ADMIN, agent_ref=SLEEPY_REF)
+            assert ok
+            # The sleepy desk's cap is spent; the helper has none.
+            ok, st = await usage_quota.admit_message(guest, "hi", agent_owner=ADMIN, agent_ref=SLEEPY_REF)
+            assert not ok and st["blocked"] == "agent"
+            ok, _ = await usage_quota.admit_message(guest, "hi", agent_owner=ADMIN, agent_ref=REF)
+            assert ok
+
+    async def test_backfill_for_codes_made_before(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+        await pdeck.db._db.execute("DELETE FROM public_code_agents")
+        await pdeck.db._db.commit()
+        assert pa.code_refs(await pdeck.db.get_public_code(code["id"])) == []
+        await pdeck.db.close()
+        await pdeck.db.init()  # the next start takes them in
+        assert pa.code_refs(await pdeck.db.get_public_code(code["id"])) == [REF]
+
+
 # ── Guests are never people on the deck ───────────────────────────────────
 
 
@@ -599,7 +784,9 @@ class TestVisitor:
             assert cookie.startswith(f"{par.COOKIE}=")
             assert "Path=/fd/public/a/helper" in cookie and "HttpOnly" in cookie
             assert "SameSite=strict" in cookie or "SameSite=Strict" in cookie
+            assert f"Max-Age={int(pa.SESSION_TTL.total_seconds())}" in cookie
             assert r.headers["cache-control"] == "no-store"
+            assert set(body["me"]["quota"]) <= set(usage_quota.GUEST_STATUS_KEYS)
 
             # The cookie gets a fresh token, until sign-out.
             r = await c.post(f"/fd/public/a/{SLUG}/refresh")
@@ -609,14 +796,51 @@ class TestVisitor:
             r = await c.post(f"/fd/public/a/{SLUG}/refresh")
             assert r.status_code == 401 and r.json()["detail"]["code"] == "signed_out"
 
-    async def test_no_cookie_when_not_remembered(self, pdeck):
+    async def test_browser_session_when_not_remembered(self, pdeck):
         async with _client() as c:
             await _publish(c)
             (code,) = await _codes(c)
             r = await _redeem(c, code["code"], remember=False)
-            assert r.status_code == 200 and "set-cookie" not in r.headers
+            cookie = r.headers["set-cookie"]
+            assert r.status_code == 200 and cookie.startswith(f"{par.COOKIE}=")
+            # Gone when the browser closes; its session ends within hours.
+            assert "max-age" not in cookie.lower() and "expires" not in cookie.lower()
+            sql = "SELECT remember, expires_at FROM public_guest_sessions"
+            ((remember, expires_at),) = [tuple(x) for x in await pdeck.db._db.execute_fetchall(sql)]
+            assert remember == 0
+            left = datetime.fromisoformat(expires_at) - datetime.now(UTC)
+            assert timedelta(hours=11) < left <= pa.SHORT_SESSION_TTL
+            # The 15-minute token can be renewed meanwhile; the session doesn't slide.
             r = await c.post(f"/fd/public/a/{SLUG}/refresh")
-            assert r.status_code == 401
+            assert r.status_code == 200 and fd_auth.decode_public_token(r.json()["token"])
+            ((_, after),) = [tuple(x) for x in await pdeck.db._db.execute_fetchall(sql)]
+            assert after == expires_at
+
+    async def test_remembered_session_slides(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            assert (await _redeem(c, code["code"])).status_code == 200
+            await pdeck.db._db.execute("UPDATE public_guest_sessions SET expires_at = ?",
+                                       ((datetime.now(UTC) + timedelta(days=1)).isoformat(),))
+            await pdeck.db._db.commit()
+            assert (await c.post(f"/fd/public/a/{SLUG}/refresh")).status_code == 200
+            rows = await pdeck.db._db.execute_fetchall("SELECT expires_at FROM public_guest_sessions")
+            left = datetime.fromisoformat(rows[0][0]) - datetime.now(UTC)
+            assert left > pa.SESSION_TTL - timedelta(minutes=1)
+
+    async def test_manifest(self, pdeck):
+        async with _client() as c:
+            r = await c.get(f"/fd/public/a/{SLUG}/manifest.webmanifest")
+            assert r.status_code == 404  # not public yet
+            await _publish(c, settings={"title": "Ask Ana", "tagline": "Bridges", "accent": "#0d9488"})
+            r = await c.get(f"/fd/public/a/{SLUG}/manifest.webmanifest")
+            assert r.status_code == 200
+            assert r.headers["content-type"].startswith("application/manifest+json")
+            m = r.json()
+            assert (m["name"], m["description"], m["theme_color"]) == ("Ask Ana", "Bridges", "#0d9488")
+            assert m["start_url"] == m["scope"] == f"/a/{SLUG}" and m["display"] == "standalone"
+            assert m["icons"] and all(i["src"].startswith("/") for i in m["icons"])
 
     async def test_refresh_after_revoke_forgets_the_device(self, pdeck):
         async with _client() as c:
@@ -722,6 +946,15 @@ async def _guest(db, code_id: str) -> dict:
 
 
 class TestQuota:
+    def test_guest_view_keeps_the_allowance_only(self):
+        st = {"day": "2026-12-05", "resets_at": "x", "plan": "pro", "byok": True, "exempt": False,
+              "messages": {"used": 1, "limit": 5, "remaining": 4},
+              "tokens": {"used": 0, "limit": 0, "remaining": None}, "blocked": None, "warning": None}
+        view = usage_quota.guest_view(st)
+        assert set(view) == set(usage_quota.GUEST_STATUS_KEYS)
+        assert view["messages"] == st["messages"] and "plan" not in view and "byok" not in view
+        assert usage_quota.guest_view(None) is None
+
     async def test_code_limit(self, pdeck):
         async with _client() as c:
             await _publish(c)
@@ -897,6 +1130,8 @@ class TestVisitorSocket:
             assert g is not None and g.public and g.speaker == guest and g.owner == ADMIN
             quota = json.loads(_recv(s)["text"])
             assert quota["type"] == "fd_quota" and quota["quota"]["messages"]["used"] == 1
+            # A visitor sees their allowance, not the owner's plan or keys.
+            assert set(quota["quota"]) <= set(usage_quota.GUEST_STATUS_KEYS)
             # The message counts for the guest; the owner's messages don't move.
             day = usage_quota.today()
             assert pws.portal.call(pws.db.get_daily_usage, guest, day)["messages"] == 1
@@ -921,6 +1156,7 @@ class TestVisitorSocket:
             refused = _recv_json(s)
             assert refused["type"] == "error" and refused["code"] == "quota_exceeded"
             assert "for this code" in refused["message"]
+            assert set(refused["quota"]) <= set(usage_quota.GUEST_STATUS_KEYS)
             end = _recv_json(s)
             assert end["type"] == "status" and end["turn_end"]
             chats = [f for f in pws.agent.wait_frames(2) if f["type"] == "chat"]

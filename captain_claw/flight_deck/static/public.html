@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- A public agent's page (/a/<slug>): a visitor with an access code chats
+         with someone's agent. Served by Flight Deck (public_agent_routes.py);
+         its own lean bundle, never the dashboard's (budget: < 300 KB gz). -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Assistant</title>
+    <link rel="icon" type="image/png" sizes="96x96" href="/icon-96.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <style>
+      /* First paint, before the bundle: the page's calm background and a soft
+         pulse — never a white flash in the dark. */
+      html, body, #root { height: 100%; margin: 0; }
+      html { background: #fafaf9; color: #1c1917; }
+      @media (prefers-color-scheme: dark) { html { background: #0b0b0c; color: #f5f5f4; } }
+      .pub-boot { display: flex; height: 100%; align-items: center; justify-content: center; }
+      .pub-boot span { width: 44px; height: 44px; border-radius: 14px; background: currentColor;
+        opacity: .08; animation: pub-boot 1.4s ease-in-out infinite; }
+      @keyframes pub-boot { 50% { opacity: .18; transform: scale(.94); } }
+      @media (prefers-reduced-motion: reduce) { .pub-boot span { animation: none; } }
+    </style>
+    <script type="module" crossorigin src="/assets/public-11wzS8vr.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/chunk-Bni-sYT0.js">
+    <link rel="modulepreload" crossorigin href="/assets/react-DD422qSG.js">
+    <link rel="modulepreload" crossorigin href="/assets/react-dom-DQA5Lx5X.js">
+    <link rel="modulepreload" crossorigin href="/assets/sanitizeAgentContent-B2lgfI8B.js">
+    <link rel="modulepreload" crossorigin href="/assets/preload-helper-B_l5jfgx.js">
+    <link rel="modulepreload" crossorigin href="/assets/longest-streak-4Sq2OpzN.js">
+    <link rel="modulepreload" crossorigin href="/assets/jsx-runtime-C2ITnvp8.js">
+    <link rel="modulepreload" crossorigin href="/assets/lib-CMC-3-hu.js">
+    <link rel="modulepreload" crossorigin href="/assets/createLucideIcon-uv_FAgwt.js">
+    <link rel="modulepreload" crossorigin href="/assets/wifi-off-3J-3hyqg.js">
+    <link rel="modulepreload" crossorigin href="/assets/refresh-cw-BOWafSDT.js">
+    <link rel="modulepreload" crossorigin href="/assets/x-BZrKGJjs.js">
+    <link rel="modulepreload" crossorigin href="/assets/react-DlClzw_v.js">
+    <link rel="stylesheet" crossorigin href="/assets/public-D0okxnK5.css">
+  </head>
+  <body>
+    <div id="root"><div class="pub-boot" aria-label="Loading"><span></span></div></div>
+  </body>
+</html>

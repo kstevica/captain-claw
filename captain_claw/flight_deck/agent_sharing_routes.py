@@ -576,12 +576,20 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
                 continue
             # The member's own plan allowance for today, not the owner's —
             # unless the agent runs on the owner's own API keys (they pay).
-            allowed, quota = await usage_quota.admit_message(sub, content, agent_owner=rec.owner)
+            allowed, quota = await usage_quota.admit_message(sub, content, agent_owner=rec.owner,
+                                                             agent_ref=rec.ref)
             if not allowed:
-                await conn.send(usage_quota.refusal_frame(quota))
+                # The refusal's wording comes from the full status (a guest's
+                # says "for this code"); a visitor then sees only their allowances.
+                refusal = usage_quota.refusal_frame(quota)
+                if conn.public:
+                    refusal["quota"] = usage_quota.guest_view(quota)
+                await conn.send(refusal)
                 await conn.send({"type": "status", "status": "ready",
                                  "turn_end": secrets.token_hex(8)})
                 continue
+            if conn.public:  # a visitor sees their allowances, nothing of the owner's
+                quota = usage_quota.guest_view(quota)
             if quota is not None:
                 await conn.send({"type": "fd_quota", "quota": quota})
             # The optional chat keys keep only the types the wire contract gives them.

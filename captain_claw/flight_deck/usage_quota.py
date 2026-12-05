@@ -343,9 +343,11 @@ def guest_limit_text(st: dict) -> str:
     return f"You've used {what} for this code. It resets at midnight UTC{when}."
 
 
-async def _admit_guest(db, user: dict, agent_owner: str) -> tuple[bool, dict | None]:
+async def _admit_guest(db, user: dict, agent_owner: str,
+                       agent_ref: str = "") -> tuple[bool, dict | None]:
     """:func:`admit_message` for a public agent's guest: their code's limits,
-    then the agent's caps for all its guests together, then the owner's own
+    then the caps of the agent they're talking to (``agent_ref``; a code may
+    open several) for all its guests together, then the owner's own
     allowance (they pay). Counts the message on the guest when it may go."""
     from captain_claw.flight_deck import public_agents
 
@@ -355,7 +357,8 @@ async def _admit_guest(db, user: dict, agent_owner: str) -> tuple[bool, dict | N
         st["message"] = guest_limit_text(st)
         return False, st
     info = public_agents.guest_info(user)
-    ref, owner = str(info.get("ref") or ""), str(info.get("owner") or agent_owner or "")
+    ref = str(agent_ref or info.get("ref") or "")
+    owner = str(info.get("owner") or agent_owner or "")
     row = await db.get_public_agent(ref) if ref else None
     if row is not None:
         msg_cap = max(0, int(row.get("daily_message_cap") or 0))
@@ -377,7 +380,7 @@ async def _admit_guest(db, user: dict, agent_owner: str) -> tuple[bool, dict | N
 
 
 async def admit_message(user_or_id: dict | str, content: Any = "", *,
-                        agent_owner: str = "") -> tuple[bool, dict | None]:
+                        agent_owner: str = "", agent_ref: str = "") -> tuple[bool, dict | None]:
     """May this human message go to an agent? Counts it when it may.
 
     ``(True, status)`` after counting (status None for an uncounted free
@@ -393,7 +396,7 @@ async def admit_message(user_or_id: dict | str, content: Any = "", *,
         if user is None:
             return True, None
         if is_public_guest(user):
-            return await _admit_guest(db, user, agent_owner)
+            return await _admit_guest(db, user, agent_owner, agent_ref)
         st = await status(db, user, agent_owner=agent_owner)
         if st["finish"]:
             if await db.use_finish_message(str(user["id"]), st["day"]):
@@ -437,6 +440,17 @@ def refusal_frame(st: dict) -> dict:
     """The chat-socket frame that refuses a turn over the allowance."""
     return {"type": "error", "code": "quota_exceeded",
             "message": st.get("message") or limit_text(st), "quota": st}
+
+
+GUEST_STATUS_KEYS = ("day", "resets_at", "messages", "tokens", "blocked", "warning")
+
+
+def guest_view(st: dict | None) -> dict | None:
+    """What a public agent's visitor sees of a status: their allowances and
+    when they reset — never the plan, the owner's keys or resets."""
+    if st is None:
+        return None
+    return {k: st[k] for k in GUEST_STATUS_KEYS if k in st}
 
 
 async def screen_chat_frame(user_id: str, text: str) -> tuple[bool, dict | None]:

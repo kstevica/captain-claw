@@ -830,13 +830,26 @@ class FlightDeckDB:
             );
             CREATE INDEX IF NOT EXISTS idx_public_codes_agent
                 ON public_codes(agent_ref, owner_id);
+            -- The agents a code opens. A visitor is one user, like a member
+            -- with several agents shared with them: the agent the code was
+            -- made on (public_codes.agent_ref), and any more of the same
+            -- owner's public agents. Each has the guest's member row.
+            CREATE TABLE IF NOT EXISTS public_code_agents (
+                code_id   TEXT NOT NULL REFERENCES public_codes(id) ON DELETE CASCADE,
+                agent_ref TEXT NOT NULL,
+                added_at  TEXT NOT NULL,
+                PRIMARY KEY (code_id, agent_ref)
+            );
+            CREATE INDEX IF NOT EXISTS idx_public_code_agents_agent
+                ON public_code_agents(agent_ref);
             -- A visitor's "remember me" on one device: the refresh cookie's hash.
             CREATE TABLE IF NOT EXISTS public_guest_sessions (
                 id          TEXT PRIMARY KEY,
                 code_id     TEXT NOT NULL REFERENCES public_codes(id) ON DELETE CASCADE,
                 token_hash  TEXT NOT NULL UNIQUE,
                 expires_at  TEXT NOT NULL,
-                created_at  TEXT NOT NULL
+                created_at  TEXT NOT NULL,
+                remember    INTEGER NOT NULL DEFAULT 1
             );
             CREATE INDEX IF NOT EXISTS idx_public_guest_sessions_code
                 ON public_guest_sessions(code_id);
@@ -1357,11 +1370,17 @@ class FlightDeckDB:
             ("resource_shares", "via_all", "INTEGER NOT NULL DEFAULT 0"),
             # A public agent's guest (public_agents.py): one row per code.
             ("resource_shares", "via_public", "INTEGER NOT NULL DEFAULT 0"),
+            # "Remember me" off: the session ends with the browser's (no sliding).
+            ("public_guest_sessions", "remember", "INTEGER NOT NULL DEFAULT 1"),
         ]:
             try:
                 await self._db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
             except Exception:
                 pass  # column already exists
+        # Codes made before a code could open several agents: their one agent.
+        await self._db.execute(
+            "INSERT OR IGNORE INTO public_code_agents (code_id, agent_ref, added_at)"
+            " SELECT id, agent_ref, created_at FROM public_codes")
         # The "pro" plan is "premium" now.
         await self._db.execute(
             "UPDATE users SET metadata = json_set(metadata, '$.plan', 'premium')"
@@ -4783,36 +4802,53 @@ class FlightDeckDB:
             conn.execute(
                 "UPDATE public_agents SET enabled = 0, paused = 0, updated_at = ?"
                 " WHERE agent_ref = ?", (_utcnow(), agent_ref))
-            conn.execute(
-                "UPDATE public_codes SET status = 'revoked' WHERE agent_ref = ? AND status = 'active'",
-                (agent_ref,))
+            # A code that opens other agents too keeps those: it just doesn't
+            # open this one any more (republishing doesn't bring it back). A
+            # code for this agent alone is revoked, as before, and keeps its
+            # agent so it can be restored once the agent is public again.
+            codes = [str(r[0]) for r in conn.execute(
+                "SELECT code_id FROM public_code_agents WHERE agent_ref = ?", (agent_ref,))]
+            for code_id in codes:
+                others = conn.execute(
+                    "SELECT 1 FROM public_code_agents WHERE code_id = ? AND agent_ref != ? LIMIT 1",
+                    (code_id, agent_ref)).fetchone()
+                if others is not None:
+                    conn.execute("DELETE FROM public_code_agents WHERE code_id = ? AND agent_ref = ?",
+                                 (code_id, agent_ref))
+                else:
+                    conn.execute("UPDATE public_codes SET status = 'revoked'"
+                                 " WHERE id = ? AND status = 'active'", (code_id,))
+                    conn.execute("DELETE FROM public_guest_sessions WHERE code_id = ?", (code_id,))
             conn.execute(
                 "DELETE FROM resource_shares WHERE resource_type = 'agent' AND resource_id = ?"
                 " AND owner_id = ? AND via_public = 1", (agent_ref, owner))
-            conn.execute(
-                "DELETE FROM public_guest_sessions WHERE code_id IN"
-                " (SELECT id FROM public_codes WHERE agent_ref = ?)", (agent_ref,))
             return guests
 
         return await self._transaction(write)
 
     async def create_public_codes(self, agent_ref: str, owner_id: str, codes: list[dict], *,
-                                  password_hash: str, max_codes: int) -> list[dict]:
+                                  password_hash: str, max_codes: int,
+                                  also: list[str] | tuple[str, ...] = ()) -> list[dict]:
         """One guest per code: a users row (``metadata.public``, never a person
-        on the deck), its member row on the agent (``via_public``) and the code
-        row, all or nothing. Each item: ``code_hash``, ``code_enc``, ``label``,
+        on the deck), its member row on each agent the code opens
+        (``via_public``) and the code row, all or nothing. ``agent_ref`` is the
+        agent the code is made on; ``also``, more of the owner's public agents
+        it opens. Each item: ``code_hash``, ``code_enc``, ``label``,
         ``expires_at``, ``messages_per_day``, ``tokens_per_day``. Refused
-        (LookupError) unless the agent is public, and (OverflowError) past
-        ``max_codes`` codes on the agent. Returns the code rows."""
+        (LookupError, the ref) unless every agent is public, and
+        (OverflowError) past ``max_codes`` codes on an agent. Returns the code
+        rows."""
         now = _utcnow()
+        refs = list(dict.fromkeys([agent_ref, *also]))
 
         def write(conn) -> list[dict]:
-            if not self._agent_public(conn, agent_ref, owner_id):
-                raise LookupError(agent_ref)
-            have = conn.execute("SELECT COUNT(*) FROM public_codes WHERE agent_ref = ?",
-                                (agent_ref,)).fetchone()[0]
-            if int(have) + len(codes) > max_codes:
-                raise OverflowError(max_codes)
+            for ref in refs:
+                if not self._agent_public(conn, ref, owner_id):
+                    raise LookupError(ref)
+                have = conn.execute("SELECT COUNT(*) FROM public_code_agents WHERE agent_ref = ?",
+                                    (ref,)).fetchone()[0]
+                if int(have) + len(codes) > max_codes:
+                    raise OverflowError(max_codes)
             out = []
             for item in codes:
                 code_id, uid = _uuid(), _uuid()
@@ -4825,30 +4861,88 @@ class FlightDeckDB:
                     (uid, f"pub-{code_id}@public.invalid", password_hash, now, now,
                      json.dumps(meta)))
                 conn.execute(
-                    "INSERT INTO resource_shares (id, resource_type, resource_id, owner_id,"
-                    " grantee_id, permission, created_at, via_public)"
-                    " VALUES (?, 'agent', ?, ?, ?, 'view', ?, 1)",
-                    (_uuid(), agent_ref, owner_id, uid, now))
-                conn.execute(
                     "INSERT INTO public_codes (id, agent_ref, owner_id, user_id, code_hash, code_enc,"
                     " label, status, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
                     (code_id, agent_ref, owner_id, uid, item["code_hash"],
                      item.get("code_enc") or "", item.get("label") or "",
                      item.get("expires_at") or "", now))
+                for ref in refs:
+                    conn.execute(
+                        "INSERT INTO resource_shares (id, resource_type, resource_id, owner_id,"
+                        " grantee_id, permission, created_at, via_public)"
+                        " VALUES (?, 'agent', ?, ?, ?, 'view', ?, 1)",
+                        (_uuid(), ref, owner_id, uid, now))
+                    conn.execute(
+                        "INSERT INTO public_code_agents (code_id, agent_ref, added_at) VALUES (?, ?, ?)",
+                        (code_id, ref, now))
                 out.append({"id": code_id, "user_id": uid, "agent_ref": agent_ref,
-                            "owner_id": owner_id, "label": item.get("label") or "",
+                            "agent_refs": refs, "owner_id": owner_id,
+                            "label": item.get("label") or "",
                             "status": "active", "expires_at": item.get("expires_at") or "",
                             "created_at": now})
-            conn.execute(
-                "INSERT OR IGNORE INTO agent_share_history (agent_ref, owner_id, first_shared_at)"
-                " VALUES (?, ?, ?)", (agent_ref, owner_id, now))
+            for ref in refs:
+                conn.execute(
+                    "INSERT OR IGNORE INTO agent_share_history (agent_ref, owner_id, first_shared_at)"
+                    " VALUES (?, ?, ?)", (ref, owner_id, now))
             return out
 
         return await self._transaction(write)
 
+    async def set_public_code_agents(self, code_id: str, owner_id: str,
+                                     refs: list[str]) -> dict | None:
+        """The agents one of ``owner_id``'s codes opens, replaced by ``refs``
+        (at least one; each the owner's public agent, else LookupError with
+        the ref). While the code is active its guest's member rows follow.
+        Returns ``{"user_id", "added", "removed", "active"}``, None when the
+        code isn't theirs."""
+        now = _utcnow()
+        wanted = list(dict.fromkeys(refs))
+        if not wanted:
+            raise ValueError("A code opens at least one agent")
+
+        def write(conn) -> dict | None:
+            row = conn.execute("SELECT user_id, status FROM public_codes WHERE id = ? AND owner_id = ?",
+                               (code_id, owner_id)).fetchone()
+            if row is None:
+                return None
+            uid, active = str(row[0]), str(row[1]) == "active"
+            have = [str(r[0]) for r in conn.execute(
+                "SELECT agent_ref FROM public_code_agents WHERE code_id = ? ORDER BY added_at, rowid",
+                (code_id,))]
+            added = [r for r in wanted if r not in have]
+            removed = [r for r in have if r not in wanted]
+            for ref in added:
+                if not self._agent_public(conn, ref, owner_id):
+                    raise LookupError(ref)
+            for ref in removed:
+                conn.execute("DELETE FROM public_code_agents WHERE code_id = ? AND agent_ref = ?",
+                             (code_id, ref))
+                conn.execute(
+                    "DELETE FROM resource_shares WHERE resource_type = 'agent' AND resource_id = ?"
+                    " AND owner_id = ? AND grantee_id = ? AND via_public = 1", (ref, owner_id, uid))
+            for ref in added:
+                conn.execute(
+                    "INSERT INTO public_code_agents (code_id, agent_ref, added_at) VALUES (?, ?, ?)",
+                    (code_id, ref, now))
+                if active:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO resource_shares (id, resource_type, resource_id,"
+                        " owner_id, grantee_id, permission, created_at, via_public)"
+                        " VALUES (?, 'agent', ?, ?, ?, 'view', ?, 1)",
+                        (_uuid(), ref, owner_id, uid, now))
+                conn.execute(
+                    "INSERT OR IGNORE INTO agent_share_history (agent_ref, owner_id, first_shared_at)"
+                    " VALUES (?, ?, ?)", (ref, owner_id, now))
+            return {"user_id": uid, "added": added, "removed": removed, "active": active}
+
+        return await self._transaction(write)
+
+    # ``agent_refs``: the agents the code opens, a JSON array (oldest first).
     _PUBLIC_CODE_COLS = (
         "c.id, c.agent_ref, c.owner_id, c.user_id, c.code_enc, c.label, c.status, c.expires_at,"
-        " c.created_at, c.last_seen_at, u.display_name AS guest_name, u.metadata AS guest_metadata")
+        " c.created_at, c.last_seen_at, u.display_name AS guest_name, u.metadata AS guest_metadata,"
+        " (SELECT json_group_array(agent_ref) FROM (SELECT x.agent_ref FROM public_code_agents x"
+        "  WHERE x.code_id = c.id ORDER BY x.added_at, x.rowid)) AS agent_refs")
 
     async def get_public_code(self, code_id: str) -> dict | None:
         assert self._db is not None
@@ -4872,66 +4966,76 @@ class FlightDeckDB:
         return dict(rows[0]) if rows else None
 
     async def list_public_codes(self, agent_ref: str, owner_id: str, day: str) -> list[dict]:
-        """An agent's codes, newest first, each with its guest's name and
-        limits and what the guest used on ``day``."""
+        """The codes that open an agent (made on it or not), newest first,
+        each with its guest's name and limits and what the guest used on
+        ``day``."""
         assert self._db is not None
         rows = await self._db.execute_fetchall(
             f"SELECT {self._PUBLIC_CODE_COLS},"
             " COALESCE(d.messages, 0) AS messages_today, COALESCE(d.tokens, 0) AS tokens_today"
             " FROM public_codes c JOIN users u ON u.id = c.user_id"
+            " JOIN public_code_agents a ON a.code_id = c.id AND a.agent_ref = ?"
             " LEFT JOIN daily_usage d ON d.user_id = c.user_id AND d.day = ?"
-            " WHERE c.agent_ref = ? AND c.owner_id = ? ORDER BY c.created_at DESC, c.id",
-            (day, agent_ref, owner_id))
+            " WHERE c.owner_id = ? ORDER BY c.created_at DESC, c.id",
+            (agent_ref, day, owner_id))
         return [dict(r) for r in rows]
 
     async def count_public_codes(self, agent_ref: str) -> dict[str, int]:
-        """``{"active": n, "total": n}`` for one agent."""
+        """``{"active": n, "total": n}``: the codes that open one agent."""
         assert self._db is not None
         rows = await self._db.execute_fetchall(
-            "SELECT COUNT(*), SUM(status = 'active') FROM public_codes WHERE agent_ref = ?",
+            "SELECT COUNT(*), SUM(c.status = 'active') FROM public_codes c"
+            " JOIN public_code_agents a ON a.code_id = c.id WHERE a.agent_ref = ?",
             (agent_ref,))
         total, active = (rows[0][0], rows[0][1]) if rows else (0, 0)
         return {"total": int(total or 0), "active": int(active or 0)}
 
     async def revoke_public_code(self, code_id: str, owner_id: str) -> str | None:
-        """Revoke one of ``owner_id``'s codes: its member row and remembered
-        devices go, the guest and what they made stay. Returns the guest's id
-        (None when not theirs or already revoked)."""
+        """Revoke one of ``owner_id``'s codes: its member rows (on every agent
+        it opens) and remembered devices go, the guest and what they made
+        stay. Returns the guest's id (None when not theirs or already
+        revoked)."""
         def write(conn) -> str | None:
             row = conn.execute(
-                "SELECT user_id, agent_ref FROM public_codes WHERE id = ? AND owner_id = ?"
+                "SELECT user_id FROM public_codes WHERE id = ? AND owner_id = ?"
                 " AND status = 'active'", (code_id, owner_id)).fetchone()
             if row is None:
                 return None
-            uid, ref = str(row[0]), str(row[1])
+            uid = str(row[0])
             conn.execute("UPDATE public_codes SET status = 'revoked' WHERE id = ?", (code_id,))
             conn.execute(
-                "DELETE FROM resource_shares WHERE resource_type = 'agent' AND resource_id = ?"
-                " AND owner_id = ? AND grantee_id = ?", (ref, owner_id, uid))
+                "DELETE FROM resource_shares WHERE resource_type = 'agent' AND owner_id = ?"
+                " AND grantee_id = ? AND via_public = 1", (owner_id, uid))
             conn.execute("DELETE FROM public_guest_sessions WHERE code_id = ?", (code_id,))
             return uid
 
         return await self._transaction(write)
 
     async def restore_public_code(self, code_id: str, owner_id: str) -> str | None:
-        """A revoked code works again (its guest is a member again) while the
-        agent is public. Returns the guest's id, None when it can't."""
+        """A revoked code works again (its guest a member again of each of
+        its agents that is public) while one of them is. Returns the guest's
+        id, None when it can't."""
         now = _utcnow()
 
         def write(conn) -> str | None:
             row = conn.execute(
-                "SELECT user_id, agent_ref FROM public_codes WHERE id = ? AND owner_id = ?"
+                "SELECT user_id FROM public_codes WHERE id = ? AND owner_id = ?"
                 " AND status = 'revoked'", (code_id, owner_id)).fetchone()
             if row is None:
                 return None
-            uid, ref = str(row[0]), str(row[1])
-            if not self._agent_public(conn, ref, owner_id):
+            uid = str(row[0])
+            refs = [str(r[0]) for r in conn.execute(
+                "SELECT agent_ref FROM public_code_agents WHERE code_id = ?", (code_id,))]
+            live = [r for r in refs if self._agent_public(conn, r, owner_id)]
+            if not live:
                 return None
             conn.execute("UPDATE public_codes SET status = 'active' WHERE id = ?", (code_id,))
-            conn.execute(
-                "INSERT OR IGNORE INTO resource_shares (id, resource_type, resource_id, owner_id,"
-                " grantee_id, permission, created_at, via_public) VALUES (?, 'agent', ?, ?, ?, 'view', ?, 1)",
-                (_uuid(), ref, owner_id, uid, now))
+            for ref in live:
+                conn.execute(
+                    "INSERT OR IGNORE INTO resource_shares (id, resource_type, resource_id, owner_id,"
+                    " grantee_id, permission, created_at, via_public)"
+                    " VALUES (?, 'agent', ?, ?, ?, 'view', ?, 1)",
+                    (_uuid(), ref, owner_id, uid, now))
             return uid
 
         return await self._transaction(write)
@@ -4990,11 +5094,14 @@ class FlightDeckDB:
                                (_utcnow(), code_id))
         await self._db.commit()
 
-    async def create_guest_session(self, code_id: str, token_hash: str, expires_at: str) -> None:
+    async def create_guest_session(self, code_id: str, token_hash: str, expires_at: str, *,
+                                   remember: bool = True) -> None:
         assert self._db is not None
         await self._db.execute(
-            "INSERT INTO public_guest_sessions (id, code_id, token_hash, expires_at, created_at)"
-            " VALUES (?, ?, ?, ?, ?)", (_uuid(), code_id, token_hash, expires_at, _utcnow()))
+            "INSERT INTO public_guest_sessions"
+            " (id, code_id, token_hash, expires_at, created_at, remember)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (_uuid(), code_id, token_hash, expires_at, _utcnow(), int(bool(remember))))
         await self._db.commit()
 
     async def get_guest_session(self, token_hash: str) -> dict | None:
@@ -5016,12 +5123,15 @@ class FlightDeckDB:
         await self._db.commit()
 
     async def public_agent_usage(self, agent_ref: str, day: str) -> dict[str, int]:
-        """What every guest of ``agent_ref`` used together on ``day``."""
+        """What every guest of ``agent_ref`` used together on ``day``. A
+        guest's usage is counted per day, not per agent: one whose code opens
+        several agents counts in full on each (an agent's cap errs early)."""
         assert self._db is not None
         rows = await self._db.execute_fetchall(
             "SELECT COALESCE(SUM(d.messages), 0), COALESCE(SUM(d.tokens), 0)"
-            " FROM daily_usage d JOIN public_codes c ON c.user_id = d.user_id"
-            " WHERE c.agent_ref = ? AND d.day = ?", (agent_ref, day))
+            " FROM daily_usage d WHERE d.day = ? AND d.user_id IN"
+            " (SELECT c.user_id FROM public_codes c JOIN public_code_agents a ON a.code_id = c.id"
+            "  WHERE a.agent_ref = ?)", (day, agent_ref))
         messages, tokens = (rows[0][0], rows[0][1]) if rows else (0, 0)
         return {"messages": int(messages or 0), "tokens": int(tokens or 0)}
 

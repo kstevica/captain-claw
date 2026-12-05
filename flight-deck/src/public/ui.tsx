@@ -1,0 +1,96 @@
+// Small shared pieces of the public page.
+
+import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from 'react'
+import { accentStyle } from './look'
+import { Loader2, ShieldCheck } from 'lucide-react'
+import { useStore } from './store'
+import { initials } from './text'
+
+export function Avatar({ name, size = 40, className = '', accent }: {
+  name: string
+  size?: number
+  className?: string
+  /** Another agent's colour (default: this page's). */
+  accent?: string
+}) {
+  const letters = initials(name)
+  const style: CSSProperties = {
+    width: size, height: size, borderRadius: size * 0.32, fontSize: size * (letters.length > 1 ? 0.36 : 0.42),
+    ...(accent ? (accentStyle(accent) as CSSProperties) : {}),
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className={`pub-avatar inline-flex shrink-0 select-none items-center justify-center font-semibold tracking-tight ${className}`}
+      style={style}
+    >
+      {letters}
+    </span>
+  )
+}
+
+export function Spinner({ size = 16, className = '' }: { size?: number; className?: string }) {
+  return <Loader2 size={size} className={`animate-spin ${className}`} aria-hidden="true" />
+}
+
+type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean; children: ReactNode }
+
+export function PrimaryButton({ busy, children, className = '', disabled, ...rest }: ButtonProps) {
+  return (
+    <button
+      {...rest}
+      disabled={disabled || busy}
+      className={`relative inline-flex h-12 items-center justify-center gap-2 rounded-2xl bg-pub-accent px-6 text-[15px] font-semibold text-pub-accent-ink shadow-[0_8px_24px_-12px_var(--pub-accent)] transition hover:brightness-110 active:scale-[.98] disabled:opacity-45 disabled:shadow-none disabled:hover:brightness-100 ${className}`}
+    >
+      {busy ? <Spinner size={18} /> : children}
+    </button>
+  )
+}
+
+export function GhostButton({ children, className = '', ...rest }: ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button
+      {...rest}
+      className={`inline-flex h-11 items-center justify-center gap-2 rounded-2xl px-5 text-[15px] font-medium text-pub-ink ring-1 ring-pub-line transition hover:bg-pub-hover active:scale-[.98] ${className}`}
+    >
+      {children}
+    </button>
+  )
+}
+
+/** The page's promise to its visitor, shown wherever they sign in or type. */
+export function PrivacyLine({ className = '' }: { className?: string }) {
+  const disclaimer = useStore((s) => s.page?.disclaimer || '')
+  return (
+    <p className={`flex items-start justify-center gap-1.5 text-center text-xs leading-relaxed text-pub-faint ${className}`}>
+      <ShieldCheck size={13} className="mt-[2px] shrink-0" aria-hidden="true" />
+      <span>
+        The agent’s owner can see your conversations.
+        {disclaimer && <> {disclaimer}</>}
+      </span>
+    </p>
+  )
+}
+
+export function Toast() {
+  const toast = useStore((s) => s.toast)
+  if (!toast) return null
+  return (
+    <div className="pointer-events-none fixed inset-x-0 bottom-28 z-40 flex justify-center px-4" role="status" aria-live="polite">
+      <div key={toast} className="pub-rise max-w-md rounded-2xl bg-pub-ink px-4 py-2.5 text-sm font-medium text-pub-bg shadow-lg">
+        {toast}
+      </div>
+    </div>
+  )
+}
+
+/** A centred page with the accent's light behind it. */
+export function Stage({ children, className = '', wide = false }: { children: ReactNode; className?: string; wide?: boolean }) {
+  return (
+    <div className="pub-aura flex min-h-full flex-col overflow-y-auto">
+      <main className={`mx-auto flex w-full flex-1 flex-col items-center justify-center px-6 py-[max(2.5rem,env(safe-area-inset-top))] ${wide ? 'max-w-lg' : 'max-w-md'} ${className}`}>
+        {children}
+      </main>
+    </div>
+  )
+}
