@@ -32,7 +32,8 @@ member call is refused locally, never sent as the owner.
 PR C: on a process agent everything a member does stays between them and the
 owner. A member reads and changes only their own files in ``saved/``
 (``saved_attribution``; the owner reads all of it). In the datastore they see
-the owner's tables (read-only) and their own, never another member's
+their own tables and rows plus the owner's tables, which are read-only for
+them; another member's tables and rows don't exist for them
 (``DatastoreManager``). What the agent learns from their chats (insights,
 playbooks, topics) and the context they publish reach only their own turns;
 the owner's reach every member, read-only.
@@ -91,8 +92,9 @@ SPEAKER_DEEP_MEMORY_TOOLS = frozenset({"typesense"})
 SPEAKER_FILE_TOOLS = frozenset({"read", "write", "edit", "glob", "grep", "vfs",
                                 "pdf_extract", "docx_extract", "xlsx_extract", "pptx_extract",
                                 "docx", "xlsx", "pptx"})
-# PR C: a member sees the owner's tables (read-only) and their own, never
-# another member's. Not a file tool: it needs no roots unless it names a file.
+# PR C: the agent's datastore — a member's own tables and rows, plus the
+# owner's tables read-only; never another member's. Not a file tool: it needs
+# no roots unless it names a file.
 SPEAKER_DATASTORE_TOOLS = frozenset({"datastore"})
 # Custom tools: a member lists, describes and runs THEIR OWN tools with their own
 # secrets and files (Flight Deck acts as the member through the turn's grant).
@@ -961,7 +963,7 @@ def apply_tool_rules(name: str, arguments: dict, agent: Any) -> tuple[dict, str 
             return args, None
         return args, NOT_ALLOWED_MESSAGE
 
-    # ── PR C: the agent's own datastore, a commons (contract part 2 §1) ──
+    # ── PR C: the agent's own datastore (contract part 2 §1) ──
 
     if name == "datastore":
         from captain_claw import datastore as _ds
