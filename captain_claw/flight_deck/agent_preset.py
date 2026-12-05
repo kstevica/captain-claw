@@ -2412,7 +2412,8 @@ def new_tables(agent_dir: Path, preset: dict, docs: list[dict], drop: list[str],
         return [], []
     taken = (ptables.existing_tables(agent_dir) - set(drop)) | {t["name"] for t in kept}
     most = ptables.max_tables(agent_dir)
-    room = most - len(taken)
+    # Room counts the owner's tables; names avoid every table (members' too).
+    room = most - len((ptables.owner_tables(agent_dir) - set(drop)) | {t["name"] for t in kept})
     out: list[dict] = []
     warnings: list[str] = []
     for doc, source in sources:

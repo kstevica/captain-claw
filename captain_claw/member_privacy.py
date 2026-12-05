@@ -3,8 +3,8 @@
 The owner's agent can look into how its members use it (``shared_agent_usage``,
 ``captain_claw.shared_usage``). What it reads there is for the owner only:
 it must never reach another member through the stores every member reads —
-insights, topics, playbooks, reflections, intuitions, the datastore, ``saved/``
-files — nor be folded into a compaction summary, a semantic-memory index or
+insights, topics, playbooks, reflections, intuitions, the datastore (the
+owner's tables, which every member reads), ``saved/`` files — nor be folded into a compaction summary, a semantic-memory index or
 an auto-capture. This module is the one place that knows whether the running
 turn read such data and which session messages carry it.
 
@@ -80,7 +80,9 @@ PAUSE_ON_CONTENT = True                 # part 0 J15 — USER DECISION (J15: on)
 COMMONS_WRITES: dict[str, frozenset[str] | None] = {
     "insights": frozenset({"add", "update"}),
     "playbooks": frozenset({"add", "update", "rate"}),
-    "datastore": None,                  # every action except DATASTORE_READS
+    # Every action except DATASTORE_READS: the owner's tables are read by
+    # every member (members see the owner's tables and their own, not each other's).
+    "datastore": None,
     "write": None,
     "edit": None,
     "docx": frozenset({"create", "edit", "accept", "reject"}),

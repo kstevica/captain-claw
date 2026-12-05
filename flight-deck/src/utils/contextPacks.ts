@@ -1,13 +1,17 @@
-// Pure helpers and texts for context packs ("Shared context"): a user shares
-// their own profile, a folder (read-only) or their deep memory with everyone
-// who uses an agent — its owner everywhere the agent answers or works for them
+// Pure helpers and texts for context packs ("Shared context"): an agent's
+// owner shares their own profile, a folder (read-only) or their deep memory
+// with everyone who uses the agent — everywhere it answers or works for them
 // (Flight Deck chats, its channels and automations) and every member in their
-// own chats. Kept free of imports so the Node tests can lift these
+// own chats. A member's own context reaches only their own chats (Flight Deck
+// keeps any pack a member published to them alone), so members are not
+// offered publishing. Kept free of imports so the Node tests can lift these
 // declarations straight out of the source.
 
 type PackKind = 'profile' | 'vfs' | 'deep_memory'
 
 export const PACKS_TITLE = 'Share with this agent’s people'
+/** The dialog's title for a member: they only see what the owner shares. */
+export const MEMBER_PACKS_TITLE = 'What this agent’s owner shares'
 export const PACKS_BUTTON = 'Shared context'
 export const PACKS_MENU_LABEL = 'Shared context…'
 export const PROFILE_PACK_LABEL = 'My profile (about me, company)'
@@ -29,7 +33,7 @@ export const REVOKE_NOTE = 'Stopping takes effect on the agent’s next step for
 export const ACTIVE_PACKS_HEADING = 'Shared on this agent'
 export const NO_PACKS_TEXT = 'Nothing is shared on this agent yet.'
 export const MY_PACKS_HEADING = 'Shared with agents’ people'
-export const MY_PACKS_EMPTY = 'You don’t share anything with an agent’s people yet. Open an agent (yours or one shared with you) and choose “Shared context”.'
+export const MY_PACKS_EMPTY = 'You don’t share anything with an agent’s people yet. Open one of your agents and choose “Shared context”.'
 export const INACTIVE_HINT = 'Inactive: you no longer have access to that agent, it changed owner, or the folder was deleted or replaced.'
 /** Profile card with agent sharing turned off: FD keeps the packs (and lets
  *  you stop them) but none is in effect until sharing is back. */
@@ -40,19 +44,23 @@ export const ALIAS_ERROR = 'Use lowercase letters, digits or dashes — the whol
 /** Packs reach the owner's channels and automations too — every publishing text says so. */
 export const CHANNELS_NOTE = 'People who reach this agent through its channels (WhatsApp and glasses, Telegram, Slack, Discord, the API), its automations and the owner’s other agents — and anyone it emails or messages — may see what you share.'
 
-/** Who gets what I share on this agent — shown at the top of the dialog. The
- *  owner also learns that members' packs run on the owner's channels and
- *  automations (`runtime` 'docker': members can share only their profile). */
+/** Who gets what is shared on this agent — shown at the top of the dialog.
+ *  The owner learns that members' own context stays in their own chats; a
+ *  member learns that the owner's packs reach their chats and that their own
+ *  context needs no sharing (`runtime` 'docker': profiles only). */
 export function packsDisclosure(agentName: string, ownerName: string, role: 'owner' | 'member', runtime = 'process'): string {
   const agent = (agentName || '').trim() || 'this agent'
   const owner = (ownerName || '').trim() || 'its owner'
-  const tail = 'Your name and whether you’re a member or the owner are shown next to it. Anything the agent reads from it becomes shared knowledge: it can come up later in any of the agent’s chats and channels, and it stays after you stop sharing — stopping doesn’t make the agent unlearn.'
+  const docker = runtime === 'docker'
   if (role === 'owner') {
-    const theirs = runtime === 'docker' ? 'their own profile' : 'their own profile, folders and deep memory'
+    const tail = 'Your name and whether you’re a member or the owner are shown next to it. Anything the agent reads from it becomes shared knowledge: it can come up later in any of the agent’s chats and channels, and it stays after you stop sharing — stopping doesn’t make the agent unlearn.'
+    const theirs = docker ? 'profiles are' : 'profiles, folders and deep memory are'
     return `What you share here is available to everyone who uses ${agent}: you, everywhere the agent answers or works for you (your Flight Deck chats, its channels and its automations), and every member, in their own chats. ${CHANNELS_NOTE} Who can reach it there is up to you. ` + tail
-      + ` Members can also share ${theirs} with this agent. That is used on every turn, including your channels and automations. You’re notified and can remove any of it under “${ACTIVE_PACKS_HEADING}” below.`
+      + ` Members’ own ${theirs} used only in their own chats — never in yours, your channels or automations, nor other members’.`
   }
-  return `What you share here is available to everyone who uses ${agent}: ${owner}, everywhere the agent answers or works for them (their Flight Deck chats, its channels and its automations), and every member, in their own chats. ${CHANNELS_NOTE} Who can reach it there is up to ${owner}. ` + tail
+  const Owner = owner.charAt(0).toUpperCase() + owner.slice(1)
+  const yours = docker ? 'profile is' : 'profile, folders and deep memory are'
+  return `${Owner} shares what is listed below with everyone who uses ${agent}, and it is used in your chats here. Your own ${yours} already used in your own chats here, so there is nothing for you to share: other members never see them, and you never see theirs.`
 }
 
 /** The folder name Flight Deck derives when the publisher picks none:
@@ -161,11 +169,12 @@ export function removePackConfirm(p: {
   return `Remove ${packSummary(p)}, shared by ${packOwnerLabel(p)}, from this agent?`
 }
 
-/** The agents my profile is shared on (active profile packs), each once. */
-export function profilePackAgents(packs: readonly { kind: string; active?: boolean; agent_name?: string }[]): string[] {
+/** The agents my profile is shared on (active profile packs on agents I own —
+ *  a pack I published as a member reaches only my own chats), each once. */
+export function profilePackAgents(packs: readonly { kind: string; active?: boolean; agent_name?: string; role?: string }[]): string[] {
   const names: string[] = []
   for (const p of packs || []) {
-    if (p.kind !== 'profile' || p.active === false) continue
+    if (p.kind !== 'profile' || p.active === false || p.role === 'member') continue
     const n = (p.agent_name || '').trim() || 'an agent'
     if (!names.includes(n)) names.push(n)
   }

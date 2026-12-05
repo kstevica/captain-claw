@@ -19,7 +19,7 @@ async def list_playbooks(server: WebServer, request: web.Request) -> web.Respons
     """GET /api/playbooks — list all playbooks, optionally filtered by task_type."""
     sm = get_session_manager()
     task_type = request.query.get("task_type") or None
-    items = await sm.list_playbooks(limit=200, task_type=task_type)
+    items = await sm.list_playbooks(limit=200, task_type=task_type, scope=None)
     return web.json_response(
         [_playbook_dict(p) for p in items],
         dumps=_JSON_DUMPS,
@@ -33,7 +33,7 @@ async def search_playbooks(server: WebServer, request: web.Request) -> web.Respo
     task_type = request.query.get("task_type") or None
     if not query:
         return web.json_response({"error": "q parameter is required"}, status=400)
-    items = await sm.search_playbooks(query, limit=50, task_type=task_type)
+    items = await sm.search_playbooks(query, limit=50, task_type=task_type, scope=None)
     return web.json_response(
         [_playbook_dict(p) for p in items],
         dumps=_JSON_DUMPS,
@@ -44,7 +44,7 @@ async def get_playbook(server: WebServer, request: web.Request) -> web.Response:
     """GET /api/playbooks/{id} — get one playbook by ID."""
     sm = get_session_manager()
     pid = request.match_info.get("id", "")
-    item = await sm.load_playbook(pid)
+    item = await sm.load_playbook(pid, scope=None)
     if not item:
         return web.json_response({"error": "Playbook not found"}, status=404)
     return web.json_response(_playbook_dict(item), dumps=_JSON_DUMPS)
@@ -93,7 +93,7 @@ async def update_playbook(server: WebServer, request: web.Request) -> web.Respon
     """PATCH /api/playbooks/{id} — update a playbook."""
     sm = get_session_manager()
     pid = request.match_info.get("id", "")
-    item = await sm.load_playbook(pid)
+    item = await sm.load_playbook(pid, scope=None)
     if not item:
         return web.json_response({"error": "Playbook not found"}, status=404)
 
@@ -118,7 +118,7 @@ async def update_playbook(server: WebServer, request: web.Request) -> web.Respon
     if not ok:
         return web.json_response({"error": "Update failed"}, status=500)
 
-    updated = await sm.load_playbook(item.id)
+    updated = await sm.load_playbook(item.id, scope=None)
     return web.json_response(
         _playbook_dict(updated) if updated else {"ok": True},
         dumps=_JSON_DUMPS,
@@ -129,7 +129,7 @@ async def delete_playbook(server: WebServer, request: web.Request) -> web.Respon
     """DELETE /api/playbooks/{id} — delete a playbook."""
     sm = get_session_manager()
     pid = request.match_info.get("id", "")
-    item = await sm.load_playbook(pid)
+    item = await sm.load_playbook(pid, scope=None)
     if not item:
         return web.json_response({"error": "Playbook not found"}, status=404)
     ok = await sm.delete_playbook(item.id)
@@ -155,7 +155,7 @@ async def export_playbook(server: WebServer, request: web.Request) -> web.Respon
     """GET /api/playbooks/{id}/export — export a single playbook as JSON."""
     sm = get_session_manager()
     pid = request.match_info.get("id", "")
-    item = await sm.load_playbook(pid)
+    item = await sm.load_playbook(pid, scope=None)
     if not item:
         return web.json_response({"error": "Playbook not found"}, status=404)
     payload = _export_dict(item)
@@ -172,7 +172,7 @@ async def export_all_playbooks(server: WebServer, request: web.Request) -> web.R
     """GET /api/playbooks-export — export all playbooks as a JSON array."""
     sm = get_session_manager()
     task_type = request.query.get("task_type") or None
-    items = await sm.list_playbooks(limit=1000, task_type=task_type)
+    items = await sm.list_playbooks(limit=1000, task_type=task_type, scope=None)
     payload = [_export_dict(p) for p in items]
     return web.Response(
         body=json.dumps(payload, indent=2, default=str),
@@ -262,4 +262,5 @@ def _playbook_dict(p: Any) -> dict[str, Any]:
         "source_session": p.source_session,
         "created_at": p.created_at,
         "updated_at": p.updated_at,
+        "creator": getattr(p, "creator", ""),
     }

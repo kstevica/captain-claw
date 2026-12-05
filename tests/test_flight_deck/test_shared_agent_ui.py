@@ -392,15 +392,13 @@ def test_member_notice_names_agent_owner_and_appends_the_warning():
     ))
     assert out["without"].startswith("**Helper belongs to Olga.** ")
     assert "not from Olga or this deck's admins" in out["without"]
-    # The knowledge reaches Olga's own chats with THIS agent — not some other
-    # agent of hers.
-    assert "becomes shared knowledge for everyone using it, including Olga's own chats with it." in (
-        out["without"]
-    )
+    # What it learns stays in the member's own chats on THIS agent; Olga sees it.
+    assert ("What it learns from your chats is used only in your own chats here: Olga can see "
+            "it, other members never do.") in out["without"]
     assert "own agent" not in out["without"]
     assert out["without"].endswith(
-        "it can only search the web, read public pages and use its shared insights, "
-        "playbooks and topics."
+        "it can only search the web, read public pages and use its insights, playbooks and "
+        "topics: Olga's, read-only, and your own."
     )
     assert "\n" not in out["without"]
     assert out["withWarning"] == out["without"] + "\n\n" + HOST_TRUST_WARNING
@@ -847,7 +845,7 @@ def test_notice_dismissal_is_per_deck_user():
       writeAck(R);
       out = { before, ana, bob, anon, otherAgent, keys, blocked: readAck(R) };
     """)
-    assert out["keys"] == ["fd.sharedAgentAck.v4.u-ana.process:x:0123456789abcdef"]
+    assert out["keys"] == ["fd.sharedAgentAck.v5.u-ana.process:x:0123456789abcdef"]
     assert out["before"] is False
     assert out["ana"] is True
     assert out["bob"] is False
@@ -1026,9 +1024,10 @@ def _a1_notice(agent: str, owner: str) -> str:
     return (
         f"**{agent} belongs to {owner}.** Your conversations here are private from other members, "
         f"but not from {owner} or this deck's admins. The agent can see the profile you set in "
-        "Flight Deck. What it learns from your chats becomes shared knowledge for everyone using "
-        f"it, including {owner}'s own chats with it. In shared chats it can only search the web, "
-        "read public pages and use its shared insights, playbooks and topics."
+        "Flight Deck. What it learns from your chats is used only in your own chats here: "
+        f"{owner} can see it, other members never do. In shared chats it can only search the web, "
+        f"read public pages and use its insights, playbooks and topics: {owner}'s, read-only, and "
+        "your own."
     )
 
 
@@ -1037,8 +1036,8 @@ def _a2_notice(agent: str, owner: str) -> str:
     return (
         f"**{agent} belongs to {owner}.** Your conversations here are private from other members, "
         f"but not from {owner} or this deck's admins. The agent can see the profile you set in "
-        "Flight Deck. What it learns from your chats becomes shared knowledge for everyone using "
-        f"it, including {owner}'s own chats with it — and that includes anything it reads from "
+        "Flight Deck. What it learns from your chats is used only in your own chats here: "
+        f"{owner} can see it, other members never do — and that includes anything it reads from "
         "your mail, calendar, Drive, files or deep memory during a chat. During your chats it "
         "can read, change and delete your own files (your VFS folders) and use your deep memory "
         f"— never {owner}'s — and it uses your Google account, including your Drive folders in "
@@ -1056,10 +1055,11 @@ _OWNER_NOTE = (
     "not from you or the deck's admins. On a process agent, during a member's chat the agent "
     "works with THEIR deep memory, THEIR own files and, only if they turn it on, THEIR Google "
     "account — never yours. On a Docker agent, member chats can only search the web, read public "
-    "pages and use the shared insights, playbooks and topics. In member chats it can't use the "
-    "shell, your files or accounts, MCP servers, scheduled jobs or your fleet. What it learns "
-    "from anyone's chats — yours, and what it reads from members' own mail, files and deep "
-    "memory — becomes shared knowledge for everyone using it. Member chats use your LLM keys. "
+    "pages and use its insights, playbooks and topics: yours, read-only, and their own. In "
+    "member chats it can't use the shell, your files or accounts, MCP servers, scheduled jobs or "
+    "your fleet. What it learns from your chats can be read by every member; what it learns from "
+    "a member’s chats — including what it reads from their own mail, files and deep memory — "
+    "stays between that member and you. Member chats use your LLM keys. "
     "If this agent was running before sharing (or this update) was turned on, restart it once "
     "so members can connect.\n\n" + OWNER_HOST_NOTE
 )
@@ -1075,8 +1075,8 @@ _GOOGLE_WARNING = (
     "allowed when you connected Google and stays valid for about an hour, so Olga, who controls "
     "the agent, could keep using your account for up to about an hour and a half after your "
     "message.\n\n"
-    "Anything the agent reads from your mail, calendar or Drive can also become shared "
-    "knowledge that other members and Olga see.\n\n"
+    "Anything the agent reads from your mail, calendar or Drive can also end up in what it "
+    "keeps for your chats, which Olga can see — other members can't.\n\n"
     "Turn this on only if you trust Olga. You can turn it off at any time."
 )
 
@@ -1169,9 +1169,9 @@ def test_ack_key_is_bumped_so_everyone_sees_the_a2_notice():
       out = { prefix: SHARED_ACK_PREFIX, key: sharedAckKey('u1', 'process:x:0123456789abcdef'),
               anon: sharedAckKey(null, 'process:x:0123456789abcdef') };
     """)
-    assert out["prefix"] == "fd.sharedAgentAck.v4."
-    assert out["key"] == "fd.sharedAgentAck.v4.u1.process:x:0123456789abcdef"
-    assert out["anon"] == "fd.sharedAgentAck.v4.local.process:x:0123456789abcdef"
+    assert out["prefix"] == "fd.sharedAgentAck.v5."
+    assert out["key"] == "fd.sharedAgentAck.v5.u1.process:x:0123456789abcdef"
+    assert out["anon"] == "fd.sharedAgentAck.v5.local.process:x:0123456789abcdef"
     # A dismissal of A1's, A2's or PR C's notice doesn't hide PR D's.
     assert not out["key"].startswith("fd.sharedAgentAck.u1.")
     assert not out["key"].startswith("fd.sharedAgentAck.v2.")
@@ -1189,7 +1189,7 @@ def test_google_opt_in_label_and_warning():
     assert out["label"] == "Let Helper use my Google during my chats"
     warning = out["warning"]
     for want in (
-        "Olga", "about an hour and a half", "send email as you", "shared knowledge",
+        "Olga", "about an hour and a half", "send email as you", "other members can't",
         "Turn this on only if you trust Olga",
     ):
         assert want in warning, want
@@ -1215,12 +1215,12 @@ def test_owner_note_is_the_a2_text():
 
 
 # PR B: with context packs on, the owner is told — before the host-trust
-# paragraph — that members can publish their own context to the agent and that
-# it runs on every turn, the owner's channels and automations included.
+# paragraph — that what they share reaches every member, and that a member's
+# own context stays in that member's own chats.
 _OWNER_PACKS_NOTE = (
-    "Members can also share their own profile, folders and deep memory with this agent. That "
-    "is used on every turn, including your channels and automations. You're notified and can "
-    "remove any of it under Shared context."
+    "What you share under Shared context (your profile, folders and deep memory) is used in "
+    "every member's chats too. A member's own context is used only in their own chats — never "
+    "in yours, your channels or automations, nor other members'."
 )
 
 
@@ -1236,7 +1236,7 @@ def test_owner_note_with_context_packs_tells_the_owner_about_members_packs():
     assert out["dflt"] == out["process"]
     # A Docker agent takes members' profiles only.
     assert out["docker"] == out["process"].replace(
-        "their own profile, folders and deep memory", "their own profile")
+        "your profile, folders and deep memory", "your profile")
     for note in (out["process"], out["docker"]):
         assert note.endswith("\n\n" + OWNER_HOST_NOTE)
 

@@ -392,7 +392,9 @@ class _TurnAgent:
 
 @pytest.fixture
 def post_turn(monkeypatch):
-    """Spies for the four post-turn jobs; each blocks until released."""
+    """Spies for the four post-turn jobs; each blocks until released. A
+    member's turn runs only insights and topics (stamped as theirs,
+    learning_scope); reflection and dreaming are the owner's alone."""
     rec = types.SimpleNamespace(calls=[], release=None)
 
     def _spy(name):
@@ -441,11 +443,11 @@ async def test_run_agent_binds_the_grant_for_the_turn_and_clears_it(post_turn):
     assert principal == PRINCIPAL and grant == GRANT and on_agent == GRANT and counted == 1
 
     # The post-turn jobs carry the principal but NOT the grant, and count.
-    await wait_for(lambda: len(post_turn.calls) == 4)
-    assert {c[0] for c in post_turn.calls} == {"reflect", "insights", "dream", "topics"}
+    await wait_for(lambda: len(post_turn.calls) == 2)
+    assert {c[0] for c in post_turn.calls} == {"insights", "topics"}   # no reflect, no dream
     for _name, p, g, n in post_turn.calls:
         assert p == PRINCIPAL and g == "" and n >= 1
-    assert speaker.turns_in_flight() == 4                 # the turn ended; its jobs still run
+    assert speaker.turns_in_flight() == 2                 # the turn ended; its jobs still run
     assert agent._turn_grant == "" and agent.freed_with == [""]
     assert _ready_frames(server) == [{"type": "status", "status": "ready", "turn_end": "t1"}]
     post_turn.release.set()
@@ -493,10 +495,11 @@ async def test_a_malformed_grant_never_reaches_the_turn(post_turn):
     post_turn.release.set()
 
 
-async def test_open_commons_jobs_still_run_after_a_google_turn(post_turn):
-    """Part 0 G-A2-4/N8 (open commons): a member turn that used their Google
-    still schedules insights, dreaming and topic classification — each
-    tracked as member work while it runs, none holding the grant."""
+async def test_member_learning_jobs_still_run_after_a_google_turn(post_turn):
+    """Part 0 G-A2-4: a member turn that used their Google still schedules
+    insights and topic classification (stamped as that member's, read by no
+    other member) — each tracked as member work while it runs, none holding
+    the grant. Dreaming is the owner's alone."""
     reg = ToolRegistry()
     mail = _Probe("google_mail")
     reg.register(mail)
@@ -511,7 +514,8 @@ async def test_open_commons_jobs_still_run_after_a_google_turn(post_turn):
     agent.tools = reg
     await _launch(agent, _SpeakerServer(agent))
     assert mail.seen and mail.seen[0]["grant"] == GRANT
-    await wait_for(lambda: {"insights", "dream", "topics"} <= {c[0] for c in post_turn.calls})
+    await wait_for(lambda: {"insights", "topics"} <= {c[0] for c in post_turn.calls})
+    assert not {"dream", "reflect"} & {c[0] for c in post_turn.calls}
     for name, p, g, n in post_turn.calls:
         assert p == PRINCIPAL and g == "" and n > 0, name
     post_turn.release.set()

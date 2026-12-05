@@ -278,6 +278,26 @@ def existing_tables(agent_dir: Path) -> set[str]:
         return set()
 
 
+def owner_tables(agent_dir: Path) -> set[str]:
+    """The tables of the agent's datastore that count against its
+    ``max_tables``: the owner's. A shared agent's members' tables are counted
+    apart (their own budget), so they never take a setup's room. A store
+    from before creators were recorded: all of them."""
+    from captain_claw.flight_deck.data_library import datastore_file
+    path = datastore_file(agent_dir)
+    if not path.is_file():
+        return set()
+    try:
+        with closing(sqlite3.connect(f"file:{urllib.parse.quote(str(path))}?mode=ro", uri=True, timeout=5)) as c:
+            cols = {str(r[1]) for r in c.execute("PRAGMA table_info(_ds_tables)")}
+            if "created_by" not in cols:
+                return {str(r[0]) for r in c.execute("SELECT name FROM _ds_tables")}
+            return {str(r[0]) for r in c.execute(
+                "SELECT name FROM _ds_tables WHERE COALESCE(created_by, '') = ''")}
+    except sqlite3.Error:
+        return set()
+
+
 def max_tables(agent_dir: Path) -> int:
     """How many tables the agent's datastore takes: its config's
     ``datastore.max_tables``, else the datastore's own default."""

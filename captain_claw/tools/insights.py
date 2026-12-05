@@ -18,7 +18,13 @@ def _resolve_manager(session_id: str | None) -> Any:
 
 
 class InsightsTool(Tool):
-    """Search and manage persistent cross-session insights."""
+    """Search and manage persistent cross-session insights.
+
+    On a shared agent each insight is its creator's (learning_scope): a
+    member reads the owner's and their own, never another member's, and adds
+    only their own; the owner's listing leaves members' out unless asked
+    (``include_members``), then labels them and the turn is private
+    (member_privacy)."""
 
     name = "insights"
     description = (
@@ -78,6 +84,13 @@ class InsightsTool(Tool):
                 "type": "integer",
                 "description": "Max results (for 'search'/'list'). Default 10.",
             },
+            "include_members": {
+                "type": "boolean",
+                "description": (
+                    "Owner only, for 'search'/'list': also show what was learned in the "
+                    "conversations of this agent's members (labelled). Off by default."
+                ),
+            },
         },
         "required": ["action"],
     }
@@ -97,19 +110,31 @@ class InsightsTool(Tool):
         source_section: str | None = None,
         **kwargs: Any,
     ) -> ToolResult:
+        from captain_claw import learning_scope
+
         session_id = str(kwargs.get("_session_id", "") or "").strip() or None
         mgr = _resolve_manager(session_id)
+        agent = kwargs.get("_agent")
+        scope = learning_scope.scope_for(agent)
+        member = learning_scope.is_member_scope(scope)
+        if not member and learning_scope.truthy(kwargs.get("include_members")):
+            scope = learning_scope.ALL
 
         try:
             if action == "search":
-                return await self._search(mgr, query, category, limit)
+                return await self._search(mgr, query, category, limit, scope, agent)
             if action == "list":
-                return await self._list(mgr, category, limit)
+                return await self._list(mgr, category, limit, scope, agent)
             if action == "add":
+                creator = learning_scope.creator_for(agent)
+                if creator is None:
+                    return ToolResult(success=False, error="Not saved: this conversation can't be told apart.")
                 return await self._add(
                     mgr, content, category, importance, entity_key, tags, session_id,
-                    source, source_section,
+                    source, source_section, creator,
                 )
+            if action in ("update", "delete") and member:
+                return ToolResult(success=False, error="Only the agent's owner can change or delete insights.")
             if action == "update":
                 return await self._update(mgr, insight_id, content, category, importance, tags)
             if action == "delete":
@@ -122,22 +147,25 @@ class InsightsTool(Tool):
     # ── actions ──────────────────────────────────────────────────────
 
     @staticmethod
-    async def _search(mgr: Any, query: str | None, category: str | None, limit: int | None) -> ToolResult:
+    async def _search(mgr: Any, query: str | None, category: str | None, limit: int | None,
+                      scope: Any = None, agent: Any = None) -> ToolResult:
         if not query or not query.strip():
             return ToolResult(success=False, error="'query' is required for search.")
-        results = await mgr.search(query.strip(), category=category, limit=limit or 10)
+        results = await mgr.search(query.strip(), category=category, limit=limit or 10, scope=scope)
         if not results:
             return ToolResult(success=True, content="No matching insights found.")
-        return ToolResult(success=True, content=_format_insights(results))
+        return ToolResult(success=True, content=_shown(_format_insights(results, scope), results, scope, agent))
 
     @staticmethod
-    async def _list(mgr: Any, category: str | None, limit: int | None) -> ToolResult:
-        results = await mgr.list_recent(limit=limit or 10, category=category)
+    async def _list(mgr: Any, category: str | None, limit: int | None,
+                    scope: Any = None, agent: Any = None) -> ToolResult:
+        results = await mgr.list_recent(limit=limit or 10, category=category, scope=scope)
         if not results:
             return ToolResult(success=True, content="No insights stored yet.")
-        total = await mgr.count()
+        total = await mgr.count(scope=scope)
         header = f"Insights ({len(results)} of {total}):\n"
-        return ToolResult(success=True, content=header + _format_insights(results))
+        return ToolResult(success=True, content=_shown(
+            header + _format_insights(results, scope), results, scope, agent))
 
     @staticmethod
     async def _add(
@@ -150,6 +178,7 @@ class InsightsTool(Tool):
         session_id: str | None,
         source: str | None = None,
         source_section: str | None = None,
+        creator: str = "",
     ) -> ToolResult:
         if not content or not content.strip():
             return ToolResult(success=False, error="'content' is required for add.")
@@ -163,6 +192,7 @@ class InsightsTool(Tool):
             tags=tags,
             source_file=source or None,
             source_section=(source_section or None) if source else None,
+            creator=creator,
         )
         if insight_id:
             return ToolResult(success=True, content=f"Stored insight {insight_id}.")
@@ -179,7 +209,7 @@ class InsightsTool(Tool):
     ) -> ToolResult:
         if not insight_id:
             return ToolResult(success=False, error="'insight_id' is required for update.")
-        existing = await mgr.get(insight_id)
+        existing = await mgr.get(insight_id, scope=None)
         if not existing:
             return ToolResult(success=False, error=f"Insight not found: {insight_id}")
         fields: dict[str, Any] = {}
@@ -206,12 +236,30 @@ class InsightsTool(Tool):
         return ToolResult(success=True, content=f"Deleted insight {insight_id}.")
 
 
-def _format_insights(items: list[dict[str, Any]]) -> str:
-    """Format a list of insight dicts for display."""
+def _format_insights(items: list[dict[str, Any]], scope: Any = "") -> str:
+    """Format a list of insight dicts for display. The owner's view with
+    members' items (*scope* None) labels each member's."""
+    from captain_claw import learning_scope
+
+    names = (learning_scope.member_names(
+        {i.get("creator") for i in items if learning_scope.is_member_creator(i.get("creator"))})
+        if scope is None else {})
     lines: list[str] = []
     for i in items:
         imp = i.get("importance", 5)
         cat = i.get("category", "fact")
         tags = f" [{i['tags']}]" if i.get("tags") else ""
-        lines.append(f"• [{cat}] (imp:{imp}) {i['content']}{source_note(i)}{tags}  id={i['id']}")
+        who = learning_scope.label(i.get("creator"), names) if scope is None else ""
+        lines.append(f"• [{cat}] (imp:{imp}){who} {i['content']}{source_note(i)}{tags}  id={i['id']}")
     return "\n".join(lines)
+
+
+def _shown(text: str, items: list[dict[str, Any]], scope: Any, agent: Any) -> str:
+    """The owner's result holding members' insights: a turn that read members'
+    private data (header + level, member_privacy) — never shared onwards."""
+    from captain_claw import learning_scope, member_privacy
+
+    if scope is not None or not any(learning_scope.is_member_creator(i.get("creator")) for i in items):
+        return text
+    member_privacy.mark_private_read(agent, member_privacy.LEVEL_CONTENT)
+    return member_privacy.PRIVATE_HEADER + "\n" + text

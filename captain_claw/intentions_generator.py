@@ -170,8 +170,10 @@ async def _generate(agent: "Agent", cap: int) -> int:
 
     insights_text = ""
     try:
+        from captain_claw import learning_scope
         from captain_claw.insights import get_insights_manager
-        recent_ins = await get_insights_manager().list_recent(limit=15)
+        # Intentions are the owner's: none of members' insights.
+        recent_ins = await get_insights_manager().list_recent(limit=15, scope=learning_scope.OWNER)
         insights_text = "\n".join(
             f"- [{i.get('category')}] {i.get('content')}" for i in recent_ins
         )

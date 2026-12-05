@@ -1086,11 +1086,18 @@ async def test_member_items(world, tmp_path, monkeypatch):
         speaker.reset(tok)
     await dm.create_table("owner_tbl", cols)
     await dm.insert_rows("owner_tbl", [{"k": "o1", "v": "OWNER-ROW"}])
-    tok = speaker.bind(ANA_P)
+    # A row Ana added to the owner's table back when members could (the
+    # owner's tables are read-only for members now).
+    import sqlite3
+
+    con = sqlite3.connect(str(dm.db_path))
     try:
-        await dm.insert_rows("owner_tbl", [{"k": "a3", "v": "ana in owner table"}])
+        con.execute('INSERT INTO "ds_owner_tbl" (k, v, "_created_by", "_created_by_name") '
+                    "VALUES (?, ?, ?, ?)",
+                    ("a3", "ana in owner table", ANA_P.speaker_id, ANA_P.display_name))
+        con.commit()
     finally:
-        speaker.reset(tok)
+        con.close()
     saved = Path(get_config().resolved_workspace_path()).resolve() / "saved"
     stamped = saved / "output" / "shared" / "report.md"
     stamped.parent.mkdir(parents=True, exist_ok=True)
@@ -1165,14 +1172,16 @@ async def test_member_shared_context(world, tmp_path, fd):
     text = (await call(agent, action="member_shared_context", member="Ana")).content
     assert text.splitlines() == [
         COMMONS_HEADER,
-        "What “Ana Kovač” (a member) shared with everyone who uses this agent:",
+        "What “Ana Kovač” (a member) shared on this agent — used only in their own chats "
+        "with you, never in your owner's or other members':",
         "About them:", "> ANA-ABOUT line1", "> line2",
         "Their company:", "> Kovač d.o.o.",
-        "Shared folders (read-only):",
-        "- Folder “notes”: vfs:@ana-notes/ — read it with read, glob, grep or vfs ls.",
-        "Deep memory: your deep-memory search (typesense, action search) also covers theirs "
-        "(only entries tagged domain:legal).",
+        "Folders (read-only, in their own chats):",
+        "- Folder “notes”: vfs:@ana-notes/",
+        "Deep memory: theirs (only entries tagged domain:legal), searched in their own chats.",
     ]
+    # the owner's turn is never told how to read their folder or search their pool
+    assert "read it with" not in text and "action search" not in text
     assert member_privacy.turn_level(agent) == ""
     fd.context = {"profile": None, "folders": [], "deep_memory": None}
     text = (await call(agent, action="member_shared_context", member="Marko")).content

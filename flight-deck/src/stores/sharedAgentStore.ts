@@ -20,8 +20,8 @@ interface SharedAgentState {
   /** Flight Deck offers context packs ("Shared context"). False on an older
    *  deck or with sharing off — every pack affordance hides. */
   contextPacks: boolean
-  /** Flight Deck serves members a process agent's saved files and datastore
-   *  (the commons panels). False on an older deck or with sharing off — every
+  /** Flight Deck serves members their files and data on a process agent
+   *  (the member panels). False on an older deck or with sharing off — every
    *  member panel and notice paragraph hides (chat-only, as before). */
   memberWorkspace: boolean
   /** Flight Deck tells members and owners that an owner's agent can look into

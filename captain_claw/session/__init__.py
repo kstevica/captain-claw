@@ -15,6 +15,15 @@ from captain_claw.logging import get_logger
 
 log = get_logger(__name__)
 
+# Playbook reads: "who reads" from the running context (learning_scope).
+_FROM_CONTEXT: Any = object()
+
+
+def _resolve_scope(scope: Any) -> Any:
+    from captain_claw import learning_scope
+
+    return learning_scope.scope_for() if scope is _FROM_CONTEXT else scope
+
 
 def _utcnow_iso() -> str:
     """Return current UTC timestamp in ISO format."""
@@ -534,6 +543,9 @@ class PlaybookEntry:
     source_session: str | None = None
     created_at: str = field(default_factory=_utcnow_iso)
     updated_at: str = field(default_factory=_utcnow_iso)
+    # Whose it is on a shared agent (learning_scope): "" the owner's, a
+    # member's id, "?" unattributed (hidden from members).
+    creator: str = ""
 
     @classmethod
     def from_row(cls, row: tuple[Any, ...]) -> "PlaybookEntry":
@@ -554,6 +566,7 @@ class PlaybookEntry:
             updated_at=str(row[13]),
             examples=str(row[14]) if len(row) > 14 and row[14] else None,
             script_ids=str(row[15]) if len(row) > 15 and row[15] else None,
+            creator=(str(row[16]) if row[16] is not None else "?") if len(row) > 16 else "",
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -567,6 +580,7 @@ class PlaybookEntry:
             "use_count": self.use_count, "last_used_at": self.last_used_at,
             "source_session": self.source_session,
             "created_at": self.created_at, "updated_at": self.updated_at,
+            "creator": self.creator,
         }
 
 
@@ -699,6 +713,8 @@ class SessionManager:
         self._db: aiosqlite.Connection | None = None
         # Serving: the template's playbooks, opened read-only (_playbook_reader).
         self._template_playbooks: aiosqlite.Connection | None = None
+        # Per playbook connection: whether its table has the creator column.
+        self._playbook_creator_col: dict[int, bool] = {}
 
     async def _ensure_db(self) -> None:
         """Ensure database is initialized."""
@@ -919,14 +935,18 @@ class SessionManager:
             await self._db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_playbooks_use_count ON playbooks(use_count DESC)"
             )
-            # Migration: add examples and script_ids columns for existing databases.
-            for col in ("examples", "script_ids"):
+            # Migration: add examples and script_ids columns for existing databases;
+            # creator: whose playbook it is (learning_scope; NULL = not attributed yet).
+            for col in ("examples", "script_ids", "creator"):
                 try:
                     await self._db.execute(
                         f"ALTER TABLE playbooks ADD COLUMN {col} TEXT DEFAULT NULL"
                     )
                 except Exception:
                     pass  # column already exists
+            await self._db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_playbooks_creator ON playbooks(creator)"
+            )
             # -- Browser workflows (recorded user interactions) --
             await self._db.execute("""
                 CREATE TABLE IF NOT EXISTS browser_workflows (
@@ -1073,6 +1093,30 @@ class SessionManager:
                 pass  # column already exists
             await self._ensure_cron_jobs_migrations()
             await self._db.commit()
+            await self._attribute_legacy_playbooks()
+
+    async def _attribute_legacy_playbooks(self) -> None:
+        """Stamp each playbook from before creators were recorded with whose it
+        is, by the session it came from (learning_scope.attribute_sessions):
+        one that can't be tied to the owner or to exactly one member is
+        unattributed — hidden from members. Never raises."""
+        try:
+            async with self._db.execute(
+                    "SELECT id, source_session FROM playbooks WHERE creator IS NULL") as cursor:
+                rows = list(await cursor.fetchall())
+            if not rows:
+                return
+            from captain_claw import learning_scope
+
+            stamps = await learning_scope.attribute_sessions(
+                [str(r[1] or "") for r in rows], db=self._db, session_db_path=self.db_path)
+            await self._db.executemany(
+                "UPDATE playbooks SET creator = ? WHERE id = ? AND creator IS NULL",
+                [(stamps.get(str(r[1] or ""), learning_scope.UNATTRIBUTED), r[0]) for r in rows],
+            )
+            await self._db.commit()
+        except Exception as exc:
+            log.debug("Playbook attribution failed", error=str(exc))
 
     async def _ensure_cron_jobs_migrations(self) -> None:
         """Add missing cron_jobs columns for backward compatibility."""
@@ -2531,15 +2575,51 @@ class SessionManager:
                 serving.read_only_uri(path), uri=True)
         return self._template_playbooks
 
-    async def _playbook_rows(self, sql: str, params: tuple) -> list[Any]:
+    async def _playbook_has_creator(self, db: aiosqlite.Connection) -> bool:
+        """Whether *db*'s playbooks table records creators (a template's may
+        not: its playbooks are then the owner's)."""
+        key = id(db)
+        if key not in self._playbook_creator_col:
+            try:
+                async with db.execute("PRAGMA table_info(playbooks)") as cursor:
+                    cols = {str(r[1]) for r in await cursor.fetchall()}
+            except Exception:
+                cols = set()
+            self._playbook_creator_col[key] = "creator" in cols
+        return self._playbook_creator_col[key]
+
+    async def _select_playbooks(
+        self, conds: list[str], params: list[Any], *, scope: Any,
+        order: str = "use_count DESC, updated_at DESC", limit: int | None = None,
+    ) -> list[PlaybookEntry]:
+        """Playbooks matching *conds* that *scope* reads (learning_scope)."""
+        from captain_claw import learning_scope
+
         db = await self._playbook_reader()
         if db is None:
             return []
+        has_creator = await self._playbook_has_creator(db)
+        cols = self._PLAYBOOK_COLS + (", creator" if has_creator else ", '' AS creator")
+        conds, params = list(conds), list(params)
+        if has_creator:
+            cond, cond_params = learning_scope.sql(scope, "creator")
+            if cond:
+                conds.append(cond)
+                params.extend(cond_params)
+        sql = f"SELECT {cols} FROM playbooks"
+        if conds:
+            sql += " WHERE " + " AND ".join(f"({c})" for c in conds)
+        if order:
+            sql += f" ORDER BY {order}"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
         try:
-            async with db.execute(sql, params) as cursor:
-                return list(await cursor.fetchall())
+            async with db.execute(sql, tuple(params)) as cursor:
+                rows = list(await cursor.fetchall())
         except aiosqlite.OperationalError:
             return []  # a template without a playbooks table
+        return [PlaybookEntry.from_row(r) for r in rows]
 
     @staticmethod
     def _playbooks_read_only() -> bool:
@@ -2561,11 +2641,25 @@ class SessionManager:
         examples: str | None = None,
         script_ids: str | None = None,
         source_session: str | None = None,
+        creator: Any = _FROM_CONTEXT,
     ) -> PlaybookEntry:
+        """A new playbook, *creator*'s (learning_scope; default: the running
+        context's). ``PermissionError`` when whose it is can't be told. One
+        distilled from a session known to be a member's is that member's."""
+        from captain_claw import learning_scope
+
         if self._playbooks_read_only():
             from captain_claw import serving
 
             raise PermissionError(serving.READ_ONLY_REFUSED)
+        if creator is _FROM_CONTEXT:
+            creator = learning_scope.creator_for()
+        if creator is None:
+            raise PermissionError("Not saved: this conversation can't be told apart.")
+        creator = str(creator)
+        if creator == learning_scope.OWNER and source_session:
+            creator = learning_scope.session_creator(
+                source_session, learning_scope.member_session_map(self.db_path))
         await self._ensure_db()
         now = _utcnow_iso()
         entry = PlaybookEntry(
@@ -2574,33 +2668,37 @@ class SessionManager:
             trigger_description=trigger_description, reasoning=reasoning,
             tags=tags, examples=examples, script_ids=script_ids,
             source_session=source_session,
-            created_at=now, updated_at=now,
+            created_at=now, updated_at=now, creator=creator,
         )
         await self._db.execute(
             f"""
-            INSERT INTO playbooks ({self._PLAYBOOK_COLS})
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO playbooks ({self._PLAYBOOK_COLS}, creator)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (entry.id, entry.name, entry.task_type, entry.rating,
              entry.do_pattern, entry.dont_pattern, entry.trigger_description,
              entry.reasoning, entry.tags, entry.use_count,
              entry.last_used_at, entry.source_session,
              entry.created_at, entry.updated_at,
-             entry.examples, entry.script_ids),
+             entry.examples, entry.script_ids, entry.creator),
         )
         await self._db.commit()
         return entry
 
-    async def load_playbook(self, playbook_id: str) -> PlaybookEntry | None:
-        rows = await self._playbook_rows(
-            f"SELECT {self._PLAYBOOK_COLS} FROM playbooks WHERE id = ?",
-            (playbook_id,),
-        )
-        return PlaybookEntry.from_row(rows[0]) if rows else None
+    # Playbook reads take a *scope* (who reads, learning_scope): a member
+    # reads the owner's playbooks and their own, never another member's; the
+    # default is the running context's reader; None = everything (the
+    # owner's panels).
 
-    async def select_playbook(self, selector: str) -> PlaybookEntry | None:
+    async def load_playbook(self, playbook_id: str, *, scope: Any = _FROM_CONTEXT) -> PlaybookEntry | None:
+        rows = await self._select_playbooks(
+            ["id = ?"], [playbook_id], scope=_resolve_scope(scope), order="", limit=1)
+        return rows[0] if rows else None
+
+    async def select_playbook(self, selector: str, *, scope: Any = _FROM_CONTEXT) -> PlaybookEntry | None:
         """Select by id, #index, or name (fuzzy search)."""
-        direct = await self.load_playbook(selector)
+        scope = _resolve_scope(scope)
+        direct = await self.load_playbook(selector, scope=scope)
         if direct:
             return direct
         if selector.startswith("#"):
@@ -2608,73 +2706,36 @@ class SessionManager:
                 idx = int(selector[1:]) - 1
             except ValueError:
                 return None
-            items = await self.list_playbooks(limit=200)
+            items = await self.list_playbooks(limit=200, scope=scope)
             return items[idx] if 0 <= idx < len(items) else None
-        results = await self.search_playbooks(selector, limit=1)
+        results = await self.search_playbooks(selector, limit=1, scope=scope)
         return results[0] if results else None
 
     async def list_playbooks(
-        self, *, limit: int = 200, task_type: str | None = None,
+        self, *, limit: int = 200, task_type: str | None = None, scope: Any = _FROM_CONTEXT,
     ) -> list[PlaybookEntry]:
-        if task_type:
-            rows = await self._playbook_rows(
-                f"""
-                SELECT {self._PLAYBOOK_COLS}
-                FROM playbooks
-                WHERE task_type = ?
-                ORDER BY use_count DESC, updated_at DESC
-                LIMIT ?
-                """,
-                (task_type, limit),
-            )
-        else:
-            rows = await self._playbook_rows(
-                f"""
-                SELECT {self._PLAYBOOK_COLS}
-                FROM playbooks
-                ORDER BY use_count DESC, updated_at DESC
-                LIMIT ?
-                """,
-                (limit,),
-            )
-        return [PlaybookEntry.from_row(r) for r in rows]
+        conds, params = (["task_type = ?"], [task_type]) if task_type else ([], [])
+        return await self._select_playbooks(conds, params, scope=_resolve_scope(scope), limit=limit)
 
     async def search_playbooks(
         self, query: str, *, limit: int = 20, task_type: str | None = None,
+        scope: Any = _FROM_CONTEXT,
     ) -> list[PlaybookEntry]:
         pattern = f"%{query}%"
+        conds: list[str] = []
+        params: list[Any] = []
         if task_type:
-            rows = await self._playbook_rows(
-                f"""
-                SELECT {self._PLAYBOOK_COLS}
-                FROM playbooks
-                WHERE task_type = ?
-                  AND (name LIKE ? COLLATE NOCASE
-                    OR trigger_description LIKE ? COLLATE NOCASE
-                    OR do_pattern LIKE ? COLLATE NOCASE
-                    OR examples LIKE ? COLLATE NOCASE
-                    OR tags LIKE ? COLLATE NOCASE)
-                ORDER BY use_count DESC, updated_at DESC
-                LIMIT ?
-                """,
-                (task_type, pattern, pattern, pattern, pattern, pattern, limit),
-            )
-        else:
-            rows = await self._playbook_rows(
-                f"""
-                SELECT {self._PLAYBOOK_COLS}
-                FROM playbooks
-                WHERE name LIKE ? COLLATE NOCASE
-                   OR trigger_description LIKE ? COLLATE NOCASE
-                   OR do_pattern LIKE ? COLLATE NOCASE
-                   OR examples LIKE ? COLLATE NOCASE
-                   OR tags LIKE ? COLLATE NOCASE
-                ORDER BY use_count DESC, updated_at DESC
-                LIMIT ?
-                """,
-                (pattern, pattern, pattern, pattern, pattern, limit),
-            )
-        return [PlaybookEntry.from_row(r) for r in rows]
+            conds.append("task_type = ?")
+            params.append(task_type)
+        conds.append(
+            "name LIKE ? COLLATE NOCASE"
+            " OR trigger_description LIKE ? COLLATE NOCASE"
+            " OR do_pattern LIKE ? COLLATE NOCASE"
+            " OR examples LIKE ? COLLATE NOCASE"
+            " OR tags LIKE ? COLLATE NOCASE"
+        )
+        params.extend([pattern] * 5)
+        return await self._select_playbooks(conds, params, scope=_resolve_scope(scope), limit=limit)
 
     async def update_playbook(
         self, playbook_id: str, **kwargs: Any,

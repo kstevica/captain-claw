@@ -220,6 +220,16 @@ async def delete_file(body: FileIdBody, ref: str = "",
 
 
 # ── Datastore (read-only) ─────────────────────────────────────────────────
+#
+# A member sees the owner's tables and rows and their own, never another
+# member's. The agent lists only those; an older agent may list everyone's, so
+# anything else is dropped here too.
+
+
+def _dropped(what: str, ref: str, n: int) -> None:
+    if n:
+        log.warning("Dropped items another member created from a member's view",
+                    what=what, agent_ref=ref, count=n)
 
 
 @router.get("/fd/shared-agents/datastore/tables")
@@ -233,8 +243,12 @@ async def list_tables(ref: str = "", user: dict = Depends(get_current_user)) -> 
         raise HTTPException(502, sw.AGENT_ERROR_DETAIL)
     cache: dict = {}
     tables = []
+    hidden = 0
     for t in body["tables"]:
         if not isinstance(t, dict) or not sw.valid_table(t.get("name")):
+            continue
+        if not sw.member_may_see(uid, t.get("created_by")):
+            hidden += 1
             continue
         tables.append({
             "name": t["name"],
@@ -244,6 +258,7 @@ async def list_tables(ref: str = "", user: dict = Depends(get_current_user)) -> 
             "updated_at": t.get("updated_at"),
             "created_by": await sw.member_creator(db, uid, rec, t.get("created_by"), cache),
         })
+    _dropped("tables", ref, hidden)
     return tables
 
 
@@ -275,12 +290,17 @@ async def table_rows(name: str, ref: str = "", limit: int = 100, offset: int = 0
         columns = [c for c in columns if c not in _SYSTEM_KEYS]
     cache: dict = {}
     rows = []
+    hidden = 0
     for row in body["rows"]:
         if not isinstance(row, dict):
+            continue
+        if not sw.member_may_see(uid, row.get("_creator")):
+            hidden += 1
             continue
         out = {k: v for k, v in row.items() if k not in _SYSTEM_KEYS and k != "_creator"}
         out["_creator"] = await sw.member_creator(db, uid, rec, row.get("_creator"), cache)
         rows.append(out)
+    _dropped("rows", ref, hidden)
     return {"columns": columns, "rows": rows, "total": body.get("total"),
             "offset": body.get("offset"), "limit": body.get("limit")}
 

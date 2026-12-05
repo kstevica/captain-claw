@@ -598,12 +598,32 @@ async def test_delete_under_another_spelling_is_refused(http, saved, tmp_path):
 # ── datastore ────────────────────────────────────────────────────────
 
 
+async def _legacy_row(mgr, internal: str, row: dict, p: Principal) -> None:
+    """A row *p* added back when the datastore was a commons."""
+    import sqlite3
+
+    cols = [*row, "_created_by", "_created_by_name"]
+    con = sqlite3.connect(str(mgr.db_path))
+    try:
+        con.execute(f'INSERT INTO "{internal}" ({", ".join(cols)}) '
+                    f'VALUES ({", ".join("?" for _ in cols)})',
+                    [*row.values(), p.speaker_id, p.display_name])
+        con.commit()
+    finally:
+        con.close()
+
+
 async def _seed(mgr):
+    """The owner's "owners" (one row, plus a legacy row of Bob's), Bob's
+    "bobs" and Ana's "anas" — each member sees the owner's table and their own."""
     await mgr.create_table("owners", COLS)
     await mgr.insert_rows("owners", [{"k": "o", "v": "=SUM(A1:A9)"}])
+    await _legacy_row(mgr, "ds_owners", {"k": "b", "v": "=HYPERLINK(\"http://x\",\"y\")"}, BOB)
     with speaker_bound(BOB):
-        await mgr.insert_rows("owners", [{"k": "b", "v": "=HYPERLINK(\"http://x\",\"y\")"}])
         await mgr.create_table("bobs", COLS)
+        await mgr.insert_rows("bobs", [{"k": "secret", "v": "bob's"}])
+    with speaker_bound(ANA):
+        await mgr.create_table("anas", COLS)
 
 
 class speaker_bound:  # noqa: N801 — reads like a with-statement
@@ -622,29 +642,42 @@ async def test_datastore_tables_shape(http, dm):
     resp, body, header = await member(http, "GET", "/api/speaker/datastore/tables")
     assert resp.status == 200 and acked(resp, header)
     tables = {t["name"]: t for t in json.loads(body)["tables"]}
-    assert set(tables) == {"owners", "bobs"}
+    assert set(tables) == {"owners", "anas"}           # Bob's table isn't there for Ana
     assert set(tables["owners"]) == {"name", "columns", "row_count", "created_at", "updated_at",
                                      "created_by"}
     assert tables["owners"]["columns"] == [{"name": "k", "type": "text", "position": 0},
                                            {"name": "v", "type": "text", "position": 1}]
     assert tables["owners"]["created_by"] == {"kind": "owner", "user_id": "", "name": ""}
+    assert tables["owners"]["row_count"] == 1          # Bob's row isn't counted for her
+    assert tables["anas"]["created_by"] == {"kind": "member", "user_id": "u-ana", "name": "Ana"}
+    assert "Bob" not in body.decode() and "u-bob" not in body.decode()
+    resp, body, _ = await member(http, "GET", "/api/speaker/datastore/tables", p=BOB)
+    tables = {t["name"]: t for t in json.loads(body)["tables"]}
+    assert set(tables) == {"owners", "bobs"}
+    assert tables["owners"]["row_count"] == 2
     assert tables["bobs"]["created_by"] == {"kind": "member", "user_id": "u-bob", "name": "Bob"}
 
 
 async def test_datastore_rows_shape_and_paging(http, dm):
     await _seed(dm)
     path = "/api/speaker/datastore/tables/owners/rows"
-    resp, body, _ = await member(http, "GET", path, params={"order_dir": "desc", "limit": "1"})
+    resp, body, _ = await member(http, "GET", path, p=BOB,
+                                 params={"order_dir": "desc", "limit": "1"})
     assert resp.status == 200
     data = json.loads(body)
     assert data["columns"] == ["_id", "k", "v"] and data["total"] == 2
     assert data["limit"] == 1 and data["offset"] == 0
     assert data["rows"] == [{"_id": 2, "k": "b", "v": "=HYPERLINK(\"http://x\",\"y\")",
                              "_creator": {"kind": "member", "user_id": "u-bob", "name": "Bob"}}]
-    resp, body, _ = await member(http, "GET", path, params={"order_by": "_created_by"})
-    assert [r["k"] for r in json.loads(body)["rows"]] == ["o", "b"]
-    resp, body, _ = await member(http, "GET", path, params={"order_by": "nope"})
-    assert resp.status == 400 and json.loads(body) == {"error": "Unknown column"}
+    # Ana: the owner's row only — Bob's isn't there, not even in the total.
+    resp, body, _ = await member(http, "GET", path, params={"order_dir": "desc"})
+    data = json.loads(body)
+    assert data["total"] == 1 and [r["k"] for r in data["rows"]] == ["o"]
+    assert "u-bob" not in body.decode() and "Bob" not in body.decode()
+    # Never sorted (or otherwise told apart) by who added a row.
+    for col in ("_created_by", "_created_by_name", "nope"):
+        resp, body, _ = await member(http, "GET", path, params={"order_by": col})
+        assert resp.status == 400 and json.loads(body) == {"error": "Unknown column"}, col
     resp, body, _ = await member(http, "GET", path, params={"limit": "9999"})
     assert json.loads(body)["limit"] == 500
     resp, _, _ = await member(http, "GET", path, params={"offset": "-1"})
@@ -658,11 +691,13 @@ async def test_datastore_rows_shape_and_paging(http, dm):
 async def test_member_export_defuses_every_formula(http, dm):
     await _seed(dm)
     path = "/api/speaker/datastore/tables/owners/export"
-    resp, body, header = await member(http, "GET", path, params={"format": "csv"})
+    resp, body, header = await member(http, "GET", path, p=BOB, params={"format": "csv"})
     assert resp.status == 200 and acked(resp, header)
     rows = list(csv.reader(io.StringIO(body.decode())))
     assert rows[0] == ["_id", "k", "v"]
     assert [r[2] for r in rows[1:]] == ["'=SUM(A1:A9)", "'=HYPERLINK(\"http://x\",\"y\")"]
+    resp, body, _ = await member(http, "GET", path, params={"format": "csv"})   # Ana
+    assert [r[1] for r in list(csv.reader(io.StringIO(body.decode())))[1:]] == ["o"]
     resp, body, _ = await member(http, "GET", path, params={"format": "json"})
     assert resp.status == 200 and json.loads(body)[0]["k"] == "o"
     resp, body, _ = await member(http, "GET", path, params={"format": "xlsx"})
@@ -679,7 +714,38 @@ async def test_member_routes_never_write_the_datastore(http, dm):
                          ("DELETE", "/api/speaker/datastore/tables/owners/rows")):
         resp, _, header = await member(http, method, path)
         assert resp.status in (404, 405) and acked(resp, header)
-    assert [t.name for t in await dm.list_tables()] == ["bobs", "owners"]
+    assert [t.name for t in await dm.list_tables()] == ["anas", "bobs", "owners"]
+
+
+async def test_another_members_table_is_not_found_on_every_route(http, dm):
+    await _seed(dm)
+    for path in ("/api/speaker/datastore/tables/bobs/rows",
+                 "/api/speaker/datastore/tables/bobs/export"):
+        resp, body, header = await member(http, "GET", path)
+        assert resp.status == 404 and acked(resp, header)
+        assert json.loads(body) == {"error": "No such table"}
+    resp, _, _ = await member(http, "GET", "/api/speaker/datastore/tables/bobs/rows", p=BOB)
+    assert resp.status == 200
+
+
+async def test_two_members_each_see_their_own_table_of_one_name(http, dm):
+    with speaker_bound(ANA):
+        await dm.create_table("contacts", COLS)
+        await dm.insert_rows("contacts", [{"k": "ana@example.com"}])
+    with speaker_bound(BOB):
+        await dm.create_table("contacts", COLS)
+        await dm.insert_rows("contacts", [{"k": "bob@example.com"}])
+    for p, mine, other in ((ANA, "ana@example.com", "bob@example.com"),
+                           (BOB, "bob@example.com", "ana@example.com")):
+        resp, body, _ = await member(http, "GET", "/api/speaker/datastore/tables", p=p)
+        assert [t["name"] for t in json.loads(body)["tables"]] == ["contacts"]
+        resp, body, _ = await member(http, "GET", "/api/speaker/datastore/tables/contacts/rows",
+                                     p=p)
+        assert [r["k"] for r in json.loads(body)["rows"]] == [mine]
+        resp, body, _ = await member(http, "GET",
+                                     "/api/speaker/datastore/tables/contacts/export", p=p)
+        assert mine in body.decode() and other not in body.decode()
+        assert "contacts_2" not in body.decode()
 
 
 # ── lane sessions ────────────────────────────────────────────────────

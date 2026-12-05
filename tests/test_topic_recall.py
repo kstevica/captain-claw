@@ -9,7 +9,7 @@ import types
 
 import pytest
 
-from captain_claw import speaker, topic_recall
+from captain_claw import learning_scope, speaker, topic_recall
 from captain_claw.config import get_config
 from captain_claw.session import Session
 from captain_claw.speaker import Principal
@@ -53,14 +53,19 @@ def _seed(mgr):
          "ts": "2026-09-12T10:00:00"},
         {"role": "agent", "excerpt": "Hotel Adler is 300 m from the station.", "msg_id": "old-2",
          "ts": "2026-09-12T10:01:00"},
+    ])
+    # A member's messages go into her OWN topic (learning_scope), never the owner's.
+    ana = mgr.upsert_topic("Munich trip", summary="Ana's own plans for Munich", keywords=["munich"],
+                           owner="u-member")
+    mgr.add_messages(ana, [
         {"role": "user", "excerpt": "Ana's own Munich note", "msg_id": "ana-1",
          "ts": "2026-09-13T09:00:00", "speaker": "u-member"},
     ])
     brief = mgr.upsert_topic("Weekly brief", summary="Monday portfolio brief", keywords=["report"])
     mgr.add_messages(brief, [{"role": "user", "excerpt": "send the weekly brief", "msg_id": "b-1"}])
-    invoices = mgr.upsert_topic("Biserka invoices", summary="Unpaid invoices from Biserka",
+    invoices = mgr.upsert_topic("Acme invoices", summary="Unpaid invoices from Acme",
                                 keywords=["finance"])
-    mgr.add_messages(invoices, [{"role": "user", "excerpt": "chase Biserka", "msg_id": "i-1"}])
+    mgr.add_messages(invoices, [{"role": "user", "excerpt": "chase Acme", "msg_id": "i-1"}])
     return munich
 
 
@@ -101,11 +106,19 @@ def test_a_topic_already_in_the_conversation_is_not_recalled(mgr):
     assert d["topic"] is None and d["reason"] == "already in this conversation"
 
 
-def test_members_recall_only_topics_they_spoke_in(mgr):
+def test_members_recall_the_owners_topics_and_their_own_never_another_members(mgr):
     _seed(mgr)
-    assert topic_recall.decide(mgr, "Munich hotel booking", speaker="u-member")["topic"] == "munich-trip"
-    assert topic_recall.decide(mgr, "Biserka unpaid invoices", speaker="u-member")["topic"] is None
-    assert topic_recall.decide(mgr, "Munich hotel booking", speaker="")["reason"] == "unverified member"
+    ben = mgr.upsert_topic("Lisbon offsite", summary="Ben's Lisbon offsite venue shortlist",
+                           keywords=["lisbon"], owner="u-ben")
+    assert topic_recall.decide(mgr, "Acme unpaid invoices", scope="u-member")["topic"] == "acme-invoices"
+    assert topic_recall.decide(mgr, "Ana's own plans for Munich", scope="u-member")["topic"] \
+        == mgr.get_topic("Munich trip", scope="u-member")["id"]
+    assert topic_recall.decide(mgr, "Lisbon offsite venue shortlist", scope="u-member")["topic"] is None
+    assert topic_recall.decide(mgr, "Lisbon offsite venue shortlist", scope="u-ben")["topic"] == ben
+    # The owner's recall reads only the owner's own topics.
+    assert topic_recall.decide(mgr, "Lisbon offsite venue shortlist")["topic"] is None
+    assert topic_recall.decide(mgr, "Munich hotel booking",
+                               scope=learning_scope.UNATTRIBUTED)["reason"] == "unverified member"
 
 
 def test_hidden_topics_are_never_recalled(mgr):
@@ -245,14 +258,17 @@ async def test_tool_pin_respects_member_scope(mgr):
     agent = types.SimpleNamespace(session=Session(id="s1", name="d"),
                                   _speaker_scoped=True, _speaker_principal=MEMBER)
     agent.session.add_message("user", "x", origin="human")
-    res = await TopicsTool().execute(action="pin", topic="Biserka invoices", _agent=agent)
-    assert not res.success                     # Ana has no messages in that topic
+    ben = mgr.upsert_topic("Lisbon offsite", summary="Ben's offsite", owner="u-ben")
+    res = await TopicsTool().execute(action="pin", topic=ben, _agent=agent)
+    assert not res.success and "No topic found" in res.error     # another member's topic
+    res = await TopicsTool().execute(action="pin", topic="Acme invoices", _agent=agent)
+    assert res.success                         # the owner's topics are read by every member
     tok = speaker.bind(MEMBER)
     try:
-        res = await TopicsTool().execute(action="recall", query="Biserka unpaid invoices", _agent=agent)
+        res = await TopicsTool().execute(action="recall", query="Acme unpaid invoices", _agent=agent)
     finally:
         speaker.reset(tok)
-    assert "chase Biserka" not in res.content
+    assert "chase Acme" not in res.content
 
 
 # ── Review round ───────────────────────────────────────────────────────
@@ -277,9 +293,9 @@ def test_attachment_paths_do_not_crowd_out_the_question(mgr):
 
     _seed(mgr)
     text = ("[Attached image: /home/u/.captain-claw/workspace/whatsapp/media/aa76a2ff03a4/IMG-20261008.jpg]\n"
-            "is this the Biserka invoice?")
-    assert query_terms(text) == ["biserka", "invoice"]
-    assert topic_recall.decide(mgr, text)["topic"] == "biserka-invoices"
+            "is this the Acme invoice?")
+    assert query_terms(text) == ["acme", "invoice"]
+    assert topic_recall.decide(mgr, text)["topic"] == "acme-invoices"
 
 
 def test_words_inside_other_words_do_not_count(mgr):
@@ -306,7 +322,7 @@ def test_pins_are_neither_spent_nor_shown_on_automated_turns(mgr, monkeypatch):
 
 def test_a_members_card_is_dated_by_their_own_messages(mgr):
     _seed(mgr)
-    topic = mgr.get_topic("munich-trip", max_excerpts=3, speaker="u-member")
+    topic = mgr.get_topic("Munich trip", max_excerpts=3, speaker="u-member", scope="u-member")
     card = topic_recall.render_card(topic, own_excerpts=True)
     assert "last discussed 2026-09-13" in card
 
@@ -327,18 +343,19 @@ async def test_hidden_topics_cannot_be_pinned_or_ride_a_pin(mgr, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_members_tool_recall_ranks_among_their_own_topics(mgr):
+async def test_a_members_tool_recall_never_ranks_another_members_topics(mgr):
     from captain_claw.tools.conversation_topics import TopicsTool
 
     for n in range(6):
-        mgr.upsert_topic(f"Owner hotel booking {n}", summary="hotel booking for the owner")
-    ana = mgr.upsert_topic("Ana conference stay", summary="hotel booking for Ana's conference")
+        mgr.upsert_topic(f"Ben hotel booking {n}", summary="hotel booking for Ben", owner="u-ben")
+    ana = mgr.upsert_topic("Ana conference stay", summary="hotel booking for Ana's conference",
+                           owner="u-member")
     mgr.add_messages(ana, [{"role": "user", "excerpt": "book my hotel", "msg_id": "a-1",
                             "speaker": "u-member"}])
     agent = types.SimpleNamespace(session=Session(id="s1", name="d"),
                                   _speaker_scoped=True, _speaker_principal=MEMBER)
     res = await TopicsTool().execute(action="recall", query="hotel booking", _agent=agent)
-    assert "Ana conference stay" in res.content
+    assert "Ana conference stay" in res.content and "Ben" not in res.content
 
 
 # ── Integration review round ───────────────────────────────────────────

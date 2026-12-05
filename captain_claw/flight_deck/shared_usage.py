@@ -149,7 +149,10 @@ async def roster(db, rec, *, with_packs: bool = True) -> tuple[list[RosterMember
         for raw in raw_names.values():
             key = cp.safe_name(raw, cp.NAME_FULL_MAX).casefold()
             folded[key] = folded.get(key, 0) + 1
-        packs = await cp.active_packs(db, rec.ref, rec=rec) if with_packs else []
+        # The owner's tool sees every member's packs (each is used in that
+        # member's own chats only).
+        packs = (await cp.active_packs(db, rec.ref, rec=rec, viewer=cp.EVERYONE)
+                 if with_packs else [])
         members: list[RosterMember] = []
         for uid, shared_at in kept:
             raw = raw_names[uid]
@@ -177,9 +180,10 @@ def member_payload(m: RosterMember) -> dict:
 
 
 async def member_context(db, rec, m: RosterMember) -> dict:
-    """What ``m`` shares with everyone on the agent: their PUBLISHED profile
-    (``about_me`` + ``company`` only, cleaned and clipped like the shared-context
-    block), their active folders and their deep-memory slice."""
+    """What ``m`` shared on the agent — used in their own chats only: their
+    PUBLISHED profile (``about_me`` + ``company`` only, cleaned and clipped like
+    the shared-context block), their active folders and their deep-memory
+    slice."""
     profile = None
     if any(p.get("kind") == "profile" for p in m.packs):
         prof = await tenant_profile.load_profile(db, m.user_id)

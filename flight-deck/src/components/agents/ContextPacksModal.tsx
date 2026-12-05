@@ -12,6 +12,7 @@ import { useSharedAgentStore } from '../../stores/sharedAgentStore'
 import { SwitchTrack } from '../common/SwitchTrack'
 import {
   PACKS_TITLE,
+  MEMBER_PACKS_TITLE,
   PROFILE_PACK_LABEL,
   PROFILE_PACK_HINT,
   VFS_PACK_LABEL,
@@ -39,11 +40,13 @@ import {
   capabilityWarns,
 } from '../../utils/contextPacks'
 
-// "Share with this agent's people": the caller publishes their OWN profile,
-// folders (read-only) and deep memory to everyone who uses an agent they own
-// or are a member of — and sees (and, as the owner, can remove) what everyone
-// else shares there. Flight Deck checks every request; this dialog only says
-// what sharing means, asks before publishing, and shows FD's answer.
+// "Share with this agent's people": the agent's owner publishes their OWN
+// profile, folders (read-only) and deep memory to everyone who uses it, and
+// sees (and can remove) every pack on it. A member sees what the owner shares
+// and can stop a pack they published before; their own context already reaches
+// only their own chats, so they are not offered publishing. Flight Deck checks
+// every request; this dialog only says what sharing means, asks before
+// publishing, and shows FD's answer.
 
 const sectionLabel = 'text-[10px] font-semibold uppercase tracking-wider text-zinc-500'
 
@@ -153,6 +156,8 @@ export function ContextPacksModal({ agentRef, agentName, onClose }: {
   }
 
   const name = (data?.agent_name || agentName || '').trim()
+  // A member's own context already reaches only their own chats: nothing to publish.
+  const member = data?.role === 'member'
   const kinds = data?.kinds || []
   const mine = data?.mine || []
   const profileRow = mine.find((p) => p.kind === 'profile')
@@ -224,7 +229,7 @@ export function ContextPacksModal({ agentRef, agentName, onClose }: {
         <div className="flex items-center gap-2 border-b border-zinc-800 px-4 py-3">
           <Layers className="h-4 w-4 text-violet-400" />
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-semibold text-zinc-100">{PACKS_TITLE}</div>
+            <div className="text-sm font-semibold text-zinc-100">{member ? MEMBER_PACKS_TITLE : PACKS_TITLE}</div>
             <div className="truncate text-xs text-zinc-500">{name || agentName}</div>
           </div>
           <button onClick={onClose} title="Close" className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300">
@@ -256,8 +261,8 @@ export function ContextPacksModal({ agentRef, agentName, onClose }: {
               <p className="text-[11px] leading-relaxed text-zinc-500">{capNote}</p>
             ))}
 
-            {/* 3. What you share */}
-            <div className="space-y-3">
+            {/* 3. What you share (the owner only) */}
+            {!member && <div className="space-y-3">
               <div className={sectionLabel}>What you share</div>
               {data.runtime === 'docker' && (
                 <p className="text-[11px] text-zinc-500">{DOCKER_PACKS_NOTE}</p>
@@ -378,7 +383,7 @@ export function ContextPacksModal({ agentRef, agentName, onClose }: {
                   )}
                 </div>
               )}
-            </div>
+            </div>}
 
             {/* 4. Everyone's active packs */}
             <div>

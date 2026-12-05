@@ -4,15 +4,33 @@ Provides structured table management, CRUD operations, import/export,
 and read-only raw SQL queries.  Completely separate from the session
 and memory databases.
 
-PR C (shared agents): the store is a commons. Every table and row records
-its creator — ``''`` for the agent's owner (and everything from before PR C),
-else the member's Flight Deck user id — in ``_ds_tables.created_by*`` and in
-the hidden physical columns ``SYSTEM_COLUMNS`` of every ``ds_*`` table,
-stamped in the same statement that writes. A member (``current_actor()``,
-from the bound speaker principal) reads everything, adds rows to any table
-and changes only rows and tables they created; every member refusal raises
-:class:`MemberDeniedError` before anything is written. Mutations run under
-one write lock per manager, from their first check to their commit.
+PR C (shared agents): every table and row records its creator — ``''`` for
+the agent's owner (and everything from before PR C), else the member's Flight
+Deck user id — in ``_ds_tables.created_by*`` and in the hidden physical
+columns ``SYSTEM_COLUMNS`` of every ``ds_*`` table, stamped in the same
+statement that writes.
+
+What a member (``current_actor()``, from the bound speaker principal) sees is
+their VIEW of the store, and every read and write goes through it:
+
+* tables the owner created and tables the member created — another member's
+  tables don't exist for them (``Table not found``, never "not yours");
+* within those, rows the owner added (``_created_by = ''``) and their own —
+  anyone else's rows are invisible, in listings and counts too;
+* the owner's tables are read-only for them; in their own tables they change
+  only their own rows (owner rows there stay read-only).
+
+A member's table has a member-facing ``label`` (``_ds_tables.label``) and an
+internal name (``_ds_tables.name``, the physical ``ds_<name>``): the label
+when it is free, else a suffixed one, so two members can each have
+"contacts". Members address and see their tables by label only; the owner
+sees internal names (and everything else, with creators). A member's raw
+``sql`` runs on a read-only connection against temp views of exactly their
+view (:meth:`DatastoreManager._member_select`), behind an authorizer.
+
+Every member refusal raises :class:`MemberDeniedError` before anything is
+written; a member read whose identity was lost fails closed. Mutations run
+under one write lock per manager, from their first check to their commit.
 """
 
 from __future__ import annotations
@@ -25,6 +43,7 @@ import json
 import os
 import posixpath
 import re
+import secrets
 import sqlite3
 import time
 import urllib.parse
@@ -56,7 +75,6 @@ class MemberDeniedError(ProtectedError):
 
 SYSTEM_COLUMNS = ("_created_by", "_created_by_name")
 MEMBER_MAX_TABLES = 10
-MEMBER_TABLE_HEADROOM = 10
 MEMBER_MAX_ROWS = 10_000
 MEMBER_NAME_MAX = 120
 MEMBER_ROW_HEADROOM_DIVISOR = 10   # member rows stop at max_rows_per_table - max_rows_per_table // 10
@@ -75,12 +93,15 @@ MEMBER_MAX_COLUMNS = 100
 MEMBER_MAX_NAME_CHARS = 128
 MEMBER_MAX_STORED_BYTES = 50 * 1024 * 1024
 
-DS_NOT_YOUR_ROWS = ('Some of the rows this would change were added by someone else. You can '
-                    'change or delete only rows you added — narrow it with {"_mine": true}.')
-DS_NOT_YOUR_TABLE = ("Only the person who created this table, or the agent's owner, can change "
-                     "its structure, rename it or drop it.")
-DS_FOREIGN_ROWS = ("Other people have added rows to this table, so only the agent's owner can "
-                   "do that now.")
+# A member's refusals never mention another member: what someone else made
+# doesn't exist for them.
+DS_NOT_YOUR_ROWS = ("Some of the rows this would change were added by the agent's owner. You "
+                    'can change or delete only rows you added — narrow it with {"_mine": true}.')
+DS_READ_ONLY = ("This table is the agent owner's, so it is read-only for you. To add or change "
+                "data, create a table of your own.")
+DS_FOREIGN_ROWS = "Only the agent's owner can do that to this table now."
+DS_KEY_TAKEN = ("Nothing was written: a value of this table's unique key can't be used — "
+                "choose another one.")
 DS_OWNER_ONLY = "Only the agent's owner can protect or unprotect data."
 DS_EXPRESSION_MEMBER = "In a shared chat, update_column takes a value, not an expression."
 DS_PROJECT_MEMBER = ("In a shared chat only this agent's own datastore is available — leave out "
@@ -104,6 +125,8 @@ DS_MEMBER_NAME_TOO_LONG = ("In a shared chat a table or column name can be at mo
 DS_MEMBER_STORAGE_LIMIT = "You can store at most 50 MB of data on this agent."
 DS_MEMBER_TABLE_NAME = ("In a shared chat a table can't be named like a column, an SQL keyword, "
                         "an SQL function or one of SQLite's own tables — pick another name.")
+DS_SQL_NAME = ("In a shared chat, sql can't use the name {name} — name tables as list_tables "
+               "shows them, or use query.")
 
 # A member's raw SELECT (beyond the contract's deadline and row cap): one
 # value at most _MEMBER_SQL_VALUE_MAX bytes (what a member may store in one
@@ -162,6 +185,52 @@ json_each json_tree jsonb_each jsonb_tree generate_series dbstat
 # ... nor start like SQLite's own tables / table-valued pragmas or like an
 # internal name (an owner's SQL may name ds_<table> directly).
 _SQL_RESERVED_PREFIXES = ("sqlite_", "pragma_", "ds_")
+
+# ── a member's raw SELECT: the sandbox (see _member_select) ──────────
+# Every name the store itself uses starts with one of these: physical
+# tables (ds_*), the registry (_ds_*), SQLite's own (sqlite_*), table-valued
+# pragmas and the sandbox's own views (_cc_*). A member's SQL may name none of
+# them unless it is a table they see by that name — refused up front, with ONE
+# text whether or not such an object exists (SQLite's "no such table" /
+# "no such column" would tell them apart).
+_MEMBER_SQL_RESERVED_PREFIXES = ("ds_", "_ds_", "sqlite_", "pragma_", "_cc_")
+# SQLite's tokens, so names are found the way SQLite reads them: strings and
+# comments skipped; "…", `…` and […] are identifiers; a bare word is any run
+# of SQLite identifier characters.
+_SQL_TOKEN_RE = re.compile(
+    r"""'(?:[^']|'')*'?"""
+    r'''|"((?:[^"]|"")*)"?'''
+    r"""|`((?:[^`]|``)*)`?"""
+    r"""|\[([^\]]*)\]?"""
+    r"""|--[^\n]*"""
+    r"""|/\*.*?(?:\*/|\Z)"""
+    r"""|([\w$\u0080-\U0010ffff]+)""",
+    re.DOTALL,
+)
+# Table-valued functions a member's SQL may read (they read only their arguments).
+_MEMBER_SQL_VTABS = frozenset({"json_each", "json_tree", "jsonb_each", "jsonb_tree"})
+# Functions a member's SQL may never call.
+_MEMBER_SQL_DENIED_FUNCS = frozenset({
+    "load_extension", "fts3_tokenizer", "readfile", "writefile", "edit", "fsdir", "zipfile",
+    "sqlar_compress", "sqlar_uncompress", "sqlite_offset",
+})
+
+
+def _sql_identifiers(sql: str) -> list[str]:
+    """Every identifier (bare or quoted) in *sql*, as written, outside strings
+    and comments."""
+    out: list[str] = []
+    for m in _SQL_TOKEN_RE.finditer(sql):
+        dq, bq, br, bare = m.groups()
+        if dq is not None:
+            out.append(dq.replace('""', '"'))
+        elif bq is not None:
+            out.append(bq.replace("``", "`"))
+        elif br is not None:
+            out.append(br)
+        elif bare is not None:
+            out.append(bare)
+    return out
 
 
 # Text cells an export prefixes with "'" so a spreadsheet never runs them (J13).
@@ -277,6 +346,9 @@ class TableInfo:
     # The table's UNIQUE key (the upsert conflict target), [] when it has none.
     # Shown to the model so it reaches for upsert instead of insert-then-retry.
     unique: list[str] = field(default_factory=list)
+    # The owner's listing of a member's table: the member's name for it when
+    # it differs from ``name`` (a member sees ``name`` = their label).
+    label: str = ""
 
 
 # ── DatastoreManager ─────────────────────────────────────────────────
@@ -331,13 +403,16 @@ class DatastoreManager:
         # writer wait for the lock instead of failing with "database is locked".
         await db.execute("PRAGMA busy_timeout=5000")
 
+        # name: the internal name (physical ds_<name>), unique store-wide.
+        # label: a member's name for their table (NULL for the owner's).
         await db.execute("""
             CREATE TABLE IF NOT EXISTS _ds_tables (
                 name             TEXT PRIMARY KEY,
                 created_at       TEXT NOT NULL,
                 updated_at       TEXT NOT NULL,
                 created_by       TEXT NOT NULL DEFAULT '',
-                created_by_name  TEXT NOT NULL DEFAULT ''
+                created_by_name  TEXT NOT NULL DEFAULT '',
+                label            TEXT
             )
         """)
         await db.execute("""
@@ -369,6 +444,12 @@ class DatastoreManager:
             if col not in meta_cols:
                 await db.execute(
                     f"ALTER TABLE _ds_tables ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+        # Members' own name spaces: a member's table from before keeps its
+        # name as its label.
+        if "label" not in meta_cols:
+            await db.execute("ALTER TABLE _ds_tables ADD COLUMN label TEXT")
+        await db.execute(
+            "UPDATE _ds_tables SET label = name WHERE created_by != '' AND label IS NULL")
         async with db.execute("SELECT name FROM _ds_tables") as cur:
             names = [r[0] for r in await cur.fetchall()]
         async with db.execute("SELECT name FROM sqlite_master WHERE type = 'table'") as cur:
@@ -500,17 +581,109 @@ class DatastoreManager:
     def _internal_name(user_name: str) -> str:
         return TABLE_PREFIX + DatastoreManager._safe_name(user_name)
 
-    async def _resolve_table(self, name: str) -> tuple[str, str]:
-        """Return ``(safe_name, internal_name)`` and verify the table exists."""
+    async def _resolve_table(
+        self, name: str, actor: DatastoreActor | None = None,
+    ) -> tuple[str, str]:
+        """Return ``(safe_name, internal_name)`` — the registry name and the
+        physical table — and verify the table exists FOR THE ACTOR.
+
+        The one place a table name is looked up. The owner names tables by
+        their registry name. A member names their own tables by label and the
+        owner's by name (their own first); any other table is "not found",
+        exactly like one that doesn't exist. *actor* defaults to the running
+        call's (a lost identity raises — never read as the owner)."""
         await self._ensure_db()
+        if actor is None:
+            actor = current_actor()
         safe = self._safe_name(name)
         assert self._db is not None
+        if actor.kind == "member":
+            async with self._db.execute(
+                "SELECT name FROM _ds_tables "
+                "WHERE (created_by = ? AND COALESCE(label, name) = ?) "
+                "OR (created_by = '' AND name = ?) "
+                "ORDER BY created_by = '' LIMIT 1",
+                (actor.user_id, safe, safe),
+            ) as cur:
+                row = await cur.fetchone()
+            if not row:
+                raise ValueError(f"Table not found: {name}")
+            return str(row[0]), self._internal_name(str(row[0]))
         async with self._db.execute(
             "SELECT 1 FROM _ds_tables WHERE name = ?", (safe,)
         ) as cur:
             if not await cur.fetchone():
                 raise ValueError(f"Table not found: {name}")
         return safe, self._internal_name(safe)
+
+    async def _shown(self, safe: str, actor: DatastoreActor) -> str:
+        """The name *actor* knows table *safe* by (a member: their label)."""
+        if actor.kind != "member":
+            return safe
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT COALESCE(label, name) FROM _ds_tables WHERE name = ?", (safe,)
+        ) as cur:
+            row = await cur.fetchone()
+        return str(row[0]) if row else safe
+
+    async def _visible_where(
+        self, internal: str, actor: DatastoreActor, where_clause: str = "", params: Any = (),
+    ) -> tuple[str, list[Any]]:
+        """*where_clause* narrowed to the rows *actor* sees: the owner's and
+        their own (a member); unchanged for the owner. The ONE row filter of
+        every member read. A table without creator columns holds only the
+        owner's rows (a member's write is refused there)."""
+        if actor.kind != "member" or not await self._sys_cols_present(internal):
+            return where_clause, list(params)
+        test = "\"_created_by\" IN ('', ?)"
+        if where_clause:
+            if not where_clause.startswith("WHERE "):
+                raise ValueError("internal: a WHERE clause must start with 'WHERE '")
+            return "WHERE (" + where_clause[6:] + ") AND " + test, [*params, actor.user_id]
+        return "WHERE " + test, [actor.user_id]
+
+    async def _visible_count(self, internal: str, actor: DatastoreActor) -> int:
+        """Rows of *internal* that *actor* sees."""
+        if actor.kind != "member":
+            return await self._row_count(internal)
+        assert self._db is not None
+        try:
+            clause, args = await self._visible_where(internal, actor)
+            async with self._db.execute(
+                f'SELECT COUNT(*) FROM "{internal}" {clause}', args
+            ) as cur:
+                row = await cur.fetchone()
+            return int(row[0]) if row else 0
+        except Exception:
+            return 0
+
+    async def _visible_tables(self, actor: DatastoreActor) -> list[tuple]:
+        """``(safe, shown, created_at, updated_at, created_by, created_by_name,
+        label)`` of every table *actor* sees, sorted by the name they see."""
+        assert self._db is not None
+        sql = ("SELECT name, COALESCE(label, name), created_at, updated_at, created_by, "
+               "created_by_name, label FROM _ds_tables")
+        if actor.kind == "member":
+            async with self._db.execute(
+                sql + " WHERE created_by IN ('', ?)", (actor.user_id,)
+            ) as cur:
+                rows = await cur.fetchall()
+            # A member knows their own tables by label, the owner's by name.
+            out = [(r[0], r[1] if r[4] else r[0], *r[2:]) for r in rows]
+        else:
+            async with self._db.execute(sql) as cur:
+                rows = await cur.fetchall()
+            out = [(r[0], r[0], *r[2:]) for r in rows]
+        return sorted(out, key=lambda r: (r[1], r[4] == ""))
+
+    async def require_writable(self, table_name: str) -> None:
+        """Raise unless the running call may change rows of *table_name*: a
+        member only in a table they created (``Table not found`` for one they
+        can't see, :data:`DS_READ_ONLY` for the owner's)."""
+        actor = current_actor()
+        safe, _internal = await self._resolve_table(table_name, actor)
+        await self._require_table_owner(safe, actor)
 
     async def _table_columns(self, safe_name: str) -> list[ColumnDef]:
         assert self._db is not None
@@ -545,32 +718,37 @@ class DatastoreManager:
         return str(row[0] or "") if row else ""
 
     async def _require_table_owner(self, safe: str, actor: DatastoreActor) -> None:
-        """A member changes the structure of tables they created only."""
+        """A member changes tables they created only — the only other tables
+        they can see are the owner's, which are read-only for them."""
         if actor.kind != "member":
             return
         if await self._table_creator(safe) != actor.user_id:
-            raise MemberDeniedError(DS_NOT_YOUR_TABLE)
+            raise MemberDeniedError(DS_READ_ONLY)
 
     def _scope_where(
         self, where_clause: str, params: Any, actor: DatastoreActor, *, foreign: bool = False,
     ) -> tuple[str, list[Any]]:
         """*where_clause* narrowed to the actor's own rows (or, ``foreign``, to
-        everyone else's). The ONE place a member UPDATE / DELETE / count gets
-        its creator test — keyed on the BUILT clause (``{"_all": true}``
-        builds ``""``), never on the caller's filter."""
-        if actor.kind != "member" and not foreign:
+        the rows a member sees but didn't add: the owner's). The ONE place a
+        member UPDATE / DELETE / count gets its creator test — keyed on the
+        BUILT clause (``{"_all": true}`` builds ``""``), never on the caller's
+        filter. Other members' rows never match either: a member's write
+        passes them by, unseen."""
+        if actor.kind != "member":
             return where_clause, list(params)
-        test = 'NOT ("_created_by" = ?)' if foreign else '"_created_by" = ?'
+        test, args = ("\"_created_by\" = ''", []) if foreign else (
+            '"_created_by" = ?', [actor.user_id])
         if where_clause:
             if not where_clause.startswith("WHERE "):
                 raise ValueError("internal: a WHERE clause must start with 'WHERE '")
-            return "WHERE (" + where_clause[6:] + ") AND " + test, [*params, actor.user_id]
-        return "WHERE " + test, [actor.user_id]
+            return "WHERE (" + where_clause[6:] + ") AND " + test, [*params, *args]
+        return "WHERE " + test, args
 
     async def _foreign_count(
         self, internal: str, actor: DatastoreActor, where_clause: str = "", params: Any = (),
     ) -> int:
-        """Rows matching *where_clause* that someone other than *actor* added."""
+        """Rows matching *where_clause* that *actor* (a member) sees but didn't
+        add — the owner's. 0 for the owner."""
         if actor.kind != "member":
             return 0
         assert self._db is not None
@@ -580,10 +758,18 @@ class DatastoreManager:
         return int(row[0]) if row else 0
 
     async def _require_no_foreign_rows(self, internal: str, actor: DatastoreActor) -> None:
+        """A member restructures (or drops) their table only while it holds
+        no rows but theirs — anyone else's, seen or not, would be changed or
+        lost with it. The refusal names no one."""
         if actor.kind != "member":
             return
-        if await self._foreign_count(internal, actor) > 0:
-            raise MemberDeniedError(DS_FOREIGN_ROWS)
+        assert self._db is not None
+        async with self._db.execute(
+            f'SELECT 1 FROM "{internal}" WHERE NOT ("_created_by" = ?) LIMIT 1',
+            (actor.user_id,),
+        ) as cur:
+            if await cur.fetchone():
+                raise MemberDeniedError(DS_FOREIGN_ROWS)
 
     async def _member_row_total(self, actor: DatastoreActor) -> int:
         """Rows *actor* added across the whole store (uses the creator index)."""
@@ -672,9 +858,10 @@ class DatastoreManager:
             raise MemberDeniedError(DS_MEMBER_STORAGE_LIMIT)
 
     async def _check_member_table_name(self, safe: str, actor: DatastoreActor) -> None:
-        """A member's table is never named like a column, keyword, function,
-        SQLite or internal table (raw_select must not rewrite those in someone
-        else's SQL)."""
+        """A member's table is never named like a column of a table they see,
+        a keyword, function, SQLite or internal table (raw_select must not
+        rewrite those in someone else's SQL). Only what the member sees is
+        consulted — the refusal tells them nothing about anyone else's."""
         if actor.kind != "member":
             return
         assert self._db is not None
@@ -682,7 +869,9 @@ class DatastoreManager:
         reserved = safe in _SQL_RESERVED or safe.startswith(_SQL_RESERVED_PREFIXES)
         if not reserved:
             async with self._db.execute(
-                "SELECT 1 FROM _ds_columns WHERE col_name = ? LIMIT 1", (safe,)
+                "SELECT 1 FROM _ds_columns c JOIN _ds_tables t ON t.name = c.table_name "
+                "WHERE c.col_name = ? AND t.created_by IN ('', ?) LIMIT 1",
+                (safe, actor.user_id),
             ) as cur:
                 reserved = await cur.fetchone() is not None
         # The connection's functions and table-valued modules (json_each & co.).
@@ -703,8 +892,78 @@ class DatastoreManager:
         if actor.kind == "member" and any(len(n) > MEMBER_MAX_NAME_CHARS for n in names):
             raise MemberDeniedError(DS_MEMBER_NAME_TOO_LONG)
 
+    # ── name spaces ──────────────────────────────────────────────────
+
+    async def _name_taken(
+        self, safe: str, actor: DatastoreActor, exclude: str | None = None,
+    ) -> bool:
+        """Whether *actor* already sees a table called *safe* (other than
+        registry name *exclude*). The owner: any registry name, or a name a
+        member gave their table (then a member would see two tables of that
+        name). A member: the owner's names and their own labels — never
+        anyone else's."""
+        assert self._db is not None
+        if actor.kind == "member":
+            sql = ("SELECT 1 FROM _ds_tables WHERE ((created_by = '' AND name = ?) "
+                   "OR (created_by = ? AND COALESCE(label, name) = ?))")
+            args: list[Any] = [safe, actor.user_id, safe]
+        else:
+            sql = ("SELECT 1 FROM _ds_tables WHERE (name = ? "
+                   "OR (created_by != '' AND COALESCE(label, name) = ?))")
+            args = [safe, safe]
+        if exclude is not None:
+            sql += " AND name != ?"
+            args.append(exclude)
+        async with self._db.execute(sql + " LIMIT 1", args) as cur:
+            return await cur.fetchone() is not None
+
+    async def _exists_text(self, safe: str, actor: DatastoreActor) -> str:
+        """"Table already exists" — for the owner, saying which member's table
+        holds that name when it is only a member's label."""
+        if actor.kind != "member":
+            assert self._db is not None
+            async with self._db.execute(
+                "SELECT name FROM _ds_tables WHERE name != ? AND created_by != '' "
+                "AND COALESCE(label, name) = ? LIMIT 1", (safe, safe),
+            ) as cur:
+                row = await cur.fetchone()
+            async with self._db.execute(
+                "SELECT 1 FROM _ds_tables WHERE name = ?", (safe,)
+            ) as cur:
+                own = await cur.fetchone() is not None
+            if row and not own:
+                return (f"Table already exists: {safe} — a member calls their table "
+                        f"{row[0]} that. Pick another name.")
+        return f"Table already exists: {safe}"
+
+    async def _free_internal(self, label: str, keep: str | None = None) -> str:
+        """A registry name for a member's table labelled *label*: the label
+        itself when free, else ``<label>_2``, ``<label>_3``, … (*keep*, the
+        table's current name, counts as free). Never a word or column name
+        an owner's SQL could mean (raw_select maps names textually)."""
+        assert self._db is not None
+        n = 1
+        cand = label
+        while True:
+            if cand == keep:
+                return cand
+            taken = cand in _SQL_RESERVED or cand.startswith(_SQL_RESERVED_PREFIXES)
+            if not taken:
+                async with self._db.execute(
+                    "SELECT 1 FROM _ds_tables WHERE name = ? UNION ALL "
+                    "SELECT 1 FROM _ds_columns WHERE col_name = ? LIMIT 1", (cand, cand),
+                ) as cur:
+                    taken = await cur.fetchone() is not None
+            if not taken:
+                return cand
+            n += 1
+            cand = f"{label}_{n}"
+
     async def has_member_rows(self) -> bool:
-        """Whether any table holds a row a member added (index range scan)."""
+        """Whether any table holds a row a member added (index range scan).
+        The owner's question — a member is never told (False)."""
+        if current_actor().kind == "member":
+            return False
         await self._ensure_db()
         assert self._db is not None
         async with self._db.execute("SELECT name FROM _ds_tables") as cur:
@@ -727,8 +986,11 @@ class DatastoreManager:
     async def creator_summary(self, user_ids: Any) -> dict[str, dict]:
         """For every id: ``{"tables": [names they created, sorted], "rows":
         {table: n > 0}}`` — the rows counted through the creator index, only in
-        tables that carry the PR C system columns. No write lock, no actor
-        checks: read-only, for the owner's ``shared_agent_usage``."""
+        tables that carry the PR C system columns (registry names). No write
+        lock: read-only, for the owner's ``shared_agent_usage`` — refused to a
+        member."""
+        if current_actor().kind == "member":
+            raise MemberDeniedError(DS_MEMBER_UNAVAILABLE)
         ids = [str(u) for u in (user_ids or ()) if str(u or "")]
         out: dict[str, dict] = {u: {"tables": [], "rows": {}} for u in ids}
         if not ids:
@@ -764,8 +1026,10 @@ class DatastoreManager:
     async def rows_created_by(self, table: str, user_id: str, limit: int) -> tuple[list[dict], int]:
         """``(rows, total)``: the newest *limit* rows *user_id* added to
         *table* (system columns left out) and how many they added in all.
-        Raises ``ValueError`` for an unknown table (read-only, no actor checks)."""
-        safe, internal = await self._resolve_table(table)
+        Raises ``ValueError`` for an unknown table (read-only; the owner's)."""
+        if current_actor().kind == "member":
+            raise MemberDeniedError(DS_MEMBER_UNAVAILABLE)
+        safe, internal = await self._resolve_table(table, OWNER_ACTOR)
         assert self._db is not None
         if not user_id or not await self._sys_cols_present(internal):
             return [], 0
@@ -786,43 +1050,46 @@ class DatastoreManager:
     # ── table management ─────────────────────────────────────────────
 
     async def list_tables(self) -> list[TableInfo]:
+        """The tables the running call sees: every table for the owner; the
+        owner's and their own (by label) for a member, row counts counting
+        only rows they see."""
         await self._ensure_db()
         assert self._db is not None
-        async with self._db.execute(
-            "SELECT name, created_at, updated_at, created_by, created_by_name "
-            "FROM _ds_tables ORDER BY name"
-        ) as cur:
-            meta_rows = await cur.fetchall()
+        actor = current_actor()
         tables: list[TableInfo] = []
-        for name, created_at, updated_at, created_by, created_by_name in meta_rows:
+        for (name, shown, created_at, updated_at, created_by, created_by_name,
+             label) in await self._visible_tables(actor):
             internal = self._internal_name(name)
-            row_count = await self._row_count(internal)
-            columns = await self._table_columns(name)
             tables.append(TableInfo(
-                name=name, columns=columns, row_count=row_count,
+                name=shown, columns=await self._table_columns(name),
+                row_count=await self._visible_count(internal, actor),
                 created_at=created_at, updated_at=updated_at,
                 created_by=created_by or "", created_by_name=created_by_name or "",
                 unique=await self._unique_columns_safe(internal),
+                label=(label or "") if actor.kind != "member" and label != name else "",
             ))
         return tables
 
     async def describe_table(self, name: str) -> TableInfo:
-        safe, internal = await self._resolve_table(name)
+        actor = current_actor()
+        safe, internal = await self._resolve_table(name, actor)
         columns = await self._table_columns(safe)
-        row_count = await self._row_count(internal)
+        row_count = await self._visible_count(internal, actor)
         assert self._db is not None
         async with self._db.execute(
-            "SELECT created_at, updated_at, created_by, created_by_name "
+            "SELECT created_at, updated_at, created_by, created_by_name, label "
             "FROM _ds_tables WHERE name = ?", (safe,)
         ) as cur:
             meta = await cur.fetchone()
+        label = str(meta[4] or "") if meta else ""
         return TableInfo(
-            name=safe, columns=columns, row_count=row_count,
+            name=await self._shown(safe, actor), columns=columns, row_count=row_count,
             created_at=meta[0] if meta else "",
             updated_at=meta[1] if meta else "",
             created_by=(meta[2] or "") if meta else "",
             created_by_name=(meta[3] or "") if meta else "",
             unique=await self._unique_columns_safe(internal),
+            label=label if actor.kind != "member" and label != safe else "",
         )
 
     async def unique_key(self, table_name: str) -> list[str]:
@@ -833,17 +1100,20 @@ class DatastoreManager:
     async def existing_keys(
         self, table_name: str, key_columns: list[str], keys: list[tuple],
     ) -> set[tuple]:
-        """Which of *keys* (tuples over *key_columns*) already have a row."""
-        _safe, internal = await self._resolve_table(table_name)
+        """Which of *keys* (tuples over *key_columns*) already have a row the
+        running call sees."""
+        actor = current_actor()
+        _safe, internal = await self._resolve_table(table_name, actor)
         assert self._db is not None
         cols = [self._safe_name(k) for k in key_columns]
-        match = " AND ".join(f'"{c}" IS ?' for c in cols)
+        match = "WHERE " + " AND ".join(f'"{c}" IS ?' for c in cols)
         found: set[tuple] = set()
         for key in dict.fromkeys(keys):
             if any(v is None for v in key):
                 continue  # NULL never collides with a UNIQUE key
+            clause, args = await self._visible_where(internal, actor, match, list(key))
             async with self._db.execute(
-                f'SELECT 1 FROM "{internal}" WHERE {match} LIMIT 1', list(key),
+                f'SELECT 1 FROM "{internal}" {clause} LIMIT 1', args,
             ) as cur:
                 if await cur.fetchone():
                     found.add(key)
@@ -852,17 +1122,19 @@ class DatastoreManager:
     async def rows_with_values(
         self, table_name: str, values: dict[str, Any], limit: int = 3,
     ) -> list[dict[str, Any]]:
-        """Up to *limit* rows (``_id`` + every column) whose columns equal *values*."""
-        safe, internal = await self._resolve_table(table_name)
+        """Up to *limit* rows the running call sees (``_id`` + every column)
+        whose columns equal *values*."""
+        actor = current_actor()
+        safe, internal = await self._resolve_table(table_name, actor)
         assert self._db is not None
         cols = [c.name for c in await self._table_columns(safe)]
         if not values:
             return []
-        match = " AND ".join(f'"{self._safe_name(k)}" IS ?' for k in values)
+        match = "WHERE " + " AND ".join(f'"{self._safe_name(k)}" IS ?' for k in values)
+        clause, args = await self._visible_where(internal, actor, match, list(values.values()))
         select = ", ".join(['"_id"', *(f'"{c}"' for c in cols)])
         async with self._db.execute(
-            f'SELECT {select} FROM "{internal}" WHERE {match} LIMIT {int(limit)}',
-            list(values.values()),
+            f'SELECT {select} FROM "{internal}" {clause} LIMIT {int(limit)}', args,
         ) as cur:
             rows = await cur.fetchall()
         return [dict(zip(["_id", *cols], r)) for r in rows]
@@ -883,29 +1155,35 @@ class DatastoreManager:
         assert self._db is not None
         cfg = get_config()
 
-        existing = await self.list_tables()
+        # Each member's tables are private to them, so members' tables have a
+        # budget of their own (all members together) and never take the
+        # owner's room; the owner's max_tables counts the owner's tables.
         if actor.kind == "member":
             async with self._db.execute(
-                "SELECT COUNT(*) FROM _ds_tables WHERE created_by = ?", (actor.user_id,)
+                "SELECT COUNT(*), COALESCE(SUM(created_by = ?), 0) FROM _ds_tables "
+                "WHERE COALESCE(created_by, '') != ''", (actor.user_id,)
             ) as cur:
-                own = (await cur.fetchone())[0]
-            if own >= MEMBER_MAX_TABLES:
+                members_total, own = await cur.fetchone()
+            if int(own) >= MEMBER_MAX_TABLES:
                 raise MemberDeniedError(DS_MEMBER_TABLE_LIMIT)
-            if len(existing) >= cfg.datastore.max_tables - MEMBER_TABLE_HEADROOM:
+            if int(members_total) >= cfg.datastore.max_member_tables:
                 raise MemberDeniedError(DS_MEMBER_NO_ROOM)
-        if len(existing) >= cfg.datastore.max_tables:
-            raise ValueError(f"Table limit ({cfg.datastore.max_tables}) reached")
+        else:
+            async with self._db.execute(
+                "SELECT COUNT(*) FROM _ds_tables WHERE COALESCE(created_by, '') = ''"
+            ) as cur:
+                owners = int((await cur.fetchone())[0])
+            if owners >= cfg.datastore.max_tables:
+                raise ValueError(f"Table limit ({cfg.datastore.max_tables}) reached")
 
-        safe = self._safe_name(name)
+        # The name the creator sees (a member: their label) must be new to
+        # them; a member's table is stored under a free registry name.
+        label = self._safe_name(name)
+        if await self._name_taken(label, actor):
+            raise ValueError(await self._exists_text(label, actor))
+        await self._check_member_table_name(label, actor)
+        safe = await self._free_internal(label) if actor.kind == "member" else label
         internal = self._internal_name(safe)
-
-        # Check for duplicate
-        async with self._db.execute(
-            "SELECT 1 FROM _ds_tables WHERE name = ?", (safe,)
-        ) as cur:
-            if await cur.fetchone():
-                raise ValueError(f"Table already exists: {safe}")
-        await self._check_member_table_name(safe, actor)
 
         if not columns:
             raise ValueError("At least one column required")
@@ -958,9 +1236,10 @@ class DatastoreManager:
         await self._db.execute(
             f'CREATE INDEX IF NOT EXISTS "ix_{internal}_created_by" ON "{internal}"("_created_by")')
         await self._db.execute(
-            "INSERT INTO _ds_tables (name, created_at, updated_at, created_by, created_by_name) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (safe, now, now, actor.user_id, actor.name),
+            "INSERT INTO _ds_tables (name, created_at, updated_at, created_by, created_by_name, "
+            "label) VALUES (?, ?, ?, ?, ?, ?)",
+            (safe, now, now, actor.user_id, actor.name,
+             label if actor.kind == "member" else None),
         )
         for c in col_objects:
             await self._db.execute(
@@ -970,18 +1249,19 @@ class DatastoreManager:
             )
         await self._db.commit()
         self._sys_ok.add(internal)
-        return TableInfo(name=safe, columns=col_objects, row_count=0, created_at=now, updated_at=now,
-                         created_by=actor.user_id, created_by_name=actor.name)
+        return TableInfo(name=label, columns=col_objects, row_count=0, created_at=now,
+                         updated_at=now, created_by=actor.user_id, created_by_name=actor.name,
+                         unique=uniq_cols)
 
     async def drop_table(self, name: str) -> bool:
         actor = current_actor()
         async with self._writing():
-            safe, internal = await self._resolve_table(name)
+            safe, internal = await self._resolve_table(name, actor)
             assert self._db is not None
-            await self._check_table_protected(safe)
+            await self._require_table_owner(safe, actor)
+            await self._check_table_protected(safe, await self._shown(safe, actor))
             if actor.kind == "member":
                 await self._ensure_system_columns(internal, actor)
-                await self._require_table_owner(safe, actor)
                 await self._require_no_foreign_rows(internal, actor)
             await self._db.execute(f'DROP TABLE IF EXISTS "{internal}"')
             await self._db.execute("DELETE FROM _ds_columns WHERE table_name = ?", (safe,))
@@ -998,30 +1278,39 @@ class DatastoreManager:
         return await self.describe_table(self._safe_name(new_name))
 
     async def _rename_table(self, actor: DatastoreActor, old_name: str, new_name: str) -> None:
-        old_safe, old_internal = await self._resolve_table(old_name)
+        old_safe, old_internal = await self._resolve_table(old_name, actor)
         assert self._db is not None
-        await self._check_table_protected(old_safe)
+        await self._require_table_owner(old_safe, actor)
+        old_shown = await self._shown(old_safe, actor)
+        await self._check_table_protected(old_safe, old_shown)
         if actor.kind == "member":
             await self._ensure_system_columns(old_internal, actor)
-            await self._require_table_owner(old_safe, actor)
             await self._require_no_foreign_rows(old_internal, actor)
 
-        new_safe = self._safe_name(new_name)
-        if not new_safe:
+        new_label = self._safe_name(new_name)
+        if not new_label:
             raise ValueError("Invalid new table name")
-        if new_safe == old_safe:
+        if new_label == old_shown:
             raise ValueError("New name is the same as the current name")
 
-        # Check new name doesn't already exist
-        async with self._db.execute(
-            "SELECT 1 FROM _ds_tables WHERE name = ?", (new_safe,)
-        ) as cur:
-            if await cur.fetchone():
-                raise ValueError(f"Table already exists: {new_safe}")
-        await self._check_member_table_name(new_safe, actor)
+        # The new name must be new to whoever renames (see _create_table).
+        if await self._name_taken(new_label, actor, exclude=old_safe):
+            raise ValueError(await self._exists_text(new_label, actor))
+        await self._check_member_table_name(new_label, actor)
 
+        # A member's table keeps their label and moves to a free registry
+        # name that follows it; the owner's name IS the registry name (the
+        # owner renaming a member's table leaves that member's label alone).
+        new_safe = (await self._free_internal(new_label, keep=old_safe)
+                    if actor.kind == "member" else new_label)
         new_internal = self._internal_name(new_safe)
         now = self._now()
+        if new_safe == old_safe:
+            await self._db.execute(
+                "UPDATE _ds_tables SET label = ?, updated_at = ? WHERE name = ?",
+                (new_label, now, old_safe))
+            await self._db.commit()
+            return
 
         # Temporarily disable foreign keys so we can update the parent
         # and children without constraint violations (no ON UPDATE CASCADE).
@@ -1044,6 +1333,9 @@ class DatastoreManager:
                 "UPDATE _ds_tables SET name = ?, updated_at = ? WHERE name = ?",
                 (new_safe, now, old_safe),
             )
+            if actor.kind == "member":
+                await self._db.execute(
+                    "UPDATE _ds_tables SET label = ? WHERE name = ?", (new_label, new_safe))
             await self._db.execute(
                 "UPDATE _ds_columns SET table_name = ? WHERE table_name = ?",
                 (new_safe, old_safe),
@@ -1073,10 +1365,10 @@ class DatastoreManager:
         self, actor: DatastoreActor, table_name: str, col_name: str, col_type: str,
         default: Any,
     ) -> bool:
-        safe, internal = await self._resolve_table(table_name)
+        safe, internal = await self._resolve_table(table_name, actor)
         assert self._db is not None
-        await self._check_table_protected(safe)
         await self._require_table_owner(safe, actor)
+        await self._check_table_protected(safe, await self._shown(safe, actor))
         col_name = self._safe_name(col_name)
         col_type = col_type.lower().strip()
         if col_type not in VALID_TYPES:
@@ -1127,11 +1419,11 @@ class DatastoreManager:
         self, safe: str, internal: str, actor: DatastoreActor,
     ) -> None:
         """J4: a member renames / drops / retypes only a table they created,
-        and only while nobody else has added rows to it."""
+        and only while it holds no rows but theirs."""
         if actor.kind != "member":
             return
-        await self._ensure_system_columns(internal, actor)
         await self._require_table_owner(safe, actor)
+        await self._ensure_system_columns(internal, actor)
         await self._require_no_foreign_rows(internal, actor)
 
     async def rename_column(self, table_name: str, old_name: str, new_name: str) -> bool:
@@ -1142,14 +1434,15 @@ class DatastoreManager:
     async def _rename_column(
         self, actor: DatastoreActor, table_name: str, old_name: str, new_name: str,
     ) -> bool:
-        safe, internal = await self._resolve_table(table_name)
+        safe, internal = await self._resolve_table(table_name, actor)
         assert self._db is not None
-        await self._check_table_protected(safe)
         await self._require_own_clean_table(safe, internal, actor)
+        shown = await self._shown(safe, actor)
+        await self._check_table_protected(safe, shown)
         old_safe = self._safe_name(old_name)
         new_safe = self._safe_name(new_name)
         self._check_member_names(actor, new_safe)
-        await self._check_column_protected(safe, old_safe)
+        await self._check_column_protected(safe, old_safe, shown)
         if new_safe.startswith("_"):
             raise ValueError(f"Column name cannot start with underscore: {new_safe}")
 
@@ -1179,12 +1472,13 @@ class DatastoreManager:
             return await self._drop_column(actor, table_name, col_name)
 
     async def _drop_column(self, actor: DatastoreActor, table_name: str, col_name: str) -> bool:
-        safe, internal = await self._resolve_table(table_name)
+        safe, internal = await self._resolve_table(table_name, actor)
         assert self._db is not None
-        await self._check_table_protected(safe)
         await self._require_own_clean_table(safe, internal, actor)
+        shown = await self._shown(safe, actor)
+        await self._check_table_protected(safe, shown)
         col_safe = self._safe_name(col_name)
-        await self._check_column_protected(safe, col_safe)
+        await self._check_column_protected(safe, col_safe, shown)
 
         existing = await self._table_columns(safe)
         if not any(c.name == col_safe for c in existing):
@@ -1215,12 +1509,13 @@ class DatastoreManager:
     async def _change_column_type(
         self, actor: DatastoreActor, table_name: str, col_name: str, new_type: str,
     ) -> bool:
-        safe, internal = await self._resolve_table(table_name)
+        safe, internal = await self._resolve_table(table_name, actor)
         assert self._db is not None
-        await self._check_table_protected(safe)
         await self._require_own_clean_table(safe, internal, actor)
+        shown = await self._shown(safe, actor)
+        await self._check_table_protected(safe, shown)
         col_safe = self._safe_name(col_name)
-        await self._check_column_protected(safe, col_safe)
+        await self._check_column_protected(safe, col_safe, shown)
         new_type = new_type.lower().strip()
         if new_type not in VALID_TYPES:
             raise ValueError(f"Invalid type: {new_type}")
@@ -1318,7 +1613,10 @@ class DatastoreManager:
                 params.append(current_actor().user_id)
                 continue
             # _id is the auto-generated primary key — allow it directly;
-            # so are the creator columns (filter-only, never written by input).
+            # so are the creator columns (filter-only, never written by input)
+            # for the owner. A member filters on who added a row with _mine only.
+            if key in SYSTEM_COLUMNS and current_actor().kind == "member":
+                raise ValueError(f"Unknown column in where: {key}")
             if key == "_id" or key in SYSTEM_COLUMNS:
                 col = key
             else:
@@ -1423,8 +1721,9 @@ class DatastoreManager:
 
     # ── protection checks ────────────────────────────────────────────
 
-    async def _check_table_protected(self, safe_name: str) -> None:
-        """Raise ProtectedError if the table has table-level protection."""
+    async def _check_table_protected(self, safe_name: str, shown: str | None = None) -> None:
+        """Raise ProtectedError if the table has table-level protection
+        (*shown*: the name the caller knows the table by)."""
         assert self._db is not None
         async with self._db.execute(
             "SELECT reason FROM _ds_protections "
@@ -1435,11 +1734,11 @@ class DatastoreManager:
         if row:
             reason = row[0] or "table is protected"
             raise ProtectedError(
-                f"Table '{safe_name}' is protected: {reason}"
+                f"Table '{shown or safe_name}' is protected: {reason}"
             )
 
     async def _check_column_protected(
-        self, safe_name: str, col_name: str,
+        self, safe_name: str, col_name: str, shown: str | None = None,
     ) -> None:
         """Raise ProtectedError if the column has column-level protection."""
         assert self._db is not None
@@ -1452,7 +1751,7 @@ class DatastoreManager:
         if row:
             reason = row[0] or "column is protected"
             raise ProtectedError(
-                f"Column '{col_name}' in table '{safe_name}' is protected: {reason}"
+                f"Column '{col_name}' in table '{shown or safe_name}' is protected: {reason}"
             )
 
     async def _get_protected_row_ids(self, safe_name: str) -> set[int]:
@@ -1484,19 +1783,20 @@ class DatastoreManager:
         return result
 
     async def _resolve_affected_ids(
-        self, internal: str, where: dict[str, Any],
-        col_names: set[str],
+        self, internal: str, where_clause: str, where_params: Any, actor: DatastoreActor,
     ) -> list[int]:
-        """Get the _id values of rows matching a WHERE clause."""
+        """The _id values of the rows a write with the BUILT *where_clause*
+        reaches — for a member, only their own (all a member's writes are
+        scoped to those)."""
         assert self._db is not None
-        where_clause, where_params = self._build_where(where, col_names)
-        sql = f'SELECT _id FROM "{internal}" {where_clause}'
-        async with self._db.execute(sql, where_params) as cur:
+        clause, params = self._scope_where(where_clause, where_params, actor)
+        sql = f'SELECT _id FROM "{internal}" {clause}'
+        async with self._db.execute(sql, params) as cur:
             rows = await cur.fetchall()
         return [r[0] for r in rows]
 
     async def _check_row_protection(
-        self, safe_name: str, affected_ids: list[int],
+        self, safe_name: str, affected_ids: list[int], shown: str | None = None,
     ) -> None:
         """Raise ProtectedError if any affected row is row-protected."""
         protected = await self._get_protected_row_ids(safe_name)
@@ -1504,12 +1804,12 @@ class DatastoreManager:
         if blocked:
             ids_str = ", ".join(str(i) for i in sorted(blocked)[:5])
             raise ProtectedError(
-                f"Row(s) {ids_str} in table '{safe_name}' are protected"
+                f"Row(s) {ids_str} in table '{shown or safe_name}' are protected"
             )
 
     async def _check_cell_protection(
         self, safe_name: str, affected_ids: list[int],
-        update_cols: set[str],
+        update_cols: set[str], shown: str | None = None,
     ) -> None:
         """Raise ProtectedError if any affected cell is cell-protected."""
         cells = await self._get_protected_cells(safe_name)
@@ -1520,7 +1820,7 @@ class DatastoreManager:
                     cols_str = ", ".join(sorted(overlap))
                     raise ProtectedError(
                         f"Cell(s) {cols_str} in row {rid} of table "
-                        f"'{safe_name}' are protected"
+                        f"'{shown or safe_name}' are protected"
                     )
 
     # ── protection CRUD ──────────────────────────────────────────────
@@ -1643,9 +1943,14 @@ class DatastoreManager:
     async def list_protections(
         self, table_name: str | None = None,
     ) -> list[dict[str, Any]]:
-        """List protection rules, optionally filtered by table."""
+        """List protection rules, optionally filtered by table. A member sees
+        only the rules on tables and rows they see, each table by the name
+        they know it by."""
         await self._ensure_db()
         assert self._db is not None
+        actor = current_actor()
+        if actor.kind == "member":
+            return await self._member_protections(actor, table_name)
 
         if table_name:
             safe = self._safe_name(table_name)
@@ -1679,6 +1984,44 @@ class DatastoreManager:
             for r in rows
         ]
 
+    async def _member_protections(
+        self, actor: DatastoreActor, table_name: str | None,
+    ) -> list[dict[str, Any]]:
+        """:meth:`list_protections` through a member's view."""
+        assert self._db is not None
+        if table_name:
+            safe, _internal = await self._resolve_table(table_name, actor)
+            wanted: set[str] | None = {safe}
+        else:
+            wanted = None
+        visible = {r[0]: r[1] for r in await self._visible_tables(actor)}
+        async with self._db.execute(
+            "SELECT id, table_name, level, row_id, col_name, reason, created_at "
+            "FROM _ds_protections ORDER BY table_name, level, row_id, col_name"
+        ) as cur:
+            rows = await cur.fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            safe = str(r[1])
+            if safe not in visible or (wanted is not None and safe not in wanted):
+                continue
+            if r[3] is not None:
+                # A rule on a row they don't see is about that row: hidden too.
+                internal = self._internal_name(safe)
+                clause, args = await self._visible_where(
+                    internal, actor, 'WHERE "_id" = ?', [r[3]])
+                async with self._db.execute(
+                    f'SELECT 1 FROM "{internal}" {clause}', args
+                ) as cur:
+                    if not await cur.fetchone():
+                        continue
+            out.append({"id": r[0], "table_name": visible[safe], "level": r[2],
+                        "row_id": r[3], "col_name": r[4], "reason": r[5],
+                        "created_at": r[6]})
+        out.sort(key=lambda p: (p["table_name"], p["level"], p["row_id"] or 0,
+                                p["col_name"] or ""))
+        return out
+
     # ── data operations ──────────────────────────────────────────────
 
     async def insert_rows(
@@ -1687,6 +2030,15 @@ class DatastoreManager:
         actor = current_actor()
         async with self._writing():
             return await self._insert_rows(actor, table_name, rows)
+
+    @staticmethod
+    def _row_limit_text(actor: DatastoreActor, current: int, adding: int, verb: str) -> str:
+        """The row-limit refusal; a member is not told how many rows the
+        table holds (it can hold rows they don't see)."""
+        cap = get_config().datastore.max_rows_per_table
+        if actor.kind == "member":
+            return f"Would exceed row limit ({cap})."
+        return f"Would exceed row limit ({cap}). Current: {current}, {verb}: {adding}"
 
     async def _member_row_caps(
         self, actor: DatastoreActor, internal: str, current_count: int, adding: int,
@@ -1703,9 +2055,10 @@ class DatastoreManager:
     async def _insert_rows(
         self, actor: DatastoreActor, table_name: str, rows: list[dict[str, Any]],
     ) -> int:
-        safe, internal = await self._resolve_table(table_name)
+        safe, internal = await self._resolve_table(table_name, actor)
         assert self._db is not None
-        await self._check_table_protected(safe)
+        await self._require_table_owner(safe, actor)
+        await self._check_table_protected(safe, await self._shown(safe, actor))
         cfg = get_config()
 
         if not rows:
@@ -1713,12 +2066,9 @@ class DatastoreManager:
 
         stamp = await self._ensure_system_columns(internal, actor)
         current_count = await self._row_count(internal)
-        if current_count + len(rows) > cfg.datastore.max_rows_per_table:
-            raise ValueError(
-                f"Would exceed row limit ({cfg.datastore.max_rows_per_table}). "
-                f"Current: {current_count}, inserting: {len(rows)}"
-            )
         await self._member_row_caps(actor, internal, current_count, len(rows))
+        if current_count + len(rows) > cfg.datastore.max_rows_per_table:
+            raise ValueError(self._row_limit_text(actor, current_count, len(rows), "inserting"))
         # A member's stored bytes, counted row by row before each INSERT
         # (a refusal rolls back the whole call).
         left = await self._member_bytes_left(actor)
@@ -1817,7 +2167,7 @@ class DatastoreManager:
 
     async def _upsert_keys(
         self, safe: str, internal: str, col_names: set[str],
-        key_columns: list[str] | None, rows: list[Any],
+        key_columns: list[str] | None, rows: list[Any], shown: str | None = None,
     ) -> tuple[list[str], bool, str | None]:
         """``(keys, on_conflict, note)`` for an upsert.
 
@@ -1827,6 +2177,7 @@ class DatastoreManager:
         constraint", which a model then answered with more guesses. A table
         without one matches on the `key` the call names (``on_conflict`` False:
         look the row up, then UPDATE or INSERT)."""
+        name = shown or safe
         unique = await self._unique_columns(internal)
         asked = [self._safe_name(str(k)) for k in (key_columns or []) if str(k).strip()]
         unknown = [k for k in asked if k not in col_names]
@@ -1840,7 +2191,7 @@ class DatastoreManager:
                 for r in rows)
             if not have_unique:
                 raise ValueError(
-                    f"`key` {asked} is not the unique key of '{safe}' — upsert matches "
+                    f"`key` {asked} is not the unique key of '{name}' — upsert matches "
                     f"rows on its unique key ({', '.join(unique)}), and not every row "
                     f"carries it. Send {', '.join(unique)} in every row and drop `key`.")
             return unique, True, (
@@ -1850,11 +2201,11 @@ class DatastoreManager:
             raise ValueError(
                 f"`key` names {', '.join(unknown)}, which "
                 f"{'is not a column' if len(unknown) == 1 else 'are not columns'} of "
-                f"'{safe}'. Columns: {', '.join(sorted(col_names))}.")
+                f"'{name}'. Columns: {', '.join(sorted(col_names))}.")
         if not asked:
             example = next(iter(sorted(col_names)), "col")
             raise ValueError(
-                f"'{safe}' has no unique key, so upsert can't tell which rows already "
+                f"'{name}' has no unique key, so upsert can't tell which rows already "
                 f"exist. Re-send the same call with `key` naming the column(s) that "
                 f"identify a row, e.g. \"key\": \"{example}\".")
         return asked, False, None
@@ -1863,9 +2214,11 @@ class DatastoreManager:
         self, actor: DatastoreActor, table_name: str, rows: list[dict[str, Any]],
         key_columns: list[str] | None, report: dict[str, Any] | None = None,
     ) -> int:
-        safe, internal = await self._resolve_table(table_name)
+        safe, internal = await self._resolve_table(table_name, actor)
         assert self._db is not None
-        await self._check_table_protected(safe)
+        await self._require_table_owner(safe, actor)
+        shown = await self._shown(safe, actor)
+        await self._check_table_protected(safe, shown)
         cfg = get_config()
         if not rows:
             return 0
@@ -1874,19 +2227,17 @@ class DatastoreManager:
         col_names = {c.name for c in columns}
 
         keys, on_conflict, key_note = await self._upsert_keys(
-            safe, internal, col_names, key_columns, rows)
+            safe, internal, col_names, key_columns, rows, shown)
 
         stamp = await self._ensure_system_columns(internal, actor)
         # Worst-case (all inserts) row-limit guard.
         current_count = await self._row_count(internal)
-        if current_count + len(rows) > cfg.datastore.max_rows_per_table:
-            raise ValueError(
-                f"Would exceed row limit ({cfg.datastore.max_rows_per_table}). "
-                f"Current: {current_count}, upserting: {len(rows)}")
         await self._member_row_caps(actor, internal, current_count, len(rows))
+        if current_count + len(rows) > cfg.datastore.max_rows_per_table:
+            raise ValueError(self._row_limit_text(actor, current_count, len(rows), "upserting"))
 
         # Validate every row first; a member's call is refused as a whole when
-        # any row would overwrite a row someone else added (J3).
+        # any row would overwrite a row of the owner's (J3).
         prepared: list[dict[str, Any]] = []
         keyless: list[int] = []
         for i, row in enumerate(rows):
@@ -1904,23 +2255,30 @@ class DatastoreManager:
         if keyless:
             # Name every row at once — one retry, not one per row. A row with
             # no key can never be matched again, so a re-run would duplicate it.
-            shown = ", ".join(str(i) for i in keyless[:15]) + (" …" if len(keyless) > 15 else "")
+            shown_rows = ", ".join(str(i) for i in keyless[:15]) + (" …" if len(keyless) > 15 else "")
             key_txt = ", ".join(keys)
             raise ValueError(
                 f"{len(keyless)} of {len(rows)} row(s) have no value for {key_txt} — "
-                f"the key upsert matches rows on (row index {shown}, counting from 0). "
+                f"the key upsert matches rows on (row index {shown_rows}, counting from 0). "
                 f"Nothing was written. Give those rows a {key_txt}, or send them in a "
                 f"separate call with action=insert and upsert the rest.")
         match = " AND ".join(f'"{k}" = ?' for k in keys)
+        # A member's upsert matches their own rows only: the owner's rows they
+        # see refuse it; anyone else's they never see — on a unique key such a
+        # row still holds its value, which is refused without saying whose.
+        mine, mine_args = "", []
         if actor.kind == "member":
+            mine, mine_args = ' AND "_created_by" = ?', [actor.user_id]
             for filtered in prepared:
                 async with self._db.execute(
                     f'SELECT "_created_by" FROM "{internal}" WHERE {match}',
                     [filtered[k] for k in keys],
                 ) as cur:
-                    found = await cur.fetchall()
-                if any(str(r[0] or "") != actor.user_id for r in found):
+                    found = [str(r[0] or "") for r in await cur.fetchall()]
+                if "" in found:
                     raise MemberDeniedError(DS_NOT_YOUR_ROWS)
+                if on_conflict and any(c != actor.user_id for c in found):
+                    raise MemberDeniedError(DS_KEY_TAKEN)
 
         left = await self._member_bytes_left(actor)
         defaults = await self._default_bytes(internal) if left is not None else {}
@@ -1932,7 +2290,7 @@ class DatastoreManager:
             update_cols = [c for c in col_list if c not in keys]
             key_vals = [filtered[k] for k in keys]
             async with self._db.execute(
-                f'SELECT COUNT(*) FROM "{internal}" WHERE {match}', key_vals,
+                f'SELECT COUNT(*) FROM "{internal}" WHERE {match}{mine}', key_vals + mine_args,
             ) as cur:
                 exists = ((await cur.fetchone()) or [0])[0] > 0
             if left is not None:
@@ -1940,7 +2298,7 @@ class DatastoreManager:
                 # row stores the difference in its updated columns.
                 grow = self._member_row_bytes(values)
                 n, old = await self._stored_bytes(
-                    internal, update_cols, f"WHERE {match}", [filtered[k] for k in keys])
+                    internal, update_cols, f"WHERE {match}{mine}", key_vals + mine_args)
                 if n:
                     grow = self._member_row_bytes(filtered[c] for c in update_cols) - old
                 else:
@@ -1960,13 +2318,9 @@ class DatastoreManager:
                 # place. User columns only: the row keeps its creator.
                 if update_cols:
                     set_clause = ", ".join(f'"{c}" = ?' for c in update_cols)
-                    params = [filtered[c] for c in update_cols] + key_vals
-                    scope = ""
-                    if actor.kind == "member":
-                        scope = ' AND "_created_by" = ?'
-                        params.append(actor.user_id)
+                    params = [filtered[c] for c in update_cols] + key_vals + mine_args
                     await self._db.execute(
-                        f'UPDATE "{internal}" SET {set_clause} WHERE {match}{scope}', params)
+                        f'UPDATE "{internal}" SET {set_clause} WHERE {match}{mine}', params)
                 written += 1
                 continue
             if stamp:
@@ -2017,9 +2371,11 @@ class DatastoreManager:
         self, actor: DatastoreActor, table_name: str,
         set_values: dict[str, Any], where: dict[str, Any] | None,
     ) -> int:
-        safe, internal = await self._resolve_table(table_name)
+        safe, internal = await self._resolve_table(table_name, actor)
         assert self._db is not None
-        await self._check_table_protected(safe)
+        await self._require_table_owner(safe, actor)
+        shown = await self._shown(safe, actor)
+        await self._check_table_protected(safe, shown)
 
         if not isinstance(set_values, dict):
             raise ValueError(
@@ -2050,8 +2406,8 @@ class DatastoreManager:
             where_clause, where_params = self._build_where(where, col_names)
 
         if actor.kind == "member":
-            # J3: the whole call is refused when it reaches a row someone
-            # else added (no silent narrowing).
+            # J3: the whole call is refused when it reaches a row of the
+            # owner's (no silent narrowing of what they see).
             await self._ensure_system_columns(internal, actor)
             if await self._foreign_count(internal, actor, where_clause, where_params) > 0:
                 raise MemberDeniedError(DS_NOT_YOUR_ROWS)
@@ -2060,13 +2416,12 @@ class DatastoreManager:
                 where_clause, where_params)
 
         # Check row-level and cell-level protections
-        if where:
+        if where or actor.kind == "member":
             affected_ids = await self._resolve_affected_ids(
-                internal, where, col_names,
-            )
+                internal, where_clause, where_params, actor)
             if affected_ids:
-                await self._check_row_protection(safe, affected_ids)
-                await self._check_cell_protection(safe, affected_ids, update_col_set)
+                await self._check_row_protection(safe, affected_ids, shown)
+                await self._check_cell_protection(safe, affected_ids, update_col_set, shown)
 
         where_clause, where_params = self._scope_where(where_clause, where_params, actor)
         sql = f'UPDATE "{internal}" SET {", ".join(set_clauses)} {where_clause}'
@@ -2094,27 +2449,34 @@ class DatastoreManager:
     ) -> int:
         if actor.kind == "member" and expression:
             raise MemberDeniedError(DS_EXPRESSION_MEMBER)
-        safe, internal = await self._resolve_table(table_name)
+        safe, internal = await self._resolve_table(table_name, actor)
         assert self._db is not None
-        await self._check_table_protected(safe)
+        await self._require_table_owner(safe, actor)
+        shown = await self._shown(safe, actor)
+        await self._check_table_protected(safe, shown)
         if actor.kind == "member":
+            # Every row they see would change: refused while the owner has
+            # rows there; nobody else's row is ever reached.
             await self._ensure_system_columns(internal, actor)
-            await self._require_table_owner(safe, actor)
-            await self._require_no_foreign_rows(internal, actor)
+            if await self._foreign_count(internal, actor) > 0:
+                raise MemberDeniedError(DS_NOT_YOUR_ROWS)
         col_safe = self._safe_name(col_name)
-        await self._check_column_protected(safe, col_safe)
+        await self._check_column_protected(safe, col_safe, shown)
 
         columns = await self._table_columns(safe)
         if not any(c.name == col_safe for c in columns):
             raise ValueError(f"Column not found: {col_safe}")
 
-        # Block if any rows are row-protected (update_column affects all rows)
+        # Block if any rows it changes are row-protected (update_column
+        # affects all rows — a member's: all of theirs).
         protected_rows = await self._get_protected_row_ids(safe)
+        if protected_rows and actor.kind == "member":
+            protected_rows &= set(await self._resolve_affected_ids(internal, "", [], actor))
         if protected_rows:
             ids_str = ", ".join(str(i) for i in sorted(protected_rows)[:5])
             raise ProtectedError(
                 f"Cannot update entire column '{col_safe}': row(s) {ids_str} "
-                f"in table '{safe}' are row-protected"
+                f"in table '{shown}' are row-protected"
             )
 
         await self._member_update_budget(actor, internal, {col_safe: value}, "", [])
@@ -2147,9 +2509,11 @@ class DatastoreManager:
     async def _delete_rows(
         self, actor: DatastoreActor, table_name: str, where: dict[str, Any] | None,
     ) -> int:
-        safe, internal = await self._resolve_table(table_name)
+        safe, internal = await self._resolve_table(table_name, actor)
         assert self._db is not None
-        await self._check_table_protected(safe)
+        await self._require_table_owner(safe, actor)
+        shown = await self._shown(safe, actor)
+        await self._check_table_protected(safe, shown)
 
         columns = await self._table_columns(safe)
         col_names = {c.name for c in columns}
@@ -2168,13 +2532,15 @@ class DatastoreManager:
             await self._ensure_system_columns(internal, actor)
 
         if where.get("_all") is True:
-            # Check if any rows in the table are row-protected
+            # Check if any rows it deletes are row-protected
             protected_rows = await self._get_protected_row_ids(safe)
+            if protected_rows and actor.kind == "member":
+                protected_rows &= set(await self._resolve_affected_ids(internal, "", [], actor))
             if protected_rows:
                 ids_str = ", ".join(str(i) for i in sorted(protected_rows)[:5])
                 raise ProtectedError(
                     f"Cannot delete all rows: row(s) {ids_str} "
-                    f"in table '{safe}' are row-protected"
+                    f"in table '{shown}' are row-protected"
                 )
             if await self._foreign_count(internal, actor) > 0:
                 raise MemberDeniedError(DS_NOT_YOUR_ROWS)
@@ -2188,10 +2554,9 @@ class DatastoreManager:
                 raise MemberDeniedError(DS_NOT_YOUR_ROWS)
             # Check row-level protections for targeted rows
             affected_ids = await self._resolve_affected_ids(
-                internal, where, col_names,
-            )
+                internal, where_clause, where_params, actor)
             if affected_ids:
-                await self._check_row_protection(safe, affected_ids)
+                await self._check_row_protection(safe, affected_ids, shown)
             where_clause, where_params = self._scope_where(where_clause, where_params, actor)
             cursor = await self._db.execute(f'DELETE FROM "{internal}" {where_clause}', where_params)
 
@@ -2217,17 +2582,21 @@ class DatastoreManager:
         *,
         include_creator: bool = False,
     ) -> dict[str, Any]:
-        """Rows of one table. ``include_creator`` (PR C) adds ``"creators"``
-        — one wire ``Creator`` per row, aligned with ``rows`` — without
-        changing ``columns``/``rows`` (the creator columns appear there only
-        when the caller names them in ``columns``)."""
-        safe, internal = await self._resolve_table(table_name)
+        """Rows of one table — for a member, only the rows they see (the
+        owner's and their own), counted the same way. ``include_creator``
+        (PR C) adds ``"creators"`` — one wire ``Creator`` per row, aligned
+        with ``rows`` — without changing ``columns``/``rows`` (the owner sees
+        the creator columns there only when naming them in ``columns``; a
+        member never: they select, filter and sort on who added a row only
+        through ``_mine``)."""
+        actor = current_actor()
+        safe, internal = await self._resolve_table(table_name, actor)
         assert self._db is not None
         cfg = get_config()
 
         table_cols = await self._table_columns(safe)
         col_names = {c.name for c in table_cols}
-        passthrough = ("_id", *SYSTEM_COLUMNS)
+        passthrough = ("_id",) if actor.kind == "member" else ("_id", *SYSTEM_COLUMNS)
 
         # Select clause
         if columns:
@@ -2252,6 +2621,8 @@ class DatastoreManager:
         where_params: list[Any] = []
         if where:
             where_clause, where_params = self._build_where(where, col_names)
+        where_clause, where_params = await self._visible_where(
+            internal, actor, where_clause, where_params)
 
         # Order by
         order_clause = ""
@@ -2266,7 +2637,9 @@ class DatastoreManager:
                     raw_col = ob
                     direction = "ASC"
                 # _id is the auto-generated primary key — pass through directly
-                # (so are the creator columns).
+                # (so are the creator columns, for the owner).
+                if raw_col in SYSTEM_COLUMNS and actor.kind == "member":
+                    raise ValueError(f"Unknown column: {raw_col}")
                 col = raw_col if raw_col in passthrough else self._safe_name(raw_col)
                 parts.append(f'"{col}" {direction}')
             order_clause = "ORDER BY " + ", ".join(parts)
@@ -2312,16 +2685,16 @@ class DatastoreManager:
         """Execute a read-only SQL query. Only SELECT is allowed.
 
         PR C: the creator columns are dropped from the result unless the SQL
-        names them (J17). A member's statement (J19) runs on a separate
-        read-only connection, at most ``MEMBER_SQL_DEADLINE_S`` and
-        ``max_query_rows`` rows, without ``WITH RECURSIVE``.
+        names them (J17). A member's statement (J19) runs in the sandbox of
+        :meth:`_member_select` — the tables they see, by the names they see,
+        holding only the rows they see — at most ``MEMBER_SQL_DEADLINE_S``
+        and ``max_query_rows`` rows, without ``WITH RECURSIVE``.
         """
         await self._ensure_db()
         assert self._db is not None
         cfg = get_config()
-        from captain_claw import speaker
-
-        member = speaker.current() is not None
+        actor = current_actor()
+        member = actor.kind == "member"
 
         stripped = sql.strip()
         # Validate it's a SELECT
@@ -2340,6 +2713,15 @@ class DatastoreManager:
         if member and re.search(r"\bpragma_\w+", sql, re.IGNORECASE):
             # pragma_database_list & co. name host paths — plain SELECTs only.
             raise ValueError(DS_SQL_LIMITS)
+
+        max_rows = cfg.datastore.max_query_rows
+        if member:
+            views = await self._member_sql_views(actor, stripped)
+            processed = stripped
+            if not re.search(r"\bLIMIT\b", processed, re.IGNORECASE):
+                processed = processed.rstrip(";") + f" LIMIT {max_rows}"
+            col_names, rows = await self._member_select(processed, max_rows, views, actor)
+            return {"columns": col_names, "rows": [list(r) for r in rows], "total": len(rows)}
 
         # Replace user table names with internal names.
         # Users may reference tables as-is; we need to add the ds_ prefix.
@@ -2372,19 +2754,15 @@ class DatastoreManager:
                 processed = "".join(parts)
 
         # Enforce LIMIT
-        max_rows = cfg.datastore.max_query_rows
         if not re.search(r"\bLIMIT\b", processed, re.IGNORECASE):
             processed = processed.rstrip(";") + f" LIMIT {max_rows}"
 
-        if member:
-            col_names, rows = await self._member_select(processed, max_rows)
-        else:
-            async with self._db.execute(processed) as cur:
-                if cur.description:
-                    col_names = [d[0] for d in cur.description]
-                else:
-                    col_names = []
-                rows = await cur.fetchall()
+        async with self._db.execute(processed) as cur:
+            if cur.description:
+                col_names = [d[0] for d in cur.description]
+            else:
+                col_names = []
+            rows = await cur.fetchall()
 
         out_rows = [list(r) for r in rows]
         if not re.search(r"_created_by", sql, re.IGNORECASE):
@@ -2399,22 +2777,130 @@ class DatastoreManager:
             "total": len(out_rows),
         }
 
-    async def _member_select(self, processed: str, max_rows: int) -> tuple[list[str], list[Any]]:
-        """Run a member's SELECT on the read-only connection, interrupted at
-        the deadline; ``ValueError(DS_SQL_LIMITS)`` when it runs over."""
+    async def _member_sql_views(
+        self, actor: DatastoreActor, sql: str,
+    ) -> list[tuple[str, str, list[str], bool]]:
+        """``(name, physical table, columns, row filter?)`` of every table the
+        member sees that *sql* names — the views :meth:`_member_select` makes.
+
+        A name only the store uses (``ds_*``, ``_ds_*``, ``sqlite_*``, …) is
+        refused with one text whether or not anything has it — unless it is
+        a table they see by that name."""
+        visible: dict[str, str] = {}
+        for row in await self._visible_tables(actor):
+            visible.setdefault(row[1], row[0])     # their own table first
+        named: set[str] = set()
+        for ident in _sql_identifiers(sql):
+            low = ident.lower()
+            if low.startswith(_MEMBER_SQL_RESERVED_PREFIXES) and low not in visible:
+                raise ValueError(DS_SQL_NAME.format(name=ident))
+            named.add(low)
+        views: list[tuple[str, str, list[str], bool]] = []
+        for shown, safe in visible.items():
+            if shown not in named or shown.startswith("sqlite_"):
+                continue
+            internal = self._internal_name(safe)
+            cols = [c.name for c in await self._table_columns(safe)]
+            views.append((shown, internal, cols, await self._sys_cols_present(internal)))
+        return views
+
+    async def _ro_conn(self) -> aiosqlite.Connection:
+        """The read-only connection for members' SQL (call under ``_ro_lock``)."""
+        if self._ro_db is None:
+            uri = "file:" + urllib.parse.quote(str(self.db_path)) + "?mode=ro"
+            ro = await aiosqlite.connect(uri, uri=True)
+            await ro.execute("PRAGMA query_only=ON")
+            with contextlib.suppress(Exception):
+                # One value (zeroblob(1e9), printf padding, …) can't
+                # allocate more than this on the member connection.
+                await ro._execute(
+                    ro._conn.setlimit, sqlite3.SQLITE_LIMIT_LENGTH, _MEMBER_SQL_VALUE_MAX)
+            self._ro_db = ro
+        return self._ro_db
+
+    @staticmethod
+    async def _ro_clear(ro: aiosqlite.Connection) -> None:
+        """Drop every temp view on the member connection (no authorizer set)."""
+        async with ro.execute("SELECT name FROM temp.sqlite_master WHERE type = 'view'") as cur:
+            names = [str(r[0]) for r in await cur.fetchall()]
+        if not names:
+            return
+        await ro.execute("PRAGMA query_only=OFF")
+        try:
+            for n in names:
+                quoted = n.replace('"', '""')
+                await ro.execute(f'DROP VIEW IF EXISTS temp."{quoted}"')
+        finally:
+            await ro.execute("PRAGMA query_only=ON")
+
+    async def _member_select(
+        self, processed: str, max_rows: int,
+        views: list[tuple[str, str, list[str], bool]], actor: DatastoreActor,
+    ) -> tuple[list[str], list[Any]]:
+        """Run a member's SELECT in their sandbox, on the read-only
+        connection, interrupted at the deadline; ``ValueError(DS_SQL_LIMITS)``
+        when it runs over.
+
+        For each table it names, two temp views: ``_cc_<random>_<i>`` over
+        the physical table — ``_id`` and the user columns, only the owner's
+        rows and the member's — and one under the member's name for it over
+        that. An authorizer then allows reading a physical table ONLY from
+        inside its own random-named view (a CTE named like a view can't pass
+        for it), the temp views themselves, and json_each & co.; it refuses
+        every other read (``_ds_*``, ``sqlite_*``, other ``ds_*`` tables,
+        dbstat, …), every pragma, ATTACH, write or recursive CTE, and a few
+        functions. The views are dropped afterwards."""
         async with self._ro_lock:
-            if self._ro_db is None:
-                uri = "file:" + urllib.parse.quote(str(self.db_path)) + "?mode=ro"
-                ro = await aiosqlite.connect(uri, uri=True)
+            ro = await self._ro_conn()
+            await ro.set_authorizer(None)
+            await self._ro_clear(ro)
+            tag = secrets.token_hex(8)
+            base: dict[str, str] = {}
+            temp_names: set[str] = set()
+            uid = self._quote_literal(actor.user_id)
+            await ro.execute("PRAGMA query_only=OFF")
+            try:
+                for i, (shown, internal, cols, filtered) in enumerate(views):
+                    b = f"_cc_{tag}_{i}"
+                    select = ", ".join(f'"{c}"' for c in ("_id", *cols))
+                    where = f" WHERE \"_created_by\" IN ('', {uid})" if filtered else ""
+                    try:
+                        await ro.execute(
+                            f'CREATE TEMP VIEW "{b}" AS SELECT {select} '
+                            f'FROM main."{internal}"{where}')
+                        await ro.execute(f'CREATE TEMP VIEW "{shown}" AS SELECT * FROM temp."{b}"')
+                    except sqlite3.Error as exc:
+                        log.warning("Member SQL view skipped", error=type(exc).__name__)
+                        continue
+                    base[b] = internal
+                    temp_names.update((b, shown))
+            finally:
                 await ro.execute("PRAGMA query_only=ON")
-                with contextlib.suppress(Exception):
-                    # One value (zeroblob(1e9), printf padding, …) can't
-                    # allocate more than this on the member connection.
-                    await ro._execute(
-                        ro._conn.setlimit, sqlite3.SQLITE_LIMIT_LENGTH, _MEMBER_SQL_VALUE_MAX)
-                self._ro_db = ro
-            ro = self._ro_db
+
+            denied: list[str] = []
+
+            def _authorize(action: int, a1: Any, a2: Any, db: Any, src: Any) -> int:
+                if action == sqlite3.SQLITE_SELECT:
+                    return sqlite3.SQLITE_OK
+                if action == sqlite3.SQLITE_READ:
+                    if db == "temp" and a1 in temp_names:
+                        return sqlite3.SQLITE_OK
+                    if db == "main" and src in base and base[src] == a1:
+                        return sqlite3.SQLITE_OK
+                    if db == "main" and a1 in _MEMBER_SQL_VTABS:
+                        return sqlite3.SQLITE_OK
+                    denied.append(f"no such table: {a1}")
+                    return sqlite3.SQLITE_DENY
+                if action == sqlite3.SQLITE_FUNCTION:
+                    if str(a2 or "").lower() not in _MEMBER_SQL_DENIED_FUNCS:
+                        return sqlite3.SQLITE_OK
+                    denied.append(f"no such function: {a2}")
+                    return sqlite3.SQLITE_DENY
+                denied.append(DS_SQL_LIMITS)
+                return sqlite3.SQLITE_DENY
+
             self._ro_deadline = time.monotonic() + MEMBER_SQL_DEADLINE_S
+            await ro.set_authorizer(_authorize)
             await ro.set_progress_handler(
                 lambda: 1 if time.monotonic() > self._ro_deadline else 0, 10_000)
             try:
@@ -2430,13 +2916,20 @@ class DatastoreManager:
                         size += sum(_value_size(v) for r in batch for v in r)
                         if size > _MEMBER_SQL_RESULT_MAX or time.monotonic() > self._ro_deadline:
                             raise ValueError(DS_SQL_LIMITS)
-            except (sqlite3.OperationalError, sqlite3.DataError) as exc:
+            except sqlite3.Error as exc:
+                if denied:
+                    raise ValueError(denied[0]) from None
                 text = str(exc).lower()
                 if "interrupted" in text or "too big" in text:
                     raise ValueError(DS_SQL_LIMITS) from None
-                raise
+                # SQLite's own text, without a schema prefix ("main.x").
+                raise ValueError(re.sub(
+                    r"(no such (?:table|column|index): )\w+\.", r"\1", str(exc))) from None
             finally:
+                await ro.set_authorizer(None)
                 await ro.set_progress_handler(None, 0)
+                with contextlib.suppress(Exception):
+                    await self._ro_clear(ro)
         return col_names, rows
 
     # ── import helpers (upload flow) ─────────────────────────────────

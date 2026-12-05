@@ -5,8 +5,8 @@ import { MEMBER_DATA_NOTE, NO_SHARED_TABLES } from '../../utils/sharedWorkspace'
 import { DatastoreBrowser } from './DatastoreBrowser'
 import { CreatorBadge } from './CreatorBadge'
 
-// A shared agent's datastore as a MEMBER sees it: every table (the owner's
-// and every member's) with who created it, read-only — rows open in the
+// A shared agent's datastore as a MEMBER sees it: the owner's tables and the
+// member's own (never another member's), with who created each, read-only — rows open in the
 // DatastoreBrowser (with a "Created by" column) and can be exported. Adding or
 // changing data goes through chat (the agent's `datastore` tool), where the
 // agent lets a member change only what they added.
