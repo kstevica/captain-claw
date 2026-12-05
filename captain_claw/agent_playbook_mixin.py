@@ -251,15 +251,22 @@ class AgentPlaybookMixin:
         2. Search by task_type first for a focused result set.
         3. Fall back to keyword search across all playbooks.
         4. Return at most *max_results* entries.
+
+        Only playbooks this instance's person reads (learning_scope): a
+        shared-agent member gets the owner's and their own; the owner none of
+        members'.
         """
+        from captain_claw import learning_scope
+
         sm = get_session_manager()
+        scope = learning_scope.scope_for(self)
 
         # ── Override handling ─────────────────────────────────
         override = getattr(self, "_playbook_override", None)
         if override == "__none__":
             return []
         if override and override != "__none__":
-            entry = await sm.load_playbook(override)
+            entry = await sm.load_playbook(override, scope=scope)
             if entry:
                 return [entry]
             log.warning("Playbook override ID not found, falling back to auto",
@@ -278,13 +285,13 @@ class AgentPlaybookMixin:
         candidates: list[PlaybookEntry] = []
         if effective_type:
             candidates = await sm.search_playbooks(
-                user_input[:200], limit=max_results, task_type=effective_type,
+                user_input[:200], limit=max_results, task_type=effective_type, scope=scope,
             )
 
         # Step 3: broaden if needed
         if len(candidates) < max_results:
             broader = await sm.search_playbooks(
-                user_input[:200], limit=max_results - len(candidates),
+                user_input[:200], limit=max_results - len(candidates), scope=scope,
             )
             seen = {c.id for c in candidates}
             for b in broader:
@@ -297,7 +304,7 @@ class AgentPlaybookMixin:
         # don't match keywords but the type is correct)
         if not candidates and effective_type:
             candidates = await sm.list_playbooks(
-                limit=max_results, task_type=effective_type,
+                limit=max_results, task_type=effective_type, scope=scope,
             )
 
         result = candidates[:max_results]
@@ -422,11 +429,13 @@ class AgentPlaybookMixin:
             self._set_runtime_status("Playbook usage declined by user")
             return ""
 
-        # Increment usage
+        # Increment usage (a member's use counts only on their own playbooks:
+        # use counts are shown to every reader).
         sm = get_session_manager()
         for entry in entries:
             try:
-                await sm.increment_playbook_usage(entry.id)
+                if self._counts_playbook_use(entry):
+                    await sm.increment_playbook_usage(entry.id)
             except Exception:
                 pass  # best-effort
 
@@ -465,12 +474,21 @@ class AgentPlaybookMixin:
         sm = get_session_manager()
         for entry in entries:
             try:
-                await sm.increment_playbook_usage(entry.id)
+                if self._counts_playbook_use(entry):
+                    await sm.increment_playbook_usage(entry.id)
             except Exception:
                 pass
 
         resolved_scripts = await self._playbook_scripts_for_prompt(entries)
         return format_playbook_context_note(entries, resolved_scripts=resolved_scripts)
+
+    def _counts_playbook_use(self, entry: PlaybookEntry) -> bool:
+        """Whether this instance's use of *entry* counts: the owner's always,
+        a member's only on their own playbook."""
+        from captain_claw import learning_scope
+
+        scope = learning_scope.scope_for(self)
+        return not learning_scope.is_member_scope(scope) or getattr(entry, "creator", "") == scope
 
     def _build_playbook_context_note_sync(
         self,

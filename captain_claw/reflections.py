@@ -55,6 +55,13 @@ class Reflection:
     summary: str = ""  # The self-improvement instructions
     topics_reviewed: list[str] = field(default_factory=list)
     token_usage: dict[str, int] = field(default_factory=dict)
+    # "owner" when built only from the owner's own conversations — the only
+    # kind a shared-agent member's prompt carries ("" = unknown: legacy,
+    # merged from an import).
+    source: str = ""
+
+
+OWNER_SOURCE = "owner"
 
 
 # ── Markdown serialization ────────────────────────────────────────────
@@ -79,6 +86,10 @@ def reflection_to_markdown(r: Reflection) -> str:
         for key, value in r.token_usage.items():
             lines.append(f"- {key}: {value}")
         lines.append("")
+    if r.source:
+        lines.append("## Source\n")
+        lines.append(r.source.strip())
+        lines.append("")
     return "\n".join(lines)
 
 
@@ -89,7 +100,7 @@ def markdown_to_reflection(text: str) -> Reflection:
     Any markdown headers inside the LLM-generated summary are preserved
     as content.
     """
-    _KNOWN_SECTIONS = {"timestamp", "summary", "topics reviewed", "token usage"}
+    _KNOWN_SECTIONS = {"timestamp", "summary", "topics reviewed", "token usage", "source"}
 
     sections: dict[str, str] = {}
     current_section: str | None = None
@@ -148,6 +159,7 @@ def markdown_to_reflection(text: str) -> Reflection:
         summary=summary,
         topics_reviewed=topics,
         token_usage=token_usage,
+        source=sections.get("source", "").strip().splitlines()[0].strip() if sections.get("source", "").strip() else "",
     )
 
 
@@ -161,6 +173,7 @@ def reflection_to_dict(r: Reflection) -> dict[str, Any]:
         "summary": r.summary,
         "topics_reviewed": list(r.topics_reviewed),
         "token_usage": dict(r.token_usage),
+        "source": r.source,
     }
 
 
@@ -400,6 +413,39 @@ def load_latest_reflection() -> Reflection | None:
     return _cached_reflection
 
 
+_cached_owner: tuple[tuple[str, float], Reflection | None] | None = None
+
+
+def load_latest_owner_reflection() -> Reflection | None:
+    """The newest reflection built only from the owner's own conversations
+    (``source == "owner"``) — what a shared-agent member's prompt may carry;
+    None when there is none."""
+    global _cached_owner
+
+    if not REFLECTIONS_DIR.is_dir():
+        return None
+    files = sorted(REFLECTIONS_DIR.glob("*.md"), reverse=True)
+    if not files:
+        return None
+    try:
+        key = (files[0].name, files[0].stat().st_mtime)
+    except OSError:
+        key = (files[0].name, 0.0)
+    if _cached_owner is not None and _cached_owner[0] == key:
+        return _cached_owner[1]
+    found: Reflection | None = None
+    for f in files[:50]:
+        try:
+            r = markdown_to_reflection(f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if r.source == OWNER_SOURCE and r.summary.strip():
+            found = r
+            break
+    _cached_owner = (key, found)
+    return found
+
+
 # ── Prompt block rendering ────────────────────────────────────────────
 
 
@@ -555,13 +601,28 @@ async def generate_reflection(agent: Agent) -> Reflection:
     Gathers recent context (session messages, memory, previous reflection)
     and produces self-improvement instructions.
     """
+    from captain_claw import learning_scope
     from captain_claw.config import get_config
     from captain_claw.llm import LLMResponse, Message
     from captain_claw.session import get_session_manager
 
-    # 1. Load previous reflection.
+    # A reflection is the owner's: built from the owner's own conversations
+    # only, never a shared-agent member's (their chats teach the agent things
+    # only they may read).
+    if learning_scope.creator_for(agent) != learning_scope.OWNER:
+        raise PermissionError("A reflection is built from the owner's own conversations only.")
+
+    # 1. Load previous reflection. One that may hold members' conversations
+    # (from before reflections were marked, on an agent that had members)
+    # isn't carried into the owner's new one.
     prev = load_latest_reflection()
-    previous_summary = prev.summary.strip() if prev else "No previous reflection."
+    carry = prev is not None
+    if prev is not None and prev.source != OWNER_SOURCE:
+        try:
+            carry = not await learning_scope.had_members()
+        except Exception:
+            carry = False
+    previous_summary = prev.summary.strip() if prev and carry else "No previous reflection."
 
     # 2. Gather recent session messages.
     recent_messages_text = ""
@@ -684,6 +745,7 @@ async def generate_reflection(agent: Agent) -> Reflection:
             "completion_tokens": usage.get("completion_tokens", 0),
             "total_tokens": usage.get("total_tokens", 0),
         },
+        source=OWNER_SOURCE,
     )
 
     save_reflection(reflection)
@@ -926,6 +988,13 @@ async def maybe_auto_reflect(agent: Agent) -> Reflection | None:
     if not _serving.job_allowed("reflection"):
         return None
     try:
+        # Never from a shared-agent member's conversation (nor one whose
+        # person can't be told): only the owner's own use shapes the
+        # reflection every prompt carries.
+        from captain_claw import learning_scope
+
+        if learning_scope.creator_for(agent) != learning_scope.OWNER:
+            return None
         # Check session has enough messages.
         if not agent.session or len(agent.session.messages) < AUTO_REFLECT_MIN_MESSAGES:
             return None

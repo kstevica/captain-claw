@@ -1360,12 +1360,17 @@ class AgentContextMixin:
     async def _refresh_insights_context_cache(self, query: str | None = None) -> None:
         """Pre-fetch insights for context injection. With a turn's *query* in
         ``relevant`` mode: the core most important insights plus those the
-        turn's words match; otherwise the top list by importance."""
+        turn's words match; otherwise the top list by importance. Only what
+        this instance's person reads (learning_scope): a shared-agent member
+        gets the owner's insights and their own, the owner none of members'."""
         cfg = get_config()
         if not cfg.insights.enabled or not cfg.insights.inject_in_context:
             return
         try:
+            from captain_claw import learning_scope
             from captain_claw.insights import get_insights_manager, get_session_insights_manager
+
+            scope = learning_scope.scope_for(self)
             if cfg.web.public_run == "computer" and self.session:
                 mgr = get_session_insights_manager(str(self.session.id))
             else:
@@ -1379,8 +1384,8 @@ class AgentContextMixin:
             async def fetch(m: Any) -> list[dict[str, Any]]:
                 if relevant:
                     return await m.relevant_for_context(
-                        query, limit=limit, core=cfg.insights.core_items_in_prompt)
-                return await m.get_for_context(limit=limit)
+                        query, limit=limit, core=cfg.insights.core_items_in_prompt, scope=scope)
+                return await m.get_for_context(limit=limit, scope=scope)
 
             mine = await fetch(mgr)
             template = get_template_insights_manager() if serving.active() else None
@@ -1528,7 +1533,15 @@ class AgentContextMixin:
         items = getattr(self, "_insights_context_cache", None)
         if not items:
             return ""
+        from captain_claw import learning_scope
         from captain_claw.insights import source_note
+
+        # A cache filled before this instance knew whose it is never shows
+        # anyone another person's insights.
+        scope = learning_scope.scope_for(self)
+        items = [i for i in items if learning_scope.visible(i.get("creator", ""), scope)]
+        if not items:
+            return ""
         lines = ["Persistent insights from memory:"]
         for i in items:
             imp = i.get("importance", 5)
@@ -1707,9 +1720,20 @@ class AgentContextMixin:
     # ── Nervous system context ───────────────────────────────────────
 
     async def _refresh_nervous_system_cache(self) -> None:
-        """Pre-fetch intuitions for context injection (tempo-adjusted)."""
+        """Pre-fetch intuitions for context injection (tempo-adjusted).
+
+        Never for a shared-agent member: an intuition is dreamed from the
+        owner's memory as a whole, so none is theirs to read."""
         cfg = get_config()
         if not cfg.nervous_system.enabled or not cfg.nervous_system.inject_in_context:
+            return
+        from captain_claw import learning_scope
+
+        if learning_scope.is_member_scope(learning_scope.scope_for(self)):
+            self._nervous_system_cache = []
+            self._nervous_system_stats = None
+            self._nervous_system_open_tensions = []
+            self._nervous_system_maturing = []
             return
         try:
             from captain_claw.nervous_system import get_nervous_system_manager, get_session_nervous_system_manager
@@ -1762,8 +1786,13 @@ class AgentContextMixin:
             self._nervous_system_maturing = []
 
     def _build_nervous_system_context_note(self, query: str = "") -> str:
-        """Build per-turn context note from relevant intuitions."""
+        """Build per-turn context note from relevant intuitions (never on a
+        shared-agent member's instance)."""
         if getattr(self, "_suppress_memory_context", False):
+            return ""
+        from captain_claw import learning_scope
+
+        if learning_scope.is_member_scope(learning_scope.scope_for(self)):
             return ""
         cfg = get_config()
         if not cfg.nervous_system.enabled or not cfg.nervous_system.inject_in_context:
@@ -1834,6 +1863,10 @@ class AgentContextMixin:
         """Build the {nervous_system_block} for the system prompt."""
         cfg = get_config()
         if not cfg.nervous_system.enabled:
+            return ""
+        from captain_claw import learning_scope
+
+        if learning_scope.is_member_scope(learning_scope.scope_for(self)):
             return ""
         items = getattr(self, "_nervous_system_cache", None)
         if not items:
@@ -3781,14 +3814,20 @@ class AgentContextMixin:
         except Exception:
             pass
 
-        # Self-reflection: latest self-improvement instructions.
+        # Self-reflection: latest self-improvement instructions. A shared-agent
+        # member gets only one built from the owner's own conversations.
         reflection_block = ""
         try:
+            from captain_claw import learning_scope
             from captain_claw.reflections import (
+                load_latest_owner_reflection,
                 load_latest_reflection,
                 reflection_to_prompt_block,
             )
-            reflection_block = reflection_to_prompt_block(load_latest_reflection())
+            if learning_scope.is_member_scope(learning_scope.scope_for(self)):
+                reflection_block = reflection_to_prompt_block(load_latest_owner_reflection())
+            else:
+                reflection_block = reflection_to_prompt_block(load_latest_reflection())
         except Exception:
             pass
 
@@ -4874,16 +4913,17 @@ class AgentContextMixin:
         nor spend pins). Recall follows ``conversation_topics.recall``: off |
         shadow | on — shadow records the decision in the context trace and
         sends nothing; pins ride whatever the mode. A shared-agent member
-        sees only topics they spoke in, with their own excerpts; the owner
-        sees the owner's excerpts. Hidden topics never ride. Nothing for a
+        sees the owner's topics and their own (learning_scope), with their
+        own excerpts only; the owner sees only the owner's own topics (never
+        one holding members' messages) with the owner's excerpts; an
+        unverified member sees nothing. Hidden topics never ride. Nothing for a
         public visitor, a BotPort dispatch or an Iskra body (the store is the
         owner's), and no recall on a turn that asked for no memory.
         """
         self._last_topic_recall = None
         try:
-            from captain_claw import topic_recall
+            from captain_claw import learning_scope, topic_recall
             from captain_claw.conversation_topics import get_topics_manager, topic_embedder
-            from captain_claw.speaker import principal_for
 
             cfg = get_config()
             tc = cfg.conversation_topics
@@ -4892,10 +4932,14 @@ class AgentContextMixin:
             if (cfg.web.public_run and not tc.allow_public) or getattr(self, "_public_scoped", False) \
                     or getattr(self, "_tenant_hidden", False) or _being_body():
                 return []
-            principal = principal_for(self)
-            if principal is not None and not principal.speaker_id:
+            scope = learning_scope.scope_for(self)
+            if scope == learning_scope.OWNER:
+                scope = learning_scope.OWNER_ONLY    # the owner's own topics only
+                speaker = None
+            elif learning_scope.is_member_creator(scope):
+                speaker = str(scope)
+            else:
                 return []                        # an unverified member
-            speaker = principal.speaker_id if principal is not None else None
             turn = getattr(self, "_turn_origin", None)
             if not (isinstance(turn, tuple) and turn[0] == "human"):
                 return []
@@ -4904,7 +4948,7 @@ class AgentContextMixin:
             notes: list[tuple[str, str]] = []
             pinned = topic_recall.active_pins(self.session)[-topic_recall.pins_shown(budget):]
             for topic_id in pinned:
-                topic = mgr.get_topic(topic_id, max_excerpts=6, speaker=speaker or "")
+                topic = mgr.get_topic(topic_id, max_excerpts=6, speaker=speaker or "", scope=scope)
                 if topic and not topic.get("hidden"):
                     notes.append(("pinned_topic", topic_recall.render_card(
                         topic, pinned=True, budget_tokens=budget, own_excerpts=bool(speaker))))
@@ -4921,7 +4965,7 @@ class AgentContextMixin:
                 mgr, text,
                 embedder=topic_embedder(self, local_only=True),
                 live_ids=live_ids,
-                speaker=speaker,
+                scope=scope,
                 min_cosine=float(tc.recall_min_cosine),
                 agree_min_cosine=float(tc.recall_agree_min_cosine),
                 cosine_margin=float(tc.recall_cosine_margin),
@@ -4935,7 +4979,8 @@ class AgentContextMixin:
                      reason=decision["reason"],
                      terms=decision["terms"] if speaker is None else len(decision["terms"]))
             if decision["topic"] and mode == "on":
-                topic = mgr.get_topic(decision["topic"], max_excerpts=3, speaker=speaker or "")
+                topic = mgr.get_topic(decision["topic"], max_excerpts=3, speaker=speaker or "",
+                                      scope=scope)
                 if topic:
                     notes.insert(0, ("topic_recall", topic_recall.render_card(
                         topic, budget_tokens=budget, own_excerpts=bool(speaker))))

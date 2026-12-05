@@ -852,10 +852,19 @@ _ATTR_RUNNING = "_nervous_dream_running"
 
 
 async def dream(agent: Agent, *, source_trigger: str = "dream") -> list[dict[str, Any]]:
-    """Core dreaming function — synthesize connections across all memory layers."""
+    """Core dreaming function — synthesize connections across all memory layers.
+
+    The owner's only: never on a shared-agent member's conversation, and it
+    samples none of members' insights or sessions (what the agent learns
+    from a member is theirs alone)."""
+    from captain_claw import learning_scope
     from captain_claw.llm import LLMResponse, Message
     from captain_claw.reflections import load_latest_reflection
     from captain_claw.session import get_session_manager
+
+    if learning_scope.creator_for(agent) != learning_scope.OWNER:
+        setattr(agent, _ATTR_RUNNING, False)
+        return []
 
     cfg = get_config()
 
@@ -888,7 +897,7 @@ async def dream(agent: Agent, *, source_trigger: str = "dream") -> list[dict[str
     try:
         from captain_claw.insights import get_insights_manager
         ins_mgr = get_insights_manager()
-        insights = await ins_mgr.get_for_context(limit=10)
+        insights = await ins_mgr.get_for_context(limit=10, scope=learning_scope.OWNER)
         if insights:
             lines = [f"- [{i['category']}] (imp:{i.get('importance', 5)}) {i['content']}" for i in insights]
             insights_text = "\n".join(lines)
@@ -1153,10 +1162,15 @@ async def dream(agent: Agent, *, source_trigger: str = "dream") -> list[dict[str
 async def maybe_dream(
     agent: Agent,
 ) -> list[dict[str, Any]] | None:
-    """Conditionally trigger a dream cycle.  Non-blocking-safe."""
+    """Conditionally trigger a dream cycle.  Non-blocking-safe. Never on a
+    shared-agent member's conversation."""
     try:
         cfg = get_config()
         if not cfg.nervous_system.enabled or not cfg.nervous_system.auto_dream:
+            return None
+        from captain_claw import learning_scope
+
+        if learning_scope.creator_for(agent) != learning_scope.OWNER:
             return None
 
         # Public mode guard.
@@ -1219,6 +1233,10 @@ async def maybe_idle_dream(
     try:
         cfg = get_config()
         if not cfg.nervous_system.enabled or not cfg.nervous_system.idle_dream_enabled:
+            return None
+        from captain_claw import learning_scope
+
+        if learning_scope.creator_for(agent) != learning_scope.OWNER:
             return None
 
         # Public mode guard.

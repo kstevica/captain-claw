@@ -94,12 +94,14 @@ async def speaker_ws_session(
     ws._is_admin = False  # type: ignore[attr-defined]
 
     try:
-        # 5. Welcome — the member's own session only.
+        # 5. Welcome — the member's own session only; the playbooks this
+        # member reads (the owner's and their own, learning_scope).
+        from captain_claw import learning_scope
         from captain_claw.session import get_session_manager
 
         sm = get_session_manager()
         try:
-            pb_entries = await sm.list_playbooks(limit=100)
+            pb_entries = await sm.list_playbooks(limit=100, scope=learning_scope.scope_for(agent))
         except Exception:
             pb_entries = []
         playbook_list = [
@@ -326,23 +328,35 @@ async def _speaker_btw(server: WebServer, ws: Any, data: dict) -> None:
 
 
 async def _speaker_set_playbook(server: WebServer, ws: Any, data: dict) -> None:
-    """Playbook override for THIS member's instance; reported to them only."""
+    """Playbook override for THIS member's instance; reported to them only.
+    Only a playbook this member reads (the owner's or their own) is set —
+    another member's reads as not found and leaves the mode on Auto."""
     playbook_id = str(data.get("playbook_id", "")).strip()
     agent = await server.resolve_agent(ws)
+    pb = None
+    if playbook_id and playbook_id != "__none__":
+        from captain_claw import learning_scope
+        from captain_claw.session import get_session_manager
+
+        try:
+            pb = await get_session_manager().load_playbook(
+                playbook_id, scope=learning_scope.scope_for(agent))
+        except Exception:
+            pb = None
+    missing = bool(playbook_id) and playbook_id != "__none__" and pb is None
+    if missing:
+        playbook_id = ""
     agent._playbook_override = playbook_id or None
-    if not playbook_id:
+    if missing:
+        agent._playbook_override_name = "Auto"
+        msg_text = "Playbook not found. Playbook mode is **Auto**."
+    elif not playbook_id:
         agent._playbook_override_name = "Auto"
         msg_text = "Playbook mode set to **Auto**. The system will automatically select relevant playbooks."
     elif playbook_id == "__none__":
         agent._playbook_override_name = "None"
         msg_text = "Playbook mode set to **None**. No playbook guidance will be injected."
     else:
-        from captain_claw.session import get_session_manager
-
-        try:
-            pb = await get_session_manager().load_playbook(playbook_id)
-        except Exception:
-            pb = None
         label = pb.name if pb else playbook_id
         agent._playbook_override_name = label
         msg_text = f"Playbook override set to **{label}**. This playbook will be used for all tasks."

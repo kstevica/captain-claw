@@ -44,11 +44,11 @@ async def list_insights(server: WebServer, request: web.Request) -> web.Response
     limit = min(int(request.query.get("limit", "50")), 200)
 
     if query:
-        items = await mgr.search(query, category=category, limit=limit)
+        items = await mgr.search(query, category=category, limit=limit, scope=None)
     else:
-        items = await mgr.list_recent(limit=limit, category=category)
+        items = await mgr.list_recent(limit=limit, category=category, scope=None)
 
-    total = await mgr.count()
+    total = await mgr.count(scope=None)
 
     return web.json_response(
         {"items": items, "total": total},
@@ -60,7 +60,7 @@ async def get_insight(server: WebServer, request: web.Request) -> web.Response:
     """GET /api/insights/{id} — get a single insight."""
     mgr = _resolve_manager(request)
     insight_id = request.match_info["id"]
-    item = await mgr.get(insight_id)
+    item = await mgr.get(insight_id, scope=None)
     if not item:
         return web.json_response({"error": "Not found"}, status=404)
     return web.json_response(item, dumps=_JSON_DUMPS)
@@ -90,7 +90,7 @@ async def create_insight(server: WebServer, request: web.Request) -> web.Respons
         source_section=body.get("source_section") or None,
     )
     if insight_id:
-        item = await mgr.get(insight_id)
+        item = await mgr.get(insight_id, scope=None)
         return web.json_response(item, status=201, dumps=_JSON_DUMPS)
     return web.json_response({"message": "Deduped — similar insight exists"}, status=200)
 
@@ -107,7 +107,7 @@ async def update_insight(server: WebServer, request: web.Request) -> web.Respons
     ok = await mgr.update(insight_id, **body)
     if not ok:
         return web.json_response({"error": "Not found or no changes"}, status=404)
-    item = await mgr.get(insight_id)
+    item = await mgr.get(insight_id, scope=None)
     return web.json_response(item, dumps=_JSON_DUMPS)
 
 

@@ -773,11 +773,17 @@ async def on_insights_stored(
     agent: "Agent",
     stored: list[dict[str, Any]],
 ) -> None:
-    """Called after insight extraction — check for approaching deadlines."""
+    """Called after insight extraction — check for approaching deadlines.
+    Only for the owner's own insights: a sister session is the owner's work,
+    never started from what a shared-agent member's chat taught the agent."""
     cfg = get_config()
     if not cfg.sister_session.enabled or not cfg.sister_session.auto_trigger_deadlines:
         return
     if not agent.session:
+        return
+    from captain_claw import learning_scope
+
+    if learning_scope.creator_for(agent) != learning_scope.OWNER:
         return
 
     session_id = str(agent.session.id)
@@ -959,9 +965,12 @@ async def _build_investigation_prompt(
     # Related insights
     insights_text = "(No insights available)"
     try:
+        from captain_claw import learning_scope
         from captain_claw.insights import get_insights_manager
         mgr = get_insights_manager()
-        items = await mgr.search(task.get("trigger_reason", "")[:60], limit=5)
+        # The owner's work: none of members' insights.
+        items = await mgr.search(task.get("trigger_reason", "")[:60], limit=5,
+                                 scope=learning_scope.OWNER)
         if items:
             ins_lines = [f"- [{i.get('category', 'fact')}] {i['content']}" for i in items]
             insights_text = "\n".join(ins_lines)
