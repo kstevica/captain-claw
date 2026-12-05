@@ -176,7 +176,9 @@ AGENT_TABLES = [
      "created_by": _creator("owner")},
     {"name": "mine", "columns": [], "row_count": 0, "created_at": "", "updated_at": "",
      "created_by": _creator("member", MEMBER, "Mia")},
-    {"name": "legacy", "columns": [], "row_count": 0, "created_at": "", "updated_at": ""},
+    {"name": "legacy", "columns": [], "row_count": 0, "created_at": "", "updated_at": "",
+     "created_by": _creator("owner")},
+    {"name": "unstamped", "columns": [], "row_count": 0, "created_at": "", "updated_at": ""},
 ]
 
 AGENT_ROWS = {
@@ -187,6 +189,7 @@ AGENT_ROWS = {
         {"_id": 2, "name": "b", "_created_by": "", "_created_by_name": "",
          "_creator": _creator("owner")},
         {"_id": 3, "name": "c", "_creator": _creator("member", MEMBER, "Mia")},
+        {"_id": 4, "name": "d"},
     ],
     "total": 3, "offset": 0, "limit": 500,
 }
@@ -417,6 +420,15 @@ class TestPureHelpers:
         # A deleted user's snapshot is used per item even with a shared cache.
         assert await sw.creator_display_name(db, GONE, "Zed", cache) == "Zed (former member)"
         assert await sw.creator_display_name(db, GONE, "Zoe", cache) == "Zoe (former member)"
+
+    def test_member_may_see(self):
+        assert sw.member_may_see(MEMBER, _creator("owner"))
+        assert sw.member_may_see(MEMBER, _creator("member", MEMBER, "Mia"))
+        assert not sw.member_may_see(MEMBER, _creator("member", M2, "old"))
+        assert not sw.member_may_see(MEMBER, _creator("member", "", ""))
+        assert not sw.member_may_see("", _creator("member", "", ""))
+        for bad in (None, "owner", {}, {"kind": "me"}, {"kind": "group", "user_id": MEMBER}):
+            assert not sw.member_may_see(MEMBER, bad), bad
 
     def test_rate_limit(self, monkeypatch):
         now = [1000.0]
@@ -947,17 +959,16 @@ class TestDatastore:
         async with _client() as c:
             r = await _hit(c, "tables")
         assert r.status_code == 200
+        # Another member's table and an unstamped one never reach a member,
+        # even from an agent that lists them.
         assert r.json() == [
-            {"name": "people", "columns": [{"name": "name", "type": "text", "position": 0}],
-             "row_count": 3, "created_at": "2026-10-01T00:00:00Z",
-             "updated_at": "2026-10-02T00:00:00Z",
-             "created_by": {"kind": "member", "name": "Max Member"}},
             {"name": "mine", "columns": [], "row_count": 0, "created_at": "", "updated_at": "",
              "created_by": {"kind": "me", "name": ""}},
             {"name": "legacy", "columns": [], "row_count": 0, "created_at": "", "updated_at": "",
              "created_by": {"kind": "owner", "name": "Olga Owner"}},
         ]
         assert "u-member" not in r.text and "@" not in r.text
+        assert "Max Member" not in r.text and "people" not in r.text
 
     async def test_rows(self, wdeck, agent):
         async with _client() as c:
@@ -968,12 +979,12 @@ class TestDatastore:
         assert r.json() == {
             "columns": ["_id", "name"],
             "rows": [
-                {"_id": 1, "name": "a", "_creator": {"kind": "member", "name": "Max Member"}},
                 {"_id": 2, "name": "b", "_creator": {"kind": "owner", "name": "Olga Owner"}},
                 {"_id": 3, "name": "c", "_creator": {"kind": "me", "name": ""}},
             ],
             "total": 3, "offset": 0, "limit": 500}
         assert "u-member" not in r.text and "_created_by" not in r.text
+        assert "Max Member" not in r.text and '"d"' not in r.text
         (q,) = agent.requests
         assert q["path"] == "/api/speaker/datastore/tables/people/rows" == q["payload"]["p"]
         assert {k: q["params"][k] for k in ("limit", "offset", "order_by", "order_dir")} == {

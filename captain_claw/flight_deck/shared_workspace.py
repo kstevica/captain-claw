@@ -380,6 +380,18 @@ async def _owner_display(db, rec, cache: dict) -> str:
     return cache[_OWNER_KEY]
 
 
+def member_may_see(uid: str, creator: object) -> bool:
+    """Whether a member may see an item the agent stamped with ``creator``:
+    the owner's, or their own. Another member's — and anything malformed or
+    unstamped — stays hidden (the agent filters too; this is the second lock)."""
+    if not isinstance(creator, dict):
+        return False
+    kind = creator.get("kind")
+    if kind == "owner":
+        return True
+    return kind == "member" and bool(uid) and str(creator.get("user_id") or "") == uid
+
+
 async def member_creator(db, uid: str, rec, creator: object, cache: dict) -> dict:
     """The agent's ``Creator`` as a member sees it (``MemberCreator``): "me",
     the owner by name, or another member by their current name — never a user
