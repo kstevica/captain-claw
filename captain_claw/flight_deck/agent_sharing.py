@@ -435,14 +435,25 @@ def speaker_ack_for(header_value: str) -> str:
     return hashlib.sha256(header_value.encode("ascii")).hexdigest()[:16]
 
 
+# The speaker's kind, signed with the rest: a member has none (the field is
+# left out, so an assertion for a member reads exactly as before); a public
+# agent's guest (a visitor with an access code) is "public". An agent that
+# doesn't know the field still fails closed: Flight Deck refuses a guest's
+# account-bound calls (speaker_grants.GUEST_GRANT_PATHS) whatever it asks.
+SPEAKER_KIND_PUBLIC = "public"
+
+
 def speaker_payload(*, speaker_id: str, name: str, owner: str, owner_name: str, ref: str,
-                    lane: str, conn: str, now: int | None = None) -> dict:
+                    lane: str, conn: str, now: int | None = None, kind: str = "") -> dict:
     iat = int(time.time()) if now is None else int(now)
-    return {
+    payload = {
         "v": 1, "sub": speaker_id, "name": name, "owner": owner, "owner_name": owner_name,
         "ref": ref, "lane": lane, "conn": conn, "iat": iat, "exp": iat + ASSERTION_TTL_S,
         "nonce": secrets.token_hex(8),
     }
+    if kind == SPEAKER_KIND_PUBLIC:
+        payload["kind"] = SPEAKER_KIND_PUBLIC
+    return payload
 
 
 # ── Live member sockets ───────────────────────────────────────────────────

@@ -1248,6 +1248,8 @@ class TestVisitorSocket:
             assert p is not None
             assert (p["sub"], p["name"], p["owner"], p["ref"], p["lane"]) == (
                 guest, "Ana", ADMIN, REF, "A")
+            # Signed with the rest: the agent drops everything account-bound.
+            assert p["kind"] == "public"
             assert welcome["speaker"]["name"] == "Ana"
             s.send_json({"type": "chat", "content": "hello"})
             frames = pws.agent.wait_frames(2)

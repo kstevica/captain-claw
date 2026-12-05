@@ -432,7 +432,8 @@ async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRec
     owner_name = await tenant_profile.owner_name(db, rec.owner)
     header = sharing.sign_speaker_assertion(rec.web_auth, sharing.speaker_payload(
         speaker_id=sub, name=display, owner=rec.owner, owner_name=owner_name,
-        ref=ref, lane=lane, conn=conn_id))
+        ref=ref, lane=lane, conn=conn_id,
+        kind=sharing.SPEAKER_KIND_PUBLIC if conn.public else ""))
     expected_ack = sharing.speaker_ack_for(header)
     url = f"ws://localhost:{int(rec.port)}/ws?token={quote(rec.web_auth, safe='')}"
 

@@ -1006,3 +1006,53 @@ def test_member_fetch_limits_are_the_agreed_values():
     assert wf.MEMBER_FETCH_MAX_BYTES == 8 * 1024 * 1024
     assert wf.MEMBER_FETCH_DEADLINE_S == 45.0
 
+
+
+# ── Public agents: a visitor (kind "public") has nothing account-bound ──
+
+VISITOR = Principal("u-guest", "Alex", "Olga", "A", "process:helper:0123456789abcdef", kind="public")
+VISITOR_DOCKER = Principal("u-guest", "Alex", "Olga", "A", "docker:helper:0123456789abcdef", kind="public")
+ACCOUNT_TOOLS = ["google_mail", "google_drive", "google_calendar", "typesense", "vfs",
+                 "custom_tools", "anonymize"]
+
+
+def test_a_visitors_tools_are_their_own_files_tables_and_questions():
+    got = speaker.allowed_tools(VISITOR)
+    assert got == speaker.PUBLIC_TOOL_ALLOWLIST
+    assert got.isdisjoint(ACCOUNT_TOOLS)
+    assert {"read", "write", "edit", "glob", "grep", "datastore", "ask_user",
+            "web_search", "web_fetch", "insights"} <= got
+    assert got < SPEAKER_TOOL_ALLOWLIST_MAX
+    # Without saved/ files (docker) a visitor has what an A1 member has.
+    assert speaker.allowed_tools(VISITOR_DOCKER) == SPEAKER_TOOL_ALLOWLIST
+
+
+@pytest.mark.parametrize("signal", ["contextvar", "agent"])
+@pytest.mark.parametrize("name", ACCOUNT_TOOLS)
+async def test_account_tools_are_refused_for_a_visitor(name, signal):
+    reg, tools = _registry(ACCOUNT_TOOLS + sorted(SPEAKER_TOOL_ALLOWLIST))
+    with pytest.raises(ToolBlockedError):
+        await _call(reg, name, signal, principal=VISITOR, grant=GRANT)
+    assert tools[name].calls == []
+
+
+def test_a_visitor_gets_the_public_mode_note():
+    assert speaker.speaker_mode_note(VISITOR) == speaker.PUBLIC_MODE_NOTE
+    assert speaker.speaker_mode_note(VISITOR_DOCKER) == speaker.PUBLIC_MODE_NOTE_CHAT
+    assert speaker.speaker_mode_note(PRINCIPAL) == speaker.SPEAKER_MODE_NOTE_FULL
+    note = speaker.PUBLIC_MODE_NOTE
+    assert "public page" in note and "cannot use Google, deep memory, folders" in note
+
+
+def test_a_visitor_has_no_vfs_folders():
+    tok = speaker.bind(VISITOR)
+    try:
+        with pytest.raises(PermissionError, match="visitors of a public page"):
+            speaker.vfs_member_segment()
+    finally:
+        speaker.reset(tok)
+    tok = speaker.bind(PRINCIPAL)
+    try:
+        assert speaker.vfs_member_segment() == "u-member"
+    finally:
+        speaker.reset(tok)
