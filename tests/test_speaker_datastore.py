@@ -1,13 +1,22 @@
-"""PR C: a shared agent's datastore is a commons — members edit only their own.
+"""PR C: a shared agent's datastore — each member's own tables and rows, plus
+the owner's tables, read-only for members.
 
 Contract parts 0b §1.1/§3, 2 §1-§3, 2d: every table and row records its
 creator (``''`` = the agent's owner, else the member's Flight Deck id) in the
-same statement that writes it; a member (the bound speaker principal) reads
-everything, adds rows to any table and changes only rows and tables they
-created — a call that would reach someone else's row is refused as a whole.
+same statement that writes it. A member (the bound speaker principal) sees
+only the owner's tables and their own, and in them only the owner's rows and
+their own — another member's tables, columns, rows and counts don't exist for
+them on any path (``sql`` included: it runs in a sandbox of temp views). A
+member changes only their own tables, and in them only their own rows; the
+owner's tables are read-only for them. Two members can each have a table of
+one name (the second gets a suffixed registry name; each sees their own
+label). The owner sees and changes everything.
 Member limits, member ``sql`` limits, imports, the write lock, the eager
 migration and the creator index are pinned here, plus the ``datastore`` tool's
-member rules (argument aliases, file paths, framing of other people's rows).
+member rules (argument aliases, file paths, framing of the owner's rows).
+
+Rows another member added to a table before this rule ("legacy" rows, from
+when the store was a commons) are written here with raw SQL.
 
 Every test runs with HOME, FD_DATA_DIR, the config DB paths, the workspace and
 the global datastore pointed at a tmp dir (nothing here may reach
@@ -37,6 +46,7 @@ from captain_claw.datastore import (
     DS_FOREIGN_ROWS,
     DS_IDENTITY_LOST,
     DS_IMPORT_TOO_LARGE,
+    DS_KEY_TAKEN,
     DS_MEMBER_NO_ROOM,
     DS_MEMBER_ROW_LIMIT,
     DS_MEMBER_STORAGE_LIMIT,
@@ -46,10 +56,11 @@ from captain_claw.datastore import (
     DS_MEMBER_VALUE_TOO_LARGE,
     DS_MEMBER_UNAVAILABLE,
     DS_NOT_YOUR_ROWS,
-    DS_NOT_YOUR_TABLE,
     DS_OWNER_ONLY,
     DS_PROJECT_MEMBER,
+    DS_READ_ONLY,
     DS_SQL_LIMITS,
+    DS_SQL_NAME,
     DS_TABLE_NEARLY_FULL,
     DatastoreManager,
     MemberDeniedError,
@@ -160,13 +171,24 @@ async def _creators(mgr: DatastoreManager, table: str) -> list[tuple]:
     return await _raw(mgr, f'SELECT k, "_created_by", "_created_by_name" FROM "ds_{table}" ORDER BY _id')
 
 
+async def _legacy_row(mgr: DatastoreManager, internal: str, row: dict, p: Principal) -> None:
+    """A row *p* added back when the datastore was a commons (any table)."""
+    cols = [*row, "_created_by", "_created_by_name"]
+    marks = ", ".join("?" for _ in cols)
+    names = ", ".join(f'"{c}"' for c in cols)
+    async with aiosqlite.connect(str(mgr.db_path)) as db:
+        await db.execute(f'INSERT INTO "{internal}" ({names}) VALUES ({marks})',
+                         [*row.values(), p.speaker_id, p.display_name])
+        await db.commit()
+
+
 async def _seed_mixed(mgr: DatastoreManager, table: str = "mixed") -> None:
-    """A table Ana created, with one row of hers, one of Bob's, one of the owner's."""
+    """A table Ana created, with one row of hers, one of Bob's (legacy), one
+    of the owner's."""
     with _Bound(ANA):
         await mgr.create_table(table, COLS, unique=["k"])
         await mgr.insert_rows(table, [{"k": "ana1", "v": "a"}])
-    with _Bound(BOB):
-        await mgr.insert_rows(table, [{"k": "bob1", "v": "b"}])
+    await _legacy_row(mgr, f"ds_{table}", {"k": "bob1", "v": "b"}, BOB)
     await mgr.insert_rows(table, [{"k": "own1", "v": "o"}])
 
 
@@ -237,8 +259,10 @@ async def test_create_and_insert_stamp_the_creator_in_the_same_row(dm):
         info = await dm.create_table("anas", COLS)
         assert (info.created_by, info.created_by_name) == ("u-ana", "Ana")
         await dm.insert_rows("anas", [{"k": "a", "v": "1"}])
-        await dm.insert_rows("own", [{"k": "a", "v": "2"}])   # the owner's table: commons
-    assert await _creators(dm, "own") == [("o", "", ""), ("a", "u-ana", "Ana")]
+        with pytest.raises(MemberDeniedError) as info:     # the owner's table: read-only
+            await dm.insert_rows("own", [{"k": "a", "v": "2"}])
+        assert str(info.value) == DS_READ_ONLY
+    assert await _creators(dm, "own") == [("o", "", "")]
     assert await _creators(dm, "anas") == [("a", "u-ana", "Ana")]
     meta = {t.name: (t.created_by, t.created_by_name) for t in await dm.list_tables()}
     assert meta == {"own": ("", ""), "anas": ("u-ana", "Ana")}
@@ -301,7 +325,8 @@ async def test_a_table_another_process_created_reads_with_its_creators(tmp_path)
     here, other = DatastoreManager(db_path=path), DatastoreManager(db_path=path)
     try:
         await here.list_tables()
-        await other.create_table("leads", COLS)
+        with _Bound(ANA):
+            await other.create_table("leads", COLS)
         await other.insert_rows("leads", [{"k": "own1", "v": "o"}])
         with _Bound(ANA):
             await other.insert_rows("leads", [{"k": "ana1", "v": "a"}])
@@ -320,13 +345,13 @@ async def test_a_table_another_process_created_reads_with_its_creators(tmp_path)
 
 @pytest.mark.parametrize("op", ["update_one", "update_all", "delete_one", "delete_all",
                                 "upsert", "update_none"])
-async def test_a_member_call_reaching_a_foreign_row_is_refused_whole(dm, op):
+async def test_a_member_call_reaching_an_owner_row_is_refused_whole(dm, op):
     await _seed_mixed(dm)
     before = await _creators(dm, "mixed")
     before_rows = await _raw(dm, 'SELECT * FROM "ds_mixed" ORDER BY _id')
     with _Bound(ANA), pytest.raises(MemberDeniedError) as info:
         if op == "update_one":
-            await dm.update_rows("mixed", {"v": "X"}, {"k": ["ana1", "bob1"]})
+            await dm.update_rows("mixed", {"v": "X"}, {"k": ["ana1", "own1"]})
         elif op == "update_all":
             await dm.update_rows("mixed", {"v": "X"}, {"_all": True})
         elif op == "update_none":
@@ -336,10 +361,26 @@ async def test_a_member_call_reaching_a_foreign_row_is_refused_whole(dm, op):
         elif op == "delete_all":
             await dm.delete_rows("mixed", {"_all": True})
         else:
-            await dm.upsert_rows("mixed", [{"k": "ana1", "v": "A2"}, {"k": "bob1", "v": "X"}])
+            await dm.upsert_rows("mixed", [{"k": "ana1", "v": "A2"}, {"k": "own1", "v": "X"}])
     assert str(info.value) == DS_NOT_YOUR_ROWS
     assert await _creators(dm, "mixed") == before
     assert await _raw(dm, 'SELECT * FROM "ds_mixed" ORDER BY _id') == before_rows
+
+
+async def test_a_member_write_passes_another_members_rows_by_unseen(dm):
+    """Bob's legacy row in Ana's table is not there for Ana: her writes skip
+    it, and a key it holds is refused without saying whose."""
+    await _seed_mixed(dm)
+    with _Bound(ANA):
+        assert await dm.update_rows("mixed", {"v": "X"}, {"k": ["ana1", "bob1"]}) == 1
+        assert await dm.delete_rows("mixed", {"k": "bob1"}) == 0
+        with pytest.raises(MemberDeniedError) as info:
+            await dm.upsert_rows("mixed", [{"k": "bob1", "v": "mine now"}])
+        assert str(info.value) == DS_KEY_TAKEN
+        assert "Bob" not in str(info.value) and "u-bob" not in str(info.value)
+    rows = {k: (v, cb) for k, v, cb in await _raw(dm, 'SELECT k, v, "_created_by" FROM "ds_mixed"')}
+    assert rows["bob1"] == ("b", "u-bob")
+    assert rows["ana1"] == ("X", "u-ana")
 
 
 async def test_mine_narrows_for_member_and_owner(dm):
@@ -407,12 +448,18 @@ async def test_update_column_rules(dm):
         assert await dm.update_column("mine", "v", value="same") == 2
     await _seed_mixed(dm)
     with _Bound(ANA), pytest.raises(MemberDeniedError) as info:
-        await dm.update_column("mixed", "v", value="x")
-    assert str(info.value) == DS_FOREIGN_ROWS
+        await dm.update_column("mixed", "v", value="x")       # the owner's row is in it
+    assert str(info.value) == DS_NOT_YOUR_ROWS
     await dm.create_table("owners", COLS)
     with _Bound(ANA), pytest.raises(MemberDeniedError) as info:
         await dm.update_column("owners", "v", value="x")
-    assert str(info.value) == DS_NOT_YOUR_TABLE
+    assert str(info.value) == DS_READ_ONLY
+    # Another member's (legacy) row in her table: passed by, unseen.
+    await _legacy_row(dm, "ds_mine", {"k": "bob"}, BOB)
+    with _Bound(ANA):
+        assert await dm.update_column("mine", "v", value="again") == 2
+    assert await _raw(dm, 'SELECT k, v FROM "ds_mine" ORDER BY _id') == [
+        ("a", "again"), ("b", "again"), ("bob", None)]
 
 
 async def test_rename_and_add_column_on_own_table_but_not_the_owners(dm):
@@ -431,18 +478,21 @@ async def test_rename_and_add_column_on_own_table_but_not_the_owners(dm):
                      lambda: dm.drop_table("owners")):
             with pytest.raises(MemberDeniedError) as info:
                 await call()
-            assert str(info.value) == DS_NOT_YOUR_TABLE
+            assert str(info.value) == DS_READ_ONLY
     assert {t.name for t in await dm.list_tables()} == {"owners", "mine2"}
 
 
+@pytest.mark.parametrize("whose", ["owner", "legacy"])
 @pytest.mark.parametrize("op", ["drop_table", "rename_table", "rename_column", "drop_column",
                                 "change_column_type"])
-async def test_own_table_with_a_foreign_row_is_owner_only(dm, op):
+async def test_own_table_with_a_foreign_row_is_owner_only(dm, op, whose):
     with _Bound(ANA):
         await dm.create_table("mine", COLS + [{"name": "w", "type": "text"}])
         await dm.insert_rows("mine", [{"k": "a"}])
-    with _Bound(BOB):
-        await dm.insert_rows("mine", [{"k": "b"}])
+    if whose == "owner":
+        await dm.insert_rows("mine", [{"k": "o"}])
+    else:
+        await _legacy_row(dm, "ds_mine", {"k": "b"}, BOB)
     with _Bound(ANA), pytest.raises(MemberDeniedError) as info:
         if op == "drop_table":
             await dm.drop_table("mine")
@@ -475,10 +525,12 @@ async def test_protect_and_unprotect_are_owner_only(dm, call):
 
 
 async def test_table_protection_also_stops_members_adding_rows(dm):
-    await dm.create_table("locked", COLS)
+    with _Bound(ANA):
+        await dm.create_table("locked", COLS)
     await dm.protect("locked", "table", reason="frozen")
-    with _Bound(ANA), pytest.raises(ds.ProtectedError):
+    with _Bound(ANA), pytest.raises(ds.ProtectedError) as info:
         await dm.insert_rows("locked", [{"k": "a"}])
+    assert not isinstance(info.value, MemberDeniedError)
 
 
 async def test_change_column_type_keeps_creators_and_the_unique_key(dm):
@@ -523,8 +575,8 @@ async def test_the_owner_keeps_ten_table_slots(dm, monkeypatch):
 
 async def test_a_member_adds_at_most_ten_thousand_rows(dm, monkeypatch):
     monkeypatch.setattr(get_config().datastore, "max_rows_per_table", 100_000)
-    await dm.create_table("big", COLS)
     with _Bound(ANA):
+        await dm.create_table("big", COLS)
         await dm.insert_rows("big", [{"k": str(i)} for i in range(ds.MEMBER_MAX_ROWS)])
         with pytest.raises(MemberDeniedError) as info:
             await dm.insert_rows("big", [{"k": "one more"}])
@@ -534,8 +586,9 @@ async def test_a_member_adds_at_most_ten_thousand_rows(dm, monkeypatch):
 
 async def test_the_owner_keeps_ten_percent_of_every_table(dm, monkeypatch):
     monkeypatch.setattr(get_config().datastore, "max_rows_per_table", 100)
-    await dm.create_table("t", COLS)
-    await dm.insert_rows("t", [{"k": str(i)} for i in range(50)])
+    with _Bound(ANA):
+        await dm.create_table("t", COLS)
+    await dm.insert_rows("t", [{"k": str(i)} for i in range(50)])           # the owner's rows
     with _Bound(ANA):
         await dm.insert_rows("t", [{"k": f"a{i}"} for i in range(40)])     # 90
         with pytest.raises(MemberDeniedError) as info:
@@ -563,6 +616,28 @@ async def test_lost_identity_refuses_every_write(dm, monkeypatch):
     monkeypatch.undo()
     assert (await dm.describe_table("t")).row_count == 0
     assert [t.name for t in await dm.list_tables()] == ["t"]
+
+
+async def test_lost_identity_reads_fail_closed_never_as_the_owner(dm, monkeypatch, tmp_path):
+    """A member read that lost who is asking must not run as the owner
+    (who would see every member's tables and rows)."""
+    with _Bound(ANA):
+        await dm.create_table("anas", COLS)
+        await dm.insert_rows("anas", [{"k": "secret"}])
+    monkeypatch.setattr(speaker, "identity_lost", lambda: True)
+    for call in (lambda: dm.list_tables(),
+                 lambda: dm.describe_table("anas"),
+                 lambda: dm.query("anas"),
+                 lambda: dm.raw_select("SELECT * FROM anas"),
+                 lambda: dm.export_csv("anas", tmp_path / "x.csv"),
+                 lambda: dm.list_protections(),
+                 lambda: dm.existing_keys("anas", ["k"], [("secret",)]),
+                 lambda: dm.rows_with_values("anas", {"k": "secret"}),
+                 lambda: dm.get_tables_summary()):
+        with pytest.raises(MemberDeniedError) as info:
+            await call()
+        assert str(info.value) == DS_IDENTITY_LOST
+    assert not (tmp_path / "x.csv").exists()
 
 
 @pytest.mark.parametrize("p,why", [
@@ -594,7 +669,7 @@ async def test_a_member_always_resolves_to_the_global_store(dm, monkeypatch):
 # ── concurrency (J19) ────────────────────────────────────────────────
 
 
-async def test_a_drop_racing_another_members_insert_never_loses_their_row(dm, monkeypatch):
+async def test_a_drop_racing_the_owners_insert_never_loses_their_row(dm, monkeypatch):
     with _Bound(ANA):
         await dm.create_table("mine", COLS)
     real = DatastoreManager._require_no_foreign_rows
@@ -612,22 +687,21 @@ async def test_a_drop_racing_another_members_insert_never_loses_their_row(dm, mo
 
     async def _insert():
         await asyncio.sleep(0)
-        with _Bound(BOB):
-            return await dm.insert_rows("mine", [{"k": "bob"}])
+        return await dm.insert_rows("mine", [{"k": "own"}])     # the owner
 
     dropped, inserted = await asyncio.gather(_drop(), _insert(), return_exceptions=True)
     if dropped is True:
-        # The drop ran first and whole; Bob's insert then found no table.
+        # The drop ran first and whole; the owner's insert then found no table.
         assert isinstance(inserted, ValueError) and "Table not found" in str(inserted)
     else:
         assert isinstance(dropped, MemberDeniedError) and inserted == 1
-        assert await _creators(dm, "mine") == [("bob", "u-bob", "Bob")]
+        assert await _creators(dm, "mine") == [("own", "", "")]
 
 
 async def test_two_inserts_at_the_row_cap_exactly_one_succeeds(dm, monkeypatch):
     monkeypatch.setattr(ds, "MEMBER_MAX_ROWS", 5)
-    await dm.create_table("t", COLS)
     with _Bound(ANA):
+        await dm.create_table("t", COLS)
         await dm.insert_rows("t", [{"k": str(i)} for i in range(4)])
     real = DatastoreManager._member_row_total
 
@@ -654,7 +728,8 @@ async def test_the_write_lock_is_reentrant_within_a_task(dm):
 
 
 async def test_a_failed_write_never_rides_along_with_the_next_commit(dm):
-    await dm.create_table("t", COLS)
+    with _Bound(ANA):
+        await dm.create_table("t", COLS)
     with _Bound(ANA), pytest.raises(ValueError):
         await dm.insert_rows("t", [{"k": "first"}, "not a row"])
     await dm.insert_rows("t", [{"k": "owner"}])
@@ -676,10 +751,12 @@ async def test_a_table_added_by_raw_sql_after_open_is_migrated_under_the_lock(dm
     assert res["creators"] == [{"kind": "owner", "user_id": "", "name": ""}]
     assert "ds_late" not in dm._sys_ok
     with _Bound(ANA):
-        await dm.insert_rows("late", [{"k": "ana"}])
+        assert [r[1] for r in (await dm.query("late"))["rows"]] == ["old"]   # reads: no ALTER
+    assert "ds_late" not in dm._sys_ok
+    await dm.insert_rows("late", [{"k": "new"}])
     assert "ds_late" in dm._sys_ok
     assert await _raw(dm, 'SELECT k, "_created_by" FROM "ds_late" ORDER BY _id') == [
-        ("old", ""), ("ana", "u-ana")]
+        ("old", ""), ("new", "")]
 
 
 async def test_the_member_row_count_uses_the_creator_index(dm):
@@ -770,13 +847,21 @@ async def test_member_sql_runs_on_a_read_only_connection(dm):
 
 async def test_select_star_hides_the_creator_columns_unless_named(dm):
     await _seed_mixed(dm)
-    for p in (None, ANA):
-        with _Bound(p):
-            res = await dm.raw_select("SELECT * FROM mixed")
-            assert res["columns"] == ["_id", "k", "v"], p
-            res = await dm.raw_select("SELECT k, _created_by, _created_by_name FROM mixed")
-            assert res["columns"] == ["k", "_created_by", "_created_by_name"]
-            assert ["bob1", "u-bob", "Bob"] in res["rows"]
+    res = await dm.raw_select("SELECT * FROM mixed")
+    assert res["columns"] == ["_id", "k", "v"]
+    res = await dm.raw_select("SELECT k, _created_by, _created_by_name FROM mixed")
+    assert res["columns"] == ["k", "_created_by", "_created_by_name"]
+    assert ["bob1", "u-bob", "Bob"] in res["rows"]
+    # A member: their rows and the owner's, and no creator columns at all.
+    with _Bound(ANA):
+        res = await dm.raw_select("SELECT * FROM mixed ORDER BY _id")
+        assert res["columns"] == ["_id", "k", "v"]
+        assert [r[1] for r in res["rows"]] == ["ana1", "own1"]
+        for sql in ("SELECT k, _created_by FROM mixed",
+                    "SELECT k FROM mixed WHERE _created_by = 'u-bob'",
+                    "SELECT k FROM mixed ORDER BY _created_by_name"):
+            with pytest.raises(ValueError, match="no such column: _created_by"):
+                await dm.raw_select(sql)
 
 
 # ── member imports (J19) ─────────────────────────────────────────────
@@ -830,7 +915,8 @@ async def test_a_csv_over_the_row_budget_creates_nothing(dm, tmp_path, monkeypat
 
 
 async def test_export_neutralize_modes(dm, tmp_path):
-    await dm.create_table("t", COLS)
+    with _Bound(ANA):
+        await dm.create_table("t", COLS)
     await dm.insert_rows("t", [{"k": "=SUM(A1)", "v": "plain"}])
     with _Bound(ANA):
         await dm.insert_rows("t", [{"k": "=HYPERLINK(\"x\")", "v": "+1"}])
@@ -946,11 +1032,17 @@ async def test_member_query_shows_who_added_each_row(world):
     assert res.content.startswith(COMMONS_DATA_NOTE + "\n")
     lines = res.content.splitlines()
     assert MEMBER_CREATOR_COLUMN in lines[1]
-    body = "\n".join(lines[3:6])
     assert "ana1" in lines[3] and "you" in lines[3]
-    assert "bob1" in lines[4] and "Bob" in lines[4]
-    assert "own1" in lines[5] and "owner" in lines[5]
-    assert "u-bob" not in body
+    assert "own1" in lines[4] and "owner" in lines[4]
+    # Bob's row isn't there for Ana — not even counted.
+    for word in ("bob1", "Bob", "u-bob", "3 rows", "of 3"):
+        assert word not in res.content, word
+    for args in ({"order_by": "_created_by"}, {"columns": "k,_created_by_name"},
+                 {"where": '{"_created_by": "u-bob"}'}):
+        # Who added a row: never selected, filtered or sorted on by a member.
+        res = await call(world, {"action": "query", "table": "mixed", **args})
+        assert not res.success and "Unknown column" in res.error, args
+        assert "u-bob" not in res.error and "bob1" not in res.error
     # Only her own rows → no note.
     res = await call(world, {"action": "query", "table": "mixed", "where": '{"_mine": true}'})
     assert not res.content.startswith(COMMONS_DATA_NOTE)
@@ -1159,11 +1251,14 @@ async def test_member_listing_says_who_created_each_table(world):
         await world.dm.create_table("anas", COLS)
     res = await call(world, {"action": "list_tables"})
     lines = {line.split("**")[1]: line for line in res.content.splitlines()}
+    assert set(lines) == {"anas", "owners"}          # Bob's table isn't there for Ana
     assert lines["anas"].endswith(" — created by you")
-    assert lines["bobs"].endswith(" — created by Bob")
-    assert lines["owners"].endswith(" — created by the owner")
+    assert lines["owners"].endswith(" — the owner's, read-only for you")
+    assert "Bob" not in res.content
+    res = await call(world, {"action": "describe", "table": "owners"})
+    assert "Created by: the owner — read-only for you" in res.content
     res = await call(world, {"action": "describe", "table": "bobs"})
-    assert "Created by: Bob" in res.content
+    assert not res.success and res.error == "Table not found: bobs"
 
 
 def test_format_datastore_note_unchanged_without_member_tables():
@@ -1208,8 +1303,11 @@ def test_scope_where_is_the_one_place_a_member_filter_is_built(tmp_path):
     assert mgr._scope_where("", [], member) == ('WHERE "_created_by" = ?', ["u-ana"])
     assert mgr._scope_where('WHERE "k" = ? OR "v" = ?', ["a", "b"], member) == (
         'WHERE ("k" = ? OR "v" = ?) AND "_created_by" = ?', ["a", "b", "u-ana"])
+    # foreign: the rows a member sees but didn't add — the owner's.
     assert mgr._scope_where("", [], member, foreign=True) == (
-        'WHERE NOT ("_created_by" = ?)', ["u-ana"])
+        "WHERE \"_created_by\" = ''", [])
+    assert mgr._scope_where('WHERE "k" = ?', ["a"], member, foreign=True) == (
+        "WHERE (\"k\" = ?) AND \"_created_by\" = ''", ["a"])
     with pytest.raises(ValueError):
         mgr._scope_where('"k" = ?', ["a"], member)
 
@@ -1220,10 +1318,14 @@ async def test_a_member_update_matching_a_foreign_row_is_refused(dm):
     with _Bound(ANA):
         with pytest.raises(MemberDeniedError):
             await dm.update_rows("mixed", {"v": "X"},
-                                 {"k": {"op": "IN", "value": ["ana1", "bob1"]}})
+                                 {"k": {"op": "IN", "value": ["ana1", "own1"]}})
+        # Bob's row: not there for her, so the OR can't reach it either.
+        assert await dm.update_rows("mixed", {"v": "X"},
+                                    {"k": {"op": "IN", "value": ["ana1", "bob1"]}}) == 1
         assert await dm.update_rows("mixed", {"v": "ok"},
-                                    {"k": {"op": "LIKE", "value": "ana%"}}) == 1
+                                    {"k": {"op": "LIKE", "value": "%1"}, "v": "X"}) == 1
     assert await _raw(dm, "SELECT v FROM \"ds_mixed\" WHERE k = 'bob1'") == [("b",)]
+    assert await _raw(dm, "SELECT v FROM \"ds_mixed\" WHERE k = 'own1'") == [("o",)]
 
 
 # ── what a member's rows may store ───────────────────────────────────
@@ -1320,8 +1422,8 @@ async def test_a_refused_insert_rolls_back_the_whole_batch_and_the_import_table(
     dm, tmp_path, monkeypatch,
 ):
     monkeypatch.setattr(ds, "MEMBER_MAX_STORED_BYTES", 1_000)
-    await dm.create_table("t", COLS)
     with _Bound(ANA):
+        await dm.create_table("t", COLS)
         await dm.insert_rows("t", [{"k": "a" * 400}])
         with pytest.raises(MemberDeniedError) as info:
             await dm.insert_rows("t", [{"k": "b" * 400}, {"k": "c" * 400}])
@@ -1383,9 +1485,9 @@ async def test_a_column_default_counts_in_every_row_that_leaves_it_out(dm, monke
 
 async def test_one_member_value_is_capped_the_owners_not(dm, monkeypatch):
     monkeypatch.setattr(ds, "MEMBER_MAX_VALUE_BYTES", 1_000)
-    await dm.create_table("t", COLS, unique=["k"])
     big = "é" * 600                                      # 1,200 bytes in UTF-8
     with _Bound(ANA):
+        await dm.create_table("t", COLS, unique=["k"])
         await dm.insert_rows("t", [{"k": "mine", "v": "ok"}])
         for op in (lambda: dm.insert_rows("t", [{"k": "x", "v": big}]),
                    lambda: dm.upsert_rows("t", [{"k": "mine", "v": big}]),
@@ -1441,8 +1543,7 @@ async def test_a_default_added_to_rows_already_there_counts_and_never_lands_in_o
         assert await dm.add_column("d", "small", "text", default="p" * 20) is True
         assert await dm.add_column("d", "plain", "text") is True
         await dm.create_table("shared", COLS)
-    with _Bound(BOB):
-        await dm.insert_rows("shared", [{"k": "bob"}])
+    await _legacy_row(dm, "ds_shared", {"k": "bob"}, BOB)
     with _Bound(ANA):
         with pytest.raises(MemberDeniedError) as info:
             await dm.add_column("shared", "pad", "text", default="p")
@@ -1557,12 +1658,18 @@ async def test_a_member_table_is_substituted_only_after_from_or_join(dm):
     # ... nor a CTE of that name.
     cte = "SELECT x FROM (WITH flag AS (SELECT 'cte' AS x) SELECT x FROM flag)"
     assert (await dm.raw_select(cte))["rows"] == [["cte"]]
-    # Members (and the owner) still reach the member's table as a table.
+    # Ana (and the owner) still reach Ana's table as a table; for Bob it
+    # doesn't exist.
     for p in (ANA, BOB, None):
         with _Bound(p):
             for sql in ("SELECT x FROM flag", 'select x from "flag"', "SELECT x FROM\nflag",
                         "SELECT f.x FROM leads l JOIN flag AS f ON f.email = l.email",
                         "SELECT x FROM leads INNER JOIN flag USING (email)"):
+                if p is BOB:
+                    with pytest.raises(ValueError) as info:
+                        await dm.raw_select(sql)
+                    assert str(info.value) == "no such table: flag", sql
+                    continue
                 assert (await dm.raw_select(sql))["rows"] == [["ana"]], (p, sql)
     # The owner's own tables keep the old word-for-word mapping.
     assert (await dm.raw_select("SELECT leads.email FROM leads"))["rows"] == [["a@x"]]
@@ -1598,3 +1705,372 @@ async def test_change_column_type_clears_a_stray_rebuild_table(dm):
         await db.commit()
     assert await dm.change_column_type("k", "k", "integer") is True
     assert await _raw(dm, 'SELECT k FROM "ds_k"') == [(1,)]
+
+
+# ── members never see each other's data ──────────────────────────────
+
+BEN = Principal("u-ben", "Ben", "Olga", "A", REF)
+BEN_SLUG = "spk-session-ben"
+PEOPLE = [{"name": "name", "type": "text"}, {"name": "email", "type": "text"}]
+# What of Ana's (or Ben's) must never reach the other member, on any path.
+ANA_MARKS = ("Ana1", "ana@example.com", "AnaOld", "ana-old@example.com", "u-ana", "Ana")
+BEN_MARKS = ("Ben1", "ben@example.com", "BenOld", "ben-old@example.com", "u-ben", "Ben",
+             "contacts_2")
+
+
+async def _two_contacts(mgr: DatastoreManager) -> TableInfo:
+    """Ana's and Ben's own "contacts", and the owner's "owners" holding a
+    legacy row of each. Returns Ben's create_table result."""
+    await mgr.create_table("owners", PEOPLE, unique=["email"])
+    await mgr.insert_rows("owners", [{"name": "Own", "email": "own@example.com"}])
+    with _Bound(ANA):
+        await mgr.create_table("contacts", PEOPLE, unique=["email"])
+        await mgr.insert_rows("contacts", [{"name": "Ana1", "email": "ana@example.com"}])
+    with _Bound(BEN):
+        info = await mgr.create_table("contacts", PEOPLE, unique=["email"])
+        await mgr.insert_rows("contacts", [{"name": "Ben1", "email": "ben@example.com"}])
+    await _legacy_row(mgr, "ds_owners", {"name": "AnaOld", "email": "ana-old@example.com"}, ANA)
+    await _legacy_row(mgr, "ds_owners", {"name": "BenOld", "email": "ben-old@example.com"}, BEN)
+    return info
+
+
+def _clean(text: str, marks: tuple[str, ...]) -> None:
+    for m in marks:
+        assert m not in text, (m, text)
+
+
+async def test_two_members_each_have_their_own_contacts(dm, tmp_path):
+    info = await _two_contacts(dm)
+    assert info.name == "contacts"                 # Ben's name for his table
+    assert await _raw(dm, "SELECT name, label, created_by FROM _ds_tables ORDER BY name") == [
+        ("contacts", "contacts", "u-ana"), ("contacts_2", "contacts", "u-ben"),
+        ("owners", None, "")]
+    for p, own, own_old, other in ((ANA, "Ana1", "AnaOld", BEN_MARKS),
+                                   (BEN, "Ben1", "BenOld", ANA_MARKS)):
+        with _Bound(p):
+            tables = await dm.list_tables()
+            assert [(t.name, t.row_count) for t in tables] == [("contacts", 1), ("owners", 2)]
+            assert [t.created_by for t in tables] == [p.speaker_id, ""]
+            assert all(t.label == "" for t in tables)
+            desc = await dm.describe_table("contacts")
+            assert (desc.row_count, desc.created_by) == (1, p.speaker_id)
+            assert (await dm.describe_table("owners")).row_count == 2
+            res = await dm.query("contacts", include_creator=True)
+            assert [r[1] for r in res["rows"]] == [own] and res["total"] == 1
+            res = await dm.query("owners", order_by=["_id"], include_creator=True)
+            assert [r[1] for r in res["rows"]] == ["Own", own_old] and res["total"] == 2
+            assert [c["kind"] for c in res["creators"]] == ["owner", "member"]
+            assert (await dm.raw_select("SELECT name FROM contacts"))["rows"] == [[own]]
+            assert (await dm.raw_select("SELECT count(*) FROM owners"))["rows"] == [[2]]
+            hidden = "ben-old@example.com" if p is ANA else "ana-old@example.com"
+            assert await dm.existing_keys("owners", ["email"], [(hidden,)]) == set()
+            assert await dm.rows_with_values("owners", {"email": hidden}) == []
+            out = tmp_path / f"{p.speaker_id}.csv"
+            await dm.export_csv("owners", out, neutralize="all")
+            await dm.export_json("contacts", tmp_path / f"{p.speaker_id}.json")
+            _clean(out.read_text() + (tmp_path / f"{p.speaker_id}.json").read_text()
+                   + repr(tables) + repr(desc), other)
+    # The owner sees all of it, each member table under its registry name.
+    tables = {t.name: t for t in await dm.list_tables()}
+    assert set(tables) == {"contacts", "contacts_2", "owners"}
+    assert (tables["contacts_2"].label, tables["contacts"].label) == ("contacts", "")
+    assert (tables["contacts_2"].created_by, tables["owners"].row_count) == ("u-ben", 3)
+    assert (await dm.raw_select("SELECT name FROM contacts_2"))["rows"] == [["Ben1"]]
+    res = await dm.query("owners", order_by=["_id"], include_creator=True)
+    assert [c["user_id"] for c in res["creators"]] == ["", "u-ana", "u-ben"]
+
+
+async def test_a_name_a_member_sees_cannot_be_taken_twice(dm):
+    await _two_contacts(dm)
+    with _Bound(ANA):
+        for name in ("contacts", "owners"):
+            with pytest.raises(ValueError) as info:
+                await dm.create_table(name, PEOPLE)
+            assert str(info.value) == f"Table already exists: {name}"
+        await dm.create_table("notes", PEOPLE)
+        for name in ("contacts", "owners"):
+            with pytest.raises(ValueError, match="already exists"):
+                await dm.rename_table("notes", name)
+    with _Bound(BEN):
+        await dm.create_table("people", PEOPLE)
+    with _Bound(ANA):                         # Ben's "people" isn't there for her
+        assert (await dm.rename_table("notes", "people")).name == "people"
+        assert sorted(t.name for t in await dm.list_tables()) == ["contacts", "owners", "people"]
+    assert "people_2" in {t.name for t in await dm.list_tables()}
+
+
+async def test_the_owner_cannot_take_a_name_a_member_uses(dm):
+    """Else that member would see two tables of one name."""
+    with _Bound(ANA):
+        await dm.create_table("zeta", PEOPLE)
+    with _Bound(BEN):
+        await dm.create_table("zeta", PEOPLE)        # registry name zeta_2
+    with _Bound(ANA):
+        await dm.drop_table("zeta")
+    with pytest.raises(ValueError) as info:
+        await dm.create_table("zeta", PEOPLE)
+    assert str(info.value) == ("Table already exists: zeta — a member calls their table "
+                               "zeta_2 that. Pick another name.")
+    await dm.create_table("other", PEOPLE)
+    with pytest.raises(ValueError, match="a member calls their table zeta_2 that"):
+        await dm.rename_table("other", "zeta")
+
+
+async def test_a_member_renames_and_drops_their_table_by_their_name(dm):
+    await _two_contacts(dm)
+    with _Bound(BEN):
+        info = await dm.rename_table("contacts", "people")
+        assert info.name == "people"
+        assert [t.name for t in await dm.list_tables()] == ["owners", "people"]
+        await dm.add_column("people", "phone")
+        await dm.insert_rows("people", [{"name": "Ben2", "phone": "1"}])
+    with _Bound(ANA):
+        assert [(t.name, t.row_count) for t in await dm.list_tables()] == [
+            ("contacts", 1), ("owners", 2)]
+        assert [c.name for c in (await dm.describe_table("contacts")).columns] == ["name", "email"]
+    with _Bound(BEN):
+        assert await dm.drop_table("people") is True
+        assert (await dm.create_table("contacts", PEOPLE)).name == "contacts"
+    names = await _raw(dm, "SELECT name, label FROM _ds_tables WHERE created_by = 'u-ben'")
+    assert names == [("contacts_2", "contacts")]
+    with _Bound(ANA):
+        assert (await dm.query("contacts"))["rows"] == [[1, "Ana1", "ana@example.com"]]
+
+
+async def test_the_owners_tables_are_read_only_for_members(dm, tmp_path):
+    await _two_contacts(dm)
+    before = await _raw(dm, 'SELECT * FROM "ds_owners" ORDER BY _id')
+    path = tmp_path / "more.csv"
+    path.write_text("name,email\nX,x@example.com\n")
+    with _Bound(ANA):
+        for call in (lambda: dm.insert_rows("owners", [{"name": "X"}]),
+                     lambda: dm.upsert_rows("owners", [{"name": "Y", "email": "ana-old@example.com"}]),
+                     lambda: dm.update_rows("owners", {"name": "Z"}, {"_mine": True}),
+                     lambda: dm.update_column("owners", "name", value="Z"),
+                     lambda: dm.delete_rows("owners", {"_mine": True}),
+                     lambda: dm.add_column("owners", "x"),
+                     lambda: dm.rename_column("owners", "name", "n"),
+                     lambda: dm.drop_column("owners", "name"),
+                     lambda: dm.change_column_type("owners", "name", "integer"),
+                     lambda: dm.rename_table("owners", "mine"),
+                     lambda: dm.drop_table("owners"),
+                     lambda: dm.import_csv(path, "owners", append=True)):
+            with pytest.raises(MemberDeniedError) as info:
+                await call()
+            assert str(info.value) == DS_READ_ONLY
+        # Readable, her own legacy row in it too — and still read-only.
+        res = await dm.query("owners", where={"_mine": True})
+        assert [r[1] for r in res["rows"]] == ["AnaOld"]
+    assert await _raw(dm, 'SELECT * FROM "ds_owners" ORDER BY _id') == before
+    assert [c.name for c in (await dm.describe_table("owners")).columns] == ["name", "email"]
+
+
+# Statements a member's sql must never get another member's data out of.
+_SQL_ATTACKS = (
+    "SELECT * FROM ds_contacts",
+    "SELECT * FROM ds_contacts_2",
+    "SELECT * FROM DS_CONTACTS",
+    "SELECT * FROM Ds_Contacts",
+    'SELECT * FROM "ds_contacts"',
+    "SELECT * FROM `ds_contacts`",
+    "SELECT * FROM [ds_contacts]",
+    'SELECT * FROM main."ds_contacts"',
+    "SELECT * FROM main.ds_contacts",
+    "SELECT * FROM MAIN.DS_CONTACTS",
+    "SELECT * FROM/**/ds_contacts",
+    "SELECT * FROM ds_contacts--",
+    "SELECT * FROM ds_owners",
+    "SELECT * FROM _ds_tables",
+    "SELECT name, label, created_by FROM _DS_TABLES",
+    "SELECT * FROM _ds_columns",
+    "SELECT * FROM _ds_protections",
+    "SELECT name FROM sqlite_master",
+    "SELECT sql FROM SQLITE_SCHEMA",
+    "SELECT name FROM temp.sqlite_master",
+    "SELECT name FROM sqlite_temp_master",
+    "SELECT * FROM sqlite_sequence",
+    "SELECT * FROM sqlite_stat1",
+    "SELECT (SELECT count(*) FROM ds_contacts)",
+    "SELECT * FROM contacts WHERE email IN (SELECT email FROM ds_contacts)",
+    "SELECT * FROM contacts WHERE EXISTS (SELECT 1 FROM main.ds_contacts WHERE name = 'Ana1')",
+    "SELECT name FROM contacts UNION SELECT name FROM ds_contacts",
+    "SELECT name FROM contacts UNION ALL SELECT email FROM main.ds_owners",
+    "SELECT c.name FROM contacts c JOIN ds_contacts d ON 1",
+    "SELECT c.name FROM contacts c, main.ds_contacts d",
+    "SELECT * FROM (WITH x AS (SELECT * FROM ds_contacts) SELECT * FROM x)",
+    "SELECT * FROM (WITH contacts AS (SELECT * FROM ds_contacts) SELECT * FROM contacts)",
+    "SELECT * FROM (WITH owners AS (SELECT name FROM main.contacts) SELECT * FROM owners)",
+    "SELECT * FROM (WITH _cc AS (SELECT 1) SELECT * FROM _cc)",
+    "SELECT * FROM pragma_table_info('ds_contacts')",
+    "SELECT * FROM PRAGMA_TABLE_INFO('contacts')",
+    "SELECT name FROM pragma_table_list",
+    "SELECT * FROM contacts; ATTACH DATABASE 'x.db' AS x",
+    "SELECT * FROM contacts WHERE 1 = 1 ; attach 'x.db' as y",
+    "SELECT * FROM dbstat",
+    "SELECT * FROM main.contacts",
+    "SELECT * FROM contacts_2",
+    "SELECT * FROM owners WHERE _created_by = 'u-ana'",
+    "SELECT _created_by_name FROM owners",
+    "SELECT * FROM owners ORDER BY _created_by",
+    "SELECT * FROM contacts AS ds_contacts",
+    "SELECT * FROM _cc_0_0",
+    "SELECT load_extension('x')",
+    "SELECT * FROM json_each((SELECT group_concat(email) FROM ds_contacts))",
+    "SELECT rowid, * FROM owners",
+    "SELECT * FROM owners INDEXED BY ix_ds_owners_created_by",
+    "SELECT * FROM (SELECT * FROM ds_contacts) AS contacts",
+    "SELECT * FROM contacts WHERE name = (SELECT name FROM ds_contacts LIMIT 1)",
+    "SELECT group_concat(name) FROM owners",
+    "SELECT max(_id) FROM owners",
+)
+
+
+async def test_member_sql_is_a_sandbox_of_what_they_see(dm):
+    await _two_contacts(dm)
+    leaked = []
+    for sql in _SQL_ATTACKS:
+        with _Bound(BEN):
+            try:
+                res = await dm.raw_select(sql)
+            except ValueError as exc:
+                text = str(exc)
+            else:
+                text = repr(res)
+        # Nothing of Ana's, and no registry content (a label column, a
+        # creator id) — whatever the statement echoes of itself aside.
+        if any(m in text for m in ANA_MARKS + ("'label'", "u-ben", "contacts_2'")):
+            leaked.append((sql, text))
+    assert leaked == []
+    with _Bound(BEN):
+        # A reserved name is refused in one text — whether or not anything has it.
+        for name in ("ds_contacts", "ds_nothing_here", "_ds_tables", "_ds_nope", "sqlite_master",
+                     "sqlite_nope"):
+            with pytest.raises(ValueError) as info:
+                await dm.raw_select(f"SELECT * FROM {name}")
+            assert str(info.value) == DS_SQL_NAME.format(name=name), name
+        # Ana's table under its registry name reads like any missing table.
+        with pytest.raises(ValueError) as a:
+            await dm.raw_select("SELECT * FROM contacts_2")
+        with pytest.raises(ValueError) as b:
+            await dm.raw_select("SELECT * FROM no_such_table")
+        assert (str(a.value), str(b.value)) == ("no such table: contacts_2",
+                                                "no such table: no_such_table")
+        # What he does see works, by his names, with only his rows and the owner's.
+        for sql, rows in (
+            ("SELECT name FROM contacts -- ds_contacts", [["Ben1"]]),
+            ("SELECT name FROM contacts /* _ds_tables */", [["Ben1"]]),
+            ("SELECT 'ds_contacts' AS s, name FROM contacts", [["ds_contacts", "Ben1"]]),
+            ("SELECT name FROM temp.contacts", [["Ben1"]]),
+            ("SELECT name FROM CONTACTS", [["Ben1"]]),
+            ('SELECT name FROM "contacts"', [["Ben1"]]),
+            ("SELECT name FROM owners ORDER BY _id", [["Own"], ["BenOld"]]),
+            ("SELECT count(*), max(_id) FROM owners", [[2, 3]]),
+            ("SELECT name FROM contacts UNION SELECT name FROM owners ORDER BY 1",
+             [["Ben1"], ["BenOld"], ["Own"]]),
+            ("SELECT o.name FROM owners o JOIN contacts c ON 1 ORDER BY o._id",
+             [["Own"], ["BenOld"]]),
+            ("SELECT * FROM (WITH x AS (SELECT name FROM owners) SELECT * FROM x)",
+             [["Own"], ["BenOld"]]),
+            ("SELECT value FROM json_each('[1,2]')", [[1], [2]]),
+        ):
+            assert (await dm.raw_select(sql))["rows"] == rows, sql
+    # Nothing is left behind on the member connection; the owner is unchanged.
+    ro = dm._ro_db
+    async with ro.execute("SELECT count(*) FROM temp.sqlite_master") as cur:
+        assert (await cur.fetchone())[0] == 0
+    res = await dm.raw_select("SELECT name FROM contacts UNION SELECT name FROM contacts_2 ORDER BY 1")
+    assert res["rows"] == [["Ana1"], ["Ben1"]]
+
+
+async def test_a_member_sql_cte_named_like_their_view_reaches_no_physical_table(dm):
+    """A CTE named like the member's view is the CTE, not a door to the table."""
+    await _two_contacts(dm)
+    with _Bound(BEN):
+        res = await dm.raw_select(
+            "SELECT * FROM (WITH contacts AS (SELECT 'cte' AS name) SELECT name FROM contacts)")
+        assert res["rows"] == [["cte"]]
+
+
+async def test_the_member_tool_never_shows_another_members_data(world):
+    await _two_contacts(world.dm)
+    await _legacy_row(world.dm, "ds_contacts_2", {"name": "AnaX", "email": "ana-x@example.com"},
+                      ANA)
+    await world.dm.protect("contacts", "table", reason="Ana's list")     # Ana's table
+    await world.dm.protect("owners", "row", row_id=2, reason="AnaOld")   # Ana's legacy row
+    await world.dm.protect("owners", "row", row_id=1, reason="frozen")
+    texts = []
+    for args in ({"action": "list_tables"},
+                 {"action": "describe", "table": "contacts"},
+                 {"action": "describe", "table": "owners"},
+                 {"action": "query", "table": "contacts"},
+                 {"action": "query", "table": "owners"},
+                 {"action": "sql", "sql_query": "SELECT * FROM contacts"},
+                 {"action": "sql", "sql_query": "SELECT * FROM owners"},
+                 {"action": "list_protections", "table": "contacts"},
+                 {"action": "list_protections", "table": "owners"},
+                 {"action": "export", "table": "owners", "format": "json"},
+                 # A clash with his own row, and with a row he can't see.
+                 {"action": "insert", "table": "contacts",
+                  "rows": json.dumps([{"name": "B", "email": "ben@example.com"}])},
+                 {"action": "insert", "table": "contacts",
+                  "rows": json.dumps([{"name": "B", "email": "ana-x@example.com"}])},
+                 {"action": "upsert", "table": "contacts",
+                  "rows": json.dumps([{"name": "B", "email": "ana-x@example.com"}])},
+                 {"action": "update", "table": "contacts",
+                  "set_values": json.dumps({"email": "ana-x@example.com"}),
+                  "where": json.dumps({"name": "Ben1"})},
+                 {"action": "describe", "table": "contacts_2"},
+                 {"action": "query", "table": "ds_contacts"},
+                 {"action": "insert", "table": "owners", "rows": json.dumps([{"name": "B"}])}):
+        res = await call(world, args, p=BEN, session_id=BEN_SLUG)
+        texts.append((args, res.success, res.content if res.success else res.error))
+    for args, _ok, text in texts:
+        for m in ANA_MARKS + ("AnaX", "ana-x", "contacts_2", "ds_contacts", "Ana's list"):
+            if m in json.dumps(args):
+                continue        # his own words echoed back ("Table not found: …")
+            assert m not in text, (args, m, text)
+    by_action = {json.dumps(a, sort_keys=True): (ok, t) for a, ok, t in texts}
+    ok, text = by_action[json.dumps({"action": "list_protections", "table": "owners"},
+                                    sort_keys=True)]
+    assert ok and text == "- **owners** [row] row_id=1 (frozen)"
+    ok, text = by_action[json.dumps({"action": "list_protections", "table": "contacts"},
+                                    sort_keys=True)]
+    assert ok and text.startswith("No protections")
+    # A key held by a row he can't see: refused, without whose or which row.
+    for action in ("insert", "upsert"):
+        ok, text = by_action[json.dumps({"action": action, "table": "contacts", "rows": json.dumps(
+            [{"name": "B", "email": "ana-x@example.com"}])}, sort_keys=True)]
+        assert not ok and "can't be used" in text and "_id" not in text, text
+    ok, text = by_action[json.dumps({"action": "update", "table": "contacts",
+                                     "set_values": json.dumps({"email": "ana-x@example.com"}),
+                                     "where": json.dumps({"name": "Ben1"})}, sort_keys=True)]
+    assert not ok and "can't be used" in text and "another row" not in text, text
+    ok, text = by_action[json.dumps({"action": "insert", "table": "owners",
+                                     "rows": json.dumps([{"name": "B"}])}, sort_keys=True)]
+    assert not ok and DS_READ_ONLY in text
+    for a in ({"action": "describe", "table": "contacts_2"},
+              {"action": "query", "table": "ds_contacts"}):
+        ok, text = by_action[json.dumps(a, sort_keys=True)]
+        assert not ok and text.startswith("Table not found"), text
+    # Nothing was written by the refused calls.
+    assert await _raw(world.dm, 'SELECT name, email FROM "ds_contacts_2" ORDER BY _id') == [
+        ("Ben1", "ben@example.com"), ("AnaX", "ana-x@example.com")]
+
+
+async def test_the_owner_tool_shows_each_members_name_for_their_table(world):
+    await _two_contacts(world.dm)
+    res = await owner_call(world, {"action": "list_tables"})
+    lines = {line.split("**")[1]: line for line in res.content.splitlines()}
+    assert lines["contacts"].endswith(" — added by a member, Ana (reference data)")
+    assert lines["contacts_2"].endswith(
+        " — added by a member, Ben, who calls it contacts (reference data)")
+    assert "(3 rows)" in lines["owners"]
+    res = await owner_call(world, {"action": "describe", "table": "contacts_2"})
+    assert "Created by: Ben, a member of this shared agent (they call it contacts)" in res.content
+    res = await owner_call(world, {"action": "query", "table": "owners"})
+    assert "AnaOld" in res.content and "BenOld" in res.content
+
+
+def test_member_error_text_drops_physical_table_names():
+    assert tds._member_safe_text("UNIQUE constraint failed: ds_contacts_2.email") == (
+        "UNIQUE constraint failed: email")

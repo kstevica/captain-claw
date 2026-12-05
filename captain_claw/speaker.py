@@ -30,9 +30,10 @@ the speaker context while member work is live (:func:`identity_lost`) — a
 member call is refused locally, never sent as the owner.
 
 PR C: on a process agent a member reads and changes only their own files in
-``saved/`` (``saved_attribution``; the owner reads all of it), and the
-datastore is a commons — a member reads all of it and changes only the tables
-and rows they created (``DatastoreManager``).
+``saved/`` (``saved_attribution``; the owner reads all of it). In the
+datastore a member sees their own tables and rows plus the owner's tables,
+which are read-only for them; another member's tables and rows don't exist for
+them (``DatastoreManager``).
 Flight Deck reaches a member's panel through ``/api/speaker/*`` with an HTTP
 assertion (:func:`verify_http_assertion`, ``aud="http"``) bound to one request.
 """
@@ -88,8 +89,8 @@ SPEAKER_DEEP_MEMORY_TOOLS = frozenset({"typesense"})
 SPEAKER_FILE_TOOLS = frozenset({"read", "write", "edit", "glob", "grep", "vfs",
                                 "pdf_extract", "docx_extract", "xlsx_extract", "pptx_extract",
                                 "docx", "xlsx", "pptx"})
-# PR C: the agent's datastore is a commons (members add rows anywhere, change
-# only their own). Not a file tool: it needs no roots unless it names a file.
+# PR C: the agent's datastore — a member's own tables and rows, plus the
+# owner's tables read-only. Not a file tool: it needs no roots unless it names a file.
 SPEAKER_DATASTORE_TOOLS = frozenset({"datastore"})
 # Custom tools: a member lists, describes and runs THEIR OWN tools with their own
 # secrets and files (Flight Deck acts as the member through the turn's grant).
@@ -953,7 +954,7 @@ def apply_tool_rules(name: str, arguments: dict, agent: Any) -> tuple[dict, str 
             return args, None
         return args, NOT_ALLOWED_MESSAGE
 
-    # ── PR C: the agent's own datastore, a commons (contract part 2 §1) ──
+    # ── PR C: the agent's own datastore (contract part 2 §1) ──
 
     if name == "datastore":
         from captain_claw import datastore as _ds
