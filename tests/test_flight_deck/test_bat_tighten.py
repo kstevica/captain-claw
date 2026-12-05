@@ -235,6 +235,19 @@ def test_the_planner_can_hand_a_step_to_a_team():
     assert "does no new research" in bat_routes._STEP_SIZE and "Never lower the bar" in bat_routes._FACTORY_STEP_SYSTEM
 
 
+def test_each_how_names_a_tool_the_agent_has():
+    # A step's "how" must name the tool by its registered name, or the worker
+    # can't find it and quietly does the step itself.
+    import re
+    from captain_claw.tools.basna import BasnaTool
+    from captain_claw.tools.code_session import CodeSessionTool
+    from captain_claw.tools.crew import CrewTool
+    real = {BasnaTool.name, CodeSessionTool.name, CrewTool.name}
+    for how, (_what, tool) in bat_routes._HOW_TEXT.items():
+        named = re.search(r"`([^`]+)`", tool)
+        assert named and named.group(1) in real, (how, tool)
+
+
 def test_a_steps_prompt_says_how_and_shows_the_conventions(tmp_path, monkeypatch):
     from captain_claw.flight_deck import vfs_routes
     monkeypatch.setattr(vfs_routes, "_user_root", lambda owner: tmp_path / owner)
