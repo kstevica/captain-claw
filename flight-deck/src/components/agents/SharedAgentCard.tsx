@@ -18,8 +18,7 @@ import { DATA_BUTTON, FILES_BUTTON, workspaceVisible } from '../../utils/sharedW
 // On a process agent the member's own Google switch lives here (and in the
 // chat), and — on a deck that serves them — "Files" opens the member's own
 // files on the agent and "Data" their own tables there plus the owner's
-// (read-only). "Shared context" opens what the owner shares there and what the
-// member gives it for their own chats.
+// (read-only). "Shared context" opens what the owner shares there.
 
 /** The member's Files panel as a dialog (Esc or the X closes it; a file
  *  viewer open inside handles its own Esc first). */
@@ -144,7 +143,7 @@ export function SharedAgentCard({ agent }: { agent: SharedAgent }) {
         {contextPacks && (
           <button
             onClick={() => setShowPacks(true)}
-            title={`Shared context on ${name}: ${owner}'s, and yours for your own chats`}
+            title={`What ${owner} shares on ${name}`}
             className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
           >
             <Layers className="h-3.5 w-3.5" />

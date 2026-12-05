@@ -305,7 +305,7 @@ def test_owner_share_note_with_the_usage_paragraph():
     main = _OWNER_NOTE[: -len(host_tail)]
     reworded = main      # members never reach the owner's files, saved/ included
     docker_packs = _OWNER_PACKS_NOTE.replace(
-        "their own profile, folders and deep memory", "their own profile")
+        "your profile, folders and deep memory", "your profile")
     assert docker_packs != _OWNER_PACKS_NOTE
     # Without the flag: byte-identical to PR C.
     assert out["off4"] == out["off3"] == out["off1"] == _OWNER_NOTE

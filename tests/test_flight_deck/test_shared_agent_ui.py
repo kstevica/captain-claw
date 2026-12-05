@@ -1215,12 +1215,12 @@ def test_owner_note_is_the_a2_text():
 
 
 # PR B: with context packs on, the owner is told — before the host-trust
-# paragraph — that members can give the agent their own context, used only in
-# that member's own chats.
+# paragraph — that what they share reaches every member, and that a member's
+# own context stays in that member's own chats.
 _OWNER_PACKS_NOTE = (
-    "Members can also give this agent their own profile, folders and deep memory for their own "
-    "chats. Only that member's chats use it — not yours, your channels or automations, nor other "
-    "members'. You're notified and can remove any of it under Shared context."
+    "What you share under Shared context (your profile, folders and deep memory) is used in "
+    "every member's chats too. A member's own context is used only in their own chats — never "
+    "in yours, your channels or automations, nor other members'."
 )
 
 
@@ -1236,7 +1236,7 @@ def test_owner_note_with_context_packs_tells_the_owner_about_members_packs():
     assert out["dflt"] == out["process"]
     # A Docker agent takes members' profiles only.
     assert out["docker"] == out["process"].replace(
-        "their own profile, folders and deep memory", "their own profile")
+        "your profile, folders and deep memory", "your profile")
     for note in (out["process"], out["docker"]):
         assert note.endswith("\n\n" + OWNER_HOST_NOTE)
 

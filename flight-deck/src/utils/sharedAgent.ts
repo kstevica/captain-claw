@@ -233,9 +233,9 @@ export const OWNER_USAGE_NOTE_DOCKER: string =
   + 'input.'
 
 /** The owner's Share dialog note. On a deck with context packs ("Shared
- *  context") it also says, before the closing host-trust paragraph, that
- *  members can give the agent their own context for their own chats only. A
- *  Docker agent takes members' profiles only. On a deck that serves members
+ *  context") it also says, before the closing host-trust paragraph, that what
+ *  the owner shares there reaches every member's chats and that a member's own
+ *  context stays in their own chats. A Docker agent shares profiles only. On a deck that serves members
  *  their files and data on the agent (`memberWorkspace`), a process agent's
  *  note says what stays private to each member and what they read of the
  *  owner's. On
@@ -256,10 +256,10 @@ export function ownerShareNote(
   const base = OWNER_SHARE_NOTE
   const paras: string[] = []
   if (contextPacks) {
-    const what = runtime === 'docker' ? 'their own profile' : 'their own profile, folders and deep memory'
-    paras.push(`Members can also give this agent ${what} for their own chats. Only that member's `
-      + "chats use it — not yours, your channels or automations, nor other members'. You're "
-      + 'notified and can remove any of it under Shared context.')
+    const what = runtime === 'docker' ? 'your profile' : 'your profile, folders and deep memory'
+    paras.push(`What you share under Shared context (${what}) is used in every member's chats `
+      + "too. A member's own context is used only in their own chats — never in yours, your "
+      + "channels or automations, nor other members'.")
   }
   if (workspace) paras.push(OWNER_WORKSPACE_NOTE)
   if (usage) paras.push(runtime === 'docker' ? OWNER_USAGE_NOTE_DOCKER : OWNER_USAGE_NOTE)
