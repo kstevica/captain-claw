@@ -16,6 +16,11 @@ export interface BatRun {
   cumulative_usd?: number
   llm_usd_cap?: number
   real_usd_cap?: number
+  cumulative_tokens?: number
+  /** Its own safety ceiling: tokens, -1 = none, 0 = the deck's. */
+  token_ceiling?: number
+  /** The token count it stops at now; 0 = it doesn't (a cap of its own, or no ceiling). */
+  stops_at_tokens?: number
   stopped_reason?: string
   truth?: string
   vfs_project?: string
@@ -100,7 +105,7 @@ interface BatStore {
   loadAsks: () => Promise<void>
   select: (id: string | null) => Promise<void>
   poll: () => Promise<void>
-  startRun: (task: string, opts?: { title?: string; llm_usd_cap?: number; real_usd_cap?: number; per_item_usd?: number; worker_mode?: string }) => Promise<string | null>
+  startRun: (task: string, opts?: { title?: string; llm_usd_cap?: number; real_usd_cap?: number; per_item_usd?: number; worker_mode?: string; token_ceiling?: number }) => Promise<string | null>
   answer: (askId: string, text: string) => Promise<boolean>
   approvePlan: (runId: string, approve: boolean) => Promise<void>
   cancel: (runId: string) => Promise<void>
@@ -173,7 +178,7 @@ export const useBatStore = create<BatStore>((set, get) => ({
         method: 'POST',
         body: JSON.stringify({ task, title: opts.title || '', llm_usd_cap: opts.llm_usd_cap || 0,
           real_usd_cap: opts.real_usd_cap || 0, per_item_usd: opts.per_item_usd || 0,
-          worker_mode: opts.worker_mode || 'plain' }),
+          worker_mode: opts.worker_mode || 'plain', token_ceiling: opts.token_ceiling || 0 }),
       })
       if (!res.ok) {
         set({ error: `Could not start (${res.status})` })

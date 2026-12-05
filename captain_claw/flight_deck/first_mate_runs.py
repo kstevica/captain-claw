@@ -173,6 +173,8 @@ def bat_config(factory: dict[str, Any], version: dict[str, Any], run: dict[str, 
         "worker_mode": rc.get("worker_mode", "plain"),
         "steps": list(rc.get("steps") or []),
         "token_cap": 0 if fms.unlimited(token_cap) else int(token_cap),  # 0: Bat has no cap
+        # Where it stops when it has no cap (Bat's safety ceiling); none here = the deck's.
+        **({"token_ceiling": ceiling} if (ceiling := ceiling_of(factory)) else {}),
         "real_usd_cap": 0.0,
         "per_item_usd": 0.0,
     }
@@ -221,9 +223,51 @@ async def sync_cap(bat_run: dict[str, Any]) -> bool:
         return False
 
 
+def ceiling_of(factory: dict[str, Any]) -> int:
+    """The factory's safety ceiling as Bat takes it (``config.token_ceiling``):
+    tokens, -1 for never (Bat's NO_CEILING), or 0 for the deck's."""
+    try:
+        n = int(factory.get("run_ceiling") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return -1 if fms.unlimited(n) else n
+
+
+async def sync_ceiling(bat_run: dict[str, Any]) -> bool:
+    """A going factory run follows its factory's safety ceiling as it is now.
+    True when it moved. Never raises."""
+    try:
+        cfg = dict(bat_run.get("config") or {})
+        fid = str(cfg.get("factory_id") or "")
+        if not fid or cfg.get("source") == "captain_swarm":  # an improvement run has its own budget
+            return False
+        factory = fms.get_store().get(fid)
+        if factory is None:
+            return False
+        new = ceiling_of(factory)
+        if int(cfg.get("token_ceiling") or 0) == new:
+            return False
+        from captain_claw.flight_deck import bat_loop
+        bstore = bat_loop.get_store()
+        if bstore is None:
+            return False
+        if new:
+            cfg["token_ceiling"] = new
+        else:
+            cfg.pop("token_ceiling", None)
+        await bstore.set_config(bat_run["id"], cfg)
+        await bstore.append_event(bat_run["id"], "note", "its factory's safety ceiling changed: " + (
+            "no ceiling now" if new < 0 else f"{new:,} tokens now" if new else "the deck's now"))
+        return True
+    except Exception:  # noqa: BLE001 — the run keeps the ceiling it has
+        log.warning("first mate: couldn't follow a ceiling change", exc_info=True)
+        return False
+
+
 async def sync_caps(owner_id: str, factory_id: str | None = None) -> int:
-    """After the owner changed a cap (a factory's, or their default): every going
-    run of theirs (of that factory) follows it now. Returns how many moved."""
+    """After the owner changed a cap (a factory's, or their default) or a
+    factory's safety ceiling: every going run of theirs (of that factory)
+    follows it now. Returns how many moved."""
     from captain_claw.flight_deck import bat_loop
     store = fms.get_store()
     bstore = bat_loop.get_store()
@@ -237,7 +281,10 @@ async def sync_caps(owner_id: str, factory_id: str | None = None) -> int:
         for run in store.list_runs(f["id"], limit=5):
             if run["status"] in fms.ACTIVE_RUN and run["runner"] in fms.BAT_RUNNERS and run.get("child_id"):
                 b = await bstore.get_run(run["child_id"])
-                if b is not None and await sync_cap(b):
+                if b is None:
+                    continue
+                capped = await sync_cap(b)
+                if await sync_ceiling(await bstore.get_run(b["id"]) or b) or capped:
                     moved += 1
     return moved
 
@@ -372,6 +419,7 @@ class BatRunner:
         if b is not None:  # its cap now counts from here (sync_cap)
             await store.set_config(child_id, {**(b.get("config") or {}), "cap_base": used,
                                               "cap_setting": int(token_cap)})
+            await sync_ceiling(await store.get_run(child_id) or b)  # and its factory's ceiling as it is now
 
     async def progress(self, child_id: str, since: int = 0) -> dict[str, Any] | None:
         """The Bat run's steps, its events from ``since`` (the newest

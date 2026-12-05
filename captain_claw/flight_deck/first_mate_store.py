@@ -134,6 +134,9 @@ def _limit(name: str, value: Any, lo: int, hi: int) -> int:
     return _int(name, value, lo, hi)
 
 
+# A factory's safety ceiling, as Bat takes it (bat_loop.CEILING_RANGE).
+CEILING_RANGE = (1_000_000, 1_000_000_000)
+
 DEFAULT_DECK: dict[str, Any] = {"enabled": False, "admins_only": True,
                                 "max_factories": 8, "runs_per_day": 24}
 DEFAULT_PREFS: dict[str, Any] = {"on": False, "weekly_tokens": 25_000_000,
@@ -726,6 +729,9 @@ class FirstMateStore:
             cols = {r["name"] for r in self._c().execute("PRAGMA table_info(fm_factories)")}
             if "run_tokens" not in cols:
                 self._c().execute("ALTER TABLE fm_factories ADD COLUMN run_tokens INTEGER NOT NULL DEFAULT 0")
+            # Where its runs with no cap stop, as Bat's safety ceiling (0 = the deck's, UNLIMITED = never).
+            if "run_ceiling" not in cols:
+                self._c().execute("ALTER TABLE fm_factories ADD COLUMN run_ceiling INTEGER NOT NULL DEFAULT 0")
             self._c().commit()
 
     # ── rows ───────────────────────────────────────────────────────────
@@ -964,13 +970,18 @@ class FirstMateStore:
 
     def update_factory(self, factory_id: str, actor: str, *, title: str | None = None,
                        share: int | None = None, priority: int | None = None,
-                       goal_id: str | None = None, run_tokens: int | None = None) -> dict[str, Any]:
+                       goal_id: str | None = None, run_tokens: int | None = None,
+                       run_ceiling: int | None = None) -> dict[str, Any]:
         """What isn't part of a version: the name, the budget share, the
         priority, the Course goal, the cap per run (``run_tokens``: 0 = not set
-        here, UNLIMITED = no cap). Changing these needs no approval."""
+        here, UNLIMITED = no cap), and where a run with no cap stops
+        (``run_ceiling``: 0 = the deck's safety ceiling, UNLIMITED = never).
+        Changing these needs no approval."""
         updates: dict[str, Any] = {}
         if run_tokens is not None:
             updates["run_tokens"] = 0 if run_tokens == 0 else _limit("run_tokens", run_tokens, 100_000, 50_000_000)
+        if run_ceiling is not None:
+            updates["run_ceiling"] = 0 if run_ceiling == 0 else _limit("run_ceiling", run_ceiling, *CEILING_RANGE)
         if title is not None:
             updates["title"] = _text("title", title, TITLE_MAX, required=True)
         if share is not None:

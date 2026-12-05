@@ -89,19 +89,60 @@ FUNNEL_STEP_TOKENS = 1_500_000
 STEP_TOKENS_MIN = 1_000_000
 
 
+# A run may set its own safety ceiling (``config.token_ceiling``): tokens within
+# CEILING_RANGE, NO_CEILING for never, or 0 / missing for the deck's.
+NO_CEILING = -1
+CEILING_RANGE = (1_000_000, 1_000_000_000)
+
+
 def token_ceiling() -> int:
+    """The deck's safety ceiling (``CLAW_BAT_TOKEN_CEILING``); 0 = never."""
     try:
         return max(0, int(os.environ.get("CLAW_BAT_TOKEN_CEILING", TOKEN_CEILING)))
     except ValueError:
         return TOKEN_CEILING
 
 
+def clean_ceiling(value: Any) -> int:
+    """A run's own safety ceiling as asked: 0 (the deck's), NO_CEILING, or tokens
+    within CEILING_RANGE. Raises ValueError with why otherwise."""
+    lo, hi = CEILING_RANGE
+    if value is None or value == "":
+        return 0
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("token_ceiling must be a whole number of tokens") from None
+    if isinstance(value, bool) or not (n in (0, NO_CEILING) or lo <= n <= hi):
+        raise ValueError(f"token_ceiling must be from {lo:,} to {hi:,} tokens, "
+                         f"{NO_CEILING} for none, or 0 for the deck's")
+    return n
+
+
+def own_ceiling(run: dict) -> int:
+    """The run's own safety ceiling (``config.token_ceiling``): tokens, NO_CEILING,
+    or 0 when it takes the deck's."""
+    try:
+        n = int((run.get("config") or {}).get("token_ceiling") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return NO_CEILING if n < 0 else n
+
+
+def run_ceiling(run: dict) -> int:
+    """Where this run's safety ceiling is: its own, else the deck's. 0 = never."""
+    own = own_ceiling(run)
+    if own == NO_CEILING:
+        return 0
+    return own or token_ceiling()
+
+
 def ceiling_for(run: dict) -> int:
-    """Where a run with no token cap stops: the ceiling, counted from where its count
-    last started (``config.cap_base``, set when it was continued). 0 when it has a
-    cap of its own, or the ceiling is off."""
+    """Where a run with no token cap stops: its safety ceiling (:func:`run_ceiling`),
+    counted from where its count last started (``config.cap_base``, set when it was
+    continued). 0 when it has a cap of its own, or no ceiling."""
     from captain_claw.flight_deck import bat_nested
-    ceiling = token_ceiling()
+    ceiling = run_ceiling(run)
     if bat_nested.token_cap(run) or not ceiling:
         return 0
     try:
@@ -114,8 +155,8 @@ def ceiling_for(run: dict) -> int:
 def step_token_limit(run: dict) -> int:
     """How many tokens one agent step may use before it's stopped, its work kept:
     ``config.step_token_limit``; else 1.5M in a list funnel's run; else, in a run
-    with no cap, a third of the safety ceiling (at least 1M). 0 for a capped Bat run:
-    its own cap bounds its steps."""
+    with no cap, a third of its safety ceiling (at least 1M). 0 for a capped Bat run
+    (its own cap bounds its steps) and for one with no ceiling."""
     from captain_claw.flight_deck import bat_nested
     cfg = run.get("config") or {}
     try:
@@ -126,9 +167,10 @@ def step_token_limit(run: dict) -> int:
         return own
     if cfg.get("engine") == "funnel":
         return FUNNEL_STEP_TOKENS
-    if bat_nested.token_cap(run) or not token_ceiling():
+    ceiling = run_ceiling(run)
+    if bat_nested.token_cap(run) or not ceiling:
         return 0
-    return max(STEP_TOKENS_MIN, token_ceiling() // 3)
+    return max(STEP_TOKENS_MIN, ceiling // 3)
 
 
 def keeps_what_it_made(run: dict, step: dict) -> bool:
@@ -605,9 +647,10 @@ class BatDriver:
                 return True, "llm_token_cap_reached"
         ceiling = ceiling_for(run)
         if ceiling and int(run.get("cumulative_tokens") or 0) + bat_nested.live_tokens(run_id) >= ceiling:
+            whose = "its own" if own_ceiling(run) else "the deck's"
             await self.store.append_event(
-                run_id, "note", f"This run has no token cap, so it stopped at the deck's safety ceiling of "
-                                f"{token_ceiling():,} tokens. Continue it to go on, or give it a cap.")
+                run_id, "note", f"This run has no token cap, so it stopped at {whose} safety ceiling of "
+                                f"{run_ceiling(run):,} tokens. Continue it to go on, or give it a cap.")
             return True, "llm_token_cap_reached"
         return False, ""
 

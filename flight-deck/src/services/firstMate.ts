@@ -191,6 +191,8 @@ export interface Factory {
   goal_id: string
   /** Its own cap per run; 0 = its charter's, else your default. */
   run_tokens?: number
+  /** Where a run with no cap stops (Bat's safety ceiling); 0 = the deck's, -1 = never. */
+  run_ceiling?: number
   template: string
   created_at: string
   updated_at: string
@@ -293,6 +295,12 @@ export interface FactoryEvent {
   detail: Record<string, unknown>
 }
 
+/** The deck's safety ceiling for a run with no cap (0 = never), and the range a factory may set. */
+export interface SafetyStop {
+  deck: number
+  range: [number, number]
+}
+
 /** The cap per run in force, and what applies when the factory sets none. */
 export interface RunCap {
   tokens: number
@@ -319,6 +327,8 @@ export interface RunData { files: RunDataFile[]; project: string; folder: string
 export interface FactoryDetail extends Factory {
   /** Tokens one run may use. */
   run_cap: RunCap
+  /** What a run with no cap stops at when the factory sets no ceiling (0 = never), and what it may set. */
+  safety_stop?: SafetyStop
   /** Extra data every run gets. */
   data: FactoryDataItem[]
   /** How many of its runs are archived (off Runs and Results). */
@@ -480,7 +490,7 @@ export const archiveFactory = (id: string, archived = true) => call<Factory>(`${
 export const createFactory = (body: { template?: string; title?: string; charter?: string }) =>
   call<Factory>('/fd/first-mate/factories', json('POST', body))
 export const getFactory = (id: string) => call<FactoryDetail>(f(id))
-export const patchFactory = (id: string, body: { title?: string; share?: number; priority?: number; goal_id?: string; run_tokens?: number }) =>
+export const patchFactory = (id: string, body: { title?: string; share?: number; priority?: number; goal_id?: string; run_tokens?: number; run_ceiling?: number }) =>
   call<Factory>(f(id), json('PATCH', body))
 export const deleteFactory = (id: string) => call<{ ok: boolean }>(f(id), { method: 'DELETE' })
 export const newDraft = (id: string, body: DraftFields = {}) => call<Factory>(`${f(id)}/draft`, json('POST', body))
@@ -691,6 +701,7 @@ export function triggersText(triggers: Trigger[] | undefined): string {
 
 /** "1.2M tokens", "34k tokens". */
 export function tokensText(n: number): string {
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B tokens`
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1).replace(/\.0$/, '')}M tokens`
   if (n >= 1_000) return `${Math.round(n / 1_000)}k tokens`
   return `${n} tokens`

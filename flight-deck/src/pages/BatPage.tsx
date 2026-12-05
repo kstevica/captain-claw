@@ -31,6 +31,18 @@ function dollars(n?: number): string {
   return `$${(n || 0).toFixed(2)}`
 }
 
+function tokens(n?: number): string {
+  const v = n || 0
+  if (v >= 1_000_000_000) return `${(v / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(v >= 10_000_000 ? 0 : 1).replace(/\.0$/, '')}M`
+  if (v >= 1_000) return `${Math.round(v / 1_000)}k`
+  return `${v}`
+}
+
+// Where a run stops on tokens (Bat's safety ceiling): the deck's (0), tokens, or
+// never (-1). It can be continued from there; each step may use a third of it.
+const CEILINGS = [10_000_000, 20_000_000, 30_000_000, 50_000_000, 100_000_000, 200_000_000, 500_000_000, 1_000_000_000]
+
 function Compose() {
   const startRun = useBatStore((s) => s.startRun)
   const busy = useBatStore((s) => s.busy)
@@ -38,6 +50,7 @@ function Compose() {
   const [adv, setAdv] = useState(false)
   const [realCap, setRealCap] = useState('')
   const [perItem, setPerItem] = useState('')
+  const [ceiling, setCeiling] = useState(0)
   const [mode, setMode] = useState<'plain' | 'archetype'>('plain')
 
   const submit = async (e: FormEvent) => {
@@ -47,11 +60,13 @@ function Compose() {
       real_usd_cap: parseFloat(realCap) || 0,
       per_item_usd: parseFloat(perItem) || 0,
       worker_mode: mode,
+      token_ceiling: ceiling,
     })
     if (id) {
       setTask('')
       setRealCap('')
       setPerItem('')
+      setCeiling(0)
     }
   }
 
@@ -82,7 +97,7 @@ function Compose() {
             title="A best-fit specialist archetype per step">Archetype</button>
         </div>
         <button type="button" onClick={() => setAdv((v) => !v)} className="text-xs text-zinc-400 hover:text-zinc-200">
-          {adv ? 'Hide' : 'Spend cap…'}
+          {adv ? 'Hide' : 'Limits…'}
         </button>
         {adv && (
           <div className="flex items-center gap-2 text-xs text-zinc-400">
@@ -95,6 +110,17 @@ function Compose() {
               auto-approve ≤ $
               <input value={perItem} onChange={(e) => setPerItem(e.target.value)} inputMode="decimal"
                 className="w-16 rounded border border-zinc-700 bg-zinc-900 px-1.5 py-1 text-zinc-100" />
+            </label>
+            <label className="flex items-center gap-1"
+              title="Where the run stops on tokens. Each step may use a third of it. Never suits a local model.">
+              stop at
+              <select value={ceiling} onChange={(e) => setCeiling(Number(e.target.value))}
+                aria-label="Where the run stops on tokens"
+                className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-1 text-zinc-100">
+                <option value={0}>the deck’s</option>
+                {CEILINGS.map((n) => <option key={n} value={n}>{tokens(n)} tokens</option>)}
+                <option value={-1}>never</option>
+              </select>
             </label>
           </div>
         )}
@@ -140,6 +166,14 @@ function Budget({ run, committed, cap }: { run: BatRun; committed: number; cap: 
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1 rounded-md border border-zinc-800 bg-zinc-900/50 px-3 py-2 text-xs text-zinc-300">
       <span>LLM spend: <b className="text-zinc-100">{dollars(run.cumulative_usd)}</b>{llmCap ? ` / ${dollars(llmCap)}` : ''}</span>
+      {(run.cumulative_tokens || run.stops_at_tokens) ? (
+        <span title={run.stops_at_tokens
+          ? `It stops at ${run.stops_at_tokens.toLocaleString()} tokens (${run.token_ceiling ? 'its own' : 'the deck’s'} safety ceiling) and can be continued.`
+          : 'It has no token ceiling.'}>
+          Tokens: <b className="text-zinc-100">{tokens(run.cumulative_tokens)}</b>
+          {run.stops_at_tokens ? ` / ${tokens(run.stops_at_tokens)}` : run.token_ceiling === -1 ? ' (no ceiling)' : ''}
+        </span>
+      ) : null}
       {cap > 0 && (
         <span>
           Real money: <b className={committed >= cap ? 'text-rose-400' : 'text-zinc-100'}>{dollars(committed)}</b> / {dollars(cap)}

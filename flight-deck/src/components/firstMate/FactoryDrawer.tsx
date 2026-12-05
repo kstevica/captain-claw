@@ -44,7 +44,7 @@ import { ErrorBox, Pill, Section, errText, type PillTone } from './ui'
 import { Checks, pct, type CaseSeed } from './Checks'
 import { RunResult } from './RunResult'
 import { RunProgress } from './RunProgress'
-import { CapPicker } from './CapPicker'
+import { CapPicker, CeilingPicker } from './CapPicker'
 import { FactoryData } from './FactoryData'
 import { FactoryResults, TimingChips } from './FactoryResults'
 import { FactoryRecipe } from './FactoryRecipe'
@@ -237,8 +237,15 @@ export function FactoryDrawer({ factoryId, initialTab = 'charter', onClose, onCh
   const setCap = (tokens: number) => void act('cap', () => patchFactory(factoryId, { run_tokens: tokens }),
     tokens < 0 ? 'No cap: each run goes until it’s done or stopped'
       : tokens ? `Each run may now use ${tokensText(tokens)}` : 'Each run uses the cap it inherits')
+  const setCeiling = (tokens: number) => void act('ceiling', () => patchFactory(factoryId, { run_ceiling: tokens }),
+    tokens < 0 ? 'No safety stop: a run with no cap goes until it’s done or stopped'
+      : tokens ? `A run with no cap now stops at ${tokensText(tokens)}` : 'A run with no cap stops at the deck’s ceiling')
 
   const f = data
+  // Bat's safety ceiling: only a run with no cap stops there, so it's offered only then.
+  const ceilingPicker = (id: string) => (f?.safety_stop && f.run_cap.tokens < 0
+    ? <CeilingPicker id={id} stop={f.safety_stop} own={f.run_ceiling ?? 0} busy={busy === 'ceiling'} onPick={setCeiling} />
+    : null)
   const draft = f?.draft ?? null
   const dirty = !!(draft && form && !same(form, formOf(draft)))
   const canRun = !!f?.live && ['running', 'paused', 'stopped'].includes(f.state) && !going && !f.archived_at
@@ -414,6 +421,7 @@ export function FactoryDrawer({ factoryId, initialTab = 'charter', onClose, onCh
               {f.live ? (
                 <LiveVersion version={f.live} trust={f.trust} pinned={f.trust_pinned} approvedAt={f.live.decided_at}
                   cap={<CapPicker id="fm-cap" cap={f.run_cap} own={f.run_tokens ?? 0} busy={busy === 'cap'} onPick={setCap} />}
+                  ceiling={ceilingPicker('fm-ceiling')}
                   onChange={draft ? undefined : () => void act('draft', () => newDraft(factoryId))}
                   busy={busy === 'draft'} trustBusy={busy === 'trust'}
                   onTrust={(level, pin) => void act('trust', () => setTrust(factoryId, level, pin),
@@ -463,6 +471,13 @@ export function FactoryDrawer({ factoryId, initialTab = 'charter', onClose, onCh
                     <label htmlFor="fm-cap-runs">Each run may use</label>
                     <CapPicker id="fm-cap-runs" cap={f.run_cap} own={f.run_tokens ?? 0} busy={busy === 'cap'} onPick={setCap} />
                     <span>{f.run_cap.tokens < 0 ? 'A run going now goes on with no cap; Continue does too.' : 'A run going now follows a change from its next step; Continue gives a stopped one this much more.'}</span>
+                    {f.run_cap.tokens < 0 && f.safety_stop && (
+                      <span className="flex w-full flex-wrap items-center gap-2">
+                        <label htmlFor="fm-ceiling-runs">With no cap, a run stops at</label>
+                        {ceilingPicker('fm-ceiling-runs')}
+                        <span>and can be continued; each step may use a third of it.</span>
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
@@ -593,10 +608,12 @@ export function FactoryDrawer({ factoryId, initialTab = 'charter', onClose, onCh
 
 const TRUST_ORDER: Trust[] = ['propose', 'commit', 'direct']
 
-function LiveVersion({ version: v, cap, trust, pinned, approvedAt, onChange, busy, trustBusy, onTrust }: {
+function LiveVersion({ version: v, cap, ceiling, trust, pinned, approvedAt, onChange, busy, trustBusy, onTrust }: {
   version: Version
   /** The factory's cap per run, to change in place. */
   cap: React.ReactNode
+  /** Where a run with no cap stops, to change in place; null when it has a cap. */
+  ceiling: React.ReactNode
   trust: FactoryDetail['trust']
   pinned: boolean
   approvedAt: string | null
@@ -645,6 +662,15 @@ function LiveVersion({ version: v, cap, trust, pinned, approvedAt, onChange, bus
             <span className="mt-1 block text-[11px] text-zinc-500">Tokens one run may use before it stops. Changing it needs no approval, and a run going now follows it from its next step. No cap suits a local model; on a paid API a run can cost a lot.</span>
           </span>
         </div>
+        {ceiling && (
+          <div className={row}>
+            <label className={key} htmlFor="fm-ceiling">Safety stop</label>
+            <span className="min-w-0 flex-1">
+              {ceiling}
+              <span className="mt-1 block text-[11px] text-zinc-500">With no cap, a run still stops here and can be continued, and each of its steps may use a third of it. A run going now follows a change at once.</span>
+            </span>
+          </div>
+        )}
         <div className={row}>
           <span className={key}>May act</span>
           <span className="text-zinc-300">

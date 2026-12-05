@@ -61,7 +61,7 @@ class BatTool(Tool):
         "working a task across retries and strategy changes until an independent judge "
         "says it is genuinely done; it survives restarts and reports back here when it "
         "finishes. Use it for a goal that must be completed no matter how many attempts "
-        "it takes, not a quick answer. Actions: 'start' (task[, title, llm_usd_cap, steps]), "
+        "it takes, not a quick answer. Actions: 'start' (task[, title, llm_usd_cap, token_ceiling, steps]), "
         "'status' (run_id — quick state + spend), 'get' (run_id — full steps + recent events), "
         "'list' ([query, limit]), 'cancel' (run_id)."
     )
@@ -77,6 +77,7 @@ class BatTool(Tool):
             "task": {"type": "string", "description": "For 'start': a clear, self-contained statement of the goal to finish."},
             "title": {"type": "string", "description": "Optional short title for the run ('start')."},
             "llm_usd_cap": {"type": "number", "description": "Optional hard ceiling on LLM spend in USD for the whole run, including any runs its workers start ('start'); 0/omitted = this deck's default ceiling."},
+            "token_ceiling": {"type": "integer", "description": "Optional for 'start': where the run stops when it has used this many tokens (it can be continued), 1,000,000 to 1,000,000,000; each step may use a third of it. -1 = never stop on tokens; 0/omitted = this deck's ceiling. Only when the user asks for a token limit."},
             "worker_mode": {"type": "string", "enum": ["plain", "archetype"], "description": "For 'start': 'plain' (default) spawns a generic full-toolset worker per step; 'archetype' assigns a best-fit specialist agent per step."},
             "steps": {
                 "type": "array", "items": {"type": "string"},
@@ -132,6 +133,12 @@ class BatTool(Tool):
             return {"_error": "not found"}
         if resp.status_code == 403:
             return {"_error": "this agent's owner could not be resolved (not authorized)"}
+        if resp.status_code == 400:  # a value it refused: say why
+            try:
+                detail = resp.json().get("detail")
+            except ValueError:
+                detail = ""
+            return {"_error": str(detail or resp.text or "Bat refused the request")}
         resp.raise_for_status()
         return resp
 
@@ -186,12 +193,18 @@ class BatTool(Tool):
             origin_chat_id = int(getattr(agent, "_telegram_chat_id", 0))
             origin_kind, origin_address = "telegram", str(origin_chat_id)
         steps = kwargs.get("steps")
+        try:
+            ceiling = int(kwargs.get("token_ceiling") or 0)
+        except (TypeError, ValueError):
+            return ToolResult(success=False, error="token_ceiling must be a whole number of tokens "
+                                                   "(-1 for none, 0 for this deck's).")
         payload = {
             "task": task,
             "title": kwargs.get("title", "") or "",
             "llm_usd_cap": float(kwargs.get("llm_usd_cap") or 0.0),
             "worker_mode": str(kwargs.get("worker_mode") or "plain"),
             "steps": [str(s) for s in steps] if isinstance(steps, (list, tuple)) else [],
+            "token_ceiling": ceiling,
             "origin_platform": origin_platform,
             "origin_user_id": origin_user_id,
             "origin_chat_id": origin_chat_id,
