@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   LayoutGrid, Gauge, Library, Plug, Network, UserCog, BarChart3, Settings2, LayoutDashboard, MessagesSquare, ScrollText,
-  RefreshCw, Activity, Sun, Moon, LogOut, Loader2, Menu, X, GraduationCap, PackageCheck, type LucideIcon,
+  RefreshCw, Activity, Sun, Moon, LogOut, Loader2, Menu, X, GraduationCap, PackageCheck, Globe, type LucideIcon,
 } from 'lucide-react'
 import { useAuthStore, logoutUser, DEFAULT_LOGO } from '../../stores/authStore'
 import { useThemeStore } from '../../stores/themeStore'
@@ -27,6 +27,8 @@ import { UpdatesConsole } from './UpdatesConsole'
 import { SettingsConsole } from './SettingsConsole'
 import { LessonsConsole } from './LessonsConsole'
 import { ReleasesConsole } from './ReleasesConsole'
+import { PublicAgentsConsole } from './PublicAgentsConsole'
+import { useSharedAgentStore } from '../../stores/sharedAgentStore'
 
 // The Admin console's frame: the pages down the left in plain-words groups
 // (a menu on a phone), the page on the right. Everything an admin sets up for the deck and nothing
@@ -39,10 +41,11 @@ import { ReleasesConsole } from './ReleasesConsole'
 // `serving`: a serving deck (FD_SERVING=1) shows only the pages whose routes
 // its wall answers — 'only' there, 'too' on any deck. `manager`: open to a
 // served agent's manager, who is no admin there (selectConsoleOpen).
+// `publicAgents`: only on a deck with public agents (FD_PUBLIC_AGENTS).
 type NavItem = {
   id: ConsolePage; icon: LucideIcon; label: string; hint: string; group: NavGroup
   accounts?: boolean; web?: boolean; soloHint?: string
-  serving?: 'only' | 'too'; manager?: boolean
+  serving?: 'only' | 'too'; manager?: boolean; publicAgents?: boolean
 }
 
 type NavGroup = 'served' | 'deck' | 'people' | 'behind'
@@ -65,6 +68,7 @@ const NAV: NavItem[] = [
   { id: 'users', icon: UserCog, label: 'Users', hint: 'Accounts, invitations, waitlist', group: 'people', accounts: true, serving: 'too' },
   { id: 'activity', icon: Activity, label: 'Activity', hint: 'Who is active, who you wrote to', group: 'people', accounts: true, web: true },
   { id: 'usage', icon: BarChart3, label: 'Usage & limits', hint: 'Today, spend and plans', group: 'people', accounts: true, serving: 'too' },
+  { id: 'public', icon: Globe, label: 'Public agents', hint: 'Pages people open with a code', group: 'people', accounts: true, publicAgents: true },
   { id: 'audit', icon: ScrollText, label: 'Audit', hint: 'Every step agents took', group: 'behind' },
   { id: 'updates', icon: RefreshCw, label: 'Updates', hint: 'Pull a new version and restart', group: 'behind' },
   { id: 'settings', icon: Settings2, label: 'Settings', hint: 'Branding, sign-up, kiosk', group: 'behind', soloHint: 'Branding, agents, profile' },
@@ -88,12 +92,19 @@ export function ConsoleLayout() {
   const [lessons, setLessons] = useState(0)
   // No tier set yet: Models is marked as the place to start.
   const [models, setModels] = useState(hasTierSets)
+  // Public agents: until the deck has said, the entry stays (an address of
+  // /console/public isn't sent elsewhere while it loads).
+  const publicAgents = useSharedAgentStore((s) => s.publicAgents || !s.loaded)
+  useEffect(() => {
+    if (!useSharedAgentStore.getState().loaded) void useSharedAgentStore.getState().fetch()
+  }, [])
   useEffect(() => {
     const check = () => setModels(hasTierSets())
     window.addEventListener(TIER_SETS_EVENT, check)
     return () => window.removeEventListener(TIER_SETS_EVENT, check)
   }, [])
   const nav = NAV.filter((n) => (accounts || !n.accounts) && !(n.web && isAppShell())
+    && (!n.publicAgents || publicAgents)
     && (serving ? !!n.serving && (admin || n.manager) : n.serving !== 'only'))
     .map((n) => (!accounts && n.soloHint ? { ...n, hint: n.soloHint } : n))
   const current = nav.find((n) => n.id === asked) || nav[0]
@@ -180,6 +191,7 @@ export function ConsoleLayout() {
           {page === 'settings' && <SettingsConsole />}
           {page === 'lessons' && <LessonsConsole onWaiting={setLessons} />}
           {page === 'releases' && <ReleasesConsole />}
+          {page === 'public' && <PublicAgentsConsole />}
         </main>
       </div>
 

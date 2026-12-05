@@ -1735,4 +1735,7 @@ def test_share_service_everyone_call():
 
 def test_kiosk_share_hint_names_everyone():
     text = _SIMPLE_LAYOUT.read_text(encoding="utf-8")
-    assert "hint: sharedMine[ref]?.everyone ? 'Shared with everyone on this deck'" in text
+    # A public agent names its page instead (an agent is team-shared or
+    # public, never both).
+    assert "hint: pub ? `Public page /a/${pub.slug}${pub.paused ? ' (paused)' : ''}`" in text
+    assert ": sharedMine[ref]?.everyone ? 'Shared with everyone on this deck'" in text

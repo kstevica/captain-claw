@@ -377,6 +377,7 @@ function closeSocket(): void {
 }
 
 function connect(): void {
+  if (api.PREVIEW) return
   closeSocket()
   if (!token) return toGate()
   const { page } = get()
@@ -687,6 +688,10 @@ export function takePendingDraft(): string {
 // ── Actions ──
 
 export function send(text: string, files: SentFile[] = []): boolean {
+  if (api.PREVIEW) {
+    flash(api.PREVIEW_MESSAGE)
+    return false
+  }
   const body = text.trim()
   if (!body && !files.length) return false
   if (get().busy) return false

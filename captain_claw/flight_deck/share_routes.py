@@ -287,6 +287,26 @@ async def _revoke_agent_members(ref: str, member_ids: list[str], reason: str) ->
             log.warning("Could not close a member's shared-agent sockets", error=type(exc).__name__)
 
 
+async def stop_sharing_agent(db, user: dict, ref: str, name: str) -> int:
+    """Take one of ``user``'s agents back from everyone on this deck who has
+    it: "share with everyone" off, then each person added by hand (never a
+    public agent's guests). Each is told, as when they are removed one by
+    one. Returns how many lost it."""
+    owner = str(user["id"])
+    removed = list(await db.stop_sharing_agent_with_everyone(ref, owner))
+    for row in await db.list_agent_members(ref, owner):
+        grantee = str(row.get("grantee_id") or "")
+        if not grantee or row.get("via_public") or grantee in removed:
+            continue
+        if await db.delete_share(agent_sharing.AGENT_RESOURCE, ref, owner, grantee):
+            removed.append(grantee)
+    await _revoke_agent_members(ref, removed, "Access removed")
+    await agent_share_all.notify(
+        db, removed, f"{agent_share_all.sharer_name(user)} stopped sharing “{name}” with you",
+        name, ref)
+    return len(removed)
+
+
 class EveryoneBody(BaseModel):
     resource_type: str
     resource_id: str

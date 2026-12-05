@@ -691,6 +691,130 @@ class TestSeveralAgents:
 # ── Guests are never people on the deck ───────────────────────────────────
 
 
+# ── The owner's dialog and the admin console (P3) ─────────────────────────
+
+
+async def _make_admin(db, uid: str) -> None:
+    await db._db.execute("UPDATE users SET role = 'admin' WHERE id = ?", (uid,))
+    await db._db.commit()
+
+
+async def _team(db, ref: str, owner: str) -> set[str]:
+    return {str(r["grantee_id"]) for r in await db.list_agent_members(ref, owner)
+            if not r.get("via_public")}
+
+
+class TestOwnerDialog:
+    async def test_take_from_the_team_in_one_action(self, pdeck):
+        await pdeck.db.create_share("agent", REF, ADMIN, MEMBER, "view")
+        await pdeck.db.share_agent_with_everyone(REF, ADMIN)
+        assert {MEMBER, OWNER, OTHER} <= await _team(pdeck.db, REF, ADMIN)
+        async with _client() as c:
+            r = await _set(c, on=True)
+            assert r.status_code == 409  # the plain switch still refuses
+            st = await _publish(c, take_from_team=True)
+            assert st["public"]["slug"] == SLUG
+            assert st["team"] == {"members": 0, "everyone": False}
+        assert await _team(pdeck.db, REF, ADMIN) == set()
+        for uid in (MEMBER, OWNER, OTHER):
+            titles = [n["title"] for n in await pdeck.db.list_notifications(uid)]
+            assert any("stopped sharing" in t for t in titles), (uid, titles)
+
+    async def test_take_from_team_is_only_for_going_public(self, pdeck):
+        await pdeck.db.create_share("agent", REF, ADMIN, MEMBER, "view")
+        async with _client() as c:
+            r = await _set(c, on=False, take_from_team=True)
+            assert r.status_code == 200
+        assert await _team(pdeck.db, REF, ADMIN) == {MEMBER}
+
+    async def test_state_lists_the_other_public_agents_and_the_page(self, pdeck):
+        async with _client() as c:
+            st = await _state(c)
+            assert st["others"] == [] and st["page"]["status"] == ""
+            assert st["page"]["limits"]["starters"] == pa.MAX_STARTERS
+            assert st["page"]["defaults"]["accent"] == pa.DEFAULT_ACCENT
+            assert st["page"]["defaults"]["title"] == st["name"]
+            assert st["page"]["files"] is True
+            await _publish_both(c)
+            st = await _state(c)
+            assert st["others"] == [{"ref": SLEEPY_REF, "slug": SLEEPY_SLUG, "title": "Sleepy desk",
+                                     "name": st["others"][0]["name"], "paused": False}]
+            assert st["page"]["status"] in ("open", "asleep")
+
+    async def test_shared_agents_says_whether_public_agents_are_on(self, pdeck, monkeypatch):
+        async with _client() as c:
+            r = await c.get("/fd/shared-agents", headers=_hdr(ADMIN))
+            assert r.json()["public_agents"] is True
+            await _publish(c)
+            r = await c.get("/fd/shared-agents", headers=_hdr(ADMIN))
+            assert r.json()["mine"][REF]["public"] == {"slug": SLUG, "paused": False}
+            monkeypatch.setattr(pa, "PUBLIC_ENABLED", False)
+            r = await c.get("/fd/shared-agents", headers=_hdr(ADMIN))
+            assert r.json()["public_agents"] is False
+
+
+class TestConsole:
+    async def _two_owners(self, c, db) -> None:
+        """ADMIN's helper and OWNER's (now an admin) sleepy agent, both public."""
+        await _make_admin(db, OWNER)
+        await _publish(c, settings={"title": "Ask Ana"})
+        r = await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "on": True, "slug": SLEEPY_SLUG},
+                        headers=_hdr(OWNER))
+        assert r.status_code == 200, r.text
+
+    async def test_lists_every_public_agent(self, pdeck):
+        async with _client() as c:
+            await self._two_owners(c, pdeck.db)
+            a, b = await _codes(c, 2)
+            r = await c.patch(f"/fd/public-agents/codes/{b['id']}", json={"active": False},
+                              headers=_hdr(ADMIN))
+            assert r.status_code == 200
+            r = await c.get("/fd/public-agents/all", headers=_hdr(ADMIN))
+            assert r.status_code == 200, r.text
+            rows = {row["ref"]: row for row in r.json()["agents"]}
+            assert set(rows) == {REF, SLEEPY_REF}
+            mine, theirs = rows[REF], rows[SLEEPY_REF]
+            assert mine["mine"] is True and theirs["mine"] is False
+            assert mine["title"] == "Ask Ana" and mine["path"] == "/a/helper"
+            assert mine["codes"] == {"total": 2, "active": 1}
+            assert mine["owner"]["name"] == "Ada Admin"
+            assert theirs["owner"]["id"] == OWNER and theirs["codes"] == {"total": 0, "active": 0}
+            assert theirs["status"] in ("open", "asleep", "stopped")
+            assert set(mine["today"]) == {"messages", "tokens"}
+            # Never the codes themselves.
+            assert a["code"] not in r.text
+            # Not for people who aren't admins.
+            r = await c.get("/fd/public-agents/all", headers=_hdr(MEMBER))
+            assert r.status_code == 403
+
+    async def test_pause_resume_and_make_private_anyones(self, pdeck):
+        async with _client() as c:
+            await self._two_owners(c, pdeck.db)
+            put = functools.partial(c.put, "/fd/public-agents/admin", headers=_hdr(ADMIN))
+            r = await put(json={"ref": SLEEPY_REF, "paused": True})
+            assert r.status_code == 200, r.text
+            row = next(x for x in r.json()["agents"] if x["ref"] == SLEEPY_REF)
+            assert row["paused"] is True and row["status"] == "paused"
+            titles = [n["title"] for n in await pdeck.db.list_notifications(OWNER)]
+            assert any("paused the public page" in t for t in titles), titles
+            r = await put(json={"ref": SLEEPY_REF, "paused": False})
+            assert next(x for x in r.json()["agents"] if x["ref"] == SLEEPY_REF)["paused"] is False
+            # Making it public is the owner's call; nothing to change is refused.
+            assert (await put(json={"ref": SLEEPY_REF, "on": True})).status_code == 400
+            assert (await put(json={"ref": SLEEPY_REF})).status_code == 400
+            r = await put(json={"ref": SLEEPY_REF, "on": False})
+            assert [x["ref"] for x in r.json()["agents"]] == [REF]
+            assert not (await pdeck.db.get_public_agent(SLEEPY_REF))["enabled"]
+            assert (await put(json={"ref": SLEEPY_REF, "on": False})).status_code == 404
+            # The admin's own: no bell for themselves.
+            before = len(await pdeck.db.list_notifications(ADMIN))
+            assert (await put(json={"ref": REF, "paused": True})).status_code == 200
+            assert len(await pdeck.db.list_notifications(ADMIN)) == before
+            r = await c.put("/fd/public-agents/admin", json={"ref": REF, "paused": False},
+                            headers=_hdr(MEMBER))
+            assert r.status_code == 403
+
+
 class TestGuestsHidden:
     async def test_rosters_counts_and_everyone(self, pdeck):
         async with _client() as c:
@@ -936,6 +1060,12 @@ class TestVisitor:
             assert r.headers["cache-control"] == "no-store"
             assert "frame-ancestors 'self'" in r.headers["content-security-policy"]
             assert r.headers["referrer-policy"] == "no-referrer"
+            # The Share dialog's live preview frames /a/_preview from the
+            # dashboard: the same shell, framable by its own origin.
+            r = await c.get("/a/_preview")
+            assert r.status_code == 200 and r.text.startswith("<!doctype html>")
+            assert "frame-ancestors 'self'" in r.headers["content-security-policy"]
+            assert "x-frame-options" not in r.headers
 
 
 # ── Who pays ──────────────────────────────────────────────────────────────

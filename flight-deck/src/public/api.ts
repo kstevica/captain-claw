@@ -83,6 +83,13 @@ export const SLUG = (() => {
 
 const BASE = `/fd/public/a/${encodeURIComponent(SLUG)}`
 
+/** The owner's live preview: this page in an iframe of the deck's Share
+ *  dialog, at /a/_preview (no real page has a "_" in its address). It never
+ *  reaches Flight Deck — the dialog posts the look (preview.ts). */
+export const PREVIEW_SLUG = '_preview'
+export const PREVIEW = SLUG === PREVIEW_SLUG && window.parent !== window
+export const PREVIEW_MESSAGE = 'This is a preview. Visitors can do this on the live page.'
+
 const NETWORK_MESSAGE = "Can't reach this page right now. Check your connection and try again."
 const TOO_MANY = 'Too many tries. Wait a minute, then try again.'
 
@@ -98,6 +105,7 @@ function errorFrom(status: number, body: unknown): ApiError {
 }
 
 async function call<T>(path: string, init: RequestInit = {}, token = ''): Promise<T> {
+  if (PREVIEW) throw new ApiError(0, 'preview', PREVIEW_MESSAGE)
   const headers = new Headers(init.headers)
   if (token) headers.set('Authorization', `Bearer ${token}`)
   if (typeof init.body === 'string') headers.set('Content-Type', 'application/json')
@@ -140,6 +148,7 @@ export const deleteFile = (token: string, id: string) =>
 
 /** A file of the visitor's, as a blob (view: as the browser shows it). */
 export async function fetchFile(token: string, id: string, mode: 'view' | 'download'): Promise<Blob> {
+  if (PREVIEW) throw new ApiError(0, 'preview', PREVIEW_MESSAGE)
   let r: Response
   try {
     r = await fetch(`${BASE}/files/${mode}?id=${encodeURIComponent(id)}`, {
@@ -161,6 +170,7 @@ export async function fetchFile(token: string, id: string, mode: 'view' | 'downl
  *  refuses a streamed or too-large upload before reading it). */
 export function uploadFile(token: string, file: File, lane: string,
   onProgress?: (fraction: number) => void): { done: Promise<VisitorFile>; abort: () => void } {
+  if (PREVIEW) return { done: Promise.reject(new ApiError(0, 'preview', PREVIEW_MESSAGE)), abort: () => {} }
   const xhr = new XMLHttpRequest()
   const done = new Promise<VisitorFile>((resolve, reject) => {
     xhr.open('POST', `${BASE}/files/upload?lane=${encodeURIComponent(lane)}`)

@@ -5,10 +5,13 @@ See ``public_agents`` and docs/public-agents-plan.md.
 Owner (a deck admin, signed in; only admins may make their agents public):
 
 * ``GET    /fd/public-agents?ref=`` — the agent's public page, its codes
-  (each with its code, so the owner can copy it again) and today's use;
+  (each with its code, so the owner can copy it again), today's use, the
+  owner's other public agents (``others``: a code can open them too) and what
+  the page shows when the look leaves a field empty (``page``);
 * ``PUT    /fd/public-agents`` ``{ref, on?, slug?, settings?, paused?,
-  daily_message_cap?, daily_token_cap?}`` — turn the page on or off, pause it,
-  change its address, look and caps;
+  daily_message_cap?, daily_token_cap?, take_from_team?}`` — turn the page on
+  or off, pause it, change its address, look and caps. ``take_from_team``
+  with ``on``: first stop sharing it with people on this deck (one action);
 * ``POST   /fd/public-agents/codes`` ``{ref, count?, label?, messages_per_day?,
   tokens_per_day?, expires_at?, also?}`` — new codes (each a guest), made on
   ``ref`` and opening ``also`` (more of the owner's public agents) too;
@@ -16,6 +19,12 @@ Owner (a deck admin, signed in; only admins may make their agents public):
   tokens_per_day?, expires_at?, active?, agents?}`` — change, revoke or
   restore one, or set the agents it opens;
 * ``DELETE /fd/public-agents/codes/{id}`` — delete a code and its guest.
+
+Admin console (any admin, whoever owns the agent):
+
+* ``GET /fd/public-agents/all`` — every public agent: owner, codes, today;
+* ``PUT /fd/public-agents/admin`` ``{ref, paused?, on?: false}`` — pause,
+  resume or make private anyone's (its owner is told).
 
 Visitor (no account; ``/fd/public/a/{slug}``, under ``/fd/`` so the SPA
 catch-all never answers for it):
@@ -209,6 +218,21 @@ async def _owner_pages(db, uid: str) -> dict[str, dict]:
     return {r["agent_ref"]: r for r in await db.list_public_agents(uid)}
 
 
+async def _other_pages(db, uid: str, ref: str) -> list[dict]:
+    """The owner's other public agents: a code can open them too."""
+    out = []
+    for row in await db.list_public_agents(uid):
+        if not row.get("enabled") or row["agent_ref"] == ref:
+            continue
+        rec = await asyncio.to_thread(sharing.resolve_agent_record, row["agent_ref"])
+        if rec is None or rec.owner != uid:
+            continue
+        title = pa.load_settings(row.get("settings")).get("title") or rec.name
+        out.append({"ref": row["agent_ref"], "slug": row["slug"], "title": title,
+                    "name": rec.name, "paused": bool(row.get("paused"))})
+    return out
+
+
 async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
     uid = str(user["id"])
     row = await db.get_public_agent(rec.ref)
@@ -231,6 +255,14 @@ async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
         "team": {"members": len(members),
                  "everyone": await db.agent_shared_with_everyone(rec.ref, uid)},
         "codes": codes,
+        "others": await _other_pages(db, uid, rec.ref),
+        # What the visitor's page shows where the look leaves a field empty,
+        # and the editor's bounds (pa.clean_settings).
+        "page": {"defaults": {"title": rec.name, "accent": pa.DEFAULT_ACCENT, "theme": "auto"},
+                 "disclaimer": await _page_disclaimer(rec),
+                 "files": rec.runtime == "process",
+                 "status": pa.page_status(row, rec) if view is not None else "",
+                 "limits": {**pa.SETTINGS_LIMITS, "starters": pa.MAX_STARTERS}},
         "today": await db.public_agent_usage(rec.ref, day) if row is not None else
         {"messages": 0, "tokens": 0},
         "limits": {"max_codes": pa.MAX_CODES_PER_AGENT, "max_per_request": pa.MAX_CODES_PER_REQUEST,
@@ -254,6 +286,8 @@ class PublicAgentBody(BaseModel):
     paused: bool | None = None
     daily_message_cap: Any = None
     daily_token_cap: Any = None
+    # With on: stop sharing it with people on this deck first (one action).
+    take_from_team: bool = False
 
 
 async def _refresh_members(db, ref: str) -> None:
@@ -311,6 +345,13 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
         return await _owner_state(db, user, rec)
 
     if body.on is True and not live:
+        if body.take_from_team:
+            from captain_claw.flight_deck import share_routes
+
+            taken = await share_routes.stop_sharing_agent(db, user, rec.ref, rec.name)
+            if taken:
+                log.info("Agent taken back from the team to go public", agent=rec.slug,
+                         people=taken)
         wanted = slug or (row["slug"] if row is not None and row.get("owner_id") == uid
                           else await _free_slug(db, pa.suggest_slug(rec.name), rec.ref))
         try:
@@ -547,6 +588,100 @@ async def export_codes(request: Request, ref: str = Query(...),
     return Response(out.getvalue(), media_type="text/csv", headers={
         "Content-Disposition": f'attachment; filename="{row["slug"]}-codes.csv"',
         "Cache-Control": "no-store"})
+
+
+# ── Admin console ─────────────────────────────────────────────────────────
+
+
+async def _console_rows(db, uid: str) -> list[dict]:
+    day = usage_quota.today()
+    owners: dict[str, dict] = {}
+    out = []
+    for row in await db.list_public_agents():
+        if not row.get("enabled"):
+            continue
+        ref = row["agent_ref"]
+        rec = await asyncio.to_thread(sharing.resolve_agent_record, ref)
+        oid = str(row["owner_id"])
+        if oid not in owners:
+            owners[oid] = await db.get_user_by_id(oid) or {}
+        owner = owners[oid]
+        try:
+            name = rec.name if rec is not None else sharing.parse_ref(ref)[1]
+        except ValueError:
+            name = ref
+        settings = pa.load_settings(row.get("settings"))
+        out.append({
+            "ref": ref,
+            "name": name,
+            "runtime": rec.runtime if rec is not None else "",
+            "title": settings.get("title") or name,
+            "accent": settings.get("accent") or pa.DEFAULT_ACCENT,
+            "slug": row["slug"],
+            "path": f"/a/{row['slug']}",
+            "status": pa.page_status(row, rec),
+            "paused": bool(row.get("paused")),
+            "owner": {"id": oid, "name": owner.get("display_name") or "",
+                      "email": owner.get("email") or ""},
+            "mine": oid == uid,
+            "codes": await db.count_public_codes(ref),
+            "today": await db.public_agent_usage(ref, day),
+            "daily_message_cap": int(row.get("daily_message_cap") or 0),
+            "daily_token_cap": int(row.get("daily_token_cap") or 0),
+            "created_at": row.get("created_at") or "",
+        })
+    return out
+
+
+@owner_router.get("/all")
+async def list_all_public_agents(user: dict = Depends(get_current_user)) -> dict:
+    """Every public agent on this deck, whoever owns it (the admin console)."""
+    _require_admin(user)
+    return {"agents": await _console_rows(get_db(), str(user["id"])),
+            "day": usage_quota.today()}
+
+
+class AdminBody(BaseModel):
+    ref: str
+    paused: bool | None = None
+    # Only False: make it private. Making an agent public is its owner's call.
+    on: bool | None = None
+
+
+@owner_router.put("/admin")
+async def admin_public_agent(body: AdminBody, user: dict = Depends(get_current_user)) -> dict:
+    """Pause, resume or make private any public agent (the admin console).
+    Its owner gets a bell when it was someone else."""
+    _require_admin(user)
+    db = get_db()
+    row = await db.get_public_agent(body.ref)
+    if row is None or not row.get("enabled"):
+        raise HTTPException(404, "This agent isn't public")
+    if body.on is True:
+        raise HTTPException(400, "Only its owner can make an agent public")
+    owner = str(row["owner_id"])
+    if body.on is False:
+        gone = await db.unpublish_agent(body.ref, owner)
+        await _close_guests(body.ref, 4404, "This page isn't available")
+        if gone:
+            await _refresh_members(db, body.ref)
+        what = "made private"
+    elif body.paused is not None:
+        await db.update_public_agent(body.ref, owner, paused=int(body.paused))
+        if body.paused:
+            await _close_guests(body.ref, 4423, "This agent is taking a break. Try again later.")
+        what = "paused" if body.paused else "resumed"
+    else:
+        raise HTTPException(400, "Nothing to change")
+    log.info("Public agent changed from the console", ref=body.ref, change=what)
+    if owner != str(user["id"]):
+        from captain_claw.flight_deck import agent_share_all
+
+        title = pa.load_settings(row.get("settings")).get("title") or row["slug"]
+        await agent_share_all.notify(
+            db, [owner], f"{agent_share_all.sharer_name(user)} {what} the public page “{title}”",
+            f"/a/{row['slug']}", body.ref)
+    return {"agents": await _console_rows(db, str(user["id"])), "day": usage_quota.today()}
 
 
 def _csv_safe(text: str) -> str:

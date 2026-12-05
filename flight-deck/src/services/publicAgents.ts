@@ -1,0 +1,206 @@
+// REST client for public agents (/fd/public-agents): an admin's own agent's
+// public page and its access codes, and the admin console's list of every
+// public agent. See docs/public-agents-plan.md.
+
+import { fdFetch } from './notifications'
+
+const BASE = '/fd/public-agents'
+
+export type PageTheme = 'auto' | 'light' | 'dark'
+export type PageStatus = 'open' | 'asleep' | 'stopped' | 'paused' | 'gone'
+
+/** The page's look, as the owner set it (an empty field shows a default). */
+export interface PageSettings {
+  title?: string
+  tagline?: string
+  welcome?: string
+  starters?: string[]
+  accent?: string
+  theme?: PageTheme
+}
+
+export interface PublicView {
+  slug: string
+  path: string
+  paused: boolean
+  settings: PageSettings
+  daily_message_cap: number
+  daily_token_cap: number
+  created_at: string
+}
+
+export interface CodeAgent { ref: string; slug: string; title: string }
+
+export type CodeStatus = 'active' | 'revoked' | 'expired'
+
+export interface PublicCode {
+  id: string
+  code: string
+  link: string
+  agents: CodeAgent[]
+  label: string
+  /** The name the visitor typed. */
+  name: string
+  status: CodeStatus
+  expires_at: string
+  created_at: string
+  last_seen_at: string
+  messages_per_day: number
+  tokens_per_day: number
+  messages_today: number
+  tokens_today: number
+}
+
+/** A code just made: its agents by ref only. */
+export interface NewCode {
+  id: string
+  code: string
+  link: string
+  label: string
+  status: CodeStatus
+  expires_at: string
+  created_at: string
+  messages_per_day: number
+  tokens_per_day: number
+  agent_refs: string[]
+}
+
+export interface OtherPage { ref: string; slug: string; title: string; name: string; paused: boolean }
+
+export interface PageInfo {
+  defaults: { title: string; accent: string; theme: PageTheme }
+  disclaimer: string
+  files: boolean
+  status: PageStatus | ''
+  limits: { title: number; tagline: number; welcome: number; starter: number; starters: number }
+}
+
+export interface PublicState {
+  agent_ref: string
+  name: string
+  runtime: string
+  public: PublicView | null
+  suggested_slug: string
+  team: { members: number; everyone: boolean }
+  codes: PublicCode[]
+  others: OtherPage[]
+  page: PageInfo
+  today: { messages: number; tokens: number }
+  limits: {
+    max_codes: number
+    max_per_request: number
+    default_messages_per_day: number
+    default_tokens_per_day: number
+  }
+}
+
+export interface PublicChange {
+  on?: boolean
+  slug?: string
+  settings?: PageSettings
+  paused?: boolean
+  daily_message_cap?: number
+  daily_token_cap?: number
+  /** With on: stop sharing it with people on this deck first. */
+  take_from_team?: boolean
+}
+
+export interface NewCodes {
+  count: number
+  label?: string
+  messages_per_day?: number
+  tokens_per_day?: number
+  /** ISO date-time, or '' for never. */
+  expires_at?: string
+  /** More of the owner's public agents the codes open. */
+  also?: string[]
+}
+
+export interface CodeChange {
+  label?: string
+  messages_per_day?: number
+  tokens_per_day?: number
+  expires_at?: string
+  active?: boolean
+  agents?: string[]
+  /** The agent whose page the answer's link is for. */
+  ref?: string
+}
+
+/** One row of the admin console. */
+export interface ConsoleAgent {
+  ref: string
+  name: string
+  runtime: string
+  title: string
+  accent: string
+  slug: string
+  path: string
+  status: PageStatus
+  paused: boolean
+  owner: { id: string; name: string; email: string }
+  mine: boolean
+  codes: { total: number; active: number }
+  today: { messages: number; tokens: number }
+  daily_message_cap: number
+  daily_token_cap: number
+  created_at: string
+}
+
+async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  const r = await fdFetch(BASE + path, init)
+  if (!r.ok) {
+    const body = await r.json().catch(() => null)
+    const detail = body?.detail
+    const message = typeof detail === 'string' ? detail
+      : typeof detail?.message === 'string' ? detail.message
+      : `Something went wrong (${r.status})`
+    throw new Error(message)
+  }
+  return r.json() as Promise<T>
+}
+
+const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) })
+
+export const getPublicAgent = (ref: string) =>
+  call<PublicState>(`?ref=${encodeURIComponent(ref)}`)
+
+export const setPublicAgent = (ref: string, change: PublicChange) =>
+  call<PublicState>('', json('PUT', { ref, ...change }))
+
+export const createCodes = (ref: string, body: NewCodes) =>
+  call<{ codes: NewCode[] }>('/codes', json('POST', { ref, ...body }))
+
+export const updateCode = (id: string, change: CodeChange) =>
+  call<PublicCode>(`/codes/${encodeURIComponent(id)}`, json('PATCH', change))
+
+export const deleteCode = (id: string) =>
+  call<{ ok: boolean }>(`/codes/${encodeURIComponent(id)}`, { method: 'DELETE' })
+
+/** The agent's active codes as a CSV file (label, code, link, expiry). */
+export async function downloadCodesCsv(ref: string, slug: string): Promise<void> {
+  const r = await fdFetch(`${BASE}/codes/export?ref=${encodeURIComponent(ref)}`)
+  if (!r.ok) throw new Error('Couldn’t download the codes')
+  saveBlob(await r.blob(), `${slug}-codes.csv`)
+}
+
+export function saveBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+export const listAllPublicAgents = () => call<{ agents: ConsoleAgent[]; day: string }>('/all')
+
+export const adminPublicAgent = (ref: string, change: { paused?: boolean; on?: false }) =>
+  call<{ agents: ConsoleAgent[]; day: string }>('/admin', json('PUT', { ref, ...change }))
+
+/** The page's full address on this deck. */
+export function pageUrl(path: string): string {
+  return `${window.location.origin}${path}`
+}

@@ -6,7 +6,7 @@
 // text on it), and the browser's bar colour follows the background.
 
 import { create } from 'zustand'
-import { SLUG, manifestUrl, type PageView, type Theme } from './api'
+import { PREVIEW, SLUG, manifestUrl, type PageView, type Theme } from './api'
 
 const KEY = `pub.${SLUG}.theme`
 const HEX = /^#[0-9a-f]{6}$/i
@@ -125,7 +125,7 @@ export function applyPage(page: PageView | null): void {
     document.title = page.title
     setMeta('apple-mobile-web-app-title', page.title)
   }
-  if (page && page.status !== 'gone' && !manifestAdded) {
+  if (page && page.status !== 'gone' && !manifestAdded && !PREVIEW) {
     manifestAdded = true
     const link = document.createElement('link')
     link.rel = 'manifest'
@@ -133,6 +133,12 @@ export function applyPage(page: PageView | null): void {
     document.head.appendChild(link)
     setMeta('mobile-web-app-capable', 'yes')
   }
+}
+
+/** The preview's theme, as the owner flips it (never kept). */
+export function previewTheme(choice: Theme | null): void {
+  useLook.setState({ choice })
+  apply()
 }
 
 export function initLook(): void {

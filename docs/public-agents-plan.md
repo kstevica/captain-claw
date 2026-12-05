@@ -9,7 +9,9 @@ public door needs.
 
 Written 2026-12-05. The owner made the decisions in §9 that day. P1 (backend core) is
 done, behind `FD_PUBLIC_AGENTS=1`. P2 (the visitor app at `/a/<slug>`) is done, including
-codes that open several agents (§5.3a). P3 (the owner and admin UI) is next.
+codes that open several agents (§5.3a). P3 (the owner and admin UI) is done: the Share
+dialog's Public side, the console's Public agents page and the Public badges (§6.2, §6.3).
+P4 is next.
 
 Related:
 - `agent_sharing.py`, `agent_sharing_routes.py`, `speaker_grants.py`, `shared_workspace*.py`:
@@ -86,7 +88,10 @@ Flight Deck: public_agents + public_codes ── guest = users row ── resour
   `daily_message_cap`, `daily_token_cap`, `created_at` and `updated_at`.
 - **Making an agent public is refused (409)** while it has any team member row
   (`via_public = 0`) or "share with everyone" is on. The UI offers "Stop sharing with N
-  people and make it public" as one action.
+  people and make it public" as one action: `PUT /fd/public-agents {ref, on: true,
+  take_from_team: true}` stops "share with everyone", removes each team member (each is
+  told, as a Stop sharing would), then publishes. `take_from_team` does nothing on any
+  other change.
 - **Sharing with a person or with everyone is refused (409)** while the agent is public
   (`create_resource_share`, `share_with_everyone`).
 - Both checks run inside the same DB transaction as the write, so two tabs can't race the
@@ -316,8 +321,30 @@ by a small route before the catch-all. It must never import dashboard stores. Bu
 
 ### 6.2 Owner: the Share dialog gets an audience switch
 
-`ShareModal` (agents only) opens with a segmented control: **Team · Public**. The side not
-in use explains why it is locked and offers the one-click switch (§5.1).
+`ShareModal` (agents only) shows a segmented control, **Team · Public**, to admins when
+public agents are on (`/fd/shared-agents` reports `public_agents`). It opens on Public when
+the agent already is public. The side not in use explains why it is locked and offers the
+one-click switch (§5.1). The owner state (`GET /fd/public-agents?ref=`) carries what the
+dialog needs: `others` (the owner's other public agents, for "Also opens") and `page`
+(default title, accent and theme, the disclaimer, whether files are on, the live status
+and the field limits).
+
+As built (`components/publicAgents/`):
+- Before publishing: what a public page is, the address (checked as typed), and either
+  "Make it public" or, for a team-shared agent, "Stop sharing with N people and make it
+  public" after a confirm.
+- Once public: a header with the avatar in the accent colour, the status, the URL (copy,
+  QR, open) and an **Open to visitors** switch (off = paused). Tabs: **Codes · Page ·
+  Settings**.
+- **Live preview:** the real visitor bundle in an iframe at `/a/_preview` (`_` is never
+  valid in an address). In that mode (`public/preview.ts`) the page only listens to its
+  same-origin parent, which posts `{type: 'fd-public-preview', page, screen, theme}`; every
+  API call, file fetch, upload, connect and send is a no-op. Arrival/Chat and light/dark
+  toggles; it updates as the owner types.
+- QR codes: `uqr` (MIT, loaded only when a QR is opened), drawn as SVG, downloadable as
+  SVG or PNG. CSV for a fresh batch is built in the browser; the agent's active codes come from
+  `GET /fd/public-agents/codes/export?ref=`.
+- Inner dialogs (new codes, edit, QR) sit above the Share dialog and take Escape first.
 
 The **Public** tab has:
 - **Link:** the URL, Copy, a QR code (a small generator, about 20 KB) and an on/off and
@@ -340,8 +367,18 @@ Agent cards and the kiosk menu show a **Public** badge.
 
 ### 6.3 Admin
 
-A console page lists public agents: owner, codes, today's usage, and pause or unpublish
-for any of them.
+A console page, **Public agents** (People group, shown when public agents are on), lists
+every public agent on the deck: title, address, status, owner, active and total codes,
+today's messages and tokens against the page caps, and Pause/Resume and Make private for
+any of them. Totals sit on top.
+- `GET /fd/public-agents/all` (admin) → `{agents, day}`.
+- `PUT /fd/public-agents/admin {ref, paused?, on?}` (admin): `paused` pauses or resumes
+  (pausing closes live visitor sockets); `on: false` makes it private (closes them too).
+  `on: true` is refused: only its owner makes an agent public. The owner is notified when
+  it isn't the admin's own agent.
+
+Agent cards show **Public** (or **Public · paused**) in place of the shared count, and the
+kiosk menu's Share item gives the page's address.
 
 ## 7. Phases
 
@@ -349,7 +386,7 @@ for any of them.
 |---|---|---|
 | **P1 Backend core** | tables; guests; codes; mutual exclusion; redeem, refresh and socket; `_serve_member` shared; §5.7 gates; §5.10 hiding; owner REST (`/fd/public-agents*`); tests | a visitor can chat through a bare test page; every leak test passes |
 | **P2 Visitor app** ✓ | `public.html` lean entry; arrival, agent picker, chat, streaming, files, drawer, states, themes, mobile; codes for several agents | the §6.1 flows work on a phone and on desktop under budget (≈145 KB gz first load) |
-| **P3 Owner + admin UI** | Share dialog Public tab, codes, page look with preview, QR, CSV; console page | an owner goes from private to a shared link in under a minute |
+| **P3 Owner + admin UI** ✓ | Share dialog Public tab, codes, page look with preview, QR, CSV; console page | an owner goes from private to a shared link in under a minute |
 | **P4 Depth** | agent `kind=public` note and tools; members-file summary; approval cards and questions in the visitor chat; datastore panel; purge on delete | — |
 
 P1 and P2 can overlap once the P1 API is frozen. Each phase is its own branch and PR.

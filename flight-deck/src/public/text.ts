@@ -202,13 +202,7 @@ export function hasMath(md: string): boolean {
   return /\$\$[\s\S]+?\$\$|\\\(|\\\[|(?<![\w$\\])\$(?!\s)[^$\n]{1,200}?(?<!\s)\$(?![\w$])/.test(md)
 }
 
-export function initials(name: string): string {
-  const words = name.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean)
-  if (!words.length) return '✦'
-  const first = [...words[0]][0] || ''
-  const second = words.length > 1 ? [...words[words.length - 1]][0] || '' : [...words[0]][1] || ''
-  return (first + second).toUpperCase()
-}
+export { initials } from '../utils/initials'
 
 export function formatBytes(n: number | null | undefined): string {
   const v = Number(n) || 0

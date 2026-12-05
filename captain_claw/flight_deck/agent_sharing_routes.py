@@ -169,7 +169,19 @@ async def list_shared_agents(user: dict = Depends(get_current_user)):
             "member_workspace": True,
             # PR D: the owner's agent can look into members' use — the UI
             # shows the notice paragraphs (absent = an older FD).
-            "shared_usage": True}
+            "shared_usage": True,
+            # Public agents (FD_PUBLIC_AGENTS): the Share dialog's Public side
+            # and the console page; only an admin may publish.
+            "public_agents": _public_agents_on()}
+
+
+def _public_agents_on() -> bool:
+    try:
+        from captain_claw.flight_deck import public_agents
+
+        return public_agents.public_active()
+    except Exception:
+        return False
 
 
 class GoogleOptInBody(BaseModel):

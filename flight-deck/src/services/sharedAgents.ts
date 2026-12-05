@@ -78,7 +78,7 @@ export interface SharedAgentsResponse {
   /** My own agents that have members: agent_ref → how many, and how many of
    *  them turned their Google on; `everyone` when it is shared with everyone
    *  on this deck. Absent → no owner badge. */
-  mine?: Record<string, { members: number; google: number; everyone?: boolean }>
+  mine?: Record<string, MineCounts>
   /** Context packs: users can share their own profile, folders and deep
    *  memory with everyone who uses an agent. Absent (an older Flight Deck) or
    *  false → every "Shared context" affordance hides. */
@@ -89,6 +89,19 @@ export interface SharedAgentsResponse {
   /** The owners' agents can look into how members use them (`shared_agent_usage`): their activity,
    *  what they created or shared, and their conversations. Absent on an older Flight Deck. */
   shared_usage?: boolean
+  /** Public agents (FD_PUBLIC_AGENTS): an admin can give their agent a page
+   *  of its own that anyone with an access code can use. */
+  public_agents?: boolean
+}
+
+/** One of my agents, as others reach it: members of my team, and when it is
+ *  public, its page (and how many visitors' codes it has). */
+export interface MineCounts {
+  members: number
+  google: number
+  everyone?: boolean
+  guests?: number
+  public?: { slug: string; paused: boolean }
 }
 
 // ── Endpoints ──

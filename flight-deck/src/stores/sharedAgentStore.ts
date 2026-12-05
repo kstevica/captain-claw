@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { getSharedAgents, setSharedAgentGoogle, type SharedAgent } from '../services/sharedAgents'
+import { getSharedAgents, setSharedAgentGoogle, type MineCounts, type SharedAgent } from '../services/sharedAgents'
 import { leaveShare } from '../services/shares'
 import { sharedContainerId } from '../utils/sharedAgent'
 import { clearSharedSlices, useChatStore } from './chatStore'
@@ -16,7 +16,7 @@ interface SharedAgentState {
   agents: SharedAgent[]
   /** My own agents that have members (agent_ref → counts), for the owner's
    *  "shared · N" badge. Empty when Flight Deck doesn't say. */
-  mine: Record<string, { members: number; google: number; everyone?: boolean }>
+  mine: Record<string, MineCounts>
   /** Flight Deck offers context packs ("Shared context"). False on an older
    *  deck or with sharing off — every pack affordance hides. */
   contextPacks: boolean
@@ -28,6 +28,9 @@ interface SharedAgentState {
    *  members' use (PR D). False on an older deck or with sharing off — the
    *  notice paragraphs hide. */
   sharedUsage: boolean
+  /** Flight Deck offers public agents (an admin's agent with a page of its
+   *  own, opened with access codes). False on an older deck or with it off. */
+  publicAgents: boolean
   loaded: boolean
   fetch: () => Promise<void>
   /** A member turns their Google on/off for one agent shared with them.
@@ -47,6 +50,7 @@ export const useSharedAgentStore = create<SharedAgentState>((set, get) => ({
   contextPacks: false,
   memberWorkspace: false,
   sharedUsage: false,
+  publicAgents: false,
   loaded: false,
 
   fetch: async () => {
@@ -68,6 +72,7 @@ export const useSharedAgentStore = create<SharedAgentState>((set, get) => ({
         contextPacks: enabled && r.context_packs === true,
         memberWorkspace: enabled && r.member_workspace === true,
         sharedUsage: enabled && r.shared_usage === true,
+        publicAgents: enabled && r.public_agents === true,
         loaded: true,
       })
     } catch {
