@@ -631,6 +631,39 @@ async def test_the_semantic_index_never_holds_a_members_session(iso):
     assert [r.reference for r in kept] == [p.owner.session.id]
 
 
+class _Recall:
+    """Stands in for LayeredMemory / the deep archive: records any search."""
+
+    def __init__(self):
+        self.asked = []
+
+    def build_semantic_note(self, query, **kw):
+        self.asked.append(query)
+        return "OWNER-RECALL from saved/tmp/other-member/notes.md", "dbg"
+
+    def build_context_note(self, query, **kw):
+        self.asked.append(query)
+        return "OWNER-ARCHIVE", "dbg"
+
+
+async def test_a_members_turn_never_gets_the_owners_semantic_or_archive_recall(iso):
+    # The owner's index holds their conversations and every workspace file —
+    # saved/ included, where other members' files are too.
+    p = await _people(iso)
+    owner = _real_agent(p.owner.session)
+    member = _real_agent(p.ana.session, ANA)
+    for agent in (owner, member):
+        agent.memory = _Recall()
+        agent._deep_memory = _Recall()
+        agent._gate_covers = lambda group: False
+    assert member._build_semantic_memory_note("riverside office") == ("", "")
+    assert member._build_deep_memory_note("riverside office") == ("", "")
+    assert member.memory.asked == [] and member._deep_memory.asked == []
+    # The owner's turn still recalls.
+    assert "OWNER-RECALL" in owner._build_semantic_memory_note("riverside office")[0]
+    assert owner._build_deep_memory_note("riverside office")[0] == "OWNER-ARCHIVE"
+
+
 # ── legacy insights and playbooks ────────────────────────────────────
 
 

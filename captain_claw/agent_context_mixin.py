@@ -2278,6 +2278,11 @@ class AgentContextMixin:
         """
         if getattr(self, "_suppress_memory_context", False):
             return "", ""
+        # A shared-agent member's (or a group's) turn: this index is the
+        # owner's — their conversations and workspace files, saved/ included,
+        # where other members' files live too. Nothing in it is the member's.
+        if getattr(self, "_speaker_scoped", False) is True:
+            return "", ""
         cleaned = str(query or "").strip()
         if not cleaned:
             return "", ""
@@ -2509,6 +2514,10 @@ class AgentContextMixin:
         one case where a marginal hit still beats saying nothing.
         """
         if getattr(self, "_suppress_memory_context", False) or self._gate_covers("memory"):
+            return "", ""
+        # A local archive is the owner's (under Flight Deck there is none: a
+        # member searches their own through the `typesense` tool).
+        if getattr(self, "_speaker_scoped", False) is True:
             return "", ""
         cleaned = str(query or "").strip()
         if not cleaned:
@@ -4766,8 +4775,9 @@ class AgentContextMixin:
         request: no automatic memory or semantic-memory injection. A
         shared-agent member's instance (``owner_notes`` False) never sees the
         owner's caches (todo, contacts, scripts, apis, datastore, intentions,
-        briefing); insights, intuitions and workspace notes are the shared
-        commons.
+        briefing), nor the owner's semantic index (their conversations and
+        workspace files); insights, playbooks and topics are the owner's,
+        read-only, and the member's own.
         """
         notes: list[tuple[str, str]] = []
         memory_note, memory_debug = (None, "") if skip_memory else self._build_tool_memory_note(

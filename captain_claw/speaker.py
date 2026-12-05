@@ -164,8 +164,8 @@ SPEAKER_MAX_INSTANCES = _env_int("CLAW_SPEAKER_MAX_INSTANCES", 32)
 SPEAKER_MAX_PER_USER = 3
 SPEAKER_IDLE_EVICT_S = 1800
 MAX_CHAT_CONTENT = 100_000
-# A speaker turn refreshes the commons caches (insights, intuitions) when
-# they are older than this.
+# A speaker turn refreshes its learning caches (the owner's insights and the
+# member's own) when they are older than this.
 SPEAKER_CACHE_REFRESH_S = 600
 
 NOT_ALLOWED_MESSAGE = "Not available on a shared agent"
