@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Bot, Check, ChevronDown, Database, FolderOpen, ListChecks, Loader2, Minus, NotebookPen, X, type LucideIcon } from 'lucide-react'
-import { getRunProgress, type RunProgress as Progress } from '../../services/firstMate'
+import { getRunData, getRunProgress, type RunProgress as Progress } from '../../services/firstMate'
 import type { ProgressEvent } from '../../stores/basnaStore'
 import { RunFiles, RunNotes } from './RunFiles'
 import { useRunFolder } from './useRunFolder'
@@ -9,6 +9,7 @@ import { RunDataList } from './FactoryData'
 import { useRunData } from './useRunData'
 import { NoteText } from './RunResult'
 import { FunnelStrip } from './FunnelStrip'
+import { RunComposer } from './RunComposer'
 import { Pill, errText, type PillTone } from './ui'
 
 // What a run is doing, inside its row on the Runs tab: how far it got (a bar with one
@@ -16,7 +17,8 @@ import { Pill, errText, type PillTone } from './ui'
 // notes, the agents that worked on it (one per step; Bat removes each when its step
 // ends), the latest activity, its files, the workers' notes, and the extra data it was
 // given. Reads again
-// every few seconds while the run is going.
+// every few seconds while the run is going. Under it, a box to tell the run something
+// (words, files) while it goes or before it goes on (RunComposer).
 
 const POLL_MS = 4000
 const KEEP = 400
@@ -53,8 +55,16 @@ function clock(ts?: number): string {
   return ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''
 }
 
+/** The owner's message on its event: the files it brought, the steps that got it at once. */
+type OwnerEvent = ProgressEvent & { files?: string[]; told?: string[] }
+
 /** One line for an event: what was done, in words. */
 function line(e: ProgressEvent): string {
+  if (e.stage === 'owner') {
+    const files = (e as OwnerEvent).files ?? []
+    const sent = files.length ? `${files.length === 1 ? 'Attached' : `Attached ${files.length} files:`} ${files.join(', ')}` : ''
+    return [e.message, sent].filter(Boolean).join(' · ')
+  }
   if (e.stage === 'action') return e.detail ? `${e.message} · ${e.detail}` : e.message
   if (e.stage === 'narration') return e.detail || e.message
   return e.message
@@ -80,7 +90,13 @@ function Log({ events, tall = false, showStep = false }: { events: ProgressEvent
       pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
     }}
       className={`${tall ? 'max-h-[28rem]' : 'max-h-64'} space-y-px overflow-y-auto rounded-xl border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] p-2 font-mono text-[11px] leading-relaxed text-zinc-400`}>
-      {events.map((e) => (
+      {events.map((e) => e.stage === 'owner' ? (
+        <li key={e.i} className="flex gap-3 rounded-md bg-violet-500/[0.08] px-1.5 py-1 ring-1 ring-inset ring-violet-500/20">
+          <span className="shrink-0 tabular-nums text-zinc-600">{clock(e.ts)}</span>
+          {showStep && <span className="w-12 shrink-0 font-semibold text-violet-700 dark:text-violet-300">You</span>}
+          <span className="min-w-0 whitespace-pre-wrap break-words font-sans text-[12px] text-zinc-200">{line(e)}</span>
+        </li>
+      ) : (
         <li key={e.i} className="flex gap-3 rounded-md px-1.5 py-0.5 hover:bg-[var(--fd-hover)]">
           <span className="shrink-0 tabular-nums text-zinc-600">{clock(e.ts)}</span>
           {showStep && e.agent && <span className="w-12 shrink-0 truncate text-violet-600/80 dark:text-violet-300/80">{stepName(e.agent)}</span>}
@@ -148,6 +164,7 @@ export function RunProgress({ runId, going, stopped }: { runId: string; going: b
   const data = useRunData(runId)
   const folder = useRunFolder(p?.files ?? '', going && (tab === 'files' || tab === 'notes'))
   const next = useRef(0)
+  const reload = useRef<() => void>(() => {})
 
   useEffect(() => {
     let stop = false
@@ -172,6 +189,7 @@ export function RunProgress({ runId, going, stopped }: { runId: string; going: b
       }
     }
     void load()
+    reload.current = () => { void load() }
     if (!going) return () => { stop = true }
     const t = setInterval(load, POLL_MS)
     return () => { stop = true; clearInterval(t) }
@@ -294,6 +312,15 @@ export function RunProgress({ runId, going, stopped }: { runId: string; going: b
         {shown === 'notes' && p.files && <RunNotes folder={folder} />}
         {shown === 'data' && <RunDataList runId={runId} going={going} stopped={stopped} state={data} />}
       </div>
+
+      {p.available && (going || stopped) && (
+        <RunComposer runId={runId} going={going} messages={p.messages ?? []}
+          onSent={(m) => {
+            setP((old) => (old ? { ...old, messages: [...(old.messages ?? []).filter((x) => x.id !== m.id), m] } : old))
+            if (m.files.length) getRunData(runId).then(data.setData).catch(() => {})  // the Extra data tab counts them
+            reload.current()
+          }} />
+      )}
     </div>
   )
 }

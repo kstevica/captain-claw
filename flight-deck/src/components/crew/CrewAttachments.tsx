@@ -37,8 +37,16 @@ export function pastedFiles(data: DataTransfer | null): File[] {
   return Array.from(data.items ?? []).filter((i) => i.kind === 'file').map((i) => i.getAsFile()).filter((f): f is File => !!f)
 }
 
-/** `enabled`: there's a box here for what's pasted anywhere on the page outside a field. */
-export function useAttachments(enabled = true) {
+/** Where files are kept until they're sent: Crew's own staging by default. */
+export interface Stager {
+  upload: (file: File) => Promise<{ id: string; name: string }>
+  drop: (id: string) => Promise<unknown>
+}
+const CREW_STAGER: Stager = { upload: crewApi.upload, drop: crewApi.dropUpload }
+
+/** `enabled`: there's a box here for what's pasted anywhere on the page outside a field.
+ *  `stager`: where they go up to (First Mate's run messages use /fd/context's). */
+export function useAttachments(enabled = true, stager: Stager = CREW_STAGER) {
   const [files, setFiles] = useState<AttachedFile[]>([])
   const live = useRef<AttachedFile[]>([])
   live.current = files
@@ -53,11 +61,11 @@ export function useAttachments(enabled = true) {
       const key = `${file.name}-${crypto.randomUUID()}`
       const preview = file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined
       setFiles((old) => [...old, { key, name: file.name, size: file.size, preview }])
-      crewApi.upload(file)
+      stager.upload(file)
         .then((made) => setFiles((old) => old.map((f) => (f.key === key ? { ...f, id: made.id, name: made.name } : f))))
         .catch((e) => setFiles((old) => old.map((f) => (f.key === key ? { ...f, error: errorOf(e) } : f))))
     })
-  }, [])
+  }, [stager])
 
   /** Kept by the deck already: an agent's files copied in, a conversation written out. */
   const addStaged = useCallback((list: CrewStaged[]) => {
@@ -68,10 +76,10 @@ export function useAttachments(enabled = true) {
     setFiles((old) => {
       const gone = old.find((f) => f.key === key)
       if (gone?.preview) URL.revokeObjectURL(gone.preview)
-      if (gone?.id) crewApi.dropUpload(gone.id).catch(() => {})
+      if (gone?.id) stager.drop(gone.id).catch(() => {})
       return old.filter((f) => f.key !== key)
     })
-  }, [])
+  }, [stager])
 
   /** They went with what was sent: the deck has them now. */
   const clear = useCallback(() => {

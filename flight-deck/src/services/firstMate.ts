@@ -589,6 +589,23 @@ export const stopRun = (runId: string) =>
 export const continueRun = (runId: string) =>
   call<Run>(`/fd/first-mate/runs/${encodeURIComponent(runId)}/continue`, { method: 'POST' })
 
+/** A message its owner sent a run while it went: words, files put in its extra/, or both. */
+export interface RunMessage {
+  id: string
+  /** Epoch seconds. */
+  ts: number
+  text: string
+  /** Names it got in the run's extra/ folder. */
+  files: string[]
+  /** The steps whose worker got it mid-turn; every later step reads it anyway. */
+  told: string[]
+}
+
+/** Tell a going run something (staged uploads in `ids` go into its extra/ folder). */
+export const sendRunMessage = (runId: string, text: string, ids: string[] = []) =>
+  call<{ message: RunMessage }>(`${runPath(runId)}/messages`, json('POST', ids.length ? { text, ids } : { text }))
+    .then((r) => r.message)
+
 /** What a run is doing: its runner's steps, events and the agents working for it. */
 export interface RunProgress {
   /** False before it has a runner run, or when its runner can't say. */
@@ -607,6 +624,8 @@ export interface RunProgress {
   timing?: RunTiming | null
   /** A list funnel run's counts: per group, where its items went. */
   funnel?: FunnelCounts | null
+  /** What its owner sent it while it went, oldest first. */
+  messages?: RunMessage[]
 }
 
 /** Where a group's items went in the list funnel (docs/funnel-runner-plan.md). */

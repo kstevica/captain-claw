@@ -17,6 +17,7 @@ Tables:
   bat_runs    — one row per run: status, origin, caps, cumulative spend, lease
   bat_steps   — per-step checkpoint, UPSERT on (run_id, step_key)
   bat_events  — append-only progress log for the live view
+  bat_messages — what the owner sent the run while it went (bat_messages.py)
 
 Mirrors ``dubina_store`` (aiosqlite + WAL, one shared connection). This module
 imports nothing heavy from ``captain_claw`` so it stays cheap to import.
@@ -166,6 +167,16 @@ CREATE TABLE IF NOT EXISTS bat_spend (
     updated_at       REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_bat_spend_run ON bat_spend(run_id, created_at);
+
+CREATE TABLE IF NOT EXISTS bat_messages (
+    id         TEXT PRIMARY KEY,
+    run_id     TEXT NOT NULL,
+    ts         REAL NOT NULL,
+    text       TEXT NOT NULL DEFAULT '',
+    files      TEXT NOT NULL DEFAULT '[]',   -- names it added to the run's extra/
+    told       TEXT NOT NULL DEFAULT '[]'    -- steps whose worker got it mid-turn
+);
+CREATE INDEX IF NOT EXISTS idx_bat_messages_run ON bat_messages(run_id, ts);
 """
 
 # Spend rows that count against a run's real-money cap: a pending request
@@ -563,6 +574,35 @@ class BatStore:
                 out.append(ev)
             return out
 
+
+    # ── the owner's messages to a run ─────────────────────────────────
+
+    async def add_message(self, run_id: str, message_id: str, text: str, files: list[str]) -> dict:
+        db = await self._ensure_db()
+        ts = _now()
+        await db.execute(
+            "INSERT INTO bat_messages (id, run_id, ts, text, files) VALUES (?, ?, ?, ?, ?)",
+            (message_id, run_id, ts, text, json.dumps(list(files or []))),
+        )
+        await db.commit()
+        return {"id": message_id, "run_id": run_id, "ts": ts, "text": text, "files": list(files or []), "told": []}
+
+    async def set_message_told(self, message_id: str, told: list[str]) -> None:
+        db = await self._ensure_db()
+        await db.execute("UPDATE bat_messages SET told = ? WHERE id = ?", (json.dumps(list(told or [])), message_id))
+        await db.commit()
+
+    async def list_messages(self, run_id: str) -> list[dict]:
+        """A run's messages from its owner, oldest first."""
+        db = await self._ensure_db()
+        async with db.execute("SELECT * FROM bat_messages WHERE run_id = ? ORDER BY ts, id", (run_id,)) as cur:
+            out = []
+            for r in await cur.fetchall():
+                m = dict(r)
+                m["files"] = _loads(m.get("files"), [])
+                m["told"] = _loads(m.get("told"), [])
+                out.append(m)
+            return out
 
     # ── asks (human-in-the-loop) ──────────────────────────────────────
 
