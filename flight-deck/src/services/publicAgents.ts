@@ -19,6 +19,18 @@ export interface PageSettings {
   theme?: PageTheme
 }
 
+/** New visitors get a code of their own from the page (no one makes it). */
+export interface AutoCodes {
+  on: boolean
+  /** Each new visitor's daily limits (0: none). */
+  messages_per_day: number
+  tokens_per_day: number
+  /** New visitors a day on this page (0: no cap). */
+  per_day: number
+  /** A new visitor's code stops working after this many days (0: never). */
+  expires_days: number
+}
+
 export interface PublicView {
   slug: string
   path: string
@@ -26,6 +38,9 @@ export interface PublicView {
   settings: PageSettings
   daily_message_cap: number
   daily_token_cap: number
+  auto_codes: AutoCodes
+  /** Shown on the deck's sign-in page. */
+  listed: boolean
   created_at: string
 }
 
@@ -49,6 +64,8 @@ export interface PublicCode {
   tokens_per_day: number
   messages_today: number
   tokens_today: number
+  /** 'auto': a new visitor got it from the page. */
+  origin: 'owner' | 'auto'
 }
 
 /** A code just made: its agents by ref only. */
@@ -86,11 +103,16 @@ export interface PublicState {
   others: OtherPage[]
   page: PageInfo
   today: { messages: number; tokens: number }
+  /** Codes new visitors got from the page today. */
+  new_visitors_today: number
   limits: {
     max_codes: number
     max_per_request: number
     default_messages_per_day: number
     default_tokens_per_day: number
+    max_auto_codes: number
+    max_new_visitors_per_day: number
+    max_expiry_days: number
   }
 }
 
@@ -101,6 +123,9 @@ export interface PublicChange {
   paused?: boolean
   daily_message_cap?: number
   daily_token_cap?: number
+  /** Keys not sent are kept. */
+  auto_codes?: Partial<AutoCodes>
+  listed?: boolean
   /** With on: stop sharing it with people on this deck first. */
   take_from_team?: boolean
 }

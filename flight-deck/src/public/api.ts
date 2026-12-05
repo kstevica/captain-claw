@@ -21,6 +21,8 @@ export interface PageView {
   disclaimer: string
   status: PageStatus
   files: boolean
+  /** A visitor without a code can press Start and get one of their own. */
+  auto: boolean
 }
 
 export interface Allowance { used: number; limit: number; remaining: number | null }
@@ -46,6 +48,10 @@ export interface AgentChoice {
 export interface Me { name: string; quota: Quota | null; agents?: AgentChoice[] }
 
 export interface Session { token: string; expires_in: number; me: Me }
+
+/** A new visitor's session, and the code the page just made for them
+ *  (sent this once). */
+export interface Started extends Session { code: string }
 
 export interface VisitorFile {
   id: string
@@ -182,6 +188,11 @@ export const getPage = () => call<PageView>('')
 
 export const redeem = (code: string, remember: boolean) =>
   call<Session>('/redeem', { method: 'POST', body: JSON.stringify({ code, remember }) })
+
+/** No code yet: the page makes the visitor one of their own and signs them
+ *  in (only when its owner turned that on; 403 no_auto otherwise). */
+export const start = (remember: boolean) =>
+  call<Started>('/start', { method: 'POST', body: JSON.stringify({ remember }) })
 
 /** A fresh token from this page's session cookie (401 when there is none). */
 export const refreshSession = () => call<Session>('/refresh', { method: 'POST' })

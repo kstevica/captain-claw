@@ -79,7 +79,8 @@ def _public_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FD_COOKIE_SECURE", "false")
     monkeypatch.setenv("FD_USAGE_FINISH_MINUTES", "0")
     monkeypatch.setattr(fd_crypto, "_fernet", None)
-    for name in ("_redeem_net", "_redeem_hourly", "_redeem_page"):
+    for name in ("_redeem_net", "_redeem_hourly", "_redeem_page",
+                 "_start_hourly", "_start_daily", "_start_page", "_listing"):
         monkeypatch.setattr(par, name, None)
     sg._reset_for_tests()
     # Only admins may make their agents public: the helper is the admin's.
@@ -349,7 +350,7 @@ class TestPublish:
             assert page == {"slug": SLUG, "title": "Ask Ana", "tagline": "Bridges, explained",
                             "welcome": "Hi!", "starters": ["What is a truss?"],
                             "accent": "#112233", "theme": "light", "disclaimer": "",
-                            "status": "open", "files": True}
+                            "status": "open", "files": True, "auto": False}
             for secret in (HELPER_TOK, REF, ADMIN, "24987"):
                 assert secret not in r.text
             # Only the keys sent change.
@@ -1290,6 +1291,219 @@ class TestVisitor:
             assert r.status_code == 200 and r.text.startswith("<!doctype html>")
             assert "frame-ancestors 'self'" in r.headers["content-security-policy"]
             assert "x-frame-options" not in r.headers
+
+
+# ── New visitors: a code of their own, made by the page ──────────────────
+
+
+async def _start(c: httpx.AsyncClient, slug: str = SLUG, **kw) -> httpx.Response:
+    return await c.post(f"/fd/public/a/{slug}/start", json=kw)
+
+
+async def _door(c: httpx.AsyncClient, **kw) -> dict:
+    r = await _set(c, auto_codes={"on": True, **kw})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+class TestNewVisitors:
+    async def test_off_until_the_owner_turns_it_on(self, pdeck):
+        async with _client() as c:
+            st = await _publish(c)
+            assert st["public"]["auto_codes"] == pa.AUTO_DEFAULTS
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["auto"] is False
+            r = await _start(c)
+            assert r.status_code == 403
+            assert r.json()["detail"] == {"code": "no_auto", "message": pa.NO_AUTO_REASON}
+            assert (await _state(c))["codes"] == []
+
+    async def test_settings(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            st = await _door(c, messages_per_day=7, per_day=3)
+            assert st["public"]["auto_codes"] == {**pa.AUTO_DEFAULTS, "on": True,
+                                                  "messages_per_day": 7, "per_day": 3}
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["auto"] is True
+            # Only the keys sent change.
+            r = await _set(c, auto_codes={"tokens_per_day": 5000})
+            assert r.json()["public"]["auto_codes"]["messages_per_day"] == 7
+            assert r.json()["public"]["auto_codes"]["tokens_per_day"] == 5000
+            for bad in ({"on": "yes"}, {"per_day": -1}, {"per_day": pa.AUTO_PER_DAY_MAX + 1},
+                        {"expires_days": pa.EXPIRY_MAX_DAYS + 1}, {"messages_per_day": "9"},
+                        {"tokens_per_day": True}, "on"):
+                r = await _set(c, auto_codes=bad)
+                assert r.status_code == 400, bad
+            r = await _set(c, auto_codes={"on": False})
+            assert r.json()["public"]["auto_codes"]["on"] is False
+            assert r.json()["public"]["auto_codes"]["per_day"] == 3
+
+    async def test_a_new_visitor_gets_their_own_code(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            await _door(c, messages_per_day=7, tokens_per_day=1000, expires_days=3)
+            r = await _start(c, remember=False)
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert CODE_RE.fullmatch(body["code"])
+            assert body["me"]["name"] == "" and body["me"]["quota"]["messages"]["limit"] == 7
+            claims = fd_auth.decode_public_token(body["token"])
+            assert claims["slug"] == SLUG and claims["ref"] == REF
+            cookie = r.headers["set-cookie"]
+            assert cookie.startswith(f"{par.COOKIE}=") and "Path=/fd/public/a/helper" in cookie
+            assert "max-age" not in cookie.lower()  # not remembered: a browser-session cookie
+            assert r.headers["cache-control"] == "no-store"
+
+            # The owner sees it in the list, as a new visitor's, with its code.
+            st = await _state(c)
+            (code,) = st["codes"]
+            assert code["id"] == claims["cid"] and code["origin"] == "auto"
+            assert code["code"] == body["code"] and code["label"] == ""
+            assert code["messages_per_day"] == 7 and code["tokens_per_day"] == 1000
+            left = datetime.fromisoformat(code["expires_at"]) - datetime.now(UTC)
+            assert timedelta(days=2, hours=23) < left <= timedelta(days=3)
+            assert st["new_visitors_today"] == 1
+            # A guest like any other: a member of the agent, never a person.
+            guest = await _guest(pdeck.db, code["id"])
+            assert pa.guest_info(guest)["code"] == code["id"]
+            assert await pdeck.db.list_agent_members(REF, ADMIN) and not [
+                u for u in await pdeck.db.list_users() if u["id"] == guest["id"]]
+
+            # Back on this device from the cookie, or on another with the code.
+            assert (await c.post(f"/fd/public/a/{SLUG}/refresh")).status_code == 200
+        async with _client() as other:
+            r = await _redeem(other, body["code"])
+            assert r.status_code == 200
+            assert fd_auth.decode_public_token(r.json()["token"])["sub"] == claims["sub"]
+
+    async def test_new_visitors_a_day(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            await _door(c, per_day=2)
+            assert (await _start(c)).status_code == 200
+            assert (await _start(c)).status_code == 200
+            r = await _start(c)
+            assert r.status_code == 429
+            assert r.json()["detail"] == {"code": "full", "message": pa.DOOR_FULL_REASON}
+            # Yesterday's don't count toward today.
+            await pdeck.db._db.execute(
+                "UPDATE public_codes SET created_at = ?",
+                ((datetime.now(UTC) - timedelta(days=1)).isoformat(),))
+            await pdeck.db._db.commit()
+            assert (await _start(c)).status_code == 200
+            # Owner-made codes don't count either.
+            await _codes(c, 3)
+            await _door(c, per_day=2)
+            assert (await _start(c)).status_code == 200
+
+    async def test_owner_codes_and_new_visitors_count_apart(self, pdeck, monkeypatch):
+        monkeypatch.setattr(pa, "MAX_AUTO_CODES_PER_AGENT", 1)
+        monkeypatch.setattr(pa, "MAX_CODES_PER_AGENT", 1)
+        async with _client() as c:
+            await _publish(c)
+            await _door(c)
+            assert (await _start(c)).status_code == 200
+            r = await _start(c)
+            assert r.status_code == 429
+            assert r.json()["detail"] == {"code": "full", "message": pa.DOOR_CLOSED_REASON}
+            assert len(await _codes(c)) == 1  # the owner's one still fits
+
+    async def test_rate_limited_per_network(self, pdeck, monkeypatch):
+        monkeypatch.setattr(par, "START_HOURLY_LIMIT", (2, 3600.0))
+        async with _client() as c:
+            await _publish(c)
+            await _door(c)
+            assert (await _start(c)).status_code == 200
+            assert (await _start(c)).status_code == 200
+            r = await _start(c)
+            assert r.status_code == 429
+            assert r.json()["detail"] == {"code": "rate_limited", "message": par.START_TOO_MANY}
+            assert len((await _state(c))["codes"]) == 2
+
+    async def test_paused_or_private(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            await _door(c)
+            await _set(c, paused=True)
+            r = await _start(c)
+            assert r.status_code == 503 and r.json()["detail"]["code"] == "paused"
+            await _set(c, on=False)
+            r = await _start(c)
+            assert r.status_code == 404 and r.json()["detail"]["code"] == "gone"
+            r = await _start(c, slug="nobody-here")
+            assert r.status_code == 404
+            assert (await pdeck.db._db.execute_fetchall("SELECT * FROM public_codes")) == []
+
+    async def test_off_on_the_deck(self, pdeck, monkeypatch):
+        async with _client() as c:
+            await _publish(c)
+            await _door(c)
+            monkeypatch.setattr(pa, "PUBLIC_ENABLED", False)
+            r = await _start(c)
+            assert r.status_code == 404 and r.json()["detail"]["code"] == "off"
+
+    async def test_the_owners_agent_is_told(self, pdeck):
+        rec = sharing.resolve_agent_record(REF)
+        async with _client() as c:
+            await _publish(c)
+            await _door(c)
+            await _start(c)
+            text = await pa.compose_visitors_file(pdeck.db, rec)
+            assert pa.VISITORS_AUTO in text and "access code" in text
+            await _start(c)
+            assert await pa.compose_visitors_file(pdeck.db, rec) == text  # stays put
+
+
+# ── The deck's sign-in page ───────────────────────────────────────────────
+
+
+class TestSignInList:
+    async def _listed(self, c: httpx.AsyncClient) -> list[dict]:
+        r = await c.get("/fd/public/agents")
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+        return r.json()["agents"]
+
+    async def test_listed_until_the_owner_says_no(self, pdeck, monkeypatch):
+        monkeypatch.setattr(par, "LISTING_TTL_S", 0.0)
+        async with _client() as c:
+            assert await self._listed(c) == []
+            st = await _publish(c, settings={"title": "Ask Ana", "tagline": "Bridges",
+                                             "accent": "#0d9488"})
+            assert st["public"]["listed"] is True
+            assert await self._listed(c) == [{
+                "slug": SLUG, "path": f"/a/{SLUG}", "title": "Ask Ana", "tagline": "Bridges",
+                "accent": "#0d9488", "status": "open", "auto": False}]
+            r = await c.get("/fd/public/agents")
+            for secret in (HELPER_TOK, REF, ADMIN, "24987"):
+                assert secret not in r.text
+            await _door(c)
+            assert (await self._listed(c))[0]["auto"] is True
+            r = await _set(c, listed=False)
+            assert r.json()["public"]["listed"] is False
+            assert await self._listed(c) == []
+            await _set(c, listed=True)
+            assert len(await self._listed(c)) == 1
+            await _set(c, paused=True)
+            assert await self._listed(c) == []
+            await _set(c, paused=False)
+            await _set(c, on=False)
+            assert await self._listed(c) == []
+
+    async def test_empty_when_off(self, pdeck, monkeypatch):
+        async with _client() as c:
+            await _publish(c)
+            monkeypatch.setattr(pa, "PUBLIC_ENABLED", False)
+            assert await self._listed(c) == []
+
+    async def test_kept_a_moment_and_forgotten_on_change(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            assert len(await self._listed(c)) == 1
+            # A change behind the API's back shows once the few seconds are up.
+            await pdeck.db.update_public_agent(REF, ADMIN, listed=0)
+            assert len(await self._listed(c)) == 1
+            # An owner's change through the API is seen at once.
+            await _set(c, listed=False)
+            assert await self._listed(c) == []
 
 
 # ── Who pays ──────────────────────────────────────────────────────────────

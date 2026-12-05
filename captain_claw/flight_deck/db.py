@@ -47,6 +47,11 @@ class AgentIsShared(Exception):  # noqa: N818 — reads as the condition
     """The agent is shared with deck users: it can't also be public."""
 
 
+class PublicDoorFull(Exception):  # noqa: N818 — reads as the condition
+    """A public agent took as many new visitors (automatic codes) as its
+    owner allows in a day."""
+
+
 def _with_run_labels(row: dict) -> dict:
     """Shape a basna_runs row for readers: the raw column `success` is the judge's
     automatic label, kept as `judge_success`; `success` becomes the effective label
@@ -813,7 +818,11 @@ class FlightDeckDB:
                 daily_message_cap INTEGER NOT NULL DEFAULT 0,
                 daily_token_cap   INTEGER NOT NULL DEFAULT 0,
                 created_at        TEXT NOT NULL,
-                updated_at        TEXT NOT NULL
+                updated_at        TEXT NOT NULL,
+                -- New visitors get a code of their own (JSON: on and its limits).
+                auto_codes        TEXT NOT NULL DEFAULT '{}',
+                -- Shown on the deck's sign-in page.
+                listed            INTEGER NOT NULL DEFAULT 1
             );
             CREATE TABLE IF NOT EXISTS public_codes (
                 id           TEXT PRIMARY KEY,
@@ -826,7 +835,9 @@ class FlightDeckDB:
                 status       TEXT NOT NULL DEFAULT 'active',
                 expires_at   TEXT NOT NULL DEFAULT '',
                 created_at   TEXT NOT NULL,
-                last_seen_at TEXT NOT NULL DEFAULT ''
+                last_seen_at TEXT NOT NULL DEFAULT '',
+                -- 'owner': made by the owner; 'auto': a new visitor got it.
+                origin       TEXT NOT NULL DEFAULT 'owner'
             );
             CREATE INDEX IF NOT EXISTS idx_public_codes_agent
                 ON public_codes(agent_ref, owner_id);
@@ -1372,6 +1383,10 @@ class FlightDeckDB:
             ("resource_shares", "via_public", "INTEGER NOT NULL DEFAULT 0"),
             # "Remember me" off: the session ends with the browser's (no sliding).
             ("public_guest_sessions", "remember", "INTEGER NOT NULL DEFAULT 1"),
+            # A public agent's door for new visitors, and the sign-in page list.
+            ("public_agents", "auto_codes", "TEXT NOT NULL DEFAULT '{}'"),
+            ("public_agents", "listed", "INTEGER NOT NULL DEFAULT 1"),
+            ("public_codes", "origin", "TEXT NOT NULL DEFAULT 'owner'"),
         ]:
             try:
                 await self._db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
@@ -4719,6 +4734,14 @@ class FlightDeckDB:
                 "SELECT * FROM public_agents WHERE owner_id = ? ORDER BY created_at", (owner_id,))
         return [dict(r) for r in rows]
 
+    async def list_listed_public_agents(self) -> list[dict]:
+        """The public agents the sign-in page shows: on, not paused, listed."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT * FROM public_agents WHERE enabled = 1 AND paused = 0 AND listed = 1"
+            " ORDER BY created_at")
+        return [dict(r) for r in rows]
+
     async def publish_agent(self, agent_ref: str, owner_id: str, slug: str, *,
                             settings: str = "{}") -> dict:
         """Make ``owner_id``'s agent public (again): the row enabled and not
@@ -4761,9 +4784,11 @@ class FlightDeckDB:
         return row
 
     async def update_public_agent(self, agent_ref: str, owner_id: str, **fields) -> dict | None:
-        """Change a public agent's ``slug``, ``settings``, ``paused`` or daily
-        caps. ValueError("slug") when another agent has the slug."""
-        allowed = ("slug", "settings", "paused", "daily_message_cap", "daily_token_cap")
+        """Change a public agent's ``slug``, ``settings``, ``paused``, daily
+        caps, ``auto_codes`` or ``listed``. ValueError("slug") when another
+        agent has the slug."""
+        allowed = ("slug", "settings", "paused", "daily_message_cap", "daily_token_cap",
+                   "auto_codes", "listed")
         sets = {k: v for k, v in fields.items() if k in allowed and v is not None}
         if not sets:
             return await self.get_public_agent(agent_ref)
@@ -4828,16 +4853,20 @@ class FlightDeckDB:
 
     async def create_public_codes(self, agent_ref: str, owner_id: str, codes: list[dict], *,
                                   password_hash: str, max_codes: int,
-                                  also: list[str] | tuple[str, ...] = ()) -> list[dict]:
+                                  also: list[str] | tuple[str, ...] = (),
+                                  origin: str = "owner", day_cap: int = 0,
+                                  day_start: str = "") -> list[dict]:
         """One guest per code: a users row (``metadata.public``, never a person
         on the deck), its member row on each agent the code opens
         (``via_public``) and the code row, all or nothing. ``agent_ref`` is the
         agent the code is made on; ``also``, more of the owner's public agents
         it opens. Each item: ``code_hash``, ``code_enc``, ``label``,
-        ``expires_at``, ``messages_per_day``, ``tokens_per_day``. Refused
-        (LookupError, the ref) unless every agent is public, and
-        (OverflowError) past ``max_codes`` codes on an agent. Returns the code
-        rows."""
+        ``expires_at``, ``messages_per_day``, ``tokens_per_day``. ``origin``:
+        ``owner`` (the owner made them) or ``auto`` (a new visitor got one).
+        Refused (LookupError, the ref) unless every agent is public,
+        (OverflowError) past ``max_codes`` codes of that origin on an agent,
+        and (PublicDoorFull) past ``day_cap`` codes of that origin made on
+        ``agent_ref`` since ``day_start`` (0: no cap). Returns the code rows."""
         now = _utcnow()
         refs = list(dict.fromkeys([agent_ref, *also]))
 
@@ -4845,10 +4874,17 @@ class FlightDeckDB:
             for ref in refs:
                 if not self._agent_public(conn, ref, owner_id):
                     raise LookupError(ref)
-                have = conn.execute("SELECT COUNT(*) FROM public_code_agents WHERE agent_ref = ?",
-                                    (ref,)).fetchone()[0]
+                have = conn.execute(
+                    "SELECT COUNT(*) FROM public_code_agents a JOIN public_codes c ON c.id = a.code_id"
+                    " WHERE a.agent_ref = ? AND c.origin = ?", (ref, origin)).fetchone()[0]
                 if int(have) + len(codes) > max_codes:
                     raise OverflowError(max_codes)
+            if day_cap > 0:
+                today = conn.execute(
+                    "SELECT COUNT(*) FROM public_codes WHERE agent_ref = ? AND origin = ?"
+                    " AND created_at >= ?", (agent_ref, origin, day_start)).fetchone()[0]
+                if int(today) + len(codes) > day_cap:
+                    raise PublicDoorFull(agent_ref)
             out = []
             for item in codes:
                 code_id, uid = _uuid(), _uuid()
@@ -4862,10 +4898,11 @@ class FlightDeckDB:
                      json.dumps(meta)))
                 conn.execute(
                     "INSERT INTO public_codes (id, agent_ref, owner_id, user_id, code_hash, code_enc,"
-                    " label, status, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
+                    " label, status, expires_at, created_at, origin)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
                     (code_id, agent_ref, owner_id, uid, item["code_hash"],
                      item.get("code_enc") or "", item.get("label") or "",
-                     item.get("expires_at") or "", now))
+                     item.get("expires_at") or "", now, origin))
                 for ref in refs:
                     conn.execute(
                         "INSERT INTO resource_shares (id, resource_type, resource_id, owner_id,"
@@ -4876,7 +4913,7 @@ class FlightDeckDB:
                         "INSERT INTO public_code_agents (code_id, agent_ref, added_at) VALUES (?, ?, ?)",
                         (code_id, ref, now))
                 out.append({"id": code_id, "user_id": uid, "agent_ref": agent_ref,
-                            "agent_refs": refs, "owner_id": owner_id,
+                            "agent_refs": refs, "owner_id": owner_id, "origin": origin,
                             "label": item.get("label") or "",
                             "status": "active", "expires_at": item.get("expires_at") or "",
                             "created_at": now})
@@ -4940,7 +4977,8 @@ class FlightDeckDB:
     # ``agent_refs``: the agents the code opens, a JSON array (oldest first).
     _PUBLIC_CODE_COLS = (
         "c.id, c.agent_ref, c.owner_id, c.user_id, c.code_enc, c.label, c.status, c.expires_at,"
-        " c.created_at, c.last_seen_at, u.display_name AS guest_name, u.metadata AS guest_metadata,"
+        " c.created_at, c.last_seen_at, c.origin, u.display_name AS guest_name,"
+        " u.metadata AS guest_metadata,"
         " (SELECT json_group_array(agent_ref) FROM (SELECT x.agent_ref FROM public_code_agents x"
         "  WHERE x.code_id = c.id ORDER BY x.added_at, x.rowid)) AS agent_refs")
 
@@ -4991,6 +5029,14 @@ class FlightDeckDB:
             (agent_ref,))
         total, active, used = (rows[0][0], rows[0][1], rows[0][2]) if rows else (0, 0, 0)
         return {"total": int(total or 0), "active": int(active or 0), "used": int(used or 0)}
+
+    async def count_auto_codes(self, agent_ref: str, since: str) -> int:
+        """The codes new visitors got on an agent's page since ``since``."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT COUNT(*) FROM public_codes WHERE agent_ref = ? AND origin = 'auto'"
+            " AND created_at >= ?", (agent_ref, since))
+        return int(rows[0][0] or 0) if rows else 0
 
     async def revoke_public_code(self, code_id: str, owner_id: str) -> str | None:
         """Revoke one of ``owner_id``'s codes: its member rows (on every agent

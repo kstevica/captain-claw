@@ -16,6 +16,8 @@ export interface PreviewPage {
   disclaimer: string
   status: PageStatus | ''
   files: boolean
+  /** New visitors get a code of their own: the arrival shows Start. */
+  auto: boolean
 }
 
 type Screen = 'gate' | 'chat'

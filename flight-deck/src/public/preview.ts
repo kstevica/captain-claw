@@ -35,6 +35,7 @@ function pageFrom(raw: Record<string, unknown>): PageView {
     // A paused or stopped agent still previews as it looks when it's up.
     status: status === 'paused' || status === 'gone' ? 'open' : status,
     files: raw.files === true,
+    auto: raw.auto === true,
   }
 }
 

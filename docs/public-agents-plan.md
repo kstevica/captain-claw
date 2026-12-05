@@ -13,6 +13,8 @@ codes that open several agents (§5.3a). P3 (the owner and admin UI) is done: th
 dialog's Public side, the console's Public agents page and the Public badges (§6.2, §6.3).
 P4 (depth) is done: the visitor's tables (§5.6), approval cards and questions in the visitor
 chat (§5.8), the owner's agent told about its page (§5.9) and purge on delete (§5.11).
+P5 is done: new visitors can get a code of their own from the page, with no owner making
+it (§5.3b), and the deck's sign-in page lists its public agents (§6.4).
 
 Related:
 - `agent_sharing.py`, `agent_sharing_routes.py`, `speaker_grants.py`, `shared_workspace*.py`:
@@ -155,6 +157,35 @@ tax desk for the same client. It is still **one guest user**, a member of each a
   - `POST /fd/public/a/<slug>/switch {to}` sets the other page's session cookie (path
     `/fd/public/a/<to>/`, keeping "remember me"). The page then opens `/a/<to>`.
   - Each agent keeps its own page, look and conversations.
+
+### 5.3b New visitors get their own code (P5)
+
+The owner can let anyone with the page's link in, with no one making or sending codes. The
+owner asked for this on 2026-12-05 (it changes §9.6).
+
+- **Per agent, off by default.** `public_agents.auto_codes` holds `{on, messages_per_day,
+  tokens_per_day, per_day, expires_days}`. Defaults are lower than an owner's codes,
+  because these visitors are strangers: 20 messages and 200,000 tokens a day each, 100 new
+  visitors a day, codes that never expire. The owner sets them with
+  `PUT /fd/public-agents {auto_codes: {...}}`; keys left out keep their value.
+- **Start.** With it on, the page (`GET …/a/<slug>` → `auto: true`) opens on a **Start
+  chatting** button, with the code field one tap away. `POST /fd/public/a/<slug>/start
+  {remember}` makes the code and its guest as the owner's codes are made
+  (`create_public_codes`, `origin = 'auto'`), signs the visitor in (token and cookie, as
+  redeem does) and returns the code **this once**. The name step shows it with a Copy
+  button, so the visitor can use it on another device.
+- **Limits on the door:**
+  - per client network, 5 new codes an hour and 20 a day; per page, 30 a minute;
+  - the owner's `per_day` cap, counted inside the same transaction that makes the code;
+  - at most 10,000 codes from new visitors per agent, counted apart from the owner's
+    2,000.
+  When a cap is hit, the visitor sees why and can still enter a code they have.
+- **Everything else is a code's.** A new visitor is a guest like any other (§5.2), so
+  their privacy, quota gates (§5.7), revoke and delete (§5.11) are unchanged. The Codes
+  tab marks theirs **Automatic**, with a "New visitors" filter. Turning the switch off
+  stops new codes; the ones already made keep working until the owner revokes them.
+- **The owner's agent** is told that anyone can come in (`public_visitors.md`), in place
+  of the code counts, which would change with every visitor and break the prompt cache.
 
 ### 5.4 Visitor session
 
@@ -413,6 +444,20 @@ any of them. Totals sit on top.
 Agent cards show **Public** (or **Public · paused**) in place of the shared count, and the
 kiosk menu's Share item gives the page's address.
 
+### 6.4 The deck's sign-in page (P5)
+
+When the deck has public agents, its sign-in and sign-up page lists them under the form:
+"Or talk to one of our assistants — no account needed". Each row has the agent's colour,
+title and tagline, and either **Start** (new visitors get a code, §5.3b) or **Code**. Each
+row links to its page. Four rows are shown, then "Show all".
+
+- `GET /fd/public/agents` (no account): each public agent that is listed, on, not paused
+  and open or asleep, with only what its page already shows anyone (address, title,
+  tagline, accent, status, `auto`). The list is kept 15 seconds, and is refreshed at once
+  when an owner or admin changes a page. It is empty when public agents are off.
+- `public_agents.listed` (default on): the Settings tab's **Show on the sign-in page**
+  switch. An owner turns it off for a page meant for one client.
+
 ## 7. Phases
 
 | Phase | What | Done when |
@@ -421,6 +466,7 @@ kiosk menu's Share item gives the page's address.
 | **P2 Visitor app** ✓ | `public.html` lean entry; arrival, agent picker, chat, streaming, files, drawer, states, themes, mobile; codes for several agents | the §6.1 flows work on a phone and on desktop under budget (≈145 KB gz first load) |
 | **P3 Owner + admin UI** ✓ | Share dialog Public tab, codes, page look with preview, QR, CSV; console page | an owner goes from private to a shared link in under a minute |
 | **P4 Depth** ✓ | agent `kind=public` note and tools; the owner's page summary (`public_visitors.md`); approval cards and questions in the visitor chat; datastore panel; purge on delete | a deleted code leaves nothing of its visitor on the agent |
+| **P5 Open door** ✓ | new visitors' own codes (§5.3b): Start, limits, Automatic codes; the sign-in page list (§6.4) | a stranger goes from the deck's sign-in page to a chat in two taps |
 
 P1 and P2 can overlap once the P1 API is frozen. Each phase is its own branch and PR.
 
@@ -460,4 +506,6 @@ are:
    agent sees that name. The owner sees it next to the code's label.
 5. **Docker agents:** chat only for guests, as for members. The work focuses on process
    agents.
-6. **Not in v1:** an "open door" with no code.
+6. **Not in v1:** an "open door" with no code. *Changed 2026-12-05 (P5):* there is still no
+   door without a code, but the page can make a visitor their own code with one tap
+   (§5.3b), and the sign-in page lists public agents (§6.4).

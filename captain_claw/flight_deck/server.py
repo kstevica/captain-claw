@@ -2518,6 +2518,7 @@ from captain_claw.flight_deck import public_agent_routes  # noqa: E402
 app.include_router(public_agent_routes.owner_router)
 app.include_router(public_agent_routes.visitor_router)
 app.include_router(public_agent_routes.page_router)
+app.include_router(public_agent_routes.listing_router)
 # Public file links: owner API (port-addressed → the ownership guard above
 # covers it) + the account-free /s/{token} viewer. Before spa_catch_all.
 public_file_shares.configure(
