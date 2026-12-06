@@ -534,6 +534,11 @@ text into what the agent tells everyone else.
 - `PUBLIC_MODE_NOTE` tells the agent it is talking with a visitor through a public link and
   that it has no Google, deep memory or VFS. The agent doesn't offer those tools for
   `kind=public` (`PUBLIC_TOOL_ALLOWLIST`).
+- **A picture a visitor sends can be looked at.** While the agent can see pictures (its
+  model has vision on, or a vision or OCR model is among its models: `speaker.vision_enabled`),
+  visitors and members also get `image_vision`. Its path is held to their own files, the same
+  as `read`'s. It is in Eco mode's core set, so a caption in any language still sends it. An
+  agent that can't see doesn't offer it, since the call could only fail.
 - **A visitor's turns run on the owner's instructions and learning.** That covers the
   agent's job, its rules and the lessons marked "always" (all held in its Flight Deck
   instructions), the other lessons a message bears on, and the owner's insights (read-only;
