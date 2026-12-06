@@ -441,7 +441,8 @@ text into what the agent tells everyone else.
 - The speaker assertion gets a signed `kind: "public"`. An agent that doesn't know the field
   still fails closed, because Flight Deck refuses the personal capabilities anyway.
 - `PUBLIC_MODE_NOTE` tells the agent it is talking with a visitor through a public link and
-  that it has no Google, deep memory or VFS. The agent drops those tools for `kind=public`.
+  that it has no Google, deep memory or VFS. The agent doesn't offer those tools for
+  `kind=public` (`PUBLIC_TOOL_ALLOWLIST`).
 - **A visitor's turns run on the owner's instructions and learning.** That covers the
   agent's job, its rules and the lessons marked "always" (all held in its Flight Deck
   instructions), the other lessons a message bears on, and the owner's insights (read-only;
@@ -451,6 +452,22 @@ text into what the agent tells everyone else.
   (`speaker.instructions_for`). Before this fix, an agent restarted by idle sleep answered
   visitors and members without its instructions until the owner opened a chat. Members get
   the same.
+- **A visitor's tools say their limits before a call.** Refused tool calls were a
+  noticeable share of visitor turns' model calls: `glob` without a root, `read` of the
+  owner's `knowledge/` files, `vfs:` paths, `insights` add. Each costs a model round trip,
+  and on a small local model every visitor shares that time. So a member's or visitor's
+  turn gets definitions with the same limits as its tool rules
+  (`speaker.offered_definitions`, applied before eco mode and tool search pick from them):
+  `action` enums hold only allowed actions (a visitor's `insights`: search, list;
+  `playbooks`: list, search, info), owner-only parameters are left out (`include_members`,
+  `glob` scope), `glob` needs a root and `grep` a path, and the file tools say that only the
+  visitor's own `saved/` files are reachable (a member's: their VFS folders too), never the
+  workspace or `knowledge/`. The system prompt's tool list says the same
+  (`speaker.prompt_description`; in eco mode that line may be all the model has), and the
+  mode note says files named in the owner's instructions can't be opened here. A visitor's
+  "outside your files" refusal no longer points them at `vfs:` folders they don't have. The
+  refusals stay the guard: tests pin that every offered action passes the rules and every
+  other is still refused (`tests/test_speaker_offered_tools.py`).
 - Guests are never on the agent's roster (`shared_usage.roster` skips `via_public` rows), so
   no visitor's typed name reaches the members file (`shared_members.md`), the owner's member
   tools or another visitor (P1).

@@ -3381,6 +3381,7 @@ class AgentContextMixin:
         from captain_claw.shared_usage import drop_unusable
         _usable = {d["name"] for d in drop_unusable([{"name": n} for n in registered], self)}
         registered = [n for n in registered if n in _usable]
+        _speaker_p = None
         if getattr(self, "_speaker_scoped", False) is True:
             # A shared-agent member sees only the tools they can call — never
             # the owner's roster (MCP servers, shell, plugins). Their Google
@@ -3388,7 +3389,8 @@ class AgentContextMixin:
             # this cached prompt never names them.
             from captain_claw.speaker import principal_for, prompt_tools
 
-            _member_tools = prompt_tools(principal_for(self))
+            _speaker_p = principal_for(self)
+            _member_tools = prompt_tools(_speaker_p)
             registered = [n for n in registered if n in _member_tools]
         use_nano = self.instructions.use_nano
         use_micro = self.instructions.use_micro
@@ -3424,12 +3426,21 @@ class AgentContextMixin:
         # Fall back to a tool's OWN description for anything not in the curated
         # dicts, so every registered (callable) tool is listed — not just the
         # hand-maintained subset. Keeps "what tools do you have?" answerable.
-        def _desc_for(name: str) -> str:
+        def _own_desc(name: str) -> str:
             d = descs.get(name)
             if d:
                 return d
             tool = self.tools.get(name)
             return _short_tool_desc(getattr(tool, "description", "") if tool else "") or name
+
+        def _desc_for(name: str) -> str:
+            # A member's or visitor's line says their limits (eco mode may
+            # send no definition, so this line is all the model has).
+            if _speaker_p is not None:
+                from captain_claw.speaker import prompt_description
+
+                return prompt_description(name, _speaker_p, _own_desc(name))
+            return _own_desc(name)
 
         if use_micro:
             parts = [f"{name} ({_desc_for(name)})" for name in registered]
