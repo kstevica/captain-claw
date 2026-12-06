@@ -129,6 +129,10 @@ body {
 .pub-md { font-size: 1rem; line-height: 1.7; overflow-wrap: anywhere; }
 .pub-md > :first-child { margin-top: 0; }
 .pub-md > :last-child { margin-bottom: 0; }
+/* A step the agent said while it worked (Chat.tsx StepTrail): small and quiet. */
+.pub-md.pub-step { font-size: 13.5px; line-height: 1.55; color: var(--pub-soft); }
+.pub-md.pub-step.text-pub-ink { color: var(--pub-ink); }
+.pub-md.pub-step p, .pub-md.pub-step ul, .pub-md.pub-step ol { margin: .35em 0; }
 .pub-md p, .pub-md ul, .pub-md ol, .pub-md blockquote, .pub-md .pub-table, .pub-md .pub-code { margin: .75em 0; }
 .pub-md h1, .pub-md h2, .pub-md h3, .pub-md h4 { font-weight: 650; line-height: 1.3; margin: 1.3em 0 .5em; letter-spacing: -.01em; }
 .pub-md h1 { font-size: 1.4em; }

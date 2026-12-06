@@ -507,8 +507,21 @@ by a small route before the catch-all. It must never import dashboard stores. Bu
   - A centred column on desktop, full-bleed on a phone, light, dark or auto.
   - **Live token streaming:** the relay already forwards `response_stream`. The dashboard
     shows whole messages only; this page renders text as it arrives.
-  - Calm tool and progress lines (from `narration` and `monitor`), a Stop button, and the
-    markdown, code, tables and math the dashboard renders.
+  - Calm tool and progress lines (from `status`, `thinking` and `monitor`), a Stop button,
+    and the markdown, code, tables and math the dashboard renders.
+  - **Narration as steps.** What the agent says between its steps (`narration`) never lands
+    in its reply, so the page shows it:
+    - While the agent works, the last four lines show as a quiet trail above the reply, the
+      newest darker, with "N earlier steps" above them when there are more.
+    - When the reply arrives, the lines fold into "N steps" above it.
+    - A turn that ends without a reply (Stop, an error) keeps its steps on their own row,
+      open.
+    - After a reload, the steps come back from the replay: the agent stores each line as the
+      text of a tool-call step (`step: true`). A step already in the reply's own words, from
+      an older conversation, isn't repeated.
+    - Jev's decisions (`source: "jev"`) are the owner's machinery and aren't shown.
+    - Limitation: an English line the agent held back live in a chat in another language
+      (`narration_language`) still comes back after a reload.
   - Starter prompts on an empty chat.
   - **Drop a file into the composer:** it uploads to the visitor's folder and attaches to
     the message.
