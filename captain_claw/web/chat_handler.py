@@ -381,6 +381,17 @@ async def _send_reply_images(
         made = await asyncio.to_thread(
             _deliverables.new_files_this_turn, agent, started_at,
             own_session_only=own_session_only)
+        # …and the documents a tool said it made, tmp/ included (a bare file
+        # name lands in saved/tmp/<session>/, which the scan above skips).
+        slug = ""
+        if own_session_only:
+            try:
+                slug = str(agent._current_session_slug() or "")
+            except Exception:
+                slug = ""
+        if root is not None and (slug or not own_session_only):
+            made = [*made, *await asyncio.to_thread(
+                _deliverables.tool_made_files, turn_messages, root, started_at, session_slug=slug)]
         for path in made:
             key = _resolved(path, base)
             if key in shown:

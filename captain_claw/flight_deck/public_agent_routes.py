@@ -1249,6 +1249,53 @@ async def guest_ws(ws: WebSocket, slug: str, lane: str = "", token: str = ""):
     await member_routes.serve_member_socket(conn, db, guest, ref, lane)
 
 
+# ── Captain for Chrome, for the visitor (visitor_browsers) ────────────────
+
+
+class BrowserDecision(BaseModel):
+    code: Any = ""
+    approve: bool = True
+
+
+@visitor_router.get("/{slug}/browser/pair")
+async def browser_pair_info(slug: str, request: Request, code: str = Query("")) -> dict:
+    """The browser waiting to connect to this page with *code*."""
+    from captain_claw.flight_deck import visitor_browsers as vb
+
+    await _guest(request, slug)
+    return vb.pair_info(code, slug, request)
+
+
+@visitor_router.post("/{slug}/browser/pair")
+async def browser_pair_approve(slug: str, request: Request, body: BrowserDecision = Body(...)) -> dict:
+    """The visitor lets the waiting browser send pages to their conversation
+    here (or turns it away)."""
+    from captain_claw.flight_deck import visitor_browsers as vb
+
+    guest, row, rec, code = await _guest(request, slug)
+    return await vb.approve(body.code, bool(body.approve), guest, row, rec, code)
+
+
+@visitor_router.get("/{slug}/browsers")
+async def browser_list(slug: str, request: Request) -> dict:
+    """The visitor's connected browsers, and whether this deck hands out the
+    extension."""
+    from captain_claw.flight_deck import browser_clip as bc
+    from captain_claw.flight_deck import visitor_browsers as vb
+
+    guest, row, _rec, _code = await _guest(request, slug)
+    return {"browsers": await vb.browsers(guest, row["agent_ref"]),
+            "download": bc.extension_dir() is not None, "extension_version": bc.extension_version()}
+
+
+@visitor_router.delete("/{slug}/browsers/{browser_id}")
+async def browser_remove(slug: str, browser_id: str, request: Request) -> dict:
+    guest, _row, _rec, _code = await _guest(request, slug)
+    if not await get_db().delete_public_browser(browser_id, str(guest["id"])):
+        raise HTTPException(404, "No such browser")
+    return {"ok": True}
+
+
 # ── The deck's sign-in page ───────────────────────────────────────────────
 
 # The list is the same for everyone and changes rarely: kept a few seconds,

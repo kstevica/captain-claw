@@ -14,7 +14,7 @@
 
 import { icon } from './lib/icons.js'
 import { renderMarkdown, escapeHtml as esc } from './lib/md.js'
-import { AuthError, api, browserLabel, forgetDeck, loadDecks, normalizeDeckUrl, publicCall, saveDeck, upload, useDeck } from './lib/api.js'
+import { AuthError, api, browserLabel, deckOrigin, forgetDeck, loadDecks, normalizeDeckUrl, pageOf, publicCall, saveDeck, upload, useDeck } from './lib/api.js'
 import { SEARCH_ENGINES, loadSearchPick, loadSearchPrefs, saveSearchPick, saveSearchPrefs, servedEngines } from './lib/engines.js'
 import { loadFetchMode, readsPages, saveFetchMode, setFetchDeclined } from './pages.js'
 
@@ -96,6 +96,11 @@ const S = {
   recRun: null,        // a recording about to be run: {rec, note, inputs}
   asks: [],            // agents' questions open right now (/fd/clip/asks)
 }
+
+// A visitor of an assistant's public page (lib/api.js): pages go to that one
+// assistant, into the visitor's conversation there. No recordings, playbooks,
+// anonymizing, new topics, Scheduled tasks or agents using the browser.
+const isVisitor = (conn = S.conn) => !!conn?.visitor
 
 // ── small helpers ──
 
@@ -210,7 +215,7 @@ function restoreScroll(before) {
 function render() {
   const connected = !!S.conn
   $btnHistory.hidden = !connected || S.view === 'connect' || S.view === 'agent' || S.view === 'decks'
-  $btnPlaybooks.hidden = $btnHistory.hidden
+  $btnPlaybooks.hidden = $btnHistory.hidden || isVisitor()
   $btnPlaybooks.classList.toggle('on', S.view === 'pbs' || S.view === 'pb')
   $btnSettings.hidden = !connected || S.view === 'connect' || S.view === 'agent'
   $deckName.textContent = connected ? deckTitle(S.conn) : 'Not connected'
@@ -281,7 +286,9 @@ function renderView() {
   keepFocus(() => {
     if (S.view === 'agent') $view.innerHTML = viewAgentOwned()
     else if (S.view === 'connect') $view.innerHTML = viewConnect()
-    else if (S.view === 'main') $view.innerHTML = viewVersion() + viewRecBanner() + viewHands() + viewSearchAsk() + viewFetchAsk() + viewMain()
+    else if (S.view === 'main') {
+      $view.innerHTML = viewVersion() + (isVisitor() ? '' : viewRecBanner() + viewHands() + viewSearchAsk() + viewFetchAsk()) + viewMain()
+    }
     else if (S.view === 'rec') $view.innerHTML = viewRec()
     else if (S.view === 'rec-edit') $view.innerHTML = viewRecEdit()
     else if (S.view === 'recs') $view.innerHTML = viewRecs()
@@ -304,8 +311,10 @@ function viewConnect() {
   if (p) {
     return `
       <div class="card">
-        <div class="label">Approve in Flight Deck</div>
-        <p class="muted" style="margin:0 0 6px">A tab with <b>${esc(hostOf(p.deck))}</b> opened. Sign in there if asked, check the code matches, and approve.</p>
+        <div class="label">${p.page ? 'Approve on the page' : 'Approve in Flight Deck'}</div>
+        <p class="muted" style="margin:0 0 6px">${p.page
+          ? `The assistant's page opened in a tab (<b>${esc(hostOf(p.deck) + p.page)}</b>). Enter your access code there if asked, check the code matches, and approve.`
+          : `A tab with <b>${esc(hostOf(p.deck))}</b> opened. Sign in there if asked, check the code matches, and approve.`}</p>
         <div class="code">${esc(p.code)}</div>
         <div class="row dim" style="justify-content:center"><div class="spinner"></div> Waiting for your approval…</div>
       </div>
@@ -326,6 +335,7 @@ function viewConnect() {
     <div class="card">
       <div style="font-weight:600;font-size:calc(14px * var(--fs));margin-bottom:4px">Send any page to your agents</div>
       <p class="muted" style="margin:0">Summarize it, keep it with its files, pull out its data or ask about it — your agent works on it in Flight Deck, and the page lands in your <b>Web clips</b> shared folder.</p>
+      <p class="muted" style="margin:6px 0 0">Using an assistant's public page? Paste its link (it ends in <b>/a/</b> and the assistant's name): the pages you send go into your conversation there.</p>
     </div>
     ${viewDeckInput()}`
 }
@@ -334,12 +344,12 @@ function viewDeckInput() {
   const again = S.decks.find((d) => d.url === normalizeDeckUrl(S.deckInput))
   return `
     <div class="card">
-      <label class="label" for="deckUrl">Your Flight Deck address</label>
+      <label class="label" for="deckUrl">Your Flight Deck address — or the assistant's page link</label>
       <input type="url" id="deckUrl" placeholder="captain.example.com" value="${esc(S.deckInput)}" autocomplete="url">
       ${S.connectError ? `<div class="notice err" style="margin-top:8px">${esc(S.connectError)}</div>` : ''}
       ${again && S.adding ? `<div class="dim" style="margin-top:6px">This browser is already connected to ${esc(hostOf(again.url))} — connecting again gives it a new token.</div>` : ''}
       <button class="btn primary block" data-act="connect" style="margin-top:10px">Connect this browser</button>
-      <p class="dim" style="margin:8px 0 0">You approve it once in Flight Deck; no password is stored here. Disconnect any time in Connections → Browser.</p>
+      <p class="dim" style="margin:8px 0 0">You approve it once in Flight Deck (or on the assistant's page); no password is stored here. Disconnect any time in Connections → Browser, or on the page.</p>
     </div>`
 }
 
@@ -353,9 +363,12 @@ async function startPairing() {
     return
   }
   try {
-    const res = await publicCall(deck, '/fd/clip/pair', { method: 'POST', body: JSON.stringify({ browser: browserLabel() }) })
-    S.pairing = { deck, code: res.code, id: res.pair_id, url: deck + res.approve_path, interval: (res.interval || 2) * 1000,
-                  until: Date.now() + (res.expires_in || 600) * 1000 }
+    const page = pageOf(deck)
+    const res = await publicCall(deck, '/fd/clip/pair', { method: 'POST', body: JSON.stringify({ browser: browserLabel(), ...(page ? { page } : {}) }) })
+    // A deck from before visitors' browsers approves every pairing in Flight Deck.
+    const onPage = !!page && res.approve_path.startsWith(page)
+    S.pairing = { deck, page: onPage ? page : '', code: res.code, id: res.pair_id, url: deckOrigin(deck) + res.approve_path,
+                  interval: (res.interval || 2) * 1000, until: Date.now() + (res.expires_in || 600) * 1000 }
     await setStore({ lastDeck: deck })
     chrome.tabs.create({ url: S.pairing.url })
     render()
@@ -380,7 +393,8 @@ async function pollPairing(p) {
       const r = await publicCall(p.deck, `/fd/clip/pair/${encodeURIComponent(p.id)}`)
       if (r.status === 'approved' && r.token) {
         S.pairing = null
-        const conn = { url: p.deck, token: r.token, user: r.user || {} }
+        const visitor = r.user?.visitor && p.page ? r.user.visitor : null
+        const conn = { url: visitor ? p.deck : deckOrigin(p.deck), token: r.token, user: r.user || {}, ...(visitor ? { visitor } : {}) }
         await saveDeck(conn)
         S.decks = (await loadDecks()).decks
         S.adding = false
@@ -391,7 +405,7 @@ async function pollPairing(p) {
       }
       if (r.status === 'denied' || r.status === 'expired') {
         S.pairing = null
-        S.connectError = r.status === 'denied' ? 'The connection was turned down in Flight Deck.' : 'The code expired — connect again.'
+        S.connectError = r.status === 'denied' ? `The connection was turned down ${p.page ? 'on the page' : 'in Flight Deck'}.` : 'The code expired — connect again.'
         render()
         return
       }
@@ -484,7 +498,7 @@ async function enterDeck(conn) {
   applyDefaults()
   render()
   loadLenses()
-  loadRecs()
+  if (!isVisitor(conn)) loadRecs()
   await scan()
 }
 
@@ -549,13 +563,13 @@ function viewDecks() {
       <div class="row">
         <div class="grow" style="min-width:0">
           <div class="ellipsis" style="font-weight:600">${esc(S.kept[d.url]?.me?.deck?.name || hostOf(d.url))}</div>
-          <div class="dim ellipsis">${esc(hostOf(d.url))}${u.name || u.email ? ` · ${esc(u.name || u.email)}` : ''}</div>
+          <div class="dim ellipsis">${d.visitor ? 'Assistant\'s page · ' : ''}${esc(hostOf(d.url))}${u.name || u.email ? ` · ${esc(u.name || u.email)}` : ''}</div>
         </div>
         ${pick}
       </div>
       ${st ? `<div class="deck-state ${st.tone}"><span class="dot"></span><span class="dim ellipsis" title="${esc(st.text)}">${esc(st.text)}</span></div>` : ''}
       <div class="row" style="margin-top:6px;gap:10px">
-        <button class="link-btn" data-act="deck-open" data-deck="${esc(d.url)}">Open Flight Deck</button>
+        <button class="link-btn" data-act="deck-open" data-deck="${esc(d.url)}">${d.visitor ? 'Open the page' : 'Open Flight Deck'}</button>
         <button class="link-btn danger" data-act="deck-disconnect" data-deck="${esc(d.url)}">${denied ? 'Remove' : 'Disconnect'}</button>
       </div>
     </div>`
@@ -794,7 +808,7 @@ function viewLenses() {
 
 function newTopicButton(slug = S.agent) {
   const ag = agentDef(slug)
-  if (!ag) return ''
+  if (!ag || isVisitor()) return ''
   const working = S.run && !S.run.done && S.run.agentSlug === slug
   const why = working ? `Wait for ${ag.name}'s answer first` : `Start a new topic with ${ag.name}: a fresh session in its chat (the last one is kept in its history)`
   return `<button class="link-btn" data-act="new-topic" data-slug="${esc(slug)}" title="${esc(why)}" ${S.newTopic || working ? 'disabled' : ''}>
@@ -951,7 +965,7 @@ function viewMain() {
         <select class="select" id="agent">${agentOptions}</select>
       </div>` : `<div class="notice">No agents yet — create or start one in Flight Deck, then <button class="btn" data-act="retry-me" style="padding:2px 8px">reload</button></div>`}
     <div class="card">${pageBlock}</div>
-    ${viewPbStrip()}
+    ${isVisitor() ? '' : viewPbStrip()}
     ${pageNotice}
     ${focus}
     <div>
@@ -973,7 +987,7 @@ function viewMain() {
       <div style="margin-top:6px">
         <label class="opt"><input type="checkbox" checked disabled><div>Page text<div class="sub">The page as Markdown, with its files and links listed</div></div></label>
         ${sel ? `<label class="opt"><input type="checkbox" data-inc="selection" ${S.include.selection ? 'checked' : ''}><div>Selected text<div class="sub">${esc(sel.text.slice(0, 80))}${sel.text.length > 80 ? '…' : ''}</div></div></label>` : ''}
-        <label class="opt"><input type="checkbox" data-inc="snapshot" ${S.include.snapshot ? 'checked' : ''}><div>Whole page<div class="sub">One .mhtml file with its pictures and styles — opens offline</div></div></label>
+        ${isVisitor() ? '' : `<label class="opt"><input type="checkbox" data-inc="snapshot" ${S.include.snapshot ? 'checked' : ''}><div>Whole page<div class="sub">One .mhtml file with its pictures and styles — opens offline</div></div></label>`}
         <label class="opt"><input type="checkbox" data-inc="screenshot" ${S.include.screenshot ? 'checked' : ''}><div>Screenshot<div class="sub">What's on screen now — the agent sees it</div></div></label>
         ${scan?.tables?.length ? `<label class="opt"><input type="checkbox" data-inc="tables" ${S.include.tables ? 'checked' : ''}><div>Tables as CSV<div class="sub">${plural(scan.tables.length, 'table')}</div></div></label>` : ''}
         ${files.length ? `
@@ -993,6 +1007,7 @@ function viewMain() {
     ${S.sendError ? `<div class="notice err">${esc(S.sendError)}</div>` : ''}
     ${sending}
     <button class="btn primary block" data-act="send" ${canSend ? '' : 'disabled'}>${icon('send', 'sm')} ${ag ? `Send to ${esc(ag.name)}` : 'Pick an agent'}</button>
+    ${isVisitor() ? `<div class="foot">${icon('ask', 'sm')} Goes into your conversation on ${esc(S.me.visitor?.title || ag?.name || 'the page')} — <button class="link-btn" data-act="open-deck">open it</button></div>` : `
     <button class="btn block" data-act="anonymize" ${t && scan && !S.scanning && !S.needsPermission ? '' : 'disabled'}
       title="Names, numbers and addresses out — the real ones kept in Flight Deck, in your vault “${esc(vaultOf(t?.url))}”">
       ${icon('shield', 'sm')} ${anonSource() === 'selection' ? 'Anonymize the selection' : 'Anonymize this page'}</button>
@@ -1001,7 +1016,7 @@ function viewMain() {
         title="Do something on this site once — an agent does it for you after that">${icon('record', 'sm')} Record what I do</button>
       <button class="btn grow" data-act="recs">${icon('play', 'sm')} Recordings${S.recs?.length ? ` <span class="dim">${S.recs.length}</span>` : ''}</button>
     </div>
-    <div class="foot">${icon('folder', 'sm')} Saved in Shared folders → ${esc(S.me.folder || 'web-clips')}</div>`
+    <div class="foot">${icon('folder', 'sm')} Saved in Shared folders → ${esc(S.me.folder || 'web-clips')}</div>`}`
 }
 
 // ── anonymize (the page or the selection) ──
@@ -1617,7 +1632,7 @@ async function send(asked) {
 
     let mhtml = null
     const notes = []
-    if (S.include.snapshot) {
+    if (S.include.snapshot && !isVisitor()) {
       S.sending = { text: 'Saving the whole page…', progress: null }
       render()
       try {
@@ -1857,7 +1872,7 @@ function viewRun() {
     ${run.done ? `
       <div class="row">
         ${run.result ? `<button class="btn grow" data-act="copy">${icon('copy', 'sm')} Copy answer</button>` : ''}
-        <button class="btn grow" data-act="open-deck">${icon('external', 'sm')} Open Flight Deck</button>
+        <button class="btn grow" data-act="open-deck">${icon('external', 'sm')} ${isVisitor(runConn(run)) ? 'Open the chat' : 'Open Flight Deck'}</button>
       </div>
       <div class="row" style="justify-content:center">${newTopicButton(run.agentSlug)}</div>
       <div>
@@ -2497,7 +2512,7 @@ const $askLayer = document.getElementById('askLayer')
 let asksWatching = false
 
 async function watchAsks() {
-  if (asksWatching) return
+  if (asksWatching || isVisitor(runConn(S.run))) return   // a visitor answers on the page
   asksWatching = true
   let misses = 0
   while (S.run && !S.run.done && runConn(S.run)) {
@@ -2702,7 +2717,7 @@ const pbSkeleton = (n = 4) => `<div class="pb-list">${'<div class="pb-skel"></di
 
 async function pbForTab(tab = S.tab) {
   const url = tab?.url || ''
-  if (!S.conn || S.conn.agent || !/^https?:/i.test(url)) {
+  if (!S.conn || S.conn.agent || isVisitor() || !/^https?:/i.test(url)) {
     if (PB.url) { PB.url = ''; PB.site = ''; PB.chips = []; PB.recsHere = []; PB.more = 0 }
     return
   }
@@ -3185,21 +3200,21 @@ function viewSettings() {
           <span class="seg-a" style="font-size:${Math.round(13 * scale)}px">A</span>${esc(label)}
         </button>`).join('')}</div>
     </div>
-    <div class="card">
+    ${isVisitor() ? '' : `<div class="card">
       <div class="label">Agents</div>
       <label class="switch"><input type="checkbox" id="handsOn" ${S.hands.on ? 'checked' : ''}><div>Agents can use this browser<div class="dim">Your agents' browser tool works here, signed in as you — in tabs of their own, grouped under the agent's name. Chrome shows that Captain is debugging the browser while one works. Flight Deck's own pages stay off-limits.${S.decks.length > 1 ? ` Agents on each of your ${S.decks.length} Flight Decks can.` : ''}</div></div></label>
       <label class="switch"><input type="checkbox" id="handsFront" ${S.hands.front ? 'checked' : ''} ${S.hands.on ? '' : 'disabled'}><div>Bring an agent's tab to the front while it works</div></label>
       ${S.hands.on && handsStatusText() ? `<div class="dim" style="margin-top:4px">${esc(handsStatusText())}</div>` : ''}
     </div>
     ${viewSearchSettings()}
-    ${viewFetchSettings()}
+    ${viewFetchSettings()}`}
     <div class="card">
       <div class="label">Every time</div>
       <label class="switch"><input type="checkbox" id="prefAll" ${S.allSites ? 'checked' : ''}><div>Work on every site without asking<div class="dim">Reads pages and fetches their files anywhere; also lets screenshots work.</div></div></label>
-      <label class="switch"><input type="checkbox" id="prefSnapshot" ${S.prefs.snapshot ? 'checked' : ''}><div>Always send the whole page (.mhtml)</div></label>
+      ${isVisitor() ? '' : `<label class="switch"><input type="checkbox" id="prefSnapshot" ${S.prefs.snapshot ? 'checked' : ''}><div>Always send the whole page (.mhtml)</div></label>`}
       <label class="switch"><input type="checkbox" id="prefShot" ${S.prefs.screenshot ? 'checked' : ''}><div>Always send a screenshot</div></label>
     </div>
-    <button class="btn block" data-act="open-deck">${icon('external', 'sm')} Open Flight Deck</button>
+    <button class="btn block" data-act="open-deck">${icon('external', 'sm')} ${isVisitor() ? 'Open the page' : 'Open Flight Deck'}</button>
     <button class="btn block danger" data-act="disconnect">${S.decks.length > 1 ? `Disconnect from ${esc(hostOf(S.conn?.url || ''))}` : 'Disconnect this browser'}</button>
     <div class="foot">Captain for Chrome ${esc(VERSION)}${S.me?.extension?.version && S.me.extension.version !== VERSION ? ` · Flight Deck has ${esc(S.me.extension.version)}` : ''}</div>`
 }
@@ -3306,8 +3321,8 @@ $view.addEventListener('click', (ev) => {
     api(runConn(S.run), `/fd/clip/runs/${encodeURIComponent(S.run.clip_id)}/stop`, { method: 'POST' }).catch((e) => toast(e.message))
   } else if (act === 'copy' && S.run?.result) {
     navigator.clipboard.writeText(S.run.result).then(() => toast('Copied'), () => toast("Couldn't copy"))
-  } else if (act === 'open-deck' && S.conn) chrome.tabs.create({ url: `${S.conn.url}/` })
-  else if (act === 'ver-get' && S.conn) chrome.tabs.create({ url: `${S.conn.url}/fd/clip/extension.zip` })
+  } else if (act === 'open-deck' && S.conn) chrome.tabs.create({ url: isVisitor() ? S.conn.url : `${S.conn.url}/` })
+  else if (act === 'ver-get' && S.conn) chrome.tabs.create({ url: `${deckOrigin(S.conn.url)}/fd/clip/extension.zip` })
   else if (act === 'ver-reload') chrome.runtime.reload()
   else if (act === 'ver-later') {
     const ext = versionGap()
@@ -3328,7 +3343,7 @@ $view.addEventListener('click', (ev) => {
   else if (act === 'disconnect' && S.conn) disconnectDeck(S.conn.url)
   else if (act === 'decks') { S.adding = false; S.connectError = ''; S.pairing = null; S.view = 'decks'; render() }
   else if (act === 'deck-use') switchDeck(el.dataset.deck)
-  else if (act === 'deck-open') chrome.tabs.create({ url: `${el.dataset.deck}/` })
+  else if (act === 'deck-open') chrome.tabs.create({ url: pageOf(el.dataset.deck) ? el.dataset.deck : `${el.dataset.deck}/` })
   else if (act === 'deck-disconnect') disconnectDeck(el.dataset.deck)
   else if (act === 'deck-add') { S.adding = true; S.deckInput = ''; S.connectError = ''; S.pairing = null; S.view = 'connect'; render() }
   else if (act === 'deck-again') { S.adding = true; S.deckInput = el.dataset.deck; S.connectError = ''; S.pairing = null; S.view = 'connect'; render() }

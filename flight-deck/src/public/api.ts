@@ -249,6 +249,29 @@ export const listAsks = (token: string, known: string[], wait: number, signal?: 
 export const answerAsk = (token: string, id: string, reply: AskReply) =>
   call<{ ok: boolean }>(`/asks/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify(reply) }, token)
 
+// Captain for Chrome, connected to this page (visitor_browsers.py).
+
+/** A browser waiting to connect, as its approval shows it. */
+export interface BrowserPair { code: string; browser: string; same_network: boolean; expires_in: number }
+
+/** A browser of the visitor's (``here``: connected to this page, not another the code opens). */
+export interface VisitorBrowser { id: string; name: string; created_at: string; last_used_at: string; here: boolean }
+
+export const browserPair = (token: string, code: string) =>
+  call<BrowserPair>(`/browser/pair?code=${encodeURIComponent(code)}`, {}, token)
+
+export const decideBrowser = (token: string, code: string, approve: boolean) =>
+  call<{ ok: boolean; status: string }>('/browser/pair', { method: 'POST', body: JSON.stringify({ code, approve }) }, token)
+
+export const listBrowsers = (token: string) =>
+  call<{ browsers: VisitorBrowser[]; download: boolean; extension_version: string }>('/browsers', {}, token)
+
+export const removeBrowser = (token: string, id: string) =>
+  call<{ ok: boolean }>(`/browsers/${encodeURIComponent(id)}`, { method: 'DELETE' }, token)
+
+/** The extension, for "Load unpacked" (Flight Deck's own copy). */
+export const EXTENSION_ZIP = '/fd/clip/extension.zip'
+
 /** A table of the visitor's as a file (every formula-like cell defused). */
 export const exportTable = (token: string, name: string, format: ExportFormat) =>
   fetchBlob(`/datastore/tables/${encodeURIComponent(name)}/export?format=${format}`, token)

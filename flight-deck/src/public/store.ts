@@ -22,7 +22,7 @@ import * as api from './api'
 import type { AgentChoice, FileList, Me, PageView, Quota, Session } from './api'
 import {
   activityLine, attachmentLines, cleanDraft, cleanReply, isBackgroundStatus, isIdleStatus,
-  splitSent, toMs, type SentFile,
+  madeByTool, mergeFiles, savedRel, splitSent, toMs, uploadName, type SentFile,
 } from './text'
 
 export type Lane = 'A' | 'B' | 'C'
@@ -42,6 +42,8 @@ export interface Msg {
   text: string
   ts: number
   files?: SentFile[]
+  /** Files the agent made in the turn this reply ends: chips under it. */
+  made?: SentFile[]
   /** An error card's kind: quota (allowance spent), line (the line is full) or other. */
   kind?: 'quota' | 'line'
 }
@@ -387,6 +389,8 @@ let pingTimer: ReturnType<typeof setInterval> | null = null
 let lastHeard = 0
 let streamDraft = ''
 let lastStatus = ''
+/** Files a document tool said it made this turn, until the reply takes them. */
+let pendingMade: SentFile[] = []
 /** Messages typed while the socket was down: sent on the next welcome. */
 let outbox: string[] = []
 let localSeq = 0
@@ -523,6 +527,32 @@ function turnOver(): void {
   streamDraft = ''
   lastStatus = ''
   set({ busy: false, draft: '', activity: '', line: null })
+  const made = pendingMade
+  pendingMade = []
+  attachMade(made)
+}
+
+/** Files the agent made, under its reply to the visitor's last message — on
+ *  a row of their own when that turn has no reply. */
+function attachMade(files: SentFile[]): void {
+  if (!files.length) return
+  const msgs = get().messages
+  let at = msgs.length - 1
+  while (at >= 0 && msgs[at].role !== 'assistant' && msgs[at].role !== 'user') at--
+  if (at >= 0 && msgs[at].role === 'assistant') {
+    const next = [...msgs]
+    next[at] = { ...msgs[at], made: mergeFiles(msgs[at].made || [], files) }
+    set({ messages: next })
+  } else {
+    appendMsg({ id: localId('a'), role: 'assistant', text: '', made: files, ts: Date.now() })
+  }
+}
+
+/** A file card the agent sent (role file / image / html_file): a path on
+ *  the agent, shown as a chip when it is below saved/. */
+function cardFile(d: Data): SentFile | null {
+  const rel = savedRel(str(d.content))
+  return rel ? { name: str(d.name) || uploadName(rel), rel } : null
 }
 
 // ── The line (fd_line) ──
@@ -642,7 +672,9 @@ function onFrame(d: Data): void {
       return
     }
     case 'monitor': {
-      if (d.replay || !get().busy) return
+      if (d.replay) return
+      pendingMade = mergeFiles(pendingMade, madeByTool(str(d.tool_name), str(d.output)))
+      if (!get().busy) return
       const line = activityLine('', str(d.tool_name))
       if (line) set({ activity: line })
       return
@@ -690,12 +722,25 @@ function onWelcome(d: Data): void {
 function onReplay(d: Data): void {
   const items = Array.isArray(d.messages) ? (d.messages as unknown[]) : []
   const rows: Msg[] = []
+  let made: SentFile[] = []
   for (const it of items) {
     if (!it || typeof it !== 'object') continue
     const o = it as Data
+    if (o.type === 'monitor') {
+      made = mergeFiles(made, madeByTool(str(o.tool_name), str(o.output)))
+      continue
+    }
     if (o.type !== 'chat_message') continue
     const row = replayRow(o)
-    if (row) rows.push(row)
+    if (!row) continue
+    if (row.role === 'user') made = []
+    else if (row.role === 'assistant' && made.length) { row.made = made; made = [] }
+    rows.push(row)
+  }
+  pendingMade = []
+  if (made.length) {
+    const last = rows.length - 1
+    if (last >= 0 && rows[last].role === 'assistant') rows[last] = { ...rows[last], made: mergeFiles(rows[last].made || [], made) }
   }
   set({ messages: rows.slice(-400), replaying: false })
   if (get().line) showQueued() // still waiting: not in the conversation yet
@@ -709,13 +754,21 @@ function onChatMessage(d: Data): void {
     if (row) appendMsg(row)
     return
   }
+  if (d.role === 'file' || d.role === 'image' || d.role === 'html_file') {
+    const file = cardFile(d)
+    if (file) attachMade([file])
+    return
+  }
   if (d.role !== 'assistant') return // our own echo: already shown
   const sideline = !!d.automation_lane || d.notification === true || d.proactive === true
   const text = cleanReply(d.content)
   streamDraft = ''
   set({ draft: '' })
   if (!sideline && get().busy) set({ activity: 'Finishing…' })
-  if (text) appendMsg({ id: localId('a'), role: 'assistant', text, ts: toMs(d.timestamp) })
+  if (!text) return
+  const made = sideline ? [] : pendingMade
+  if (!sideline) pendingMade = []
+  appendMsg({ id: localId('a'), role: 'assistant', text, ts: toMs(d.timestamp), ...(made.length ? { made } : {}) })
 }
 
 function onStatus(d: Data): void {
@@ -829,6 +882,7 @@ export function send(text: string, files: SentFile[] = []): boolean {
   lastSent = content
   appendMsg({ id: localId('u'), role: 'user', text: body, files, ts: Date.now() })
   set({ busy: true, activity: 'Thinking…', nextSteps: [], draft: '' })
+  pendingMade = []
   streamDraft = ''
   lastStatus = ''
   rememberLane(body || files.map((f) => f.name).join(', '))

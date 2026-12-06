@@ -5,8 +5,14 @@
 // a home one, say. Each gave it a token of its own. Agents on every one of them
 // can use the browser (hands.js keeps a socket to each); the panel works with
 // the one picked at its top, the deck "in use".
+//
+// A visitor of an assistant's public page (…/a/<name>) connects to that page
+// instead: its ``url`` is the page's link, its ``visitor`` says which page,
+// and its token opens only what a visitor may do — send pages to that
+// assistant and follow the answers (VISITOR_CALLS). No agent uses the browser
+// through it.
 
-const DECKS_KEY = 'decks'   // [{ url, token, user, agent?, agent_name? }], oldest first
+const DECKS_KEY = 'decks'   // [{ url, token, user, agent?, agent_name?, visitor? }], oldest first
 const USE_KEY = 'deck'      // the address of the deck in use
 const OLD_KEY = 'conn'      // one deck, kept the way it was before 0.10 — and how Flight Deck seeds an agent's own browser
 
@@ -75,8 +81,24 @@ export function onDeck(url, decks) {
   })
 }
 
+const PAGE_RE = /^\/a\/([a-z0-9][a-z0-9-]{1,63})\/?$/i
+
+/** "/a/<name>" when *url* is an assistant's public page, else "". */
+export function pageOf(url) {
+  try {
+    const m = new URL(url).pathname.match(PAGE_RE)
+    return m ? `/a/${m[1].toLowerCase()}` : ''
+  } catch { return '' }
+}
+
+/** Where a deck's calls go: its origin (a page's link included). */
+export function deckOrigin(url) {
+  try { return new URL(url).origin } catch { return '' }
+}
+
 /** "glasses.example.com" → "https://glasses.example.com"; a bare host on the
- * local network (localhost, an IP, *.local) gets http. Path and query go. */
+ * local network (localhost, an IP, *.local) gets http. Path and query go —
+ * but an assistant's public page keeps its path (…/a/<name>). */
 export function normalizeDeckUrl(text) {
   let s = String(text || '').trim()
   if (!s) return ''
@@ -87,10 +109,18 @@ export function normalizeDeckUrl(text) {
   }
   try {
     const u = new URL(s)
-    return u.origin
+    return u.origin + pageOf(u.href)
   } catch {
     return ''
   }
+}
+
+// What a visitor's connection may ask: anything else is never sent (its
+// token would be refused, and a refusal reads as "disconnected").
+const VISITOR_CALLS = /^\/fd\/clip\/(me|send|disconnect|asks|runs\/[^/?]+(\/stop)?|agents\/[^/?]+\/lenses)(\?|$)/
+
+function allowed(conn, path) {
+  if (conn?.visitor && !VISITOR_CALLS.test(path)) throw new Error('That isn\'t available on an assistant\'s page.')
 }
 
 async function readError(r) {
@@ -103,9 +133,10 @@ async function readError(r) {
 }
 
 export async function api(conn, path, opts = {}) {
+  allowed(conn, path)
   let r
   try {
-    r = await fetch(conn.url + path, {
+    r = await fetch(deckOrigin(conn.url) + path, {
       ...opts,
       headers: { ...(opts.body && !(opts.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
                  ...(opts.headers || {}), Authorization: `Bearer ${conn.token}` },
@@ -122,7 +153,7 @@ export async function api(conn, path, opts = {}) {
 export async function publicCall(deckUrl, path, opts = {}) {
   let r
   try {
-    r = await fetch(deckUrl + path, {
+    r = await fetch(deckOrigin(deckUrl) + path, {
       ...opts,
       headers: { ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...(opts.headers || {}) },
     })
@@ -139,8 +170,9 @@ export async function publicCall(deckUrl, path, opts = {}) {
 /** The clip, with upload progress (fetch has none). */
 export function upload(conn, path, form, onProgress) {
   return new Promise((resolve, reject) => {
+    allowed(conn, path)
     const x = new XMLHttpRequest()
-    x.open('POST', conn.url + path)
+    x.open('POST', deckOrigin(conn.url) + path)
     x.setRequestHeader('Authorization', `Bearer ${conn.token}`)
     x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded, e.total) }
     x.onload = () => {

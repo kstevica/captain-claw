@@ -864,6 +864,21 @@ class FlightDeckDB:
             );
             CREATE INDEX IF NOT EXISTS idx_public_guest_sessions_code
                 ON public_guest_sessions(code_id);
+            -- A visitor's Captain for Chrome (visitor_browsers.py): the browser
+            -- they connected on one public agent's page. Its token (hash only)
+            -- opens the extension's few visitor routes, nothing else.
+            CREATE TABLE IF NOT EXISTS public_browsers (
+                id           TEXT PRIMARY KEY,
+                guest_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                code_id      TEXT NOT NULL REFERENCES public_codes(id) ON DELETE CASCADE,
+                agent_ref    TEXT NOT NULL,
+                token_hash   TEXT NOT NULL UNIQUE,
+                name         TEXT NOT NULL DEFAULT '',
+                created_at   TEXT NOT NULL,
+                last_used_at TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_public_browsers_guest
+                ON public_browsers(guest_id);
 
             -- Public file links (public_file_shares.py): one agent file,
             -- snapshotted into <data dir>/public_shares/<token>, readable by
@@ -5113,6 +5128,56 @@ class FlightDeckDB:
             return uid
 
         return await self._transaction(write)
+
+    # ── A visitor's connected browsers (visitor_browsers.py) ─────────────
+
+    MAX_PUBLIC_BROWSERS_PER_GUEST = 5
+
+    async def create_public_browser(self, guest_id: str, code_id: str, agent_ref: str,
+                                    token_hash: str, name: str) -> str:
+        """Keep a visitor's newly connected browser; the oldest go past
+        ``MAX_PUBLIC_BROWSERS_PER_GUEST`` (one per Chrome profile is plenty)."""
+        bid = _uuid()
+
+        def write(conn) -> str:
+            conn.execute(
+                "INSERT INTO public_browsers (id, guest_id, code_id, agent_ref, token_hash, name, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (bid, guest_id, code_id, agent_ref, token_hash, name[:80], _utcnow()))
+            conn.execute(
+                "DELETE FROM public_browsers WHERE guest_id = ? AND id NOT IN ("
+                " SELECT id FROM public_browsers WHERE guest_id = ?"
+                " ORDER BY created_at DESC, rowid DESC LIMIT ?)",
+                (guest_id, guest_id, self.MAX_PUBLIC_BROWSERS_PER_GUEST))
+            return bid
+
+        return await self._transaction(write)
+
+    async def get_public_browser_by_hash(self, token_hash: str) -> dict | None:
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT * FROM public_browsers WHERE token_hash = ?", (token_hash,))
+        return dict(rows[0]) if rows else None
+
+    async def list_public_browsers(self, guest_id: str) -> list[dict]:
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT id, agent_ref, name, created_at, last_used_at FROM public_browsers"
+            " WHERE guest_id = ? ORDER BY created_at DESC", (guest_id,))
+        return [dict(r) for r in rows]
+
+    async def delete_public_browser(self, browser_id: str, guest_id: str) -> bool:
+        assert self._db is not None
+        cur = await self._db.execute(
+            "DELETE FROM public_browsers WHERE id = ? AND guest_id = ?", (browser_id, guest_id))
+        await self._db.commit()
+        return (cur.rowcount or 0) > 0
+
+    async def touch_public_browser(self, browser_id: str) -> None:
+        assert self._db is not None
+        await self._db.execute(
+            "UPDATE public_browsers SET last_used_at = ? WHERE id = ?", (_utcnow(), browser_id))
+        await self._db.commit()
 
     async def update_public_code(self, code_id: str, owner_id: str, *, label: str | None = None,
                                  expires_at: str | None = None,

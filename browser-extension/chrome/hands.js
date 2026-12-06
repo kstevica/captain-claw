@@ -180,7 +180,8 @@ async function ensureConnected() {
   prefs = { on: false, front: false, ...(got.hands || {}) }
   stopped = new Set(Array.isArray(got.handsStopped) ? got.handsStopped : [])
   const listed = await loadDecks().catch(() => null)
-  decks = listed?.decks || []
+  // A page's visitor connection (lib/api.js): no agent uses the browser through it.
+  decks = (listed?.decks || []).filter((d) => !d.visitor)
   const inUse = listed?.use?.url || ''
   const hands = prefs.on && permitted()
   if ((!hands || !decks.length) && attached.size) detachAll()

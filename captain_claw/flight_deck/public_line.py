@@ -23,6 +23,11 @@ ONE line for the visitors of every public agent on this deck:
   place for ``REJOIN_S``: a new socket on the same agent and lane takes it
   back, along with the message (``back``, ``text``). Until then the people
   behind may pass them.
+* **Sockets Flight Deck holds** (``conn.line_pinned``: a page sent from
+  Captain for Chrome, visitor_browsers) share the visitor's lane with their
+  open page but are nobody coming back: they take back no one's place, no
+  other socket takes theirs, and their waiting messages leave the line when
+  they close.
 
 One Flight Deck process, one event loop: every change here is synchronous, so
 nothing can race between a check and its write. Frames go out in order per
@@ -87,6 +92,11 @@ def clean_settings(raw: object) -> dict[str, int]:
             continue
         out[key] = max(low, min(high, number))
     return out
+
+
+def _pinned(conn: Any) -> bool:
+    """A socket Flight Deck holds itself (see the module doc)."""
+    return getattr(conn, "line_pinned", False) is True
 
 
 def post(conn: Any, frame: dict) -> None:
@@ -266,7 +276,10 @@ class Line:
         """``conn`` closed. Its waiting messages keep their places for
         ``REJOIN_S`` when the visitor may come back (``rejoin``: the browser
         went, or the agent's socket dropped), else leave the line. Its running
-        replies go on at the agent and keep their places (see the module doc)."""
+        replies go on at the agent and keep their places (see the module doc).
+        Nobody comes back on a socket Flight Deck held (``line_pinned``)."""
+        if _pinned(conn):
+            rejoin = False
         now = time.monotonic()
         dropped = False
         for e in list(self.waiting.values()):
@@ -288,7 +301,11 @@ class Line:
         ``conn.lane``) and the agent welcomed it, saying whether that lane is
         mid-turn (``busy``). Its waiting messages move to this socket; a reply
         left behind by a dropped socket keeps its place while ``busy``, else
-        frees it. Returns the turn ids that moved here (now outstanding on it)."""
+        frees it. Returns the turn ids that moved here (now outstanding on it).
+        A socket Flight Deck holds (``line_pinned``) takes nothing back, and
+        the messages waiting on one stay on it."""
+        if _pinned(conn):
+            return []
         key = (conn.ref, conn.sub, conn.lane)
         moved: list[str] = []
         released = False
@@ -301,7 +318,7 @@ class Line:
                 self._drop(e, "gone")
                 released = True
         for e in self.waiting.values():
-            if e.key != key or e.conn is conn:
+            if e.key != key or e.conn is conn or _pinned(e.conn):
                 continue
             e.conn, e.away_since, e.place, e.back = conn, None, 0, True
             moved.append(e.tid)

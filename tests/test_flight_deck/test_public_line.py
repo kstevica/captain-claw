@@ -6,7 +6,8 @@ Pinned here:
   deck-wide cap; one running reply per visitor; the per-agent ceiling; places
   told only when they change; Stop; a full line; a visitor who drops off and
   comes back (their place, their message) or doesn't (the people behind move
-  up); replies whose socket dropped; the sweeper's limits; the settings;
+  up); a socket Flight Deck holds (Captain for Chrome) taking nobody's place;
+  replies whose socket dropped; the sweeper's limits; the settings;
 * the socket: a visitor's message waits for a place and goes to the agent when
   the reply ahead ends; Stop leaves the line and gives the message back to the
   day's allowance; a full line refuses before counting; slash commands and an
@@ -239,6 +240,35 @@ class TestLeaving:
         line.conn_gone(me, rejoin=True)
         assert line.conn_back(Conn("b", lane="B"), busy=False) == []
         assert mine.conn is None
+
+    async def test_a_held_socket_takes_no_ones_place(self):
+        # A page sent from Captain for Chrome: the visitor's lane, its own socket.
+        line = _line(max_running=1)
+        _enter(line, Conn("a"))
+        page = Conn("b")
+        mine = _enter(line, page)
+        browser = Conn("b")
+        browser.line_pinned = True
+        assert line.conn_back(browser, busy=False) == []
+        assert mine.conn is page
+
+    async def test_a_held_sockets_message_stays_on_it(self):
+        line = _line(max_running=1)
+        _enter(line, Conn("a"))
+        browser = Conn("b")
+        browser.line_pinned = True
+        sent = _enter(line, browser)
+        assert line.conn_back(Conn("b"), busy=False) == []
+        assert sent.conn is browser
+
+    async def test_a_held_socket_that_closes_leaves(self):
+        line = _line(max_running=1)
+        _enter(line, Conn("a"))
+        browser = Conn("b")
+        browser.line_pinned = True
+        sent = _enter(line, browser)
+        line.conn_gone(browser, rejoin=True)
+        assert sent.outcome.result() == "gone" and line.snapshot()["waiting"] == 0
 
     async def test_away_too_long_loses_the_place(self):
         line = _line(max_running=1)

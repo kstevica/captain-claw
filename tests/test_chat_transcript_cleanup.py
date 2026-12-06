@@ -215,6 +215,49 @@ async def test_a_members_turn_gets_cards_for_its_own_files_only(world):
     assert [(f["role"], f["content"]) for f in frames] == [("file", str(mine))]
 
 
+async def test_a_document_written_under_a_bare_name_gets_a_card(world):
+    """docx "Hrvatska_povijest.docx" lands in saved/tmp/<session>/ — scratch
+    to the folder scan, but the tool said it made it: the person's file."""
+    from captain_claw.web.chat_handler import _send_reply_images
+
+    doc = _write(world.saved / "tmp" / "s1" / "history.docx", b"PK" + b"x" * 40)
+    notes = _write(world.saved / "tmp" / "s1" / "notes.md")
+    _write(world.saved / "tmp" / "s1" / "make.py")
+    _write(world.saved / "tmp" / "s1" / "scratch.json")
+    _tool(world, "docx", "Created saved/tmp/s1/history.docx (42 bytes, 93 paragraphs, 2 tables).")
+    _tool(world, "write", f"Written 300 chars (9 lines) to {notes}")
+    _tool(world, "write", f"Written 90 chars (4 lines) to {world.saved / 'tmp' / 's1' / 'make.py'}")
+    _tool(world, "write", f"Written 90 chars (1 lines) to {world.saved / 'tmp' / 's1' / 'scratch.json'}")
+    frames: list[dict] = []
+    await _send_reply_images(frames.append, world.agent, 0, "Dokument je spreman: **history.docx**",
+                             world.started, own_session_only=True)
+    assert [(f["role"], f["content"]) for f in frames] == [("file", str(doc)), ("file", str(notes))]
+    assert frames[0]["name"] == "history.docx" and frames[0]["size"] == 42
+
+
+def test_tool_made_files_takes_only_what_the_turn_made_here(world):
+    root = world.saved
+    mine = _write(root / "tmp" / "s1" / "a.xlsx")
+    theirs = _write(root / "tmp" / "s2" / "b.xlsx")
+    old = _write(root / "tmp" / "s1" / "old.pptx", age=3600)
+    _write(root / "downloads" / "s1" / "c.docx")
+    msgs = [
+        {"role": "tool", "tool_name": "xlsx", "content": f"Created {mine} (100 bytes)."},
+        {"role": "tool", "tool_name": "xlsx", "content": f"Created {theirs} (100 bytes)."},
+        {"role": "tool", "tool_name": "pptx", "content": f"Saved in place: {old}"},
+        {"role": "tool", "tool_name": "docx", "content": f"Saved: {root / 'downloads/s1/c.docx'} "
+                                                         "(the original c.docx is unchanged)"},
+        {"role": "tool", "tool_name": "docx", "content": "Error: Created nothing (0 bytes)"},
+        {"role": "tool", "tool_name": "shell", "content": f"Created {mine} (100 bytes)."},
+        {"role": "assistant", "content": f"Created {theirs} (100 bytes)."},
+        {"role": "tool", "tool_name": "docx", "content": f"Created {world.tmp / 'x.docx'} (100 bytes)."},
+    ]
+    assert td.tool_made_files(msgs, root, world.started, session_slug="s1") == [mine]
+    assert td.tool_made_files(msgs, root, world.started) == [mine, theirs]
+    assert td.tool_made_files(msgs, root, 0.0) == []
+    assert td.tool_made_files(msgs, None, world.started) == []
+
+
 # ── Progress lines in the user's language ───────────────────────────────
 
 
