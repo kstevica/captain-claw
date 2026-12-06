@@ -1497,7 +1497,9 @@ async def _handle_speaker_chat(
     try:
         main = server.agent
         agent._fleet_identity = getattr(main, "_fleet_identity", None)  # type: ignore[attr-defined]
-        agent._fleet_instructions = getattr(main, "_fleet_instructions", "") or ""  # type: ignore[attr-defined]
+        from captain_claw.speaker import instructions_for
+
+        agent._fleet_instructions = instructions_for(agent, main)  # type: ignore[attr-defined]
         agent._fd_url = getattr(main, "_fd_url", "") or ""  # type: ignore[attr-defined]
 
         await _rewind_session(agent, rewind_to)

@@ -427,6 +427,15 @@ text into what the agent tells everyone else.
   still fails closed, because Flight Deck refuses the personal capabilities anyway.
 - `PUBLIC_MODE_NOTE` tells the agent it is talking with a visitor through a public link and
   that it has no Google, deep memory or VFS. The agent drops those tools for `kind=public`.
+- **A visitor's turns run on the owner's instructions and learning.** That covers the
+  agent's job, its rules and the lessons marked "always" (all held in its Flight Deck
+  instructions), the other lessons a message bears on, and the owner's insights (read-only;
+  visitors' own stay theirs). Flight Deck sends the stored instructions in
+  `fd_speaker_context` (`instructions`). The agent uses them, else its owner's last chat's
+  (kept in that session), so a turn after a restart no longer runs on none
+  (`speaker.instructions_for`). Before this fix, an agent restarted by idle sleep answered
+  visitors and members without its instructions until the owner opened a chat. Members get
+  the same.
 - Guests are never on the agent's roster (`shared_usage.roster` skips `via_public` rows), so
   no visitor's typed name reaches the members file (`shared_members.md`), the owner's member
   tools or another visitor (P1).

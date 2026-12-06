@@ -707,6 +707,47 @@ async def test_fd_speaker_context_is_accepted_once(server, monkeypatch):
     await disconnect(ws)
 
 
+async def test_a_member_turn_runs_on_the_owners_instructions(server, monkeypatch):
+    """The agent's job, rules and "always" lessons. Restarted (idle sleep), the
+    agent hasn't been told them by a chat of the owner's yet: its turns took
+    none. Now the owner's last chat's, kept in their session, still apply."""
+    ws = await connect(server, monkeypatch)
+    agent = server._speaker_agents[ws._speaker_key]
+    assert agent._fleet_instructions == "Be kind."
+    server.agent._fleet_instructions = ""
+    server.agent.session.metadata["fleet_instructions"] = "From the owner's last chat."
+    tid = await chat(ws, "hello")
+    await settle(server, ws, tid)
+    assert agent._fleet_instructions == "From the owner's last chat."
+    await disconnect(ws)
+
+
+async def test_the_decks_copy_of_the_instructions_comes_first(server, monkeypatch):
+    """Flight Deck sends what it keeps with the conversation; capped like its own."""
+    server.agent._fleet_instructions = ""
+    ws = await connect(server, monkeypatch)
+    agent = server._speaker_agents[ws._speaker_key]
+    ws.feed({"type": "fd_speaker_context", "profile_full": "", "profile_compact": "",
+             "instructions": "I" * 70_000})
+    await wait_for(lambda: getattr(agent, "_fd_owner_instructions", "") != "")
+    assert agent._fd_owner_instructions == "I" * 64_000
+    tid = await chat(ws, "hello")
+    await settle(server, ws, tid)
+    assert agent._fleet_instructions == "I" * 64_000
+    await disconnect(ws)
+    # Not text: none from Flight Deck, so what the owner's chat gave it.
+    server.agent._fleet_instructions = "Be kind."
+    ana = await connect(server, monkeypatch, sub="u-ana", name="Ana")
+    theirs = server._speaker_agents[ana._speaker_key]
+    ana.feed({"type": "fd_speaker_context", "profile_full": "", "profile_compact": "",
+              "instructions": ["not", "text"]})
+    await wait_for(lambda: getattr(ana, "_speaker_ctx_done", False))
+    tid = await chat(ana, "hello")
+    await settle(server, ana, tid)
+    assert theirs._fd_owner_instructions == "" and theirs._fleet_instructions == "Be kind."
+    await disconnect(ana)
+
+
 async def test_fd_speaker_notes_come_and_change_any_time(server, monkeypatch):
     """A public page's visitor's notes (visitor memory): their own frame, which
     Flight Deck sends again whenever they change, chat or no chat."""

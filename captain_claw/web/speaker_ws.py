@@ -45,6 +45,7 @@ log = get_logger(__name__)
 _PROFILE_FULL_MAX = 20_000
 _PROFILE_COMPACT_MAX = 2_000
 _NOTES_MAX = 16_000  # 30 notes of 280 characters, with their ids and headings
+_INSTRUCTIONS_MAX = 64_000  # what Flight Deck accepts for an agent's instructions
 
 
 def _not_allowed() -> dict[str, Any]:
@@ -227,7 +228,8 @@ async def speaker_gate(server: WebServer, ws: Any, data: Any) -> bool:
 
 
 async def _speaker_context(server: WebServer, ws: Any, data: dict) -> None:
-    """The member's profile, sent once by Flight Deck before any client frame."""
+    """The member's profile and the owner's instructions for the agent, sent
+    once by Flight Deck before any client frame."""
     if getattr(ws, "_speaker_ctx_done", False) or getattr(ws, "_speaker_chatted", False):
         await server._send(ws, _not_allowed())
         return
@@ -239,6 +241,11 @@ async def _speaker_context(server: WebServer, ws: Any, data: dict) -> None:
         (full if isinstance(full, str) else "")[:_PROFILE_FULL_MAX],
         (compact if isinstance(compact, str) else "")[:_PROFILE_COMPACT_MAX],
     )
+    # The owner's instructions for the agent, as Flight Deck keeps them: the
+    # member's turns run on them even when no chat of the owner's has told
+    # the agent since it started (speaker.instructions_for).
+    given = data.get("instructions", "")
+    agent._fd_owner_instructions = (given if isinstance(given, str) else "")[:_INSTRUCTIONS_MAX]
     instructions = getattr(agent, "instructions", None)
     cache = getattr(instructions, "_cache", None)
     if isinstance(cache, dict):

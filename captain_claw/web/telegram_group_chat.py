@@ -557,7 +557,10 @@ async def _group_agent(server: WebServer, chat_id: str) -> Any:
     agent._peer_agents = []
     agent._channel = "telegram"
     agent._fleet_identity = getattr(main, "_fleet_identity", None) if main else None
-    agent._fleet_instructions = (getattr(main, "_fleet_instructions", "") if main else "") or ""
+    from captain_claw.speaker import instructions_for
+
+    # The owner's instructions, also after a restart no chat has told it since.
+    agent._fleet_instructions = instructions_for(None, main)
     agent._fd_url = (getattr(main, "_fd_url", "") if main else "") or ""
     server._register_speaker_keys(agent)
     chats.agents[chat_id] = agent

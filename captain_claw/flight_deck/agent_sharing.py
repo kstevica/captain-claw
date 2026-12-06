@@ -209,6 +209,23 @@ def docker_instance_id(container) -> str:
         "docker", _docker_slug(container), str(labels.get("flight-deck.web-auth") or ""))
 
 
+def deck_agent_id(rec: AgentRecord) -> str:
+    """The agent's id in its owner's per-agent settings (instructions,
+    pictures): its slug for a process agent, its container's short id for a
+    Docker one ('' when Docker can't say). Asks Docker: off the event loop."""
+    if rec.runtime == "process":
+        return rec.slug
+    from captain_claw.flight_deck import server as _srv
+
+    try:
+        for c in _srv._deck_containers(all=True):
+            if _docker_slug(c) == rec.slug and docker_instance_id(c) == rec.instance:
+                return str(c.short_id)
+    except Exception:  # noqa: BLE001 — Docker away
+        pass
+    return ""
+
+
 def process_ref(slug: str, entry: dict) -> str:
     """``agent_ref`` of a process-registry entry ("" when it has no id)."""
     return valid_ref("process", slug, process_instance_id(slug, entry))

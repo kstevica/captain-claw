@@ -582,6 +582,30 @@ def is_public_principal(p: Principal | None) -> bool:
     return isinstance(p, Principal) and p.kind == PUBLIC_KIND
 
 
+def instructions_for(agent: Any, main: Any) -> str:
+    """The owner's instructions a member's or visitor's turn runs on — the
+    agent's job, its rules and the lessons marked "always". What Flight Deck
+    sent with their conversation (``fd_speaker_context``); else what the
+    owner's own chat last gave the agent, kept in its session as well, so an
+    agent restarted since (idle sleep does that) still has them. Without
+    this, a turn after a restart ran on no instructions until the owner
+    opened a chat."""
+    sent = getattr(agent, "_fd_owner_instructions", "") if agent is not None else ""
+    if isinstance(sent, str) and sent.strip():
+        return sent
+    if main is None:
+        return ""
+    live = getattr(main, "_fleet_instructions", "")
+    if isinstance(live, str) and live.strip():
+        return live
+    from captain_claw.agent_context_mixin import fleet_instructions_given
+
+    try:
+        return fleet_instructions_given(main) or ""
+    except Exception:  # noqa: BLE001 — no session to read: none
+        return ""
+
+
 def blocked_message(p: Principal | None, name: str) -> str:
     """What a speaker sees when *name* isn't in their tool set."""
     if is_public_principal(p):

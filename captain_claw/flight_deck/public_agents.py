@@ -424,15 +424,7 @@ def avatar_key(rec: sharing.AgentRecord) -> str:
     Docker one ('' when it can't be read)."""
     if rec.runtime == "process":
         return f"proc-{rec.slug}"
-    from captain_claw.flight_deck import server as _srv
-
-    try:
-        for c in _srv._deck_containers(all=True):
-            if sharing._docker_slug(c) == rec.slug and sharing.docker_instance_id(c) == rec.instance:
-                return str(c.short_id)
-    except Exception:  # noqa: BLE001 — Docker away: its initials
-        pass
-    return ""
+    return sharing.deck_agent_id(rec)
 
 
 async def avatar_key_of(rec: sharing.AgentRecord) -> str:

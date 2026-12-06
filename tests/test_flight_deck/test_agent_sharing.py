@@ -1169,11 +1169,28 @@ class TestMemberSocketHandshake:
             s.send_json({"type": "chat", "content": "hello"})
             frames = ws_deck.agent.wait_frames(2)
             assert frames[0]["type"] == "fd_speaker_context"
-            assert set(frames[0]) == {"type", "profile_full", "profile_compact"}
+            assert set(frames[0]) == {"type", "profile_full", "profile_compact", "instructions"}
             assert "## Who you are talking to" in frames[0]["profile_full"]
             assert "> I design bridges." in frames[0]["profile_full"]
+            assert frames[0]["instructions"] == ""  # the owner gave it none
             assert frames[1]["type"] == "chat"
             assert [f["type"] for f in frames].count("fd_speaker_context") == 1
+        finally:
+            cm.__exit__(None, None, None)
+
+    def test_the_owners_instructions_go_with_the_context(self, ws_deck):
+        # The agent knew them only from a chat of the owner's since it last
+        # started; idle sleep restarts it, and members' turns then ran on none.
+        ws_deck.portal.call(ws_deck.db.set_settings, OWNER, {
+            "fd:process-fleet-instructions": json.dumps(
+                {"helper": "Answer as the harbour desk.", "another": "Not this one."}),
+        })
+        cm, s, _ = _open(ws_deck)
+        try:
+            s.send_json({"type": "chat", "content": "hello"})
+            ctx = ws_deck.agent.wait_frames(2)[0]
+            assert ctx["type"] == "fd_speaker_context"
+            assert ctx["instructions"] == "Answer as the harbour desk."
         finally:
             cm.__exit__(None, None, None)
 
