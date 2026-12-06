@@ -11,12 +11,14 @@ import { AgentList } from './Agents'
 import { BrowserSection } from './browsers'
 import { deleteFile, type Theme, type VisitorFile, type VisitorNote } from './api'
 import { downloadFile, fileKind, openFile } from './fileActions'
+import { FileShareButton } from './files'
 import { setThemeChoice, themeChoice, useLook } from './look'
 import { compact, level, meters, spentLine } from './quota'
 import {
   LANES, editNote, flash, forgetAllNotes, forgetDevice, forgetNote, freshToken, loadFiles, loadNotes, loadTables, newChat,
   rememberNote, renameMe, switchLane, useStore, type Lane,
 } from './store'
+import { SHARE } from './share'
 import { openTable, tableTitle } from './tableActions'
 import { formatBytes, resetsWhen, toMs, uploadName } from './text'
 import { Avatar, Spinner } from './ui'
@@ -306,6 +308,10 @@ function FileRow({ f }: { f: VisitorFile }) {
         <div className="truncate text-[13px] font-medium text-pub-ink">{name}</div>
         <div className="text-[11px] text-pub-faint">{formatBytes(f.size)}{f.modified ? ` · ${ago(toMs(f.modified))}` : ''}</div>
       </button>
+      {SHARE && (
+        <FileShareButton rel={f.id} name={name}
+          className="pub-icon-btn h-8 w-8 text-pub-faint hover:bg-pub-raised hover:text-pub-ink data-[ready]:bg-pub-accent data-[ready]:text-pub-accent-ink" />
+      )}
       <button type="button" onClick={() => void downloadFile(f.id, name)}
         className="pub-icon-btn h-8 w-8 text-pub-faint hover:bg-pub-raised hover:text-pub-ink" aria-label={`Download ${name}`}>
         <Download size={15} />

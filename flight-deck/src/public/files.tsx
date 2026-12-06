@@ -1,19 +1,48 @@
 // The visitor's files on the page: a chip in a reply or a message, and the
 // viewer it opens (pictures, audio, video, text). See fileActions.ts for
-// what may show here and why.
+// what may show here and why. On a phone or tablet each also shares the file
+// itself (share.ts).
 
 import { useEffect } from 'react'
-import { Download, FileText, Loader2, X } from 'lucide-react'
+import { Download, FileText, Loader2, Share, Share2, X } from 'lucide-react'
 import { closeViewer, downloadFile, openFile, useViewer } from './fileActions'
+import { SHARE, appleDevice, shareFile, useFileShares } from './share'
 import { uploadName } from './text'
+
+const APPLE = appleDevice()
+
+/** The share icon this device's people know. */
+export function ShareIcon({ size }: { size: number }) {
+  return APPLE ? <Share size={size} aria-hidden="true" /> : <Share2 size={size} aria-hidden="true" />
+}
+
+/** Shares the file itself. Ready (highlighted): fetched, and the next tap shares it. */
+export function FileShareButton({ rel, name, className }: { rel: string; name: string; className: string }) {
+  const s = useFileShares((all) => all[rel])
+  const armed = s?.state === 'ready' && s.armed
+  return (
+    <button type="button" className={className} data-ready={armed || undefined}
+      onClick={(e) => { e.stopPropagation(); shareFile(rel, name) }}
+      aria-label={`Share ${name}`} title="Share" aria-busy={s?.state === 'loading' || undefined}>
+      {s?.state === 'loading' ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <ShareIcon size={15} />}
+    </button>
+  )
+}
 
 export function FileChip({ rel, label }: { rel: string; label?: string }) {
   const name = label?.trim() || uploadName(rel)
-  return (
+  const chip = (
     <button type="button" className="pub-chip" onClick={() => void openFile(rel, name)} title={name}>
       <FileText size={14} aria-hidden="true" />
       <span className="truncate">{name}</span>
     </button>
+  )
+  if (!SHARE) return chip
+  return (
+    <span className="pub-chip-split">
+      {chip}
+      <FileShareButton rel={rel} name={name} className="pub-chip-share" />
+    </span>
   )
 }
 
@@ -35,6 +64,10 @@ export function FileViewer() {
     >
       <div className="flex items-center gap-3 px-4 py-3 text-white/90">
         <span className="min-w-0 flex-1 truncate text-sm font-medium">{viewer.name}</span>
+        {SHARE && (
+          <FileShareButton rel={viewer.rel} name={viewer.name}
+            className="pub-icon-btn text-white/80 hover:bg-white/10 data-[ready]:bg-white/15 data-[ready]:text-white" />
+        )}
         <button type="button" className="pub-icon-btn text-white/80 hover:bg-white/10"
           onClick={() => void downloadFile(viewer.rel, viewer.name)} aria-label="Download">
           <Download size={18} />

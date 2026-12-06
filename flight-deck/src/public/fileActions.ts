@@ -50,7 +50,7 @@ export function closeViewer(): void {
   useViewer.setState({ viewer: null })
 }
 
-function message(e: unknown): string {
+export function fileError(e: unknown): string {
   const err = e as ApiError
   return err?.status === 404 ? 'That file isn’t there any more.' : err?.message || 'Couldn’t open that file.'
 }
@@ -68,7 +68,7 @@ export async function downloadFile(rel: string, name = uploadName(rel)): Promise
     a.remove()
     setTimeout(() => URL.revokeObjectURL(url), 30_000)
   } catch (e) {
-    flash(message(e))
+    flash(fileError(e))
   }
 }
 
@@ -105,7 +105,7 @@ export async function openFile(rel: string, label = ''): Promise<void> {
   } catch (e) {
     tab?.close()
     closeViewer()
-    flash(message(e))
+    flash(fileError(e))
   }
 }
 

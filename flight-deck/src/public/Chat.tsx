@@ -12,7 +12,8 @@ import { AskDock } from './asks'
 import { Composer } from './Composer'
 import { addFiles } from './uploads'
 import { Drawer } from './Drawer'
-import { FileChip } from './files'
+import { FileChip, ShareIcon } from './files'
+import { SHARE, shareText } from './share'
 import { PublicMarkdown } from './Markdown'
 import { fullest, level, spentLine } from './quota'
 import { canSwitch, dismissRemembered, newChat, placeText, send, undoRemembered, useStore, type LineSpot, type Msg } from './store'
@@ -135,6 +136,17 @@ function CopyButton({ text }: { text: string }) {
   )
 }
 
+/** Phones and tablets: the reply to the phone's share sheet, as plain text. */
+function ShareButton({ text }: { text: string }) {
+  const title = useStore((s) => s.page?.title || '')
+  return (
+    <button type="button" onClick={() => shareText(text, title)}
+      className="pub-icon-btn h-7 w-7 text-pub-faint hover:bg-pub-hover hover:text-pub-ink" aria-label="Share reply" title="Share">
+      <ShareIcon size={15} />
+    </button>
+  )
+}
+
 function time(ts: number): string {
   return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
@@ -215,6 +227,7 @@ function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
         {m.text && (
           <div className="mt-0.5 -mb-2 -ml-1.5 flex h-7 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
             <CopyButton text={m.text} />
+            {SHARE && <ShareButton text={m.text} />}
             <span className="text-[11px] text-pub-faint">{time(m.ts)}</span>
           </div>
         )}
