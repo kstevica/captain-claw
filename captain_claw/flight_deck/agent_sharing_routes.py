@@ -438,6 +438,25 @@ async def _await_welcome(upstream) -> tuple[str, dict]:
             return text, data
 
 
+async def _owner_instructions(rec: sharing.AgentRecord) -> str:
+    """The instructions the owner gave the agent here — its job, its rules and
+    the lessons marked "always" — for a member's or visitor's turns. The agent
+    otherwise has them only from a chat of the owner's since it last started,
+    and idle sleep restarts it. '' when there are none or they can't be read."""
+    from captain_claw.flight_deck import server as _srv
+
+    try:
+        key = rec.slug if rec.runtime == "process" else await asyncio.to_thread(sharing.deck_agent_id, rec)
+        if not key:
+            return ""
+        kind = "process" if rec.runtime == "process" else "docker"
+        text = (await _srv._owner_agent_instructions(rec.owner, kind)).get(key, "")
+        return text if isinstance(text, str) else ""
+    except Exception as exc:  # noqa: BLE001 — the conversation goes on without them
+        log.info("Could not read the agent's instructions", agent=rec.slug, error=type(exc).__name__)
+        return ""
+
+
 async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRecord,
                         ref: str, lane: str, conn_id: str) -> None:
     import websockets
@@ -509,6 +528,7 @@ async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRec
         except Exception as exc:
             log.warning("Could not compose the member profile", error=type(exc).__name__)
             full, compact = "", ""
+    instructions = await _owner_instructions(rec)
     # A visitor's memory goes with its own frame, so it can change while they
     # chat; an agent from before that gets it once, inside the profile.
     conn.notes_live = welcome.get("speaker_notes") is True
@@ -516,7 +536,8 @@ async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRec
         full = f"{full}\n\n{conn.notes}" if full else conn.notes
     try:
         await upstream.send(json.dumps(
-            {"type": "fd_speaker_context", "profile_full": full, "profile_compact": compact}))
+            {"type": "fd_speaker_context", "profile_full": full, "profile_compact": compact,
+             "instructions": instructions}))
         if conn.notes_live and conn.notes:
             await upstream.send(json.dumps({"type": "fd_speaker_notes", "text": conn.notes}))
     except ConnectionClosed:

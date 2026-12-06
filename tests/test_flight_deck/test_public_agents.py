@@ -1808,6 +1808,7 @@ class TestVisitorSocket:
             assert ctx["type"] == "fd_speaker_context"
             assert "a visitor who opened this agent's public page" in ctx["profile_full"]
             assert "Ana" in ctx["profile_compact"]
+            assert ctx["instructions"] == ""  # the owner gave it none
             assert chat["type"] == "chat" and chat["content"] == "hello"
             g = sg.lookup(chat[sg.CHAT_GRANT_FIELD])
             assert g is not None and g.public and g.speaker == guest and g.owner == ADMIN
@@ -1819,6 +1820,21 @@ class TestVisitorSocket:
             day = usage_quota.today()
             assert pws.portal.call(pws.db.get_daily_usage, guest, day)["messages"] == 1
             assert pws.portal.call(pws.db.get_daily_usage, ADMIN, day)["messages"] == 0
+        finally:
+            cm.__exit__(None, None, None)
+
+    def test_the_agent_gets_its_owners_instructions(self, pws):
+        # Its job, rules and "always" lessons: an agent restarted since its
+        # owner last chatted (idle sleep) answered visitors without them.
+        pws.portal.call(pws.db.set_settings, ADMIN, {
+            "fd:process-fleet-instructions": json.dumps({"helper": "Never name the fund."}),
+        })
+        cm, s, _ = _open_visitor(pws, _visitor_token(pws, name="Ana"))
+        try:
+            s.send_json({"type": "chat", "content": "hello"})
+            ctx = pws.agent.wait_frames(2)[0]
+            assert ctx["type"] == "fd_speaker_context"
+            assert ctx["instructions"] == "Never name the fund."
         finally:
             cm.__exit__(None, None, None)
 

@@ -811,7 +811,10 @@ class WebServer:
             main = self.agent
             agent._fleet_identity = getattr(main, "_fleet_identity", None) if main else None
             # "" not None: the prompt builder calls .strip() on these.
-            agent._fleet_instructions = (getattr(main, "_fleet_instructions", "") if main else "") or ""
+            from captain_claw.speaker import instructions_for
+
+            agent._fd_owner_instructions = ""  # Flight Deck's, from fd_speaker_context
+            agent._fleet_instructions = instructions_for(agent, main)
             agent._fd_url = (getattr(main, "_fd_url", "") if main else "") or ""
             self._register_speaker_keys(agent)
             self._speaker_agents[key] = agent
