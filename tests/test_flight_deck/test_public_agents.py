@@ -1838,6 +1838,38 @@ class TestVisitorSocket:
         finally:
             cm.__exit__(None, None, None)
 
+    def test_a_message_that_cant_reach_the_agent_isnt_counted(self, pws, monkeypatch):
+        # The agent's socket died under the message (it slept, it restarted):
+        # the page sends it again, so it is given back to the day's allowance.
+        from websockets.asyncio.client import ClientConnection
+        from websockets.exceptions import ConnectionClosedError
+
+        token = _visitor_token(pws, name="Ana")
+        guest = pws.portal.call(_guest_id, pws.db, pws.code["id"])
+        real = ClientConnection.send
+
+        async def send(self, message, *a, **kw):
+            if '"type": "chat"' in str(message):
+                raise ConnectionClosedError(None, None)
+            return await real(self, message, *a, **kw)
+
+        monkeypatch.setattr(ClientConnection, "send", send)
+        cm, s, _ = _open_visitor(pws, token)
+        try:
+            s.send_json({"type": "chat", "content": "hello"})
+            quota = json.loads(_recv(s)["text"])
+            assert quota["type"] == "fd_quota" and quota["quota"]["messages"]["used"] == 1
+            day = usage_quota.today()
+
+            async def given_back():
+                with anyio.fail_after(5):
+                    while (await pws.db.get_daily_usage(guest, day))["messages"]:
+                        await asyncio.sleep(0.02)
+
+            pws.portal.call(given_back)
+        finally:
+            cm.__exit__(None, None, None)
+
     def test_unnamed_visitor(self, pws):
         cm, s, welcome = _open_visitor(pws, _visitor_token(pws))
         try:

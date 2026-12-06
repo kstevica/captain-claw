@@ -262,6 +262,21 @@ agents they talk to share what they know about the visitor. Only the same owner'
   The watchdog and `fd_auth` token rotation accept the token type that opened the socket.
 - Close codes keep today's meaning (4403 revoked, 4409 stopped, 4429 capacity…). The
   visitor page maps them to friendly states (§6.1).
+- **A message is kept until the agent takes it.** The agent echoes each chat it takes
+  (`chat_message`, role `user`, with its own time). Until that echo, the page keeps the
+  message on the device (local storage, per page, visitor and lane), so a refresh, a
+  sleeping agent, a deck restart or a socket that died without a close doesn't lose it.
+  After the next reconnect's replay the page sends it again, unless the replay already
+  holds it: the same message, newer than the visitor's newest message the agent had when
+  it was sent. While a turn is still running on the agent, it waits for that turn's end.
+  The page shows "Reconnecting… your message goes out then" meanwhile.
+  - A socket that hears nothing at all (not even the deck's `fd_pong`) for 10 s after a
+    message is treated as dead at once, without waiting for the minute-long check.
+  - A message older than a day isn't sent by itself: it goes back in the box. So does one
+    the agent refused as busy, and one still waiting for a connection when the visitor
+    presses Stop.
+  - The deck gives the day's allowance back when a counted message can't be forwarded to
+    the agent (its socket closed), so a resend isn't counted twice.
 
 ### 5.6 Files and data
 
@@ -389,7 +404,7 @@ visitors of all public agents on the deck share **one line** (`public_line.py`):
   120 s pass. No reply holds a place longer than 30 minutes.
 
 One Flight Deck process and one event loop hold the line in memory. A restart empties it:
-a waiting visitor's page reconnects, finds no place and puts the message back in their box. The settings are deck-wide
+a waiting visitor's page reconnects, finds no place and sends the message again (§5.5). The settings are deck-wide
 (`system_settings["fd:public-line"]`), and only admins change them (§6.3).
 
 ### 5.8 What a guest has vs. a member
@@ -704,6 +719,10 @@ are:
   reply per visitor; the per-agent ceiling; Stop; a full line refusing before counting;
   the allowance given back; a reconnect keeping the place and the message; replies whose
   socket dropped freeing their place; slash commands skipping it; admins only.
+- Kept messages (`test_public_agents.py`): a message that can't reach the agent isn't
+  counted. The page's side (refresh, dead socket, a send between connections, an agent
+  that took the message before its socket dropped) was checked in a browser against a
+  scratch deck.
 - Visitors' browsers (`test_visitor_browsers.py`): approved on its own page only, never by
   the deck's people; what the token opens and refuses; pause and revoke on every call;
   removal from the page and from the browser; a page sent goes through the visitor's socket
