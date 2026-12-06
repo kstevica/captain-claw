@@ -357,6 +357,45 @@ A visitor can send web pages to the agent from their own browser, with Captain f
   the browser's name and the code to compare, and warns when the request came from another
   network.
 
+### 5.6b Scheduled tasks
+
+A visitor asks for something later or again ("every weekday at 8, give me the tide
+times"; "remind me tomorrow at 9"). The agent sets it up; when it's due, Flight Deck says
+it in the visitor's chat as their own message, and the agent answers it there.
+
+- **Setting one up.** The agent's `visitor_schedule` tool (create, list, pause, resume,
+  delete), on a visitor's turn only, reaches `POST /fd/visitor-schedules/agent` with the
+  turn's grant. The visitor, the page, the chat (lane) and the code come from the grant,
+  never from what the agent sends. A task is a Flight Deck scheduler job with
+  `delivery_kind: "visitor"`, owned by the guest, with `{ref, lane, code}` in `delivery`
+  (`public_schedules.py`).
+- **Rules.** Schedules use the deck's syntax: daily, weekdays, weekly, every N hours or
+  days, in N, once. A task repeats at most hourly, and a one-time task can't be in the
+  past. A visitor has at most 5 tasks. Times are in the visitor's time zone, which the
+  page sends when it connects (`tz`, kept as the guest's `fd:visitor-tz`). The owner can
+  turn tasks off for the page (setting `schedules`, on by default).
+- **A run** is the visitor's message, `⏰ Scheduled task: <name>` and then what it asks,
+  sent through a headless visitor socket (`serve_member_socket`). So it gets every check a
+  typed message gets: the code, the daily allowance, the line, the grant and visitor
+  memory. The reply lands in that chat. A page open on that chat sees the run as it
+  happens, and otherwise the visitor finds it there when they come back.
+  - A busy chat is tried again for a few minutes, then skipped.
+  - A revoked or expired code, or a page that's gone, pauses the task.
+  - So does a visitor who hasn't opened the page for the deck's idle-pause days.
+  - Quiet hours apply.
+- **On the page:** the menu's **Scheduled** section lists each task with when it runs,
+  its next run, its chat and how the last run went. Each has pause or resume, run now, and
+  delete. Delete a code (§5.11) and its tasks go too.
+- **Theirs alone.** Only the visitor's page and the agent on that visitor's turn reach a
+  visitor's task.
+  - The deck's scheduler never lists, opens, runs or exports one. That holds for every
+    caller: another user, the agent's owner, an admin, and an auth-off deck's one user.
+  - The scheduler's run history, the task board, agent export bundles, the agent's setup
+    summary and the deck's idle pause leave them out (`SchedulerStore.list` holds them
+    only with `visitors=True`).
+  - A run keeps no run record and no copy of the reply. The conversation is in the chat
+    only.
+
 ### 5.7 Limits and who pays
 
 A public link is the first way strangers can spend tokens on this deck, so each turn passes
@@ -538,6 +577,8 @@ silently.
 - `/fd/public/*` stays under `/fd/`, so the SPA catch-all can't turn an API 404 into HTML
   (the Iskra precedent).
 - Every limit in §5.7 is checked on the server. The UI only displays them.
+- A visitor's scheduled tasks are reachable only from their page and by the agent on their
+  turn (§5.6b). Tests try every other caller and every other list.
 
 ## 6. UI
 
@@ -625,6 +666,8 @@ by a small route before the catch-all. It must never import dashboard stores. Bu
     3 parallel ones (lanes).
   - **Captain for Chrome (P7):** the drawer's section to get it and connect it, and the
     approval dialog (§5.6a).
+  - **Scheduled:** the visitor's scheduled tasks (§5.6b). A run shows in the chat as its
+    own row: a clock, the task's name, then what it asks.
   - A quiet "12 of 30 messages today" meter that turns amber at 80%.
 - **States, each with its own screen** rather than a raw error: waking up, busy (capacity),
   quota spent ("resets at 02:00"), code revoked or expired, agent paused, and connection

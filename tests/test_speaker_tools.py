@@ -145,7 +145,7 @@ def test_allowlist_is_exactly_the_contract():
         "google_mail", "google_drive", "google_calendar", "typesense", "read", "write",
         "edit", "glob", "grep", "vfs", "pdf_extract", "docx_extract", "xlsx_extract",
         "pptx_extract", "datastore", "docx", "xlsx", "pptx", "custom_tools", "ask_user", "request_secret",
-        "anonymize", "visitor_memory",
+        "anonymize", "visitor_memory", "visitor_schedule",
     }
 
 
@@ -1053,6 +1053,45 @@ def test_visitor_memory_is_a_visitors_alone():
         speaker.reset(tok)
 
 
+def test_visitor_schedule_is_a_visitors_alone():
+    args = {"action": "create", "name": "Tides", "message": "Tide times", "schedule": "daily 08:00"}
+    assert "visitor_schedule" in speaker.allowed_tools(VISITOR)
+    assert "visitor_schedule" not in speaker.allowed_tools(VISITOR_DOCKER)
+    assert speaker.apply_tool_rules("visitor_schedule", args, None)[1] == speaker.VISITOR_ONLY_MESSAGE
+    tok = speaker.bind(PRINCIPAL)  # a member of the owner's team schedules nothing here
+    try:
+        assert speaker.apply_tool_rules("visitor_schedule", args, None)[1] == speaker.VISITOR_ONLY_MESSAGE
+    finally:
+        speaker.reset(tok)
+    tok = speaker.bind(VISITOR)
+    try:
+        for action in ("create", "list", "pause", "resume", "delete"):
+            assert speaker.apply_tool_rules("visitor_schedule", {**args, "action": action}, None)[1] is None
+        assert speaker.apply_tool_rules("visitor_schedule", {"action": "remember"}, None)[1] == \
+            speaker.NOT_ALLOWED_MESSAGE
+        # The agent's own cron stays the owner's.
+        assert speaker.apply_tool_rules("cron", {"action": "add"}, None)[1] is not None
+    finally:
+        speaker.reset(tok)
+
+
+async def test_visitor_schedule_is_listed_and_runs_on_a_visitors_turn_only(monkeypatch):
+    from captain_claw.tools import visitor_schedule as vst
+
+    reg = ToolRegistry()
+    reg.register(vst.VisitorScheduleTool(), metadata={"requires_visitor": True})
+    assert "visitor_schedule" not in reg.list_tools()
+    for p in (PRINCIPAL, VISITOR):
+        tok = speaker.bind(p)
+        try:
+            assert ("visitor_schedule" in reg.list_tools()) is (p is VISITOR)
+        finally:
+            speaker.reset(tok)
+    monkeypatch.setattr(vst, "_fd_base", lambda: "http://fd.test")
+    result = await vst.VisitorScheduleTool().execute(action="list")
+    assert result.success is False and result.error == vst.NOT_A_VISITOR
+
+
 async def test_visitor_memory_is_listed_and_runs_on_a_visitors_turn_only(monkeypatch):
     from captain_claw.tools import visitor_memory as vmt
 
@@ -1089,6 +1128,12 @@ def test_a_visitor_gets_the_public_mode_note():
     # agents keep what's worth keeping without being asked.
     assert "visitor_memory" in note and "without waiting to be asked" in note
     assert "visitor_memory" not in speaker.PUBLIC_MODE_NOTE_CHAT  # no tool there
+    # A scheduled task comes back as their message: the agent knows it when it sees one.
+    assert "visitor_schedule" in note and "⏰ Scheduled task:" in note
+    assert "visitor_schedule" not in speaker.PUBLIC_MODE_NOTE_CHAT
+    from captain_claw.flight_deck import public_schedules
+
+    assert public_schedules.MARK.strip() in note
 
 
 @pytest.mark.parametrize("name,action,ok", [

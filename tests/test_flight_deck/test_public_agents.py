@@ -353,7 +353,7 @@ class TestPublish:
             assert page == {"slug": SLUG, "title": "Ask Ana", "tagline": "Bridges, explained",
                             "welcome": "Hi!", "starters": ["What is a truss?"],
                             "accent": "#112233", "picture": None, "theme": "light", "disclaimer": "",
-                            "status": "open", "files": True, "auto": False}
+                            "status": "open", "files": True, "auto": False, "schedules": True}
             for secret in (HELPER_TOK, REF, ADMIN, "24987"):
                 assert secret not in r.text
             # Only the keys sent change.

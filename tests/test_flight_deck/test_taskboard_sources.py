@@ -262,6 +262,21 @@ async def test_a_system_job_is_on_nobodys_board(env):
     assert _board_size(env) == (0, 0)
 
 
+@pytest.mark.parametrize("auth", ["true", "false"])
+async def test_a_public_page_visitors_task_is_on_nobodys_board(env, monkeypatch, auth):
+    """Theirs alone (public_schedules): not on the board of the user it's
+    stamped with, nor an auth-off deck's one user's — nor a run of it."""
+    monkeypatch.setenv("FD_AUTH_ENABLED", auth)
+    job = env.sched.create(owner_id=env.bob, name="Berth fee", schedule="daily 08:00", agent_slug="helper",
+                           prompt="Remind me about the fee.", delivery_kind="visitor",
+                           delivery_target=HELPER_REF,
+                           delivery=json.dumps({"ref": HELPER_REF, "lane": "A", "code": "c-1"}))
+    rid = env.sched.start_run(job, "manual")  # as one kept before visitor runs kept none
+    env.sched.finish_run(rid, status="ok", result="High tide 09:12.")
+    run_sweep()
+    assert _board_size(env) == (0, 0)
+
+
 # ── Autonomous Work ───────────────────────────────────────────────────
 
 

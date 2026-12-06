@@ -17,7 +17,8 @@ import { SHARE, shareText } from './share'
 import { PublicMarkdown } from './Markdown'
 import { fullest, level, spentLine } from './quota'
 import {
-  askAgain, canSwitch, dismissRemembered, newChat, placeText, send, undoRemembered, useStore, type LineSpot, type Msg,
+  askAgain, canSwitch, dismissRemembered, newChat, placeText, scheduledTask, send, undoRemembered, useStore, type LineSpot,
+  type Msg,
 } from './store'
 import { fileHref, fileLinks, type SentFile } from './text'
 import { Avatar, PrivacyLine } from './ui'
@@ -198,8 +199,29 @@ function Steps({ steps, open: startOpen }: { steps: string[]; open: boolean }) {
   )
 }
 
+/** One of the visitor's scheduled tasks, said when it was due: what it asks,
+ *  under its name, on their side of the chat. */
+function ScheduledRow({ m, anim }: { m: Msg; anim: string }) {
+  const task = scheduledTask(m.text)
+  if (!task) return null
+  return (
+    <div className={`flex flex-col items-end ${anim}`} data-testid="scheduled-row">
+      <div className="max-w-[85%] rounded-[22px] rounded-br-lg bg-pub-accent-soft px-4 py-2.5 text-pub-ink" title={time(m.ts)}>
+        <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-pub-accent-text">
+          <Clock size={14} className="shrink-0" aria-hidden="true" />
+          <span className="min-w-0 truncate">Scheduled · {task.name}</span>
+        </div>
+        {task.prompt && (
+          <div className="mt-1 text-[15px] leading-relaxed whitespace-pre-wrap break-words">{task.prompt}</div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
   const anim = fresh ? 'pub-rise' : ''
+  if (m.role === 'user' && scheduledTask(m.text)) return <ScheduledRow m={m} anim={anim} />
   if (m.role === 'user') {
     return (
       <div className={`flex flex-col items-end gap-1.5 ${anim}`}>

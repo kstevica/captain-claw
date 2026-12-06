@@ -3140,6 +3140,10 @@ class AgentContextMixin:
             from captain_claw.tools.visitor_memory import VisitorMemoryTool
             self.tools.register(VisitorMemoryTool(),
                                 metadata={"requires_flight_deck": True, "requires_visitor": True})
+            # ... and their scheduled tasks, run in their chat as their message.
+            from captain_claw.tools.visitor_schedule import VisitorScheduleTool
+            self.tools.register(VisitorScheduleTool(),
+                                metadata={"requires_flight_deck": True, "requires_visitor": True})
             # Colleagues — the owner's other agents, and handing them work on
             # the Taskboard. Under Flight Deck on the owner's own turns only,
             # the Line's gate (requires_line).

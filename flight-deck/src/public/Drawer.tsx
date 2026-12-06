@@ -1,22 +1,22 @@
 // The side panel: the visitor's agents, three conversations, their memory,
-// today's allowance, their files and tables, Captain for Chrome, their name,
+// their scheduled tasks, today's allowance, their files and tables, Captain for Chrome, their name,
 // the page's look, and signing out.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Brain, Check, ChevronRight, Download, FileText, Image as ImageIcon, LogOut, Monitor, Moon, Pencil, Plus, Sun, Table2,
-  Trash2, Video, X,
+  Brain, Check, ChevronRight, Clock, Download, FileText, Image as ImageIcon, LogOut, Monitor, Moon, Pause, Pencil, Play,
+  Plus, RotateCw, Sun, Table2, Trash2, Video, X,
 } from 'lucide-react'
 import { AgentList } from './Agents'
 import { BrowserSection } from './browsers'
-import { deleteFile, type Theme, type VisitorFile, type VisitorNote } from './api'
+import { deleteFile, timeZone, type Theme, type VisitorFile, type VisitorNote, type VisitorTask } from './api'
 import { downloadFile, fileKind, openFile } from './fileActions'
 import { FileShareButton } from './files'
 import { setThemeChoice, themeChoice, useLook } from './look'
 import { compact, level, meters, spentLine } from './quota'
 import {
-  LANES, editNote, flash, forgetAllNotes, forgetDevice, forgetNote, freshToken, loadFiles, loadNotes, loadTables, newChat,
-  rememberNote, renameMe, switchLane, useStore, type Lane,
+  LANES, deleteTask, editNote, flash, forgetAllNotes, forgetDevice, forgetNote, freshToken, loadFiles, loadNotes, loadTables,
+  loadTasks, newChat, pauseTask, rememberNote, renameMe, resumeTask, runTask, switchLane, useStore, type Lane,
 } from './store'
 import { SHARE } from './share'
 import { openTable, tableTitle } from './tableActions'
@@ -456,6 +456,139 @@ function Appearance() {
   )
 }
 
+// ── Scheduled tasks ──
+
+/** A time to come, in the visitor's words: "today 08:00", "tomorrow 08:00",
+ *  "Fri 12 Dec, 08:00". */
+function soon(iso: string): string {
+  const at = iso ? new Date(iso) : null
+  if (!at || Number.isNaN(at.getTime())) return ''
+  const hm = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  const diff = Math.round((day(at) - day(new Date())) / 86_400_000)
+  if (diff === 0) return `today ${hm}`
+  if (diff === 1) return `tomorrow ${hm}`
+  return `${at.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}, ${hm}`
+}
+
+const OUTCOME_DOT: Record<string, string> = {
+  ok: 'bg-pub-accent', failed: 'bg-pub-danger', skipped: 'bg-pub-warn', '': 'bg-pub-faint',
+}
+
+function TaskRow({ t, here }: { t: VisitorTask; here: string }) {
+  const [busy, setBusy] = useState('')
+  const [confirm, setConfirm] = useState(false)
+  const act = async (what: 'pause' | 'resume' | 'run' | 'delete') => {
+    if (what === 'delete' && !confirm) { setConfirm(true); setTimeout(() => setConfirm(false), 3000); return }
+    setBusy(what)
+    try {
+      if (what === 'pause') await pauseTask(t.id)
+      else if (what === 'resume') await resumeTask(t.id)
+      else if (what === 'delete') await deleteTask(t.id)
+      else {
+        await runTask(t.id)
+        flash('Done — the reply is in its conversation.')
+      }
+    } catch (e) {
+      flash((e as Error).message || 'Couldn’t do that.')
+    } finally {
+      setBusy('')
+    }
+  }
+  const lane = LANES.indexOf(t.lane as Lane)
+  const where = [t.agent && t.agent !== here ? t.agent : '', lane >= 0 ? `Conversation ${lane + 1}` : '']
+    .filter(Boolean).join(' · ')
+  const tz = t.tz && t.tz !== timeZone() ? ` (${t.tz.split('/').pop()?.replace(/_/g, ' ')})` : ''
+  const next = t.on ? soon(t.next) : ''
+  const last = t.last ? ago(toMs(t.last)) : ''
+  return (
+    <li className={`group rounded-2xl px-2 py-2 hover:bg-pub-hover ${t.on ? '' : 'opacity-75'}`} data-testid="task-row">
+      <div className="flex items-start gap-2">
+        <Clock size={15} className={`mt-0.5 shrink-0 ${t.on ? 'text-pub-accent-text' : 'text-pub-faint'}`} aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[13px] font-semibold text-pub-ink" title={t.prompt}>{t.name || 'Task'}</p>
+          <p className="text-[12px] leading-snug text-pub-soft">
+            {t.when}{tz}{t.on ? (next ? ` · next ${next}` : '') : ' · paused'}
+          </p>
+          {where && <p className="text-[11px] text-pub-faint">{where}</p>}
+          {(last || t.note) && (
+            <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-pub-faint">
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${OUTCOME_DOT[t.outcome] || 'bg-pub-faint'}`} aria-hidden="true" />
+              <span className="min-w-0">{t.note || (t.outcome === 'ok' ? 'Ran' : 'Last run')}{last ? ` · ${last}` : ''}</span>
+            </p>
+          )}
+        </div>
+      </div>
+      <div className="mt-1 flex justify-end gap-0.5 pl-6">
+        {t.on ? (
+          <button type="button" onClick={() => void act('pause')} disabled={!!busy}
+            className="pub-icon-btn h-7 w-7 text-pub-faint hover:bg-pub-raised hover:text-pub-ink"
+            aria-label={`Pause: ${t.name}`} title="Pause">
+            {busy === 'pause' ? <Spinner size={12} /> : <Pause size={13} />}
+          </button>
+        ) : (
+          <button type="button" onClick={() => void act('resume')} disabled={!!busy}
+            className="pub-icon-btn h-7 w-7 text-pub-faint hover:bg-pub-raised hover:text-pub-ink"
+            aria-label={`Resume: ${t.name}`} title="Resume">
+            {busy === 'resume' ? <Spinner size={12} /> : <Play size={13} />}
+          </button>
+        )}
+        <button type="button" onClick={() => void act('run')} disabled={!!busy}
+          className="pub-icon-btn h-7 w-7 text-pub-faint hover:bg-pub-raised hover:text-pub-ink"
+          aria-label={`Run now: ${t.name}`} title="Run now">
+          {busy === 'run' ? <Spinner size={12} /> : <RotateCw size={13} />}
+        </button>
+        <button type="button" onClick={() => void act('delete')} disabled={!!busy}
+          className={`pub-icon-btn h-7 w-7 ${confirm ? 'bg-pub-danger/12 text-pub-danger' : 'text-pub-faint hover:bg-pub-raised hover:text-pub-ink'}`}
+          aria-label={confirm ? `Confirm: delete ${t.name}` : `Delete: ${t.name}`} title={confirm ? 'Click again to delete' : 'Delete'}>
+          {busy === 'delete' ? <Spinner size={12} /> : <Trash2 size={13} />}
+        </button>
+      </div>
+    </li>
+  )
+}
+
+/** What the visitor asked their agents to do later or again: when each runs
+ *  next, how the last run went; pause, run now or delete. */
+function Scheduled() {
+  const tasks = useStore((s) => s.tasks)
+  const max = useStore((s) => s.tasksMax)
+  const allowed = useStore((s) => s.tasksAllowed)
+  const here = useStore((s) => s.page?.title || '')
+  useEffect(() => { void loadTasks() }, [])
+  if (tasks && !tasks.length && !allowed) return null
+  return (
+    <Section
+      title="Scheduled"
+      action={tasks && tasks.length > 0
+        ? <span className="text-[11px] tabular-nums text-pub-faint">{tasks.length} of {max}</span>
+        : undefined}
+    >
+      {!tasks && <div className="pub-skeleton h-9" />}
+      {tasks && !tasks.length && (
+        <div className="flex items-start gap-3 rounded-2xl bg-pub-raised px-3.5 py-3">
+          <Clock size={16} className="mt-0.5 shrink-0 text-pub-accent-text" aria-hidden="true" />
+          <p className="text-[13px] leading-snug text-pub-soft">
+            Nothing scheduled. Ask in the chat — “every weekday at 8, give me…”, “remind me tomorrow at 9…” — and it runs then, here in the chat.
+          </p>
+        </div>
+      )}
+      {tasks && tasks.length > 0 && (
+        <>
+          <ul className="-mx-2 space-y-0.5">
+            {tasks.map((t) => <TaskRow key={t.id} t={t} here={here} />)}
+          </ul>
+          <p className="mt-2 text-[11px] leading-snug text-pub-faint">
+            {allowed
+              ? 'Each run counts as one of your messages for the day. Ask in the chat to add or change one.'
+              : 'Scheduled tasks are turned off on this page for now: these won’t run.'}
+          </p>
+        </>
+      )}
+    </Section>
+  )
+}
+
 export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const title = useStore((s) => s.page?.title || 'Agent')
   const panel = useRef<HTMLDivElement | null>(null)
@@ -487,6 +620,7 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
           <AgentList onPick={onClose} />
           <Conversations onPick={onClose} />
           <Memory />
+          <Scheduled />
           <Allowance />
           <Files />
           <Tables onOpen={onClose} />

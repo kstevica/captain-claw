@@ -44,6 +44,7 @@ from captain_claw.tools.read import ReadTool
 from captain_claw.tools.typesense import TypesenseTool
 from captain_claw.tools.vfs import VfsTool
 from captain_claw.tools.visitor_memory import VisitorMemoryTool
+from captain_claw.tools.visitor_schedule import VisitorScheduleTool
 from captain_claw.tools.write import WriteTool
 from captain_claw.tools.xlsx_tool import XlsxTool
 
@@ -53,7 +54,7 @@ VISITOR = Principal("u-visitor", "Guest", "Olga", "A", AGENT_REF, kind="public")
 SLUG = "spk-session-1"
 
 ACTION_TOOLS = (InsightsTool, PlaybooksTool, TopicsTool, DatastoreTool, TypesenseTool,
-                EditTool, CustomToolsTool, AnonymizeTool, VisitorMemoryTool)
+                EditTool, CustomToolsTool, AnonymizeTool, VisitorMemoryTool, VisitorScheduleTool)
 FILE_TOOLS = (ReadTool, WriteTool, EditTool, GlobTool, GrepTool, PdfExtractTool,
               DocxExtractTool, XlsxExtractTool, PptxExtractTool, DocxTool, XlsxTool, PptxTool)
 # The file tools whose own `path` text points at vfs: folders.
@@ -128,8 +129,8 @@ def test_every_offered_action_passes_the_rule_and_every_other_is_refused(p, cls)
     """The definitions and apply_tool_rules agree: an offered action is never
     refused (that would be the wasted round trip again), and an action left
     out of the enum is still refused when a model calls it anyway."""
-    if cls is VisitorMemoryTool and p is MEMBER:
-        pytest.skip("visitor_memory: the registry never lists it on a member's turn")
+    if cls in (VisitorMemoryTool, VisitorScheduleTool) and p is MEMBER:
+        pytest.skip(f"{cls.name}: the registry never lists it on a member's turn")
     before = _props(_definition(cls))["action"]["enum"]
     offered = _props(_offered(cls, p))["action"]["enum"]
     assert offered and set(offered) <= set(before)

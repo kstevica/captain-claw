@@ -67,6 +67,7 @@ from captain_claw.tools.crew import CrewTool
 from captain_claw.tools.ask_user import AskUserTool
 from captain_claw.tools.request_secret import RequestSecretTool
 from captain_claw.tools.visitor_memory import VisitorMemoryTool
+from captain_claw.tools.visitor_schedule import VisitorScheduleTool
 from captain_claw.tools.custom_tools import CustomToolsTool
 from captain_claw.tools.anonymize import AnonymizeTool
 from captain_claw.tools.hosting import HostingTool
@@ -175,6 +176,7 @@ __all__ = [
     "AskUserTool",
     "RequestSecretTool",
     "VisitorMemoryTool",
+    "VisitorScheduleTool",
     "AnonymizeTool",
     "HostingTool",
     "PublicLinkTool",

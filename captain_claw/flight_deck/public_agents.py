@@ -369,8 +369,9 @@ def suggest_slug(name: str) -> str:
 
 def clean_settings(value: object, *, base: dict | None = None) -> dict:
     """The page's look, validated: ``title``, ``tagline``, ``welcome``,
-    ``starters`` (up to 4), ``accent`` (#rrggbb) and ``theme``. Keys not sent
-    keep ``base``'s values."""
+    ``starters`` (up to 4), ``accent`` (#rrggbb) and ``theme``; and
+    ``schedules`` (visitors may schedule tasks). Keys not sent keep
+    ``base``'s values."""
     out = dict(base or {})
     if value is None:
         return out
@@ -398,6 +399,8 @@ def clean_settings(value: object, *, base: dict | None = None) -> dict:
         if value["theme"] not in THEMES:
             raise ValueError("The theme is auto, light or dark")
         out["theme"] = value["theme"]
+    if "schedules" in value:  # visitors may have the agent schedule tasks (public_schedules)
+        out["schedules"] = bool(value["schedules"])
     return out
 
 
@@ -490,6 +493,7 @@ def page_view(row: dict, rec: sharing.AgentRecord | None, *, disclaimer: str = "
         "accent": settings.get("accent") or DEFAULT_ACCENT,
         "picture": picture,
         "theme": settings.get("theme") or "auto",
+        "schedules": settings.get("schedules", True) is not False,
         "disclaimer": disclaimer,
         "status": page_status(row, rec),
         "files": bool(rec is not None and rec.runtime == "process"),
@@ -821,6 +825,12 @@ async def _change_pending(db, *, add: list[dict] = (), done: set = frozenset()) 
 async def purge_guest(db, refs, guest_id: str, name: str = "") -> list[str]:
     """Remove a deleted code's visitor from every agent in ``refs`` now, and
     queue the agents that can't be asked right now. Returns those refs."""
+    from captain_claw.flight_deck import public_schedules
+
+    try:  # their scheduled tasks go with them
+        public_schedules.delete_all(guest_id)
+    except Exception as exc:  # noqa: BLE001 — a task left behind stops on its own
+        log.warning("Couldn't remove a visitor's scheduled tasks", error=type(exc).__name__)
     later: list[str] = []
     for ref in dict.fromkeys(refs):
         try:
