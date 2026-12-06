@@ -17,6 +17,9 @@ export interface ListedAgent {
   greeting: string
   /** Up to three first questions the owner suggests. */
   starters: string[]
+  /** The picture its owner gave it: an emoji, or an image's public URL
+   *  (absent or null: its initials). */
+  picture?: { emoji: string } | { image: string } | null
 }
 
 const HEX = /^#[0-9a-f]{6}$/i
@@ -41,6 +44,15 @@ export function askLink(a: ListedAgent, question: string): string {
   return `${a.path}#ask=${encodeURIComponent(question)}`
 }
 
+/** The picture: an emoji, or an image on the deck's own public pages. */
+function pictureOf(raw: unknown): ListedAgent['picture'] {
+  if (!raw || typeof raw !== 'object') return null
+  const p = raw as { emoji?: unknown; image?: unknown }
+  if (typeof p.emoji === 'string' && p.emoji.trim()) return { emoji: p.emoji.trim().slice(0, 16) }
+  if (typeof p.image === 'string' && p.image.startsWith('/fd/public/a/')) return { image: p.image }
+  return null
+}
+
 function clean(raw: unknown): ListedAgent | null {
   if (!raw || typeof raw !== 'object') return null
   const a = raw as Record<string, unknown>
@@ -55,6 +67,7 @@ function clean(raw: unknown): ListedAgent | null {
     auto: a.auto === true,
     greeting: typeof a.greeting === 'string' ? a.greeting : '',
     starters: Array.isArray(a.starters) ? a.starters.filter((s): s is string => typeof s === 'string' && !!s.trim()).slice(0, 3) : [],
+    picture: pictureOf(a.picture),
   }
 }
 

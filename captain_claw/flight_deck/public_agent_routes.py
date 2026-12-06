@@ -313,6 +313,9 @@ async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
                  "disclaimer": await _page_disclaimer(rec),
                  "files": rec.runtime == "process",
                  "status": pa.page_status(row, rec) if view is not None else "",
+                 # The agent's id among the owner's pictures (fd:agent-avatars):
+                 # the preview wears the one they gave it.
+                 "avatar_key": await pa.avatar_key_of(rec),
                  "limits": {**pa.SETTINGS_LIMITS, "starters": pa.MAX_STARTERS}},
         "today": await db.public_agent_usage(rec.ref, day) if row is not None else
         {"messages": 0, "tokens": 0},
@@ -910,7 +913,38 @@ async def public_page(slug: str) -> dict:
             raise _refusal(exc) from None
         row = await db.get_public_agent_by_slug(slug)
         rec = await asyncio.to_thread(sharing.resolve_agent_record, row["agent_ref"])
-    return pa.page_view(row, rec, disclaimer=await _page_disclaimer(rec))
+    return pa.page_view(row, rec, disclaimer=await _page_disclaimer(rec),
+                        picture=await pa.agent_picture(db, row, rec))
+
+
+@visitor_router.get("/{slug}/picture")
+async def public_picture(slug: str, v: str = "") -> Response:
+    """The picture the agent's owner uploaded for it in their deck: public,
+    like its title, on its page and the sign-in page. 404 when it wears an
+    emoji or its initials."""
+    from captain_claw.flight_deck import agent_avatar_routes
+
+    _require_on()
+    db = get_db()
+    try:
+        row, rec = await pa.resolve_public(db, slug)
+    except pa.GuestRefused as exc:
+        if exc.code != "paused":
+            raise _refusal(exc) from None
+        row = await db.get_public_agent_by_slug(slug)
+        rec = await asyncio.to_thread(sharing.resolve_agent_record, row["agent_ref"])
+    image = (await pa.owner_avatar(db, row, rec)).get("image") or ""
+    found = await agent_avatar_routes.read_picture(db, row["owner_id"], image) if image else None
+    if found is None:
+        raise HTTPException(404, "No picture")
+    mime, raw = found
+    # Its address carries the picture's id: that one never changes.
+    fixed = len(v) >= 8 and image.startswith(v)
+    return Response(content=raw, media_type=mime, headers={
+        "Cache-Control": "public, max-age=31536000, immutable" if fixed else "public, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+    })
 
 
 @visitor_router.get("/{slug}/manifest.webmanifest")
@@ -1442,9 +1476,10 @@ async def listed_agents(response: Response) -> dict:
     if _listing is not None and now - _listing[0] < LISTING_TTL_S:
         return {"agents": _listing[1]}
     out = []
-    for row in await get_db().list_listed_public_agents():
+    db = get_db()
+    for row in await db.list_listed_public_agents():
         rec = await asyncio.to_thread(sharing.resolve_agent_record, row["agent_ref"])
-        view = pa.listing_view(row, rec)
+        view = pa.listing_view(row, rec, picture=await pa.agent_picture(db, row, rec))
         if view is not None:
             out.append(view)
     _listing = (now, out)

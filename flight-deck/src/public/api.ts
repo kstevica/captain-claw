@@ -10,6 +10,10 @@
 export type Theme = 'auto' | 'light' | 'dark'
 export type PageStatus = 'open' | 'asleep' | 'stopped' | 'paused' | 'gone'
 
+/** The picture the owner gave the agent in Flight Deck: an emoji, or an
+ *  image served at a public URL. Absent or null: its initials. */
+export type AgentPicture = { emoji: string } | { image: string }
+
 export interface PageView {
   slug: string
   title: string
@@ -23,6 +27,7 @@ export interface PageView {
   files: boolean
   /** A visitor without a code can press Start and get one of their own. */
   auto: boolean
+  picture?: AgentPicture | null
 }
 
 export interface Allowance { used: number; limit: number; remaining: number | null }
@@ -43,6 +48,7 @@ export interface AgentChoice {
   accent: string
   status: PageStatus
   current: boolean
+  picture?: AgentPicture | null
 }
 
 /** More of the owner's agents the visitor can add themself (/join): open to
@@ -53,6 +59,7 @@ export interface JoinableAgent {
   tagline: string
   accent: string
   status: PageStatus
+  picture?: AgentPicture | null
 }
 
 export interface Me { name: string; quota: Quota | null; agents?: AgentChoice[]; more?: JoinableAgent[] }

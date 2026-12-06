@@ -409,9 +409,84 @@ def load_settings(raw: object) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def page_view(row: dict, rec: sharing.AgentRecord | None, *, disclaimer: str = "") -> dict:
+# ── The agent's picture ───────────────────────────────────────────────────
+
+# The owner's own setting (stores/agentAvatarStore.ts): their agent's id → an
+# emoji, or the id of a picture they uploaded (agent_avatar_routes).
+AVATARS_SETTING = "fd:agent-avatars"
+_IMAGE_ID = re.compile(r"[0-9a-f]{32}")
+PICTURE_PATH = "/fd/public/a/{slug}/picture"
+
+
+def avatar_key(rec: sharing.AgentRecord) -> str:
+    """The agent's id in its owner's deck, as their pictures are kept by it:
+    ``proc-<slug>`` for a process agent, the container's short id for a
+    Docker one ('' when it can't be read)."""
+    if rec.runtime == "process":
+        return f"proc-{rec.slug}"
+    from captain_claw.flight_deck import server as _srv
+
+    try:
+        for c in _srv._deck_containers(all=True):
+            if sharing._docker_slug(c) == rec.slug and sharing.docker_instance_id(c) == rec.instance:
+                return str(c.short_id)
+    except Exception:  # noqa: BLE001 — Docker away: its initials
+        pass
+    return ""
+
+
+async def avatar_key_of(rec: sharing.AgentRecord) -> str:
+    """``avatar_key``, off the event loop when it asks Docker."""
+    import asyncio
+
+    return avatar_key(rec) if rec.runtime == "process" else await asyncio.to_thread(avatar_key, rec)
+
+
+async def owner_avatar(db, row: dict, rec: sharing.AgentRecord | None) -> dict:
+    """The picture the agent's owner gave it in their deck: ``{"emoji"}``,
+    ``{"image": <id>}``, or ``{}`` (its initials)."""
+    if rec is None:
+        return {}
+    try:
+        avatars = json.loads(await db.get_setting(row["owner_id"], AVATARS_SETTING) or "{}")
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(avatars, dict) or not avatars:
+        return {}
+    key = await avatar_key_of(rec)
+    entry = avatars.get(key) if key else None
+    if not isinstance(entry, dict):
+        return {}
+    emoji, image = entry.get("emoji"), entry.get("image")
+    if isinstance(emoji, str) and emoji.strip() and len(emoji) <= 16:
+        return {"emoji": emoji.strip()}
+    if isinstance(image, str) and _IMAGE_ID.fullmatch(image):
+        return {"image": image}
+    return {}
+
+
+def picture_view(slug: str, avatar: dict) -> dict | None:
+    """The picture as visitors get it: the emoji, or the image's address on
+    the public page (``?v=`` changes with the picture); None: its initials."""
+    if avatar.get("emoji"):
+        return {"emoji": avatar["emoji"]}
+    if avatar.get("image"):
+        return {"image": PICTURE_PATH.format(slug=slug) + "?v=" + avatar["image"][:12]}
+    return None
+
+
+async def agent_picture(db, row: dict, rec: sharing.AgentRecord | None) -> dict | None:
+    try:
+        return picture_view(row["slug"], await owner_avatar(db, row, rec))
+    except Exception:  # noqa: BLE001 — a page never fails on its picture
+        return None
+
+
+def page_view(row: dict, rec: sharing.AgentRecord | None, *, disclaimer: str = "",
+              picture: dict | None = None) -> dict:
     """What the visitor's page shows before and after the code: never the
-    owner, the agent's ref, host, port or token."""
+    owner, the agent's ref, host, port or token. ``picture``: what its owner
+    gave it (:func:`agent_picture`), or None for its initials."""
     settings = load_settings(row.get("settings"))
     name = rec.name if rec is not None else ""
     return {
@@ -421,6 +496,7 @@ def page_view(row: dict, rec: sharing.AgentRecord | None, *, disclaimer: str = "
         "welcome": settings.get("welcome") or "",
         "starters": list(settings.get("starters") or []),
         "accent": settings.get("accent") or DEFAULT_ACCENT,
+        "picture": picture,
         "theme": settings.get("theme") or "auto",
         "disclaimer": disclaimer,
         "status": page_status(row, rec),
@@ -430,16 +506,18 @@ def page_view(row: dict, rec: sharing.AgentRecord | None, *, disclaimer: str = "
     }
 
 
-def listing_view(row: dict, rec: sharing.AgentRecord | None) -> dict | None:
+def listing_view(row: dict, rec: sharing.AgentRecord | None, *,
+                 picture: dict | None = None) -> dict | None:
     """A public agent as the deck's sign-in page lists it, or None when it
     isn't open to visitors now (paused, gone, or a stopped Docker agent).
     Only what its page shows anyone anyway."""
     status = page_status(row, rec)
     if status not in ("open", "asleep"):
         return None
-    view = page_view(row, rec)
+    view = page_view(row, rec, picture=picture)
     return {"slug": view["slug"], "path": f"/a/{view['slug']}", "title": view["title"],
-            "tagline": view["tagline"], "accent": view["accent"], "status": status,
+            "tagline": view["tagline"], "accent": view["accent"], "picture": view["picture"],
+            "status": status,
             "auto": view["auto"], "greeting": greeting_of(view["welcome"]),
             "starters": view["starters"][:LISTED_STARTERS]}
 
@@ -645,8 +723,8 @@ async def code_agents(db, code: dict, current_ref: str) -> list[dict]:
         if view["status"] == "gone":
             continue
         out.append({"slug": view["slug"], "title": view["title"], "tagline": view["tagline"],
-                    "accent": view["accent"], "status": view["status"],
-                    "current": ref == current_ref})
+                    "accent": view["accent"], "picture": await agent_picture(db, row, rec),
+                    "status": view["status"], "current": ref == current_ref})
     return out
 
 
@@ -671,7 +749,8 @@ async def joinable_agents(db, code: dict) -> list[dict]:
         if view is None:
             continue
         out.append({"slug": view["slug"], "title": view["title"], "tagline": view["tagline"],
-                    "accent": view["accent"], "status": view["status"]})
+                    "accent": view["accent"], "picture": await agent_picture(db, row, rec),
+                    "status": view["status"]})
         if len(out) >= MAX_JOINABLE:
             break
     return out

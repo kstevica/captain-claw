@@ -4,7 +4,7 @@
 // refuses every call while PREVIEW). Only the deck's own window, same origin,
 // is listened to.
 
-import type { PageStatus, PageView, Theme } from './api'
+import type { AgentPicture, PageStatus, PageView, Theme } from './api'
 import { previewTheme } from './look'
 import { useStore } from './store'
 
@@ -17,6 +17,16 @@ const STATUSES: PageStatus[] = ['open', 'asleep', 'stopped', 'paused', 'gone']
 
 function text(v: unknown, max: number): string {
   return typeof v === 'string' ? v.slice(0, max) : ''
+}
+
+/** The agent's picture: an emoji, or an image the deck's window made (a blob: of this origin). */
+function pictureFrom(raw: unknown): AgentPicture | null {
+  if (!raw || typeof raw !== 'object') return null
+  const p = raw as { emoji?: unknown; image?: unknown }
+  const emoji = text(p.emoji, 16).trim()
+  if (emoji) return { emoji }
+  const image = text(p.image, 200)
+  return image.startsWith(`blob:${window.location.origin}/`) ? { image } : null
 }
 
 /** What the dialog sent, as a page: every field checked, nothing trusted. */
@@ -36,6 +46,7 @@ function pageFrom(raw: Record<string, unknown>): PageView {
     status: status === 'paused' || status === 'gone' ? 'open' : status,
     files: raw.files === true,
     auto: raw.auto === true,
+    picture: pictureFrom(raw.picture),
   }
 }
 
