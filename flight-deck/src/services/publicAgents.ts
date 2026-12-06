@@ -102,6 +102,8 @@ export interface PageInfo {
   disclaimer: string
   files: boolean
   status: PageStatus | ''
+  /** The agent's id among the owner's pictures (fd:agent-avatars; '' unknown). */
+  avatar_key: string
   limits: { title: number; tagline: number; welcome: number; starter: number; starters: number }
 }
 

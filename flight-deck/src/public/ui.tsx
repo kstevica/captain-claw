@@ -1,30 +1,52 @@
 // Small shared pieces of the public page.
 
-import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from 'react'
+import { useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react'
+import type { AgentPicture } from './api'
 import { accentStyle } from './look'
 import { Loader2, ShieldCheck } from 'lucide-react'
 import { useStore } from './store'
 import { initials } from './text'
 
-export function Avatar({ name, size = 40, className = '', accent }: {
+export function Avatar({ name, size = 40, className = '', accent, picture }: {
   name: string
   size?: number
   className?: string
   /** Another agent's colour (default: this page's). */
   accent?: string
+  /** Another agent's picture (default: this page's; null: its initials). */
+  picture?: AgentPicture | null
 }) {
+  const own = useStore((s) => s.page?.picture ?? null)
+  const shown = picture === undefined ? own : picture
+  const image = shown && 'image' in shown ? shown.image : ''
+  const [broken, setBroken] = useState('')
   const letters = initials(name)
   const style: CSSProperties = {
     width: size, height: size, borderRadius: size * 0.32, fontSize: size * (letters.length > 1 ? 0.36 : 0.42),
     ...(accent ? (accentStyle(accent) as CSSProperties) : {}),
   }
+  let face: ReactNode = letters
+  if (image && broken !== image) {
+    face = (
+      <img
+        src={image}
+        alt=""
+        draggable={false}
+        onError={() => setBroken(image)}
+        className="absolute inset-0 h-full w-full object-cover"
+        style={{ borderRadius: 'inherit' }}
+      />
+    )
+  } else if (shown && 'emoji' in shown) {
+    face = <span className="leading-none" style={{ fontSize: size * 0.55 }}>{shown.emoji}</span>
+  }
   return (
     <span
       aria-hidden="true"
-      className={`pub-avatar inline-flex shrink-0 select-none items-center justify-center font-semibold tracking-tight ${className}`}
+      className={`pub-avatar relative inline-flex shrink-0 select-none items-center justify-center overflow-hidden font-semibold tracking-tight ${className}`}
       style={style}
     >
-      {letters}
+      {face}
     </span>
   )
 }

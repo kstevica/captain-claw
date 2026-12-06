@@ -247,7 +247,7 @@ class TestJoin:
             await _open_sleepy(c)
             assert await more() == [SLEEPY_SLUG]
             r = await c.get(f"/fd/public/a/{SLUG}/me", headers=h)
-            assert set(r.json()["more"][0]) == {"slug", "title", "tagline", "accent", "status"}
+            assert set(r.json()["more"][0]) == {"slug", "title", "tagline", "accent", "picture", "status"}
             r = await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "listed": False},
                             headers=_hdr(ADMIN))
             assert r.status_code == 200, r.text

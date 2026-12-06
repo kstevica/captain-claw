@@ -62,7 +62,7 @@ export function PickStep() {
               onClick={() => void chooseAgent(a.slug)}
               className="group flex w-full items-center gap-4 rounded-[22px] bg-pub-surface p-4 text-left shadow-sm ring-1 ring-pub-line transition hover:-translate-y-0.5 hover:shadow-[var(--pub-shadow)] hover:ring-pub-accent/40"
             >
-              <Avatar name={a.title} size={48} accent={a.accent} />
+              <Avatar name={a.title} size={48} accent={a.accent} picture={a.picture ?? null} />
               <span className="min-w-0 flex-1">
                 <span className="flex items-center gap-2">
                   <span className="truncate text-[16px] font-semibold text-pub-ink">{a.title}</span>
@@ -93,7 +93,7 @@ function AgentRow({ a, onPick }: { a: AgentChoice; onPick: () => void }) {
       aria-current={a.current || undefined}
       className={`flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition ${a.current ? 'bg-pub-accent-soft' : 'hover:bg-pub-hover'}`}
     >
-      <Avatar name={a.title} size={36} accent={a.accent} />
+      <Avatar name={a.title} size={36} accent={a.accent} picture={a.picture ?? null} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-semibold text-pub-ink">{a.title}</span>
         <StatusLine status={a.status} />
@@ -110,7 +110,7 @@ function MoreRow({ a, onPick }: { a: JoinableAgent; onPick: () => void }) {
       onClick={() => { onPick(); void chooseAgent(a.slug) }}
       className="group flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition hover:bg-pub-hover"
     >
-      <Avatar name={a.title} size={36} accent={a.accent} />
+      <Avatar name={a.title} size={36} accent={a.accent} picture={a.picture ?? null} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-semibold text-pub-ink">{a.title}</span>
         {a.tagline
@@ -198,7 +198,7 @@ export function Leaving() {
   return (
     <div className="pub-fade fixed inset-0 z-50 bg-pub-bg" role="status" aria-live="polite">
       <Stage>
-        <Avatar name={title} size={72} accent={agent?.accent} className="pub-breathe" />
+        <Avatar name={title} size={72} accent={agent?.accent} picture={agent?.picture ?? null} className="pub-breathe" />
         <p className="mt-6 text-lg font-semibold">Opening {title}…</p>
       </Stage>
     </div>

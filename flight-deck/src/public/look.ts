@@ -111,6 +111,28 @@ function setMeta(name: string, content: string): void {
   el.content = content
 }
 
+/** The tab's icon: the agent's picture (an emoji drawn as SVG), else the deck's. */
+function setIcon(page: PageView | null): void {
+  const pic = page?.picture
+  let href = ''
+  if (pic && 'image' in pic) href = pic.image
+  else if (pic && 'emoji' in pic) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text x="50" y="54" font-size="84" text-anchor="middle" dominant-baseline="middle">${pic.emoji.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`)}</text></svg>`
+    href = `data:image/svg+xml,${encodeURIComponent(svg)}`
+  }
+  const el = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
+  if (!el) return
+  if (!el.dataset.deck) el.dataset.deck = el.getAttribute('href') || ''
+  if (href) {
+    el.removeAttribute('type')
+    el.removeAttribute('sizes')
+    el.href = href
+  } else if (el.getAttribute('href') !== el.dataset.deck) {
+    el.setAttribute('type', 'image/png')
+    el.href = el.dataset.deck
+  }
+}
+
 let manifestAdded = false
 
 /** The page's accent, theme default, title and install manifest. */
@@ -125,6 +147,7 @@ export function applyPage(page: PageView | null): void {
     document.title = page.title
     setMeta('apple-mobile-web-app-title', page.title)
   }
+  setIcon(page)
   if (page && page.status !== 'gone' && !manifestAdded && !PREVIEW) {
     manifestAdded = true
     const link = document.createElement('link')

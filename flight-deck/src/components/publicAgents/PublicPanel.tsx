@@ -20,6 +20,8 @@ import { CopyButton } from './bits'
 import { CodesView } from './CodesView'
 import { LookEditor, type LookDraft } from './LookEditor'
 import { PagePreview, type PreviewPage } from './PagePreview'
+import { useAgentAvatarStore } from '../../stores/agentAvatarStore'
+import { AgentPicture, useAvatarImage } from '../agents/AgentPicture'
 import { QrDialog } from './QrCode'
 import { compact } from './when'
 import { initials } from '../../utils/initials'
@@ -438,6 +440,10 @@ export function PublicPanel({ agentRef }: { agentRef: string }) {
   const saved = useMemo(() => draftOf(st?.public?.settings), [st?.public?.settings])
   const dirty = !!draft && !sameLook(draft, saved)
 
+  // The picture the agent wears in this deck: the page shows it too.
+  const avatar = useAgentAvatarStore((a) => (st?.page.avatar_key ? a.avatars[st.page.avatar_key] : undefined))
+  const avatarImage = useAvatarImage(avatar && 'image' in avatar ? avatar.image : undefined)
+
   const preview: PreviewPage | null = useMemo(() => {
     if (!st || !draft) return null
     const s = settingsOf(draft)
@@ -452,8 +458,9 @@ export function PublicPanel({ agentRef }: { agentRef: string }) {
       status: st.page.status,
       files: st.page.files,
       auto: !!st.public?.auto_codes?.on,
+      picture: avatar && 'emoji' in avatar ? { emoji: avatar.emoji } : avatarImage ? { image: avatarImage } : null,
     }
-  }, [st, draft])
+  }, [st, draft, avatar, avatarImage])
 
   if (!st) {
     return (
@@ -498,8 +505,10 @@ export function PublicPanel({ agentRef }: { agentRef: string }) {
       <div className="border-b border-zinc-800 px-5 pt-4 pb-0">
         {banner}
         <div className="flex flex-wrap items-center gap-3.5">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] text-sm font-semibold text-white shadow-sm"
-            style={{ background: accent }} aria-hidden="true">{initials(title)}</span>
+          <span className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-[14px] text-sm font-semibold text-white shadow-sm"
+            style={{ background: accent }} aria-hidden="true">
+            {st.page.avatar_key ? <AgentPicture agentId={st.page.avatar_key} name={title} size="md" /> : initials(title)}
+          </span>
           <div className="min-w-0 flex-1 basis-52">
             <div className="flex min-w-0 items-center gap-2">
               <span className="truncate text-[15px] font-semibold text-zinc-100">{title}</span>

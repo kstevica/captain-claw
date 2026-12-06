@@ -18,6 +18,8 @@ export interface PreviewPage {
   files: boolean
   /** New visitors get a code of their own: the arrival shows Start. */
   auto: boolean
+  /** The picture the owner gave the agent (an image as a blob: URL of this deck). */
+  picture: { emoji: string } | { image: string } | null
 }
 
 type Screen = 'gate' | 'chat'

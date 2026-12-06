@@ -27,6 +27,7 @@ the admin: only admins may make agents public.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import functools
 import json
@@ -349,7 +350,7 @@ class TestPublish:
             page = r.json()
             assert page == {"slug": SLUG, "title": "Ask Ana", "tagline": "Bridges, explained",
                             "welcome": "Hi!", "starters": ["What is a truss?"],
-                            "accent": "#112233", "theme": "light", "disclaimer": "",
+                            "accent": "#112233", "picture": None, "theme": "light", "disclaimer": "",
                             "status": "open", "files": True, "auto": False}
             for secret in (HELPER_TOK, REF, ADMIN, "24987"):
                 assert secret not in r.text
@@ -553,7 +554,8 @@ class TestSeveralAgents:
                 assert [a["title"] for a in agents] == ["Ask Ana", "Sleepy desk"]
                 assert [a["title"] for a in agents if a["current"]] == [current]
                 assert {a["status"] for a in agents} <= {"open", "asleep"}
-                assert set(agents[0]) == {"slug", "title", "tagline", "accent", "status", "current"}
+                assert set(agents[0]) == {"slug", "title", "tagline", "accent", "picture", "status",
+                                          "current"}
 
     async def test_a_single_agent_code_lists_just_that_one(self, pdeck):
         async with _client() as c:
@@ -1473,7 +1475,7 @@ class TestSignInList:
             assert st["public"]["listed"] is True
             assert await self._listed(c) == [{
                 "slug": SLUG, "path": f"/a/{SLUG}", "title": "Ask Ana", "tagline": "Bridges",
-                "accent": "#0d9488", "status": "open", "auto": False,
+                "accent": "#0d9488", "picture": None, "status": "open", "auto": False,
                 "greeting": "I'm Ana. Ask me about bridges.",
                 "starters": ["One?", "Two?", "Three?"]}]
             r = await c.get("/fd/public/agents")
@@ -1522,6 +1524,99 @@ class TestSignInList:
             # An owner's change through the API is seen at once.
             await _set(c, listed=False)
             assert await self._listed(c) == []
+
+
+# ── The agent's picture ───────────────────────────────────────────────────
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+PNG_ID = "ab" * 16
+
+
+async def _picture(db, user: str, avatar: dict | None, *, key: str = "proc-helper",
+                   image: bytes = PNG) -> None:
+    """*user*'s picture for their agent *key* in their deck (fd:agent-avatars)."""
+    await db.set_settings(user, {
+        pa.AVATARS_SETTING: json.dumps({key: avatar} if avatar else {}),
+        f"agent-avatar:{PNG_ID}": "image/png;" + base64.b64encode(image).decode("ascii"),
+    })
+
+
+class TestAgentPicture:
+    """The picture the owner gave the agent in their deck is the one visitors
+    see: on its page, the sign-in page and every list of agents."""
+
+    async def test_initials_without_one(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["picture"] is None
+            assert (await c.get(f"/fd/public/a/{SLUG}/picture")).status_code == 404
+
+    async def test_the_owners_preview_knows_which_picture(self, pdeck):
+        # Before the page is on too: the preview wears what the deck shows.
+        async with _client() as c:
+            assert (await _state(c))["page"]["avatar_key"] == "proc-helper"
+            await _publish(c)
+            assert (await _state(c))["page"]["avatar_key"] == "proc-helper"
+
+    async def test_an_emoji(self, pdeck, monkeypatch):
+        monkeypatch.setattr(par, "LISTING_TTL_S", 0.0)
+        await _picture(pdeck.db, ADMIN, {"emoji": "🦊"})
+        async with _client() as c:
+            await _publish(c)
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["picture"] == {"emoji": "🦊"}
+            assert (await c.get("/fd/public/agents")).json()["agents"][0]["picture"] == {"emoji": "🦊"}
+            # No image to serve: the page shows the emoji itself.
+            assert (await c.get(f"/fd/public/a/{SLUG}/picture")).status_code == 404
+            code = (await _codes(c))[0]["code"]
+            r = await _redeem(c, code)
+            assert r.json()["me"]["agents"][0]["picture"] == {"emoji": "🦊"}
+
+    async def test_an_image_is_served_to_anyone(self, pdeck, monkeypatch):
+        monkeypatch.setattr(par, "LISTING_TTL_S", 0.0)
+        await _picture(pdeck.db, ADMIN, {"image": PNG_ID})
+        url = f"/fd/public/a/{SLUG}/picture?v={PNG_ID[:12]}"
+        async with _client() as c:
+            await _publish(c)
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["picture"] == {"image": url}
+            assert (await c.get("/fd/public/agents")).json()["agents"][0]["picture"] == {"image": url}
+            # No sign-in, no code: it's on the sign-in page.
+            r = await c.get(url)
+            assert r.status_code == 200 and r.content == PNG
+            assert r.headers["content-type"] == "image/png"
+            assert r.headers["x-content-type-options"] == "nosniff"
+            assert "sandbox" in r.headers["content-security-policy"]
+            assert "immutable" in r.headers["cache-control"]
+            # An old address still answers, with the picture the agent wears now.
+            r = await c.get(f"/fd/public/a/{SLUG}/picture?v=000000000000")
+            assert r.status_code == 200 and "immutable" not in r.headers["cache-control"]
+
+    async def test_only_the_owners_picture_and_only_for_this_agent(self, pdeck):
+        # Someone else's picture for the same agent (a member who picked their own).
+        await _picture(pdeck.db, MEMBER, {"emoji": "🐙"})
+        await _picture(pdeck.db, ADMIN, {"emoji": "🦊"}, key="proc-another")
+        async with _client() as c:
+            await _publish(c)
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["picture"] is None
+
+    async def test_gone_with_the_page(self, pdeck):
+        await _picture(pdeck.db, ADMIN, {"image": PNG_ID})
+        async with _client() as c:
+            await _publish(c)
+            await _set(c, paused=True)  # a paused page still shows who it is
+            assert (await c.get(f"/fd/public/a/{SLUG}/picture")).status_code == 200
+            await _set(c, on=False)
+            assert (await c.get(f"/fd/public/a/{SLUG}/picture")).status_code == 404
+            assert (await c.get("/fd/public/a/no-such-page/picture")).status_code == 404
+
+    async def test_a_broken_setting_is_its_initials(self, pdeck):
+        await pdeck.db.set_settings(ADMIN, {pa.AVATARS_SETTING: "not json"})
+        async with _client() as c:
+            await _publish(c)
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["picture"] is None
+        for bad in ({"emoji": ""}, {"emoji": "x" * 17}, {"image": "../etc"}, {"image": "AB" * 16}):
+            await _picture(pdeck.db, ADMIN, bad)
+            async with _client() as c:
+                assert (await c.get(f"/fd/public/a/{SLUG}")).json()["picture"] is None
 
 
 # ── Who pays ──────────────────────────────────────────────────────────────

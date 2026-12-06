@@ -492,8 +492,21 @@ A third Vite entry, `public.html` → `src/public/main.tsx`, built like the HUD 
 by a small route before the catch-all. It must never import dashboard stores. Budget: under
 300 KB gzipped on first load, with KaTeX and the file viewer loaded only when needed.
 
+- **The agent's picture:** the one its owner gave it in their deck (an emoji or an
+  uploaded image, `fd:agent-avatars`; initials without one) is the one visitors see, on
+  every square that stands for an agent: the deck's sign-in page, the arrival, the chat
+  header, its empty and waking screens, the drawer, the "Your agents / More agents" menu,
+  and the tab icon (an emoji is drawn as SVG). Page views carry `picture`:
+  `{emoji}`, `{image: "/fd/public/a/<slug>/picture?v=<id12>"}` or null. The image route
+  needs no sign-in and answers only while the page is public (paused included, like the
+  page); it reads the publisher's picture only, never a member's; `?v=` matching the
+  current picture makes it immutable for a year (`nosniff`, a sandbox CSP). Another
+  member's own picture for the same agent stays theirs. The owner's live preview wears
+  the picture they see in the deck (the panel gets `page.avatar_key` and passes it as a
+  same-origin `blob:` URL), before the page is public too. Not in the install manifest:
+  an uploaded picture's size isn't fixed, and its icons need one.
 - **Arrival:**
-  - The agent's avatar, name and tagline, in the owner's accent colour.
+  - The agent's avatar (its picture), name and tagline, in the owner's accent colour.
   - When the code opens several agents (§5.3a), a **"Who would you like to talk to?"** step
     after the name, with this page's agent first. The visitor can switch later from the
     header (the agent's name opens a menu) or from the drawer.

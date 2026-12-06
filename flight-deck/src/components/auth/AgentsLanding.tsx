@@ -28,9 +28,25 @@ function delay(ms: number): Vars {
 
 function Avatar({ a, size }: { a: ListedAgent; size: 'md' | 'lg' }) {
   const box = size === 'lg' ? 'h-14 w-14 rounded-[18px] text-lg' : 'h-11 w-11 rounded-[14px] text-sm'
+  const [broken, setBroken] = useState(false)
+  const pic = a.picture
+  let face: ReactNode = initials(a.title)
+  if (pic && 'image' in pic && !broken) {
+    face = (
+      <img
+        src={pic.image}
+        alt=""
+        draggable={false}
+        onError={() => setBroken(true)}
+        className="absolute inset-0 h-full w-full rounded-[inherit] object-cover"
+      />
+    )
+  } else if (pic && 'emoji' in pic) {
+    face = <span className={`leading-none ${size === 'lg' ? 'text-[30px]' : 'text-2xl'}`}>{pic.emoji}</span>
+  }
   return (
-    <span aria-hidden="true" className={`fd-agent-avatar flex ${box} shrink-0 select-none items-center justify-center font-semibold tracking-tight`}>
-      {initials(a.title)}
+    <span aria-hidden="true" className={`fd-agent-avatar relative flex ${box} shrink-0 select-none items-center justify-center overflow-hidden font-semibold tracking-tight`}>
+      {face}
     </span>
   )
 }
