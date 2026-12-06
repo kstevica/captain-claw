@@ -24,10 +24,8 @@ export const canShare = (): boolean =>
 /** Decided once, when the page loads. */
 export const SHARE = canShare()
 
-/** iPhone and iPad (an iPad says it's a Mac): their own share icon. */
-export const appleDevice = (): boolean =>
-  typeof navigator !== 'undefined'
-  && (/iP(hone|ad|od)/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1))
+/** iPhone and iPad: their own share icon. */
+export { appleDevice } from './install'
 
 /** A reply as text that reads well in a message or a note: the Markdown
  *  marks dropped, a link as its words and address, a link to one of the

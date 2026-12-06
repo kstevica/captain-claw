@@ -13,6 +13,7 @@ import { Composer } from './Composer'
 import { addFiles } from './uploads'
 import { Drawer } from './Drawer'
 import { FileChip, ShareIcon } from './files'
+import { InstallCard } from './InstallCard'
 import { SHARE, shareText } from './share'
 import { PublicMarkdown } from './Markdown'
 import { fullest, level, spentLine } from './quota'
@@ -595,6 +596,7 @@ export function Chat() {
 
       <div className="mx-auto w-full max-w-3xl shrink-0 px-3 pb-[max(.75rem,env(safe-area-inset-bottom))] sm:px-6">
         <RememberedNote onOpen={() => setMenu(true)} />
+        <InstallCard />
         <AskDock />
         <Composer />
         <PrivacyLine className="mt-2 mb-0.5" />

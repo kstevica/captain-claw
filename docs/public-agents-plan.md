@@ -650,6 +650,18 @@ by a small route before the catch-all. It must never import dashboard stores. Bu
   the page's script draws the emoji for an iPhone and the manifest keeps the deck's
   icon. A phone keeps the icon it saved: a new picture shows after the page is saved
   again.
+- **Add to the Home Screen** (`install.ts`, `InstallCard.tsx`): on a phone or tablet
+  that opened the page in its browser, once the agent has replied, a card above the
+  message box asks the visitor to add the page to their Home Screen. It then opens like
+  an app, straight into the chat, and on iPhone and iPad it can show notifications
+  (§5.6c).
+  - iPhone and iPad: where Safari keeps it (Share, then "Add to Home Screen"). A Home
+    Screen app keeps its own storage there, so the card says it may ask for the
+    visitor's code once.
+  - Android: the browser's own install dialog (`beforeinstallprompt`, held back from
+    popping up by itself until the card's **Add**), or where its menu keeps it.
+  - "Not now", or the dialog turned down, asks again in a week (per page, on that
+    device). Never on a computer, in the owner's preview, or from the Home Screen.
 - **Arrival:**
   - The agent's avatar (its picture), name and tagline, in the owner's accent colour.
   - When the code opens several agents (§5.3a), a **"Who would you like to talk to?"** step
@@ -684,6 +696,24 @@ by a small route before the catch-all. It must never import dashboard stores. Bu
   - **Drop a file into the composer:** it uploads to the visitor's folder and attaches to
     the message.
   - Deliverables show as file cards (image lightbox, Open, Download).
+  - **The file viewer** (`fileActions.ts`, `fileViews.tsx`, `fileFormats.ts`). A file is
+    fetched with the visitor's token and shown by its type, never by opening it as a page
+    of its own:
+    - Markdown formatted as a reply is, its tables as tables.
+    - CSV and TSV as a table: quoted fields (separators, quotes and line breaks inside),
+      a byte-order mark, a `.csv` separated by semicolons or tabs; the header row stays in
+      view; numbers line up on the right; the first 1,000 rows, with the count.
+    - HTML as a page, in a frame sandboxed without scripts and without the page's origin,
+      so it can't run anything or reach the visitor's sign-in. Before it shows, scripts,
+      frames, objects, `<base>` and `<meta http-equiv>` (a refresh away) are taken out; a
+      link to the web opens a tab of its own with no referrer, an in-page link scrolls,
+      and any other link is plain text. The page's own rules hold in the frame, so
+      nothing loads from other sites (no tracking pictures, no remote stylesheets).
+    - Markdown, CSV and HTML have **Source** in the header, to see the file as written.
+    - Other text and source files (code, JSON, logs, `Dockerfile` and the like) show as
+      they are. A text file over 400,000 characters shows its start, and says so.
+    - Pictures, audio and video play in the viewer; a PDF opens in the browser's own
+      viewer; anything else downloads.
   - **Share on phones and tablets** (`share.ts`): where the main input is touch and the
     browser has a share sheet (`navigator.share`), a reply gets **Share** beside Copy, and
     every file gets a share button: the file chips in the chat (a share end on the chip),

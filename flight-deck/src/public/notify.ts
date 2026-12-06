@@ -6,21 +6,12 @@
 // opened from there (iOS 16.4 on): in Safari itself there's nothing to ask.
 
 import { PREVIEW, SLUG } from './api'
+import { appleDevice, installed } from './install'
 
 export type NotifyState = 'unsupported' | 'install' | 'blocked' | 'off' | 'on'
 
 const SCOPE = `/a/${encodeURIComponent(SLUG)}`
 const WORKER = `${SCOPE}/sw.js`
-
-function apple(): boolean {
-  const ua = navigator.userAgent
-  return /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)
-}
-
-function installed(): boolean {
-  return (navigator as Navigator & { standalone?: boolean }).standalone === true
-    || window.matchMedia?.('(display-mode: standalone)').matches === true
-}
 
 function supported(): boolean {
   return window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window
@@ -39,7 +30,7 @@ export async function subscription(): Promise<PushSubscription | null> {
 
 export async function notifyState(): Promise<NotifyState> {
   if (PREVIEW) return 'unsupported'
-  if (!supported()) return apple() && !installed() ? 'install' : 'unsupported'
+  if (!supported()) return appleDevice() && !installed() ? 'install' : 'unsupported'
   if (Notification.permission === 'denied') return 'blocked'
   return Notification.permission === 'granted' && await subscription() ? 'on' : 'off'
 }
