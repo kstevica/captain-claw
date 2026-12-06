@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
-  AlertCircle, ArrowDown, ArrowUpRight, Brain, Check, ChevronDown, Clock, Copy, Menu, SquarePen, Upload, Users, X,
+  AlertCircle, ArrowDown, ArrowUpRight, Brain, Check, ChevronDown, Clock, Copy, Menu, Route, SquarePen, Upload, Users, X,
 } from 'lucide-react'
 import { AgentMenu } from './Agents'
 import { PREVIEW } from './api'
@@ -146,6 +146,42 @@ function madeChips(text: string, made: SentFile[] | undefined): SentFile[] {
   return made.filter((f) => !linked.includes(fileHref(f.rel)))
 }
 
+/** What the agent said between its steps while it worked (narration), as a
+ *  quiet trail: the newest line in ink while it's still working. */
+function StepTrail({ steps, live = false }: { steps: string[]; live?: boolean }) {
+  return (
+    <ol className="relative space-y-2.5 before:absolute before:top-2 before:bottom-2 before:left-[3px] before:w-px before:bg-pub-line"
+      aria-label="Steps">
+      {steps.map((s, i) => {
+        const now = live && i === steps.length - 1
+        return (
+          <li key={i} className={`relative pl-5 ${live ? 'pub-rise' : ''}`}>
+            <span className={`absolute top-[.6em] left-0 h-[7px] w-[7px] rounded-full ring-[3px] ring-pub-bg ${now ? 'bg-pub-accent' : 'bg-pub-faint/70'}`}
+              aria-hidden="true" />
+            <PublicMarkdown text={s} className={`pub-step ${now ? 'text-pub-ink' : ''}`} />
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+/** A reply's steps, folded: "3 steps", open on a turn that ended without one. */
+function Steps({ steps, open: startOpen }: { steps: string[]; open: boolean }) {
+  const [open, setOpen] = useState(startOpen)
+  return (
+    <div className="mb-3">
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
+        className="-ml-2 inline-flex items-center gap-1.5 rounded-full py-1 pr-2.5 pl-2 text-[12.5px] font-medium text-pub-faint transition hover:bg-pub-hover hover:text-pub-soft">
+        <Route size={14} aria-hidden="true" />
+        {steps.length === 1 ? '1 step' : `${steps.length} steps`}
+        <ChevronDown size={14} className={`transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+      </button>
+      {open && <div className="pub-fade mt-2"><StepTrail steps={steps} /></div>}
+    </div>
+  )
+}
+
 function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
   const anim = fresh ? 'pub-rise' : ''
   if (m.role === 'user') {
@@ -169,6 +205,7 @@ function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
     const made = madeChips(m.text, m.made)
     return (
       <div className={`group ${anim}`}>
+        {m.steps && m.steps.length > 0 && <Steps steps={m.steps} open={!m.text} />}
         {m.text && <PublicMarkdown text={m.text} />}
         {made.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Files from this reply">
@@ -268,6 +305,26 @@ function InLine({ line }: { line: LineSpot }) {
   )
 }
 
+const LIVE_STEPS = 4
+
+/** The turn running now: its steps so far (the last few, live), then the
+ *  reply as it's written and what the agent is doing. */
+function LiveSteps() {
+  const steps = useStore((s) => s.steps)
+  if (!steps.length) return null
+  const earlier = steps.length - LIVE_STEPS
+  return (
+    <div className="mb-4">
+      {earlier > 0 && (
+        <p className="mb-2 pl-5 text-[12px] text-pub-faint">
+          {earlier === 1 ? '1 earlier step' : `${earlier} earlier steps`}
+        </p>
+      )}
+      <StepTrail steps={steps.slice(-LIVE_STEPS)} live />
+    </div>
+  )
+}
+
 function Draft() {
   const draft = useStore((s) => s.draft)
   const busy = useStore((s) => s.busy)
@@ -275,10 +332,11 @@ function Draft() {
   const line = useStore((s) => s.line)
   if (!busy) return null
   if (line) return <InLine line={line} />
-  if (!draft) return <Thinking text={activity || 'Thinking…'} />
+  if (!draft) return <div><LiveSteps /><Thinking text={activity || 'Thinking…'} /></div>
   const tool = activity && !/^(Writing|Finishing)…$/.test(activity)
   return (
     <div>
+      <LiveSteps />
       <PublicMarkdown text={draft} className="pub-streaming" />
       {tool && <div className="mt-3"><Thinking text={activity} /></div>}
     </div>
@@ -363,6 +421,7 @@ export function Chat() {
   const messages = useStore((s) => s.messages)
   const draft = useStore((s) => s.draft)
   const busy = useStore((s) => s.busy)
+  const steps = useStore((s) => s.steps)
   const conn = useStore((s) => s.conn)
   const waking = useStore((s) => s.waking)
   const replaying = useStore((s) => s.replaying)
@@ -388,7 +447,7 @@ export function Chat() {
   useLayoutEffect(() => {
     if (last?.role === 'user') pinned.current = true
     if (pinned.current) toBottom()
-  }, [messages.length, last?.role, draft, busy])
+  }, [messages.length, last?.role, draft, busy, steps.length])
 
   // The conversation's box shrinks (a question docks above the message box,
   // a phone's keyboard opens): a visitor at the end stays there.

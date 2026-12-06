@@ -1734,6 +1734,18 @@ class TestVisitorSocket:
         finally:
             cm.__exit__(None, None, None)
 
+    def test_narration_reaches_the_visitor(self, pws):
+        """What the agent says between its steps never lands in the reply, so
+        the page shows it (plan §5.4): it reaches the visitor as the agent sent it."""
+        cm, s, _ = _open_visitor(pws, _visitor_token(pws))
+        try:
+            pws.agent.wait_frames(1)  # fd_speaker_context: the agent's side is up
+            line = {"type": "narration", "text": "Looking up this year's fee table.", "iteration": 1}
+            pws.agent.push(0, line)
+            assert _recv_json(s) == line
+        finally:
+            cm.__exit__(None, None, None)
+
     def test_code_limit_on_the_socket(self, pws):
         code = _make_code(pws, messages_per_day=1)
         cm, s, _ = _open_visitor(pws, _visitor_token(pws, code))

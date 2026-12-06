@@ -14,6 +14,11 @@
 // left after Stop. A socket
 // that comes back within a minute gets its place back ({back: true, text}).
 //
+// narration: what the agent says between its steps while it works ("Looking
+// up the fee table…"). It never lands in the reply, so the page keeps it: a
+// trail above the reply as it's written, then a "N steps" fold on the reply.
+// The agent stores each line as a step of the turn; a replay brings them back.
+//
 // fd_memory: the visitor's notes changed (visitor memory: what every agent
 // their code opens keeps in mind about them) — the whole list, and what
 // changed when an agent remembered, updated or forgot one.
@@ -48,6 +53,9 @@ export interface Msg {
   files?: SentFile[]
   /** Files the agent made in the turn this reply ends: chips under it. */
   made?: SentFile[]
+  /** What the agent said between its steps in the turn this reply ends
+   *  (narration): folded above it. */
+  steps?: string[]
   /** An error card's kind: quota (allowance spent), line (the line is full) or other. */
   kind?: 'quota' | 'line'
 }
@@ -86,6 +94,9 @@ interface State {
   draft: string
   busy: boolean
   activity: string
+  /** What the agent has said between its steps in the turn running now
+   *  (narration): shown above the reply as it's written. */
+  steps: string[]
   /** Waiting in the line for a place (null when not). */
   line: LineSpot | null
   returned: Returned | null
@@ -122,6 +133,7 @@ export const useStore = create<State>(() => ({
   draft: '',
   busy: false,
   activity: '',
+  steps: [],
   line: null,
   returned: null,
   nextSteps: [],
@@ -224,7 +236,7 @@ function onRefused(err: api.ApiError): void {
 
 function block(kind: BlockedKind, message = ''): void {
   closeSocket()
-  set({ phase: 'blocked', blocked: { kind, message }, busy: false, draft: '', activity: '' })
+  set({ phase: 'blocked', blocked: { kind, message }, busy: false, draft: '', activity: '', steps: [] })
 }
 
 function toGate(notice = ''): void {
@@ -232,7 +244,7 @@ function toGate(notice = ''): void {
   token = ''
   if (renewTimer) clearTimeout(renewTimer)
   set({ phase: 'gate', gateNotice: notice, blocked: null, messages: [], draft: '', busy: false,
-    activity: '', me: null, quota: null, files: null, tables: null, newCode: '', notes: null, remembered: null })
+    activity: '', steps: [], me: null, quota: null, files: null, tables: null, newCode: '', notes: null, remembered: null })
 }
 
 // ── Boot ──
@@ -580,10 +592,55 @@ function str(v: unknown): string {
 function turnOver(): void {
   streamDraft = ''
   lastStatus = ''
-  set({ busy: false, draft: '', activity: '', line: null })
+  const steps = get().steps
+  set({ busy: false, draft: '', activity: '', line: null, steps: [] })
   const made = pendingMade
   pendingMade = []
   attachMade(made)
+  attachSteps(steps)
+}
+
+/** The turn's steps with no reply to carry them (stopped, or it failed):
+ *  onto this turn's reply if it came, else on a row of their own, open. */
+function attachSteps(steps: string[]): void {
+  if (!steps.length) return
+  const msgs = get().messages
+  let at = msgs.length - 1
+  while (at >= 0 && msgs[at].role !== 'assistant' && msgs[at].role !== 'user') at--
+  if (at >= 0 && msgs[at].role === 'assistant') {
+    const next = [...msgs]
+    next[at] = { ...msgs[at], steps: [...(msgs[at].steps || []), ...steps].slice(-MAX_STEPS) }
+    set({ messages: next })
+  } else {
+    appendMsg({ id: localId('a'), role: 'assistant', text: '', steps, ts: Date.now() })
+  }
+}
+
+const MAX_STEPS = 40
+
+function sameStep(a: string, b: string): boolean {
+  return a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim()
+}
+
+/** A step already in the reply's own words (an older conversation, from
+ *  before the agent kept its steps out of the reply) isn't shown twice. */
+function notInReply(steps: string[], reply: string): string[] {
+  const flat = reply.replace(/\s+/g, ' ')
+  return steps.filter((s) => !flat.includes(s.replace(/\s+/g, ' ').trim()))
+}
+
+/** A line the agent says between its steps (narration): part of the turn,
+ *  shown above the reply as it's written and kept with it after. Jev's
+ *  decisions (source jev) are the owner's machinery, not the visitor's. */
+function onNarration(d: Data): void {
+  if (d.replay || d.source === 'jev' || !get().busy) return
+  const text = cleanReply(d.text)
+  if (!text) return
+  // What streamed just before was this line: a step now, not the reply.
+  streamDraft = ''
+  const steps = get().steps
+  if (steps.length && sameStep(steps[steps.length - 1], text)) return
+  set({ steps: [...steps, text].slice(-MAX_STEPS), draft: '' })
 }
 
 /** Files the agent made, under its reply to the visitor's last message — on
@@ -733,7 +790,7 @@ function onFrame(d: Data): void {
       if (line) set({ activity: line })
       return
     }
-    case 'narration': return
+    case 'narration': return onNarration(d)
     case 'response_stream': {
       if (!ANSWER_LABELS.has(str(d.label) || 'conversation')) return
       streamDraft += str(d.text)
@@ -778,6 +835,13 @@ function onReplay(d: Data): void {
   const items = Array.isArray(d.messages) ? (d.messages as unknown[]) : []
   const rows: Msg[] = []
   let made: SentFile[] = []
+  // A turn's steps (narration the agent stored with its tool calls), for the
+  // reply that ends the turn.
+  let steps: string[] = []
+  const stepsRow = (): void => {
+    if (steps.length) rows.push({ id: localId('r'), role: 'assistant', text: '', steps, ts: rows[rows.length - 1]?.ts || 0 })
+    steps = []
+  }
   for (const it of items) {
     if (!it || typeof it !== 'object') continue
     const o = it as Data
@@ -786,10 +850,22 @@ function onReplay(d: Data): void {
       continue
     }
     if (o.type !== 'chat_message') continue
+    if (o.role === 'assistant' && o.step && str(o.origin) !== 'rejected') {
+      const text = cleanReply(o.content)
+      if (text && !(steps.length && sameStep(steps[steps.length - 1], text))) steps = [...steps, text].slice(-MAX_STEPS)
+      continue
+    }
     const row = replayRow(o)
     if (!row) continue
-    if (row.role === 'user') made = []
-    else if (row.role === 'assistant' && made.length) { row.made = made; made = [] }
+    if (row.role === 'user') {
+      stepsRow() // a turn that ended without a reply
+      made = []
+    } else if (row.role === 'assistant') {
+      if (made.length) { row.made = made; made = [] }
+      const own = notInReply(steps, row.text)
+      if (own.length) row.steps = own
+      steps = []
+    }
     rows.push(row)
   }
   pendingMade = []
@@ -797,7 +873,11 @@ function onReplay(d: Data): void {
     const last = rows.length - 1
     if (last >= 0 && rows[last].role === 'assistant') rows[last] = { ...rows[last], made: mergeFiles(rows[last].made || [], made) }
   }
-  set({ messages: rows.slice(-400), replaying: false })
+  // Steps after the last reply: the turn running now (live from here), or
+  // one that ended without a reply.
+  const live = get().busy && steps.length ? steps : []
+  if (!live.length) stepsRow()
+  set({ messages: rows.slice(-400), replaying: false, steps: live })
   if (get().line) showQueued() // still waiting: not in the conversation yet
   const lastUser = [...rows].reverse().find((m) => m.role === 'user')
   if (lastUser && !get().lanes[get().lane].preview) rememberLane(lastUser.text)
@@ -823,7 +903,12 @@ function onChatMessage(d: Data): void {
   if (!text) return
   const made = sideline ? [] : pendingMade
   if (!sideline) pendingMade = []
-  appendMsg({ id: localId('a'), role: 'assistant', text, ts: toMs(d.timestamp), ...(made.length ? { made } : {}) })
+  const steps = sideline ? [] : get().steps
+  if (steps.length) set({ steps: [] })
+  appendMsg({
+    id: localId('a'), role: 'assistant', text, ts: toMs(d.timestamp),
+    ...(made.length ? { made } : {}), ...(steps.length ? { steps } : {}),
+  })
 }
 
 function onStatus(d: Data): void {
@@ -961,7 +1046,7 @@ export function stop(): void {
 
 export function newChat(): void {
   if (get().busy) stop()
-  set({ messages: [], nextSteps: [], draft: '' })
+  set({ messages: [], nextSteps: [], draft: '', steps: [] })
   if (!sendRaw({ type: 'chat', content: '/new' })) outbox.push('/new')
   rememberLane('')
 }
@@ -973,7 +1058,7 @@ export function switchLane(lane: Lane): void {
   // minute (the socket's return there takes it back).
   queuedText = ''
   awayText = ''
-  set({ lane, messages: [], nextSteps: [], draft: '', busy: false, activity: '', line: null })
+  set({ lane, messages: [], nextSteps: [], draft: '', busy: false, activity: '', steps: [], line: null })
   writeLocal('lane', lane)
   retries = 0
   connect()
