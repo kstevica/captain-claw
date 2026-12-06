@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ExternalLink, Globe, KeyRound, MessageSquare, Pause, Play, RefreshCw, Sparkles, Undo2 } from 'lucide-react'
+import { ExternalLink, Globe, KeyRound, MessageSquare, Pause, Play, RefreshCw, Save, Sparkles, Undo2, Users } from 'lucide-react'
 import {
-  adminPublicAgent, listAllPublicAgents, pageUrl, type ConsoleAgent,
+  adminPublicAgent, getLine, listAllPublicAgents, pageUrl, setLine,
+  type ConsoleAgent, type LineNow, type LineSettings,
 } from '../../services/publicAgents'
-import { Button, Card, EmptyState, Notice, Page, PageHeader, Pill, StatTile, type Tone } from './parts'
+import { Button, Card, EmptyState, inputCls, Notice, Page, PageHeader, Pill, SettingRow, StatTile, type Tone } from './parts'
 import { fmtNumber } from './format'
 import { initials } from '../../utils/initials'
 
@@ -38,9 +39,95 @@ function Usage({ used, cap, unit }: { used: number; cap: number; unit: string })
   )
 }
 
+// ── The visitor line ──
+
+const LINE_FIELDS: { key: keyof LineSettings; title: string; hint: string; min: number; max: number }[] = [
+  { key: 'max_running', title: 'Replies at once', min: 0, max: 500,
+    hint: 'All public agents together. More visitors than this wait their turn. 0 turns the line off (no limit).' },
+  { key: 'per_agent', title: 'Most for one agent', min: 0, max: 500,
+    hint: 'Keeps one busy page from taking every place. 0 = no limit of its own.' },
+  { key: 'max_waiting', title: 'Line length', min: 1, max: 10000,
+    hint: 'How many may wait. Past it, new messages are turned away with “the line is full” and nothing is counted.' },
+]
+
+function waitText(s: number): string {
+  if (s < 60) return `${s} s`
+  const m = Math.round(s / 60)
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`
+}
+
+function LineCard({ line, onSaved }: { line: LineNow; onSaved: (l: LineNow) => void }) {
+  const [draft, setDraft] = useState<Record<keyof LineSettings, string> | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const values = draft || {
+    max_running: String(line.settings.max_running),
+    per_agent: String(line.settings.per_agent),
+    max_waiting: String(line.settings.max_waiting),
+  }
+  const changed = !!draft && LINE_FIELDS.some((f) => Number(draft[f.key]) !== line.settings[f.key])
+  const bad = LINE_FIELDS.find((f) => {
+    const n = Number(values[f.key])
+    return values[f.key].trim() === '' || !Number.isInteger(n) || n < f.min || n > f.max
+  })
+  const save = async () => {
+    if (!draft || bad) return
+    setSaving(true)
+    try {
+      onSaved(await setLine({
+        max_running: Number(draft.max_running), per_agent: Number(draft.per_agent), max_waiting: Number(draft.max_waiting),
+      }))
+      setDraft(null)
+      setError('')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Couldn’t save the line')
+    } finally {
+      setSaving(false)
+    }
+  }
+  const cap = line.settings.max_running
+  const now = cap === 0
+    ? <Pill tone="zinc" title="No limit: every visitor’s reply runs at once">Off · {line.running} running</Pill>
+    : (
+      <>
+        <Pill tone={line.running >= cap ? 'amber' : 'emerald'} title="Visitors’ replies running now, of the limit">
+          {line.running} / {cap} running
+        </Pill>
+        <Pill tone={line.waiting ? 'amber' : 'zinc'} title={line.waiting ? `The longest has waited ${waitText(line.longest_wait_s)}` : 'Nobody is waiting'}>
+          {line.waiting} waiting{line.waiting ? ` · longest ${waitText(line.longest_wait_s)}` : ''}
+        </Pill>
+      </>
+    )
+  return (
+    <Card icon={Users} title="Visitor line"
+      hint="One line for the visitors of every public agent on this deck: first come, first served, and nobody holds more than one running reply. A visitor who waits sees their place in it. Members and owners never wait."
+      action={now}>
+      <div className="divide-y divide-zinc-800/80">
+        {LINE_FIELDS.map((f) => (
+          <SettingRow key={f.key} title={f.title} hint={f.hint}>
+            <input type="number" inputMode="numeric" min={f.min} max={f.max} step={1}
+              aria-label={f.title} value={values[f.key]}
+              onChange={(e) => setDraft({ ...values, [f.key]: e.target.value })}
+              className={`${inputCls} !w-28 text-right tabular-nums`} />
+          </SettingRow>
+        ))}
+      </div>
+      {(changed || error) && (
+        <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
+          {error ? <span className="text-xs text-red-600 dark:text-red-400">{error}</span>
+            : bad ? <span className="text-xs text-amber-600 dark:text-amber-400">{bad.title}: a whole number from {bad.min} to {bad.max}</span> : null}
+          <Button variant="secondary" onClick={() => { setDraft(null); setError('') }} className="!px-3 !py-1.5 !text-xs">Cancel</Button>
+          <Button variant="primary" icon={Save} busy={saving} disabled={!!bad || !changed} onClick={() => void save()} className="!px-3 !py-1.5 !text-xs">Save</Button>
+        </div>
+      )}
+    </Card>
+  )
+}
+
 function Row({ a, busy, onPause, onClose }: { a: ConsoleAgent; busy: string; onPause: () => void; onClose: () => void }) {
   const status = STATUS[a.status] || STATUS.gone
   const owner = a.mine ? 'You' : a.owner.name || a.owner.email || 'Someone'
+  const line = a.line || { running: 0, waiting: 0 }
   return (
     <li className="flex flex-col gap-4 px-5 py-4 xl:flex-row xl:items-center">
       <div className="flex min-w-0 flex-1 items-center gap-3.5">
@@ -58,6 +145,12 @@ function Row({ a, busy, onPause, onClose }: { a: ConsoleAgent; busy: string; onP
             </a>
             {a.title !== a.name && <span>· {a.name}</span>}
             <span title={a.owner.email}>· {owner}</span>
+            {(line.running > 0 || line.waiting > 0) && (
+              <span className="tabular-nums" title="Its visitors’ replies running now, and how many wait in the line">
+                · {line.running} running
+                {line.waiting > 0 && <span className="text-amber-600 dark:text-amber-400"> · {line.waiting} waiting</span>}
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -86,11 +179,14 @@ export function PublicAgentsConsole() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<{ ref: string; what: string } | null>(null)
+  const [line, setLineNow] = useState<LineNow | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      setAgents((await listAllPublicAgents()).agents)
+      const r = await listAllPublicAgents()
+      setAgents(r.agents)
+      setLineNow(r.line)
       setError('')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Couldn’t load public agents')
@@ -99,6 +195,14 @@ export function PublicAgentsConsole() {
     }
   }, [])
   useEffect(() => { void load() }, [load])
+  // The line moves by the second: its numbers (and each page's) follow it.
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (document.hidden) return
+      getLine().then(setLineNow).catch(() => { /* the next tick tries again */ })
+    }, 5000)
+    return () => clearInterval(t)
+  }, [])
 
   const act = async (a: ConsoleAgent, what: 'pause' | 'close') => {
     if (what === 'close') {
@@ -109,6 +213,7 @@ export function PublicAgentsConsole() {
     try {
       const r = await adminPublicAgent(a.ref, what === 'close' ? { on: false } : { paused: !a.paused })
       setAgents(r.agents)
+      setLineNow(r.line)
       setError('')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Something went wrong')
@@ -117,7 +222,7 @@ export function PublicAgentsConsole() {
     }
   }
 
-  const list = agents || []
+  const list = (agents || []).map((a) => (line ? { ...a, line: line.agents[a.ref] || { running: 0, waiting: 0 } } : a))
   const paused = list.filter((a) => a.paused).length
   const codes = list.reduce((n, a) => n + a.codes.active, 0)
   const messages = list.reduce((n, a) => n + a.today.messages, 0)
@@ -138,6 +243,7 @@ export function PublicAgentsConsole() {
         <StatTile icon={MessageSquare} label="Messages today" value={fmtNumber(messages)} sub="from visitors" tone="emerald" loading={!agents && loading} />
         <StatTile icon={Sparkles} label="Tokens today" value={fmtNumber(tokens)} sub="counted on their owners too" tone="amber" loading={!agents && loading} />
       </div>
+      {line && list.length > 0 && <LineCard line={line} onSaved={setLineNow} />}
       {agents && list.length === 0 ? (
         <EmptyState icon={Globe} title="No public agents yet">
           An admin gives one of their agents a page from its Share dialog: Public, then “Make it public”.

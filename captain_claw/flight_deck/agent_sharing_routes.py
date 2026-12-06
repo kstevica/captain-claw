@@ -43,7 +43,13 @@ from pydantic import BaseModel
 
 from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck.archetypes import disclaimer_text
-from captain_claw.flight_deck import agent_idle, speaker_grants, tenant_profile, usage_quota
+from captain_claw.flight_deck import (
+    agent_idle,
+    public_line,
+    speaker_grants,
+    tenant_profile,
+    usage_quota,
+)
 from captain_claw.flight_deck.auth import (
     decode_access_token,
     get_current_user,
@@ -259,6 +265,9 @@ class _MemberConn:
         # close started by another task (DELETE / leave / agent removal) can't
         # be cut short into an abrupt 1006 by the handler returning first.
         self.client_closed = asyncio.Event()
+        # The code Flight Deck closed it with (None: the browser went away).
+        self.close_code: int | None = None
+        self._line_tail: asyncio.Task | None = None  # public_line.post's send chain
         self.jwt_exp = 0
         self.outstanding: set[str] = set()
         self.last_btw: float | None = None  # monotonic time the last `btw` went upstream
@@ -281,6 +290,7 @@ class _MemberConn:
         if self.closed:
             return
         self.closed = True
+        self.close_code = code
         try:
             try:
                 await self.send({"type": "fd_close", "code": code, "reason": reason})
@@ -392,12 +402,18 @@ async def serve_member_socket(conn: _MemberConn, db, user: dict, ref: str, lane:
     conn_id = sharing.register_member_socket(ref, sub, lane, conn.close)
     conn.ref, conn.sub, conn.lane, conn.conn_id = ref, sub, lane, conn_id
     conn.owner, conn.runtime, conn.slug = rec.owner, rec.runtime, rec.slug
+    if conn.public:
+        await public_line.LINE.load(db)
     try:
         await _serve_member(conn, db, user, rec, ref, lane, conn_id)
     except Exception as exc:
         log.warning("Shared-agent socket failed", error=type(exc).__name__)
         await conn.close(4502, "Agent connection lost")
     finally:
+        if conn.public:
+            # A visitor whose browser went (or whose agent socket dropped) may
+            # come back to their place; one Flight Deck closed on leaves it.
+            public_line.LINE.conn_gone(conn, rejoin=conn.close_code in _LINE_REJOIN_CODES)
         sharing.unregister_member_socket(conn_id)
         # The grants of this socket's turns outlive it by ORPHAN_GRACE_S at most.
         speaker_grants.conn_dropped(conn_id)
@@ -495,6 +511,15 @@ async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRec
     except ConnectionClosed:
         await conn.close(4502, "Agent connection lost")
         return
+    if conn.public:
+        # A visitor back on this lane takes back their place in the line (and
+        # a message started from it now goes on this socket, after the context).
+        conn.outstanding.update(public_line.LINE.conn_back(conn, busy=welcome.get("busy") is True))
+        # Their place reaches the page before the agent's replay does: a replay
+        # that ends with no place in sight hands the message back.
+        tail = getattr(conn, "_line_tail", None)
+        if tail is not None:
+            await tail  # never raises (public_line.post)
 
     tasks = [
         asyncio.create_task(_client_to_agent(conn, db, rec, ref, sub)),
@@ -571,6 +596,9 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
         if refusal is not None:
             await conn.send(refusal)
             continue
+        if ftype == "cancel" and conn.public:
+            # Stop leaves the line too (a running reply hears the cancel itself).
+            public_line.LINE.leave(conn)
 
         if ftype == "chat":
             content = frame.get("content")
@@ -584,6 +612,16 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
             if len(conn.outstanding) >= sharing.MAX_OUTSTANDING_TURNS_PER_CONN:
                 await conn.send({"type": "error", "code": "busy",
                                  "message": "Wait for the current reply"})
+                await conn.send({"type": "status", "status": "ready",
+                                 "turn_end": secrets.token_hex(8)})
+                continue
+            # A public agent's visitor waits for a place among every public
+            # agent's visitors (public_line). A full line refuses before the
+            # message is counted.
+            in_line = conn.public and public_line.LINE.on and public_line.needs_place(content)
+            if in_line and public_line.LINE.full():
+                await conn.send({"type": "error", "code": public_line.FULL_CODE,
+                                 "message": public_line.FULL_MESSAGE})
                 await conn.send({"type": "status", "status": "ready",
                                  "turn_end": secrets.token_hex(8)})
                 continue
@@ -601,6 +639,7 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
                 await conn.send({"type": "status", "status": "ready",
                                  "turn_end": secrets.token_hex(8)})
                 continue
+            counted_on = str((quota or {}).get("day") or "")  # the day it was counted on
             if conn.public:  # a visitor sees their allowances, nothing of the owner's
                 quota = usage_quota.guest_view(quota)
             if quota is not None:
@@ -612,31 +651,91 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
             tid = secrets.token_hex(8)
             frame["_fd_turn"] = tid
             conn.outstanding.add(tid)
-            # A2: a member turn on a process agent may act as the member (their
-            # Google after opt-in, deep memory, files) through this per-turn
-            # grant. Not for slash commands, empty messages or docker agents.
-            # A revocation landing during member_check above either closed the
-            # conn or bumped the membership generation, so a grant minted anyway
-            # is refused (and revoked) on its first use.
-            stripped = content.strip()
-            if (rec.runtime == "process" and stripped and not stripped.startswith("/")
-                    and not conn.closed):
-                token = speaker_grants.mint(agent_ref=ref, owner=rec.owner, speaker=sub,
-                                            lane=conn.lane, turn=tid, conn_id=conn.conn_id,
-                                            public=conn.public)
-                if token:
-                    frame[speaker_grants.CHAT_GRANT_FIELD] = token
+            if in_line:
+                entry = public_line.LINE.enter(conn, ref=ref, sub=sub, lane=conn.lane,
+                                               tid=tid, text=content)
+                if entry.state != "running":  # it waits: sent when its place comes
+                    _send_when_placed(entry, frame, rec, ref, sub, counted_on)
+                    continue
+            token = _mint_grant(conn, frame, rec, ref, sub, content)
 
         try:
             await conn.upstream.send(json.dumps(frame))
         except ConnectionClosed:
             if token:
                 speaker_grants.end_turn(ref, sub, conn.lane, frame["_fd_turn"])
+            if "_fd_turn" in frame:  # its place in the line goes to the next visitor
+                public_line.LINE.finished(frame["_fd_turn"])
             return  # the agent→client side reports the lost connection
         except Exception:
             if token:
                 speaker_grants.end_turn(ref, sub, conn.lane, frame["_fd_turn"])
+            if "_fd_turn" in frame:
+                public_line.LINE.finished(frame["_fd_turn"])
             raise
+
+
+def _mint_grant(conn: _MemberConn, frame: dict, rec: sharing.AgentRecord,
+                ref: str, sub: str, content: str) -> str:
+    """A2: a member turn on a process agent may act as the member (their
+    Google after opt-in, deep memory, files) through this per-turn grant, put
+    on ``frame``. Not for slash commands, empty messages or docker agents.
+    A revocation landing during member_check either closed the conn or bumped
+    the membership generation, so a grant minted anyway is refused (and
+    revoked) on its first use. Returns the grant, or ""."""
+    stripped = content.strip()
+    if rec.runtime != "process" or not stripped or stripped.startswith("/") or conn.closed:
+        return ""
+    token = speaker_grants.mint(agent_ref=ref, owner=rec.owner, speaker=sub,
+                                lane=conn.lane, turn=frame["_fd_turn"], conn_id=conn.conn_id,
+                                public=conn.public)
+    if token:
+        frame[speaker_grants.CHAT_GRANT_FIELD] = token
+    return token or ""
+
+
+# Close codes a visitor may come back from to their place in the line: their
+# browser went (None) or the agent's socket dropped (4502). Any other close is
+# Flight Deck ending the visit (revoked, paused, expired, the agent gone).
+_LINE_REJOIN_CODES = frozenset({None, 4502})
+# The waits in the line (public_line), kept until they end.
+_PLACED: set[asyncio.Task] = set()
+
+
+def _send_when_placed(entry: public_line.Entry, frame: dict, rec: sharing.AgentRecord,
+                      ref: str, sub: str, counted_on: str) -> None:
+    """A visitor's message waits in the line: it goes to the agent when its
+    place comes, on whichever socket the visitor has open on that lane then
+    (it may have dropped and come back). One that never goes gives the
+    message back to the visitor's allowance for the day."""
+    task = asyncio.create_task(_wait_and_send(entry, frame, rec, ref, sub, counted_on))
+    _PLACED.add(task)
+    task.add_done_callback(_PLACED.discard)
+
+
+async def _wait_and_send(entry: public_line.Entry, frame: dict, rec: sharing.AgentRecord,
+                         ref: str, sub: str, counted_on: str) -> None:
+    tid = frame["_fd_turn"]
+    outcome = await entry.outcome
+    conn = entry.conn
+    if outcome == "started":
+        if conn is not None and not conn.closed and conn.upstream is not None:
+            token = _mint_grant(conn, frame, rec, ref, sub, str(frame.get("content") or ""))
+            try:
+                await conn.upstream.send(json.dumps(frame))
+                return
+            except Exception:  # the relay reports the lost connection itself
+                if token:
+                    speaker_grants.end_turn(ref, sub, conn.lane, tid)
+        public_line.LINE.finished(tid)  # its socket went before it could go
+    elif conn is not None and not conn.closed:
+        # Left the line (Stop): the visitor's chat ends its turn as for any other.
+        conn.outstanding.discard(tid)
+        public_line.post(conn, {"type": public_line.FRAME, "state": "left", "reason": outcome})
+        public_line.post(conn, {"type": "status", "status": "ready", "turn_end": tid})
+    if conn is not None:
+        conn.outstanding.discard(tid)
+    await usage_quota.give_back_message(sub, counted_on)
 
 
 def _btw_refusal(conn: _MemberConn, frame: dict) -> dict | None:
@@ -688,6 +787,8 @@ async def _agent_to_client(conn: _MemberConn) -> None:
                 if isinstance(tid, str):
                     conn.outstanding.discard(tid)
                     speaker_grants.end_turn(conn.ref, conn.sub, conn.lane, tid)
+                    if conn.public:  # a visitor's reply is over: the next in line starts
+                        public_line.LINE.finished(tid)
             try:
                 await conn.ws.send_text(text)
             except Exception:

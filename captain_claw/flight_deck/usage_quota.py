@@ -414,6 +414,18 @@ async def admit_message(user_or_id: dict | str, content: Any = "", *,
         return True, None
 
 
+async def give_back_message(user_id: str, day: str) -> None:
+    """Uncount a message :func:`admit_message` counted on ``day`` that never
+    reached the agent (a public agent's visitor left the line). Never raises."""
+    if not user_id or not day:
+        return
+    try:
+        await get_db().give_back_daily_message(str(user_id), day)
+    except Exception as exc:
+        log.warning("Could not give a message back to the daily allowance",
+                    error=type(exc).__name__)
+
+
 async def spent(user_or_id: dict | str) -> dict | None:
     """Today's status when the person's allowance is spent, else None — a
     check before costly work (transcribing a voice note) that counts nothing.

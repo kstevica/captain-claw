@@ -2,7 +2,7 @@
 // width on a phone), the reply as it's written, and the composer.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { AlertCircle, ArrowDown, ArrowUpRight, Check, ChevronDown, Clock, Copy, Menu, SquarePen, Upload } from 'lucide-react'
+import { AlertCircle, ArrowDown, ArrowUpRight, Check, ChevronDown, Clock, Copy, Menu, SquarePen, Upload, Users } from 'lucide-react'
 import { AgentMenu } from './Agents'
 import { PREVIEW } from './api'
 import { useAskPoll } from './askActions'
@@ -13,7 +13,7 @@ import { Drawer } from './Drawer'
 import { FileChip } from './files'
 import { PublicMarkdown } from './Markdown'
 import { fullest, level, spentLine } from './quota'
-import { newChat, otherAgents, send, useStore, type Msg } from './store'
+import { newChat, otherAgents, placeText, send, useStore, type LineSpot, type Msg } from './store'
 import { Avatar, PrivacyLine } from './ui'
 
 // ── Header ──
@@ -179,10 +179,12 @@ function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
 function ErrorCard({ m, anim }: { m: Msg; anim: string }) {
   const quota = useStore((s) => s.quota)
   const isQuota = m.kind === 'quota'
-  const Icon = isQuota ? Clock : AlertCircle
+  // Not the visitor's fault and not an error: a wait, in the quota's colours.
+  const isWait = isQuota || m.kind === 'line'
+  const Icon = isQuota ? Clock : m.kind === 'line' ? Users : AlertCircle
   return (
-    <div className={`flex items-start gap-3 rounded-2xl px-4 py-3 text-sm ring-1 ${isQuota ? 'bg-pub-warn-soft ring-pub-warn/25' : 'bg-pub-danger/8 ring-pub-danger/20'} ${anim}`} role="alert">
-      <Icon size={17} className={`mt-0.5 shrink-0 ${isQuota ? 'text-pub-warn' : 'text-pub-danger'}`} aria-hidden="true" />
+    <div className={`flex items-start gap-3 rounded-2xl px-4 py-3 text-sm ring-1 ${isWait ? 'bg-pub-warn-soft ring-pub-warn/25' : 'bg-pub-danger/8 ring-pub-danger/20'} ${anim}`} role="alert">
+      <Icon size={17} className={`mt-0.5 shrink-0 ${isWait ? 'text-pub-warn' : 'text-pub-danger'}`} aria-hidden="true" />
       <div className="leading-relaxed text-pub-ink">
         {isQuota ? (spentLine(quota) || m.text || 'You’ve used today’s allowance.') : m.text}
       </div>
@@ -199,11 +201,31 @@ function Thinking({ text }: { text: string }) {
   )
 }
 
+/** Waiting for a place: where the visitor stands, and that it starts on its own. */
+function InLine({ line }: { line: LineSpot }) {
+  const ahead = line.place - 1
+  return (
+    <div className="pub-fade flex items-start gap-3.5 rounded-2xl bg-pub-surface px-4 py-3.5 ring-1 ring-pub-line" aria-live="polite">
+      <span className="flex h-10 min-w-10 shrink-0 items-center justify-center rounded-full bg-pub-accent-soft px-2 text-[16px] font-semibold tabular-nums text-pub-accent-text"
+        aria-hidden="true">{line.place}</span>
+      <div className="min-w-0 pt-0.5">
+        <div className="text-[14px] font-semibold text-pub-ink">{placeText(line.place)}</div>
+        <div className="mt-0.5 text-[13px] leading-relaxed text-pub-soft">
+          Lots of people are talking to our agents right now. Your reply starts on its own when a place
+          frees up{ahead > 0 ? ` (${ahead} ${ahead === 1 ? 'person is' : 'people are'} ahead of you)` : ''}. Keep this page open.
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function Draft() {
   const draft = useStore((s) => s.draft)
   const busy = useStore((s) => s.busy)
   const activity = useStore((s) => s.activity)
+  const line = useStore((s) => s.line)
   if (!busy) return null
+  if (line) return <InLine line={line} />
   if (!draft) return <Thinking text={activity || 'Thinking…'} />
   const tool = activity && !/^(Writing|Finishing)…$/.test(activity)
   return (
