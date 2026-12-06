@@ -1,11 +1,13 @@
-// Opening the visitor's files: in the viewer (files.tsx), in the browser's
-// PDF viewer, or as a download.
+// Opening the visitor's files: in the viewer (files.tsx, fileViews.tsx), in
+// the browser's PDF viewer, or as a download.
 //
 // A file is fetched as a blob with the guest token in a header. What may
 // show on this page is decided here, never by navigating to the blob (a
 // blob: URL runs in this page's origin): pictures, audio and video play in
-// the viewer, text is read into a <pre>, a PDF opens in the browser's own
-// viewer, and everything else downloads.
+// the viewer; Markdown, CSV and HTML are read as text and shown formatted
+// (HTML in a sandboxed frame: fileFormats.ts), with their source a tap
+// away; other text shows as it is; a PDF opens in the browser's own viewer;
+// everything else downloads.
 
 import { create } from 'zustand'
 import { fetchFile, type ApiError } from './api'
@@ -15,20 +17,41 @@ import { baseName, uploadName } from './text'
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'])
 const VIDEO_EXT = new Set(['mp4', 'mov', 'webm', 'm4v'])
 const AUDIO_EXT = new Set(['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'opus'])
-const TEXT_EXT = new Set(['txt', 'md', 'csv', 'tsv', 'json', 'log', 'yaml', 'yml', 'xml', 'ics', 'py', 'js', 'ts', 'html', 'htm', 'css'])
+const MARKDOWN_EXT = new Set(['md', 'markdown', 'mdown', 'mkd'])
+const HTML_EXT = new Set(['html', 'htm'])
+const CSV_EXT = new Set(['csv', 'tsv'])
+const TEXT_EXT = new Set([
+  'txt', 'text', 'log', 'json', 'jsonl', 'ndjson', 'yaml', 'yml', 'xml', 'ics', 'toml', 'ini', 'cfg', 'conf',
+  'properties', 'env', 'gitignore', 'tex', 'rst', 'srt', 'vtt', 'diff', 'patch',
+  'py', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'css', 'scss', 'less', 'sh', 'bash', 'zsh', 'ps1', 'bat', 'sql',
+  'rs', 'go', 'java', 'kt', 'swift', 'c', 'h', 'cpp', 'hpp', 'cc', 'cs', 'rb', 'php', 'r', 'lua', 'pl', 'dart',
+  'scala', 'vue', 'svelte', 'graphql', 'proto',
+])
+// Files people name without an extension.
+const TEXT_NAMES = new Set(['dockerfile', 'makefile', 'readme', 'license', 'procfile', 'gemfile', 'changelog'])
 const TEXT_MAX = 400_000
 
-export type Kind = 'image' | 'video' | 'audio' | 'text' | 'pdf' | 'other'
+export type Kind = 'image' | 'video' | 'audio' | 'text' | 'markdown' | 'html' | 'csv' | 'pdf' | 'other'
 
 export function fileKind(name: string): Kind {
-  const ext = (name.split('.').pop() || '').toLowerCase()
+  const lower = name.toLowerCase()
+  const dot = lower.lastIndexOf('.')
+  if (dot <= 0) return TEXT_NAMES.has(lower) ? 'text' : 'other'
+  const ext = lower.slice(dot + 1)
   if (IMAGE_EXT.has(ext)) return 'image'
   if (VIDEO_EXT.has(ext)) return 'video'
   if (AUDIO_EXT.has(ext)) return 'audio'
+  if (MARKDOWN_EXT.has(ext)) return 'markdown'
+  if (HTML_EXT.has(ext)) return 'html'
+  if (CSV_EXT.has(ext)) return 'csv'
   if (TEXT_EXT.has(ext)) return 'text'
   if (ext === 'pdf') return 'pdf'
   return 'other'
 }
+
+/** Read as text: shown as it is, or formatted with the source a tap away. */
+export const textKind = (k: Kind) => k === 'text' || k === 'markdown' || k === 'html' || k === 'csv'
+export const formattedKind = (k: Kind) => k === 'markdown' || k === 'html' || k === 'csv'
 
 export interface Viewer {
   rel: string
@@ -37,12 +60,20 @@ export interface Viewer {
   url: string
   text: string
   loading: boolean
+  cut: boolean // the text stops at TEXT_MAX: the start of a longer file
+  raw: boolean // a formatted kind shown as its source
 }
 
 export const useViewer = create<{ viewer: Viewer | null }>(() => ({ viewer: null }))
 
 function revoke(v: Viewer | null): void {
   if (v?.url) URL.revokeObjectURL(v.url)
+}
+
+/** Markdown, CSV or HTML: its source, or formatted again. */
+export function toggleSource(): void {
+  const v = useViewer.getState().viewer
+  if (v && formattedKind(v.kind)) useViewer.setState({ viewer: { ...v, raw: !v.raw } })
 }
 
 export function closeViewer(): void {
@@ -81,7 +112,7 @@ export async function openFile(rel: string, label = ''): Promise<void> {
   const tab = kind === 'pdf' ? window.open('', '_blank') : null
   if (kind !== 'pdf') {
     closeViewer()
-    useViewer.setState({ viewer: { rel, name, kind, url: '', text: '', loading: true } })
+    useViewer.setState({ viewer: { rel, name, kind, url: '', text: '', loading: true, cut: false, raw: false } })
   }
   try {
     const blob = await fetchFile(await freshToken(), rel, 'view')
@@ -93,15 +124,16 @@ export async function openFile(rel: string, label = ''): Promise<void> {
       return
     }
     if (useViewer.getState().viewer?.rel !== rel) return
-    if (kind === 'text') {
+    if (textKind(kind)) {
       const all = await blob.text()
-      const text = all.length > TEXT_MAX ? all.slice(0, TEXT_MAX) + '\n\n…' : all
-      useViewer.setState({ viewer: { rel, name, kind, url: '', text, loading: false } })
+      const cut = all.length > TEXT_MAX
+      const text = cut ? all.slice(0, TEXT_MAX) : all
+      useViewer.setState({ viewer: { rel, name, kind, url: '', text, loading: false, cut, raw: false } })
       return
     }
     // Pictures (svg too: an <img> never runs a script), audio and video.
     const url = URL.createObjectURL(blob)
-    useViewer.setState({ viewer: { rel, name, kind, url, text: '', loading: false } })
+    useViewer.setState({ viewer: { rel, name, kind, url, text: '', loading: false, cut: false, raw: false } })
   } catch (e) {
     tab?.close()
     closeViewer()

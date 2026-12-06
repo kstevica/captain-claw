@@ -1,11 +1,12 @@
 // The visitor's files on the page: a chip in a reply or a message, and the
-// viewer it opens (pictures, audio, video, text). See fileActions.ts for
-// what may show here and why. On a phone or tablet each also shares the file
-// itself (share.ts).
+// viewer it opens (pictures, audio, video; text files in fileViews.tsx). See
+// fileActions.ts for what may show here and why. On a phone or tablet each
+// also shares the file itself (share.ts).
 
 import { useEffect } from 'react'
-import { Download, FileText, Loader2, Share, Share2, X } from 'lucide-react'
-import { closeViewer, downloadFile, openFile, useViewer } from './fileActions'
+import { Code2, Download, FileText, Loader2, Share, Share2, X } from 'lucide-react'
+import { closeViewer, downloadFile, formattedKind, openFile, textKind, toggleSource, useViewer } from './fileActions'
+import { TextFile } from './fileViews'
 import { SHARE, appleDevice, shareFile, useFileShares } from './share'
 import { uploadName } from './text'
 
@@ -64,6 +65,13 @@ export function FileViewer() {
     >
       <div className="flex items-center gap-3 px-4 py-3 text-white/90">
         <span className="min-w-0 flex-1 truncate text-sm font-medium">{viewer.name}</span>
+        {!viewer.loading && formattedKind(viewer.kind) && (
+          <button type="button" onClick={toggleSource} aria-pressed={viewer.raw}
+            className="inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium text-white/80 hover:bg-white/10 aria-pressed:bg-white/15 aria-pressed:text-white"
+            title={viewer.raw ? 'Show it formatted' : 'Show the source'}>
+            <Code2 size={16} aria-hidden="true" /> Source
+          </button>
+        )}
         {SHARE && (
           <FileShareButton rel={viewer.rel} name={viewer.name}
             className="pub-icon-btn text-white/80 hover:bg-white/10 data-[ready]:bg-white/15 data-[ready]:text-white" />
@@ -88,11 +96,7 @@ export function FileViewer() {
         {!viewer.loading && viewer.kind === 'audio' && (
           <audio src={viewer.url} controls autoPlay className="w-full max-w-md" />
         )}
-        {!viewer.loading && viewer.kind === 'text' && (
-          <pre className="pub-scroll h-full w-full max-w-4xl overflow-auto whitespace-pre-wrap break-words rounded-2xl bg-white p-5 font-mono text-[13px] leading-relaxed text-stone-800 shadow-2xl">
-            {viewer.text}
-          </pre>
-        )}
+        {!viewer.loading && textKind(viewer.kind) && <TextFile viewer={viewer} />}
       </div>
     </div>
   )

@@ -5,6 +5,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './public.css'
 import { PREVIEW } from './api'
+import { listenForInstall } from './install'
 import { applyPage, initLook } from './look'
 import { startPreview } from './preview'
 import { PublicApp } from './PublicApp'
@@ -27,6 +28,8 @@ if (PREVIEW) {
     presenceChanged()
   })
   window.addEventListener('online', onVisible)
+  // The browser's offer to add the page to the Home Screen (install.ts).
+  listenForInstall()
   // In front and focused, or not: the deck's notifications follow (notify.ts).
   window.addEventListener('focus', presenceChanged)
   window.addEventListener('blur', presenceChanged)
