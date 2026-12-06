@@ -58,6 +58,9 @@ export interface Msg {
   steps?: string[]
   /** An error card's kind: quota (allowance spent), line (the line is full) or other. */
   kind?: 'quota' | 'line'
+  /** The reply to the visitor's last message never came, or stopped part
+   *  way (a restart stopped the agent): what came of it, with "Ask again". */
+  cut?: boolean
 }
 
 export interface Step { label: string; action: string }
@@ -116,6 +119,9 @@ interface State {
   notes: VisitorNote[] | null
   notesMax: number
   remembered: Remembered | null
+  /** The deck is being updated (its notice, update.ts): the chat pauses and
+   *  comes back by itself. */
+  updating: boolean
 }
 
 export const useStore = create<State>(() => ({
@@ -146,6 +152,7 @@ export const useStore = create<State>(() => ({
   notes: null,
   notesMax: 30,
   remembered: null,
+  updating: false,
 }))
 
 const get = useStore.getState
@@ -478,6 +485,14 @@ let replayHas = false
  *  message waits for its end. */
 let turnRunning = false
 let waitsForTurn = false
+/** The reply being written when the socket went: kept in the chat while it
+ *  reconnects. After the replay it stays, marked cut off, if the agent never
+ *  finished it (a restart stopped it); a reply still on its way replaces it. */
+let cutTurn: Pick<Msg, 'text' | 'steps' | 'made'> | null = null
+/** After a deck update: a while in which the agent may still be on its way
+ *  back, so a refused or dropped socket waits instead of giving up. */
+let updateGraceUntil = 0
+const UPDATE_GRACE_MS = 90_000
 let ackTimer: ReturnType<typeof setTimeout> | null = null
 
 /** Older than this, a message that never went isn't sent by itself: it goes
@@ -497,6 +512,7 @@ function loadPending(): void {
   pending = p && typeof p.content === 'string' && p.content
     ? { ...p, files: Array.isArray(p.files) ? p.files : [], after: Number(p.after) || 0, at: Number(p.at) || Date.now() }
     : null
+  cutTurn = null
   lastUserStamp = 0
   replayHas = false
   turnRunning = false
@@ -612,9 +628,30 @@ function connect(): void {
   }, PING_EVERY_MS)
 }
 
+/** A deck update is under way, or just ended: the chat waits it out. */
+function waitingOutUpdate(): boolean {
+  return get().updating || Date.now() < updateGraceUntil
+}
+
+/** The deck's update notice says an update is (or isn't any more) under way
+ *  (update.ts). When it ends, a socket waiting to reconnect goes now. */
+export function setUpdating(on: boolean): void {
+  if (get().updating === on) return
+  set({ updating: on })
+  if (on) return
+  updateGraceUntil = Date.now() + UPDATE_GRACE_MS
+  if (get().phase === 'chat' && !ws && retryTimer) {
+    clearTimeout(retryTimer)
+    retryTimer = null
+    retries = 1
+    connect()
+  }
+}
+
 function scheduleReconnect(): void {
-  if (retries >= MAX_RETRIES) return block('unreachable')
-  const delay = Math.min(15_000, 800 * 2 ** retries)
+  const updating = waitingOutUpdate()
+  if (retries >= MAX_RETRIES && !updating) return block('unreachable')
+  const delay = updating ? 3000 : Math.min(15_000, 800 * 2 ** retries)
   retries += 1
   set({ conn: 'reconnecting' })
   if (retryTimer) clearTimeout(retryTimer)
@@ -627,6 +664,7 @@ function scheduleReconnect(): void {
 function onClosed(code: number, reason: string): void {
   // In the line: the place is kept for a minute; the socket's return says.
   awayText = get().line ? queuedText : ''
+  keepCutReply()
   turnOver()
   if (ackTimer) { clearTimeout(ackTimer); ackTimer = null }
   // Not taken yet: it goes once the agent is back (flushPending).
@@ -650,7 +688,8 @@ function onClosed(code: number, reason: string): void {
     case 4404: return block('gone')
     case 4423: return block('paused')
     case 4503: return block('off')
-    case 4409: return block('stopped')
+    // Stopped for a deck update: it comes back by itself.
+    case 4409: return waitingOutUpdate() ? scheduleReconnect() : block('stopped')
     case 4426: return block('restart')
     case 4429: return block('capacity')
     case 4400: return block('gone')
@@ -685,6 +724,53 @@ function turnOver(): void {
   pendingMade = []
   attachMade(made)
   attachSteps(steps)
+}
+
+/** The socket went while a reply was being written: what came of it (the
+ *  words so far, its steps and files) stays in the chat. */
+function keepCutReply(): void {
+  if (!get().busy || pending || get().line) return
+  const text = get().draft
+  const steps = get().steps
+  const made = pendingMade
+  cutTurn = { text, steps, made }
+  if (!text && !steps.length && !made.length) return
+  pendingMade = []
+  set({ steps: [] })
+  appendMsg({
+    id: localId('c'), role: 'assistant', text, ts: Date.now(),
+    ...(steps.length ? { steps } : {}), ...(made.length ? { made } : {}),
+  })
+}
+
+/** After a replay: the visitor's last message has no reply and nothing is
+ *  running (a restart stopped the agent, or the turn failed without one).
+ *  Say so under it, with what was written of the reply before it stopped
+ *  and "Ask again". A reply still on its way comes live instead. */
+function markUnanswered(): void {
+  const cut = cutTurn
+  cutTurn = null
+  if (turnRunning || pending || get().line) return
+  const msgs = get().messages
+  let at = msgs.length - 1
+  // The turn's own rows (its steps, its files) carry no reply.
+  while (at >= 0 && msgs[at].role === 'assistant' && !msgs[at].text) at--
+  if (at < 0 || msgs[at].role !== 'user') return
+  const tail = msgs.slice(at + 1)
+  const steps = [...tail.flatMap((m) => m.steps || []), ...(cut?.steps || [])]
+  const made = mergeFiles(tail.flatMap((m) => m.made || []), cut?.made || [])
+  set({
+    messages: [...msgs.slice(0, at + 1), {
+      id: localId('c'), role: 'assistant', text: cut?.text || '', ts: Date.now(), cut: true,
+      ...(steps.length ? { steps: dedupeSteps(steps) } : {}), ...(made.length ? { made } : {}),
+    }],
+  })
+}
+
+function dedupeSteps(steps: string[]): string[] {
+  const out: string[] = []
+  for (const s of steps) if (!out.some((o) => sameStep(o, s))) out.push(s)
+  return out.slice(-MAX_STEPS)
 }
 
 /** The turn's steps with no reply to carry them (stopped, or it failed):
@@ -852,6 +938,7 @@ function onFrame(d: Data): void {
     case 'replay_batch': return onReplay(d)
     case 'replay_done': {
       set({ replaying: false })
+      markUnanswered()
       if (awayText) {
         // Away for longer than the line keeps a place: the message never went.
         const text = awayText
@@ -916,6 +1003,7 @@ function onWelcome(d: Data): void {
   set({ conn: 'open', waking: false, replaying: !empty })
   if (empty) {
     set({ messages: [] })
+    cutTurn = null
   }
   turnRunning = d.busy === true
   replayHas = false
@@ -1182,6 +1270,20 @@ function flushOutbox(): void {
   const waiting = outbox
   outbox = []
   for (const content of waiting) sendRaw({ type: 'chat', content })
+}
+
+/** "Ask again" under a reply that never came, or was cut off: the
+ *  visitor's message before it goes again. */
+export function askAgain(id: string): void {
+  const msgs = get().messages
+  const at = msgs.findIndex((m) => m.id === id)
+  let u = at - 1
+  while (u >= 0 && msgs[u].role !== 'user') u--
+  if (at < 0 || u < 0) return
+  if (get().busy) return flash('One moment — the agent is still answering.')
+  const asked = msgs[u]
+  set({ messages: msgs.filter((m) => m.id !== id) })
+  if (!send(asked.text, asked.files || [])) set({ messages: msgs })
 }
 
 export function stop(): void {

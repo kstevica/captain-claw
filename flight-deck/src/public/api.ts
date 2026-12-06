@@ -295,6 +295,18 @@ export const tableRows = (token: string, name: string, offset: number, limit = 5
 export const listAsks = (token: string, known: string[], wait: number, signal?: AbortSignal) =>
   call<{ asks: OpenAsk[] }>(`/asks?wait=${wait}&known=${encodeURIComponent(known.join(','))}`, { signal }, token)
 
+/** The deck's update notice (deck_update.notice): ``soon`` while a new
+ *  version is tried, ``restart`` from the countdown until the deck is back
+ *  (*seconds_left* during the countdown), *last*: how the last one ended. */
+export interface UpdateNotice {
+  level: 'none' | 'soon' | 'restart'
+  id?: number
+  seconds_left?: number
+  last?: { id: number; phase: string } | null
+}
+
+export const getUpdateNotice = (token: string) => call<UpdateNotice>('/update', {}, token)
+
 export const answerAsk = (token: string, id: string, reply: AskReply) =>
   call<{ ok: boolean }>(`/asks/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify(reply) }, token)
 

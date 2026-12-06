@@ -1322,6 +1322,17 @@ async def guest_asks(slug: str, request: Request, wait: float = Query(0, ge=0, l
                                                        match=_asked_by(rec))}
 
 
+@visitor_router.get("/{slug}/update")
+async def guest_update_notice(slug: str, request: Request) -> dict:
+    """The deck's update notice, as everyone signed in to the deck gets it
+    (deck_update.notice: a level, a countdown, how the last one ended; no
+    versions, no names): the visitor's page shows the countdown too."""
+    from captain_claw.flight_deck import deck_update
+
+    await _guest(request, slug)
+    return deck_update.notice()
+
+
 @visitor_router.post("/{slug}/asks/{ask_id}")
 async def guest_answer(slug: str, ask_id: str, body: GuestAnswerBody, request: Request) -> dict:
     guest, _row, rec, _code = await _guest(request, slug)

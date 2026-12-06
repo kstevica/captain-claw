@@ -277,6 +277,20 @@ agents they talk to share what they know about the visitor. Only the same owner'
     presses Stop.
   - The deck gives the day's allowance back when a counted message can't be forwarded to
     the agent (its socket closed), so a resend isn't counted twice.
+- **A reply that never came is said so.** When the socket goes while a reply is being
+  written, the words so far stay in the chat. After the reconnect's replay, if the
+  visitor's last message has no reply and nothing is running on the agent (a restart
+  stopped it, or the turn failed without one), the page marks it under that message:
+  "This reply was cut off before it was finished" with what came of it, or "This message
+  didn't get a reply" when nothing did. **Ask again** sends the message once more. A
+  reply still on its way (only the connection dropped) comes live instead, with no note.
+- **Deck updates.** `GET /fd/public/a/<slug>/update` gives a visitor's session the
+  deck's update notice (`deck_update.notice()`, the same one signed-in deck users get: a
+  level, a countdown, how the last update ended; no versions, no names). The page asks
+  every 15 s while the chat is open and in view, every 3 s while an update is under way,
+  and shows the countdown (§6.1). While an update is under way, and for 90 s after the
+  deck is back, the page keeps reconnecting every 3 s: no "Connection lost" or "The
+  agent is offline" screen for a pause the visitor was told about.
 
 ### 5.6 Files and data
 
@@ -604,6 +618,17 @@ by a small route before the catch-all. It must never import dashboard stores. Bu
 - **States, each with its own screen** rather than a raw error: waking up, busy (capacity),
   quota spent ("resets at 02:00"), code revoked or expired, agent paused, and connection
   lost (auto-retry).
+- **Deck updates** (§5.5): a note under the header, the way the deck's own pages show it.
+  - While a new version is tried: "A short update is on its way. You'll see a countdown
+    before the chat pauses." It can be closed.
+  - Before the pause, a countdown that can't be closed: "The chat pauses in 1:30 for a
+    short update". It says the chat comes back by itself, the conversation is kept, and a
+    reply still being written then stops and can be asked again.
+  - While the deck is away: "Updating…", and the chat header's status reads "Updating…
+    back in a moment" instead of "Reconnecting".
+  - When it's back: "The chat is back." for a few seconds, with "Reload the page for the
+    newest version" when the update went through.
+  - A reply the update cut off keeps its words, with the note and **Ask again** under it.
 - **Polish:** an installable PWA manifest per agent, `prefers-reduced-motion`, keyboard-first
   (⌘/Ctrl-Enter, Esc to stop) and accessible contrast in both themes.
 

@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
-  AlertCircle, ArrowDown, ArrowUpRight, Brain, Check, ChevronDown, Clock, Copy, Menu, Route, SquarePen, Upload, Users, X,
+  AlertCircle, ArrowDown, ArrowUpRight, Brain, Check, ChevronDown, Clock, Copy, Menu, RotateCcw, Route, SquarePen, Upload, Users, X,
 } from 'lucide-react'
 import { AgentMenu } from './Agents'
 import { PREVIEW } from './api'
@@ -16,7 +16,9 @@ import { FileChip, ShareIcon } from './files'
 import { SHARE, shareText } from './share'
 import { PublicMarkdown } from './Markdown'
 import { fullest, level, spentLine } from './quota'
-import { canSwitch, dismissRemembered, newChat, placeText, send, undoRemembered, useStore, type LineSpot, type Msg } from './store'
+import {
+  askAgain, canSwitch, dismissRemembered, newChat, placeText, send, undoRemembered, useStore, type LineSpot, type Msg,
+} from './store'
 import { fileHref, fileLinks, type SentFile } from './text'
 import { Avatar, PrivacyLine } from './ui'
 
@@ -49,6 +51,8 @@ function useStatusLine(): { text: string; dot: string } {
   const waking = useStore((s) => s.waking)
   const busy = useStore((s) => s.busy)
   const activity = useStore((s) => s.activity)
+  const updating = useStore((s) => s.updating)
+  if (updating && conn !== 'open') return { text: 'Updating… back in a moment', dot: 'bg-pub-warn animate-pulse' }
   if (conn === 'reconnecting') return { text: 'Reconnecting…', dot: 'bg-pub-warn animate-pulse' }
   if (conn !== 'open') return { text: waking ? 'Waking up…' : 'Connecting…', dot: 'bg-pub-faint animate-pulse' }
   if (busy) return { text: activity || 'Thinking…', dot: 'bg-pub-accent animate-pulse' }
@@ -231,6 +235,7 @@ function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
             <span className="text-[11px] text-pub-faint">{time(m.ts)}</span>
           </div>
         )}
+        {m.cut && <CutNote m={m} />}
       </div>
     )
   }
@@ -242,6 +247,25 @@ function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
     )
   }
   return <ErrorCard m={m} anim={anim} />
+}
+
+/** Under a reply that never came, or stopped part way (a restart stopped the
+ *  agent): say so, and offer to ask again. */
+function CutNote({ m }: { m: Msg }) {
+  const busy = useStore((s) => s.busy)
+  return (
+    <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl bg-pub-warn-soft px-3.5 py-2 text-[13px] text-pub-ink ring-1 ring-pub-warn/25 ${m.text ? 'mt-3' : ''}`}
+      role="note" data-testid="cut-note">
+      <span className="inline-flex min-w-0 items-center gap-2">
+        <AlertCircle size={15} className="shrink-0 text-pub-warn" aria-hidden="true" />
+        {m.text ? 'This reply was cut off before it was finished.' : 'This message didn’t get a reply.'}
+      </span>
+      <button type="button" disabled={busy} onClick={() => askAgain(m.id)}
+        className="inline-flex items-center gap-1.5 rounded-full py-1 font-semibold text-pub-accent-text hover:underline disabled:opacity-50 disabled:hover:no-underline">
+        <RotateCcw size={13} aria-hidden="true" /> Ask again
+      </button>
+    </div>
+  )
 }
 
 /** An agent just remembered something about the visitor (their memory, which
