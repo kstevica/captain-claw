@@ -124,6 +124,19 @@ body {
 }
 .pub-chip:hover { background: var(--pub-hover); border-color: color-mix(in oklab, var(--pub-accent) 40%, var(--pub-line)); }
 .pub-chip svg { flex: none; color: var(--pub-accent-text); }
+/* A chip with a share end, on phones and tablets (files.tsx FileChip). */
+.pub-chip-split { display: inline-flex; max-width: 100%; vertical-align: middle; margin: .1rem 0; }
+.pub-chip-split > .pub-chip { margin: 0; min-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.pub-chip-share {
+  display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: 2.25rem;
+  border: 1px solid var(--pub-line); border-left-color: color-mix(in oklab, var(--pub-line) 60%, transparent);
+  border-radius: 0 .75rem .75rem 0;
+  background: var(--pub-raised); color: var(--pub-accent-text);
+  transition: background-color .15s, color .15s;
+}
+.pub-chip-share:active { background: var(--pub-hover); }
+/* Fetched, and the browser wanted a fresh tap: the next one shares. */
+.pub-chip-share[data-ready] { background: var(--pub-accent); border-color: var(--pub-accent); color: var(--pub-accent-ink); }
 
 /* ── Markdown ── */
 .pub-md { font-size: 1rem; line-height: 1.7; overflow-wrap: anywhere; }

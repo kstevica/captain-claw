@@ -563,6 +563,21 @@ by a small route before the catch-all. It must never import dashboard stores. Bu
   - **Drop a file into the composer:** it uploads to the visitor's folder and attaches to
     the message.
   - Deliverables show as file cards (image lightbox, Open, Download).
+  - **Share on phones and tablets** (`share.ts`): where the main input is touch and the
+    browser has a share sheet (`navigator.share`), a reply gets **Share** beside Copy, and
+    every file gets a share button: the file chips in the chat (a share end on the chip),
+    the viewer's header and the drawer's "Your files" rows. A computer keeps Copy and
+    Download only.
+    - A reply is shared as plain text (Markdown marks dropped, a link as its words and
+      address, a link to one of the visitor's files as its name), with the agent's name as
+      the title.
+    - A file is shared as the file itself, with its type from its name, never as a link:
+      the visitor's files open only with their code. The share sheet opens only straight
+      from a tap (iOS refuses it after a network wait), so the first tap fetches the file
+      and shares it at once where the browser still allows it. Where it doesn't, the
+      button turns the accent colour ("It's ready: tap share again") and the next tap
+      shares it. The last few fetched files are kept (up to 60 MB together), so sharing
+      one again is instant.
 - **Conversations:**
   - A slim drawer: "New chat" (`/new`), past sessions (replay from the agent) and up to
     3 parallel ones (lanes).
