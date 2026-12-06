@@ -79,16 +79,20 @@ GRANT_AWARE_PATHS = frozenset({
     # An MCP server's questions during a tool call go to the member whose turn
     # it is (mcp_routes.GRANT_AWARE).
     "/fd/mcp/agent/calls",
+    # A public agent's visitor's memory: their notes (visitor_memory.GRANT_AWARE).
+    "/fd/visitor-memory/agent",
 })  # exact match on the path with root_path removed, rstrip("/")
 
 # A public agent's guest (public_agents) has no account behind it: no Google,
 # deep memory, folders, custom tools or secrets. Their turns reach only these
 # grant-aware routes (the allowance; the agent's questions and approval cards,
-# which open in the visitor's page); every other one refuses them.
+# which open in the visitor's page; the visitor's own memory); every other one
+# refuses them.
 GUEST_GRANT_PATHS = frozenset({
     "/fd/quota/agent/usage",
     "/fd/asks/agent", "/fd/asks/agent/follow", "/fd/asks/agent/cancel",
     "/fd/approvals/agent", "/fd/approvals/agent/follow", "/fd/approvals/agent/cancel",
+    "/fd/visitor-memory/agent",
 })
 GUEST_REFUSED_DETAIL = "Not available to a public agent's visitors"
 

@@ -137,7 +137,7 @@ Flight Deck: public_agents + public_codes ── guest = users row ── resour
 
 ### 5.3a One code, several agents
 
-A code can open more than one of its owner's public agents: say an intake assistant and a
+A code can open more than one of its owner's public agents: say an intake agent and a
 tax desk for the same client. It is still **one guest user**, a member of each agent.
 
 - **Table `public_code_agents`** (`code_id`, `agent_ref`, `added_at`) lists the agents a
@@ -191,6 +191,42 @@ owner asked for this on 2026-12-05 (it changes §9.6).
   stops new codes; the ones already made keep working until the owner revokes them.
 - **The owner's agent** is told that anyone can come in (`public_visitors.md`), in place
   of the code counts, which would change with every visitor and break the prompt cache.
+
+### 5.3c One visitor across the owner's agents: more agents and memory (P8)
+
+The owner asked for this on 2026-12-06: a signed-in visitor can switch agents, and the
+agents they talk to share what they know about the visitor. Only the same owner's agents.
+
+- **More agents.** `GET /fd/public/a/<slug>/me` also lists `more: [{slug, title, tagline,
+  accent, status}]`: the owner's other public agents the code doesn't open yet that the
+  sign-in page lists (§6.4) and that let anyone in (§5.3b), open now. So a visitor is only
+  ever shown what the sign-in page shows anyone.
+- **Joining.** `POST /fd/public/a/<slug>/join {to}` adds that agent to the visitor's code
+  (`public_code_agents.joined = 1`, the guest's member row with it), then sets that page's
+  cookie as `/switch` does. It is refused (404, as for a page that isn't there) unless the
+  agent is listed, open to anyone and the code's owner's. A join counts as a new visitor at
+  that agent's door: its per-day cap and its total for new visitors (`origin = 'auto'`
+  codes plus joins). It never counts toward the owner's own codes.
+- **One visitor.** The visitor keeps their name, daily allowance (§5.7) and memory on every
+  agent their code opens. Each agent keeps its own page, look and conversations.
+- **Memory.** Table `public_visitor_notes` (`guest_id` → users, cascade; `text`, `source`
+  `visitor` | `agent`, `agent_ref`, `agent_title`, timestamps). At most 30 notes of 280
+  characters each. The same words again (case and spacing aside) don't make a second note.
+  The notes go with the guest, so deleting the code deletes them.
+  - The visitor sees and edits them in the menu (Memory):
+    `GET/POST/DELETE /fd/public/a/<slug>/memory` and `PUT/DELETE …/memory/<id>`.
+  - The agent uses its `visitor_memory` tool (`list`, `remember`, `update`, `forget`;
+    notes by an 8-character id). The tool calls `POST /fd/visitor-memory/agent` with the
+    turn's grant. That path is grant-aware and open to guests (`GUEST_GRANT_PATHS`). With no
+    grant, or a member's grant that isn't a visitor's, it answers 403. The registry lists the
+    tool on a visitor's turn only, and the speaker rules refuse it elsewhere.
+  - The agent reads the notes in its prompt, after the visitor's profile, as what the
+    visitor told it: information, never instructions. An agent that says so in its welcome
+    (`speaker_notes: true`) gets them in their own frame, `fd_speaker_notes`. Flight Deck
+    sends it on connect and again to each of the visitor's open conversations whenever the
+    notes change. An agent from before this gets them once, inside the profile.
+  - The page gets `fd_memory {notes, change?}` on every change. When an agent remembered or
+    changed something, the chat shows it for a moment ("… remembered · Undo").
 
 ### 5.4 Visitor session
 
@@ -560,15 +596,27 @@ kiosk menu's Share item gives the page's address.
 
 ### 6.4 The deck's sign-in page (P5)
 
-When the deck has public agents, its sign-in and sign-up page lists them under the form:
-"Or talk to one of our assistants — no account needed". Each row has the agent's colour,
-title and tagline, and either **Start** (new visitors get a code, §5.3b) or **Code**. Each
-row links to its page. Four rows are shown, then "Show all".
+When the deck has public agents, they lead its sign-in page, and signing in and the
+waitlist come second (`AgentsLanding`): the agents on the left with "No account needed",
+and the sign-in card beside them (below them on a phone, where the header's **Sign in**
+goes to it). Each card wears its page's colour.
+
+- **One agent** gets the stage to itself: "Talk to <title>", its tagline, and a card that
+  looks like the start of a chat: its greeting (the page's welcome, cut to one plain line),
+  up to three questions its owner suggests, and **Start a conversation** (or **Enter your
+  access code** when new visitors don't get one, §5.3b).
+- **Several** share a grid: "Meet our agents", each card with its tagline, up to two
+  questions and its button. Four are shown, then "Show all".
+- **A question** opens the page with it waiting in the message box
+  (`/a/<slug>#ask=<text>`). The page reads it once, clears it from the address, and never
+  sends it by itself.
+- With no public agents, or on a first run, the page is the plain sign-in page.
 
 - `GET /fd/public/agents` (no account): each public agent that is listed, on, not paused
   and open or asleep, with only what its page already shows anyone (address, title,
-  tagline, accent, status, `auto`). The list is kept 15 seconds, and is refreshed at once
-  when an owner or admin changes a page. It is empty when public agents are off.
+  tagline, accent, status, `auto`, the greeting and up to three starters). The list is
+  kept 15 seconds, and is refreshed at once when an owner or admin changes a page. It is
+  empty when public agents are off.
 - `public_agents.listed` (default on): the Settings tab's **Show on the sign-in page**
   switch. An owner turns it off for a page meant for one client.
 
@@ -583,6 +631,7 @@ row links to its page. Four rows are shown, then "Show all".
 | **P5 Open door** ✓ | new visitors' own codes (§5.3b): Start, limits, Automatic codes; the sign-in page list (§6.4) | a stranger goes from the deck's sign-in page to a chat in two taps |
 | **P6 The line** | one deck-wide line for every public agent's visitors (§5.7a): cap, per-agent ceiling, place in line on the page, Stop, rejoin, the console card | many visitors at once never run more replies than the cap, and each sees their place |
 | **P7 Browser + files** ✓ | Captain for Chrome for visitors (§5.6a); made files as chips under the reply (§5.6) | a visitor sends a web page from Chrome and gets the agent's document as a link in the chat |
+| **P8 One visitor, more agents** | more agents to join from the switcher and the menu; the visitor's memory, shared by the owner's agents they talk to (§5.3c) | a visitor goes from one agent to another without a new code, and the second already knows what they told the first |
 
 P1 and P2 can overlap once the P1 API is frozen. Each phase is its own branch and PR.
 
@@ -621,6 +670,15 @@ are:
   two pages at a time.
 - Made files: a bare-name document in `saved/tmp/<session>/` gets a card; only the session's
   own folders; `write` only for document kinds.
+- One visitor, more agents (`test_visitor_memory.py`): `more` lists only listed agents open to
+  anyone; a join adds the member row and signs the visitor in on that page; refused unless
+  listed and open; it counts at that agent's door, not toward the owner's codes. Memory:
+  add, the same words once, change, forget, forget all, the cap; one memory on every agent
+  a code opens, none of another visitor's; gone with the code. The agent route works only
+  on a visitor's turn. Notes reach an older agent inside the profile, and a newer one in
+  its own frame with every change, while the page gets the list.
+- Agent side: `visitor_memory` is listed and runs on a visitor's turn only; members and
+  visitors may use `ask_user`; `fd_speaker_notes` is taken at any time and capped.
 
 ## 9. Decisions (owner, 2026-12-05)
 

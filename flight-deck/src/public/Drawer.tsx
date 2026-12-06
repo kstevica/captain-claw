@@ -1,20 +1,21 @@
-// The side panel: the visitor's three conversations, today's allowance,
-// their files and tables, Captain for Chrome, their name, the page's look,
-// and signing out.
+// The side panel: the visitor's agents, three conversations, their memory,
+// today's allowance, their files and tables, Captain for Chrome, their name,
+// the page's look, and signing out.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Check, ChevronRight, Download, FileText, Image as ImageIcon, LogOut, Monitor, Moon, Pencil, Plus, Sun, Table2, Trash2,
-  Video, X,
+  Brain, Check, ChevronRight, Download, FileText, Image as ImageIcon, LogOut, Monitor, Moon, Pencil, Plus, Sun, Table2,
+  Trash2, Video, X,
 } from 'lucide-react'
 import { AgentList } from './Agents'
 import { BrowserSection } from './browsers'
-import { deleteFile, type Theme, type VisitorFile } from './api'
+import { deleteFile, type Theme, type VisitorFile, type VisitorNote } from './api'
 import { downloadFile, fileKind, openFile } from './fileActions'
 import { setThemeChoice, themeChoice, useLook } from './look'
 import { compact, level, meters, spentLine } from './quota'
 import {
-  LANES, flash, forgetDevice, freshToken, loadFiles, loadTables, newChat, renameMe, switchLane, useStore, type Lane,
+  LANES, editNote, flash, forgetAllNotes, forgetDevice, forgetNote, freshToken, loadFiles, loadNotes, loadTables, newChat,
+  rememberNote, renameMe, switchLane, useStore, type Lane,
 } from './store'
 import { openTable, tableTitle } from './tableActions'
 import { formatBytes, resetsWhen, toMs, uploadName } from './text'
@@ -80,6 +81,159 @@ function Conversations({ onPick }: { onPick: () => void }) {
           )
         })}
       </div>
+    </Section>
+  )
+}
+
+const NOTE_MAX = 280
+
+function NoteRow({ n }: { n: VisitorNote }) {
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState(n.text)
+  const [confirm, setConfirm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const save = async () => {
+    const clean = value.trim()
+    if (!clean || clean === n.text) { setEditing(false); return }
+    setBusy(true)
+    try {
+      await editNote(n.id, clean)
+      setEditing(false)
+    } catch (e) {
+      flash((e as Error).message || 'Couldn’t save that.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  const remove = async () => {
+    if (!confirm) { setConfirm(true); setTimeout(() => setConfirm(false), 3000); return }
+    setBusy(true)
+    try {
+      await forgetNote(n.id)
+    } catch (e) {
+      flash((e as Error).message || 'Couldn’t forget that.')
+      setBusy(false)
+    }
+  }
+  if (editing) {
+    return (
+      <li className="rounded-2xl bg-pub-raised p-2">
+        <form onSubmit={(e) => { e.preventDefault(); void save() }}>
+          <textarea autoFocus value={value} maxLength={NOTE_MAX} rows={2} aria-label="Change this note"
+            onChange={(e) => setValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') { e.stopPropagation(); setEditing(false) }
+              if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void save() }
+            }}
+            className="block w-full resize-none rounded-xl bg-pub-surface px-3 py-2 text-[13px] leading-snug text-pub-ink outline-none ring-1 ring-pub-line focus:ring-2 focus:ring-pub-accent" />
+          <div className="mt-1.5 flex justify-end gap-1">
+            <button type="button" onClick={() => setEditing(false)}
+              className="rounded-full px-3 py-1 text-xs font-semibold text-pub-soft hover:bg-pub-hover">Cancel</button>
+            <button type="submit" disabled={busy}
+              className="inline-flex items-center gap-1 rounded-full bg-pub-accent px-3 py-1 text-xs font-semibold text-pub-accent-ink">
+              {busy ? <Spinner size={12} /> : <Check size={13} />} Save
+            </button>
+          </div>
+        </form>
+      </li>
+    )
+  }
+  return (
+    <li className="group flex items-start gap-2 rounded-2xl px-2 py-1.5 hover:bg-pub-hover">
+      <span className={`mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full ${n.agent ? 'bg-pub-accent' : 'bg-pub-faint'}`} aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <p className="text-[13px] leading-snug break-words text-pub-ink">{n.text}</p>
+        <p className="mt-0.5 text-[11px] text-pub-faint">{n.by}{n.at ? ` · ${ago(toMs(n.at))}` : ''}</p>
+      </div>
+      <button type="button" onClick={() => { setValue(n.text); setEditing(true) }}
+        className="pub-icon-btn h-7 w-7 shrink-0 text-pub-faint opacity-70 hover:bg-pub-raised hover:text-pub-ink group-hover:opacity-100"
+        aria-label={`Change: ${n.text}`} title="Change">
+        <Pencil size={13} />
+      </button>
+      <button type="button" onClick={() => void remove()} disabled={busy}
+        className={`pub-icon-btn h-7 w-7 shrink-0 ${confirm ? 'bg-pub-danger/12 text-pub-danger' : 'text-pub-faint opacity-70 hover:bg-pub-raised hover:text-pub-ink group-hover:opacity-100'}`}
+        aria-label={confirm ? `Confirm: forget ${n.text}` : `Forget: ${n.text}`} title={confirm ? 'Click again to forget' : 'Forget'}>
+        {busy ? <Spinner size={12} /> : <Trash2 size={13} />}
+      </button>
+    </li>
+  )
+}
+
+/** What every agent the visitor talks to here keeps in mind about them: what
+ *  an agent remembered, and what they add themselves. */
+function Memory() {
+  const notes = useStore((s) => s.notes)
+  const max = useStore((s) => s.notesMax)
+  const [value, setValue] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [confirmAll, setConfirmAll] = useState(false)
+  useEffect(() => { void loadNotes() }, [])
+  const full = !!notes && notes.length >= max
+  const add = async () => {
+    const clean = value.trim()
+    if (!clean) return
+    setBusy(true)
+    try {
+      await rememberNote(clean)
+      setValue('')
+    } catch (e) {
+      flash((e as Error).message || 'Couldn’t add that.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  const clearAll = async () => {
+    if (!confirmAll) { setConfirmAll(true); setTimeout(() => setConfirmAll(false), 3000); return }
+    setConfirmAll(false)
+    try {
+      await forgetAllNotes()
+      flash('Your agents forgot all of it.')
+    } catch (e) {
+      flash((e as Error).message || 'Couldn’t do that.')
+    }
+  }
+  return (
+    <Section
+      title="Memory"
+      action={notes && notes.length > 0
+        ? <span className="text-[11px] tabular-nums text-pub-faint">{notes.length} of {max}</span>
+        : undefined}
+    >
+      <p className="mb-2.5 text-[12px] leading-snug text-pub-soft">
+        What your agents here keep in mind about you. Every agent you talk to on this site reads it.
+      </p>
+      {!notes && <div className="space-y-2">{[0, 1].map((i) => <div key={i} className="pub-skeleton h-9" />)}</div>}
+      {notes && !notes.length && (
+        <div className="flex items-start gap-3 rounded-2xl bg-pub-raised px-3.5 py-3">
+          <Brain size={16} className="mt-0.5 shrink-0 text-pub-accent-text" aria-hidden="true" />
+          <p className="text-[13px] leading-snug text-pub-soft">
+            Nothing yet. Tell an agent what to remember — how you like answers, what you’re working on — or add it here.
+          </p>
+        </div>
+      )}
+      {notes && notes.length > 0 && (
+        <ul className="-mx-2 space-y-0.5">
+          {notes.map((n) => <NoteRow key={`${n.id}:${n.text}`} n={n} />)}
+        </ul>
+      )}
+      {notes && (
+        <form className="mt-2.5 flex items-center gap-1.5" onSubmit={(e) => { e.preventDefault(); void add() }}>
+          <input value={value} onChange={(e) => setValue(e.target.value)} maxLength={NOTE_MAX} disabled={full}
+            placeholder={full ? 'Memory is full — forget something first' : 'Add something to remember…'}
+            aria-label="Add something to remember"
+            className="h-9 min-w-0 flex-1 rounded-xl bg-pub-raised px-3 text-[13px] text-pub-ink outline-none ring-1 ring-pub-line placeholder:text-pub-faint focus:ring-2 focus:ring-pub-accent disabled:opacity-60" />
+          <button type="submit" disabled={busy || full || !value.trim()}
+            className="pub-icon-btn h-9 w-9 bg-pub-accent text-pub-accent-ink disabled:opacity-40" aria-label="Remember this">
+            {busy ? <Spinner size={14} /> : <Plus size={16} />}
+          </button>
+        </form>
+      )}
+      {notes && notes.length > 1 && (
+        <button type="button" onClick={() => void clearAll()}
+          className={`mt-2 rounded-full px-2 py-1 text-[11px] font-medium ${confirmAll ? 'bg-pub-danger/12 text-pub-danger' : 'text-pub-faint hover:text-pub-ink'}`}>
+          {confirmAll ? 'Click again to forget everything' : 'Forget everything'}
+        </button>
+      )}
     </Section>
   )
 }
@@ -297,7 +451,7 @@ function Appearance() {
 }
 
 export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const title = useStore((s) => s.page?.title || 'Assistant')
+  const title = useStore((s) => s.page?.title || 'Agent')
   const panel = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -326,6 +480,7 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
         <div className="divide-y divide-pub-line border-t border-pub-line">
           <AgentList onPick={onClose} />
           <Conversations onPick={onClose} />
+          <Memory />
           <Allowance />
           <Files />
           <Tables onOpen={onClose} />

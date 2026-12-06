@@ -72,7 +72,7 @@ function BrowserRow({ b, onGone }: { b: api.VisitorBrowser; onGone: () => void }
 
 /** The menu's section: what it does, how to get it, the browsers connected. */
 export function BrowserSection() {
-  const title = useStore((s) => s.page?.title || 'the assistant')
+  const title = useStore((s) => s.page?.title || 'the agent')
   // The owner's preview shows the steps; it never asks Flight Deck.
   const [state, setState] = useState<{ browsers: api.VisitorBrowser[]; download: boolean } | null>(
     () => (api.PREVIEW ? { browsers: [], download: true } : null))
@@ -152,7 +152,7 @@ function forgetPairCode(): void {
 
 /** A browser asking to connect to this page: the visitor checks its code and approves. */
 export function BrowserConnect() {
-  const title = useStore((s) => s.page?.title || 'the assistant')
+  const title = useStore((s) => s.page?.title || 'the agent')
   const [code, setCode] = useState(() => (api.PREVIEW ? '' : readPairCode()))
   const [pair, setPair] = useState<api.BrowserPair | null>(null)
   const [busy, setBusy] = useState<'' | 'yes' | 'no'>('')

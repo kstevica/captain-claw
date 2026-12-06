@@ -145,7 +145,7 @@ def test_allowlist_is_exactly_the_contract():
         "google_mail", "google_drive", "google_calendar", "typesense", "read", "write",
         "edit", "glob", "grep", "vfs", "pdf_extract", "docx_extract", "xlsx_extract",
         "pptx_extract", "datastore", "docx", "xlsx", "pptx", "custom_tools", "ask_user", "request_secret",
-        "anonymize",
+        "anonymize", "visitor_memory",
     }
 
 
@@ -1025,6 +1025,49 @@ def test_a_visitors_tools_are_their_own_files_tables_and_questions():
     assert got < SPEAKER_TOOL_ALLOWLIST_MAX
     # Without saved/ files (docker) a visitor has what an A1 member has.
     assert speaker.allowed_tools(VISITOR_DOCKER) == SPEAKER_TOOL_ALLOWLIST
+
+
+def test_members_and_visitors_may_ask():
+    """ask_user's question (and request_secret's box) goes to the person whose
+    turn it is, through Flight Deck: the member rules let it through."""
+    for name in ("ask_user", "request_secret"):
+        assert speaker.apply_tool_rules(name, {"question": "Which year?"}, None) == (
+            {"question": "Which year?"}, None)
+
+
+def test_visitor_memory_is_a_visitors_alone():
+    args = {"action": "remember", "text": "Prefers short answers"}
+    assert "visitor_memory" in speaker.allowed_tools(VISITOR)
+    assert "visitor_memory" not in speaker.allowed_tools(VISITOR_DOCKER)
+    assert speaker.apply_tool_rules("visitor_memory", args, None)[1] == speaker.VISITOR_ONLY_MESSAGE
+    tok = speaker.bind(PRINCIPAL)  # a member of the owner's team has no visitor memory
+    try:
+        assert speaker.apply_tool_rules("visitor_memory", args, None)[1] == speaker.VISITOR_ONLY_MESSAGE
+    finally:
+        speaker.reset(tok)
+    tok = speaker.bind(VISITOR)
+    try:
+        assert speaker.apply_tool_rules("visitor_memory", args, None) == (args, None)
+        assert speaker.apply_tool_rules("visitor_memory", {"action": "wipe"}, None)[1] == speaker.NOT_ALLOWED_MESSAGE
+    finally:
+        speaker.reset(tok)
+
+
+async def test_visitor_memory_is_listed_and_runs_on_a_visitors_turn_only(monkeypatch):
+    from captain_claw.tools import visitor_memory as vmt
+
+    reg = ToolRegistry()
+    reg.register(vmt.VisitorMemoryTool(), metadata={"requires_visitor": True})
+    assert "visitor_memory" not in reg.list_tools()
+    for p in (PRINCIPAL, VISITOR):
+        tok = speaker.bind(p)
+        try:
+            assert ("visitor_memory" in reg.list_tools()) is (p is VISITOR)
+        finally:
+            speaker.reset(tok)
+    monkeypatch.setattr(vmt, "_fd_base", lambda: "http://fd.test")
+    result = await vmt.VisitorMemoryTool().execute(action="list")
+    assert result.success is False and result.error == vmt.NOT_A_VISITOR
 
 
 @pytest.mark.parametrize("signal", ["contextvar", "agent"])

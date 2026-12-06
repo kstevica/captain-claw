@@ -476,6 +476,7 @@ async def _run(run: bc._ClipRun, visitor: Visitor, content: str) -> None:
     """The message on the visitor's conversation, its progress and answer
     collected into *run* until its turn ends."""
     from captain_claw.flight_deck import agent_sharing_routes as member_routes
+    from captain_claw.flight_deck import visitor_memory
     from captain_claw.flight_deck.glasses_bridge import _ANSWER_LABELS
     from captain_claw.flight_deck.public_agent_routes import guest_profile
 
@@ -489,6 +490,7 @@ async def _run(run: bc._ClipRun, visitor: Visitor, content: str) -> None:
     conn.speaker_name = pa.guest_display_name(visitor.guest)
     conn.profile = guest_profile(conn.speaker_name)
     sub, cid, ref, slug = str(visitor.guest["id"]), str(visitor.code["id"]), visitor.ref, visitor.slug
+    conn.notes = await visitor_memory.prompt_block(db, sub)  # what they keep, as their page's turns get it
 
     async def recheck() -> tuple[int, str] | None:
         try:

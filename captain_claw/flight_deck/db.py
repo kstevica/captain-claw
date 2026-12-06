@@ -882,6 +882,22 @@ class FlightDeckDB:
             );
             CREATE INDEX IF NOT EXISTS idx_public_browsers_guest
                 ON public_browsers(guest_id);
+            -- A visitor's memory (visitor_memory.py): short notes every agent
+            -- their code opens reads, that those agents add to and the visitor
+            -- sees and edits on the page. Gone with the guest.
+            CREATE TABLE IF NOT EXISTS public_visitor_notes (
+                id          TEXT PRIMARY KEY,
+                guest_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                text        TEXT NOT NULL,
+                -- 'visitor': they wrote it; 'agent': an agent remembered it.
+                source      TEXT NOT NULL DEFAULT 'visitor',
+                agent_ref   TEXT NOT NULL DEFAULT '',
+                agent_title TEXT NOT NULL DEFAULT '',
+                created_at  TEXT NOT NULL,
+                updated_at  TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_public_visitor_notes_guest
+                ON public_visitor_notes(guest_id, created_at);
 
             -- Public file links (public_file_shares.py): one agent file,
             -- snapshotted into <data dir>/public_shares/<token>, readable by
@@ -1406,6 +1422,9 @@ class FlightDeckDB:
             ("public_agents", "listed", "INTEGER NOT NULL DEFAULT 1"),
             ("public_agents", "line_limit", "INTEGER NOT NULL DEFAULT 0"),
             ("public_codes", "origin", "TEXT NOT NULL DEFAULT 'owner'"),
+            # The visitor added this agent themself (join_public_code_agent):
+            # it counts toward the agent's door for new visitors.
+            ("public_code_agents", "joined", "INTEGER NOT NULL DEFAULT 0"),
         ]:
             try:
                 await self._db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
@@ -4904,17 +4923,10 @@ class FlightDeckDB:
             for ref in refs:
                 if not self._agent_public(conn, ref, owner_id):
                     raise LookupError(ref)
-                have = conn.execute(
-                    "SELECT COUNT(*) FROM public_code_agents a JOIN public_codes c ON c.id = a.code_id"
-                    " WHERE a.agent_ref = ? AND c.origin = ?", (ref, origin)).fetchone()[0]
-                if int(have) + len(codes) > max_codes:
+                if self._door_count(conn, ref, origin) + len(codes) > max_codes:
                     raise OverflowError(max_codes)
-            if day_cap > 0:
-                today = conn.execute(
-                    "SELECT COUNT(*) FROM public_codes WHERE agent_ref = ? AND origin = ?"
-                    " AND created_at >= ?", (agent_ref, origin, day_start)).fetchone()[0]
-                if int(today) + len(codes) > day_cap:
-                    raise PublicDoorFull(agent_ref)
+            if day_cap > 0 and self._door_count(conn, agent_ref, origin, day_start) + len(codes) > day_cap:
+                raise PublicDoorFull(agent_ref)
             out = []
             for item in codes:
                 code_id, uid = _uuid(), _uuid()
@@ -4952,6 +4964,68 @@ class FlightDeckDB:
                     "INSERT OR IGNORE INTO agent_share_history (agent_ref, owner_id, first_shared_at)"
                     " VALUES (?, ?, ?)", (ref, owner_id, now))
             return out
+
+        return await self._transaction(write)
+
+    @staticmethod
+    def _door_count(conn, agent_ref: str, origin: str, since: str = "") -> int:
+        """The codes of ``origin`` that open ``agent_ref``; with ``since``, those
+        made there since then. A visitor who joined the agent themself counts as
+        a new visitor there (``auto``, from when they joined) whatever their
+        code's origin, and never as one of the owner's."""
+        args: list = [agent_ref]
+        if origin == "auto":
+            if since:
+                where = ("((c.origin = 'auto' AND c.agent_ref = a.agent_ref AND c.created_at >= ?)"
+                         " OR (a.joined = 1 AND a.added_at >= ?))")
+                args += [since, since]
+            else:
+                where = "(c.origin = 'auto' OR a.joined = 1)"
+        else:
+            where = "c.origin = ? AND a.joined = 0"
+            args.append(origin)
+            if since:
+                where += " AND c.agent_ref = a.agent_ref AND c.created_at >= ?"
+                args.append(since)
+        return int(conn.execute(
+            "SELECT COUNT(*) FROM public_code_agents a JOIN public_codes c ON c.id = a.code_id"
+            f" WHERE a.agent_ref = ? AND {where}", args).fetchone()[0])
+
+    async def join_public_code_agent(self, code_id: str, guest_id: str, owner_id: str,
+                                     agent_ref: str, *, max_codes: int, day_cap: int = 0,
+                                     day_start: str = "") -> bool:
+        """A visitor adds another of their code's owner's public agents to their
+        code (its member row with it), as a new visitor there: refused past
+        ``max_codes`` new visitors on the agent (OverflowError) or ``day_cap``
+        of them since ``day_start`` (PublicDoorFull), and (LookupError) unless
+        the code is theirs, active and the owner's, and the agent public.
+        False when the code already opens it."""
+        now = _utcnow()
+
+        def write(conn) -> bool:
+            row = conn.execute(
+                "SELECT status FROM public_codes WHERE id = ? AND user_id = ? AND owner_id = ?",
+                (code_id, guest_id, owner_id)).fetchone()
+            if row is None or str(row[0]) != "active" or not self._agent_public(conn, agent_ref, owner_id):
+                raise LookupError(agent_ref)
+            if conn.execute("SELECT 1 FROM public_code_agents WHERE code_id = ? AND agent_ref = ?",
+                            (code_id, agent_ref)).fetchone() is not None:
+                return False
+            if self._door_count(conn, agent_ref, "auto") + 1 > max_codes:
+                raise OverflowError(max_codes)
+            if day_cap > 0 and self._door_count(conn, agent_ref, "auto", day_start) + 1 > day_cap:
+                raise PublicDoorFull(agent_ref)
+            conn.execute(
+                "INSERT INTO public_code_agents (code_id, agent_ref, added_at, joined) VALUES (?, ?, ?, 1)",
+                (code_id, agent_ref, now))
+            conn.execute(
+                "INSERT OR IGNORE INTO resource_shares (id, resource_type, resource_id, owner_id,"
+                " grantee_id, permission, created_at, via_public) VALUES (?, 'agent', ?, ?, ?, 'view', ?, 1)",
+                (_uuid(), agent_ref, owner_id, guest_id, now))
+            conn.execute(
+                "INSERT OR IGNORE INTO agent_share_history (agent_ref, owner_id, first_shared_at)"
+                " VALUES (?, ?, ?)", (agent_ref, owner_id, now))
+            return True
 
         return await self._transaction(write)
 
@@ -5132,6 +5206,68 @@ class FlightDeckDB:
             return uid
 
         return await self._transaction(write)
+
+    # ── A visitor's memory (visitor_memory.py) ───────────────────────────
+
+    _NOTE_COLS = "id, text, source, agent_ref, agent_title, created_at, updated_at"
+
+    async def list_visitor_notes(self, guest_id: str) -> list[dict]:
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            f"SELECT {self._NOTE_COLS} FROM public_visitor_notes WHERE guest_id = ?"
+            " ORDER BY created_at, rowid", (guest_id,))
+        return [dict(r) for r in rows]
+
+    async def add_visitor_note(self, guest_id: str, text: str, *, source: str, max_notes: int,
+                               agent_ref: str = "", agent_title: str = "") -> tuple[dict, bool]:
+        """``(note, added)``: a new note, or the one that already says the same
+        (case and spacing aside; added False). OverflowError at ``max_notes``."""
+        now = _utcnow()
+        key = " ".join(text.split()).casefold()
+
+        def write(conn) -> tuple[dict, bool]:
+            for r in conn.execute(f"SELECT {self._NOTE_COLS} FROM public_visitor_notes WHERE guest_id = ?",
+                                  (guest_id,)).fetchall():
+                if " ".join(str(r[1]).split()).casefold() == key:
+                    return dict(zip(self._NOTE_COLS.split(", "), r, strict=True)), False
+            have = conn.execute("SELECT COUNT(*) FROM public_visitor_notes WHERE guest_id = ?",
+                                (guest_id,)).fetchone()[0]
+            if int(have) >= max_notes:
+                raise OverflowError(max_notes)
+            nid = _uuid()
+            conn.execute(
+                "INSERT INTO public_visitor_notes (id, guest_id, text, source, agent_ref, agent_title,"
+                " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (nid, guest_id, text, source, agent_ref, agent_title, now, now))
+            return {"id": nid, "text": text, "source": source, "agent_ref": agent_ref,
+                    "agent_title": agent_title, "created_at": now, "updated_at": now}, True
+
+        return await self._transaction(write)
+
+    async def update_visitor_note(self, note_id: str, guest_id: str, text: str, *, source: str,
+                                  agent_ref: str = "", agent_title: str = "") -> bool:
+        """New words for one of the guest's notes, now theirs or the agent's
+        that changed it."""
+        assert self._db is not None
+        cur = await self._db.execute(
+            "UPDATE public_visitor_notes SET text = ?, source = ?, agent_ref = ?, agent_title = ?,"
+            " updated_at = ? WHERE id = ? AND guest_id = ?",
+            (text, source, agent_ref, agent_title, _utcnow(), note_id, guest_id))
+        await self._db.commit()
+        return (cur.rowcount or 0) > 0
+
+    async def delete_visitor_note(self, note_id: str, guest_id: str) -> bool:
+        assert self._db is not None
+        cur = await self._db.execute(
+            "DELETE FROM public_visitor_notes WHERE id = ? AND guest_id = ?", (note_id, guest_id))
+        await self._db.commit()
+        return (cur.rowcount or 0) > 0
+
+    async def clear_visitor_notes(self, guest_id: str) -> int:
+        assert self._db is not None
+        cur = await self._db.execute("DELETE FROM public_visitor_notes WHERE guest_id = ?", (guest_id,))
+        await self._db.commit()
+        return int(cur.rowcount or 0)
 
     # ── A visitor's connected browsers (visitor_browsers.py) ─────────────
 

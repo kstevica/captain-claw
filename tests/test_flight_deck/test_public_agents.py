@@ -1466,12 +1466,16 @@ class TestSignInList:
         monkeypatch.setattr(par, "LISTING_TTL_S", 0.0)
         async with _client() as c:
             assert await self._listed(c) == []
-            st = await _publish(c, settings={"title": "Ask Ana", "tagline": "Bridges",
-                                             "accent": "#0d9488"})
+            st = await _publish(c, settings={
+                "title": "Ask Ana", "tagline": "Bridges", "accent": "#0d9488",
+                "welcome": "# Hello\n\nI'm **Ana**. Ask me about [bridges](https://x.example).\n\nMore.",
+                "starters": ["One?", "Two?", "Three?", "Four?"]})
             assert st["public"]["listed"] is True
             assert await self._listed(c) == [{
                 "slug": SLUG, "path": f"/a/{SLUG}", "title": "Ask Ana", "tagline": "Bridges",
-                "accent": "#0d9488", "status": "open", "auto": False}]
+                "accent": "#0d9488", "status": "open", "auto": False,
+                "greeting": "I'm Ana. Ask me about bridges.",
+                "starters": ["One?", "Two?", "Three?"]}]
             r = await c.get("/fd/public/agents")
             for secret in (HELPER_TOK, REF, ADMIN, "24987"):
                 assert secret not in r.text
@@ -1487,6 +1491,20 @@ class TestSignInList:
             await _set(c, paused=False)
             await _set(c, on=False)
             assert await self._listed(c) == []
+
+    @pytest.mark.parametrize(("welcome", "want"), [
+        ("", ""),
+        ("Hi, I'm *Ana* — ask me `anything`.", "Hi, I'm Ana — ask me anything."),
+        ("# Welcome\nHi there", "Hi there"),
+        ("# Just a title", "Just a title"),
+        ("> Quoted\n\nNext", "Quoted"),
+    ])
+    def test_greeting_is_one_plain_line(self, welcome, want):
+        assert pa.greeting_of(welcome) == want
+
+    def test_a_long_greeting_is_cut_at_a_word(self):
+        got = pa.greeting_of("word " * 100)
+        assert len(got) <= pa.GREETING_MAX and got.endswith("word…")
 
     async def test_empty_when_off(self, pdeck, monkeypatch):
         async with _client() as c:

@@ -3135,6 +3135,11 @@ class AgentContextMixin:
             # Flight Deck; the agent gets a reference its browser types in.
             from captain_claw.tools.request_secret import RequestSecretTool
             self.tools.register(RequestSecretTool(), metadata={"requires_flight_deck": True})
+            # A public page's visitor's notes, kept across the owner's agents
+            # they talk to. Shown on a visitor's turn only (requires_visitor).
+            from captain_claw.tools.visitor_memory import VisitorMemoryTool
+            self.tools.register(VisitorMemoryTool(),
+                                metadata={"requires_flight_deck": True, "requires_visitor": True})
             # Colleagues — the owner's other agents, and handing them work on
             # the Taskboard. Under Flight Deck on the owner's own turns only,
             # the Line's gate (requires_line).
@@ -4154,6 +4159,10 @@ class AgentContextMixin:
                     f"{_member_block}\n\n{_mode_note}" if _member_block
                     else _mode_note
                 )
+                # A public page's visitor's notes (Flight Deck's fd_speaker_notes).
+                _notes = str(getattr(self, "_speaker_notes", "") or "").strip()
+                if _notes:
+                    _member_block = f"{_member_block}\n\n{_notes}"
                 base_prompt = insert_tenant_block(base_prompt, _member_block)
                 if _shared:
                     base_prompt = insert_tenant_block(base_prompt, _shared)

@@ -546,6 +546,7 @@ async def _group_agent(server: WebServer, chat_id: str) -> Any:
     agent._speaker_scoped = True
     agent._speaker_principal = speaker.group_principal(chat_id, group.get("title") or "")
     agent._speaker_profile = ("", "")
+    agent._speaker_notes = ""
     agent._public_scoped = True              # no shared context packs, no topic recall
     agent._suppress_memory_context = True    # no insights, intuitions or memory in its prompt
     agent._user_id = None

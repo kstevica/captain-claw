@@ -2,7 +2,9 @@
 // width on a phone), the reply as it's written, and the composer.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { AlertCircle, ArrowDown, ArrowUpRight, Check, ChevronDown, Clock, Copy, Menu, SquarePen, Upload, Users } from 'lucide-react'
+import {
+  AlertCircle, ArrowDown, ArrowUpRight, Brain, Check, ChevronDown, Clock, Copy, Menu, SquarePen, Upload, Users, X,
+} from 'lucide-react'
 import { AgentMenu } from './Agents'
 import { PREVIEW } from './api'
 import { useAskPoll } from './askActions'
@@ -13,7 +15,7 @@ import { Drawer } from './Drawer'
 import { FileChip } from './files'
 import { PublicMarkdown } from './Markdown'
 import { fullest, level, spentLine } from './quota'
-import { newChat, otherAgents, placeText, send, useStore, type LineSpot, type Msg } from './store'
+import { canSwitch, dismissRemembered, newChat, placeText, send, undoRemembered, useStore, type LineSpot, type Msg } from './store'
 import { fileHref, fileLinks, type SentFile } from './text'
 import { Avatar, PrivacyLine } from './ui'
 
@@ -77,8 +79,8 @@ function NewChatButton() {
 }
 
 function Header({ onMenu }: { onMenu: () => void }) {
-  const title = useStore((s) => s.page?.title || 'Assistant')
-  const many = useStore((s) => otherAgents(s.me).length > 0)
+  const title = useStore((s) => s.page?.title || 'Agent')
+  const many = useStore((s) => canSwitch(s.me))
   const [switcher, setSwitcher] = useState(false)
   const closeSwitcher = useCallback(() => setSwitcher(false), [])
   const status = useStatusLine()
@@ -102,7 +104,7 @@ function Header({ onMenu }: { onMenu: () => void }) {
       <div className="relative mx-auto flex h-[60px] max-w-3xl items-center gap-3 px-3 sm:px-5">
         {many ? (
           <button type="button" data-agent-menu-toggle onClick={() => setSwitcher((v) => !v)}
-            aria-haspopup="menu" aria-expanded={switcher} title="Switch assistant"
+            aria-haspopup="menu" aria-expanded={switcher} title="Switch agent"
             className="-ml-2 mr-auto flex min-w-0 items-center gap-3 rounded-2xl py-1.5 pr-3 pl-2 transition hover:bg-pub-hover">
             {who}
           </button>
@@ -192,6 +194,37 @@ function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
   return <ErrorCard m={m} anim={anim} />
 }
 
+/** An agent just remembered something about the visitor (their memory, which
+ *  every agent they talk to here reads): a moment's note, with Undo. */
+function RememberedNote({ onOpen }: { onOpen: () => void }) {
+  const r = useStore((s) => s.remembered)
+  if (!r) return null
+  const text = r.text.length > 90 ? `${r.text.slice(0, 87)}…` : r.text
+  return (
+    <div className="pub-rise mb-2 flex items-center gap-2.5 rounded-2xl bg-pub-surface py-2 pr-1.5 pl-3 text-[13px] shadow-sm ring-1 ring-pub-line" role="status" aria-live="polite">
+      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-pub-accent-soft text-pub-accent-text" aria-hidden="true">
+        <Brain size={15} />
+      </span>
+      <button type="button" onClick={onOpen} className="min-w-0 flex-1 text-left" title="See everything your agents keep in mind">
+        <span className="block truncate text-pub-ink">
+          <span className="font-semibold">{r.kind === 'added' ? `${r.by} remembered` : `${r.by} updated`}</span>
+          <span className="text-pub-soft"> · {text}</span>
+        </span>
+      </button>
+      {r.kind === 'added' && (
+        <button type="button" onClick={() => void undoRemembered()}
+          className="shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold text-pub-accent-text hover:bg-pub-accent-soft">
+          Undo
+        </button>
+      )}
+      <button type="button" onClick={dismissRemembered}
+        className="pub-icon-btn h-7 w-7 shrink-0 text-pub-faint hover:bg-pub-hover hover:text-pub-ink" aria-label="Dismiss">
+        <X size={14} />
+      </button>
+    </div>
+  )
+}
+
 function ErrorCard({ m, anim }: { m: Msg; anim: string }) {
   const quota = useStore((s) => s.quota)
   const isQuota = m.kind === 'quota'
@@ -274,7 +307,7 @@ function NextSteps() {
 function Empty() {
   const page = useStore((s) => s.page)
   const name = useStore((s) => s.me?.name || '')
-  const title = page?.title || 'Assistant'
+  const title = page?.title || 'Agent'
   const starters = (page?.starters || []).filter(Boolean).slice(0, 4)
   return (
     <div className="flex min-h-full flex-col items-center justify-center py-10 text-center">
@@ -304,7 +337,7 @@ function Empty() {
 }
 
 function Waking() {
-  const title = useStore((s) => s.page?.title || 'Assistant')
+  const title = useStore((s) => s.page?.title || 'Agent')
   return (
     <div className="flex min-h-full flex-col items-center justify-center py-10 text-center" role="status">
       <Avatar name={title} size={64} className="pub-breathe" />
@@ -334,7 +367,7 @@ export function Chat() {
   const waking = useStore((s) => s.waking)
   const replaying = useStore((s) => s.replaying)
   const filesOn = useStore((s) => !!s.page?.files)
-  const title = useStore((s) => s.page?.title || 'Assistant')
+  const title = useStore((s) => s.page?.title || 'Agent')
   const [menu, setMenu] = useState(false)
   const [dragging, setDragging] = useState(false)
   // The agent's questions and approval cards, docked above the message box.
@@ -443,6 +476,7 @@ export function Chat() {
       </div>
 
       <div className="mx-auto w-full max-w-3xl shrink-0 px-3 pb-[max(.75rem,env(safe-area-inset-bottom))] sm:px-6">
+        <RememberedNote onOpen={() => setMenu(true)} />
         <AskDock />
         <Composer />
         <PrivacyLine className="mt-2 mb-0.5" />

@@ -101,7 +101,8 @@ assert {p for _, p in ALL_ROUTES} | {"/fd/context-packs/agent/vfs",
                                      "/fd/asks/agent/cancel", "/fd/asks/agent/secret",
                                      "/fd/approvals/agent", "/fd/approvals/agent/follow",
                                      "/fd/approvals/agent/cancel",
-                                     "/fd/mcp/agent/calls"} == sg.GRANT_AWARE_PATHS
+                                     "/fd/mcp/agent/calls",
+                                     "/fd/visitor-memory/agent"} == sg.GRANT_AWARE_PATHS
 BODIES = {
     "/fd/google/gmail/send": {"to": "Bob <bob@x.co>", "subject": "Hello", "body": "Hi Bob"},
     "/fd/deep-memory/agent/search": {"query": "q"},

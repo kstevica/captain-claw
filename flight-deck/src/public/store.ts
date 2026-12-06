@@ -5,7 +5,7 @@
 // the agent's own frames, relayed — welcome, replay_batch/replay_done,
 // chat_message, status (… turn_end), thinking, narration, monitor,
 // response_stream, next_steps, command_result, error — plus Flight Deck's
-// fd_quota, fd_line, fd_pong, fd_auth_ok and fd_close. A visitor sends chat,
+// fd_quota, fd_line, fd_memory, fd_pong, fd_auth_ok and fd_close. A visitor sends chat,
 // cancel, fd_ping and fd_auth (a renewed guest token) only.
 //
 // fd_line: when many visitors (of every public agent on the deck) are talking
@@ -14,12 +14,16 @@
 // left after Stop. A socket
 // that comes back within a minute gets its place back ({back: true, text}).
 //
+// fd_memory: the visitor's notes changed (visitor memory: what every agent
+// their code opens keeps in mind about them) — the whole list, and what
+// changed when an agent remembered, updated or forgot one.
+//
 // Three conversations (lanes A, B, C), one socket at a time: switching lanes
 // reconnects and the agent replays that lane's conversation.
 
 import { create } from 'zustand'
 import * as api from './api'
-import type { AgentChoice, FileList, Me, PageView, Quota, Session } from './api'
+import type { AgentChoice, FileList, JoinableAgent, Me, PageView, Quota, Session, VisitorNote } from './api'
 import {
   activityLine, attachmentLines, cleanDraft, cleanReply, isBackgroundStatus, isIdleStatus,
   madeByTool, mergeFiles, savedRel, splitSent, toMs, uploadName, type SentFile,
@@ -60,6 +64,10 @@ export interface Returned { text: string; at: number }
 
 export interface LaneInfo { preview: string; at: number }
 
+/** An agent just remembered (or changed) something about the visitor: shown
+ *  under the conversation for a moment, with Undo. */
+export interface Remembered { id: string; text: string; by: string; kind: 'added' | 'updated' }
+
 interface State {
   page: PageView | null
   phase: Phase
@@ -93,6 +101,10 @@ interface State {
   /** The code the page just made for a new visitor: shown once, on the
    *  name step, so they can keep it. */
   newCode: string
+  /** The visitor's memory (null until loaded) and how many notes it holds. */
+  notes: VisitorNote[] | null
+  notesMax: number
+  remembered: Remembered | null
 }
 
 export const useStore = create<State>(() => ({
@@ -119,6 +131,9 @@ export const useStore = create<State>(() => ({
   tables: null,
   leaving: '',
   newCode: '',
+  notes: null,
+  notesMax: 30,
+  remembered: null,
 }))
 
 const get = useStore.getState
@@ -217,7 +232,7 @@ function toGate(notice = ''): void {
   token = ''
   if (renewTimer) clearTimeout(renewTimer)
   set({ phase: 'gate', gateNotice: notice, blocked: null, messages: [], draft: '', busy: false,
-    activity: '', me: null, quota: null, files: null, tables: null, newCode: '' })
+    activity: '', me: null, quota: null, files: null, tables: null, newCode: '', notes: null, remembered: null })
 }
 
 // ── Boot ──
@@ -250,6 +265,32 @@ export async function boot(): Promise<void> {
     if (err.status === 401 || err.code === 'signed_out') return toGate()
     onRefused(err)
   }
+}
+
+// A question from a link (#ask=…, a starter on the deck's sign-in page):
+// put in the message box once the chat opens, never sent by itself. Read
+// before anything else touches the address.
+const ASK_HASH = /(?:^#|&)ask=([^&]*)/
+const ASK_MAX = 2000
+let askText = readAsk()
+
+function readAsk(): string {
+  const m = window.location.hash.match(ASK_HASH)
+  if (!m) return ''
+  const rest = window.location.hash.replace(ASK_HASH, '').replace(/^#&?/, '')
+  history.replaceState(null, '', window.location.pathname + window.location.search + (rest ? `#${rest}` : ''))
+  let text = m[1]
+  try { text = decodeURIComponent(text.replace(/\+/g, ' ')) } catch { /* as it came */ }
+  return text.trim().slice(0, ASK_MAX)
+}
+
+/** The link's question, for the message box (once: see clearAsk). */
+export function peekAsk(): string {
+  return askText
+}
+
+export function clearAsk(): void {
+  askText = ''
 }
 
 function readLinkCode(): string {
@@ -303,6 +344,16 @@ export function otherAgents(me: Me | null = get().me): AgentChoice[] {
   return (me?.agents || []).filter((a) => !a.current)
 }
 
+/** More of the owner's agents the visitor can add (anyone may open them). */
+export function moreAgents(me: Me | null = get().me): JoinableAgent[] {
+  return me?.more || []
+}
+
+/** Another agent to go to: the header's switcher is worth showing. */
+export function canSwitch(me: Me | null = get().me): boolean {
+  return otherAgents(me).length > 0 || moreAgents(me).length > 0
+}
+
 /** In: the name first (once per code), then — just after a code, when it
  *  opens more than one agent — a choice of agent, then a short welcome. A
  *  visitor coming back on a remembered device goes straight to the chat. */
@@ -331,17 +382,20 @@ export async function saveName(name: string): Promise<void> {
   else welcome(1300)
 }
 
-/** The picker: this page's agent, or another one the code opens (its page,
- *  signed in from the cookie Flight Deck sets for it). */
+/** The picker: this page's agent, another one the code opens, or one more of
+ *  the owner's that anyone may open (added to the code first). Its page signs
+ *  them in from the cookie Flight Deck sets for it. */
 export async function chooseAgent(slug: string): Promise<void> {
   if (slug === api.SLUG) {
     if (get().phase === 'pick') welcome(1100)
     return
   }
-  const target = (get().me?.agents || []).find((a) => a.slug === slug)
-  set({ leaving: target?.title || 'the assistant' })
+  const mine = otherAgents().find((a) => a.slug === slug)
+  const more = mine ? undefined : moreAgents().find((a) => a.slug === slug)
+  set({ leaving: (mine || more)?.title || 'the agent' })
   try {
-    const { path } = await api.switchAgent(await freshToken(), slug)
+    const go = mine || !more ? api.switchAgent : api.joinAgent
+    const { path } = await go(await freshToken(), slug)
     closeSocket()
     window.location.assign(path)
   } catch (e) {
@@ -694,6 +748,7 @@ function onFrame(d: Data): void {
       if (q && typeof q === 'object') set({ quota: q })
       return
     }
+    case 'fd_memory': return onMemory(d)
     case 'error': return onError(d)
     case 'session_info': return onSessionInfo(d)
     default:
@@ -941,6 +996,80 @@ export async function loadTables(): Promise<void> {
     const err = e as api.ApiError
     if (err.status === 401) { await renew(); return }
     set({ tables: [] })
+  }
+}
+
+// ── The visitor's memory ──
+
+let rememberedTimer: ReturnType<typeof setTimeout> | null = null
+
+function cleanNotes(raw: unknown): VisitorNote[] {
+  if (!Array.isArray(raw)) return []
+  return raw.filter((n): n is VisitorNote => !!n && typeof n === 'object'
+    && typeof (n as VisitorNote).id === 'string' && typeof (n as VisitorNote).text === 'string')
+}
+
+function adoptNotes(list: api.NoteList): void {
+  set({ notes: cleanNotes(list.notes), notesMax: Number(list.max) || get().notesMax })
+}
+
+function onMemory(d: Data): void {
+  set({ notes: cleanNotes(d.notes) })
+  const c = d.change as Data | undefined
+  if (!c || typeof c !== 'object') return
+  const kind = str(c.kind)
+  const text = str(c.text)
+  const by = str(c.by) || 'The agent'
+  if (kind === 'added' || kind === 'updated') {
+    if (rememberedTimer) clearTimeout(rememberedTimer)
+    set({ remembered: { id: str(c.id), text, by, kind } })
+    rememberedTimer = setTimeout(() => set({ remembered: null }), 9000)
+  } else if (kind === 'forgot') {
+    flash(`${by} forgot “${text.length > 60 ? `${text.slice(0, 57)}…` : text}”`)
+  }
+}
+
+export function dismissRemembered(): void {
+  if (rememberedTimer) clearTimeout(rememberedTimer)
+  set({ remembered: null })
+}
+
+async function withNotes(run: (t: string) => Promise<api.NoteList>): Promise<void> {
+  try {
+    adoptNotes(await run(await freshToken()))
+  } catch (e) {
+    const err = e as api.ApiError
+    if (err.status === 401 && await renew()) {
+      adoptNotes(await run(token))
+      return
+    }
+    throw err
+  }
+}
+
+export async function loadNotes(): Promise<void> {
+  try {
+    await withNotes(api.listNotes)
+  } catch {
+    if (get().notes === null) set({ notes: [] })
+  }
+}
+
+export const rememberNote = (text: string) => withNotes((t) => api.addNote(t, text))
+export const editNote = (id: string, text: string) => withNotes((t) => api.updateNote(t, id, text))
+export const forgetNote = (id: string) => withNotes((t) => api.deleteNote(t, id))
+export const forgetAllNotes = () => withNotes(api.clearNotes)
+
+/** Undo what an agent just remembered: the note goes. */
+export async function undoRemembered(): Promise<void> {
+  const r = get().remembered
+  dismissRemembered()
+  if (!r?.id) return
+  try {
+    await forgetNote(r.id)
+    flash('Forgotten.')
+  } catch (e) {
+    flash((e as api.ApiError).message || 'Couldn’t undo that.')
   }
 }
 

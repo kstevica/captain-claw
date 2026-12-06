@@ -51,6 +51,8 @@ _TOOL_RISK: dict[str, str] = {
     "personality": "write", "facts": "write", "intentions": "write", "project_memory": "write",
     "vfs": "write", "docx": "write", "xlsx": "write", "pptx": "write", "topics": "write", "image_gen": "write", "visualize": "write",
     "image_manipulation": "write", "anonymize": "write",
+    # a public page's visitor's notes, which they see and edit on the page
+    "visitor_memory": "write",
     "synthesize_flow": "write", "pocket_tts": "write", "clipboard": "write",
     "reasoning_effort": "write",
     "drive_level": "write",

@@ -116,6 +116,7 @@ class FakeAgent:
     def __init__(self, web_auth: str):
         self.web_auth = web_auth
         self.mode = "ack"   # ack | noack | early | silent | close4429 | close4401
+        self.extra_welcome: dict = {}  # more welcome fields (what a newer agent says it takes)
         self.requests: list[dict] = []
         self.frames: list[tuple[int, dict]] = []
         self.conns: list = []
@@ -165,6 +166,7 @@ class FakeAgent:
                                "owner_name": payload["owner_name"], "lane": payload["lane"]}}
         if self.mode != "noack":
             welcome["speaker_ack"] = hashlib.sha256(header.encode("ascii")).hexdigest()[:16]
+        welcome.update(self.extra_welcome)
         await ws.send(json.dumps(welcome))
         with self._cv:
             idx = len(self.conns)
