@@ -2859,6 +2859,17 @@ class FlightDeckDB:
         await self._db.commit()
         return await self.get_daily_usage(user_id, day)
 
+    async def give_back_daily_message(self, user_id: str, day: str) -> None:
+        """Uncount one of *user_id*'s messages on *day* (a public agent's
+        visitor left the line before it reached the agent). Never below 0."""
+        assert self._db is not None
+        await self._db.execute(
+            "UPDATE daily_usage SET messages = messages - 1, updated_at = ?"
+            " WHERE user_id = ? AND day = ? AND messages > 0",
+            (_utcnow(), user_id, day),
+        )
+        await self._db.commit()
+
     async def get_daily_usage(self, user_id: str, day: str) -> dict:
         """*user_id*'s counters for *day* (zeros when nothing was spent)."""
         assert self._db is not None

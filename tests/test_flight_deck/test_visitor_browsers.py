@@ -12,7 +12,8 @@ Pinned here:
 * the visitor lists and removes their browsers on the page;
 * a page sent goes into the visitor's own conversation through the member
   relay: their files, a public per-turn grant, the message counted for them,
-  the run ending on this turn's end only; Stop sends ``cancel``.
+  the run ending on this turn's end only; Stop sends ``cancel``; it waits in
+  the visitors' line like a typed message, keeping its own place.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ import pytest
 
 from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck import browser_clip as bc
+from captain_claw.flight_deck import public_line as pl
 from captain_claw.flight_deck import shared_workspace as sw
 from captain_claw.flight_deck import speaker_grants as sg
 from captain_claw.flight_deck import usage_quota
@@ -38,6 +40,7 @@ from test_flight_deck.test_public_agents import (  # noqa: F401 — fixtures
     _guest_id,
     _guest_token,
     _make_code,
+    _open_visitor,
     _publish,
     _set,
     _visitor_token,
@@ -53,6 +56,7 @@ def _fresh_state():
     bc._pairs.clear()
     bc._runs.clear()
     vb._sent.clear()
+    pl.reset()
     yield
     for run in list(bc._runs.values()):
         if run.aio is not None:
@@ -60,6 +64,7 @@ def _fresh_state():
     bc._pairs.clear()
     bc._runs.clear()
     vb._sent.clear()
+    pl.reset()
 
 
 # ── Unit ──────────────────────────────────────────────────────────────────
@@ -360,3 +365,40 @@ class TestSend:
         assert pws.agent.wait_frames(3)[2] == {"type": "cancel"}
         pws.agent.push(0, {"type": "status", "status": "ready", "turn_end": chat["_fd_turn"]})
         assert _run(pws, token, clip_id)["status"] == "stopped"
+
+    def test_it_waits_in_the_line_with_its_own_place(self, pws, monkeypatch):  # noqa: F811
+        _uploads(monkeypatch)
+        r = pws.client.put(f"{HTTP_FD}/fd/public-agents/line", json={"max_running": 1}, headers=_hdr(ADMIN))
+        assert r.status_code == 200, r.text
+        ahead = _open_visitor(pws, _visitor_token(pws, _make_code(pws)))
+        guest = _visitor_token(pws)
+        token = _pair_sync(pws, guest)
+        page = None
+        try:
+            ahead[1].send_json({"type": "chat", "content": "one"})
+            _ctx, first = pws.agent.wait_frames(2)
+            browser_idx = len(pws.agent.conns)
+            r = pws.client.post(f"{HTTP_FD}/fd/clip/send", headers=_bearer(token), files={
+                "meta": (None, json.dumps({"action": "ask", "note": "What is this?", "page": {"title": "T"}}))})
+            clip_id = r.json()["clip_id"]
+            run = _run(pws, token, clip_id, until=lambda r: any("in line" in e["text"] for e in r["events"]))
+            assert any(e["text"].startswith("Next in line") for e in run["events"]), run["events"]
+            # The visitor's page opening meanwhile doesn't take the browser's place.
+            page = _open_visitor(pws, guest)
+            assert len(pws.agent.conns) == browser_idx + 2
+            pws.agent.push(0, {"type": "status", "status": "ready", "turn_end": first["_fd_turn"]})
+            with pws.agent._cv:
+                assert pws.agent._cv.wait_for(
+                    lambda: len([f for _, f in pws.agent.frames if f["type"] == "chat"]) >= 2, 5)
+                chats = [(i, f) for i, f in pws.agent.frames if f["type"] == "chat"]
+            idx, chat = chats[1]
+            assert idx == browser_idx and chat["content"].startswith("🌐")
+            pws.agent.push(idx, {"type": "chat_message", "role": "assistant", "content": "It's a page."})
+            pws.agent.push(idx, {"type": "status", "status": "ready", "turn_end": chat["_fd_turn"]})
+            run = _run(pws, token, clip_id)
+            assert run["status"] == "done" and run["result"] == "It's a page."
+            assert pl.LINE.snapshot()["running"] == 0
+        finally:
+            if page is not None:
+                page[0].__exit__(None, None, None)
+            ahead[0].__exit__(None, None, None)

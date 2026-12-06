@@ -43,6 +43,7 @@ from fastapi import HTTPException, Request
 from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck import browser_clip as bc
 from captain_claw.flight_deck import public_agents as pa
+from captain_claw.flight_deck import public_line
 from captain_claw.flight_deck import shared_workspace as sw
 from captain_claw.flight_deck.auth import get_db, hash_token
 
@@ -412,6 +413,17 @@ async def send(request: Request, visitor: Visitor) -> dict:
 # ── The visitor's turn, through the member relay ────────────────────────
 
 
+def _place_text(place: object) -> str:
+    try:
+        n = max(1, int(place))  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        n = 1
+    if n == 1:
+        return "Next in line"
+    suffix = "th" if 11 <= n % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix} in line"
+
+
 class _Turns(set):
     """``conn.outstanding`` that remembers every turn the relay started on
     this socket: a ``turn_end`` is this run's only when its id is one of them
@@ -472,6 +484,7 @@ async def _run(run: bc._ClipRun, visitor: Visitor, content: str) -> None:
     conn = member_routes._MemberConn(sock)
     turns = conn.outstanding = _Turns()
     conn.public = True
+    conn.line_pinned = True  # the visitor's lane, but never their page's place in line
     conn.jwt_exp = int(time.time() + bc.RUN_MAX_S + 120)
     conn.speaker_name = pa.guest_display_name(visitor.guest)
     conn.profile = guest_profile(conn.speaker_name)
@@ -530,6 +543,16 @@ async def _run(run: bc._ClipRun, visitor: Visitor, content: str) -> None:
                     problem = "busy"
                 else:
                     problem = bc.one_line(msg.get("message") or "The agent couldn't take it.", 300)
+                continue
+            if mt == public_line.FRAME:
+                # The deck-wide line for visitors' replies (public_line).
+                state = msg.get("state")
+                if state == "waiting":
+                    run.emit("status", f"{_place_text(msg.get('place'))} — it goes when its turn comes")
+                elif state == "started":
+                    run.emit("status", f"Sent to {visitor.title}")
+                elif state == "left" and not run.stop_asked:
+                    problem = "It left the line before its turn came — send it again."
                 continue
             if mt == "status":
                 if msg.get("turn_end"):

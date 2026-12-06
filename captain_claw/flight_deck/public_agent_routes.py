@@ -79,7 +79,7 @@ from pydantic import BaseModel
 
 from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck import agent_sharing_routes as member_routes
-from captain_claw.flight_deck import person_asks, speaker_grants, usage_quota
+from captain_claw.flight_deck import person_asks, public_line, speaker_grants, usage_quota
 from captain_claw.flight_deck import public_agents as pa
 from captain_claw.flight_deck import shared_workspace_routes as swr
 from captain_claw.flight_deck.auth import (
@@ -116,6 +116,7 @@ _WS_CLOSE = {"signed_out": 4001, "bad_code": 4001, "revoked": 4403, "expired": 4
              "gone": 4404, "paused": 4423, "off": 4503}
 OFF_DETAIL = "Public agents are off on this Flight Deck"
 ADMIN_DETAIL = "Only an admin can make an agent public"
+LINE_ADMIN_DETAIL = "Only an admin can change the visitor line"
 SHARED_DETAIL = ("This agent is shared with people on this deck. Stop sharing it with them "
                  "before you make it public.")
 SLUG_TAKEN_DETAIL = "Another public agent has that address"
@@ -187,11 +188,11 @@ def _require_on() -> None:
 # ── Owner ─────────────────────────────────────────────────────────────────
 
 
-def _require_admin(user: dict) -> None:
+def _require_admin(user: dict, detail: str = ADMIN_DETAIL) -> None:
     if not pa.public_active():
         raise HTTPException(400, OFF_DETAIL)
     if str(user.get("role") or "") != "admin":
-        raise HTTPException(403, ADMIN_DETAIL)
+        raise HTTPException(403, detail)
 
 
 async def _own_agent(user: dict, ref: str) -> sharing.AgentRecord:
@@ -666,6 +667,7 @@ async def export_codes(request: Request, ref: str = Query(...),
 async def _console_rows(db, uid: str) -> list[dict]:
     day = usage_quota.today()
     owners: dict[str, dict] = {}
+    line = public_line.LINE.snapshot()["agents"]
     out = []
     for row in await db.list_public_agents():
         if not row.get("enabled"):
@@ -699,16 +701,23 @@ async def _console_rows(db, uid: str) -> list[dict]:
             "daily_message_cap": int(row.get("daily_message_cap") or 0),
             "daily_token_cap": int(row.get("daily_token_cap") or 0),
             "created_at": row.get("created_at") or "",
+            # Its visitors' replies running now, and how many wait in the line.
+            "line": line.get(ref, {"running": 0, "waiting": 0}),
         })
     return out
+
+
+async def _console(db, uid: str) -> dict:
+    await public_line.LINE.load(db)
+    return {"agents": await _console_rows(db, uid), "day": usage_quota.today(),
+            "line": public_line.LINE.snapshot()}
 
 
 @owner_router.get("/all")
 async def list_all_public_agents(user: dict = Depends(get_current_user)) -> dict:
     """Every public agent on this deck, whoever owns it (the admin console)."""
     _require_admin(user)
-    return {"agents": await _console_rows(get_db(), str(user["id"])),
-            "day": usage_quota.today()}
+    return await _console(get_db(), str(user["id"]))
 
 
 class AdminBody(BaseModel):
@@ -752,7 +761,34 @@ async def admin_public_agent(body: AdminBody, user: dict = Depends(get_current_u
         await agent_share_all.notify(
             db, [owner], f"{agent_share_all.sharer_name(user)} {what} the public page “{title}”",
             f"/a/{row['slug']}", body.ref)
-    return {"agents": await _console_rows(db, str(user["id"])), "day": usage_quota.today()}
+    return await _console(db, str(user["id"]))
+
+
+class LineBody(BaseModel):
+    """The visitor line's settings (public_line); a field left out keeps its value."""
+    max_running: int | None = None
+    per_agent: int | None = None
+    max_waiting: int | None = None
+
+
+@owner_router.get("/line")
+async def get_line(user: dict = Depends(get_current_user)) -> dict:
+    """The line for every public agent's visitors: its settings, and now."""
+    _require_admin(user, LINE_ADMIN_DETAIL)
+    await public_line.LINE.load(get_db())
+    return public_line.LINE.snapshot()
+
+
+@owner_router.put("/line")
+async def set_line(body: LineBody, user: dict = Depends(get_current_user)) -> dict:
+    """Change how many visitors' replies run at once (all public agents
+    together, and per agent) and how long the line may get. Out-of-range
+    numbers are brought inside the limits; a wider line starts waiting
+    visitors at once."""
+    _require_admin(user, LINE_ADMIN_DETAIL)
+    settings = await public_line.LINE.save(get_db(), body.model_dump())
+    log.info("Visitor line changed", **settings)
+    return public_line.LINE.snapshot()
 
 
 def _csv_safe(text: str) -> str:

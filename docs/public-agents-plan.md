@@ -14,10 +14,12 @@ dialog's Public side, the console's Public agents page and the Public badges (§
 P4 (depth) is done: the visitor's tables (§5.6), approval cards and questions in the visitor
 chat (§5.8), the owner's agent told about its page (§5.9) and purge on delete (§5.11).
 P5 is done: new visitors can get a code of their own from the page, with no owner making
-it (§5.3b), and the deck's sign-in page lists its public agents (§6.4). P7 is done
-(2026-12-06): a visitor connects Captain for Chrome to the page and sends web pages into
-their conversation (§5.6a), and a file the agent makes in a visitor's chat shows as a link
-under its reply (§5.6).
+it (§5.3b), and the deck's sign-in page lists its public agents (§6.4). P6 (2026-12-06):
+one line for the visitors of every public agent, with a cap on replies running at once
+and each visitor's place shown on their page (§5.7a). P7 is done (2026-12-06): a visitor
+connects Captain for Chrome to the page and sends web pages into their conversation
+(§5.6a), and a file the agent makes in a visitor's chat shows as a link under its reply
+(§5.6).
 
 Related:
 - `agent_sharing.py`, `agent_sharing_routes.py`, `speaker_grants.py`, `shared_workspace*.py`:
@@ -269,6 +271,11 @@ A visitor can send web pages to the agent from their own browser, with Captain f
   the visitor's instructions. A run ends on its own turn's end only. At most 2 of a
   visitor's pages are answered at once. A follow-up question sends the same page's files
   again.
+- **In the line (§5.7a).** A page sent waits in the visitors' line like a typed message,
+  and the extension shows its place. Its socket is marked `line_pinned`. It shares the
+  visitor's lane with their open page, so it is kept apart: it never takes back a message
+  waiting on the page, the page never takes back the browser's, and when the run ends its
+  waiting message leaves the line instead of waiting for a rejoin.
 - **What a visitor's panel leaves out:** recordings, playbooks, anonymizing, new topics,
   the actions that need the owner's things ("Save to space" and "Grab files": a clip
   folder; "Watch it": a Scheduled task; "Remember": the agent's memory), the whole-page
@@ -299,6 +306,43 @@ member instances (idle ones are evicted, least recently used first).
 
 The deck turns the feature on with `FD_PUBLIC_AGENTS=1` (it also needs `FD_AGENT_SHARING`
 and sign-in on). Only deck admins may make an agent public (§9).
+
+### 5.7a The line (P6)
+
+The gates above limit how much a visitor may spend in a day, not how many replies run at
+the same moment. A busy page, or several, can start dozens of model turns at once, so all
+visitors of all public agents on the deck share **one line** (`public_line.py`):
+
+- **A cap.** At most `max_running` visitor replies run at once (default 6; 0 turns the
+  line off). An optional `per_agent` ceiling (0 = none) keeps one busy page from taking
+  every place. Members and owners never wait in the line.
+- **Fair share.** First come, first served. A visitor has at most one reply running at a
+  time, across every lane and agent their code opens. Their next message waits, and
+  other visitors may start ahead of it.
+- **What waits.** Messages and `/compact`. Other slash commands (`/help`, `/new`, `/stop`
+  …) skip the line because they don't call the model.
+- **Place in line.** A waiting visitor gets `fd_line {state: "waiting", place}` when they
+  join and again each time their place changes. They then get `{state: "started"}` when
+  the message goes to the agent, or `{state: "left", reason}` when it doesn't. The page
+  shows "You're 3rd in line" in place of the reply. Stop leaves the line. The turn's speaker
+  grant is minted when the message goes, not while it waits.
+- **A full line.** With `max_waiting` visitors already waiting (default 200), a new
+  message is refused (`error {code: "line_full"}`). The refusal comes before the message
+  counts against any allowance, so the visitor's text goes back into their box.
+- **Allowance.** A message that waited but never reached the agent (Stop, or the visitor
+  didn't come back) is given back to that day's count.
+- **Dropping off.** A waiting visitor whose socket drops (a phone locking, a reload)
+  keeps their place for 60 s. A new socket on the same agent and lane takes the place
+  back, and the page shows the message again. Until then, the people behind may pass
+  them. A closed visit (revoked, paused, expired, unpublished) leaves the line at once.
+- **Places always free.** A place frees on the reply's `turn_end`, on any of the
+  visitor's sockets. The agent goes on with a turn whose socket dropped, so that reply
+  keeps its place until a new socket's welcome says the lane is free (`busy: false`), or
+  120 s pass. No reply holds a place longer than 30 minutes.
+
+One Flight Deck process and one event loop hold the line in memory. A restart empties it:
+a waiting visitor's page reconnects, finds no place and puts the message back in their box. The settings are deck-wide
+(`system_settings["fd:public-line"]`), and only admins change them (§6.3).
 
 ### 5.8 What a guest has vs. a member
 
@@ -485,11 +529,21 @@ A console page, **Public agents** (People group, shown when public agents are on
 every public agent on the deck: title, address, status, owner, active and total codes,
 today's messages and tokens against the page caps, and Pause/Resume and Make private for
 any of them. Totals sit on top.
-- `GET /fd/public-agents/all` (admin) → `{agents, day}`.
+- `GET /fd/public-agents/all` (admin) → `{agents, day, line}`. Each agent row has
+  `line: {running, waiting}`.
 - `PUT /fd/public-agents/admin {ref, paused?, on?}` (admin): `paused` pauses or resumes
   (pausing closes live visitor sockets); `on: false` makes it private (closes them too).
   `on: true` is refused: only its owner makes an agent public. The owner is notified when
   it isn't the admin's own agent.
+
+A **Visitor line** card on the same page shows replies running against the cap, how many
+wait and the longest wait, refreshed every 5 s. It holds the line's three settings
+(replies at once, most for one agent, line length). Each row shows its agent's running
+and waiting counts.
+- `GET /fd/public-agents/line` (admin) → `{settings, running, waiting, longest_wait_s,
+  agents}`. No visitor's name or message.
+- `PUT /fd/public-agents/line {max_running?, per_agent?, max_waiting?}` (admin): values
+  are clamped to their bounds. A wider line starts whoever it now has room for.
 
 Agent cards show **Public** (or **Public · paused**) in place of the shared count, and the
 kiosk menu's Share item gives the page's address.
@@ -517,6 +571,7 @@ row links to its page. Four rows are shown, then "Show all".
 | **P3 Owner + admin UI** ✓ | Share dialog Public tab, codes, page look with preview, QR, CSV; console page | an owner goes from private to a shared link in under a minute |
 | **P4 Depth** ✓ | agent `kind=public` note and tools; the owner's page summary (`public_visitors.md`); approval cards and questions in the visitor chat; datastore panel; purge on delete | a deleted code leaves nothing of its visitor on the agent |
 | **P5 Open door** ✓ | new visitors' own codes (§5.3b): Start, limits, Automatic codes; the sign-in page list (§6.4) | a stranger goes from the deck's sign-in page to a chat in two taps |
+| **P6 The line** | one deck-wide line for every public agent's visitors (§5.7a): cap, per-agent ceiling, place in line on the page, Stop, rejoin, the console card | many visitors at once never run more replies than the cap, and each sees their place |
 | **P7 Browser + files** ✓ | Captain for Chrome for visitors (§5.6a); made files as chips under the reply (§5.6) | a visitor sends a web page from Chrome and gets the agent's document as a link in the chat |
 
 P1 and P2 can overlap once the P1 API is frozen. Each phase is its own branch and PR.
@@ -545,6 +600,10 @@ are:
 - Several agents: one code opens both; switching sets only the other page's cookie and only
   to an agent the code opens; revoke and restore cover every agent; unpublishing one keeps
   the code for the others; an agent's cap applies to the agent being talked to.
+- The line (`test_public_line.py`): first come, first served under the cap; one running
+  reply per visitor; the per-agent ceiling; Stop; a full line refusing before counting;
+  the allowance given back; a reconnect keeping the place and the message; replies whose
+  socket dropped freeing their place; slash commands skipping it; admins only.
 - Visitors' browsers (`test_visitor_browsers.py`): approved on its own page only, never by
   the deck's people; what the token opens and refuses; pause and revoke on every call;
   removal from the page and from the browser; a page sent goes through the visitor's socket
