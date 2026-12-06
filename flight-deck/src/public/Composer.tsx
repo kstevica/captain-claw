@@ -70,6 +70,14 @@ export function Composer() {
     const back = takePendingDraft()
     if (back) setText((t) => t || back)
   }), [])
+  // So does one that never left the line (Stop, a full line, away too long).
+  useEffect(() => useStore.subscribe((s, prev) => {
+    if (s.returned && s.returned !== prev.returned) {
+      const back = s.returned.text
+      setText((t) => t || back)
+    }
+  }), [])
+  const inLine = useStore((s) => !!s.line)
 
   useEffect(() => {
     if (finePointer) box.current?.focus()
@@ -145,7 +153,8 @@ export function Composer() {
         />
         {busy ? (
           <button type="button" onClick={stop}
-            className="pub-icon-btn h-10 w-10 shrink-0 bg-pub-ink text-pub-bg hover:opacity-85" aria-label="Stop (Esc)" title="Stop (Esc)">
+            className="pub-icon-btn h-10 w-10 shrink-0 bg-pub-ink text-pub-bg hover:opacity-85"
+            aria-label={inLine ? 'Leave the line (Esc)' : 'Stop (Esc)'} title={inLine ? 'Leave the line (Esc)' : 'Stop (Esc)'}>
             <Square size={14} fill="currentColor" />
           </button>
         ) : (

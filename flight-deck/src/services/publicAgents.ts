@@ -170,7 +170,30 @@ export interface ConsoleAgent {
   daily_message_cap: number
   daily_token_cap: number
   created_at: string
+  /** Its visitors' replies running now, and how many wait for a place. */
+  line: { running: number; waiting: number }
 }
+
+/** One line for the visitors of every public agent on the deck
+ *  (public_line.py): how many replies run at once, and who waits. */
+export interface LineSettings {
+  /** Replies at once, all public agents together; 0 = no limit. */
+  max_running: number
+  /** At most this many for any one agent; 0 = no limit of its own. */
+  per_agent: number
+  /** How many may wait before new messages are turned away. */
+  max_waiting: number
+}
+
+export interface LineNow {
+  settings: LineSettings
+  running: number
+  waiting: number
+  longest_wait_s: number
+  agents: Record<string, { running: number; waiting: number }>
+}
+
+export interface Console { agents: ConsoleAgent[]; day: string; line: LineNow }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fdFetch(BASE + path, init)
@@ -220,10 +243,14 @@ export function saveBlob(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export const listAllPublicAgents = () => call<{ agents: ConsoleAgent[]; day: string }>('/all')
+export const listAllPublicAgents = () => call<Console>('/all')
 
 export const adminPublicAgent = (ref: string, change: { paused?: boolean; on?: false }) =>
-  call<{ agents: ConsoleAgent[]; day: string }>('/admin', json('PUT', { ref, ...change }))
+  call<Console>('/admin', json('PUT', { ref, ...change }))
+
+export const getLine = () => call<LineNow>('/line')
+
+export const setLine = (change: Partial<LineSettings>) => call<LineNow>('/line', json('PUT', change))
 
 /** The page's full address on this deck. */
 export function pageUrl(path: string): string {

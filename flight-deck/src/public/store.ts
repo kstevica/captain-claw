@@ -5,8 +5,14 @@
 // the agent's own frames, relayed — welcome, replay_batch/replay_done,
 // chat_message, status (… turn_end), thinking, narration, monitor,
 // response_stream, next_steps, command_result, error — plus Flight Deck's
-// fd_quota, fd_pong, fd_auth_ok and fd_close. A visitor sends chat, cancel,
-// fd_ping and fd_auth (a renewed guest token) only.
+// fd_quota, fd_line, fd_pong, fd_auth_ok and fd_close. A visitor sends chat,
+// cancel, fd_ping and fd_auth (a renewed guest token) only.
+//
+// fd_line: when many visitors (of every public agent on the deck) are talking
+// at once, a message waits for a place (public_line.py): {state: waiting,
+// place} while it does (again each time the place changes), then started, or
+// left after Stop. A socket
+// that comes back within a minute gets its place back ({back: true, text}).
 //
 // Three conversations (lanes A, B, C), one socket at a time: switching lanes
 // reconnects and the agent replays that lane's conversation.
@@ -36,11 +42,19 @@ export interface Msg {
   text: string
   ts: number
   files?: SentFile[]
-  /** An error card's kind: quota (allowance spent) or other. */
-  kind?: 'quota'
+  /** An error card's kind: quota (allowance spent), line (the line is full) or other. */
+  kind?: 'quota' | 'line'
 }
 
 export interface Step { label: string; action: string }
+
+/** The visitor's message is waiting for a place: their place in the line
+ *  (1 = next). */
+export interface LineSpot { place: number }
+
+/** A message that never went (Stop in the line, a full line, a place lost
+ *  while away), handed back to the composer. */
+export interface Returned { text: string; at: number }
 
 export interface LaneInfo { preview: string; at: number }
 
@@ -62,6 +76,9 @@ interface State {
   draft: string
   busy: boolean
   activity: string
+  /** Waiting in the line for a place (null when not). */
+  line: LineSpot | null
+  returned: Returned | null
   nextSteps: Step[]
   /** The transcript is being replayed by the agent (show a skeleton). */
   replaying: boolean
@@ -91,6 +108,8 @@ export const useStore = create<State>(() => ({
   draft: '',
   busy: false,
   activity: '',
+  line: null,
+  returned: null,
   nextSteps: [],
   replaying: false,
   toast: '',
@@ -452,6 +471,8 @@ function scheduleReconnect(): void {
 }
 
 function onClosed(code: number, reason: string): void {
+  // In the line: the place is kept for a minute; the socket's return says.
+  awayText = get().line ? queuedText : ''
   turnOver()
   switch (code) {
     case 4001:
@@ -501,7 +522,73 @@ function str(v: unknown): string {
 function turnOver(): void {
   streamDraft = ''
   lastStatus = ''
-  set({ busy: false, draft: '', activity: '' })
+  set({ busy: false, draft: '', activity: '', line: null })
+}
+
+// ── The line (fd_line) ──
+
+/** What the waiting message said (its chat content), to show it again after
+ *  a reconnect's replay: it isn't in the conversation until it starts. */
+let queuedText = ''
+/** The last message sent, for queuedText when the line answers it. */
+let lastSent = ''
+/** The socket closed while we were in the line: the message, until the
+ *  socket's return says whether the place was kept. */
+let awayText = ''
+
+export function placeText(place: number): string {
+  if (place <= 1) return 'You’re next in line'
+  const tens = place % 100
+  const suffix = tens >= 11 && tens <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[place % 10] || 'th'
+  return `You’re ${place}${suffix} in line`
+}
+
+function handBack(text: string, note: string): void {
+  // The message never reached the agent: off the conversation, into the box.
+  const sent = splitSent(text)
+  const msgs = get().messages
+  const last = msgs[msgs.length - 1]
+  if (last && last.role === 'user' && last.text === sent.text) set({ messages: msgs.slice(0, -1) })
+  if (sent.text) set({ returned: { text: sent.text, at: Date.now() } })
+  if (note) flash(note)
+}
+
+/** The waiting message, shown as the last of the conversation (a replay
+ *  doesn't have it). */
+function showQueued(): void {
+  if (!queuedText) return
+  const sent = splitSent(queuedText)
+  const msgs = get().messages
+  const last = [...msgs].reverse().find((m) => m.role === 'user')
+  if (last && last.text === sent.text && msgs[msgs.length - 1] === last) return
+  appendMsg({ id: localId('u'), role: 'user', text: sent.text, files: sent.files, ts: Date.now() })
+}
+
+function onLine(d: Data): void {
+  const state = str(d.state)
+  if (state === 'waiting') {
+    const place = Math.max(1, Math.floor(Number(d.place)) || 1)
+    if (d.back === true) {
+      awayText = ''
+      if (str(d.text)) queuedText = str(d.text)
+      showQueued()
+    } else if (!get().line) {
+      queuedText = lastSent
+    }
+    set({ line: { place }, busy: true, activity: placeText(place) })
+    return
+  }
+  if (state === 'started') {
+    queuedText = ''
+    set({ line: null, busy: true, activity: 'Thinking…' })
+    return
+  }
+  if (state === 'left') {
+    const text = queuedText
+    queuedText = ''
+    set({ line: null })
+    handBack(text, 'You left the line. Your message is back in the box.')
+  }
 }
 
 function appendMsg(m: Msg): void {
@@ -537,6 +624,13 @@ function onFrame(d: Data): void {
     case 'replay_batch': return onReplay(d)
     case 'replay_done': {
       set({ replaying: false })
+      if (awayText) {
+        // Away for longer than the line keeps a place: the message never went.
+        const text = awayText
+        awayText = ''
+        queuedText = ''
+        handBack(text, 'Your place in line ran out while you were away. Your message is back in the box.')
+      }
       flushOutbox()
       return
     }
@@ -562,6 +656,7 @@ function onFrame(d: Data): void {
     }
     case 'next_steps': return onNextSteps(d)
     case 'command_result': return onCommandResult(d)
+    case 'fd_line': return onLine(d)
     case 'fd_quota': {
       const q = d.quota as Quota | undefined
       if (q && typeof q === 'object') set({ quota: q })
@@ -603,6 +698,7 @@ function onReplay(d: Data): void {
     if (row) rows.push(row)
   }
   set({ messages: rows.slice(-400), replaying: false })
+  if (get().line) showQueued() // still waiting: not in the conversation yet
   const lastUser = [...rows].reverse().find((m) => m.role === 'user')
   if (lastUser && !get().lanes[get().lane].preview) rememberLane(lastUser.text)
 }
@@ -693,6 +789,14 @@ function onError(d: Data): void {
     flash('One moment — the agent is still answering.')
     return
   }
+  if (code === 'line_full') {
+    const msgs = get().messages
+    const last = msgs[msgs.length - 1]
+    if (last && last.role === 'user') handBack(lastSent, '')
+    appendMsg({ id: localId('e'), role: 'error', kind: 'line', text: message, ts: Date.now() })
+    turnOver()
+    return
+  }
   if (code === 'not_allowed') {
     flash('That isn’t available here.')
     return
@@ -722,6 +826,7 @@ export function send(text: string, files: SentFile[] = []): boolean {
   if (!body && !files.length) return false
   if (get().busy) return false
   const content = files.length ? [body, attachmentLines(files)].filter(Boolean).join('\n\n') : body
+  lastSent = content
   appendMsg({ id: localId('u'), role: 'user', text: body, files, ts: Date.now() })
   set({ busy: true, activity: 'Thinking…', nextSteps: [], draft: '' })
   streamDraft = ''
@@ -755,7 +860,11 @@ export function newChat(): void {
 export function switchLane(lane: Lane): void {
   if (lane === get().lane) return
   outbox = []
-  set({ lane, messages: [], nextSteps: [], draft: '', busy: false, activity: '' })
+  // A message waiting in the line keeps its place on its own lane for a
+  // minute (the socket's return there takes it back).
+  queuedText = ''
+  awayText = ''
+  set({ lane, messages: [], nextSteps: [], draft: '', busy: false, activity: '', line: null })
   writeLocal('lane', lane)
   retries = 0
   connect()
