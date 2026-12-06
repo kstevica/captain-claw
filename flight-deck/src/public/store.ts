@@ -424,6 +424,7 @@ export async function renameMe(name: string): Promise<void> {
 
 function startChat(): void {
   set({ phase: 'chat', blocked: null })
+  loadPending()
   connect()
 }
 
@@ -457,9 +458,65 @@ let streamDraft = ''
 let lastStatus = ''
 /** Files a document tool said it made this turn, until the reply takes them. */
 let pendingMade: SentFile[] = []
-/** Messages typed while the socket was down: sent on the next welcome. */
+/** Commands (/new) typed while the socket was down: sent on the next welcome. */
 let outbox: string[] = []
 let localSeq = 0
+
+/** The message the agent hasn't confirmed yet (it echoes each one it takes).
+ *  Kept on this device, per page, visitor and lane, so a socket that died
+ *  without saying so, a refresh, a sleeping agent or a deck restart doesn't
+ *  lose it: after the next reconnect's replay it goes again, unless the
+ *  replay shows the agent has it. ``after``: the agent's time of the newest
+ *  message of theirs it had when this one was sent. */
+interface Pending { content: string; text: string; files: SentFile[]; at: number; after: number }
+let pending: Pending | null = null
+/** The agent's time of the newest message of the visitor's it has (replay, echo). */
+let lastUserStamp = 0
+/** Whether the replay since the last welcome held the pending message. */
+let replayHas = false
+/** The welcome said a turn of this conversation is running: the pending
+ *  message waits for its end. */
+let turnRunning = false
+let waitsForTurn = false
+let ackTimer: ReturnType<typeof setTimeout> | null = null
+
+/** Older than this, a message that never went isn't sent by itself: it goes
+ *  back in the box. */
+const PENDING_MAX_AGE_MS = 24 * 3600_000
+/** Nothing at all back this long after a message: the socket is dead. */
+const ACK_WAIT_MS = 10_000
+
+function keepPending(p: Pending | null): void {
+  pending = p
+  if (!p && ackTimer) { clearTimeout(ackTimer); ackTimer = null }
+  if (token) writeLocal(`pending.${get().lane}`, p)
+}
+
+function loadPending(): void {
+  const p = token ? readLocal<Pending | null>(`pending.${get().lane}`, null) : null
+  pending = p && typeof p.content === 'string' && p.content
+    ? { ...p, files: Array.isArray(p.files) ? p.files : [], after: Number(p.after) || 0, at: Number(p.at) || Date.now() }
+    : null
+  lastUserStamp = 0
+  replayHas = false
+  turnRunning = false
+  waitsForTurn = false
+}
+
+/** The same message: its words and its files. */
+function sameSent(m: Msg, want: { text: string; files: SentFile[] }): boolean {
+  const rels = (fs: SentFile[] | undefined) => (fs || []).map((f) => f.rel).join('\n')
+  return m.text === want.text && rels(m.files) === rels(want.files)
+}
+
+/** The replay has the pending message: a message of the visitor's, the
+ *  same, newer than the newest the agent had when it was sent. */
+function replayHolds(rows: Msg[], p: Pending): boolean {
+  const want = splitSent(p.content)
+  const users = rows.filter((r) => r.role === 'user')
+  const last = users[users.length - 1]
+  return users.some((r) => sameSent(r, want) && (r.ts ? r.ts > p.after : r === last))
+}
 
 const MAX_RETRIES = 7
 const PING_EVERY_MS = 25_000
@@ -475,6 +532,33 @@ function sendRaw(frame: Record<string, unknown>): boolean {
   if (!ws || ws.readyState !== WebSocket.OPEN || !welcomed) return false
   ws.send(JSON.stringify(frame))
   return true
+}
+
+/** A socket that stopped answering: treated as closed now (a close on a dead
+ *  connection can take long to report itself), so the reconnect and the
+ *  pending message don't wait for it. */
+function dropDead(sock: WebSocket): void {
+  if (ws !== sock) return
+  ws = null
+  welcomed = false
+  if (pingTimer) { clearInterval(pingTimer); pingTimer = null }
+  sock.onclose = null
+  sock.onmessage = null
+  try { sock.close() } catch { /* already gone */ }
+  onClosed(1006, '')
+}
+
+/** A message just went: if nothing at all comes back (not even the deck's
+ *  pong), the socket died without saying so. */
+function watchAck(): void {
+  if (ackTimer) clearTimeout(ackTimer)
+  const sock = ws
+  const sentAt = Date.now()
+  sendRaw({ type: 'fd_ping' })
+  ackTimer = setTimeout(() => {
+    ackTimer = null
+    if (pending && sock && ws === sock && lastHeard < sentAt) dropDead(sock)
+  }, ACK_WAIT_MS)
 }
 
 function closeSocket(): void {
@@ -544,6 +628,9 @@ function onClosed(code: number, reason: string): void {
   // In the line: the place is kept for a minute; the socket's return says.
   awayText = get().line ? queuedText : ''
   turnOver()
+  if (ackTimer) { clearTimeout(ackTimer); ackTimer = null }
+  // Not taken yet: it goes once the agent is back (flushPending).
+  if (pending) set({ busy: true, activity: 'Reconnecting… your message goes out then' })
   switch (code) {
     case 4001:
       // The token or the session: renew, else the code screen. Offline, the
@@ -770,9 +857,11 @@ function onFrame(d: Data): void {
         const text = awayText
         awayText = ''
         queuedText = ''
-        handBack(text, 'Your place in line ran out while you were away. Your message is back in the box.')
+        if (pending) flash('Your place in line ran out while you were away. Sending your message again.')
+        else handBack(text, 'Your place in line ran out while you were away. Your message is back in the box.')
       }
       flushOutbox()
+      flushPending()
       return
     }
     case 'chat_message': return onChatMessage(d)
@@ -828,7 +917,11 @@ function onWelcome(d: Data): void {
   if (empty) {
     set({ messages: [] })
   }
-  if (d.busy === true) set({ busy: true, activity: 'Working…' })
+  turnRunning = d.busy === true
+  replayHas = false
+  waitsForTurn = false // decided again after this replay
+  if (turnRunning) set({ busy: true, activity: 'Working…' })
+  else if (pending) set({ busy: true, activity: 'Sending…' })
 }
 
 function onReplay(d: Data): void {
@@ -878,6 +971,8 @@ function onReplay(d: Data): void {
   const live = get().busy && steps.length ? steps : []
   if (!live.length) stepsRow()
   set({ messages: rows.slice(-400), replaying: false, steps: live })
+  lastUserStamp = rows.reduce((n, r) => (r.role === 'user' && r.ts > n ? r.ts : n), 0)
+  replayHas = !!pending && replayHolds(rows, pending)
   if (get().line) showQueued() // still waiting: not in the conversation yet
   const lastUser = [...rows].reverse().find((m) => m.role === 'user')
   if (lastUser && !get().lanes[get().lane].preview) rememberLane(lastUser.text)
@@ -894,7 +989,8 @@ function onChatMessage(d: Data): void {
     if (file) attachMade([file])
     return
   }
-  if (d.role !== 'assistant') return // our own echo: already shown
+  if (d.role === 'user') return onEcho(d) // our own message, taken: already shown
+  if (d.role !== 'assistant') return
   const sideline = !!d.automation_lane || d.notification === true || d.proactive === true
   const text = cleanReply(d.content)
   streamDraft = ''
@@ -911,10 +1007,52 @@ function onChatMessage(d: Data): void {
   })
 }
 
+/** The agent took the visitor's message (it echoes each one). */
+function onEcho(d: Data): void {
+  const ts = toMs(d.timestamp)
+  if (ts > lastUserStamp) lastUserStamp = ts
+  if (pending && str(d.content).trim() === pending.content.trim()) keepPending(null)
+}
+
+/** After a reconnect's replay: the message the agent didn't take goes again,
+ *  back in the conversation where it was; one it has is done. */
+function flushPending(afterTurn = false): void {
+  const p = pending
+  const has = replayHas
+  replayHas = false
+  if (!p) return
+  if (get().line) return // Flight Deck holds it in the line
+  if (has) {
+    // The agent took it before the socket went: its reply is in the replay,
+    // or on its way when a turn is running.
+    keepPending(null)
+    if (!turnRunning) set({ busy: false, activity: '' })
+    return
+  }
+  if (Date.now() - p.at > PENDING_MAX_AGE_MS) {
+    keepPending(null)
+    handBack(p.content, 'A message from earlier didn’t go. It’s back in the box.')
+    turnOver()
+    return
+  }
+  if (turnRunning && !afterTurn) { waitsForTurn = true; return } // after the reply being written
+  waitsForTurn = false
+  const msgs = get().messages
+  const last = msgs[msgs.length - 1]
+  if (!(last && last.role === 'user' && sameSent(last, splitSent(p.content)))) {
+    appendMsg({ id: localId('u'), role: 'user', text: p.text, files: p.files, ts: p.at })
+  }
+  lastSent = p.content
+  set({ busy: true, activity: 'Thinking…' })
+  if (sendRaw({ type: 'chat', content: p.content })) watchAck()
+}
+
 function onStatus(d: Data): void {
   const raw = str(d.text || d.status).trim()
   if (d.turn_end || isIdleStatus(raw)) {
     if (isIdleStatus(raw) || d.turn_end) turnOver()
+    turnRunning = false
+    if (waitsForTurn) flushPending(true)
     return
   }
   if (!raw || isBackgroundStatus(raw)) return
@@ -966,6 +1104,9 @@ function onSessionInfo(d: Data): void {
 function onError(d: Data): void {
   const code = str(d.code)
   const message = str(d.message || d.text || d.error).trim()
+  // Refused before the agent took it: never sent again by itself.
+  const refused = pending
+  if (refused) keepPending(null)
   if (code === 'quota_exceeded') {
     const q = d.quota as Quota | undefined
     if (q && typeof q === 'object') set({ quota: q })
@@ -979,7 +1120,8 @@ function onError(d: Data): void {
     return
   }
   if (code === 'busy') {
-    flash('One moment — the agent is still answering.')
+    if (refused) handBack(refused.content, 'One moment — the agent is still answering. Your message is back in the box.')
+    else flash('One moment — the agent is still answering.')
     return
   }
   if (code === 'line_full') {
@@ -1026,26 +1168,40 @@ export function send(text: string, files: SentFile[] = []): boolean {
   streamDraft = ''
   lastStatus = ''
   rememberLane(body || files.map((f) => f.name).join(', '))
-  if (!sendRaw({ type: 'chat', content })) {
-    outbox.push(content)
+  keepPending({ content, text: body, files, at: Date.now(), after: lastUserStamp })
+  if (sendRaw({ type: 'chat', content })) {
+    watchAck()
+  } else {
+    set({ activity: 'Sending…' })
     if (!ws) { retries = 0; connect() }
   }
   return true
 }
 
 function flushOutbox(): void {
-  const pending = outbox
+  const waiting = outbox
   outbox = []
-  for (const content of pending) sendRaw({ type: 'chat', content })
+  for (const content of waiting) sendRaw({ type: 'chat', content })
 }
 
 export function stop(): void {
-  sendRaw({ type: 'cancel' })
+  const p = pending
+  keepPending(null)
+  waitsForTurn = false
+  if (!sendRaw({ type: 'cancel' })) {
+    // Not connected: nothing running to stop; a message that never went
+    // goes back in the box.
+    if (p) handBack(p.content, '')
+    turnOver()
+    return
+  }
   set({ activity: 'Stopping…' })
 }
 
 export function newChat(): void {
   if (get().busy) stop()
+  keepPending(null)
+  lastUserStamp = 0
   set({ messages: [], nextSteps: [], draft: '', steps: [] })
   if (!sendRaw({ type: 'chat', content: '/new' })) outbox.push('/new')
   rememberLane('')
@@ -1060,6 +1216,7 @@ export function switchLane(lane: Lane): void {
   awayText = ''
   set({ lane, messages: [], nextSteps: [], draft: '', busy: false, activity: '', steps: [], line: null })
   writeLocal('lane', lane)
+  loadPending() // that lane's own, kept while it was away
   retries = 0
   connect()
 }

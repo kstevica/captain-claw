@@ -618,6 +618,7 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
             return
         frame = {k: data[k] for k in keys if k in data}
         token = ""
+        counted_on = ""  # the day a chat was counted on, given back if it can't go
 
         # The agent keeps every `btw` until its next turn ends and persists the
         # session settings into every prompt: both are bounded here, not forwarded
@@ -699,6 +700,9 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
                 speaker_grants.end_turn(ref, sub, conn.lane, frame["_fd_turn"])
             if "_fd_turn" in frame:  # its place in the line goes to the next visitor
                 public_line.LINE.finished(frame["_fd_turn"])
+                conn.outstanding.discard(frame["_fd_turn"])
+            if counted_on:  # it never reached the agent: the page sends it again
+                await usage_quota.give_back_message(sub, counted_on)
             return  # the agent→client side reports the lost connection
         except Exception:
             if token:
