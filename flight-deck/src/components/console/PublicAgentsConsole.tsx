@@ -45,7 +45,7 @@ const LINE_FIELDS: { key: keyof LineSettings; title: string; hint: string; min: 
   { key: 'max_running', title: 'Replies at once', min: 0, max: 500,
     hint: 'All public agents together. More visitors than this wait their turn. 0 turns the line off (no limit).' },
   { key: 'per_agent', title: 'Most for one agent', min: 0, max: 500,
-    hint: 'Keeps one busy page from taking every place. 0 = no limit of its own.' },
+    hint: 'Keeps one busy page from taking every place. An agent’s own “Replies at once” (its Share → Public → Settings) replaces it. 0 = no limit.' },
   { key: 'max_waiting', title: 'Line length', min: 1, max: 10000,
     hint: 'How many may wait. Past it, new messages are turned away with “the line is full” and nothing is counted.' },
 ]
@@ -145,9 +145,11 @@ function Row({ a, busy, onPause, onClose }: { a: ConsoleAgent; busy: string; onP
             </a>
             {a.title !== a.name && <span>· {a.name}</span>}
             <span title={a.owner.email}>· {owner}</span>
-            {(line.running > 0 || line.waiting > 0) && (
-              <span className="tabular-nums" title="Its visitors’ replies running now, and how many wait in the line">
-                · {line.running} running
+            {(a.line_limit > 0 || line.running > 0 || line.waiting > 0) && (
+              <span className="tabular-nums" title={a.line_limit > 0
+                ? `Its visitors’ replies running now, of its own limit of ${a.line_limit} at once, and how many wait in the line`
+                : 'Its visitors’ replies running now, and how many wait in the line'}>
+                · {line.running}{a.line_limit > 0 && ` / ${a.line_limit}`} running
                 {line.waiting > 0 && <span className="text-amber-600 dark:text-amber-400"> · {line.waiting} waiting</span>}
               </span>
             )}

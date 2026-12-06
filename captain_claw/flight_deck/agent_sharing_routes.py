@@ -616,9 +616,10 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
                                  "turn_end": secrets.token_hex(8)})
                 continue
             # A public agent's visitor waits for a place among every public
-            # agent's visitors (public_line). A full line refuses before the
-            # message is counted.
-            in_line = conn.public and public_line.LINE.on and public_line.needs_place(content)
+            # agent's visitors (public_line), or among this agent's when only
+            # it has a limit. A full line refuses before the message is counted.
+            in_line = (conn.public and public_line.LINE.on_for(ref)
+                       and public_line.needs_place(content))
             if in_line and public_line.LINE.full():
                 await conn.send({"type": "error", "code": public_line.FULL_CODE,
                                  "message": public_line.FULL_MESSAGE})

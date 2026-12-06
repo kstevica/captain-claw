@@ -316,6 +316,12 @@ visitors of all public agents on the deck share **one line** (`public_line.py`):
 - **A cap.** At most `max_running` visitor replies run at once (default 6; 0 turns the
   line off). An optional `per_agent` ceiling (0 = none) keeps one busy page from taking
   every place. Members and owners never wait in the line.
+- **An agent's own limit.** Each public agent's Settings tab has **Replies at once**
+  (`public_agents.line_limit`, 0–500; 0 = the deck's `per_agent`). When set it replaces
+  `per_agent` for that agent, higher or lower, and the deck-wide cap still counts every
+  agent's replies together. It also holds with the deck-wide cap off: that agent's
+  visitors still wait in the line, other agents' don't. The deck's `per_agent` is off
+  while the cap is.
 - **Fair share.** First come, first served. A visitor has at most one reply running at a
   time, across every lane and agent their code opens. Their next message waits, and
   other visitors may start ahead of it.
@@ -544,6 +550,10 @@ and waiting counts.
   agents}`. No visitor's name or message.
 - `PUT /fd/public-agents/line {max_running?, per_agent?, max_waiting?}` (admin): values
   are clamped to their bounds. A wider line starts whoever it now has room for.
+- `PUT /fd/public-agents {ref, line_limit}` (admin, the agent's owner): the agent's own
+  replies at once, a whole number 0–500 (anything else is refused). `GET` returns it in
+  `public.line_limit`, with `line: {max_running, per_agent, max_limit, running, waiting}`
+  for the Settings tab. Console rows carry `line_limit` and show `running / limit`.
 
 Agent cards show **Public** (or **Public · paused**) in place of the shared count, and the
 kiosk menu's Share item gives the page's address.

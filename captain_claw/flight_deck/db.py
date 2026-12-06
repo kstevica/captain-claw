@@ -822,7 +822,10 @@ class FlightDeckDB:
                 -- New visitors get a code of their own (JSON: on and its limits).
                 auto_codes        TEXT NOT NULL DEFAULT '{}',
                 -- Shown on the deck's sign-in page.
-                listed            INTEGER NOT NULL DEFAULT 1
+                listed            INTEGER NOT NULL DEFAULT 1,
+                -- Its visitors' replies at once in the line (public_line.py);
+                -- 0: the deck's limit for one agent.
+                line_limit        INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS public_codes (
                 id           TEXT PRIMARY KEY,
@@ -1401,6 +1404,7 @@ class FlightDeckDB:
             # A public agent's door for new visitors, and the sign-in page list.
             ("public_agents", "auto_codes", "TEXT NOT NULL DEFAULT '{}'"),
             ("public_agents", "listed", "INTEGER NOT NULL DEFAULT 1"),
+            ("public_agents", "line_limit", "INTEGER NOT NULL DEFAULT 0"),
             ("public_codes", "origin", "TEXT NOT NULL DEFAULT 'owner'"),
         ]:
             try:
@@ -4811,10 +4815,10 @@ class FlightDeckDB:
 
     async def update_public_agent(self, agent_ref: str, owner_id: str, **fields) -> dict | None:
         """Change a public agent's ``slug``, ``settings``, ``paused``, daily
-        caps, ``auto_codes`` or ``listed``. ValueError("slug") when another
-        agent has the slug."""
+        caps, ``auto_codes``, ``listed`` or ``line_limit``. ValueError("slug")
+        when another agent has the slug."""
         allowed = ("slug", "settings", "paused", "daily_message_cap", "daily_token_cap",
-                   "auto_codes", "listed")
+                   "auto_codes", "listed", "line_limit")
         sets = {k: v for k, v in fields.items() if k in allowed and v is not None}
         if not sets:
             return await self.get_public_agent(agent_ref)

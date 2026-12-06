@@ -257,6 +257,8 @@ def _agent_view(row: dict | None) -> dict | None:
         "daily_token_cap": int(row.get("daily_token_cap") or 0),
         "auto_codes": pa.load_auto(row.get("auto_codes")),
         "listed": bool(row.get("listed", 1)),
+        # Its visitors' replies at once (public_line); 0: the deck's limit.
+        "line_limit": int(row.get("line_limit") or 0),
         "created_at": row.get("created_at") or "",
     }
 
@@ -316,6 +318,8 @@ async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
         # Codes new visitors got from the page today (auto_codes.per_day).
         "new_visitors_today": await db.count_auto_codes(rec.ref, pa.day_start())
         if row is not None else 0,
+        # The visitor line now (public_line): the deck's limits and this agent's place in it.
+        "line": await _agent_line(db, rec.ref),
         "limits": {"max_codes": pa.MAX_CODES_PER_AGENT, "max_per_request": pa.MAX_CODES_PER_REQUEST,
                    "default_messages_per_day": pa.DEFAULT_MESSAGES_PER_DAY,
                    "default_tokens_per_day": pa.DEFAULT_TOKENS_PER_DAY,
@@ -323,6 +327,27 @@ async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
                    "max_new_visitors_per_day": pa.AUTO_PER_DAY_MAX,
                    "max_expiry_days": pa.EXPIRY_MAX_DAYS},
     }
+
+
+async def _agent_line(db, ref: str) -> dict:
+    line = public_line.LINE
+    await line.load(db)
+    now = line.snapshot()
+    return {"max_running": line.settings["max_running"], "per_agent": line.settings["per_agent"],
+            "max_limit": public_line.AGENT_LIMIT_MAX,
+            **now["agents"].get(ref, {"running": 0, "waiting": 0})}
+
+
+async def _sync_line_limit(db, rec: sharing.AgentRecord) -> None:
+    """The line follows the agent's row: a limit just set, or none on a row
+    made anew (the agent changed hands)."""
+    line = public_line.LINE
+    await line.load(db)
+    row = await db.get_public_agent(rec.ref) or {}
+    limit = int(row.get("line_limit") or 0)
+    if line.agent_limits.get(rec.ref, 0) != limit:
+        line.set_agent_limit(rec.ref, limit)
+        log.info("Public agent's visitor limit changed", agent=rec.slug, limit=limit)
 
 
 @owner_router.get("")
@@ -345,6 +370,8 @@ class PublicAgentBody(BaseModel):
     auto_codes: Any = None
     # Shown on the deck's sign-in page.
     listed: bool | None = None
+    # Its visitors' replies at once in the line; 0: the deck's limit for one agent.
+    line_limit: Any = None
     # With on: stop sharing it with people on this deck first (one action).
     take_from_team: bool = False
 
@@ -390,6 +417,8 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
                    if body.daily_token_cap is not None else None)
         if body.auto_codes is not None:
             pa.clean_auto(body.auto_codes)  # refused before anything changes
+        line_limit = (public_line.clean_agent_limit(body.line_limit)
+                      if body.line_limit is not None else None)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     _forget_listing()
@@ -445,11 +474,14 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
                                                            base=pa.load_auto(current.get("auto_codes"))))
     if body.listed is not None:
         fields["listed"] = int(body.listed)
+    if line_limit is not None:
+        fields["line_limit"] = line_limit
     if fields:
         try:
             await db.update_public_agent(rec.ref, uid, **fields)
         except ValueError:
             raise HTTPException(409, SLUG_TAKEN_DETAIL) from None
+    await _sync_line_limit(db, rec)
     if body.paused:
         await _close_guests(rec.ref, 4423, "This agent is taking a break. Try again later.")
     elif slug is not None and slug != current.get("slug"):
@@ -700,6 +732,7 @@ async def _console_rows(db, uid: str) -> list[dict]:
             "today": await db.public_agent_usage(ref, day),
             "daily_message_cap": int(row.get("daily_message_cap") or 0),
             "daily_token_cap": int(row.get("daily_token_cap") or 0),
+            "line_limit": int(row.get("line_limit") or 0),
             "created_at": row.get("created_at") or "",
             # Its visitors' replies running now, and how many wait in the line.
             "line": line.get(ref, {"running": 0, "waiting": 0}),

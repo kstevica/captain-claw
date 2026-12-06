@@ -41,7 +41,20 @@ export interface PublicView {
   auto_codes: AutoCodes
   /** Shown on the deck's sign-in page. */
   listed: boolean
+  /** Its visitors' replies at once in the visitor line; 0: the deck's limit for one agent. */
+  line_limit: number
   created_at: string
+}
+
+/** The visitor line as the agent's settings see it (public_line.py). */
+export interface AgentLine {
+  /** The deck's limits: all public agents together, and one agent's (0 = none). */
+  max_running: number
+  per_agent: number
+  /** The most an agent's own limit may be. */
+  max_limit: number
+  running: number
+  waiting: number
 }
 
 export interface CodeAgent { ref: string; slug: string; title: string }
@@ -105,6 +118,7 @@ export interface PublicState {
   today: { messages: number; tokens: number }
   /** Codes new visitors got from the page today. */
   new_visitors_today: number
+  line: AgentLine
   limits: {
     max_codes: number
     max_per_request: number
@@ -126,6 +140,7 @@ export interface PublicChange {
   /** Keys not sent are kept. */
   auto_codes?: Partial<AutoCodes>
   listed?: boolean
+  line_limit?: number
   /** With on: stop sharing it with people on this deck first. */
   take_from_team?: boolean
 }
@@ -169,6 +184,8 @@ export interface ConsoleAgent {
   today: { messages: number; tokens: number }
   daily_message_cap: number
   daily_token_cap: number
+  /** Its own limit on replies at once; 0: the deck's. */
+  line_limit: number
   created_at: string
   /** Its visitors' replies running now, and how many wait for a place. */
   line: { running: number; waiting: number }
