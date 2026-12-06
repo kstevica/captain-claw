@@ -290,6 +290,15 @@ export const taskAction = (token: string, id: string, action: 'pause' | 'resume'
 export const deleteTask = (token: string, id: string) =>
   call<TaskList>(`/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' }, token)
 
+// Notifications on this device (notify.ts): the deck's key, and this device on or off.
+export const pushKey = (token: string) => call<{ key: string }>('/push', {}, token)
+
+export const pushOn = (token: string, subscription: PushSubscriptionJSON, origin: string) =>
+  call<{ on: boolean }>('/push', { method: 'POST', body: JSON.stringify({ subscription, origin }) }, token)
+
+export const pushOff = (token: string, endpoint: string) =>
+  call<{ on: boolean }>('/push/off', { method: 'POST', body: JSON.stringify({ endpoint }) }, token)
+
 export const setName = (token: string, name: string) =>
   call<Me>('/me', { method: 'PUT', body: JSON.stringify({ name }) }, token)
 

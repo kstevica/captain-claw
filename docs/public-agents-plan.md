@@ -396,6 +396,44 @@ it in the visitor's chat as their own message, and the agent answers it there.
   - A run keeps no run record and no copy of the reply. The conversation is in the chat
     only.
 
+### 5.6c Notifications
+
+A visitor can have the page tell their phone or computer when a reply comes in while
+they're away from it: a reply to their message, or a scheduled task's run
+(`visitor_push.py`, Web Push).
+
+- **Turning them on.** The menu's **Notifications** section has a "Notify me on this
+  device" switch, per page. A tap asks the browser for permission, registers the page's
+  service worker (`/a/<slug>/sw.js`, scoped to the page) and subscribes with the deck's
+  public key (`GET /fd/public/a/<slug>/push`). The page then gives the subscription to
+  Flight Deck (`POST …/push`); switching off or signing out on the device removes it
+  (`POST …/push/off`). iPhone and iPad have notifications only for a page added to the
+  Home Screen and opened from there (iOS 16.4 on), so in Safari the section says how to
+  do that. A browser that blocks them for the page says where to allow them.
+- **Kept with the visitor.** A device is kept in the guest's own settings
+  (`fd:visitor-push`), at most 5, each with the page it's for. It goes with the guest.
+- **When one goes.** When one of the visitor's turns ends with a reply and no page of
+  theirs shows that chat. The page reports whether it's in front and focused
+  (`fd_presence` on its socket, kept by Flight Deck and never sent to the agent). A page
+  that's hidden, behind another window or on another chat doesn't count. Never for a
+  turn the visitor didn't start on that socket, a replay, a visit Flight Deck ended, or
+  another visitor's page.
+- **A page closed mid-reply.** Its agent socket stays open, sending nothing, until that
+  reply ends (15 minutes at most), so the notification can go. Only when the page has
+  notifications on a device, at most 2 per visitor and 100 on the deck. A visit Flight
+  Deck closed (revoked, paused, expired) is never kept.
+- **What's sent.** The page's title (a scheduled run: `⏰ <task name>`), the reply's first
+  words without markdown, the chat to open, and the page's icon. It is encrypted for the
+  device (RFC 8291, `aes128gcm`), so the browser's push service sees only when and how
+  much. Each request is signed with the deck's own key (VAPID, RFC 8292), made once and
+  kept owner-only in the data folder. A device its push service says is gone is
+  forgotten.
+- **Only to a push service.** A subscription must be https on a browser's push service
+  (Google's, Apple's, Mozilla's, Microsoft's). Flight Deck posts nowhere else, whatever
+  a browser sends.
+- **A tap** brings forward the page if it's open, in the chat the reply is in, or opens
+  it (`#lane=B` for another chat).
+
 ### 5.7 Limits and who pays
 
 A public link is the first way strangers can spend tokens on this deck, so each turn passes

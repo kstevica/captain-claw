@@ -1,10 +1,10 @@
 // The side panel: the visitor's agents, three conversations, their memory,
-// their scheduled tasks, today's allowance, their files and tables, Captain for Chrome, their name,
+// their scheduled tasks, notifications on this device, today's allowance, their files and tables, Captain for Chrome, their name,
 // the page's look, and signing out.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Brain, Check, ChevronRight, Clock, Download, FileText, Image as ImageIcon, LogOut, Monitor, Moon, Pause, Pencil, Play,
+  Bell, Brain, Check, ChevronRight, Clock, Download, FileText, Image as ImageIcon, LogOut, Monitor, Moon, Pause, Pencil, Play,
   Plus, RotateCw, Sun, Table2, Trash2, Video, X,
 } from 'lucide-react'
 import { AgentList } from './Agents'
@@ -16,8 +16,10 @@ import { setThemeChoice, themeChoice, useLook } from './look'
 import { compact, level, meters, spentLine } from './quota'
 import {
   LANES, deleteTask, editNote, flash, forgetAllNotes, forgetDevice, forgetNote, freshToken, loadFiles, loadNotes, loadTables,
-  loadTasks, newChat, pauseTask, rememberNote, renameMe, resumeTask, runTask, switchLane, useStore, type Lane,
+  loadTasks, newChat, notifyOff, notifyOn, notifyState, pauseTask, rememberNote, renameMe, resumeTask, runTask, switchLane,
+  useStore, type Lane,
 } from './store'
+import type { NotifyState } from './notify'
 import { SHARE } from './share'
 import { openTable, tableTitle } from './tableActions'
 import { formatBytes, resetsWhen, toMs, uploadName } from './text'
@@ -589,6 +591,64 @@ function Scheduled() {
   )
 }
 
+// ── Notifications ──
+
+function Notifications() {
+  const [state, setState] = useState<NotifyState | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { void notifyState().then(setState) }, [])
+  if (!state || state === 'unsupported') return null
+  const on = state === 'on'
+  const toggle = async () => {
+    if (busy || state === 'blocked') return
+    setBusy(true)
+    try {
+      const next = on ? await notifyOff() : await notifyOn()
+      setState(next)
+      if (next === 'on') flash('Notifications are on for this device.')
+    } catch {
+      flash(on ? 'Couldn’t turn notifications off. Try again.' : 'Couldn’t turn notifications on. Try again.')
+      setState(await notifyState())
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Section title="Notifications">
+      {state === 'install' ? (
+        <div className="flex items-start gap-3 rounded-2xl bg-pub-raised px-3.5 py-3">
+          <Bell size={16} className="mt-0.5 shrink-0 text-pub-accent-text" aria-hidden="true" />
+          <p className="text-[13px] leading-snug text-pub-soft">
+            To get notifications on iPhone or iPad, add this page to your Home Screen (Share, then “Add to Home Screen”) and open it from there.
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="flex items-center gap-3 rounded-2xl bg-pub-raised px-3.5 py-3">
+            <Bell size={16} className="shrink-0 text-pub-accent-text" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <p className="text-[13px] font-semibold text-pub-ink">Notify me on this device</p>
+              <p className="text-[12px] leading-snug text-pub-soft">When a reply or a scheduled task comes in while you’re away from this page.</p>
+            </div>
+            {busy ? <Spinner /> : (
+              <button type="button" role="switch" aria-checked={on} aria-label="Notify me on this device"
+                disabled={state === 'blocked'} onClick={() => void toggle()}
+                className={`relative h-6 w-10 shrink-0 rounded-full transition-colors disabled:opacity-50 ${on ? 'bg-pub-accent' : 'bg-pub-line'}`}>
+                <span className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${on ? 'translate-x-4' : ''}`} />
+              </button>
+            )}
+          </div>
+          {state === 'blocked' && (
+            <p className="mt-2 text-[11px] leading-snug text-pub-faint">
+              Notifications are blocked for this page. Allow them in your browser’s settings for this site, then come back.
+            </p>
+          )}
+        </>
+      )}
+    </Section>
+  )
+}
+
 export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const title = useStore((s) => s.page?.title || 'Agent')
   const panel = useRef<HTMLDivElement | null>(null)
@@ -621,6 +681,7 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
           <Conversations onPick={onClose} />
           <Memory />
           <Scheduled />
+          <Notifications />
           <Allowance />
           <Files />
           <Tables onOpen={onClose} />

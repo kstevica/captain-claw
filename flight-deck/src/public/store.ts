@@ -28,6 +28,7 @@
 
 import { create } from 'zustand'
 import * as api from './api'
+import * as notify from './notify'
 import type { AgentChoice, FileList, JoinableAgent, Me, PageView, Quota, Session, VisitorNote } from './api'
 import {
   activityLine, attachmentLines, cleanDraft, cleanReply, isBackgroundStatus, isIdleStatus,
@@ -321,6 +322,19 @@ export function clearAsk(): void {
   askText = ''
 }
 
+// A notification's tap opens the chat its reply is in (#lane=B; one already
+// open hears it from the service worker instead: openLane).
+const LANE_HASH = /(?:^#|&)lane=([ABC])(?=&|$)/
+let linkLane = readLinkLane()
+
+function readLinkLane(): Lane | '' {
+  const m = window.location.hash.match(LANE_HASH)
+  if (!m) return ''
+  const rest = window.location.hash.replace(LANE_HASH, '').replace(/^#&?/, '')
+  history.replaceState(null, '', window.location.pathname + window.location.search + (rest ? `#${rest}` : ''))
+  return m[1] as Lane
+}
+
 function readLinkCode(): string {
   const m = window.location.hash.match(/(?:^#|&)c=([^&]+)/)
   if (!m) return ''
@@ -387,7 +401,9 @@ export function canSwitch(me: Me | null = get().me): boolean {
  *  visitor coming back on a remembered device goes straight to the chat. */
 function afterSignIn(fresh: boolean): void {
   const lanes = readLocal<Record<Lane, LaneInfo>>('lanes', get().lanes)
-  const lane = readLocal<Lane>('lane', 'A')
+  const lane = linkLane || readLocal<Lane>('lane', 'A')
+  if (linkLane) writeLocal('lane', linkLane)
+  linkLane = ''
   set({ lanes, lane: LANES.includes(lane) ? lane : 'A', gateNotice: '' })
   if (!get().me?.name) {
     set({ phase: 'name' })
@@ -442,9 +458,11 @@ function startChat(): void {
   set({ phase: 'chat', blocked: null })
   loadPending()
   connect()
+  syncNotify()
 }
 
 export async function forgetDevice(): Promise<void> {
+  try { await notifyOff() } catch { /* this device stops anyway */ }
   try { await api.signOut() } catch { /* the cookie goes anyway */ }
   toGate('Signed out on this device.')
 }
@@ -1003,6 +1021,7 @@ const sessionIds: Partial<Record<Lane, string>> = {}
 function onWelcome(d: Data): void {
   welcomed = true
   retries = 0
+  presenceChanged()
   const s = d.session && typeof d.session === 'object' ? (d.session as Data) : {}
   const id = str(s.id)
   const lane = get().lane
@@ -1327,6 +1346,11 @@ export function newChat(): void {
   rememberLane('')
 }
 
+/** A notification's tap, on a page already open: its chat. */
+export function openLane(lane: string): void {
+  if (get().phase === 'chat' && LANES.includes(lane as Lane)) switchLane(lane as Lane)
+}
+
 export function switchLane(lane: Lane): void {
   if (lane === get().lane) return
   outbox = []
@@ -1498,6 +1522,50 @@ export function renewSession(): Promise<boolean> {
 }
 
 /** A token good for a moment more (renewed first when it's about to lapse). */
+// ── Notifications (notify.ts, the deck's visitor_push) ──
+
+/** Whether this page shows its chat now (in front and focused): the deck
+ *  sends a notification only when no page of the visitor's does. */
+export function presenceChanged(): void {
+  sendRaw({ type: 'fd_presence', seen: document.visibilityState === 'visible' && document.hasFocus() })
+}
+
+async function withToken<T>(run: (t: string) => Promise<T>): Promise<T> {
+  try {
+    return await run(await freshToken())
+  } catch (e) {
+    if ((e as api.ApiError).status === 401 && await renew()) return run(token)
+    throw e
+  }
+}
+
+export const notifyState = notify.notifyState
+
+/** From the visitor's tap: this device gets this page's notifications. */
+export async function notifyOn(): Promise<notify.NotifyState> {
+  const got = await notify.subscribe(async () => (await withToken(api.pushKey)).key)
+  if (typeof got === 'string') return got
+  await withToken((t) => api.pushOn(t, got.toJSON(), window.location.origin))
+  return 'on'
+}
+
+export async function notifyOff(): Promise<notify.NotifyState> {
+  const endpoint = await notify.unsubscribe()
+  if (endpoint && token) {
+    try { await withToken((t) => api.pushOff(t, endpoint)) } catch { /* its push service forgets it */ }
+  }
+  return notify.notifyState()
+}
+
+/** A device with notifications on says so again as the chat opens: the deck
+ *  may have let it go (a fresh code, its five-device list). */
+function syncNotify(): void {
+  void notify.subscription().then((sub) => {
+    if (!sub || Notification.permission !== 'granted') return
+    void withToken((t) => api.pushOn(t, sub.toJSON(), window.location.origin)).catch(() => { /* next time */ })
+  })
+}
+
 export async function freshToken(): Promise<string> {
   if (token && tokenExpAt - Date.now() < 60_000) await renew()
   return token
