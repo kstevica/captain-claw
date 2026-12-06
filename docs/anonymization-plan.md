@@ -395,6 +395,13 @@ stays at chat only (A1), as with every file tool.
   another person's message) it refuses: "Anonymization is only available while
   answering this member's own message."
 * Results go to the member's own files: `vfs:<project>/anonymize/<folder>/<name>`.
+* Flight Deck lets a member's turn reach every `/fd/anonymize/agent/*` route
+  (`anonymize_routes.GRANT_AWARE`, listed in `speaker_grants.GRANT_AWARE_PATHS`;
+  a test keeps the two equal, and the route tests run behind the deck's member
+  guard). A public page's visitor has no account, so no vaults and no gate:
+  the deck refuses them, and the agent doesn't ask about the gate during a
+  visitor's turn. A refused gate check counts as "off" for that minute (asked
+  once a minute, not on every model call), unless the gate was known to be on.
 
 ## P5 — files where they are (VFS file, VFS folder, Library file)
 

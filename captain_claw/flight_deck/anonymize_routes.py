@@ -99,6 +99,18 @@ def _engine_progress(fmt: str) -> Callable[[dict[str, Any]], None]:
 
 router = APIRouter(prefix="/fd/anonymize", tags=["anonymize"])
 
+# On a shared agent's member turn every agent route acts as the member, with
+# their vaults and their privacy gate (_agent_person → speaker_grants.acting_member).
+# speaker_grants.GRANT_AWARE_PATHS lets them through the member guard; a test
+# keeps the two equal. A public page's visitor has no vaults: acting_member
+# refuses them here.
+GRANT_AWARE = frozenset({
+    "/fd/anonymize/agent/run", "/fd/anonymize/agent/restore",
+    "/fd/anonymize/agent/file", "/fd/anonymize/agent/file/restore",
+    "/fd/anonymize/agent/status", "/fd/anonymize/agent/gate",
+    "/fd/anonymize/agent/vaults",
+})
+
 MAX_CHARS = 2_000_000
 MAX_SEGMENTS = 200_000
 MAX_TERMS = 500

@@ -25,7 +25,10 @@ prompt cache holds), and the history keeps the tokens.
 
 The decision is asked once a minute per model (and per shared-agent member);
 when Flight Deck can't be reached, the last answer stands — never a silent
-"off" for a person who turned the gate on.
+"off" for a person who turned the gate on. A refusal (a member's turn that has
+ended) is that minute's answer too, unless the gate was known to be on. A
+public page's visitor has no account, so no gate of their own: the deck isn't
+asked during their turns.
 """
 
 from __future__ import annotations
@@ -162,6 +165,10 @@ def _transport() -> tuple[str, dict[str, str], dict[str, str]] | None:
 async def decision(agent: Any) -> Decision | None:
     """The gate's answer for this agent now; None when there is no deck or
     the gate doesn't apply."""
+    from captain_claw import speaker
+
+    if speaker.is_public_principal(speaker.current()):
+        return None  # a visitor has no gate of their own, and the deck refuses to be asked
     try:
         t = _transport()
     except Exception:  # a member turn without a grant: the deck can't be asked for them
@@ -179,6 +186,12 @@ async def decision(agent: Any) -> Decision | None:
             resp = await client.post(f"{base}/fd/anonymize/agent/gate", headers=headers, params=params,
                                      json={"provider": provider, "model": model, "base_url": base_url})
         if resp.status_code == 404:  # a deck without the gate
+            d = Decision(False)
+        elif resp.status_code in (401, 403) and not (hit and hit[1].active):
+            # Refused: this minute's answer, not a question on every model
+            # call. A gate known to be on stays on (the except below).
+            log.info("Privacy gate: Flight Deck refused the check", status=resp.status_code,
+                     member=bool(params))
             d = Decision(False)
         else:
             resp.raise_for_status()
