@@ -6,7 +6,9 @@ ONE line for the visitors of every public agent on this deck:
 
 * **A cap.** At most ``max_running`` visitors' replies run at once, across all
   public agents together. ``per_agent`` (0 = none) keeps one busy page from
-  taking every place. Members and owners are never in the line, and neither
+  taking every place; an agent's own limit (``public_agents.line_limit``, set
+  on its page's settings) replaces it for that agent, and holds even when the
+  deck-wide cap is off. Members and owners are never in the line, and neither
   are slash commands (bookkeeping), except ``/compact`` (a model call).
 * **Fair share.** First come, first served, and a visitor holds at most one
   running reply at a time, whatever their lanes or agents (one code is one
@@ -54,6 +56,7 @@ DEFAULTS: dict[str, int] = {"max_running": 6, "per_agent": 0, "max_waiting": 200
 LIMITS: dict[str, tuple[int, int]] = {
     "max_running": (0, 500), "per_agent": (0, 500), "max_waiting": (1, 10_000),
 }
+AGENT_LIMIT_MAX = LIMITS["per_agent"][1]  # an agent's own limit: 0 (the deck's) to this
 REJOIN_S = 60.0          # a waiting visitor who dropped off keeps their place this long
 ORPHAN_HOLD_S = 120.0    # a running reply whose socket dropped holds its place at most this long
 MAX_HOLD_S = 30 * 60.0   # a running reply nobody heard the end of
@@ -92,6 +95,16 @@ def clean_settings(raw: object) -> dict[str, int]:
             continue
         out[key] = max(low, min(high, number))
     return out
+
+
+def clean_agent_limit(value: object) -> int:
+    """An agent's own limit as sent: a whole number from 0 (the deck's
+    ``per_agent`` applies) to :data:`AGENT_LIMIT_MAX`. ValueError otherwise."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("Replies at once must be a whole number")
+    if value < 0 or value > AGENT_LIMIT_MAX:
+        raise ValueError(f"Replies at once must be between 0 and {AGENT_LIMIT_MAX}")
+    return value
 
 
 def _pinned(conn: Any) -> bool:
@@ -148,6 +161,8 @@ class Entry:
 class Line:
     def __init__(self) -> None:
         self.settings: dict[str, int] = dict(DEFAULTS)
+        # Agents with a limit of their own (``public_agents.line_limit`` > 0).
+        self.agent_limits: dict[str, int] = {}
         self.loaded = False
         self._seq = itertools.count(1)
         # Both insertion-ordered: ``waiting`` is the line itself.
@@ -158,16 +173,20 @@ class Line:
     # ── Settings ──
 
     async def load(self, db: Any) -> None:
-        """Read the deck's settings once (``save`` keeps them current)."""
+        """Read the deck's settings and the agents' own limits once (``save``
+        and ``set_agent_limit`` keep them current)."""
         if self.loaded:
             return
         try:
             raw = await db.get_system_setting(SETTING_KEY)
             data = json.loads(raw) if raw else {}
+            limits = {str(r["agent_ref"]): int(r.get("line_limit") or 0)
+                      for r in await db.list_public_agents()}
         except Exception as exc:  # unreadable: run on the defaults, try again next time
             log.warning("Could not read the visitor line settings", error=type(exc).__name__)
             return
         self.settings = clean_settings(data)
+        self.agent_limits = {ref: n for ref, n in limits.items() if n > 0}
         self.loaded = True
 
     async def save(self, db: Any, changes: dict) -> dict[str, int]:
@@ -182,13 +201,33 @@ class Line:
         self.dispatch()
         return merged
 
+    def set_agent_limit(self, ref: str, limit: int) -> None:
+        """Agent ``ref``'s own limit changed (0: the deck's ``per_agent``
+        again); a higher one starts whoever it now has room for."""
+        if limit > 0:
+            self.agent_limits[ref] = limit
+        else:
+            self.agent_limits.pop(ref, None)
+        self.dispatch()
+
+    def limit_for(self, ref: str) -> int:
+        """How many of agent ``ref``'s visitors' replies may run at once (0: no
+        limit of its own). The deck's ``per_agent`` is off with its cap."""
+        return self.agent_limits.get(ref) or (self.settings["per_agent"] if self.on else 0)
+
     @property
     def on(self) -> bool:
+        """The deck-wide cap is on."""
         return self.settings["max_running"] > 0
+
+    def on_for(self, ref: str) -> bool:
+        """Agent ``ref``'s visitors wait in the line: the deck-wide cap is on,
+        or the agent has a limit of its own."""
+        return self.on or ref in self.agent_limits
 
     def full(self) -> bool:
         """A new message is refused: as many visitors are waiting as the line holds."""
-        return self.on and len(self.waiting) >= self.settings["max_waiting"]
+        return len(self.waiting) >= self.settings["max_waiting"]
 
     # ── The line ──
 
@@ -210,7 +249,6 @@ class Line:
         """Start whoever the line has room for, oldest first, and tell everyone
         still waiting their place when it changed."""
         cap = self.settings["max_running"] or float("inf")
-        per_agent = self.settings["per_agent"] or float("inf")
         by_agent: dict[str, int] = {}
         visitors_running: set[str] = set()
         for e in self.running.values():
@@ -221,7 +259,7 @@ class Line:
             if total >= cap:
                 break
             if (e.conn is None or e.sub in visitors_running
-                    or by_agent.get(e.ref, 0) >= per_agent):
+                    or by_agent.get(e.ref, 0) >= (self.limit_for(e.ref) or float("inf"))):
                 continue
             del self.waiting[e.tid]
             e.state, e.since = "running", time.monotonic()

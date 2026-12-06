@@ -3,7 +3,8 @@
 Pinned here:
 
 * the line itself (``public_line.Line``): first come, first served under a
-  deck-wide cap; one running reply per visitor; the per-agent ceiling; places
+  deck-wide cap; one running reply per visitor; the per-agent ceiling, and an
+  agent's own limit replacing it (also with the deck's cap off); places
   told only when they change; Stop; a full line; a visitor who drops off and
   comes back (their place, their message) or doesn't (the people behind move
   up); a socket Flight Deck holds (Captain for Chrome) taking nobody's place;
@@ -12,7 +13,8 @@ Pinned here:
   the reply ahead ends; Stop leaves the line and gives the message back to the
   day's allowance; a full line refuses before counting; slash commands and an
   off line skip it; a visitor who reconnects keeps their place;
-* the admin routes: reading and changing the settings, admins only.
+* the admin routes: reading and changing the settings, admins only; an
+  agent's own limit set on its page's settings, kept across a restart.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ from test_flight_deck.test_agent_sharing import (
     _recv_json,
 )
 from test_flight_deck.test_public_agents import (
+    REF,
     _guest_id,
     _make_code,
     _open_visitor,
@@ -157,6 +160,45 @@ class TestOrder:
         assert not line.on and not line.full()
         entries = [_enter(line, Conn(f"v{i}")) for i in range(20)]
         assert all(e.state == "running" for e in entries)
+
+    async def test_an_agents_own_limit_replaces_the_decks(self):
+        line = _line(max_running=10, per_agent=1)
+        line.agent_limits = {"x": 2}
+        xs = [_enter(line, Conn(f"x{i}", ref="x")) for i in range(3)]
+        ys = [_enter(line, Conn(f"y{i}", ref="y")) for i in range(2)]
+        assert [e.state for e in xs] == ["running", "running", "waiting"]
+        assert [e.state for e in ys] == ["running", "waiting"]  # the deck's 1
+        line.agent_limits = {"x": 1, "y": 3}  # lower for x, higher for y
+        line.finished(xs[0].tid)
+        assert xs[2].state == "waiting"  # x still has one running, its limit
+        assert ys[1].state == "running"
+
+    async def test_an_agents_own_limit_holds_with_the_deck_cap_off(self):
+        line = _line(max_running=0, per_agent=3)
+        line.agent_limits = {"x": 1}
+        assert line.on_for("x") and not line.on_for("y")
+        assert line.limit_for("y") == 0  # the deck's per_agent is off with its cap
+        x1 = _enter(line, Conn("a", ref="x"))
+        x2 = _enter(line, Conn("b", ref="x"))
+        assert (x1.state, x2.state) == ("running", "waiting")
+
+    async def test_changing_an_agents_limit(self):
+        line = _line(max_running=10, per_agent=1)
+        line.set_agent_limit("x", 1)
+        a = _enter(line, Conn("a", ref="x"))
+        b = _enter(line, Conn("b", ref="x"))
+        assert b.state == "waiting"
+        line.set_agent_limit("x", 2)  # room now: b starts
+        assert (a.state, b.state) == ("running", "running")
+        line.set_agent_limit("x", 0)
+        assert line.agent_limits == {} and line.limit_for("x") == 1
+
+    def test_clean_agent_limit(self):
+        assert pl.clean_agent_limit(0) == 0
+        assert pl.clean_agent_limit(pl.AGENT_LIMIT_MAX) == pl.AGENT_LIMIT_MAX
+        for bad in (-1, pl.AGENT_LIMIT_MAX + 1, "3", True, 2.5, None):
+            with pytest.raises(ValueError):
+                pl.clean_agent_limit(bad)
 
     async def test_full(self):
         line = _line(max_running=1, max_waiting=2)
@@ -353,6 +395,9 @@ class TestSettings:
             async def set_system_setting(self, key, value):
                 stored[key] = value
 
+            async def list_public_agents(self):
+                return [{"agent_ref": "x", "line_limit": 2}, {"agent_ref": "y", "line_limit": 0}]
+
         line = pl.Line()
         await line.load(DB())
         assert line.settings == pl.DEFAULTS
@@ -366,6 +411,8 @@ class TestSettings:
         again = pl.Line()
         await again.load(DB())
         assert again.settings == merged
+        # The agents' own limits come with it (0: the deck's).
+        assert again.agent_limits == {"x": 2}
 
     async def test_snapshot_names_nobody(self):
         line = _line(max_running=1)
@@ -498,6 +545,25 @@ class TestLineSocket:
             b[0].__exit__(None, None, None)
             a[0].__exit__(None, None, None)
 
+    def test_an_agents_own_limit_with_the_deck_cap_off(self, pws):
+        _set_line(pws, max_running=0)
+        r = pws.client.put(f"{HTTP_FD}/fd/public-agents", json={"ref": REF, "line_limit": 1},
+                           headers=_hdr(ADMIN))
+        assert r.status_code == 200, r.text
+        a = _open_visitor(pws, _visitor_token(pws))
+        b = _open_visitor(pws, _visitor_token(pws, _make_code(pws)))
+        try:
+            a[1].send_json({"type": "chat", "content": "one"})
+            (idx, first), = _agent_chats(pws.agent, 1)
+            b[1].send_json({"type": "chat", "content": "two"})
+            assert _recv_json(b[1]) == {"type": "fd_line", "state": "waiting", "place": 1}
+            _turn_end(pws, idx, first["_fd_turn"])
+            assert _recv_json(b[1]) == {"type": "fd_line", "state": "started"}
+            assert _agent_chats(pws.agent, 2)[1][1]["content"] == "two"
+        finally:
+            b[0].__exit__(None, None, None)
+            a[0].__exit__(None, None, None)
+
     def test_reconnecting_keeps_the_place(self, pws):
         _set_line(pws, max_running=1)
         a = _open_visitor(pws, _visitor_token(pws))
@@ -553,3 +619,38 @@ class TestLineRoutes:
             body = r.json()
             assert body["line"]["settings"] == pl.DEFAULTS
             assert body["agents"][0]["line"] == {"running": 0, "waiting": 0}
+
+    async def test_an_agents_own_limit(self, pdeck):
+        async with _client() as c:
+            state = await _publish(c)
+            assert state["public"]["line_limit"] == 0
+            assert state["line"] == {"max_running": pl.DEFAULTS["max_running"],
+                                     "per_agent": pl.DEFAULTS["per_agent"],
+                                     "max_limit": pl.AGENT_LIMIT_MAX, "running": 0, "waiting": 0}
+            for bad in ("3", -1, pl.AGENT_LIMIT_MAX + 1, True, 1.5):
+                r = await c.put("/fd/public-agents", json={"ref": REF, "line_limit": bad},
+                                headers=_hdr(ADMIN))
+                assert r.status_code == 400, (bad, r.text)
+            assert pl.LINE.agent_limits == {}
+            r = await c.put("/fd/public-agents", json={"ref": REF, "line_limit": 3},
+                            headers=_hdr(ADMIN))
+            assert r.status_code == 200, r.text
+            assert r.json()["public"]["line_limit"] == 3
+            assert pl.LINE.agent_limits == {REF: 3}
+            assert (await pdeck.db.get_public_agent(REF))["line_limit"] == 3
+            r = await c.get("/fd/public-agents/all", headers=_hdr(ADMIN))
+            assert r.json()["agents"][0]["line_limit"] == 3
+            # A restart: the line reads it back.
+            pl.reset()
+            r = await c.get("/fd/public-agents", params={"ref": REF}, headers=_hdr(ADMIN))
+            assert r.status_code == 200, r.text
+            assert pl.LINE.agent_limits == {REF: 3}
+            r = await c.put("/fd/public-agents", json={"ref": REF, "line_limit": 0},
+                            headers=_hdr(ADMIN))
+            assert r.json()["public"]["line_limit"] == 0
+            assert pl.LINE.agent_limits == {}
+            # Only the deck's admins set up public agents at all.
+            r = await c.put("/fd/public-agents", json={"ref": REF, "line_limit": 5},
+                            headers=_hdr(MEMBER))
+            assert r.status_code == 403
+            assert pl.LINE.agent_limits == {}

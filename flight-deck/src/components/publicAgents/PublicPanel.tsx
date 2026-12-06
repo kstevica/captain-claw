@@ -4,12 +4,12 @@
 // it back from the team first when it is shared there). After: the link, a
 // live switch, and three tabs — the codes, the page's look with a live
 // preview, and the settings: address, the sign-in page, new visitors' own
-// codes, limits and "make private".
+// codes, limits, replies at once (its place in the visitor line) and "make private".
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ExternalLink, Eye, Gauge, Globe, KeyRound, LogIn, Loader2, Palette, QrCode, RotateCcw, Settings2, ShieldAlert,
-  Sparkles,
+  Sparkles, Users,
 } from 'lucide-react'
 import {
   getPublicAgent, pageUrl, setPublicAgent, type PageSettings, type PublicChange, type PublicState,
@@ -242,6 +242,58 @@ function NewVisitors({ st, busy, apply }: {
   )
 }
 
+// How many of this agent's visitors get a reply at the same time: its own
+// limit in the deck's visitor line (public_line.py), or the deck's.
+function RepliesAtOnce({ st, busy, apply }: {
+  st: PublicState
+  busy: string
+  apply: (change: PublicChange, what: string, confirm?: string) => Promise<void>
+}) {
+  const pub = st.public!
+  const line = st.line
+  const [limit, setLimit] = useState(String(pub.line_limit))
+  const tooMany = Number(limit) > line.max_limit
+  const changed = limit !== String(pub.line_limit)
+  const deckOn = line.max_running > 0
+  const zero = deckOn && line.per_agent > 0
+    ? `0 uses the deck’s limit for one agent (${line.per_agent}).`
+    : '0 means no limit of its own.'
+  const own = pub.line_limit > 0
+
+  return (
+    <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5">
+      <div className="flex items-start gap-3">
+        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-zinc-800 text-zinc-400">
+          <Users className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h4 className="text-sm font-semibold text-zinc-100">Replies at once</h4>
+          <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">
+            How many of this agent’s visitors get a reply at the same time. The others wait their turn and see their place in line. {zero}
+            {deckOn && ` All public agents together get at most ${line.max_running} at once.`}
+          </p>
+        </div>
+      </div>
+      <div className="mt-3 flex items-end gap-2">
+        <div className="w-32">
+          <label htmlFor="pub-line-limit" className={labelCls}>Most at once</label>
+          <input id="pub-line-limit" className={inputCls} inputMode="numeric" value={limit}
+            onChange={(e) => setLimit(digits(e.target.value).slice(0, 4))} />
+        </div>
+        <Button busy={busy === 'line'} disabled={!changed || limit === '' || tooMany}
+          onClick={() => apply({ line_limit: Number(limit) }, 'line')}>
+          Save
+        </Button>
+      </div>
+      <p className={`mt-1.5 text-[11px] tabular-nums ${tooMany ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-500'}`}>
+        {tooMany
+          ? `At most ${line.max_limit}.`
+          : `Now: ${line.running}${own ? ` of ${pub.line_limit}` : ''} running${line.waiting ? `, ${line.waiting} waiting` : ''}.`}
+      </p>
+    </section>
+  )
+}
+
 function SettingsView({ st, busy, apply }: {
   st: PublicState
   busy: string
@@ -317,6 +369,8 @@ function SettingsView({ st, busy, apply }: {
           </Button>
         </div>
       </section>
+
+      <RepliesAtOnce key={pub.line_limit} st={st} busy={busy} apply={apply} />
 
       <section className="rounded-2xl border border-red-500/20 bg-red-500/[0.03] p-5">
         <h4 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
