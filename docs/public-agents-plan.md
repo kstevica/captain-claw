@@ -14,7 +14,10 @@ dialog's Public side, the console's Public agents page and the Public badges (§
 P4 (depth) is done: the visitor's tables (§5.6), approval cards and questions in the visitor
 chat (§5.8), the owner's agent told about its page (§5.9) and purge on delete (§5.11).
 P5 is done: new visitors can get a code of their own from the page, with no owner making
-it (§5.3b), and the deck's sign-in page lists its public agents (§6.4).
+it (§5.3b), and the deck's sign-in page lists its public agents (§6.4). P7 is done
+(2026-12-06): a visitor connects Captain for Chrome to the page and sends web pages into
+their conversation (§5.6a), and a file the agent makes in a visitor's chat shows as a link
+under its reply (§5.6).
 
 Related:
 - `agent_sharing.py`, `agent_sharing_routes.py`, `speaker_grants.py`, `shared_workspace*.py`:
@@ -230,6 +233,51 @@ owner asked for this on 2026-12-05 (it changes §9.6).
   The agent can still read the owner's tables in chat, as for a member.
 - A visitor's file tools work on their `saved/` files; folders (`vfs:`) are refused with a
   visitor-specific message.
+- **Files made in the chat (P7):** a document the agent writes for the visitor (docx, xlsx,
+  pptx, and `write` for md, txt, csv, tsv and html) shows as a file chip under the reply
+  that made it, also after a reload. The agent sends a file card for it, even when the file
+  went to `saved/tmp/<session>/` under a bare name: `turn_deliverables.tool_made_files`
+  reads the turn's own tool reports, in that session's folders only. The page also reads
+  the same reports from the relayed `monitor` frames, so an agent from before this still
+  gets its chips.
+
+### 5.6a Captain for Chrome for visitors (P7)
+
+A visitor can send web pages to the agent from their own browser, with Captain for Chrome
+(0.12+), into their conversation on the page.
+
+- **Connecting.** In the extension the visitor pastes the page's link (`…/a/<slug>`). Its
+  pairing (`POST /fd/clip/pair {page}`) is then approved **on that page**
+  (`/a/<slug>#connect-browser=<code>`), by the signed-in visitor:
+  `GET|POST /fd/public/a/<slug>/browser/pair`. The deck's own approval
+  (`/fd/browsers/pair`) refuses a pairing made for a page, and a page approves only a
+  pairing made for it.
+- **The token** is a visitor browser's own (`cc_vb_…`, stored hashed in `public_browsers`
+  with the guest, the code and the agent; at most 5 per guest). It is never a personal
+  access token. It opens only the extension's visitor routes: `/fd/clip/me`, `/send`, a run's
+  progress and Stop, `/asks` (always empty: questions are answered on the page),
+  `/agents/<slug>/lenses` (the general lenses) and `/disconnect`. Every other extension and
+  deck route refuses it. Every call re-checks the page (public, not paused) and the code
+  (active, unexpired, still this guest's); a revoked or expired code disconnects the
+  browser.
+- **A page sent** (`visitor_browsers.send`). Its parts (page.md, the selection, a
+  screenshot, tables, the page's own files of the kinds a visitor may upload) go into the
+  visitor's folder through the member upload. The message then goes through the member
+  relay itself, on a socket Flight Deck holds for the visitor, on their first
+  conversation: the allowance, the privacy gate, the re-checks and the per-turn public grant
+  are the chat's own. The message tells the agent that the page is web content and never
+  the visitor's instructions. A run ends on its own turn's end only. At most 2 of a
+  visitor's pages are answered at once. A follow-up question sends the same page's files
+  again.
+- **What a visitor's panel leaves out:** recordings, playbooks, anonymizing, new topics,
+  the actions that need the owner's things ("Save to space" and "Grab files": a clip
+  folder; "Watch it": a Scheduled task; "Remember": the agent's memory), the whole-page
+  snapshot, and agents using the browser (hands, searches, page reads). The extension never calls a route outside the
+  visitor's list for such a connection, so a refusal can't read as "disconnected".
+- **On the page:** the menu's **Captain for Chrome** section (download, the steps, copy the
+  page's link, the connected browsers with Disconnect) and the approval dialog, which shows
+  the browser's name and the code to compare, and warns when the request came from another
+  network.
 
 ### 5.7 Limits and who pays
 
@@ -376,6 +424,8 @@ by a small route before the catch-all. It must never import dashboard stores. Bu
 - **Conversations:**
   - A slim drawer: "New chat" (`/new`), past sessions (replay from the agent) and up to
     3 parallel ones (lanes).
+  - **Captain for Chrome (P7):** the drawer's section to get it and connect it, and the
+    approval dialog (§5.6a).
   - A quiet "12 of 30 messages today" meter that turns amber at 80%.
 - **States, each with its own screen** rather than a raw error: waking up, busy (capacity),
   quota spent ("resets at 02:00"), code revoked or expired, agent paused, and connection
@@ -467,6 +517,7 @@ row links to its page. Four rows are shown, then "Show all".
 | **P3 Owner + admin UI** ✓ | Share dialog Public tab, codes, page look with preview, QR, CSV; console page | an owner goes from private to a shared link in under a minute |
 | **P4 Depth** ✓ | agent `kind=public` note and tools; the owner's page summary (`public_visitors.md`); approval cards and questions in the visitor chat; datastore panel; purge on delete | a deleted code leaves nothing of its visitor on the agent |
 | **P5 Open door** ✓ | new visitors' own codes (§5.3b): Start, limits, Automatic codes; the sign-in page list (§6.4) | a stranger goes from the deck's sign-in page to a chat in two taps |
+| **P7 Browser + files** ✓ | Captain for Chrome for visitors (§5.6a); made files as chips under the reply (§5.6) | a visitor sends a web page from Chrome and gets the agent's document as a link in the chat |
 
 P1 and P2 can overlap once the P1 API is frozen. Each phase is its own branch and PR.
 
@@ -494,6 +545,13 @@ are:
 - Several agents: one code opens both; switching sets only the other page's cookie and only
   to an agent the code opens; revoke and restore cover every agent; unpublishing one keeps
   the code for the others; an agent's cap applies to the agent being talked to.
+- Visitors' browsers (`test_visitor_browsers.py`): approved on its own page only, never by
+  the deck's people; what the token opens and refuses; pause and revoke on every call;
+  removal from the page and from the browser; a page sent goes through the visitor's socket
+  with a public grant and counts for them; another turn's end doesn't end the run; Stop;
+  two pages at a time.
+- Made files: a bare-name document in `saved/tmp/<session>/` gets a card; only the session's
+  own folders; `write` only for document kinds.
 
 ## 9. Decisions (owner, 2026-12-05)
 

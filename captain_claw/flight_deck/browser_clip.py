@@ -821,6 +821,7 @@ class _Pair:
     status: str = "pending"   # pending | approved | denied
     token: str = ""           # the raw token, handed over once
     user: dict = field(default_factory=dict)
+    page: str = ""            # "/a/<slug>": a public page's visitor approves it there (visitor_browsers)
 
 
 _pairs: dict[str, _Pair] = {}
@@ -851,6 +852,7 @@ def _client_ip(request: Request) -> str:
 class PairStart(BaseModel):
     browser: str = ""
     kind: str = "browser"   # "desktop": Captain for Mac
+    page: str = ""          # a public agent's page (/a/<slug>): its visitor approves there
 
 
 @router.post("/pair")
@@ -863,10 +865,15 @@ async def pair_start(request: Request, body: PairStart = Body(default=PairStart(
     code = new_pair_code()
     while _pair_by_code(code) is not None:
         code = new_pair_code()
+    from captain_claw.flight_deck.visitor_browsers import page_path
+
+    kind = pair_kind(body.kind)
+    page = page_path(body.page) if kind == "browser" else ""
     pair = _Pair(id=secrets.token_urlsafe(32), code=code, browser=browser_label(body.browser), ip=ip,
-                 user_agent=one_line(request.headers.get("user-agent"), 200), kind=pair_kind(body.kind))
+                 user_agent=one_line(request.headers.get("user-agent"), 200), kind=kind, page=page)
     _pairs[pair.id] = pair
-    return {"pair_id": pair.id, "code": code, "approve_path": f"/connect-browser#{code}",
+    approve = f"{page}#connect-browser={code}" if page else f"/connect-browser#{code}"
+    return {"pair_id": pair.id, "code": code, "approve_path": approve,
             "expires_in": int(PAIR_TTL_S), "interval": PAIR_POLL_S}
 
 
@@ -890,7 +897,7 @@ async def pair_poll(pair_id: str):
 async def pair_info(code: str, request: Request, user: dict = Depends(get_current_user)):
     """What the approval dialog shows about a waiting browser."""
     pair = _pair_by_code(normalize_code(code))
-    if pair is None or pair.status != "pending":
+    if pair is None or pair.status != "pending" or pair.page:   # a page's: approved on that page
         raise HTTPException(404, "That connection code has expired or was already used.")
     return {"code": pair.code, "browser": pair.browser, "kind": pair.kind, "ip": pair.ip, "user_agent": pair.user_agent,
             "created_at": pair.created_at, "same_network": pair.ip == _client_ip(request),
@@ -906,7 +913,7 @@ class PairDecision(BaseModel):
 async def pair_approve(body: PairDecision, user: dict = Depends(get_current_user)):
     """The signed-in person lets the waiting browser in (or turns it away)."""
     pair = _pair_by_code(normalize_code(body.code))
-    if pair is None or pair.status != "pending":
+    if pair is None or pair.status != "pending" or pair.page:   # a page's: approved on that page
         raise HTTPException(404, "That connection code has expired or was already used.")
     if not body.approve:
         pair.status = "denied"
@@ -1031,11 +1038,36 @@ async def get_clip_user(request: Request, user: dict = Depends(get_mcp_user)) ->
     return user
 
 
+async def get_clip_caller(request: Request) -> dict:
+    """The caller on the routes a public page's visitor may use too: their
+    browser (``visitor_browsers``), else the person (``get_clip_user``)."""
+    from captain_claw.flight_deck.visitor_browsers import clip_caller
+
+    return await clip_caller(request)
+
+
+def _visitor(user: dict):
+    from captain_claw.flight_deck.visitor_browsers import visitor_of
+
+    return visitor_of(user)
+
+
+def _not_for_visitors(user: dict) -> None:
+    if _visitor(user) is not None:
+        from captain_claw.flight_deck.visitor_browsers import NOT_HERE
+
+        raise HTTPException(403, NOT_HERE)
+
+
 @router.post("/disconnect")
-async def disconnect_self(request: Request, user: dict = Depends(get_clip_user)):
+async def disconnect_self(request: Request, user: dict = Depends(get_clip_caller)):
     """The extension's own "Disconnect": its token goes."""
     from captain_claw.flight_deck.auth import PAT_PREFIX
 
+    visitor = _visitor(user)
+    if visitor is not None:
+        await get_db().delete_public_browser(visitor.browser_id, str(visitor.guest["id"]))
+        return {"ok": True}
     raw = _bearer(request)
     if not raw.startswith(PAT_PREFIX):
         return {"ok": True}
@@ -1067,13 +1099,19 @@ def _agents_for(user_id: str) -> list[dict]:
 
 
 @router.get("/me")
-async def clip_me(request: Request, v: str = "", user: dict = Depends(get_clip_user)):
+async def clip_me(request: Request, v: str = "", user: dict = Depends(get_clip_caller)):
     """Who the browser is connected as, their agents, and what it can ask.
-    ``v`` is the extension's own version: kept, and answered with this deck's."""
+    ``v`` is the extension's own version: kept, and answered with this deck's.
+    A public page's visitor: that page's agent only (``visitor_browsers.me``)."""
     from captain_claw.flight_deck import server as srv
     from captain_claw.flight_deck.browser_fetch import fetch_mode
     from captain_claw.flight_deck.browser_search import clip_note as search_note
 
+    visitor = _visitor(user)
+    if visitor is not None:
+        from captain_claw.flight_deck.visitor_browsers import me
+
+        return me(visitor, v)
     if v:
         try:   # which browser said so; never a reason for this call to fail
             row = await get_db().get_pat_by_hash(hash_token(_bearer(request)))
@@ -1354,13 +1392,20 @@ async def clip_new_topic(slug: str, user: dict = Depends(get_clip_user)):
 
 
 @router.get("/agents/{slug}/lenses")
-async def clip_lenses(slug: str, fresh: bool = False, user: dict = Depends(get_clip_user)):
+async def clip_lenses(slug: str, fresh: bool = False, user: dict = Depends(get_clip_caller)):
     """"Read it as" for this agent: its own lenses (``state`` "ready"), or the
     general ones while it's asked ("making"), when it's asleep or stopped
     ("asleep" — never woken for this) or when it couldn't say ("fallback").
-    ``fresh`` asks it again."""
+    ``fresh`` asks it again. A public page's visitor: the general ones (an
+    agent's own are made for its owner)."""
     from captain_claw.flight_deck.mcp_server_routes import _user_agents
 
+    visitor = _visitor(user)
+    if visitor is not None:
+        if slug != visitor.rec.slug:
+            raise HTTPException(404, "That agent isn't one of yours.")
+        return {"agent": visitor.title, "state": "ready", "source": "general", "lenses": [],
+                "general": catalog()["perspectives"], "made_at": None}
     user_id = str(user["id"])
     agent = next((a for a in _user_agents(user_id) if a.get("slug") == slug), None)
     if agent is None:
@@ -1545,7 +1590,7 @@ def agent_for_turn(user_id: str, wanted: Any) -> dict:
 
 
 @router.post("/send")
-async def clip_send(request: Request, user: dict = Depends(get_clip_user)):
+async def clip_send(request: Request, user: dict = Depends(get_clip_caller)):
     """A page from the browser: saved as a clip, then handed to the agent.
 
     Multipart: ``meta`` (JSON: agent, action, perspective, note, page{url,
@@ -1557,9 +1602,17 @@ async def clip_send(request: Request, user: dict = Depends(get_clip_user)):
     From Captain for Mac: ``meta.kind`` "screen", ``meta.screen`` {app,
     bundle, window, url, pointer, text_from} in place of ``page``, the parts
     ``screen`` (screen.md), ``selection`` and ``screenshot``; the actions are
-    SCREEN_ACTIONS and the clip goes to screen-clips."""
+    SCREEN_ACTIONS and the clip goes to screen-clips.
+
+    From a public page's visitor: into their own conversation on that page
+    (``visitor_browsers.send``)."""
     from captain_claw.flight_deck import usage_quota
 
+    visitor = _visitor(user)
+    if visitor is not None:
+        from captain_claw.flight_deck.visitor_browsers import send
+
+        return await send(request, visitor)
     user_id = str(user["id"])
     try:
         form = await request.form(max_files=MAX_FILES + MAX_TABLES + 8, max_fields=8)
@@ -1859,20 +1912,23 @@ def _agent_asks(items: list[dict]) -> list[dict]:
 
 
 @router.get("/asks")
-async def clip_asks(wait: float = 0, known: str = "", user: dict = Depends(get_clip_user)):
+async def clip_asks(wait: float = 0, known: str = "", user: dict = Depends(get_clip_caller)):
     """The agents' questions waiting for this person, once they differ from
     *known* (the ids the panel shows) or after *wait* seconds."""
     from captain_claw.flight_deck import person_asks
 
+    if _visitor(user) is not None:   # a visitor's questions are on their page
+        return {"asks": []}
     seen = {k for k in str(known)[:2000].split(",") if k}
     return {"asks": _agent_asks(await person_asks.wait_for_change(str(user["id"]), seen, max(0.0, min(float(wait or 0), 30.0))))}
 
 
 @router.post("/asks/{ask_id}")
-async def clip_answer(ask_id: str, body: dict[str, Any] = Body(default={}), user: dict = Depends(get_clip_user)):
+async def clip_answer(ask_id: str, body: dict[str, Any] = Body(default={}), user: dict = Depends(get_clip_caller)):
     """The person's answer from the panel — or ``declined`` for Cancel."""
     from captain_claw.flight_deck import person_asks
 
+    _not_for_visitors(user)
     user_id = str(user["id"])
     if not any(a["id"] == ask_id for a in _agent_asks(person_asks.open_for(user_id))):
         raise HTTPException(404, "That question isn't open any more.")
@@ -1893,7 +1949,7 @@ def _owned_run(user: dict, clip_id: str) -> _ClipRun:
 
 
 @router.get("/runs/{clip_id}")
-async def clip_run(clip_id: str, since: int = 0, user: dict = Depends(get_clip_user)):
+async def clip_run(clip_id: str, since: int = 0, user: dict = Depends(get_clip_caller)):
     """The run's progress since event *since*, the answer as it is written,
     and — once it is over — the reply and the clip folder's files."""
     run = _owned_run(user, clip_id)
@@ -1908,6 +1964,11 @@ async def clip_run(clip_id: str, since: int = 0, user: dict = Depends(get_clip_u
         out["result"] = run.result
     if run.error:
         out["error"] = run.error
+    if _visitor(user) is not None:   # no clip folder: the page's parts are in the visitor's own files
+        out["vfs"] = ""
+        if over:
+            out["files"] = []
+        return out
     if over:
         try:
             out["files"] = _listing(_clip_root(run.user_id, run.project), run.folder)
@@ -1917,7 +1978,7 @@ async def clip_run(clip_id: str, since: int = 0, user: dict = Depends(get_clip_u
 
 
 @router.post("/runs/{clip_id}/stop")
-async def clip_stop(clip_id: str, user: dict = Depends(get_clip_user)):
+async def clip_stop(clip_id: str, user: dict = Depends(get_clip_caller)):
     """Stop the agent after its current step (its "ready" ends the run)."""
     run = _owned_run(user, clip_id)
     if run.status not in ("starting", "thinking"):
@@ -1936,10 +1997,12 @@ async def clip_stop(clip_id: str, user: dict = Depends(get_clip_user)):
 
 
 @router.get("/runs/{clip_id}/file")
-async def clip_file(clip_id: str, path: str, user: dict = Depends(get_clip_user)):
+async def clip_file(clip_id: str, path: str, user: dict = Depends(get_clip_caller)):
     """One file of the run's clip folder, for the extension to save or open."""
     from captain_claw.vfs import safe_join
 
+    if _visitor(user) is not None:
+        raise HTTPException(404, "No such file in the clip.")
     run = _owned_run(user, clip_id)
     root = _clip_root(run.user_id, run.project)
     base = root / run.folder

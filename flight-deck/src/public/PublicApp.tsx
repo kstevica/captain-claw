@@ -2,6 +2,7 @@
 // name, a short welcome, the chat, or a screen saying why it can't go on.
 
 import { Leaving, PickStep } from './Agents'
+import { BrowserConnect } from './browsers'
 import { Chat } from './Chat'
 import { FileViewer } from './files'
 import { Arrival, BootScreen, NameStep, Welcome } from './Gate'
@@ -20,6 +21,7 @@ export function PublicApp() {
       {phase === 'pick' && <PickStep />}
       {phase === 'welcome' && <Welcome />}
       {phase === 'chat' && <Chat />}
+      {phase === 'chat' && <BrowserConnect />}
       {phase === 'blocked' && <StateScreen />}
       <FileViewer />
       <TableViewer />

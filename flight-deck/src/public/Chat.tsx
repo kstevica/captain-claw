@@ -14,6 +14,7 @@ import { FileChip } from './files'
 import { PublicMarkdown } from './Markdown'
 import { fullest, level, spentLine } from './quota'
 import { newChat, otherAgents, send, useStore, type Msg } from './store'
+import { fileHref, fileLinks, type SentFile } from './text'
 import { Avatar, PrivacyLine } from './ui'
 
 // ── Header ──
@@ -136,6 +137,13 @@ function time(ts: number): string {
   return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
+/** The files a reply came with that its text doesn't link already. */
+function madeChips(text: string, made: SentFile[] | undefined): SentFile[] {
+  if (!made?.length) return []
+  const linked = fileLinks(text)
+  return made.filter((f) => !linked.includes(fileHref(f.rel)))
+}
+
 function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
   const anim = fresh ? 'pub-rise' : ''
   if (m.role === 'user') {
@@ -156,13 +164,21 @@ function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
     )
   }
   if (m.role === 'assistant') {
+    const made = madeChips(m.text, m.made)
     return (
       <div className={`group ${anim}`}>
-        <PublicMarkdown text={m.text} />
-        <div className="mt-0.5 -mb-2 -ml-1.5 flex h-7 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
-          <CopyButton text={m.text} />
-          <span className="text-[11px] text-pub-faint">{time(m.ts)}</span>
-        </div>
+        {m.text && <PublicMarkdown text={m.text} />}
+        {made.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Files from this reply">
+            {made.map((f) => <FileChip key={f.rel} rel={f.rel} label={f.name} />)}
+          </div>
+        )}
+        {m.text && (
+          <div className="mt-0.5 -mb-2 -ml-1.5 flex h-7 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+            <CopyButton text={m.text} />
+            <span className="text-[11px] text-pub-faint">{time(m.ts)}</span>
+          </div>
+        )}
       </div>
     )
   }

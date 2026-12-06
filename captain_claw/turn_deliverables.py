@@ -183,6 +183,69 @@ def named_new_files(agent: Any, reply: str, since: float, extensions: set[str]) 
 CARD_SKIP_DIRS = WORKING_DIRS + ("tmp", "media", "video_frames")
 # A turn that wrote more than this gets cards for its newest files only.
 TURN_FILES_MAX = 12
+
+# What a document tool says when it made or saved a file: docx, xlsx and pptx
+# ("Created <path> (N bytes…", "Saved: <path>", "Saved in place: <path>") and
+# write ("Written N chars (M lines) to <path>").
+_MADE_LINE_RES = (
+    re.compile(r"^Created (.+?) \(\d[\d,]* bytes"),
+    re.compile(r"^Saved(?: in place)?: (.+?)(?: \(the original .* is unchanged\))?$"),
+    re.compile(r"^Written \d+ chars \(\d+ lines?\) to (.+?)(?: \(requested: .*\))?$"),
+)
+DOCUMENT_TOOLS = frozenset({"docx", "xlsx", "pptx"})
+# write also makes scripts and working data: a card only for what reads as a
+# document.
+WRITE_CARD_EXTENSIONS = frozenset({".md", ".markdown", ".txt", ".csv", ".tsv", ".html", ".htm"})
+
+
+def tool_made_files(messages: list[dict], saved_root: Path | None, since: float, *,
+                    session_slug: str = "", limit: int = TURN_FILES_MAX) -> list[Path]:
+    """Files this turn's document tools said they made or saved (docx, xlsx,
+    pptx; write for documents), in ``saved/`` and modified at or after
+    *since* — tmp/ included: a document written under a bare name lands in
+    ``saved/tmp/<session>/`` and is the person's file all the same, though
+    :func:`new_files_this_turn` passes tmp/ over as scratch.
+
+    *messages*: the turn's session messages (only ``role: tool`` ones are
+    read). *session_slug*: only that session's own folders
+    (``saved/<category>/<slug>/``) — a member's or a public session's turn.
+    Oldest report first, each file once, at most *limit* (the newest)."""
+    if since <= 0 or saved_root is None or limit <= 0:
+        return []
+    root = Path(os.path.realpath(os.fspath(saved_root)))
+    base = root.parent
+    found: list[Path] = []
+    seen: set[str] = set()
+    for msg in messages:
+        if str(msg.get("role", "")) != "tool":
+            continue
+        tool = str(msg.get("tool_name", "")).strip().lower()
+        if tool not in DOCUMENT_TOOLS and tool != "write":
+            continue
+        content = str(msg.get("content", "") or "")
+        if content.lstrip().lower().startswith("error"):
+            continue
+        for line in content.splitlines()[:3]:
+            raw = next((m.group(1).strip() for rx in _MADE_LINE_RES if (m := rx.match(line.strip()))), "")
+            if not raw or raw.startswith(("vfs:", "~")):
+                continue
+            path = Path(raw)
+            if not path.is_absolute():
+                path = base / path
+            if tool == "write" and path.suffix.lower() not in WRITE_CARD_EXTENSIONS:
+                continue
+            try:
+                real = Path(os.path.realpath(path))
+                rel = real.relative_to(root)
+            except (ValueError, OSError):
+                continue
+            if session_slug and (len(rel.parts) < 3 or rel.parts[1] != session_slug):
+                continue
+            if str(real) in seen or not is_deliverable(real, root, since=since):
+                continue
+            seen.add(str(real))
+            found.append(real)
+    return found[-limit:]
 # Bound on the entries one scan looks at (a saved/ folder of months of work).
 _SCAN_MAX_ENTRIES = 20000
 

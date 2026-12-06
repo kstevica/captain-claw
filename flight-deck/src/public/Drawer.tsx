@@ -1,5 +1,6 @@
 // The side panel: the visitor's three conversations, today's allowance,
-// their files and tables, their name, the page's look, and signing out.
+// their files and tables, Captain for Chrome, their name, the page's look,
+// and signing out.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
@@ -7,6 +8,7 @@ import {
   Video, X,
 } from 'lucide-react'
 import { AgentList } from './Agents'
+import { BrowserSection } from './browsers'
 import { deleteFile, type Theme, type VisitorFile } from './api'
 import { downloadFile, fileKind, openFile } from './fileActions'
 import { setThemeChoice, themeChoice, useLook } from './look'
@@ -327,6 +329,7 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
           <Allowance />
           <Files />
           <Tables onOpen={onClose} />
+          <BrowserSection />
           <Appearance />
         </div>
         <div className="mt-auto border-t border-pub-line px-5 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
