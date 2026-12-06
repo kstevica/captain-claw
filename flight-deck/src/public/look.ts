@@ -111,7 +111,8 @@ function setMeta(name: string, content: string): void {
   el.content = content
 }
 
-/** The tab's icon: the agent's picture (an emoji drawn as SVG), else the deck's. */
+/** The tab's icon: the agent's picture (an emoji drawn as SVG), else the deck's
+ *  (the page's HTML may already wear the agent's: data-deck names the deck's). */
 function setIcon(page: PageView | null): void {
   const pic = page?.picture
   let href = ''
@@ -133,6 +134,44 @@ function setIcon(page: PageView | null): void {
   }
 }
 
+function mixWhite(hex: string, amount: number): string {
+  const n = parseInt(hex.slice(1), 16)
+  const f = (v: number) => Math.round(v + (255 - v) * amount).toString(16).padStart(2, '0')
+  return `#${f((n >> 16) & 255)}${f((n >> 8) & 255)}${f(n & 255)}`
+}
+
+/** The deck's own home-screen icon: the page's HTML names it when the deck
+ *  couldn't draw the agent's (public_agent_icons.py). */
+const DECK_TOUCH = '/apple-touch-icon.png'
+
+/** The home-screen icon of an agent wearing an emoji, where the deck has no
+ *  emoji font to draw it with (a phone reads it from the page when it's
+ *  saved): the emoji on the agent's colour, as the deck draws it. */
+function setTouchIcon(page: PageView | null): void {
+  const pic = page?.picture
+  const el = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]')
+  if (PREVIEW || !el || !pic || !('emoji' in pic) || el.getAttribute('href') !== DECK_TOUCH) return
+  const side = 180
+  const canvas = document.createElement('canvas')
+  canvas.width = side
+  canvas.height = side
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  const accent = accentOf(page)
+  const ground = ctx.createLinearGradient(0, 0, side, side)
+  ground.addColorStop(0, mixWhite(accent, 0.1))
+  ground.addColorStop(1, mixBlack(accent, 0.2))
+  ctx.fillStyle = ground
+  ctx.fillRect(0, 0, side, side)
+  ctx.font = `${Math.round(side * 0.5)}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(pic.emoji, side / 2, side * 0.53)
+  try {
+    el.href = canvas.toDataURL('image/png')
+  } catch { /* the deck's icon stays */ }
+}
+
 let manifestAdded = false
 
 /** The page's accent, theme default, title and install manifest. */
@@ -148,6 +187,7 @@ export function applyPage(page: PageView | null): void {
     setMeta('apple-mobile-web-app-title', page.title)
   }
   setIcon(page)
+  setTouchIcon(page)
   if (page && page.status !== 'gone' && !manifestAdded && !PREVIEW) {
     manifestAdded = true
     const link = document.createElement('link')

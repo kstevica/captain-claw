@@ -30,6 +30,7 @@ import asyncio
 import base64
 import contextlib
 import functools
+import io
 import json
 import re
 import time
@@ -1639,6 +1640,119 @@ class TestAgentPicture:
             await _picture(pdeck.db, ADMIN, bad)
             async with _client() as c:
                 assert (await c.get(f"/fd/public/a/{SLUG}")).json()["picture"] is None
+
+
+def _real_png(colour=(240, 180, 40, 255)) -> bytes:
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGBA", (192, 192), colour).save(out, format="PNG")
+    return out.getvalue()
+
+
+SHELL = ('<!doctype html><html><head>\n    <title>Agent</title>\n'
+         '    <link rel="icon" type="image/png" sizes="96x96" href="/icon-96.png" />\n'
+         '    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />\n'
+         '</head><body></body></html>')
+
+
+class TestHomeScreenIcon:
+    """A phone saving the page to its home screen takes the icon from the
+    page's HTML (iPhone) or its manifest (Android): the agent's picture."""
+
+    @pytest.fixture
+    def shell(self, monkeypatch, tmp_path):
+        (tmp_path / "public.html").write_text(SHELL)
+        monkeypatch.setattr(par, "STATIC_DIR", tmp_path)
+
+    async def test_the_shell_still_has_what_the_deck_rewrites(self):
+        src = (Path(__file__).parents[2] / "flight-deck" / "public.html").read_text()
+        assert par._ICON_LINK.search(src) and par._TOUCH_LINK.search(src) and par._TITLE.search(src)
+        assert "/icon-96.png" in src and "/apple-touch-icon.png" in src
+
+    async def test_an_image(self, pdeck, shell):
+        from PIL import Image
+
+        await _picture(pdeck.db, ADMIN, {"image": PNG_ID}, image=_real_png())
+        async with _client() as c:
+            await _publish(c, settings={"title": "Ask <Ana> & co", "accent": "#0d9488"})
+            page = (await c.get(f"/a/{SLUG}")).text
+            touch = re.search(r'<link rel="apple-touch-icon" href="([^"]+)"', page).group(1)
+            assert touch.startswith(f"/fd/public/a/{SLUG}/icon-180.png?v=")
+            assert "<title>Ask &lt;Ana&gt; &amp; co</title>" in page
+            assert 'content="Ask &lt;Ana&gt; &amp; co"' in page  # apple-mobile-web-app-title
+            # The tab wears the picture too, from the first paint.
+            assert (f'<link rel="icon" href="/fd/public/a/{SLUG}/picture?v={PNG_ID[:12]}" '
+                    'data-deck="/icon-96.png" />') in page
+
+            r = await c.get(touch.replace("&amp;", "&"))
+            assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+            assert "immutable" in r.headers["cache-control"]
+            assert "sandbox" in r.headers["content-security-policy"]
+            icon = Image.open(io.BytesIO(r.content))
+            assert icon.size == (180, 180) and icon.mode == "RGB"  # opaque
+            assert icon.getpixel((90, 90)) == (240, 180, 40)
+
+            m = (await c.get(f"/fd/public/a/{SLUG}/manifest.webmanifest")).json()
+            v = touch.split("?v=")[1]
+            assert m["icons"] == [
+                {"src": f"/fd/public/a/{SLUG}/icon-{n}.png?v={v}", "sizes": f"{n}x{n}",
+                 "type": "image/png", "purpose": "any maskable"} for n in (192, 512)]
+            for n in (192, 512):
+                r = await c.get(f"/fd/public/a/{SLUG}/icon-{n}.png?v={v}")
+                assert Image.open(io.BytesIO(r.content)).size == (n, n)
+            # Another size, or an old address.
+            assert (await c.get(f"/fd/public/a/{SLUG}/icon-64.png")).status_code == 404
+            r = await c.get(f"/fd/public/a/{SLUG}/icon-180.png?v=000000000000")
+            assert r.status_code == 200 and "immutable" not in r.headers["cache-control"]
+
+
+    async def test_an_emoji_without_a_font(self, pdeck, shell, monkeypatch):
+        from captain_claw.flight_deck import public_agent_icons as icons
+
+        monkeypatch.setattr(icons, "emoji_font", lambda: None)
+        await _picture(pdeck.db, ADMIN, {"emoji": "🦊"})
+        async with _client() as c:
+            await _publish(c)
+            page = (await c.get(f"/a/{SLUG}")).text
+            # The page's script draws it for an iPhone; Android keeps the deck's.
+            assert '<link rel="apple-touch-icon" href="/apple-touch-icon.png" />' in page
+            assert '<link rel="icon" href="data:image/svg+xml,' in page
+            assert (await c.get(f"/fd/public/a/{SLUG}/icon-180.png")).status_code == 404
+            m = (await c.get(f"/fd/public/a/{SLUG}/manifest.webmanifest")).json()
+            assert m["icons"][0]["src"] == "/icon-96.png"
+
+    async def test_an_emoji_with_a_font(self, pdeck, shell):
+        from PIL import Image
+
+        from captain_claw.flight_deck import public_agent_icons as icons
+
+        if icons.emoji_font() is None:
+            pytest.skip("no colour emoji font on this machine")
+        await _picture(pdeck.db, ADMIN, {"emoji": "🦊"})
+        async with _client() as c:
+            await _publish(c, settings={"accent": "#0d9488"})
+            page = (await c.get(f"/a/{SLUG}")).text
+            touch = re.search(r'<link rel="apple-touch-icon" href="([^"]+)"', page).group(1)
+            r = await c.get(touch.replace("&amp;", "&"))
+            icon = Image.open(io.BytesIO(r.content))
+            assert icon.size == (180, 180)
+            # The agent's colour in the corner, the emoji in the middle.
+            r_, g, b = icon.getpixel((4, 4))
+            assert g > r_ and b > r_
+            assert icon.getpixel((90, 90)) != icon.getpixel((4, 4))
+
+    async def test_without_a_picture_and_for_other_addresses(self, pdeck, shell):
+        async with _client() as c:
+            assert (await c.get(f"/a/{SLUG}")).text == SHELL  # not public yet
+            await _publish(c, settings={"title": "Ask Ana"})
+            page = (await c.get(f"/a/{SLUG}")).text
+            assert page == SHELL.replace("<title>Agent</title>", "<title>Ask Ana</title>")
+            assert (await c.get(f"/fd/public/a/{SLUG}/icon-180.png")).status_code == 404
+            assert (await c.get("/a/no-such-page")).text == SHELL
+            assert (await c.get("/a/_preview")).text == SHELL
+            await _set(c, paused=True)  # a paused page still shows who it is
+            assert "<title>Ask Ana</title>" in (await c.get(f"/a/{SLUG}")).text
 
 
 # ── Who pays ──────────────────────────────────────────────────────────────
