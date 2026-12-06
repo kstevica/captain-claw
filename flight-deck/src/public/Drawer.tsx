@@ -200,14 +200,14 @@ function Memory() {
         : undefined}
     >
       <p className="mb-2.5 text-[12px] leading-snug text-pub-soft">
-        What your agents here keep in mind about you. Every agent you talk to on this site reads it.
+        What your agents here keep in mind about you, so you don’t have to say it again. Every agent you talk to on this site reads it; change or delete anything.
       </p>
       {!notes && <div className="space-y-2">{[0, 1].map((i) => <div key={i} className="pub-skeleton h-9" />)}</div>}
       {notes && !notes.length && (
         <div className="flex items-start gap-3 rounded-2xl bg-pub-raised px-3.5 py-3">
           <Brain size={16} className="mt-0.5 shrink-0 text-pub-accent-text" aria-hidden="true" />
           <p className="text-[13px] leading-snug text-pub-soft">
-            Nothing yet. Tell an agent what to remember — how you like answers, what you’re working on — or add it here.
+            Nothing yet. Agents note what’s worth keeping as you talk — how you like answers, what you’re working on. You can add things here too.
           </p>
         </div>
       )}

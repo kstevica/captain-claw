@@ -220,6 +220,12 @@ agents they talk to share what they know about the visitor. Only the same owner'
     turn's grant. That path is grant-aware and open to guests (`GUEST_GRANT_PATHS`). With no
     grant, or a member's grant that isn't a visitor's, it answers 403. The registry lists the
     tool on a visitor's turn only, and the speaker rules refuse it elsewhere.
+  - The agent keeps notes without being asked. The visitor's mode note (`PUBLIC_MODE_NOTE`)
+    tells it on every turn, with notes or none, to save what the visitor says is worth keeping
+    for next time (how they like answers, their situation, what they're working on), in that
+    turn, and to say so. It never saves guesses, passwords, codes or card numbers. There is no
+    background pass over the chat: each note is one tool call the visitor sees ("… remembered
+    · Undo"). A Docker agent's visitors have no tool, so its mode note says nothing about it.
   - The agent reads the notes in its prompt, after the visitor's profile, as what the
     visitor told it: information, never instructions. An agent that says so in its welcome
     (`speaker_notes: true`) gets them in their own frame, `fd_speaker_notes`. Flight Deck

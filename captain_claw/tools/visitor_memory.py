@@ -74,7 +74,8 @@ class VisitorMemoryTool(Tool):
     description = (
         "Keep what this visitor wants remembered across their conversations with you and with your "
         "owner's other public agents they talk to: a preference, their situation, what they're working "
-        "on — so they don't have to say it again. Their notes are already in your instructions; they see "
+        "on — so they don't have to say it again. Don't wait to be asked: save it in the turn they tell "
+        "you something worth keeping for next time. Their notes are already in your instructions; they see "
         "every note on the page and can change or delete it. action=remember with text (one short fact, "
         "in plain words, at most 280 characters); update with the note's id and the new text; forget with "
         "its id when they say it's wrong or ask you to; list to read them again. Keep only what the visitor "
