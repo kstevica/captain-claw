@@ -119,6 +119,11 @@ interface State {
   notes: VisitorNote[] | null
   notesMax: number
   remembered: Remembered | null
+  /** The visitor's scheduled tasks (null until loaded), how many they may
+   *  have, and whether this page lets the agent set them up. */
+  tasks: api.VisitorTask[] | null
+  tasksMax: number
+  tasksAllowed: boolean
   /** The deck is being updated (its notice, update.ts): the chat pauses and
    *  comes back by itself. */
   updating: boolean
@@ -152,6 +157,9 @@ export const useStore = create<State>(() => ({
   notes: null,
   notesMax: 30,
   remembered: null,
+  tasks: null,
+  tasksMax: 5,
+  tasksAllowed: true,
   updating: false,
 }))
 
@@ -251,7 +259,8 @@ function toGate(notice = ''): void {
   token = ''
   if (renewTimer) clearTimeout(renewTimer)
   set({ phase: 'gate', gateNotice: notice, blocked: null, messages: [], draft: '', busy: false,
-    activity: '', steps: [], me: null, quota: null, files: null, tables: null, newCode: '', notes: null, remembered: null })
+    activity: '', steps: [], me: null, quota: null, files: null, tables: null, newCode: '', notes: null, remembered: null,
+    tasks: null })
 }
 
 // ── Boot ──
@@ -1099,7 +1108,15 @@ function onChatMessage(d: Data): void {
 function onEcho(d: Data): void {
   const ts = toMs(d.timestamp)
   if (ts > lastUserStamp) lastUserStamp = ts
-  if (pending && str(d.content).trim() === pending.content.trim()) keepPending(null)
+  if (pending && str(d.content).trim() === pending.content.trim()) { keepPending(null); return }
+  // A scheduled task of theirs, said by Flight Deck while they're here: it
+  // shows as its own row, and the agent's work on it follows.
+  const text = str(d.content)
+  if (scheduledTask(text)) {
+    appendMsg({ id: localId('u'), role: 'user', text, ts: ts || Date.now() })
+    set({ busy: true, activity: 'Thinking…' })
+    refreshTasks()
+  }
 }
 
 /** After a reconnect's replay: the message the agent didn't take goes again,
@@ -1138,6 +1155,7 @@ function flushPending(afterTurn = false): void {
 function onStatus(d: Data): void {
   const raw = str(d.text || d.status).trim()
   if (d.turn_end || isIdleStatus(raw)) {
+    if (d.turn_end) refreshTasks()
     if (isIdleStatus(raw) || d.turn_end) turnOver()
     turnRunning = false
     if (waitsForTurn) flushPending(true)
@@ -1390,6 +1408,55 @@ async function withNotes(run: (t: string) => Promise<api.NoteList>): Promise<voi
     throw err
   }
 }
+
+// ── Scheduled tasks (public_schedules.py) ──
+
+/** The first line of a scheduled task's message, as Flight Deck says it in
+ *  the chat (public_schedules.MARK): the page shows it as the task. */
+export const TASK_MARK = '⏰ Scheduled task: '
+
+/** A scheduled task's message, split: its name and what it asks. */
+export function scheduledTask(text: string): { name: string; prompt: string } | null {
+  if (!text.startsWith(TASK_MARK)) return null
+  const rest = text.slice(TASK_MARK.length)
+  const cut = rest.indexOf('\n\n')
+  return cut < 0 ? { name: rest.trim(), prompt: '' } : { name: rest.slice(0, cut).trim(), prompt: rest.slice(cut + 2).trim() }
+}
+
+function adoptTasks(list: api.TaskList): void {
+  set({ tasks: list.tasks, tasksMax: list.max, tasksAllowed: list.allowed })
+}
+
+async function withTasks(run: (t: string) => Promise<api.TaskList>): Promise<void> {
+  try {
+    adoptTasks(await run(await freshToken()))
+  } catch (e) {
+    const err = e as api.ApiError
+    if (err.status === 401 && await renew()) {
+      adoptTasks(await run(token))
+      return
+    }
+    throw err
+  }
+}
+
+export async function loadTasks(): Promise<void> {
+  try {
+    await withTasks(api.listTasks)
+  } catch {
+    if (get().tasks === null) set({ tasks: [] })
+  }
+}
+
+/** Once loaded, the list follows each turn (the agent may have set one up). */
+function refreshTasks(): void {
+  if (get().tasks !== null) void loadTasks()
+}
+
+export const pauseTask = (id: string) => withTasks((t) => api.taskAction(t, id, 'pause'))
+export const resumeTask = (id: string) => withTasks((t) => api.taskAction(t, id, 'resume'))
+export const runTask = (id: string) => withTasks((t) => api.taskAction(t, id, 'run'))
+export const deleteTask = (id: string) => withTasks((t) => api.deleteTask(t, id))
 
 export async function loadNotes(): Promise<void> {
   try {

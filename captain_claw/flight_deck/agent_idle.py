@@ -477,7 +477,8 @@ def _scheduler_next_runs() -> dict[str, float]:
     try:
         from captain_claw.flight_deck.fd_scheduler import get_store
 
-        jobs = get_store().list()
+        # A visitor's task too: their agent is woken for it (only its time is read).
+        jobs = get_store().list(visitors=True)
     except Exception:
         return out
     for job in jobs:

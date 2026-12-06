@@ -81,6 +81,7 @@ from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck import agent_sharing_routes as member_routes
 from captain_claw.flight_deck import person_asks, public_line, speaker_grants, usage_quota
 from captain_claw.flight_deck import public_agents as pa
+from captain_claw.flight_deck import public_schedules as ps
 from captain_claw.flight_deck import shared_workspace_routes as swr
 from captain_claw.flight_deck import visitor_memory as vm
 from captain_claw.flight_deck.auth import (
@@ -1215,6 +1216,67 @@ async def memory_clear(slug: str, request: Request) -> dict:
     return await vm.visitor_clear(get_db(), str(guest["id"]))
 
 
+# The visitor's scheduled tasks (public_schedules): set up by the agent on
+# their turn; here they see, pause, resume, run and delete them.
+
+
+async def _titles(db, jobs: list[dict]) -> dict[str, str]:
+    """Each task's agent, by the title its page shows."""
+    out: dict[str, str] = {}
+    for job in jobs:
+        ref = str(ps._delivery(job).get("ref") or "")
+        if ref and ref not in out:
+            row = await db.get_public_agent(ref)
+            out[ref] = str(pa.load_settings((row or {}).get("settings")).get("title") or "") or "Agent"
+    return out
+
+
+async def _schedules_view(db, guest_id: str, row: dict) -> dict:
+    jobs = ps.mine(guest_id)
+    titles = await _titles(db, jobs)
+    return {"tasks": [ps.view(j, titles) for j in jobs], "max": ps.MAX_PER_VISITOR,
+            "allowed": ps.allowed(row)}
+
+
+@visitor_router.get("/{slug}/schedules")
+async def schedules_list(slug: str, request: Request) -> dict:
+    guest, row, _rec, _code = await _guest(request, slug)
+    return await _schedules_view(get_db(), str(guest["id"]), row)
+
+
+@visitor_router.post("/{slug}/schedules/{job_id}/{action}")
+async def schedules_act(slug: str, job_id: str, action: str, request: Request) -> dict:
+    """``pause``, ``resume`` or ``run`` (now, in the background: its reply
+    comes in the chat it was set up from) one of the visitor's tasks."""
+    from captain_claw.flight_deck import fd_scheduler
+
+    guest, row, _rec, _code = await _guest(request, slug)
+    guest_id = str(guest["id"])
+    try:
+        job = ps.find(guest_id, job_id)
+        if action in ("pause", "resume"):
+            ps.set_enabled(guest_id, job["id"], action == "resume")
+        elif action == "run":
+            if job["id"] in fd_scheduler._IN_FLIGHT:
+                raise HTTPException(409, "It's running now.")
+            fd_scheduler._spawn(fd_scheduler.run_job(job, trigger="manual", force=True))
+        else:
+            raise HTTPException(404, "Not found")
+    except ps.ScheduleRefused as exc:
+        raise HTTPException(404, str(exc)) from None
+    return await _schedules_view(get_db(), guest_id, row)
+
+
+@visitor_router.delete("/{slug}/schedules/{job_id}")
+async def schedules_delete(slug: str, job_id: str, request: Request) -> dict:
+    guest, row, _rec, _code = await _guest(request, slug)
+    try:
+        ps.delete(str(guest["id"]), job_id)
+    except ps.ScheduleRefused as exc:
+        raise HTTPException(404, str(exc)) from None
+    return await _schedules_view(get_db(), str(guest["id"]), row)
+
+
 # Files: the member routes, for the guest, on this page's agent only.
 
 
@@ -1366,7 +1428,7 @@ def guest_profile(name: str) -> tuple[str, str]:
 
 
 @visitor_router.websocket("/{slug}/ws")
-async def guest_ws(ws: WebSocket, slug: str, lane: str = "", token: str = ""):
+async def guest_ws(ws: WebSocket, slug: str, lane: str = "", token: str = "", tz: str = ""):
     await ws.accept()
     conn = member_routes._MemberConn(ws)
     if not pa.public_active():
@@ -1405,6 +1467,7 @@ async def guest_ws(ws: WebSocket, slug: str, lane: str = "", token: str = ""):
     conn.reauth = reauth
     conn.recheck = recheck
     await db.touch_public_code(cid)
+    await ps.remember_tz(db, sub, tz)  # the times they give the agent are theirs
     vm.attach(sub, conn)  # before reading the notes: a change from now on reaches it
     try:
         conn.notes = await vm.prompt_block(db, sub)

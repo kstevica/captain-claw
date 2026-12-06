@@ -363,8 +363,9 @@ def _scheduler(p: _Pass) -> None:
 
     path = _store_path(fd_scheduler)
     mine, mine_args = p.mine("owner_id")
-    jobs = {j["id"]: j for j in _rows(path, f"SELECT * FROM scheduler_jobs WHERE 1 = 1{mine} LIMIT ?",
-                                      (*mine_args, _BATCH))}
+    # A public page visitor's tasks are theirs alone: on no one's board.
+    jobs = {j["id"]: j for j in _rows(path, f"SELECT * FROM scheduler_jobs WHERE {fd_scheduler._NOT_VISITOR_SQL}"
+                                            f"{mine} LIMIT ?", (*mine_args, _BATCH))}
     for job in jobs.values():
         uid = p.board_user(job.get("owner_id"))
         if uid is None:
@@ -384,7 +385,8 @@ def _scheduler(p: _Pass) -> None:
 
     # Runs from the oldest one still going (it will change) or the next new one.
     start = int(p.cursor("fd_scheduler") or 0)
-    runs = _rows(path, f"SELECT * FROM scheduler_runs WHERE id >= ?{mine} ORDER BY id LIMIT ?",
+    runs = _rows(path, "SELECT * FROM scheduler_runs WHERE id >= ? AND job_id NOT IN (SELECT id FROM "
+                       f"scheduler_jobs WHERE NOT {fd_scheduler._NOT_VISITOR_SQL}){mine} ORDER BY id LIMIT ?",
                  (start, *mine_args, _BATCH))
     for run in runs:
         uid = p.board_user(run.get("owner_id"))

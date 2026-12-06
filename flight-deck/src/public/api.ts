@@ -25,6 +25,8 @@ export interface PageView {
   disclaimer: string
   status: PageStatus
   files: boolean
+  /** Visitors may have the agent schedule tasks (its owner can turn it off). */
+  schedules?: boolean
   /** A visitor without a code can press Start and get one of their own. */
   auto: boolean
   picture?: AgentPicture | null
@@ -255,6 +257,39 @@ export const deleteNote = (token: string, id: string) =>
 
 export const clearNotes = (token: string) => call<NoteList>('/memory', { method: 'DELETE' }, token)
 
+/** A visitor's scheduled task (public_schedules.py): set up by an agent on
+ *  their turn; when due, its message is said in the chat it came from. */
+export interface VisitorTask {
+  id: string
+  name: string
+  prompt: string
+  schedule: string
+  /** The schedule in plain words ("Every day at 08:00"). */
+  when: string
+  tz: string
+  on: boolean
+  /** ISO times; "" when none. */
+  next: string
+  last: string
+  /** How the last run went: ok, failed, skipped, or "" (not yet). */
+  outcome: '' | 'ok' | 'failed' | 'skipped'
+  note: string
+  /** The agent it runs on (its page's title), and the chat (lane). */
+  agent: string
+  ref: string
+  lane: string
+}
+
+export interface TaskList { tasks: VisitorTask[]; max: number; allowed: boolean }
+
+export const listTasks = (token: string) => call<TaskList>('/schedules', {}, token)
+
+export const taskAction = (token: string, id: string, action: 'pause' | 'resume' | 'run') =>
+  call<TaskList>(`/schedules/${encodeURIComponent(id)}/${action}`, { method: 'POST' }, token)
+
+export const deleteTask = (token: string, id: string) =>
+  call<TaskList>(`/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' }, token)
+
 export const setName = (token: string, name: string) =>
   call<Me>('/me', { method: 'PUT', body: JSON.stringify({ name }) }, token)
 
@@ -362,9 +397,20 @@ export function uploadFile(token: string, file: File, lane: string,
   return { done, abort: () => xhr.abort() }
 }
 
+/** This device's time zone: the times a visitor gives the agent are theirs. */
+export function timeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || ''
+  } catch {
+    return ''
+  }
+}
+
 export function socketUrl(token: string, lane: string): string {
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
+  const tz = timeZone()
   return `${proto}://${window.location.host}${BASE}/ws?lane=${encodeURIComponent(lane)}&token=${encodeURIComponent(token)}`
+    + (tz ? `&tz=${encodeURIComponent(tz)}` : '')
 }
 
 export const manifestUrl = () => `${BASE}/manifest.webmanifest`

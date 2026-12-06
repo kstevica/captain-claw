@@ -53,6 +53,8 @@ _TOOL_RISK: dict[str, str] = {
     "image_manipulation": "write", "anonymize": "write",
     # a public page's visitor's notes, which they see and edit on the page
     "visitor_memory": "write",
+    # ... and their scheduled tasks, which they see and manage there too
+    "visitor_schedule": "write",
     "synthesize_flow": "write", "pocket_tts": "write", "clipboard": "write",
     "reasoning_effort": "write",
     "drive_level": "write",

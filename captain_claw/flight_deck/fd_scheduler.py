@@ -318,7 +318,11 @@ def _new_job_id() -> str:
     return "job_" + secrets.token_hex(5)
 
 
-_VALID_DELIVERY = {"whatsapp", "channel", "telegram", "agent"}
+# "visitor": a public agent's visitor's task (public_schedules), run as their message.
+VISITOR_KIND = "visitor"
+_VALID_DELIVERY = {"whatsapp", "channel", "telegram", "agent", VISITOR_KIND}
+# A row that isn't a visitor's task (SQL; the column is NULL on old rows).
+_NOT_VISITOR_SQL = f"COALESCE(delivery_kind, '') != '{VISITOR_KIND}'"
 
 # Runs kept per job (the oldest go first) and the result text kept per run.
 _RUNS_KEPT_PER_JOB = 200
@@ -493,6 +497,8 @@ class SchedulerStore:
             target = ""
         elif not target:
             raise ValueError("delivery_target required")
+        elif kind == VISITOR_KIND:  # public_schedules keeps its own (ref, lane, code)
+            delivery = str(fields.get("delivery") or "")
         prompt = str(fields.get("prompt", "")).strip()
         flow_id = str(fields.get("flow_id", "")).strip()
         if not prompt and not flow_id:
@@ -559,18 +565,20 @@ class SchedulerStore:
             ).fetchone()
             return dict(r) if r else None
 
-    def list(self, owner_id: str | None = None) -> list[dict[str, Any]]:
-        """Every job, or only ``owner_id``'s when given."""
+    def list(self, owner_id: str | None = None, *, visitors: bool = False) -> list[dict[str, Any]]:
+        """Every job, or only ``owner_id``'s when given. A public page
+        visitor's tasks only with ``visitors=True``: they are the visitor's
+        alone (public_schedules), so no list of the deck's — anyone's, an
+        auth-off deck's one user's, an agent's — ever holds them."""
+        where, args = [], []
+        if owner_id is not None:
+            where.append("owner_id = ?")
+            args.append(owner_id)
+        if not visitors:
+            where.append(_NOT_VISITOR_SQL)
+        sql = "SELECT * FROM scheduler_jobs" + (" WHERE " + " AND ".join(where) if where else "")
         with self._lock:
-            if owner_id is None:
-                rows = self._conn_or_open().execute(
-                    "SELECT * FROM scheduler_jobs ORDER BY created_at"
-                ).fetchall()
-            else:
-                rows = self._conn_or_open().execute(
-                    "SELECT * FROM scheduler_jobs WHERE owner_id = ? ORDER BY created_at",
-                    (owner_id,),
-                ).fetchall()
+            rows = self._conn_or_open().execute(sql + " ORDER BY created_at", args).fetchall()
             return [dict(r) for r in rows]
 
     def list_due(self, now_epoch: float) -> list[dict[str, Any]]:
@@ -750,8 +758,9 @@ class SchedulerStore:
     ) -> list[dict[str, Any]]:
         """Newest first. ``owner_id`` None = everyone's (an auth-off deck's one
         user), a list = any of those owners; ``q`` matches the result text or
-        the task's name, case-insensitively."""
-        where, args = ["1 = 1"], []
+        the task's name, case-insensitively. Never a visitor's task's (they
+        keep none: run_job; nor would one show here)."""
+        where, args = [f"job_id NOT IN (SELECT id FROM scheduler_jobs WHERE NOT {_NOT_VISITOR_SQL})"], []
         if isinstance(owner_id, list):
             if not owner_id:
                 return []
@@ -1268,6 +1277,12 @@ async def execute_job(job: dict[str, Any], *, force: bool = False) -> tuple[str,
     """
     if not force and not job.get("ignore_quiet_hours") and _in_quiet_hours():
         return ("skipped:quiet", "")
+    if str(job.get("delivery_kind") or "") == VISITOR_KIND:
+        # A public agent's visitor's task: their message, through their
+        # page's every check (the visitor's allowance, not the owner's).
+        from captain_claw.flight_deck import public_schedules
+
+        return await public_schedules.execute(job, force=force)
     # The owner's daily token allowance is spent: no runs until it resets.
     from captain_claw.flight_deck import usage_quota
 
@@ -1384,7 +1399,10 @@ async def run_job(
     The job's last status/result follow; its next run is the caller's."""
     store = get_store()
     jid = str(job.get("id") or "")
-    run_id = run_id or store.start_run(job, trigger)
+    # A visitor's task keeps no run log: a run is their message and the
+    # agent's reply, in their chat and nowhere else.
+    visitor = str(job.get("delivery_kind") or "") == VISITOR_KIND
+    run_id = run_id or (0 if visitor else store.start_run(job, trigger))
     report: dict[str, Any] = {}
     token = _RUN_REPORT.set(report)
     _IN_FLIGHT.add(jid)
@@ -1403,13 +1421,15 @@ async def run_job(
             # Started just for this run (its owner had it off): off again.
             agent_idle.release_after_task_soon(str(job["agent_slug"]))
         session_id = str(report.get("session_id") or "")
-        store.finish_run(run_id, status=status, result=result,
-                         deliveries=report.get("deliveries") or [], session_id=session_id)
+        if run_id:
+            store.finish_run(run_id, status=status, result=result,
+                             deliveries=report.get("deliveries") or [], session_id=session_id)
         if status != "skipped:quiet":
             store.record_result(jid, status=status, result=result, last_run_at=time.time())
         if session_id and session_id != str(job.get("agent_session_id") or ""):
             store.set_session(jid, session_id)
-    if not status.startswith("skipped"):
+    # A visitor's task: its result is in their chat (no person's Line to tell).
+    if not status.startswith("skipped") and not visitor:
         await _to_line(job, status, result)
     return status, result, run_id
 
@@ -1637,7 +1657,10 @@ def _require_scheduler_caller(request: Request) -> _SchedulerCaller:
 
 def _caller_may_access(caller: _SchedulerCaller, job: dict[str, Any]) -> bool:
     """Jobs stamped with the caller's own (non-empty) owner; an admin also the
-    ownerless legacy/system ones. Never another person's — admin or not."""
+    ownerless legacy/system ones. Never another person's — admin or not —
+    and never a public page visitor's: theirs only on their page."""
+    if str(job.get("delivery_kind") or "") == VISITOR_KIND:
+        return False
     if caller.sees_all:
         return True
     owner = str(job.get("owner_id") or "")
@@ -1698,6 +1721,9 @@ async def _json_object(request: Request) -> dict[str, Any]:
     body.pop("prompt_author", None)
     if body.get("agent_auth") == _AGENT_AUTH_MASK:
         body.pop("agent_auth")
+    # A visitor's task is made on their turn (public_schedules), never here.
+    if str(body.get("delivery_kind") or "").strip().lower() == VISITOR_KIND:
+        raise HTTPException(status_code=400, detail="delivery_kind 'visitor' is a public page visitor's own")
     return body
 
 

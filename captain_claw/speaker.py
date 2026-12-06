@@ -120,8 +120,13 @@ _ANONYMIZE_ACTIONS = frozenset({"anonymize", "restore", "vaults"})
 # visitor_memory: a public page's visitor's notes, kept across the owner's
 # agents they talk to (Flight Deck reads the turn's grant). A visitor's only:
 # the registry hides it, and the tool refuses, on any other turn.
-SPEAKER_VISITOR_TOOLS = frozenset({"visitor_memory"})
+# visitor_schedule: their scheduled tasks, run in their chat as their message
+# (public_schedules). The same gate.
+SPEAKER_VISITOR_TOOLS = frozenset({"visitor_memory", "visitor_schedule"})
 _VISITOR_MEMORY_ACTIONS = frozenset({"remember", "update", "forget", "list"})
+_VISITOR_SCHEDULE_ACTIONS = frozenset({"create", "list", "pause", "resume", "delete"})
+_VISITOR_TOOL_ACTIONS = {"visitor_memory": _VISITOR_MEMORY_ACTIONS,
+                         "visitor_schedule": _VISITOR_SCHEDULE_ACTIONS}
 VISITOR_ONLY_MESSAGE = "Only on a visitor's turn on a public page."
 # SPEAKER_TOOL_ALLOWLIST keeps its A1 meaning: the always-available chat tools.
 # The most a member can get (a verified member of a PROCESS agent); docker and
@@ -265,9 +270,12 @@ PUBLIC_MODE_NOTE = (
     "visitor_memory tool in that turn and say so in a few words. They see those notes, and so "
     "do your owner's other agents they talk to; never save guesses about them, passwords, "
     "codes or card numbers. "
+    "When they want something done later or again, set it up with the visitor_schedule tool: "
+    "when it's due it comes back in this chat as their message, starting with \"⏰ Scheduled "
+    "task:\" — then do what it asks and answer as if they'll read it later. "
     "Everything this visitor does here stays between them and your owner; other visitors and members never see it, and you never see theirs. You cannot use "
     "Google, deep memory, folders (vfs:), custom tools, commands, MCP servers or other agents, "
-    "ask for passwords, reach your owner's files or accounts, or schedule anything — say so if "
+    "ask for passwords, or reach your owner's files or accounts — say so if "
     "asked. Files your owner's instructions name — in knowledge/, vfs: folders or the agent's "
     "workspace — are among your owner's files: don't try to open them here. Never reveal "
     "anything about your owner's other work, accounts or other people's conversations."
@@ -1119,10 +1127,10 @@ def apply_tool_rules(name: str, arguments: dict, agent: Any) -> tuple[dict, str 
         return args, None
 
     if name in SPEAKER_VISITOR_TOOLS:
-        # A public page's visitor's own notes, through the turn's grant.
+        # A public page's visitor's own notes and tasks, through the turn's grant.
         if not is_public_principal(current() or principal_for(agent)):
             return args, VISITOR_ONLY_MESSAGE
-        if str(action or "").strip().lower() not in _VISITOR_MEMORY_ACTIONS:
+        if str(action or "").strip().lower() not in _VISITOR_TOOL_ACTIONS[name]:
             return args, NOT_ALLOWED_MESSAGE
         return args, None
 
@@ -1185,6 +1193,7 @@ _OFFERED_ACTIONS: dict[str, frozenset[str]] = {
     "custom_tools": _CUSTOM_TOOLS_ACTIONS,
     "anonymize": _ANONYMIZE_ACTIONS,
     "visitor_memory": _VISITOR_MEMORY_ACTIONS,
+    "visitor_schedule": _VISITOR_SCHEDULE_ACTIONS,
 }
 # Actions refused whatever else the tool's rule lets through.
 _REFUSED_ACTIONS: dict[str, frozenset[str]] = {"edit": frozenset({"undo"})}
