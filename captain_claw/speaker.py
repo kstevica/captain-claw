@@ -46,6 +46,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextvars
+import copy
 import hashlib
 import hmac
 import ipaddress
@@ -241,7 +242,9 @@ SPEAKER_MODE_NOTE_FULL = (
     "they share and what you learn from them — stays between them and your owner; "
     "other members never see it, and you never see theirs. You cannot run commands, "
     "use MCP servers or other agents, reach your owner's other files or accounts, or "
-    "schedule anything — say so if asked. Never reveal other people's conversations."
+    "schedule anything — say so if asked. Files your owner's instructions name — in "
+    "knowledge/ or the agent's workspace — are among your owner's files: don't try to open "
+    "them here. Never reveal other people's conversations."
 )
 
 # A visitor of a public page (Principal.kind == "public") on a process agent.
@@ -265,8 +268,9 @@ PUBLIC_MODE_NOTE = (
     "Everything this visitor does here stays between them and your owner; other visitors and members never see it, and you never see theirs. You cannot use "
     "Google, deep memory, folders (vfs:), custom tools, commands, MCP servers or other agents, "
     "ask for passwords, reach your owner's files or accounts, or schedule anything — say so if "
-    "asked. Never reveal anything about your owner's other work, accounts or other people's "
-    "conversations."
+    "asked. Files your owner's instructions name — in knowledge/, vfs: folders or the agent's "
+    "workspace — are among your owner's files: don't try to open them here. Never reveal "
+    "anything about your owner's other work, accounts or other people's conversations."
 )
 
 # A visitor of a public page on an agent without saved/ files (docker): the
@@ -1163,6 +1167,244 @@ def _is_undo(value: Any) -> bool:
     return isinstance(value, str) and value.strip().lower() == "undo"
 
 
+# ── What a member's or visitor's turn is offered (the definitions) ──
+# apply_tool_rules and check_tool_paths refuse what a member or visitor may
+# not do, but a refused call has already cost a model round trip — seconds
+# each on a small local model that every visitor shares. So their turn's tool
+# definitions say the same limits up front: an `action` enum keeps only what
+# the rule lets through, parameters their calls never use are left out, and
+# the file tools say where their paths may point. Advice only: the refusals
+# above stay the guard.
+
+# The actions each tool's rule lets through (insights and playbooks:
+# _offered_actions, a visitor gets fewer).
+_OFFERED_ACTIONS: dict[str, frozenset[str]] = {
+    "topics": _TOPICS_ACTIONS,
+    "typesense": _TYPESENSE_ACTIONS,
+    "datastore": _DATASTORE_ACTIONS,
+    "custom_tools": _CUSTOM_TOOLS_ACTIONS,
+    "anonymize": _ANONYMIZE_ACTIONS,
+    "visitor_memory": _VISITOR_MEMORY_ACTIONS,
+}
+# Actions refused whatever else the tool's rule lets through.
+_REFUSED_ACTIONS: dict[str, frozenset[str]] = {"edit": frozenset({"undo"})}
+# Parameters a member's call never uses: the owner's own, ones only refused
+# actions take, and ones the rule overwrites or drops (playbooks' session_id
+# and script_ids, the office tools' author, glob's scope beyond the default).
+_MEMBER_DROPPED_PARAMS: dict[str, frozenset[str]] = {
+    "insights": frozenset({"include_members", "insight_id"}),
+    "playbooks": frozenset({"include_members", "session_id", "script_ids"}),
+    "topics": frozenset({"include_members", "turns"}),
+    "glob": frozenset({"scope"}),
+    "docx": frozenset({"author"}),
+    "xlsx": frozenset({"author"}),
+    "pptx": frozenset({"author"}),
+}
+# A visitor only reads the agent's learnings: the parameters reading takes.
+_VISITOR_KEPT_PARAMS: dict[str, frozenset[str]] = {
+    "insights": frozenset({"action", "query", "category", "limit"}),
+    "playbooks": frozenset({"action", "query", "playbook_id", "task_type"}),
+}
+_MEMBER_DESCRIPTIONS: dict[str, str] = {
+    "insights": (
+        "Search and list the agent's insights — facts, contacts, decisions, preferences and "
+        "deadlines learned in conversations: your owner's (read-only here) and this member's "
+        "own. Add one with action 'add'; only the owner changes or deletes insights. "
+        "Actions: search, list, add."),
+    "playbooks": (
+        "The agent's playbooks — proven do/don't patterns for recurring task types: your "
+        "owner's (read-only here) and this member's own. 'list' and 'search' find them, 'info' "
+        "shows one, 'add' registers a new one, 'rate' rates this conversation. Only the owner "
+        "updates or removes playbooks."),
+    "topics": (
+        "This conversation's topics — durable clusters of past messages, each with a summary. "
+        "Actions: 'search' (ranked topics for keywords), 'list' (recent topics), 'get' (one "
+        "topic by id or label)."),
+}
+_VISITOR_DESCRIPTIONS: dict[str, str] = {
+    "insights": (
+        "Search and list the agent's insights — what your owner's conversations taught it: "
+        "facts, decisions, preferences, deadlines. Read-only for a visitor. "
+        "Actions: search, list."),
+    "playbooks": (
+        "Read the agent's playbooks — proven do/don't patterns for recurring task types. "
+        "Read-only for a visitor. Actions: 'list', 'search', 'info' (one playbook in full)."),
+}
+_VISITOR_INSIGHTS_MEMORY = " To keep something about this visitor for next time, use visitor_memory."
+# Appended to the file tools' descriptions (vfs is all folders: it needs none).
+# Short: it rides on every file tool. Shared folders (vfs:@…, context packs)
+# pass their own rules (_check_pack_value) when the prompt lists them.
+_NOTED_FILE_TOOLS = SPEAKER_FILE_TOOLS - {"vfs"}
+_MEMBER_FILES_NOTE = (
+    " Here: only this member's own files — their vfs:<project>/… folders and saved/ (use the "
+    "saved/… path a tool result or their upload gave) — and shared folders (vfs:@…) if listed. "
+    "Not the agent's workspace or knowledge/.")
+_VISITOR_FILES_NOTE = (
+    " Here: only this visitor's own files under saved/ (use the saved/… path a tool result or "
+    "their upload gave) and shared folders (vfs:@…) if listed. Not vfs:<project>/… folders, "
+    "the agent's workspace or knowledge/.")
+_SAVED_PATH = "a saved/… path of this visitor's own file, exactly as a tool result or the upload named it"
+_MEMBER_PARAM_DESCRIPTIONS: dict[tuple[str, str], str] = {
+    ("playbooks", "playbook_id"): "Playbook ID, #index, or name (for 'info').",
+    ("glob", "pattern"): (
+        "Glob pattern relative to root (e.g. '**/*.md'), or vfs:<project>/<glob> for this "
+        "member's own VFS folders (vfs:**/<glob> searches all of them; then leave out root)."),
+    ("glob", "root"): (
+        "The folder to search — needed unless the pattern starts with vfs:. 'saved' searches "
+        "this member's own files under saved/."),
+    ("grep", "path"): (
+        "File or folder to search: 'saved' searches this member's own files under saved/, "
+        "vfs:<project>/<path> their VFS folders. Folders are scanned recursively."),
+}
+_VISITOR_PARAM_DESCRIPTIONS: dict[tuple[str, str], str] = {
+    ("insights", "category"): "Category filter (for 'search'/'list').",
+    ("playbooks", "action"): "Operation to perform.",
+    ("playbooks", "playbook_id"): "Playbook ID, #index, or name (for 'info').",
+    ("glob", "pattern"): "Glob pattern relative to root (e.g. '**/*.md').",
+    ("glob", "root"): "The folder to search: 'saved' searches this visitor's own files.",
+    ("grep", "path"): (
+        "File or folder to search: 'saved' searches all of this visitor's own files. Folders "
+        "are scanned recursively."),
+    ("read", "path"): f"The file to read: {_SAVED_PATH}.",
+    ("edit", "path"): f"The file to edit: {_SAVED_PATH}.",
+    ("write", "path"): (
+        "Where to write: a file name (it lands in this conversation's saved/ folder) or a "
+        "saved/… path of this visitor's own file."),
+    ("docx", "path"): ("The .docx file. For create, a name like 'Offer.docx' (it lands in "
+                       f"saved/); otherwise {_SAVED_PATH}."),
+    ("xlsx", "path"): ("The workbook. For create, a name like 'Budget.xlsx' (it lands in "
+                       f"saved/); otherwise {_SAVED_PATH}."),
+    ("pptx", "path"): ("The deck. For create, a name like 'Pitch.pptx' (it lands in "
+                       f"saved/); otherwise {_SAVED_PATH}."),
+}
+# Phrases in a tool's own description that a member's turn would read as
+# allowed: (old, new), replaced when present (tests pin that they still are).
+_DESCRIPTION_FIXES: dict[str, tuple[tuple[str, str], ...]] = {
+    "grep": (("an optional `path` (a single file, or a directory scanned recursively; default "
+              "workspace root)", "a `path` (a single file, or a folder scanned recursively)"),),
+    "edit": (("; undo — restore most recent backup", ""),),
+}
+# Required on these turns: the path rules refuse a call without them
+# (a member's glob needs a root unless its pattern is vfs:, which a schema
+# can't say — its description does).
+_MEMBER_REQUIRED: dict[str, tuple[str, ...]] = {"grep": ("path",)}
+_VISITOR_REQUIRED: dict[str, tuple[str, ...]] = {"grep": ("path",), "glob": ("root",)}
+# The system prompt's tool list (eco mode sends only some definitions, so a
+# deferred tool is known by this line alone).
+_MEMBER_PROMPT_LINES: dict[str, str] = {
+    "insights": "the agent's insights: search, list, add; only the owner changes them",
+    "playbooks": "the agent's playbooks: list, search, info, add, rate",
+    "topics": "this conversation's topics: list, search, get",
+    "glob": "find files: give root='saved' or a vfs: pattern",
+}
+_VISITOR_PROMPT_LINES: dict[str, str] = {
+    "insights": "read the agent's insights: search, list; read-only",
+    "playbooks": "read the agent's playbooks: list, search, info; read-only",
+    "topics": "this conversation's topics: list, search, get",
+    "glob": "find this visitor's own files: root='saved'",
+}
+_MEMBER_PROMPT_FILES = " — only this member's vfs: folders and saved/ files"
+_VISITOR_PROMPT_FILES = " — only this visitor's own saved/ files"
+
+
+def _offered_actions(name: str, visitor: bool) -> frozenset[str] | None:
+    """The actions *name*'s rule lets through, or None (the tool's own enum)."""
+    if name == "insights":
+        return _VISITOR_INSIGHTS_ACTIONS if visitor else _INSIGHTS_ACTIONS
+    if name == "playbooks":
+        return _VISITOR_PLAYBOOKS_ACTIONS if visitor else _PLAYBOOKS_ACTIONS
+    return _OFFERED_ACTIONS.get(name)
+
+
+def _offered_definition(d: Any, visitor: bool, offered: set[str]) -> Any:
+    """One definition as a member's (*visitor*: a visitor's) turn sees it: a
+    copy when anything changes, never the registry's own dict."""
+    if not isinstance(d, dict) or not isinstance(d.get("name"), str):
+        return d
+    name = d["name"]
+    noted = name in _NOTED_FILE_TOOLS
+    if not (noted or name in _MEMBER_DESCRIPTIONS or name in _OFFERED_ACTIONS
+            or name in _REFUSED_ACTIONS or name in _MEMBER_DROPPED_PARAMS
+            or name in _DESCRIPTION_FIXES):
+        return d
+    d = copy.deepcopy(d)
+    params = d.get("parameters")
+    props = params.get("properties") if isinstance(params, dict) else None
+    if isinstance(props, dict):
+        action = props.get("action")
+        if isinstance(action, dict) and isinstance(action.get("enum"), list):
+            allowed = _offered_actions(name, visitor)
+            refused = _REFUSED_ACTIONS.get(name, frozenset())
+            enum = [a for a in action["enum"]
+                    if (allowed is None or a in allowed) and a not in refused]
+            if enum:   # never an empty enum: a schema nothing could satisfy
+                action["enum"] = enum
+        keep = _VISITOR_KEPT_PARAMS.get(name) if visitor else None
+        drop = _MEMBER_DROPPED_PARAMS.get(name, frozenset())
+        for key in list(props):
+            if key in drop or (keep is not None and key not in keep):
+                del props[key]
+        texts = _VISITOR_PARAM_DESCRIPTIONS if visitor else _MEMBER_PARAM_DESCRIPTIONS
+        for key, prop in props.items():
+            text = texts.get((name, key))
+            if text and isinstance(prop, dict):
+                prop["description"] = text
+        before = params.get("required")
+        required = [r for r in before if r in props] if isinstance(before, list) else []
+        for r in (_VISITOR_REQUIRED if visitor else _MEMBER_REQUIRED).get(name, ()):
+            if r in props and r not in required:
+                required.append(r)
+        if required != before and (required or before is not None):
+            params["required"] = required
+    text = (_VISITOR_DESCRIPTIONS.get(name) if visitor else None) or _MEMBER_DESCRIPTIONS.get(name)
+    if text:
+        if visitor and name == "insights" and "visitor_memory" in offered:
+            text += _VISITOR_INSIGHTS_MEMORY
+        d["description"] = text
+    for old, new in _DESCRIPTION_FIXES.get(name, ()):
+        if isinstance(d.get("description"), str):
+            d["description"] = d["description"].replace(old, new)
+    if noted:
+        d["description"] = (str(d.get("description") or "").rstrip()
+                            + (_VISITOR_FILES_NOTE if visitor else _MEMBER_FILES_NOTE))
+    return d
+
+
+def offered_definitions(defs: Any, p: Principal | None) -> list:
+    """*defs* (OpenAI function-style, as the registry gives them) as the turn
+    of *p* should see them: only the actions, parameters and paths its tool
+    rules let through (a visitor of a public page: fewer). Unchanged for the
+    owner (*p* None). Never raises: on an error the definitions go unchanged —
+    the rules still refuse what they don't allow."""
+    try:
+        out = list(defs or [])
+    except Exception:
+        return []
+    if p is None:
+        return out
+    try:
+        visitor = is_public_principal(p)
+        offered = {str(d.get("name", "")) for d in out if isinstance(d, dict)}
+        return [_offered_definition(d, visitor, offered) for d in out]
+    except Exception:
+        return out
+
+
+def prompt_description(name: str, p: Principal | None, own: str) -> str:
+    """The line the system prompt's tool list gives *name* on *p*'s turn:
+    the same limits as :func:`offered_definitions`; *own* (the tool's usual
+    line) for the owner and for tools with none."""
+    if p is None:
+        return own
+    visitor = is_public_principal(p)
+    line = (_VISITOR_PROMPT_LINES if visitor else _MEMBER_PROMPT_LINES).get(name)
+    if line:
+        return line
+    if name in _NOTED_FILE_TOOLS:
+        return own + (_VISITOR_PROMPT_FILES if visitor else _MEMBER_PROMPT_FILES)
+    return own
+
+
 # ── A2: per-tool path map and confinement (contract part 2b §1) ─────
 
 
@@ -1311,9 +1553,17 @@ def _refuse(why: str) -> _PathRefusedError:
 _ADDRESS_AS_VFS = "address your VFS files as vfs:<project>/…"
 _OUTSIDE = ("only your VFS folders (vfs:<project>/…) and this agent's saved/ "
             "folder are available")
+# A visitor has no folders: pointing them at vfs: only bought a second refusal.
+_OUTSIDE_PUBLIC = ("only this visitor's own files under saved/ are available — give the "
+                   "saved/… path a tool result or the upload named")
 # Another member's file reads exactly like one that isn't there.
 _NO_SUCH = "no such file or folder in your folders"
 _NO_SUCH_FILE = "no such file in your folders"
+
+
+def _outside(roots: SpeakerRoots) -> str:
+    """Why a path outside the member's roots is refused (a visitor: saved/ only)."""
+    return _OUTSIDE_PUBLIC if roots.public else _OUTSIDE
 
 
 def _within(path: Path, root: Path) -> bool:
@@ -1437,7 +1687,7 @@ def _own_current(real: Path, roots: SpeakerRoots) -> bool:
     return any(_within(real, r) for r in roots.saved_roots)
 
 
-def _require_readable(resolved: Path, roots: SpeakerRoots, hidden_why: str = _OUTSIDE) -> None:
+def _require_readable(resolved: Path, roots: SpeakerRoots, hidden_why: str | None = None) -> None:
     """Read-class location check: the member's current folders, or their own
     files elsewhere in saved/ (never the owner's or another member's). A file
     hidden from them is refused with *hidden_why* — the caller's own "no such
@@ -1450,11 +1700,11 @@ def _require_readable(resolved: Path, roots: SpeakerRoots, hidden_why: str = _OU
         if resolved.is_file() and not saved_attribution.visible_to_member(
             resolved, roots.speaker_id,
         ):
-            raise _refuse(hidden_why)
+            raise _refuse(hidden_why or _outside(roots))
         return
     if roots.vfs_root is not None and _within(resolved, roots.vfs_root):
         raise _refuse(_ADDRESS_AS_VFS)
-    raise _refuse(_OUTSIDE)
+    raise _refuse(_outside(roots))
 
 
 def _require_owned(resolved: Path, roots: SpeakerRoots) -> None:
@@ -1650,7 +1900,7 @@ def _check_one(
             value, roots.saved_base, roots.session_slug,
         )).resolve()
         if not any(_within(target, r) for r in roots.saved_roots):
-            raise _refuse(_OUTSIDE)
+            raise _refuse(_outside(roots))
         if target.exists():
             # Never over someone else's file in this folder (an owner write).
             _require_changeable(target, roots)
@@ -1665,7 +1915,7 @@ def _check_one(
             if not any(_within(resolved, r) for r in roots.saved_roots):
                 if roots.vfs_root is not None and _within(resolved, roots.vfs_root):
                     raise _refuse("omit output_path to save under saved/downloads")
-                raise _refuse(_OUTSIDE)
+                raise _refuse(_outside(roots))
         return None
 
     if kind == "vfs_any":

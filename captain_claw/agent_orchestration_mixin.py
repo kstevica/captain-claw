@@ -3223,6 +3223,13 @@ class AgentOrchestrationMixin:
             # are never listed to a public, BotPort, Iskra or VFS-scoped agent.
             from captain_claw.shared_usage import drop_unusable
             tool_defs = drop_unusable(tool_defs, self)
+            # A member's or visitor's turn: the definitions say the limits
+            # their tool rules enforce (only allowed actions; where the file
+            # tools' paths may point), so the model doesn't spend a call on
+            # a refusal. Before eco / tool search, which pick from these.
+            if getattr(self, "_speaker_scoped", False) is True:
+                from captain_claw.speaker import offered_definitions, principal_for
+                tool_defs = offered_definitions(tool_defs, principal_for(self))
             # ── Nano mode: hard-restrict to a barebone tool set ──
             # Small local models can't reliably pick from a long tool list;
             # cut to the script-writing essentials and let them shell out.
