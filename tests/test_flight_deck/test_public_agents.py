@@ -32,6 +32,7 @@ import contextlib
 import functools
 import json
 import re
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -1116,6 +1117,27 @@ class TestVisitorAsks:
                 out = r.json()
                 assert out["decision"] == "allow" and out["by"] == "Maja"
         person_asks.reset_for_tests()
+
+
+class TestVisitorUpdateNotice:
+    async def test_a_visitor_sees_the_decks_update_countdown(self, pdeck, monkeypatch):
+        from captain_claw.flight_deck import deck_update
+
+        state = {"phase": "done", "started_at": 1.0}
+        monkeypatch.setattr(deck_update, "read_state", lambda: dict(state))
+        async with _client() as c:
+            await _publish(c)
+            code = (await _codes(c))[0]
+            token = await _guest_token(c, code["code"])
+            url = f"/fd/public/a/{SLUG}/update"
+            assert (await c.get(url)).status_code == 401  # a visitor's session only
+            r = await c.get(url, headers=_bearer(token))
+            assert r.status_code == 200, r.text
+            assert r.json() == {"level": "none", "last": {"id": 1.0, "phase": "done"}}
+            state.update(phase="countdown", started_at=2.0, restart_at=time.time() + 90)
+            got = (await c.get(url, headers=_bearer(token))).json()
+            assert got["level"] == "restart" and got["id"] == 2.0 and 80 <= got["seconds_left"] <= 90
+            assert set(got) == {"level", "id", "seconds_left"}  # no versions, no names
 
 
 class TestVisitor:
