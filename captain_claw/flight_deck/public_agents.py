@@ -416,7 +416,7 @@ def page_view(row: dict, rec: sharing.AgentRecord | None, *, disclaimer: str = "
     name = rec.name if rec is not None else ""
     return {
         "slug": row["slug"],
-        "title": settings.get("title") or name or "Assistant",
+        "title": settings.get("title") or name or "Agent",
         "tagline": settings.get("tagline") or "",
         "welcome": settings.get("welcome") or "",
         "starters": list(settings.get("starters") or []),
@@ -440,7 +440,30 @@ def listing_view(row: dict, rec: sharing.AgentRecord | None) -> dict | None:
     view = page_view(row, rec)
     return {"slug": view["slug"], "path": f"/a/{view['slug']}", "title": view["title"],
             "tagline": view["tagline"], "accent": view["accent"], "status": status,
-            "auto": view["auto"]}
+            "auto": view["auto"], "greeting": greeting_of(view["welcome"]),
+            "starters": view["starters"][:LISTED_STARTERS]}
+
+
+LISTED_STARTERS = 3
+GREETING_MAX = 200
+_MD_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_MD_MARKS = re.compile(r"(\*\*|__|[*_`~]|^#+\s*|^>\s*)", re.M)
+
+
+def greeting_of(welcome: str) -> str:
+    """The page's welcome as one short plain line, for the sign-in page's
+    card: its first paragraph without markdown, cut at a word."""
+    paras = [p for p in re.split(r"\n\s*\n", (welcome or "").strip()) if p.strip()]
+    # A heading on its own is a title, not what the agent says.
+    said = [p for p in paras if not all(ln.lstrip().startswith("#") for ln in p.splitlines() if ln.strip())]
+    first = (said or paras or [""])[0]
+    lines = [ln for ln in first.splitlines() if not ln.lstrip().startswith("#")] or first.splitlines()
+    text = _MD_MARKS.sub("", _MD_LINK.sub(r"\1", "\n".join(lines)))
+    text = " ".join(text.split())
+    if len(text) <= GREETING_MAX:
+        return text
+    cut = text[: GREETING_MAX - 1].rsplit(" ", 1)[0].rstrip(",;:—- ")
+    return f"{cut}…"
 
 
 def page_status(row: dict | None, rec: sharing.AgentRecord | None) -> str:
@@ -491,7 +514,7 @@ async def compose_visitors_file(db, rec: sharing.AgentRecord) -> str:
     row = await db.get_public_agent(rec.ref)
     if row is None or not row.get("enabled") or row.get("owner_id") != rec.owner:
         return ""
-    title = one_line(load_settings(row.get("settings")).get("title") or rec.name or "Assistant", 80)
+    title = one_line(load_settings(row.get("settings")).get("title") or rec.name or "Agent", 80)
     # With new visitors' own codes on, the count changes with every visitor:
     # say what the door is instead, so the note (cached prompt) stays put.
     codes = (VISITORS_AUTO if load_auto(row.get("auto_codes"))["on"]
@@ -624,6 +647,33 @@ async def code_agents(db, code: dict, current_ref: str) -> list[dict]:
         out.append({"slug": view["slug"], "title": view["title"], "tagline": view["tagline"],
                     "accent": view["accent"], "status": view["status"],
                     "current": ref == current_ref})
+    return out
+
+
+MAX_JOINABLE = 12
+
+
+async def joinable_agents(db, code: dict) -> list[dict]:
+    """More of the code's owner's agents the visitor can add to their code
+    themself (``/join``): each one the sign-in page lists and that lets anyone
+    in (Start gives a new visitor a code), open now — only what the sign-in
+    page shows anyone anyway. Not those the code opens already."""
+    import asyncio
+
+    have = set(code_refs(code))
+    out: list[dict] = []
+    for row in await db.list_public_agents(code["owner_id"]):
+        if (row["agent_ref"] in have or not row.get("enabled") or row.get("paused")
+                or not row.get("listed") or not load_auto(row.get("auto_codes"))["on"]):
+            continue
+        rec = await asyncio.to_thread(sharing.resolve_agent_record, row["agent_ref"])
+        view = listing_view(row, rec)
+        if view is None:
+            continue
+        out.append({"slug": view["slug"], "title": view["title"], "tagline": view["tagline"],
+                    "accent": view["accent"], "status": view["status"]})
+        if len(out) >= MAX_JOINABLE:
+            break
     return out
 
 

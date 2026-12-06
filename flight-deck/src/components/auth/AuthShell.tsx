@@ -12,22 +12,22 @@ const CAPTAIN_SITE_URL = 'https://captain-claw.com'
 const CAPTAIN_REPO_URL = 'https://github.com/kstevica/captain-claw'
 
 /** The deck's logo, or the Captain icon when there is none. */
-export function BrandLogo({ size }: { size: 'sm' | 'lg' }) {
+export function BrandLogo({ size }: { size: 'xs' | 'sm' | 'lg' }) {
   const logo = useAuthStore((s) => s.branding.logo)
-  const box = size === 'lg' ? 'h-20 w-20 rounded-2xl' : 'h-12 w-12 rounded-xl'
+  const box = size === 'lg' ? 'h-20 w-20 rounded-2xl' : size === 'sm' ? 'h-12 w-12 rounded-xl' : 'h-10 w-10 rounded-[11px]'
+  const pad = size === 'xs' ? 'p-1' : 'p-1.5'
   return (
-    <div className={`${box} shrink-0 overflow-hidden ${logo ? 'bg-white/[0.06] p-1.5 ring-1 ring-white/10' : 'shadow-lg shadow-violet-900/40 ring-1 ring-white/10'}`}>
+    <div className={`${box} shrink-0 overflow-hidden ${logo ? `bg-white/[0.06] ${pad} ring-1 ring-white/10` : 'shadow-lg shadow-violet-900/40 ring-1 ring-white/10'}`}>
       <img src={logo || DEFAULT_LOGO} alt="" className="h-full w-full object-contain" />
     </div>
   )
 }
 
-export function AuthShell({ children }: { children: ReactNode }) {
-  const { name, description, poweredBy } = useAuthStore((s) => s.branding)
-
-  // "Powered by Captain" and its links: Admin → Settings → Branding can hide them.
+/** "Powered by Captain" and its links (Admin → Settings → Branding can hide them), and the version. */
+export function AuthFooter() {
+  const poweredBy = useAuthStore((s) => s.branding.poweredBy)
   const link = 'text-white/55 underline-offset-2 transition-colors hover:text-white/85 hover:underline'
-  const footer = (
+  return (
     <p className="text-[11px] text-white/35">
       {poweredBy && (
         <>
@@ -41,6 +41,11 @@ export function AuthShell({ children }: { children: ReactNode }) {
       v{APP_VERSION} &middot; {BUILD_DATE}
     </p>
   )
+}
+
+export function AuthShell({ children }: { children: ReactNode }) {
+  const { name, description } = useAuthStore((s) => s.branding)
+  const footer = <AuthFooter />
 
   return (
     <div className="fd-auth relative min-h-screen overflow-hidden">

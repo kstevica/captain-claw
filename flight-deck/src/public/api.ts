@@ -45,7 +45,31 @@ export interface AgentChoice {
   current: boolean
 }
 
-export interface Me { name: string; quota: Quota | null; agents?: AgentChoice[] }
+/** More of the owner's agents the visitor can add themself (/join): open to
+ *  anyone and listed on the deck's sign-in page. */
+export interface JoinableAgent {
+  slug: string
+  title: string
+  tagline: string
+  accent: string
+  status: PageStatus
+}
+
+export interface Me { name: string; quota: Quota | null; agents?: AgentChoice[]; more?: JoinableAgent[] }
+
+/** One thing the visitor's agents keep in mind about them (visitor memory):
+ *  every agent their code opens reads the same notes. */
+export interface VisitorNote {
+  id: string
+  text: string
+  /** "You", or the title of the agent that remembered it. */
+  by: string
+  /** An agent wrote it (else the visitor). */
+  agent: boolean
+  at: string
+}
+
+export interface NoteList { notes: VisitorNote[]; max: number; note_max: number }
 
 export interface Session { token: string; expires_in: number; me: Me }
 
@@ -204,7 +228,25 @@ export const signOut = () => call<{ ok: boolean }>('/signout', { method: 'POST' 
 export const switchAgent = (token: string, to: string) =>
   call<{ slug: string; path: string }>('/switch', { method: 'POST', body: JSON.stringify({ to }) }, token)
 
+/** Add another of the owner's agents to the visitor's code, then go there
+ *  as switchAgent does: one visitor on both, their memory with them. */
+export const joinAgent = (token: string, to: string) =>
+  call<{ slug: string; path: string }>('/join', { method: 'POST', body: JSON.stringify({ to }) }, token)
+
 export const getMe = (token: string) => call<Me>('/me', {}, token)
+
+export const listNotes = (token: string) => call<NoteList>('/memory', {}, token)
+
+export const addNote = (token: string, text: string) =>
+  call<NoteList>('/memory', { method: 'POST', body: JSON.stringify({ text }) }, token)
+
+export const updateNote = (token: string, id: string, text: string) =>
+  call<NoteList>(`/memory/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ text }) }, token)
+
+export const deleteNote = (token: string, id: string) =>
+  call<NoteList>(`/memory/${encodeURIComponent(id)}`, { method: 'DELETE' }, token)
+
+export const clearNotes = (token: string) => call<NoteList>('/memory', { method: 'DELETE' }, token)
 
 export const setName = (token: string, name: string) =>
   call<Me>('/me', { method: 'PUT', body: JSON.stringify({ name }) }, token)

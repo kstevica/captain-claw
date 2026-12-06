@@ -1,11 +1,13 @@
 // The agents a visitor's code opens: chosen just after the code (when there
 // is more than one), and switched between from the header or the menu. Each
-// is its own page (/a/<slug>), with its own look and conversations.
+// is its own page (/a/<slug>), with its own look and conversations. More of
+// the owner's agents that anyone may open are offered there too: picking one
+// adds it to the visitor's code (they stay one visitor, with one memory).
 
 import { useEffect, useRef } from 'react'
-import { ArrowRight, Check } from 'lucide-react'
-import { SLUG, type AgentChoice, type PageStatus } from './api'
-import { chooseAgent, useStore } from './store'
+import { ArrowRight, Check, Plus } from 'lucide-react'
+import { SLUG, type AgentChoice, type JoinableAgent, type PageStatus } from './api'
+import { chooseAgent, moreAgents, useStore } from './store'
 import { Avatar, PrivacyLine, Stage } from './ui'
 
 const STATUS: Partial<Record<PageStatus, { dot: string; text: string }>> = {
@@ -20,6 +22,11 @@ function useAgents(): AgentChoice[] {
   const agents = useStore((s) => s.me?.agents)
   const list = agents || []
   return [...list.filter((a) => a.current), ...list.filter((a) => !a.current)]
+}
+
+function useMore(): JoinableAgent[] {
+  const more = useStore((s) => s.me?.more)
+  return more || []
 }
 
 function StatusLine({ status }: { status: PageStatus }) {
@@ -44,7 +51,7 @@ export function PickStep() {
           {name ? `Who would you like to talk to, ${name}?` : 'Who would you like to talk to?'}
         </h1>
         <p className="mt-2 text-[15px] leading-relaxed text-pub-soft text-balance">
-          Your code opens {agents.length} assistants. You can switch any time from the menu.
+          Your code opens {agents.length} agents. You can switch any time from the menu.
         </p>
       </div>
       <ul className="mt-8 w-full space-y-2.5">
@@ -96,9 +103,39 @@ function AgentRow({ a, onPick }: { a: AgentChoice; onPick: () => void }) {
   )
 }
 
+function MoreRow({ a, onPick }: { a: JoinableAgent; onPick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={() => { onPick(); void chooseAgent(a.slug) }}
+      className="group flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition hover:bg-pub-hover"
+    >
+      <Avatar name={a.title} size={36} accent={a.accent} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-semibold text-pub-ink">{a.title}</span>
+        {a.tagline
+          ? <span className="block truncate text-xs text-pub-faint">{a.tagline}</span>
+          : <StatusLine status={a.status} />}
+      </span>
+      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-pub-raised text-pub-faint transition group-hover:bg-pub-accent-soft group-hover:text-pub-accent-text" aria-hidden="true">
+        <Plus size={15} />
+      </span>
+    </button>
+  )
+}
+
+function MoreHeading({ first }: { first: boolean }) {
+  return (
+    <p className={`px-3 pb-1.5 text-xs font-semibold uppercase tracking-[0.08em] text-pub-faint ${first ? 'pt-1.5' : 'pt-3'}`}>
+      More agents
+    </p>
+  )
+}
+
 /** The header's switcher, under the agent's name. */
 export function AgentMenu({ open, onClose }: { open: boolean; onClose: () => void }) {
   const agents = useAgents()
+  const more = useMore()
   const box = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     if (!open) return
@@ -114,10 +151,19 @@ export function AgentMenu({ open, onClose }: { open: boolean; onClose: () => voi
   }, [open, onClose])
   if (!open) return null
   return (
-    <div ref={box} role="menu" aria-label="Your assistants"
+    <div ref={box} role="menu" aria-label="Your agents"
       className="pub-rise absolute top-full left-2 z-30 mt-2 w-[min(calc(100vw-1rem),340px)] rounded-[22px] bg-pub-surface p-2 shadow-[var(--pub-shadow)] ring-1 ring-pub-line sm:left-3">
-      <p className="px-3 pt-1.5 pb-2 text-xs font-semibold uppercase tracking-[0.08em] text-pub-faint">Your assistants</p>
+      <p className="px-3 pt-1.5 pb-2 text-xs font-semibold uppercase tracking-[0.08em] text-pub-faint">Your agents</p>
       {agents.map((a) => <AgentRow key={a.slug} a={a} onPick={onClose} />)}
+      {more.length > 0 && (
+        <>
+          <MoreHeading first={false} />
+          {more.map((a) => <MoreRow key={a.slug} a={a} onPick={onClose} />)}
+          <p className="px-3 pt-1 pb-1.5 text-[11px] leading-snug text-pub-faint">
+            They know what you keep in Memory, under the same name.
+          </p>
+        </>
+      )}
     </div>
   )
 }
@@ -125,13 +171,20 @@ export function AgentMenu({ open, onClose }: { open: boolean; onClose: () => voi
 /** The menu's list (only when the code opens more than one). */
 export function AgentList({ onPick }: { onPick: () => void }) {
   const agents = useAgents()
-  if (agents.length < 2) return null
+  const more = useMore()
+  if (agents.length < 2 && !more.length) return null
   return (
     <section className="px-5 py-4">
-      <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-[0.08em] text-pub-faint">Your assistants</h2>
+      <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-[0.08em] text-pub-faint">Your agents</h2>
       <div className="-mx-2 space-y-1">
         {agents.map((a) => <AgentRow key={a.slug} a={a} onPick={onPick} />)}
       </div>
+      {more.length > 0 && (
+        <div className="-mx-2 mt-1 space-y-1">
+          <MoreHeading first={false} />
+          {more.map((a) => <MoreRow key={a.slug} a={a} onPick={onPick} />)}
+        </div>
+      )}
     </section>
   )
 }
@@ -139,7 +192,8 @@ export function AgentList({ onPick }: { onPick: () => void }) {
 /** On the way to another agent's page. */
 export function Leaving() {
   const title = useStore((s) => s.leaving)
-  const agent = useStore((s) => s.me?.agents?.find((a) => a.title === s.leaving && a.slug !== SLUG))
+  const agent = useStore((s) => [...(s.me?.agents || []), ...moreAgents(s.me)]
+    .find((a) => a.title === s.leaving && a.slug !== SLUG))
   if (!title) return null
   return (
     <div className="pub-fade fixed inset-0 z-50 bg-pub-bg" role="status" aria-live="polite">

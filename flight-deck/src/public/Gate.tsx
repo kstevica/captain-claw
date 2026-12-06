@@ -257,7 +257,7 @@ export function Arrival() {
     }
   }
 
-  const title = page?.title || 'Assistant'
+  const title = page?.title || 'Agent'
   return (
     <Stage>
       <div className="pub-rise flex flex-col items-center text-center">
@@ -354,7 +354,7 @@ function NewCode({ code }: { code: string }) {
 }
 
 export function NameStep() {
-  const title = useStore((s) => s.page?.title || 'the assistant')
+  const title = useStore((s) => s.page?.title || 'the agent')
   const newCode = useStore((s) => s.newCode)
   const [name, setName] = useState('')
   const [error, setError] = useState('')
@@ -408,7 +408,7 @@ export function NameStep() {
 }
 
 export function Welcome() {
-  const title = useStore((s) => s.page?.title || 'Assistant')
+  const title = useStore((s) => s.page?.title || 'Agent')
   const name = useStore((s) => s.me?.name || '')
   return (
     <Stage>

@@ -2390,6 +2390,10 @@ from captain_claw.flight_deck import approval_routes as _approval_routes  # noqa
 
 app.include_router(_approval_routes.agent_router)
 app.include_router(_approval_routes.router)
+# A public agent's visitor's memory: the agent's half (the page's is under /fd/public/a).
+from captain_claw.flight_deck import visitor_memory as _visitor_memory  # noqa: E402
+
+app.include_router(_visitor_memory.agent_router)
 
 # An agent's own browser: watch it, take control, hand back.
 from captain_claw.flight_deck import browser_live_routes as _browser_live_routes  # noqa: E402

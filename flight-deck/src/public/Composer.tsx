@@ -6,7 +6,7 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { ArrowUp, Clock, FileText, Paperclip, Square, X } from 'lucide-react'
-import { send, stop, takePendingDraft, useStore } from './store'
+import { clearAsk, peekAsk, send, stop, takePendingDraft, useStore } from './store'
 import { formatBytes } from './text'
 import { spentLine } from './quota'
 import { addFiles, removePending, uploadRules, usePending, type Pending } from './uploads'
@@ -43,12 +43,14 @@ function Attachment({ p }: { p: Pending }) {
 const finePointer = typeof window !== 'undefined' && window.matchMedia?.('(pointer: fine)').matches
 
 export function Composer() {
-  const title = useStore((s) => s.page?.title || 'the assistant')
+  const title = useStore((s) => s.page?.title || 'the agent')
   const filesOn = useStore((s) => !!s.page?.files)
   const busy = useStore((s) => s.busy)
   const quota = useStore((s) => s.quota)
   const items = usePending((s) => s.items)
-  const [text, setText] = useState('')
+  // A question the link brought (#ask=…) waits in the box for the visitor to send.
+  const [text, setText] = useState(peekAsk)
+  useEffect(() => { clearAsk() }, [])
   const box = useRef<HTMLTextAreaElement | null>(null)
   const picker = useRef<HTMLInputElement | null>(null)
   const uploading = items.some((p) => !p.rel && !p.error)

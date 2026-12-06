@@ -281,6 +281,10 @@ class _MemberConn:
         self.speaker_name = ""
         self.profile: tuple[str, str] | None = None
         self.recheck: Callable[[], Awaitable[tuple[int, str] | None]] | None = None
+        # The visitor's memory (visitor_memory): its prompt block, and whether
+        # the agent takes changes to it while connected (``fd_speaker_notes``).
+        self.notes = ""
+        self.notes_live = False
 
     async def send(self, frame: dict) -> None:
         await self.ws.send_text(json.dumps(frame))
@@ -505,9 +509,16 @@ async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRec
         except Exception as exc:
             log.warning("Could not compose the member profile", error=type(exc).__name__)
             full, compact = "", ""
+    # A visitor's memory goes with its own frame, so it can change while they
+    # chat; an agent from before that gets it once, inside the profile.
+    conn.notes_live = welcome.get("speaker_notes") is True
+    if conn.notes and not conn.notes_live:
+        full = f"{full}\n\n{conn.notes}" if full else conn.notes
     try:
         await upstream.send(json.dumps(
             {"type": "fd_speaker_context", "profile_full": full, "profile_compact": compact}))
+        if conn.notes_live and conn.notes:
+            await upstream.send(json.dumps({"type": "fd_speaker_notes", "text": conn.notes}))
     except ConnectionClosed:
         await conn.close(4502, "Agent connection lost")
         return

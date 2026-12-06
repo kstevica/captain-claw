@@ -1,10 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { ArrowRight, AtSign, CheckCircle2, KeyRound, Loader2, Lock, Mail, User, UserCheck } from 'lucide-react'
 import { checkAuthStatus, joinWaitlist, loginUser, registerUser, useAuthStore } from '../stores/authStore'
 import { AuthCard, AuthError, AuthField, AuthShell } from '../components/auth/AuthShell'
-import { PublicAgentsList } from '../components/auth/PublicAgentsList'
+import { AgentsLanding } from '../components/auth/AgentsLanding'
+import { fetchListed, type ListedAgent } from '../components/auth/publicAgents'
 
 type Mode = 'login' | 'register' | 'waitlist' | 'applied'
+
+function wideScreen(): boolean {
+  return window.matchMedia?.('(min-width: 1024px)').matches ?? true
+}
 
 export function LoginPage() {
   const signUp = useAuthStore((s) => s.signUp)
@@ -20,6 +25,16 @@ export function LoginPage() {
   const [appliedCohort, setAppliedCohort] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  // The deck's public agents lead the page when it has any (none on a first
+  // run): null until Flight Deck says, so the page doesn't jump.
+  const [listed, setListed] = useState<ListedAgent[] | null>(firstRun ? [] : null)
+
+  useEffect(() => {
+    if (firstRun) return
+    let live = true
+    void fetchListed().then((agents) => { if (live) setListed(agents) })
+    return () => { live = false }
+  }, [firstRun])
 
   const cohort = signUp.cohort
   // What "the other tab" is: creating an account, applying, or nothing at all.
@@ -56,8 +71,8 @@ export function LoginPage() {
         setAppliedCohort(applied || cohort)
         setMode('applied')
       }
-    } catch (err: any) {
-      setError(err.message || 'Something went wrong')
+    } catch (err) {
+      setError((err as Error).message || 'Something went wrong')
       if (mode === 'register') {
         // Registration closed since this page loaded: offer what the deck takes now.
         try {
@@ -70,34 +85,41 @@ export function LoginPage() {
     }
   }
 
+  const landing = !firstRun && !!listed?.length
+  const caption = signUpMode === 'waitlist' ? 'Sign in or join the waitlist'
+    : signUpMode === 'register' ? 'Sign in or create an account' : 'Have an account?'
+  const frame = (card: ReactNode) => (landing && listed
+    ? <AgentsLanding agents={listed} caption={caption}>{card}</AgentsLanding>
+    : <AuthShell>{card}</AuthShell>)
+
+  if (listed === null) return <div className="fd-auth min-h-screen" />
+
   if (mode === 'applied') {
-    return (
-      <AuthShell>
-        <AuthCard>
-          <div className="flex flex-col items-center text-center">
-            <div className="flex h-14 w-14 items-center justify-center rounded-full bg-emerald-400/10 ring-1 ring-emerald-300/30">
-              <CheckCircle2 className="h-7 w-7 text-emerald-300" />
-            </div>
-            <h2 className="mt-5 text-2xl font-semibold tracking-tight text-white">You're on the waitlist</h2>
-            <p className="mt-3 text-sm leading-relaxed text-white/65">
-              Thanks{displayName.trim() ? `, ${displayName.trim()}` : ''}. Your application
-              {appliedCohort ? <> for <span className="font-medium text-white">{appliedCohort}</span></> : null} is in.
-            </p>
-            <p className="mt-2 text-sm leading-relaxed text-white/50">
-              An administrator will review it. Once you're approved, sign in with{' '}
-              <span className="text-white/85">{email.trim()}</span> and the password you chose.
-            </p>
+    return frame(
+      <AuthCard>
+        <div className="flex flex-col items-center text-center">
+          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-emerald-400/10 ring-1 ring-emerald-300/30">
+            <CheckCircle2 className="h-7 w-7 text-emerald-300" />
           </div>
-          <button
-            type="button"
-            onClick={() => { setPassword(''); switchTo('login') }}
-            className="fd-auth-primary mt-7 flex h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-medium text-white"
-          >
-            Back to sign in
-            <ArrowRight className="h-4 w-4" />
-          </button>
-        </AuthCard>
-      </AuthShell>
+          <h2 className="mt-5 text-2xl font-semibold tracking-tight text-white">You're on the waitlist</h2>
+          <p className="mt-3 text-sm leading-relaxed text-white/65">
+            Thanks{displayName.trim() ? `, ${displayName.trim()}` : ''}. Your application
+            {appliedCohort ? <> for <span className="font-medium text-white">{appliedCohort}</span></> : null} is in.
+          </p>
+          <p className="mt-2 text-sm leading-relaxed text-white/50">
+            An administrator will review it. Once you're approved, sign in with{' '}
+            <span className="text-white/85">{email.trim()}</span> and the password you chose.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => { setPassword(''); switchTo('login') }}
+          className="fd-auth-primary mt-7 flex h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-medium text-white"
+        >
+          Back to sign in
+          <ArrowRight className="h-4 w-4" />
+        </button>
+      </AuthCard>,
     )
   }
 
@@ -119,134 +141,130 @@ export function LoginPage() {
     mode === 'login' ? 'Sign in' : mode === 'register' ? (firstRun ? 'Create admin account' : 'Create account')
       : cohort ? `Apply for ${cohort}` : 'Apply'
 
-  return (
-    <AuthShell>
-      <AuthCard>
-        {signUpMode && (
-          <div role="tablist" aria-label="Sign in or sign up" className="mb-7 grid grid-cols-2 rounded-xl bg-white/[0.05] p-1 ring-1 ring-white/[0.07]">
-            {(['login', signUpMode] as Mode[]).map((m) => (
-              <button
-                key={m}
-                type="button"
-                role="tab"
-                aria-selected={mode === m}
-                onClick={() => switchTo(m)}
-                className={`h-9 rounded-lg text-sm font-medium transition-all ${
-                  mode === m
-                    ? 'bg-white/[0.12] text-white shadow-sm ring-1 ring-white/10'
-                    : 'text-white/50 hover:text-white/80'
-                }`}
-              >
-                {m === 'login' ? 'Sign in' : m === 'register' ? 'Create account' : 'Join waitlist'}
-              </button>
-            ))}
-          </div>
+  return frame(
+    <AuthCard>
+      {signUpMode && (
+        <div role="tablist" aria-label="Sign in or sign up" className="mb-7 grid grid-cols-2 rounded-xl bg-white/[0.05] p-1 ring-1 ring-white/[0.07]">
+          {(['login', signUpMode] as Mode[]).map((m) => (
+            <button
+              key={m}
+              type="button"
+              role="tab"
+              aria-selected={mode === m}
+              onClick={() => switchTo(m)}
+              className={`h-9 rounded-lg text-sm font-medium transition-all ${
+                mode === m
+                  ? 'bg-white/[0.12] text-white shadow-sm ring-1 ring-white/10'
+                  : 'text-white/50 hover:text-white/80'
+              }`}
+            >
+              {m === 'login' ? 'Sign in' : m === 'register' ? 'Create account' : 'Join waitlist'}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="mb-6">
+        <h2 className="text-2xl font-semibold tracking-tight text-white">{heading}</h2>
+        <p className="mt-1.5 text-sm leading-relaxed text-white/55">{subheading}</p>
+      </div>
+
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {error && <AuthError>{error}</AuthError>}
+
+        {(mode === 'register' || mode === 'waitlist') && (
+          <AuthField
+            label={mode === 'waitlist' ? 'Your name' : 'Display name'}
+            icon={User}
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value)}
+            placeholder="Your name"
+            autoComplete="name"
+            required={mode === 'waitlist'}
+            maxLength={100}
+          />
         )}
 
-        <div className="mb-6">
-          <h2 className="text-2xl font-semibold tracking-tight text-white">{heading}</h2>
-          <p className="mt-1.5 text-sm leading-relaxed text-white/55">{subheading}</p>
-        </div>
+        <AuthField
+          label="Email"
+          icon={Mail}
+          type="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="you@example.com"
+          autoComplete={mode === 'login' ? 'username' : 'email'}
+          required
+          autoFocus={!landing || wideScreen()}
+        />
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {error && <AuthError>{error}</AuthError>}
+        <AuthField
+          label="Password"
+          icon={Lock}
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder={mode === 'login' ? 'Your password' : 'At least 6 characters'}
+          autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+          required
+          minLength={6}
+          hint={mode === 'waitlist' ? "You'll sign in with this once you're approved." : undefined}
+        />
 
-          {(mode === 'register' || mode === 'waitlist') && (
+        {mode === 'waitlist' && (
+          <fieldset className="space-y-4 pt-2">
+            <legend className="sr-only">Who recommended you</legend>
+            <div className="flex items-center gap-3 pb-1">
+              <div className="h-px flex-1 bg-white/10" />
+              <span className="flex items-center gap-1.5 text-xs font-medium text-white/60">
+                <UserCheck className="h-3.5 w-3.5" />
+                Who recommended you?
+              </span>
+              <div className="h-px flex-1 bg-white/10" />
+            </div>
             <AuthField
-              label={mode === 'waitlist' ? 'Your name' : 'Display name'}
+              label="Their name"
               icon={User}
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="Your name"
-              autoComplete="name"
-              required={mode === 'waitlist'}
+              value={referrerName}
+              onChange={(e) => setReferrerName(e.target.value)}
+              placeholder="Who recommended you"
+              required
               maxLength={100}
             />
-          )}
-
-          <AuthField
-            label="Email"
-            icon={Mail}
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="you@example.com"
-            autoComplete={mode === 'login' ? 'username' : 'email'}
-            required
-            autoFocus
-          />
-
-          <AuthField
-            label="Password"
-            icon={Lock}
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder={mode === 'login' ? 'Your password' : 'At least 6 characters'}
-            autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-            required
-            minLength={6}
-            hint={mode === 'waitlist' ? "You'll sign in with this once you're approved." : undefined}
-          />
-
-          {mode === 'waitlist' && (
-            <fieldset className="space-y-4 pt-2">
-              <legend className="sr-only">Who recommended you</legend>
-              <div className="flex items-center gap-3 pb-1">
-                <div className="h-px flex-1 bg-white/10" />
-                <span className="flex items-center gap-1.5 text-xs font-medium text-white/60">
-                  <UserCheck className="h-3.5 w-3.5" />
-                  Who recommended you?
-                </span>
-                <div className="h-px flex-1 bg-white/10" />
-              </div>
-              <AuthField
-                label="Their name"
-                icon={User}
-                value={referrerName}
-                onChange={(e) => setReferrerName(e.target.value)}
-                placeholder="Who recommended you"
-                required
-                maxLength={100}
-              />
-              <AuthField
-                label="Their email"
-                icon={AtSign}
-                type="email"
-                value={referrerEmail}
-                onChange={(e) => setReferrerEmail(e.target.value)}
-                placeholder="them@example.com"
-                required
-              />
-            </fieldset>
-          )}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="fd-auth-primary mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-medium text-white"
-          >
-            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-            {loading ? 'Please wait…' : submitLabel}
-            {!loading && <ArrowRight className="h-4 w-4" />}
-          </button>
-        </form>
-
-        {/* Sign-up closed and no waitlist: an administrator creates accounts. */}
-        {mode === 'login' && !signUpMode && (
-          <div className="mt-6 flex items-start gap-3 rounded-xl border border-white/[0.08] bg-white/[0.03] px-4 py-3.5">
-            <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-violet-200/80" />
-            <div className="text-sm leading-relaxed">
-              <p className="font-medium text-white/85">Sign-up is closed</p>
-              <p className="mt-0.5 text-white/50">
-                Accounts on {name} are created by an administrator. Ask yours to set one up for you.
-              </p>
-            </div>
-          </div>
+            <AuthField
+              label="Their email"
+              icon={AtSign}
+              type="email"
+              value={referrerEmail}
+              onChange={(e) => setReferrerEmail(e.target.value)}
+              placeholder="them@example.com"
+              required
+            />
+          </fieldset>
         )}
-      </AuthCard>
-      {/* The deck's public agents: no account needed (none on a first run). */}
-      {!firstRun && <PublicAgentsList />}
-    </AuthShell>
+
+        <button
+          type="submit"
+          disabled={loading}
+          className="fd-auth-primary mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-medium text-white"
+        >
+          {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+          {loading ? 'Please wait…' : submitLabel}
+          {!loading && <ArrowRight className="h-4 w-4" />}
+        </button>
+      </form>
+
+      {/* Sign-up closed and no waitlist: an administrator creates accounts. */}
+      {mode === 'login' && !signUpMode && (
+        <div className="mt-6 flex items-start gap-3 rounded-xl border border-white/[0.08] bg-white/[0.03] px-4 py-3.5">
+          <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-violet-200/80" />
+          <div className="text-sm leading-relaxed">
+            <p className="font-medium text-white/85">Sign-up is closed</p>
+            <p className="mt-0.5 text-white/50">
+              Accounts on {name} are created by an administrator. Ask yours to set one up for you.
+            </p>
+          </div>
+        </div>
+      )}
+    </AuthCard>,
   )
 }

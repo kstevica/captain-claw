@@ -793,6 +793,17 @@ class ToolRegistry:
         except Exception:
             tools = [t for t in tools if not self._tool_metadata.get(t.name, {}).get("requires_crew")]
 
+        # visitor_memory: a public page's visitor's notes, on their turn only
+        # (the principal bound for it is a visitor). Fails closed.
+        try:
+            if any(self._tool_metadata.get(t.name, {}).get("requires_visitor") for t in tools):
+                from captain_claw import speaker as _speaker
+
+                if not _speaker.is_public_principal(_speaker.current()):
+                    tools = [t for t in tools if not self._tool_metadata.get(t.name, {}).get("requires_visitor")]
+        except Exception:
+            tools = [t for t in tools if not self._tool_metadata.get(t.name, {}).get("requires_visitor")]
+
         # ask_user: its dialog is Flight Deck's, so it's shown only under one.
         try:
             if any(self._tool_metadata.get(t.name, {}).get("requires_flight_deck") for t in tools):

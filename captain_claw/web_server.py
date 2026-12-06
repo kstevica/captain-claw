@@ -798,6 +798,7 @@ class WebServer:
             agent._speaker_scoped = True
             agent._speaker_principal = p
             agent._speaker_profile = ("", "")
+            agent._speaker_notes = ""
             agent._user_id = None
             agent._active_personality_id = None
             agent._recent_prompts = []

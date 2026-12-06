@@ -97,8 +97,8 @@ const S = {
   asks: [],            // agents' questions open right now (/fd/clip/asks)
 }
 
-// A visitor of an assistant's public page (lib/api.js): pages go to that one
-// assistant, into the visitor's conversation there. No recordings, playbooks,
+// A visitor of an agent's public page (lib/api.js): pages go to that one
+// agent, into the visitor's conversation there. No recordings, playbooks,
 // anonymizing, new topics, Scheduled tasks or agents using the browser.
 const isVisitor = (conn = S.conn) => !!conn?.visitor
 
@@ -313,7 +313,7 @@ function viewConnect() {
       <div class="card">
         <div class="label">${p.page ? 'Approve on the page' : 'Approve in Flight Deck'}</div>
         <p class="muted" style="margin:0 0 6px">${p.page
-          ? `The assistant's page opened in a tab (<b>${esc(hostOf(p.deck) + p.page)}</b>). Enter your access code there if asked, check the code matches, and approve.`
+          ? `The agent's page opened in a tab (<b>${esc(hostOf(p.deck) + p.page)}</b>). Enter your access code there if asked, check the code matches, and approve.`
           : `A tab with <b>${esc(hostOf(p.deck))}</b> opened. Sign in there if asked, check the code matches, and approve.`}</p>
         <div class="code">${esc(p.code)}</div>
         <div class="row dim" style="justify-content:center"><div class="spinner"></div> Waiting for your approval…</div>
@@ -335,7 +335,7 @@ function viewConnect() {
     <div class="card">
       <div style="font-weight:600;font-size:calc(14px * var(--fs));margin-bottom:4px">Send any page to your agents</div>
       <p class="muted" style="margin:0">Summarize it, keep it with its files, pull out its data or ask about it — your agent works on it in Flight Deck, and the page lands in your <b>Web clips</b> shared folder.</p>
-      <p class="muted" style="margin:6px 0 0">Using an assistant's public page? Paste its link (it ends in <b>/a/</b> and the assistant's name): the pages you send go into your conversation there.</p>
+      <p class="muted" style="margin:6px 0 0">Using an agent's public page? Paste its link (it ends in <b>/a/</b> and the agent's name): the pages you send go into your conversation there.</p>
     </div>
     ${viewDeckInput()}`
 }
@@ -344,12 +344,12 @@ function viewDeckInput() {
   const again = S.decks.find((d) => d.url === normalizeDeckUrl(S.deckInput))
   return `
     <div class="card">
-      <label class="label" for="deckUrl">Your Flight Deck address — or the assistant's page link</label>
+      <label class="label" for="deckUrl">Your Flight Deck address — or the agent's page link</label>
       <input type="url" id="deckUrl" placeholder="captain.example.com" value="${esc(S.deckInput)}" autocomplete="url">
       ${S.connectError ? `<div class="notice err" style="margin-top:8px">${esc(S.connectError)}</div>` : ''}
       ${again && S.adding ? `<div class="dim" style="margin-top:6px">This browser is already connected to ${esc(hostOf(again.url))} — connecting again gives it a new token.</div>` : ''}
       <button class="btn primary block" data-act="connect" style="margin-top:10px">Connect this browser</button>
-      <p class="dim" style="margin:8px 0 0">You approve it once in Flight Deck (or on the assistant's page); no password is stored here. Disconnect any time in Connections → Browser, or on the page.</p>
+      <p class="dim" style="margin:8px 0 0">You approve it once in Flight Deck (or on the agent's page); no password is stored here. Disconnect any time in Connections → Browser, or on the page.</p>
     </div>`
 }
 
@@ -563,7 +563,7 @@ function viewDecks() {
       <div class="row">
         <div class="grow" style="min-width:0">
           <div class="ellipsis" style="font-weight:600">${esc(S.kept[d.url]?.me?.deck?.name || hostOf(d.url))}</div>
-          <div class="dim ellipsis">${d.visitor ? 'Assistant\'s page · ' : ''}${esc(hostOf(d.url))}${u.name || u.email ? ` · ${esc(u.name || u.email)}` : ''}</div>
+          <div class="dim ellipsis">${d.visitor ? 'Agent\'s page · ' : ''}${esc(hostOf(d.url))}${u.name || u.email ? ` · ${esc(u.name || u.email)}` : ''}</div>
         </div>
         ${pick}
       </div>

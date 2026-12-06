@@ -538,6 +538,7 @@ async def test_welcome_ack_and_member_only_replay(server, monkeypatch, sm):
     assert [f["type"] for f in frames[:3]] == ["welcome", "replay_batch", "replay_done"]
     welcome = frames[0]
     assert welcome["speaker_ack"] == speaker_ack_for(ws.header)
+    assert welcome["speaker_notes"] is True  # takes a visitor's memory as it changes
     assert welcome["models"] == [] and welcome["personalities"] == []
     assert welcome["commands"] == speaker_commands()
     assert welcome["is_public"] is False
@@ -703,6 +704,26 @@ async def test_fd_speaker_context_is_accepted_once(server, monkeypatch):
     await wait_for(lambda: len(ws.sent) > before)
     assert ws.frames()[-1]["code"] == "not_allowed"
     assert agent._speaker_profile == ("F" * 20_000, "C")
+    await disconnect(ws)
+
+
+async def test_fd_speaker_notes_come_and_change_any_time(server, monkeypatch):
+    """A public page's visitor's notes (visitor memory): their own frame, which
+    Flight Deck sends again whenever they change, chat or no chat."""
+    ws = await connect(server, monkeypatch)
+    agent = server._speaker_agents[ws._speaker_key]
+    assert agent._speaker_notes == ""
+    agent.instructions._cache["system_prompt.md"] = "cached"
+    ws.feed({"type": "fd_speaker_notes", "text": "N" * 20_000})
+    await wait_for(lambda: agent._speaker_notes != "")
+    assert agent._speaker_notes == "N" * 16_000
+    assert "system_prompt.md" not in agent.instructions._cache
+    tid = await chat(ws, "hello")
+    await settle(server, ws, tid)
+    ws.feed({"type": "fd_speaker_notes", "text": "- [abcd1234] Lives in Split"})
+    await wait_for(lambda: agent._speaker_notes.endswith("Split"))
+    ws.feed({"type": "fd_speaker_notes", "text": ["not", "text"]})
+    await wait_for(lambda: agent._speaker_notes == "")
     await disconnect(ws)
 
 

@@ -8,8 +8,8 @@ carry on in Flight Deck.
 
 Works in Chrome, Edge, Brave and Arc (Chromium 116+).
 
-This is version **0.12.0**. New in 0.12: a visitor of an assistant's
-[public page](#on-an-assistants-public-page) connects it to that page and sends
+This is version **0.12.0**. New in 0.12: a visitor of an agent's
+[public page](#on-an-agents-public-page) connects it to that page and sends
 pages into their conversation there.
 
 New since 0.9: the browser can be connected to
@@ -324,9 +324,9 @@ Connections → Browser → Recordings.
 Recordings, their extra data and their runs are kept on your Flight Deck (not
 in the browser), so they're there in every browser you connect.
 
-## On an assistant's public page
+## On an agent's public page
 
-An assistant can have a public page of its own (`https://<deck>/a/<name>`),
+An agent can have a public page of its own (`https://<deck>/a/<name>`),
 opened with an access code. Its visitors can use Captain for Chrome too:
 
 1. On the page, open the menu → **Captain for Chrome**, download the
@@ -334,11 +334,11 @@ opened with an access code. Its visitors can use Captain for Chrome too:
 2. In the panel, paste the page's link (it ends in `/a/<name>`) and press
    **Connect this browser**. The page opens in a tab: enter your code if
    asked, check the code matches, and approve.
-3. Send any page: it goes into your conversation on the assistant's page,
+3. Send any page: it goes into your conversation on the agent's page,
    with the same daily allowance as the messages you type there. The answer
    shows in the panel and on the page.
 
-A visitor's connection sends pages to that one assistant and nothing else:
+A visitor's connection sends pages to that one agent and nothing else:
 no recordings, playbooks, anonymizing or Scheduled tasks, and no agent uses
 the browser through it. The page's own files (PDF, Word, Excel, pictures…)
 can go along; the whole page (.mhtml) doesn't. Disconnect in the panel's

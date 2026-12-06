@@ -44,6 +44,7 @@ log = get_logger(__name__)
 
 _PROFILE_FULL_MAX = 20_000
 _PROFILE_COMPACT_MAX = 2_000
+_NOTES_MAX = 16_000  # 30 notes of 280 characters, with their ids and headings
 
 
 def _not_allowed() -> dict[str, Any]:
@@ -132,6 +133,8 @@ async def speaker_ws_session(
                 "locked": bool(sess_meta.get("session_settings_locked", False)),
             },
             "speaker_ack": speaker_ack_for(header_value),
+            # Takes a visitor's memory, and its changes, as fd_speaker_notes.
+            "speaker_notes": True,
             "speaker": {
                 "id": principal.speaker_id,
                 "name": principal.display_name,
@@ -202,6 +205,9 @@ async def speaker_gate(server: WebServer, ws: Any, data: Any) -> bool:
     if msg_type == "fd_speaker_context":
         await _speaker_context(server, ws, data)
         return False
+    if msg_type == "fd_speaker_notes":
+        await _speaker_notes(server, ws, data)
+        return False
     if msg_type == "chat":
         await _speaker_chat(server, ws, data)
         return False
@@ -233,6 +239,21 @@ async def _speaker_context(server: WebServer, ws: Any, data: dict) -> None:
         (full if isinstance(full, str) else "")[:_PROFILE_FULL_MAX],
         (compact if isinstance(compact, str) else "")[:_PROFILE_COMPACT_MAX],
     )
+    instructions = getattr(agent, "instructions", None)
+    cache = getattr(instructions, "_cache", None)
+    if isinstance(cache, dict):
+        cache.pop("system_prompt.md", None)
+        cache.pop("micro_system_prompt.md", None)
+
+
+async def _speaker_notes(server: WebServer, ws: Any, data: dict) -> None:
+    """A public page's visitor's notes (Flight Deck's visitor memory), sent
+    when the conversation connects and again whenever they change. Unlike the
+    profile it may come any time: it is only what the visitor keeps, which
+    they can change on their page anyway."""
+    agent = await server.resolve_agent(ws)
+    text = data.get("text", "")
+    agent._speaker_notes = (text if isinstance(text, str) else "")[:_NOTES_MAX]
     instructions = getattr(agent, "instructions", None)
     cache = getattr(instructions, "_cache", None)
     if isinstance(cache, dict):

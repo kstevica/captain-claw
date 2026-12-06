@@ -494,6 +494,107 @@ html.light .bg-violet-500\/5 { background-color: rgba(139,92,246,0.06) !importan
 .fd-auth-primary:active:not(:disabled) { transform: translateY(1px); }
 .fd-auth-primary:disabled { opacity: 0.6; cursor: not-allowed; }
 
+/* The sign-in page of a deck with public agents (AgentsLanding). Each agent
+   card sets --agent (its page's colour) and --agent-ink (text on it). */
+.fd-agent-glow {
+  background: radial-gradient(closest-side, color-mix(in oklab, var(--agent) 42%, transparent), transparent);
+  filter: blur(70px);
+  opacity: 0.55;
+  animation: fd-auth-drift 22s ease-in-out infinite alternate;
+}
+.fd-agent-card {
+  background:
+    radial-gradient(130% 100% at 0% 0%, color-mix(in oklab, var(--agent) 17%, transparent), transparent 55%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.022));
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: 0 40px 100px -30px rgba(0, 0, 0, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  position: relative;
+  isolation: isolate;
+}
+.fd-agent-card::before {
+  /* a hairline of the agent's colour along the top edge */
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: 14%;
+  right: 14%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--agent) 75%, white), transparent);
+  opacity: 0.8;
+  pointer-events: none;
+}
+.fd-agent-tile {
+  transition: border-color 0.2s, transform 0.25s cubic-bezier(0.2, 0.7, 0.2, 1), box-shadow 0.25s;
+}
+.fd-agent-tile:hover {
+  border-color: color-mix(in oklab, var(--agent) 40%, rgba(255, 255, 255, 0.14));
+  transform: translateY(-3px);
+  box-shadow: 0 50px 110px -30px rgba(0, 0, 0, 0.8), 0 0 0 1px color-mix(in oklab, var(--agent) 18%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.fd-agent-tile:has(.fd-agent-stretch:focus-visible) {
+  outline: 2px solid color-mix(in oklab, var(--agent) 60%, white);
+  outline-offset: 3px;
+}
+/* The card's title link covers the card; its questions sit above it. */
+.fd-agent-stretch::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  z-index: 0;
+}
+.fd-agent-avatar {
+  background: var(--agent);
+  color: var(--agent-ink);
+  box-shadow: 0 12px 30px -10px color-mix(in oklab, var(--agent) 75%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+.fd-agent-name {
+  background: linear-gradient(100deg, #ffffff 0%, color-mix(in oklab, var(--agent) 55%, white) 70%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.fd-agent-bubble {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.fd-agent-starter {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.fd-agent-starter:hover {
+  background: color-mix(in oklab, var(--agent) 16%, rgba(255, 255, 255, 0.04));
+  border-color: color-mix(in oklab, var(--agent) 50%, rgba(255, 255, 255, 0.12));
+}
+.fd-agent-cta {
+  background: var(--agent);
+  color: var(--agent-ink);
+  box-shadow: 0 14px 34px -12px color-mix(in oklab, var(--agent) 85%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 0 0 1px rgba(255, 255, 255, 0.1);
+  transition: filter 0.15s, transform 0.05s;
+}
+.fd-agent-cta:hover { filter: brightness(1.08); }
+.fd-agent-cta:active { transform: translateY(1px); }
+.fd-agent-link { color: color-mix(in oklab, var(--agent) 45%, white); }
+.fd-rise {
+  animation: fd-rise 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) backwards; /* backwards: a hover can still lift it */
+  animation-delay: var(--d, 0ms);
+}
+@keyframes fd-rise {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fd-agent-glow, .fd-rise { animation: none; }
+  .fd-agent-tile:hover { transform: none; }
+}
+
 /* Phones (either way up): iOS zooms the page into any text field under 16px
    on focus (and stays zoomed). Every form field is 16px on a touch-only
    small screen. */

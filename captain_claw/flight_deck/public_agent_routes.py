@@ -82,6 +82,7 @@ from captain_claw.flight_deck import agent_sharing_routes as member_routes
 from captain_claw.flight_deck import person_asks, public_line, speaker_grants, usage_quota
 from captain_claw.flight_deck import public_agents as pa
 from captain_claw.flight_deck import shared_workspace_routes as swr
+from captain_claw.flight_deck import visitor_memory as vm
 from captain_claw.flight_deck.auth import (
     create_public_token,
     decode_public_token,
@@ -859,7 +860,9 @@ def _speaking(guest: dict) -> dict:
 async def _me(db, guest: dict, rec: sharing.AgentRecord, code: dict) -> dict:
     st = await usage_quota.status(db, guest, agent_owner=rec.owner)
     return {"name": str(guest.get("display_name") or ""), "quota": usage_quota.guest_view(st),
-            "agents": await pa.code_agents(db, code, rec.ref)}
+            "agents": await pa.code_agents(db, code, rec.ref),
+            # More of the owner's agents they can add themself (/join).
+            "more": await pa.joinable_agents(db, code)}
 
 
 async def _session_payload(db, guest: dict, row: dict, rec: sharing.AgentRecord,
@@ -1080,8 +1083,12 @@ async def switch_agent(slug: str, request: Request, response: Response,
     page, remembered as this page's is, its cookie set for that page's path.
     The visitor then opens ``/a/{to}`` and signs in from the cookie."""
     guest, _row, _rec, code = await _guest(request, slug)
-    db = get_db()
-    to = body.to if isinstance(body.to, str) else ""
+    return await _go_to(request, response, get_db(), guest, code,
+                        body.to if isinstance(body.to, str) else "")
+
+
+async def _go_to(request: Request, response: Response, db, guest: dict, code: dict,
+                 to: str) -> dict:
     try:
         row, rec = await pa.resolve_public(db, to)
         guest, row, rec, code = await pa._check_code(db, code, row, rec, str(guest["id"]))
@@ -1098,6 +1105,80 @@ async def switch_agent(slug: str, request: Request, response: Response,
     _set_cookie(response, row["slug"], token, remember=remember)
     response.headers["Cache-Control"] = "no-store"
     return {"slug": row["slug"], "path": f"/a/{row['slug']}"}
+
+
+@visitor_router.post("/{slug}/join")
+async def join_agent(slug: str, request: Request, response: Response,
+                     body: SwitchBody = Body(...)) -> dict:
+    """Add another of the owner's agents to the visitor's code — one the
+    sign-in page lists and that lets anyone in — then go there as /switch
+    does. They stay one visitor on both: their name, allowance and memory go
+    with them. Counts as a new visitor at that agent's door."""
+    guest, _row, _rec, code = await _guest(request, slug)
+    db = get_db()
+    to = body.to if isinstance(body.to, str) else ""
+    gone = HTTPException(404, {"code": "gone", "message": "This page isn't available"})
+    try:
+        row, rec = await pa.resolve_public(db, to)
+    except pa.GuestRefused as exc:
+        raise _refusal(exc) from None
+    ref, gid = row["agent_ref"], str(guest["id"])
+    if ref not in pa.code_refs(code):
+        auto = pa.load_auto(row.get("auto_codes"))
+        if row["owner_id"] != code["owner_id"] or not row.get("listed") or not auto["on"]:
+            raise gone
+        try:
+            await db.join_public_code_agent(code["id"], gid, code["owner_id"], ref,
+                                            max_codes=pa.MAX_AUTO_CODES_PER_AGENT,
+                                            day_cap=auto["per_day"], day_start=pa.day_start())
+        except LookupError:
+            raise gone from None
+        except PublicDoorFull:
+            raise HTTPException(429, {"code": "full", "message": pa.DOOR_FULL_REASON}) from None
+        except OverflowError:
+            raise HTTPException(429, {"code": "full", "message": pa.DOOR_CLOSED_REASON}) from None
+        sharing.invalidate_member_cache(ref, gid)
+        await _refresh_members(db, ref)
+        log.info("A visitor added another agent", agent=rec.slug)
+        code = await db.get_public_code(code["id"]) or code
+    return await _go_to(request, response, db, guest, code, row["slug"])
+
+
+# The visitor's memory (visitor_memory): their notes, on every agent their code opens.
+
+
+class NoteBody(BaseModel):
+    text: Any = ""
+
+
+@visitor_router.get("/{slug}/memory")
+async def memory_list(slug: str, request: Request) -> dict:
+    guest, _row, _rec, _code = await _guest(request, slug)
+    return await vm.visitor_list(get_db(), str(guest["id"]))
+
+
+@visitor_router.post("/{slug}/memory")
+async def memory_add(slug: str, request: Request, body: NoteBody = Body(...)) -> dict:
+    guest, _row, _rec, _code = await _guest(request, slug)
+    return await vm.visitor_add(get_db(), str(guest["id"]), body.text)
+
+
+@visitor_router.put("/{slug}/memory/{note_id}")
+async def memory_update(slug: str, note_id: str, request: Request, body: NoteBody = Body(...)) -> dict:
+    guest, _row, _rec, _code = await _guest(request, slug)
+    return await vm.visitor_update(get_db(), str(guest["id"]), note_id, body.text)
+
+
+@visitor_router.delete("/{slug}/memory/{note_id}")
+async def memory_delete(slug: str, note_id: str, request: Request) -> dict:
+    guest, _row, _rec, _code = await _guest(request, slug)
+    return await vm.visitor_delete(get_db(), str(guest["id"]), note_id)
+
+
+@visitor_router.delete("/{slug}/memory")
+async def memory_clear(slug: str, request: Request) -> dict:
+    guest, _row, _rec, _code = await _guest(request, slug)
+    return await vm.visitor_clear(get_db(), str(guest["id"]))
 
 
 # Files: the member routes, for the guest, on this page's agent only.
@@ -1279,7 +1360,12 @@ async def guest_ws(ws: WebSocket, slug: str, lane: str = "", token: str = ""):
     conn.reauth = reauth
     conn.recheck = recheck
     await db.touch_public_code(cid)
-    await member_routes.serve_member_socket(conn, db, guest, ref, lane)
+    vm.attach(sub, conn)  # before reading the notes: a change from now on reaches it
+    try:
+        conn.notes = await vm.prompt_block(db, sub)
+        await member_routes.serve_member_socket(conn, db, guest, ref, lane)
+    finally:
+        vm.detach(sub, conn)
 
 
 # ── Captain for Chrome, for the visitor (visitor_browsers) ────────────────

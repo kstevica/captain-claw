@@ -25,7 +25,7 @@ function pageFrom(raw: Record<string, unknown>): PageView {
   const status = STATUSES.includes(raw.status as PageStatus) ? (raw.status as PageStatus) : 'open'
   return {
     slug: '_preview',
-    title: text(raw.title, 80) || 'Assistant',
+    title: text(raw.title, 80) || 'Agent',
     tagline: text(raw.tagline, 160),
     welcome: text(raw.welcome, 2000),
     starters: Array.isArray(raw.starters) ? raw.starters.map((s) => text(s, 160)).filter(Boolean).slice(0, 4) : [],
