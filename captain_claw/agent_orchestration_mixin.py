@@ -281,6 +281,11 @@ _ECO_CORE_TOOLS: frozenset[str] = frozenset({
     # "Ask the researcher to dig into this" comes in any language: the team
     # has to be reachable. Hidden without a deck and on a member's turn.
     "colleagues",
+    # A public page's visitor: "remind me every day at 10" and "remember I
+    # prefer short answers" come in any language, and the agent saves what's
+    # worth keeping without being asked. Without the schema the agent told a
+    # visitor it had no scheduling tool. Hidden on every turn but a visitor's.
+    "visitor_schedule", "visitor_memory",
 })
 
 # ── Nano-mode: barebone tool allowlist for tiny local models. ──

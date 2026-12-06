@@ -1053,6 +1053,40 @@ def test_visitor_memory_is_a_visitors_alone():
         speaker.reset(tok)
 
 
+def test_every_tool_a_speaker_may_use_has_path_rules():
+    """check_tool_paths refuses a tool it has no entry for ("this tool has no
+    path rules"): one allowed by apply_tool_rules but missing here was offered
+    to visitors and refused on every call (visitor_schedule, 2026-12-06)."""
+    allowed = set().union(*(v for k, v in vars(speaker).items()
+                            if isinstance(v, frozenset) and k.endswith("TOOLS")
+                            and (k.startswith("SPEAKER_") or k == "GROUP_TOOL_ALLOWLIST")),
+                          speaker.SPEAKER_TOOL_ALLOWLIST)
+    assert speaker.SPEAKER_VISITOR_TOOLS <= allowed
+    assert sorted(allowed - set(speaker.SPEAKER_PATH_MAP)) == []
+
+
+@pytest.mark.parametrize("name", sorted(speaker.SPEAKER_VISITOR_TOOLS))
+async def test_a_visitors_tool_runs_through_every_gate_on_their_turn(name):
+    """The whole registry path a visitor's call takes: the speaker rules, then
+    the path rules, then the tool."""
+    reg, tools = _registry([name])
+    result = await _call(reg, name, "contextvar", {"action": "list"}, principal=VISITOR)
+    assert result.success is True, result.error
+    assert tools[name].calls
+
+
+def test_a_visitors_tools_are_always_sent_in_eco_mode():
+    """Eco mode sends full definitions for its core set and English-keyword
+    matches only: a visitor's "podsjeti me svaki dan u 10" matched nothing,
+    and the agent said it had no scheduling tool. Both are core (hidden on
+    every turn but a visitor's, so other turns pay nothing)."""
+    from captain_claw.agent_orchestration_mixin import _ECO_CORE_TOOLS, _eco_select_tools_by_intent
+
+    assert {"visitor_schedule", "visitor_memory"} <= _ECO_CORE_TOOLS
+    assert not {"visitor_schedule", "visitor_memory"} & _eco_select_tools_by_intent(
+        "podsjeti me svaki dan u 10 da popijem kavu")
+
+
 def test_visitor_schedule_is_a_visitors_alone():
     args = {"action": "create", "name": "Tides", "message": "Tide times", "schedule": "daily 08:00"}
     assert "visitor_schedule" in speaker.allowed_tools(VISITOR)

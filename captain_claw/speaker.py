@@ -1464,6 +1464,8 @@ SPEAKER_PATH_MAP: dict[str, tuple[PathRule, ...]] = {
     "request_secret": (),
     # visitor_memory: no paths; the notes are Flight Deck's, the visitor's own.
     "visitor_memory": (),
+    # visitor_schedule: no paths either; the tasks are Flight Deck's, the visitor's own.
+    "visitor_schedule": (),
     # anonymize: the file it reads, and where an explicit result goes.
     "anonymize": (PathRule("/path", "read"), PathRule("/output_path", "write")),
 }
