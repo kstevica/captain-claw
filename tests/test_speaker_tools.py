@@ -145,7 +145,7 @@ def test_allowlist_is_exactly_the_contract():
         "google_mail", "google_drive", "google_calendar", "typesense", "read", "write",
         "edit", "glob", "grep", "vfs", "pdf_extract", "docx_extract", "xlsx_extract",
         "pptx_extract", "datastore", "docx", "xlsx", "pptx", "custom_tools", "ask_user", "request_secret",
-        "anonymize", "visitor_memory", "visitor_schedule",
+        "anonymize", "visitor_memory", "visitor_schedule", "image_vision",
     }
 
 
@@ -1085,6 +1085,66 @@ def test_a_visitors_tools_are_always_sent_in_eco_mode():
     assert {"visitor_schedule", "visitor_memory"} <= _ECO_CORE_TOOLS
     assert not {"visitor_schedule", "visitor_memory"} & _eco_select_tools_by_intent(
         "podsjeti me svaki dan u 10 da popijem kavu")
+
+
+# ── image_vision: a picture the speaker sent, while the agent can see ──
+
+
+def test_image_vision_is_a_speakers_while_the_agent_can_see(monkeypatch):
+    """A visitor sent a photo to an agent whose model sees images, and the
+    agent said it couldn't look: image_vision wasn't in their set. It is while
+    the agent can see; without vision the call could only fail."""
+    monkeypatch.setattr(speaker, "vision_enabled", lambda: True)
+    assert "image_vision" in speaker.allowed_tools(VISITOR)
+    assert "image_vision" in speaker.allowed_tools(PRINCIPAL)
+    assert speaker.allowed_tools(VISITOR) == speaker.PUBLIC_TOOL_ALLOWLIST
+    assert speaker.allowed_tools(PRINCIPAL) == SPEAKER_TOOL_ALLOWLIST_MAX
+    for p in (VISITOR_DOCKER, None, speaker.group_principal(1, "Group")):
+        assert "image_vision" not in speaker.allowed_tools(p)
+    assert speaker.apply_tool_rules("image_vision", {"path": "saved/a.png"}, None) == (
+        {"path": "saved/a.png"}, None)
+
+    monkeypatch.setattr(speaker, "vision_enabled", lambda: False)
+    assert "image_vision" not in speaker.allowed_tools(VISITOR)
+    assert "image_vision" not in speaker.allowed_tools(PRINCIPAL)
+    # The rest of their set, and what they're told, stay as they are.
+    assert speaker.allowed_tools(VISITOR) == speaker.PUBLIC_TOOL_ALLOWLIST - {"image_vision"}
+    assert speaker.speaker_mode_note(VISITOR) == speaker.PUBLIC_MODE_NOTE
+    assert speaker.speaker_mode_note(VISITOR_DOCKER) == speaker.PUBLIC_MODE_NOTE_CHAT
+    assert speaker.speaker_mode_note(PRINCIPAL) == speaker.SPEAKER_MODE_NOTE_FULL
+
+
+@pytest.mark.parametrize("vision, models, sees", [
+    ("on", [], True), (True, [], True), ("off", [], False), (False, [], False),
+    ("off", ["vision"], True), ("off", ["ocr"], True), ("off", ["llm", "image"], False),
+])
+def test_vision_enabled_is_the_agents_own_switch_or_a_vision_model(monkeypatch, vision, models, sees):
+    import captain_claw.config as config
+
+    model = types.SimpleNamespace(
+        provider="openai", model="a-local-model", base_url="http://10.0.0.2:8080/v1", vision=vision,
+        allowed=[types.SimpleNamespace(model_type=t) for t in models])
+    monkeypatch.setattr(config, "get_config", lambda: types.SimpleNamespace(model=model))
+    assert speaker.vision_enabled() is sees
+
+
+def test_vision_enabled_without_a_readable_config_is_off(monkeypatch):
+    import captain_claw.config as config
+
+    def broken():
+        raise RuntimeError("no config")
+
+    monkeypatch.setattr(config, "get_config", broken)
+    assert speaker.vision_enabled() is False
+
+
+def test_image_vision_is_always_sent_in_eco_mode():
+    """A picture comes with a caption in any language, or none: Eco's keyword
+    patterns are English, so image_vision is in its core set."""
+    from captain_claw.agent_orchestration_mixin import _ECO_CORE_TOOLS, _eco_select_tools_by_intent
+
+    assert "image_vision" in _ECO_CORE_TOOLS
+    assert "image_vision" not in _eco_select_tools_by_intent("što piše na ovome?")
 
 
 def test_visitor_schedule_is_a_visitors_alone():

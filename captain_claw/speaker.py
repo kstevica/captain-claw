@@ -123,6 +123,12 @@ _ANONYMIZE_ACTIONS = frozenset({"anonymize", "restore", "vaults"})
 # visitor_schedule: their scheduled tasks, run in their chat as their message
 # (public_schedules). The same gate.
 SPEAKER_VISITOR_TOOLS = frozenset({"visitor_memory", "visitor_schedule"})
+# image_vision: a picture the speaker sent (or one among their own files),
+# looked at by the agent's own model or its vision model. Its path is held to
+# their files like read's. Offered only while the agent can see pictures
+# (vision_enabled): otherwise the call could only fail, and without the tool
+# an agent that can see told a visitor it couldn't look at their photo.
+SPEAKER_VISION_TOOLS = frozenset({"image_vision"})
 _VISITOR_MEMORY_ACTIONS = frozenset({"remember", "update", "forget", "list"})
 _VISITOR_SCHEDULE_ACTIONS = frozenset({"create", "list", "pause", "resume", "delete"})
 _VISITOR_TOOL_ACTIONS = {"visitor_memory": _VISITOR_MEMORY_ACTIONS,
@@ -134,14 +140,15 @@ VISITOR_ONLY_MESSAGE = "Only on a visitor's turn on a public page."
 SPEAKER_TOOL_ALLOWLIST_MAX = (SPEAKER_TOOL_ALLOWLIST | SPEAKER_GOOGLE_TOOLS
                               | SPEAKER_DEEP_MEMORY_TOOLS | SPEAKER_FILE_TOOLS
                               | SPEAKER_DATASTORE_TOOLS | SPEAKER_CUSTOM_TOOLS | SPEAKER_ASK_TOOLS
-                              | SPEAKER_ANONYMIZE_TOOLS | SPEAKER_VISITOR_TOOLS)
+                              | SPEAKER_ANONYMIZE_TOOLS | SPEAKER_VISITOR_TOOLS
+                              | SPEAKER_VISION_TOOLS)
 # A visitor of a PROCESS agent: their own saved/ files and tables, questions to
 # them, the web and the agent's learnings — never vfs (folders) or anything
 # that needs an account.
 # No request_secret: a secret's reference opens nothing a visitor's turn can use.
 PUBLIC_TOOL_ALLOWLIST = (SPEAKER_TOOL_ALLOWLIST | (SPEAKER_FILE_TOOLS - {"vfs"})
                          | SPEAKER_DATASTORE_TOOLS | (SPEAKER_ASK_TOOLS - {"request_secret"})
-                         | SPEAKER_VISITOR_TOOLS)
+                         | SPEAKER_VISITOR_TOOLS | SPEAKER_VISION_TOOLS)
 PUBLIC_UNAVAILABLE_MESSAGE = "Not available to visitors of a public page."
 PUBLIC_VFS_MESSAGE = ("Folders (vfs:) aren't available to visitors of a public page: "
                       "use the visitor's files under saved/.")
@@ -577,15 +584,40 @@ def group_principal(chat_id: Any, title: str = "") -> Principal:
     )
 
 
+def vision_enabled() -> bool:
+    """Whether this agent can look at a picture, as image_vision does it: a
+    vision or OCR model among its models (model.allowed), else its own model
+    when that sees images (model.vision on, or auto for a known multimodal
+    model — llm/vision.py)."""
+    try:
+        from captain_claw.config import get_config
+        from captain_claw.llm.vision import resolve_sees_images
+
+        model = get_config().model
+        if any(getattr(m, "model_type", "llm") in ("vision", "ocr") for m in model.allowed):
+            return True
+        return resolve_sees_images(model.provider, model.model, model.base_url, model.vision)
+    except Exception:  # noqa: BLE001 — no readable config: no pictures
+        return False
+
+
+def _full_set(p: Principal | None) -> bool:
+    """A verified member or visitor of a PROCESS agent (not a Telegram group)."""
+    return (isinstance(p, Principal) and bool(p.speaker_id) and runtime_of(p) == "process"
+            and not is_group_principal(p))
+
+
 def allowed_tools(p: Principal | None) -> frozenset[str]:
     """A2 tools only for a verified member of a PROCESS agent; docker,
     unknown runtime and UNKNOWN_PRINCIPAL stay at A1 (docker agents aren't
     Flight Deck Google / deep-memory clients and have no VFS mount). A
-    Telegram group gets the web alone."""
+    Telegram group gets the web alone. image_vision only while the agent can
+    see pictures (vision_enabled)."""
     if is_group_principal(p):
         return GROUP_TOOL_ALLOWLIST
-    if isinstance(p, Principal) and p.speaker_id and runtime_of(p) == "process":
-        return PUBLIC_TOOL_ALLOWLIST if is_public_principal(p) else SPEAKER_TOOL_ALLOWLIST_MAX
+    if _full_set(p):
+        tools = PUBLIC_TOOL_ALLOWLIST if is_public_principal(p) else SPEAKER_TOOL_ALLOWLIST_MAX
+        return tools if vision_enabled() else tools - SPEAKER_VISION_TOOLS
     return SPEAKER_TOOL_ALLOWLIST
 
 
@@ -635,8 +667,8 @@ def speaker_mode_note(p: Principal | None) -> str:
     if is_group_principal(p):
         return GROUP_MODE_NOTE
     if is_public_principal(p):
-        return PUBLIC_MODE_NOTE if allowed_tools(p) == PUBLIC_TOOL_ALLOWLIST else PUBLIC_MODE_NOTE_CHAT
-    if allowed_tools(p) == SPEAKER_TOOL_ALLOWLIST_MAX:
+        return PUBLIC_MODE_NOTE if _full_set(p) else PUBLIC_MODE_NOTE_CHAT
+    if _full_set(p):
         return SPEAKER_MODE_NOTE_FULL
     return SPEAKER_MODE_NOTE
 
@@ -1121,6 +1153,10 @@ def apply_tool_rules(name: str, arguments: dict, agent: Any) -> tuple[dict, str 
     if name in SPEAKER_FILE_TOOLS:
         return args, None
 
+    if name in SPEAKER_VISION_TOOLS:
+        # The picture's path: check_tool_paths holds it to their files, as read's.
+        return args, None
+
     if name in SPEAKER_ASK_TOOLS:
         # The question (or the password box) goes to the member whose turn it
         # is: Flight Deck reads the turn's grant (ask_routes).
@@ -1455,6 +1491,8 @@ SPEAKER_PATH_MAP: dict[str, tuple[PathRule, ...]] = {
              PathRule("/template", "read_abs")),
     "xlsx_extract": (PathRule("/path", "read", True),),
     "pptx_extract": (PathRule("/path", "read", True),),
+    # image_vision: the picture it looks at, read like read's path.
+    "image_vision": (PathRule("/path", "read", True),),
     "datastore": (PathRule("/file_path", "ds_file"),),
     # custom_tools: no host paths. A file inside `input` is a vfs: path that
     # Flight Deck resolves in the MEMBER's own VFS (external_tools_routes).

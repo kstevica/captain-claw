@@ -408,6 +408,26 @@ async def test_the_sessions_saved_folder_is_readable(world):
     assert result.success
 
 
+async def test_image_vision_looks_at_the_members_own_pictures_only(world, monkeypatch):
+    """image_vision's path is held to the speaker's files, as read's; on an
+    agent that can't see it isn't theirs at all."""
+    monkeypatch.setattr(speaker, "vision_enabled", lambda: True)
+    probe = _Probe("image_vision")
+    world.reg.register(probe)
+    (world.saved / "tmp" / SLUG / "photo.png").write_bytes(b"\x89PNG member")
+    result = await call(world, "image_vision", {"path": f"saved/tmp/{SLUG}/photo.png"})
+    assert result.success and len(probe.calls) == 1
+    for path in ("saved/tmp/other-session/x.md", str(world.ws / "notes.md"), "../outside/ext.md"):
+        reason = await refused(world, "image_vision", {"path": path})
+        assert reason.startswith(PATH_REFUSED_PREFIX), path
+        _no_host_paths(reason, world)
+    assert len(probe.calls) == 1
+
+    monkeypatch.setattr(speaker, "vision_enabled", lambda: False)
+    await refused(world, "image_vision", {"path": f"saved/tmp/{SLUG}/photo.png"})
+    assert len(probe.calls) == 1
+
+
 async def test_the_owners_saved_file_is_not_readable(world):
     """A member opens only their own saved files — here the owner's file in
     another session's folder (attributed to the owner) stays hidden."""
