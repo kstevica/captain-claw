@@ -81,6 +81,12 @@ GRANT_AWARE_PATHS = frozenset({
     "/fd/mcp/agent/calls",
     # A public agent's visitor's memory: their notes (visitor_memory.GRANT_AWARE).
     "/fd/visitor-memory/agent",
+    # Anonymization and the privacy gate: the member's own vaults and gate
+    # setting (anonymize_routes.GRANT_AWARE).
+    "/fd/anonymize/agent/run", "/fd/anonymize/agent/restore",
+    "/fd/anonymize/agent/file", "/fd/anonymize/agent/file/restore",
+    "/fd/anonymize/agent/status", "/fd/anonymize/agent/gate",
+    "/fd/anonymize/agent/vaults",
 })  # exact match on the path with root_path removed, rstrip("/")
 
 # A public agent's guest (public_agents) has no account behind it: no Google,

@@ -75,8 +75,12 @@ def agents(monkeypatch):
 
 
 def _app():
+    from captain_claw.flight_deck import speaker_grants
+
     app = FastAPI()
     app.include_router(anonymize_routes.router)
+    # As on the deck: a member's request reaches only the grant-aware routes.
+    app.add_middleware(speaker_grants.GrantGuardMiddleware)
     return app
 
 
@@ -1509,6 +1513,123 @@ class TestMemberTurns:
         finally:
             speaker.reset(t)
         assert not res.success and "member's own message" in res.error
+
+
+def test_every_agent_route_takes_a_members_turn():
+    """The deck lets a member's turn through to each agent route (the member's
+    own vaults and gate), and none to a public page's visitor (no vaults)."""
+    from captain_claw.flight_deck import speaker_grants as sg
+
+    agent_paths = {r.path for r in anonymize_routes.router.routes if r.path.startswith("/fd/anonymize/agent/")}
+    assert agent_paths == anonymize_routes.GRANT_AWARE
+    assert anonymize_routes.GRANT_AWARE <= sg.GRANT_AWARE_PATHS
+    assert not anonymize_routes.GRANT_AWARE & sg.GUEST_GRANT_PATHS
+
+
+class TestGateOnMemberTurns:
+    """The privacy gate during someone else's turn on Bob's agent: a member's
+    own gate applies; a public page's visitor isn't asked about; a refusal is
+    asked about once a minute, not on every model call."""
+
+    GRANT = "h" * 43
+    REF = "process:bob-bot:0123456789abcdef"
+
+    @pytest.fixture()
+    def turn(self, tool_env, monkeypatch):
+        from fastapi import HTTPException
+
+        from captain_claw import anonymize_gate_client, speaker
+        from captain_claw.flight_deck import speaker_grants
+        from captain_claw.google_oauth_manager import GoogleOAuthManager
+
+        state = {"refuse": False, "asked": 0}
+
+        async def acting(request, google=False):
+            if request.headers.get(speaker.GRANT_HEADER) != self.GRANT:
+                return None
+            if state["refuse"]:
+                raise HTTPException(status_code=403, detail=speaker_grants.NO_TURN_DETAIL)
+            return speaker_grants.ActingMember(user_id=ALICE, owner=BOB, agent_ref=self.REF, lane="A",
+                                               turn="t1", slug="bob-bot", name="Bob's agent")
+
+        monkeypatch.setattr(speaker_grants, "acting_member", acting)
+        made = httpx.AsyncClient
+
+        def counting(*a, **kw):
+            state["asked"] += 1
+            return made(*a, **kw)
+
+        monkeypatch.setattr(httpx, "AsyncClient", counting)
+        monkeypatch.setattr(GoogleOAuthManager, "_flight_deck_base", staticmethod(lambda: "http://fd.test"))
+        monkeypatch.setattr(GoogleOAuthManager, "_flight_deck_headers", staticmethod(
+            lambda as_speaker=True: {**BOB_AGENT, **(speaker.grant_headers() if as_speaker else {})}))
+        anonymize_gate_client.reset_for_tests()
+        tokens: list = []
+
+        def bind(kind=""):
+            tokens.append((speaker.bind(speaker.Principal(ALICE, "Alice", "Bob", "A", self.REF, kind=kind)),
+                           speaker.bind_grant(self.GRANT)))
+
+        state["bind"] = bind
+        try:
+            yield state
+        finally:
+            for t1, t2 in reversed(tokens):
+                speaker.reset_grant(t2)
+                speaker.reset(t1)
+            anonymize_gate_client.reset_for_tests()
+
+    @staticmethod
+    def _expire():
+        from captain_claw import anonymize_gate_client as gc
+
+        for k, (at, d) in list(gc._CACHE.items()):
+            gc._CACHE[k] = (at - gc.TTL - 1, d)
+
+    async def test_a_members_own_gate_applies_on_their_turn(self, turn):
+        from captain_claw import anonymize_gate_client as gc
+
+        c = _client()
+        c.put("/fd/anonymize/gate", headers=_bearer(ALICE),
+              json={"enabled": True, "groups": ["chats"], "when": "untrusted"})
+        assert _decide(c)["active"] is False  # Bob's own gate stays off
+        turn["bind"]()
+        d = await gc.decision(_agent("anthropic", "claude-x", ""))
+        assert d is not None and d.groups == frozenset({"chats"})
+
+    async def test_a_visitors_turn_isnt_asked_about(self, turn):
+        from captain_claw import anonymize_gate_client as gc
+
+        _gate(_client(), when="always")  # the owner's gate is on; a visitor has none of their own
+        turn["bind"]("public")
+        agent = _agent("anthropic", "claude-x", "")
+        assert await gc.decision(agent) is None and await gc.decision(agent) is None
+        assert turn["asked"] == 0
+
+    async def test_a_refusal_is_asked_once_a_minute(self, turn):
+        from captain_claw import anonymize_gate_client as gc
+
+        turn["refuse"] = True
+        turn["bind"]()
+        agent = _agent("anthropic", "claude-x", "")
+        assert await gc.decision(agent) is None and await gc.decision(agent) is None
+        assert turn["asked"] == 1
+        self._expire()
+        await gc.decision(agent)
+        assert turn["asked"] == 2
+
+    async def test_a_gate_known_to_be_on_stays_on_after_a_refusal(self, turn):
+        from captain_claw import anonymize_gate_client as gc
+
+        _client().put("/fd/anonymize/gate", headers=_bearer(ALICE),
+                      json={"enabled": True, "groups": ["chats"], "when": "untrusted"})
+        turn["bind"]()
+        agent = _agent("anthropic", "claude-x", "")
+        assert await gc.decision(agent) is not None
+        self._expire()
+        turn["refuse"] = True  # the member's turn ended; the agent is still working for it
+        d = await gc.decision(agent)
+        assert d is not None and d.groups == frozenset({"chats"})
 
 
 def test_members_may_use_the_tool_under_rules():

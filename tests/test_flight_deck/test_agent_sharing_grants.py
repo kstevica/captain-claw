@@ -89,7 +89,8 @@ DM_ROUTES = [("POST", "/fd/deep-memory/agent/search"), ("POST", "/fd/deep-memory
 ALL_ROUTES = GOOGLE_ROUTES + DM_ROUTES
 # PR B added the context-pack VFS route (pinned in test_context_packs.py), the
 # daily allowances the token-usage report (pinned in test_usage_quota.py), and
-# custom tools their three agent routes (pinned in test_external_tools_agent.py).
+# custom tools their three agent routes (pinned in test_external_tools_agent.py);
+# anonymization its agent routes (pinned in test_anonymize.py).
 assert {p for _, p in ALL_ROUTES} | {"/fd/context-packs/agent/vfs",
                                      "/fd/quota/agent/usage",
                                      "/fd/external-tools/agent/tools",
@@ -102,7 +103,11 @@ assert {p for _, p in ALL_ROUTES} | {"/fd/context-packs/agent/vfs",
                                      "/fd/approvals/agent", "/fd/approvals/agent/follow",
                                      "/fd/approvals/agent/cancel",
                                      "/fd/mcp/agent/calls",
-                                     "/fd/visitor-memory/agent"} == sg.GRANT_AWARE_PATHS
+                                     "/fd/visitor-memory/agent",
+                                     "/fd/anonymize/agent/run", "/fd/anonymize/agent/restore",
+                                     "/fd/anonymize/agent/file", "/fd/anonymize/agent/file/restore",
+                                     "/fd/anonymize/agent/status", "/fd/anonymize/agent/gate",
+                                     "/fd/anonymize/agent/vaults"} == sg.GRANT_AWARE_PATHS
 BODIES = {
     "/fd/google/gmail/send": {"to": "Bob <bob@x.co>", "subject": "Hello", "body": "Hi Bob"},
     "/fd/deep-memory/agent/search": {"query": "q"},
