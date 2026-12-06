@@ -1085,6 +1085,10 @@ def test_a_visitor_gets_the_public_mode_note():
     assert speaker.speaker_mode_note(PRINCIPAL) == speaker.SPEAKER_MODE_NOTE_FULL
     note = speaker.PUBLIC_MODE_NOTE
     assert "public page" in note and "cannot use Google, deep memory, folders" in note
+    # The memory instruction is there on every visitor turn, notes or none:
+    # agents keep what's worth keeping without being asked.
+    assert "visitor_memory" in note and "without waiting to be asked" in note
+    assert "visitor_memory" not in speaker.PUBLIC_MODE_NOTE_CHAT  # no tool there
 
 
 @pytest.mark.parametrize("name,action,ok", [
