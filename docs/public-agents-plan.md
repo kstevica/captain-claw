@@ -599,8 +599,19 @@ by a small route before the catch-all. It must never import dashboard stores. Bu
   current picture makes it immutable for a year (`nosniff`, a sandbox CSP). Another
   member's own picture for the same agent stays theirs. The owner's live preview wears
   the picture they see in the deck (the panel gets `page.avatar_key` and passes it as a
-  same-origin `blob:` URL), before the page is public too. Not in the install manifest:
-  an uploaded picture's size isn't fixed, and its icons need one.
+  same-origin `blob:` URL), before the page is public too.
+- **Home-screen icon:** a phone saving the page takes its icon from the HTML
+  (`apple-touch-icon`, iPhone) or the install manifest (Android), never from what the
+  script sets later. So `/a/<slug>` is served wearing the agent: its name as the title,
+  its picture as the tab icon, and `…/icon-<180|192|512>.png?v=` as the home-screen
+  icons (`public_agent_icons.py`: the picture filling the square, or the emoji, on the
+  agent's colour; opaque PNG; immutable at its `?v=`; public while the page is, like the
+  picture). Only what `GET /fd/public/a/<slug>` gives anyone: an unknown address, a page
+  that's gone and the preview get the plain shell. An emoji needs a colour emoji font
+  on the deck's machine (macOS has one; Linux: `fonts-noto-color-emoji`). Without one,
+  the page's script draws the emoji for an iPhone and the manifest keeps the deck's
+  icon. A phone keeps the icon it saved: a new picture shows after the page is saved
+  again.
 - **Arrival:**
   - The agent's avatar (its picture), name and tagline, in the owner's accent colour.
   - When the code opens several agents (§5.3a), a **"Who would you like to talk to?"** step

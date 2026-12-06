@@ -69,10 +69,13 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import html
 import io
+import re
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, WebSocket
 from pydantic import BaseModel
@@ -903,17 +906,24 @@ async def _page_disclaimer(rec: sharing.AgentRecord) -> str:
         return ""
 
 
-@visitor_router.get("/{slug}")
-async def public_page(slug: str) -> dict:
-    _require_on()
-    db = get_db()
+async def _shown(db, slug: str) -> tuple[dict, sharing.AgentRecord | None]:
+    """The public page *slug* as anyone may see it: open or paused (a paused
+    page still shows who it is); else the refusal."""
     try:
-        row, rec = await pa.resolve_public(db, slug)
+        return await pa.resolve_public(db, slug)
     except pa.GuestRefused as exc:
         if exc.code != "paused":
             raise _refusal(exc) from None
         row = await db.get_public_agent_by_slug(slug)
         rec = await asyncio.to_thread(sharing.resolve_agent_record, row["agent_ref"])
+        return row, rec
+
+
+@visitor_router.get("/{slug}")
+async def public_page(slug: str) -> dict:
+    _require_on()
+    db = get_db()
+    row, rec = await _shown(db, slug)
     return pa.page_view(row, rec, disclaimer=await _page_disclaimer(rec),
                         picture=await pa.agent_picture(db, row, rec))
 
@@ -927,13 +937,7 @@ async def public_picture(slug: str, v: str = "") -> Response:
 
     _require_on()
     db = get_db()
-    try:
-        row, rec = await pa.resolve_public(db, slug)
-    except pa.GuestRefused as exc:
-        if exc.code != "paused":
-            raise _refusal(exc) from None
-        row = await db.get_public_agent_by_slug(slug)
-        rec = await asyncio.to_thread(sharing.resolve_agent_record, row["agent_ref"])
+    row, rec = await _shown(db, slug)
     image = (await pa.owner_avatar(db, row, rec)).get("image") or ""
     found = await agent_avatar_routes.read_picture(db, row["owner_id"], image) if image else None
     if found is None:
@@ -948,12 +952,63 @@ async def public_picture(slug: str, v: str = "") -> Response:
     })
 
 
+async def _home_icon(db, row: dict, rec: sharing.AgentRecord | None) -> str:
+    """The address of the agent's home-screen icon without its size
+    (``…/icon-<size>.png?v=…``), or "" when there's none to draw (its
+    initials, or an emoji the machine has no font for)."""
+    from captain_claw.flight_deck import public_agent_icons as icons
+
+    try:
+        avatar = await pa.owner_avatar(db, row, rec)
+        if not avatar or not icons.can_draw(avatar):
+            return ""
+        v = icons.version(avatar, pa.page_view(row, rec)["accent"])
+        return f"/fd/public/a/{row['slug']}/icon-{{size}}.png?v={v}"
+    except Exception:  # noqa: BLE001 — a page never fails on its icon
+        return ""
+
+
+@visitor_router.get("/{slug}/icon-{size}.png")
+async def public_icon(slug: str, size: int, v: str = "") -> Response:
+    """The agent's picture as a home-screen icon (public_agent_icons): what a
+    phone saving the page shows, like the picture itself public while the
+    page is."""
+    from captain_claw.flight_deck import agent_avatar_routes
+    from captain_claw.flight_deck import public_agent_icons as icons
+
+    _require_on()
+    if size not in icons.SIZES:
+        raise HTTPException(404, "No such icon")
+    db = get_db()
+    row, rec = await _shown(db, slug)
+    avatar = await pa.owner_avatar(db, row, rec)
+    accent = pa.page_view(row, rec)["accent"]
+    raw = None
+    if avatar.get("image"):
+        found = await agent_avatar_routes.read_picture(db, row["owner_id"], avatar["image"])
+        raw = found[1] if found else None
+    try:
+        png = await asyncio.to_thread(icons.render, avatar, raw, accent, size)
+    except Exception:  # noqa: BLE001 — no picture, no font, a picture it can't read
+        raise HTTPException(404, "No icon") from None
+    fixed = v == icons.version(avatar, accent)
+    return Response(content=png, media_type="image/png", headers={
+        "Cache-Control": "public, max-age=31536000, immutable" if fixed else "public, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+    })
+
+
 @visitor_router.get("/{slug}/manifest.webmanifest")
 async def page_manifest(slug: str) -> Response:
-    """The page as an installable app (its own name, colour and start URL)."""
+    """The page as an installable app (its own name, colour, start URL and
+    icon: the agent's picture where it has one, else the deck's)."""
     from captain_claw.flight_deck.glasses_bridge import _PNG_ICONS
 
     view = await public_page(slug)
+    db = get_db()
+    row, rec = await _shown(db, slug)
+    icon = await _home_icon(db, row, rec)
     body = {
         "name": view["title"],
         "short_name": view["title"][:24],
@@ -963,7 +1018,8 @@ async def page_manifest(slug: str) -> Response:
         "display": "standalone",
         "background_color": "#0b0b0c" if view["theme"] == "dark" else "#fafaf9",
         "theme_color": view["accent"],
-        "icons": _PNG_ICONS,
+        "icons": [{"src": icon.format(size=n), "sizes": f"{n}x{n}", "type": "image/png",
+                   "purpose": "any maskable"} for n in (192, 512)] if icon else _PNG_ICONS,
     }
     return Response(content=pa.json_dumps(body).encode("utf-8"),
                     media_type="application/manifest+json",
@@ -1563,7 +1619,55 @@ async def listed_agents(response: Response) -> dict:
 # ── The page ──────────────────────────────────────────────────────────────
 
 
-def _page() -> Response:
+_ICON_LINK = re.compile(r'<link rel="icon"[^>]*>')
+_TOUCH_LINK = re.compile(r'<link rel="apple-touch-icon"[^>]*>')
+_TITLE = re.compile(r"<title>[^<]*</title>")
+
+
+def _emoji_svg(emoji: str) -> str:
+    """The emoji as the tab's icon (the page's script draws the same)."""
+    text = html.escape(emoji, quote=False)
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text x="50" y="54" '
+           f'font-size="84" text-anchor="middle" dominant-baseline="middle">{text}</text></svg>')
+    return "data:image/svg+xml," + quote(svg, safe="")
+
+
+async def _dressed(body: bytes, slug: str) -> bytes:
+    """The shell wearing its agent: its name and picture, for what reads the
+    HTML and never runs the page's script (a phone saving it to its home
+    screen, the first paint). Only what GET /fd/public/a/{slug} gives anyone;
+    any other address, or a page that's gone, gets the plain shell."""
+    if slug == "_preview":
+        return body
+    db = get_db()
+    try:
+        row, rec = await _shown(db, slug)
+    except Exception:  # noqa: BLE001 — gone, unknown, or the deck can't say
+        return body
+    try:
+        view = pa.page_view(row, rec, picture=await pa.agent_picture(db, row, rec))
+        icon = await _home_icon(db, row, rec)
+    except Exception:  # noqa: BLE001 — the plain shell rather than no page
+        log.debug("Public page shell: no agent details", slug=slug, exc_info=True)
+        return body
+    text = body.decode("utf-8")
+    title = html.escape(view["title"])
+    text = _TITLE.sub(lambda _m: f"<title>{title}</title>", text, count=1)
+    pic = view.get("picture") or {}
+    tab = pic.get("image") or (_emoji_svg(pic["emoji"]) if pic.get("emoji") else "")
+    if tab:
+        # data-deck: the deck's own icon, for the script when a page has none.
+        text = _ICON_LINK.sub(lambda _m: (f'<link rel="icon" href="{html.escape(tab)}" '
+                                          'data-deck="/icon-96.png" />'), text, count=1)
+    if icon:
+        touch = html.escape(icon.format(size=180))
+        text = _TOUCH_LINK.sub(lambda _m: (f'<link rel="apple-touch-icon" href="{touch}" />\n'
+                                           f'    <meta name="apple-mobile-web-app-title" '
+                                           f'content="{title}" />'), text, count=1)
+    return text.encode("utf-8")
+
+
+async def _page(slug: str) -> Response:
     if not pa.public_active():
         return Response("Not found", status_code=404, media_type="text/plain; charset=utf-8")
     try:
@@ -1571,16 +1675,18 @@ def _page() -> Response:
     except OSError:
         return Response("This page isn't built yet.", status_code=503,
                         media_type="text/plain; charset=utf-8", headers=_PAGE_HEADERS)
-    return Response(body, media_type="text/html; charset=utf-8", headers=_PAGE_HEADERS)
+    return Response(await _dressed(body, slug), media_type="text/html; charset=utf-8",
+                    headers=_PAGE_HEADERS)
 
 
 @page_router.get("/a/{slug}")
 async def visitor_page(slug: str) -> Response:
-    # The slug is the page's to check (GET /fd/public/a/{slug}): the shell is
-    # the same for every agent, so a probe learns nothing here.
-    return _page()
+    # The page checks the slug itself (GET /fd/public/a/{slug}); the shell
+    # carries only what that gives anyone: an unknown address gets the same
+    # plain shell as a page that's gone.
+    return await _page(slug)
 
 
 @page_router.get("/a/{slug}/")
 async def visitor_page_slash(slug: str) -> Response:
-    return _page()
+    return await _page(slug)
