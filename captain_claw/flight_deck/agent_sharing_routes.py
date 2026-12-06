@@ -49,6 +49,7 @@ from captain_claw.flight_deck import (
     speaker_grants,
     tenant_profile,
     usage_quota,
+    visitor_push,
 )
 from captain_claw.flight_deck.auth import (
     decode_access_token,
@@ -285,6 +286,15 @@ class _MemberConn:
         # the agent takes changes to it while connected (``fd_speaker_notes``).
         self.notes = ""
         self.notes_live = False
+        # A visitor's notifications (visitor_push): whether this device list
+        # has one for this page, whether the page is in front (its
+        # ``fd_presence``), the turns that reached the agent, the reply of the
+        # one under way, and the title a scheduled run gives it.
+        self.push_on = False
+        self.seen = True
+        self.sent: set[str] = set()
+        self.push_reply = ""
+        self.push_title = ""
 
     async def send(self, frame: dict) -> None:
         await self.ws.send_text(json.dumps(frame))
@@ -328,10 +338,16 @@ class _MemberConn:
 
     async def shutdown(self) -> None:
         """The browser went away: no frames to send, just drop the upstream."""
+        self.browser_gone()
+        await self._close_upstream()
+
+    def browser_gone(self) -> None:
+        """The browser went away: nothing more goes to it. The upstream stays
+        for the socket's end (serve_member_socket), which keeps it to hear a
+        visitor's reply end (visitor_push.may_watch)."""
         self.closed = True
         self.client_closed.set()
         self.done.set()
-        await self._close_upstream()
 
 
 @router.websocket("/fd/agent-ws-shared")
@@ -422,7 +438,9 @@ async def serve_member_socket(conn: _MemberConn, db, user: dict, ref: str, lane:
         # The grants of this socket's turns outlive it by ORPHAN_GRACE_S at most.
         speaker_grants.conn_dropped(conn_id)
         await conn.wait_client_closed()
-        await conn.shutdown()  # the upstream never outlives the member socket
+        if visitor_push.may_watch(conn):
+            _hear_reply_end(conn)  # takes the upstream; it ends with that reply
+        await conn.shutdown()  # otherwise the upstream never outlives the member socket
 
 
 async def _await_welcome(upstream) -> tuple[str, dict]:
@@ -579,7 +597,10 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
     while not conn.closed:
         message = await conn.ws.receive()
         if message.get("type") == "websocket.disconnect":
-            await conn.shutdown()
+            if visitor_push.may_watch(conn):
+                conn.browser_gone()  # the socket's end keeps the upstream for the reply
+            else:
+                await conn.shutdown()
             return
         raw = message.get("text")
         if raw is None:
@@ -594,6 +615,9 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
         ftype = data.get("type")
         if ftype == "fd_ping":  # the chat checking its socket; answered here, keeps nothing awake
             await conn.send({"type": "fd_pong"})
+            continue
+        if ftype == "fd_presence":  # the page in front or not (visitor_push); never forwarded
+            visitor_push.set_seen(conn, data.get("seen"))
             continue
         agent_idle.touch(rec.slug)  # a member at work keeps it up
 
@@ -695,6 +719,8 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
 
         try:
             await conn.upstream.send(json.dumps(frame))
+            if "_fd_turn" in frame:
+                conn.sent.add(frame["_fd_turn"])
         except ConnectionClosed:
             if token:
                 speaker_grants.end_turn(ref, sub, conn.lane, frame["_fd_turn"])
@@ -760,6 +786,7 @@ async def _wait_and_send(entry: public_line.Entry, frame: dict, rec: sharing.Age
             token = _mint_grant(conn, frame, rec, ref, sub, str(frame.get("content") or ""))
             try:
                 await conn.upstream.send(json.dumps(frame))
+                conn.sent.add(tid)
                 return
             except Exception:  # the relay reports the lost connection itself
                 if token:
@@ -815,6 +842,7 @@ async def _agent_to_client(conn: _MemberConn) -> None:
             agent_idle.touch(conn.slug)
             text = msg if isinstance(msg, str) else bytes(msg).decode("utf-8", "replace")
             text = await restorer.frame(text)
+            visitor_push.note(conn, text)  # before the turn's end is forgotten below
             if '"turn_end"' in text:
                 try:
                     data = json.loads(text)
@@ -828,12 +856,62 @@ async def _agent_to_client(conn: _MemberConn) -> None:
                         public_line.LINE.finished(tid)
             try:
                 await conn.ws.send_text(text)
-            except Exception:
-                await conn.shutdown()  # the browser is gone
+            except Exception:  # the browser is gone
+                if visitor_push.may_watch(conn):
+                    conn.browser_gone()  # the socket's end keeps the upstream for the reply
+                else:
+                    await conn.shutdown()
                 return
     except ConnectionClosed:
         pass
     await conn.close(4502, "Agent connection lost")
+
+
+# Agent sockets kept after a visitor's page went, until their reply ends.
+_HEARING: set[asyncio.Task] = set()
+
+
+def _hear_reply_end(conn: _MemberConn) -> None:
+    """A visitor's page went while the agent was answering them
+    (visitor_push.may_watch): its agent socket stays, sending nothing, until
+    that reply ends — so a notification can say it's in — or WATCH_MAX_S.
+    The visit's other ends (grants, the line, the registration) went as for
+    any socket."""
+    upstream, conn.upstream = conn.upstream, None
+    task = asyncio.create_task(_listen_out(conn, upstream))
+    _HEARING.add(task)
+    task.add_done_callback(_HEARING.discard)
+
+
+async def _listen_out(conn: _MemberConn, upstream) -> None:
+    from captain_claw.flight_deck import anonymize_chat
+
+    restorer = anonymize_chat.ChatRestorer(conn.sub, agent=conn.slug)
+
+    async def listen() -> None:
+        async for msg in upstream:
+            agent_idle.touch(conn.slug)  # the agent at work on the visitor's reply
+            text = msg if isinstance(msg, str) else bytes(msg).decode("utf-8", "replace")
+            if '"chat_message"' not in text and '"turn_end"' not in text:
+                continue
+            text = await restorer.frame(text)
+            visitor_push.note(conn, text)
+            tid = visitor_push.turn_end_of(text)
+            if tid:
+                conn.outstanding.discard(tid)
+            if not conn.sent & conn.outstanding:
+                return
+
+    with visitor_push.watching(conn.sub):
+        try:
+            await asyncio.wait_for(listen(), timeout=visitor_push.WATCH_MAX_S)
+        except Exception:  # noqa: BLE001 — timed out, or the agent's socket went
+            pass
+        finally:
+            try:
+                await upstream.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 async def _watchdog(conn: _MemberConn, db, rec: sharing.AgentRecord, ref: str, sub: str) -> None:

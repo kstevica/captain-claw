@@ -78,11 +78,17 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, WebSocket
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck import agent_sharing_routes as member_routes
-from captain_claw.flight_deck import person_asks, public_line, speaker_grants, usage_quota
+from captain_claw.flight_deck import (
+    person_asks,
+    public_line,
+    speaker_grants,
+    usage_quota,
+    visitor_push,
+)
 from captain_claw.flight_deck import public_agents as pa
 from captain_claw.flight_deck import public_schedules as ps
 from captain_claw.flight_deck import shared_workspace_routes as swr
@@ -1333,6 +1339,55 @@ async def schedules_delete(slug: str, job_id: str, request: Request) -> dict:
     return await _schedules_view(get_db(), str(guest["id"]), row)
 
 
+# Notifications on the visitor's devices (visitor_push), for this page's replies.
+
+
+class PushKeys(BaseModel):
+    p256dh: str = Field("", max_length=200)
+    auth: str = Field("", max_length=100)
+
+
+class PushSubscription(BaseModel):
+    endpoint: str = Field("", max_length=2000)
+    keys: PushKeys = Field(default_factory=PushKeys)
+
+
+class PushOnBody(BaseModel):
+    subscription: PushSubscription = Field(default_factory=PushSubscription)
+    origin: str = Field("", max_length=200)
+
+
+class PushOffBody(BaseModel):
+    endpoint: str = Field("", max_length=2000)
+
+
+@visitor_router.get("/{slug}/push")
+async def push_key(slug: str, request: Request) -> dict:
+    """The deck's public key, for the browser's subscription."""
+    await _guest(request, slug)
+    return {"key": await asyncio.to_thread(visitor_push.public_key)}
+
+
+@visitor_router.post("/{slug}/push")
+async def push_on(slug: str, request: Request, body: PushOnBody = Body(...)) -> dict:
+    """This device gets a notification when a reply on this page comes in
+    while no page of theirs shows it (again: kept once)."""
+    guest, row, _rec, _code = await _guest(request, slug)
+    try:
+        await visitor_push.add(get_db(), str(guest["id"]), row["agent_ref"],
+                               body.subscription.model_dump(), body.origin)
+    except visitor_push.DeviceRefused as exc:
+        raise HTTPException(422, str(exc)) from None
+    return {"on": True}
+
+
+@visitor_router.post("/{slug}/push/off")
+async def push_off(slug: str, request: Request, body: PushOffBody = Body(...)) -> dict:
+    guest, row, _rec, _code = await _guest(request, slug)
+    await visitor_push.remove(get_db(), str(guest["id"]), row["agent_ref"], body.endpoint)
+    return {"on": False}
+
+
 # Files: the member routes, for the guest, on this page's agent only.
 
 
@@ -1525,11 +1580,14 @@ async def guest_ws(ws: WebSocket, slug: str, lane: str = "", token: str = "", tz
     await db.touch_public_code(cid)
     await ps.remember_tz(db, sub, tz)  # the times they give the agent are theirs
     vm.attach(sub, conn)  # before reading the notes: a change from now on reaches it
+    visitor_push.attach(sub, conn)  # a page showing a chat: no notification for it
     try:
+        conn.push_on = await visitor_push.has_devices(db, sub, ref)
         conn.notes = await vm.prompt_block(db, sub)
         await member_routes.serve_member_socket(conn, db, guest, ref, lane)
     finally:
         vm.detach(sub, conn)
+        visitor_push.detach(sub, conn)
 
 
 # ── Captain for Chrome, for the visitor (visitor_browsers) ────────────────
@@ -1677,6 +1735,21 @@ async def _page(slug: str) -> Response:
                         media_type="text/plain; charset=utf-8", headers=_PAGE_HEADERS)
     return Response(await _dressed(body, slug), media_type="text/html; charset=utf-8",
                     headers=_PAGE_HEADERS)
+
+
+_WORKER_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
+
+
+@page_router.get("/a/{slug}/sw.js")
+async def visitor_worker(slug: str) -> Response:
+    """The page's service worker: shows its notifications (visitor_push),
+    for the page's own address only."""
+    if not pa.public_active() or not _WORKER_SLUG.fullmatch(slug):
+        return Response("Not found", status_code=404, media_type="text/plain; charset=utf-8")
+    return Response(visitor_push.WORKER_JS, media_type="text/javascript; charset=utf-8", headers={
+        "Cache-Control": "no-cache", "Service-Worker-Allowed": f"/a/{slug}",
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @page_router.get("/a/{slug}")

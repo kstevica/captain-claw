@@ -378,6 +378,10 @@ async def run_as_visitor(db, guest: dict, ref: str, code: dict, lane: str, conte
         return None
 
     conn.recheck = recheck
+    # Its reply's notification, when no page of theirs shows it (visitor_push).
+    first = content.split("\n", 1)[0]
+    if first.startswith(MARK):
+        conn.push_title = "⏰ " + first[len(MARK):].strip()
     vm.attach(sub, conn)
     try:
         conn.notes = await vm.prompt_block(db, sub)
