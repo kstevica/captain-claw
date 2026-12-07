@@ -1,8 +1,9 @@
 """HTTP routes for agent apps (``agent_apps.py``).
 
 * ``/fd/agent-apps`` — the agent's owner: list, make, change, delete, preview,
-  "Describe it", pick an HTML file the agent made, and read everyone's records
-  (``/{id}/entries``, CSV).
+  "Build it" (``/builds``: Code's pipeline writes the app, ``agent_app_builds``),
+  a quick draft from the agent's own model (``/generate``), pick an HTML file
+  the agent made, and read everyone's records (``/{id}/entries``, CSV).
 * ``/fd/agent-apps/use`` — a member of a shared agent: its apps for members,
   a frame address, and their own records.
 * ``/fd/app-frames/{id}`` — the app itself, for a signed address only, with the
@@ -26,6 +27,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse, Response
 
+from captain_claw.flight_deck import agent_app_builds as builds
 from captain_claw.flight_deck import agent_apps as apps
 from captain_claw.flight_deck import agent_idle
 from captain_claw.flight_deck import agent_sharing as sharing
@@ -108,7 +110,7 @@ async def manifest(body: dict = Body(...), user: dict = Depends(get_current_user
 
 @owner_router.post("/generate")
 async def generate(body: dict = Body(...), user: dict = Depends(get_current_user)) -> dict:
-    """"Describe it": the agent's own model writes (or changes) the app."""
+    """A quick draft: the agent's own model writes (or changes) the app in one answer."""
     from captain_claw.flight_deck import public_owner
 
     rec = await _owned(user, str(body.get("ref") or ""))
@@ -120,6 +122,48 @@ async def generate(body: dict = Body(...), user: dict = Depends(get_current_user
     await public_owner._count(get_db(), str(user["id"]), rec.slug, tokens)
     log.info("An agent wrote an app", agent=rec.slug, tokens=tokens, chars=len(html))
     return {"html": html, "manifest": apps.read_manifest(html)}
+
+
+@owner_router.post("/builds")
+async def start_build(body: dict = Body(...), user: dict = Depends(get_current_user)) -> dict:
+    """"Build it": Code's pipeline (plan, build, review, check, fix) writes the
+    app, or changes it (``build``: one more turn of that build; ``html``: the
+    app as the editor has it)."""
+    rec = await _owned(user, str(body.get("ref") or ""))
+    try:
+        started = await builds.start(user, rec, str(body.get("description") or ""),
+                                     str(body.get("html") or ""), str(body.get("build") or ""))
+        return {"build": builds.status(user, rec, started["id"])}
+    except apps.AppError as exc:
+        raise _fail(exc) from None
+
+
+@owner_router.get("/builds")
+async def list_builds(ref: str = Query(...), user: dict = Depends(get_current_user)) -> dict:
+    """The agent's latest app builds."""
+    rec = await _owned(user, ref)
+    return {"builds": builds.recent(user, rec)}
+
+
+@owner_router.get("/builds/{build_id}")
+async def build_status(build_id: str, ref: str = Query(...),
+                       user: dict = Depends(get_current_user)) -> dict:
+    """A build's steps, log and spend; its app and check once it's done."""
+    rec = await _owned(user, ref)
+    try:
+        return {"build": builds.status(user, rec, build_id)}
+    except apps.AppError as exc:
+        raise _fail(exc) from None
+
+
+@owner_router.post("/builds/{build_id}/stop")
+async def stop_build(build_id: str, ref: str = Query(...),
+                     user: dict = Depends(get_current_user)) -> dict:
+    rec = await _owned(user, ref)
+    try:
+        return await builds.stop(user, rec, build_id)
+    except apps.AppError as exc:
+        raise _fail(exc) from None
 
 
 @owner_router.get("/files")

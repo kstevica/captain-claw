@@ -102,6 +102,31 @@ export const readManifest = (html: string) => call<{ manifest: Manifest }>('/man
 export const generateApp = (ref: string, description: string, html = '') =>
   call<{ html: string; manifest: Manifest }>('/generate', json('POST', { ref, description, html }))
 
+// "Build it" (agent_app_builds.py): Code's pipeline writes the app.
+export interface BuildEvent { ts: number; stage: string; message: string; agent?: string; tool?: string }
+export interface BuildMessage {
+  role: 'user' | 'assistant'; kind: string; ts: number; text: string; archetype?: string; ok?: boolean; round?: number
+}
+export interface BuildCheck { ok: boolean; errors: string[]; warnings: string[]; notes: string[]; at?: number }
+export interface AppBuild {
+  id: string; title: string; created: number; started?: number
+  status: 'running' | 'done' | 'stopped'; phase: string
+  log: BuildEvent[]; log_total: number; messages: BuildMessage[]
+  usd: number; tokens: number; project: string
+  check: BuildCheck | null; html?: string; manifest?: Manifest
+}
+export interface AppBuildRow { id: string; title: string; created: number; status: AppBuild['status'] }
+
+export const startAppBuild = (ref: string, description: string, html: string, build = '') =>
+  call<{ build: AppBuild }>('/builds', json('POST', { ref, description, html, build }))
+
+export const appBuild = (ref: string, id: string) => call<{ build: AppBuild }>(`/builds/${id}${q(ref)}`)
+
+export const appBuilds = (ref: string) => call<{ builds: AppBuildRow[] }>(`/builds${q(ref)}`)
+
+export const stopAppBuild = (ref: string, id: string) =>
+  call<{ stopping: boolean }>(`/builds/${id}/stop${q(ref)}`, { method: 'POST' })
+
 export const agentHtmlFiles = (ref: string) => call<{ files: AgentHtmlFile[] }>(`/files${q(ref)}`)
 
 export const readAgentHtml = (ref: string, path: string) =>

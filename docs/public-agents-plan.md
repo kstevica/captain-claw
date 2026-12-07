@@ -953,8 +953,9 @@ everyone's records.
   its table and fields; Live; and "Can write in the chat". At most 20 apps per agent, 1 MB
   of HTML each.
 - The owner makes one in the console (Public → Apps, or Share → Team → Apps). They can:
-  - describe it, and the agent's own model writes the HTML, or changes it the same way
-    (it counts toward the owner's usage);
+  - describe it, and Code's pipeline builds it (§5.16.5), or changes it the same way;
+  - ask for a quick draft: one answer from the agent's own model, with no plan, reviews or
+    checks (it counts toward the owner's usage);
   - paste or upload an HTML file;
   - pick an HTML file the agent made in the owner's chat ("Instructions for your agent"
     copies the contract for it).
@@ -1028,7 +1029,39 @@ works like a small MCP server that lives on the agent, one per audience.
 - A record saved from the chat is a row like any other. The app lists it the next time it
   opens, and the owner's Entries show it with everyone's.
 
-#### 5.16.5 Not in P14
+#### 5.16.5 Built by Code's pipeline
+
+"Build it" doesn't ask one model for one answer. It hands the app to Code
+(`agent_app_builds.py`), which runs it like any big coding job:
+
+- **Where:** a folder of its own in the owner's `agent-apps` Code project, one Code session
+  per build. The folder starts with `APP.md` (the brief: the app contract of §5.16.1–5.16.3
+  and how to check the app) and, when the owner is changing an app, its HTML as
+  `index.html`. Only `index.html` comes back to the editor.
+- **Who:** the architect plans, the developer builds, the code, security and QA reviewers
+  read it, and fix rounds (3 at most) close what they found. A first build always takes this
+  whole path. A change is one more turn of the same build: the router sizes it, a small one
+  goes straight to a developer, and when the app check then fails a debugger fixes it under
+  the same review loop.
+- **The app check** (`app_check.py`) is the project's test gate, so a failure is a blocking
+  finding, not an opinion. It reads the file (the manifest and its fields, `captain.list()`
+  on open, nothing the frame blocks, https only), then, where Playwright and Chromium are
+  installed, opens the app at phone size under the frame's own policy with a stand-in
+  `window.captain` that keeps records in memory: with no records, with sample records (one
+  missing fields, as the chat can leave them), and after filling in the form and pressing
+  its button. Script errors, a field the app didn't declare, a page wider than the phone and
+  an app that never loads its records are reported. Without a browser it checks the file
+  only and says so. The agents run the same command while they work.
+- **What the owner sees:** the steps (plan, build, review, check, fix rounds), each agent's
+  summary, the live log, the time and spend, a Stop button, and at the end the check's
+  result. The app lands in the editor's preview; the owner saves it as before. A build goes
+  on when the editor is closed, and the editor lists the agent's earlier builds to follow
+  one again.
+- **Models and limits:** a build runs on the owner's Code models (their tier set), not the
+  agent's, and its cost is kept with Code's. Two builds per owner at once. A build that a
+  restart cut off shows as cut off and is continued with "Change it".
+
+#### 5.16.6 Not in P14
 
 - Apps that read other people's records, or the owner's other tables.
 - Files from an app, and an app's own settings per person.
@@ -1349,7 +1382,7 @@ goes to it). Each card wears its page's colour.
 | **P11 Connected systems** | §5.14: HTTP APIs as MCP connections (`transport: "api"`, OpenAPI paste); the page's ticked tools; the tools in the visitor's assertion and tool set; Flight Deck's check on every visitor call; the console picker | a visitor asks, and the agent answers from the owner's API through a tool the owner ticked; an unticked tool is refused |
 | **P12 Visitors' own accounts** | §5.15: `visitor_auth` per server (own key or OAuth); sealed per-visitor accounts; the page's Connected accounts; visitor calls on their own credential | a visitor connects their account, asks, and the system answers as them; without it the agent says how to connect |
 | **P13 The visitor's Chrome** | §5.6d: the extension's switch per page; visitor hands sockets apart from accounts'; the grant-aware act, status and turn-over; fewer actions, refused in three places; the agent's note and blocked-site notes | a visitor turns the switch on, and the agent reads a site that blocks the server, in the visitor's Chrome, while the visitor watches |
-| **P14 Apps** | §5.16: owners' apps for visitors and members (Describe it, paste, upload, the agent's files); one opened table per app; the sandboxed frame and its bridge; Entries and CSV; app messages in the chat; records from the chat (the `apps` tool) | a visitor logs a workout in the owner's app, tells the agent about another in the chat, finds both in the app, and the owner sees the entries by the visitor's name |
+| **P14 Apps** | §5.16: owners' apps for visitors and members (built by Code's pipeline with the app check, a quick draft, paste, upload, the agent's files); one opened table per app; the sandboxed frame and its bridge; Entries and CSV; app messages in the chat; records from the chat (the `apps` tool) | a visitor logs a workout in the owner's app, tells the agent about another in the chat, finds both in the app, and the owner sees the entries by the visitor's name |
 
 P1 and P2 can overlap once the P1 API is frozen. Each phase is its own branch and PR.
 

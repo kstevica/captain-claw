@@ -1,19 +1,21 @@
 // Apps (agent_apps.py): small web apps the owner makes for the people who use
 // the agent — its public page's visitors, or the people it is shared with.
-// Three screens: the list; the editor (Describe it, paste or upload HTML, or
-// pick an HTML file the agent made; the record fields; a live preview whose
-// records stay in memory); and everyone's records ("Entries", CSV).
+// Three screens: the list; the editor (Describe it — Code's pipeline builds the
+// app, AppBuildPanel follows it — or a quick draft from the agent's model, paste
+// or upload HTML, or pick an HTML file the agent made; the record fields; a live
+// preview whose records stay in memory); and everyone's records ("Entries", CSV).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowLeft, Download, FileCode2, FolderOpen, LayoutGrid, Loader2, Play, Plus, Sparkles, Table2, Trash2, Upload,
+  ArrowLeft, Download, FileCode2, FolderOpen, Hammer, LayoutGrid, Loader2, Play, Plus, Sparkles, Table2, Trash2, Upload,
 } from 'lucide-react'
 import {
-  FIELD_TYPES, agentHtmlFiles, appEntries, createAgentApp, deleteAgentApp, downloadEntries, generateApp, getAgentApp,
-  listAgentApps, previewApp, readAgentHtml, readManifest, updateAgentApp,
+  FIELD_TYPES, agentHtmlFiles, appBuild, appEntries, createAgentApp, deleteAgentApp, downloadEntries, generateApp,
+  getAgentApp, listAgentApps, previewApp, readAgentHtml, readManifest, startAppBuild, updateAgentApp,
   type AgentApp, type AgentHtmlFile, type AppDraft, type AppField, type AppsState, type Entries, type Manifest,
 } from '../../services/agentApps'
 import { FRAME_SANDBOX, attachBridge, frameSrc, newNonce, previewHandlers } from '../../utils/appBridge'
+import { AppBuildPanel, EarlierBuilds, useAppBuild } from './AppBuildPanel'
 import { Button, EmptyState, Field, Notice, Segmented, Switch, inputCls } from '../console/parts'
 import { CopyButton } from './bits'
 
@@ -80,7 +82,7 @@ export function AppsView({ agentRef, tick, audience }: { agentRef: string; tick:
         <div className="flex justify-center py-12"><Loader2 className="h-5 w-5 animate-spin text-zinc-500" /></div>
       ) : st.apps.length === 0 ? (
         <EmptyState icon={LayoutGrid} title="No apps yet">
-          Describe one and the agent writes it, or paste an HTML file. Each app gets its own table for what people save.
+          Describe one and Captain builds it, or paste an HTML file. Each app gets its own table for what people save.
         </EmptyState>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2">
@@ -188,6 +190,7 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
   const [error, setError] = useState('')
   const [notes, setNotes] = useState<string[]>([])
   const [previewTick, setPreviewTick] = useState(0)
+  const [buildId, setBuildId] = useState('')
 
   useEffect(() => {
     if (isNew) return
@@ -204,7 +207,37 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
     setPreviewTick((t) => t + 1)
   }
 
-  const write = async () => {
+  // A build that finishes while the editor follows it lands in the draft.
+  const { build, error: buildError, follow } = useAppBuild(agentRef, buildId, (b) => {
+    if (b.html) void takeHtml(b.html, b.manifest)
+  })
+  const building = build?.status === 'running'
+
+  const startBuild = async () => {
+    if (!draft || !describe.trim()) return
+    setBusy('build')
+    setError('')
+    try {
+      const { build: b } = await startAppBuild(agentRef, describe.trim(), draft.html, buildId)
+      if (b.id === buildId) follow()
+      else setBuildId(b.id)
+      setDescribe('')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Couldn’t start the build')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const pickBuild = async (id: string) => {
+    setBuildId(id)
+    try {
+      const { build: b } = await appBuild(agentRef, id)
+      if (b.status !== 'running' && b.html) await takeHtml(b.html, b.manifest)
+    } catch { /* the panel says why */ }
+  }
+
+  const quickDraft = async () => {
     if (!draft || !describe.trim()) return
     setBusy('write')
     setError('')
@@ -268,15 +301,25 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
                     ? 'What should change? For example: add a weekly total, and a button that asks the agent for tips.'
                     : 'What should it do? For example: a workout log, one entry per day with the activity and minutes, a chart of the last 4 weeks, and a button that asks the agent for advice on my week.'}
                   className={`${inputCls} resize-y leading-relaxed`} />
-                <div className="flex items-center gap-2">
-                  <Button variant="primary" icon={Sparkles} busy={busy === 'write'} disabled={!describe.trim() || !!busy}
-                    onClick={() => void write()}>
-                    {draft.html ? 'Change it' : 'Write it'}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button variant="primary" icon={Hammer} busy={busy === 'build'} disabled={!describe.trim() || !!busy || building}
+                    onClick={() => void startBuild()}>
+                    {draft.html ? 'Change it' : 'Build it'}
                   </Button>
-                  <span className="text-xs text-zinc-500">
-                    {busy === 'write' ? 'The agent is writing the app. This can take a few minutes.' : 'The agent’s own model writes it; it counts toward your usage.'}
-                  </span>
+                  <Button variant="ghost" icon={Sparkles} busy={busy === 'write'} disabled={!describe.trim() || !!busy || building}
+                    onClick={() => void quickDraft()}
+                    title="One answer from the agent’s own model: no plan, reviews or checks. It counts toward the agent’s usage.">
+                    Quick draft
+                  </Button>
                 </div>
+                <p className="text-xs leading-relaxed text-zinc-500">
+                  {busy === 'write' ? 'The agent is writing a quick draft. This can take a few minutes.'
+                    : building ? 'Building. You can leave this page: the build goes on, and you can follow it again from here.'
+                    : 'An architect plans it, a developer builds it, reviewers and a browser check test it, and fix rounds follow until it passes. It runs on your Code models and takes a while, often 10 to 30 minutes.'}
+                </p>
+                {buildId && build && <AppBuildPanel agentRef={agentRef} build={build} error={buildError} onStopped={follow} />}
+                {buildId && !build && <div className="flex justify-center py-4"><Loader2 className="h-4 w-4 animate-spin text-zinc-500" /></div>}
+                {!buildId && <EarlierBuilds agentRef={agentRef} onPick={(id) => void pickBuild(id)} />}
               </div>
             )}
             {source === 'html' && <HtmlSource html={draft.html} onHtml={(h) => void takeHtml(h)} />}

@@ -2316,6 +2316,10 @@ class MessageReq(BaseModel):
     project: str
     session: str
     text: str
+    # "big" skips the router's sizing: always plan (architect) → build → review →
+    # fix. For callers that know the job deserves the full pipeline (an app
+    # build); empty lets the router decide.
+    size: str = ""
 
 
 class ApproveReq(BaseModel):
@@ -2764,6 +2768,9 @@ async def message(body: MessageReq, request: Request, user: dict = Depends(get_c
         context = "\n".join(f"{m['role']}: {m['text'][:200]}" for m in prior[:-1])
         reliability = await _load_reliability(db, uid)  # C2: learned weights → router
         route = await _classify(intent, context, archetypes, tiers_map, registry, reliability)
+        if body.size == "big" and route["size"] != "big":
+            route = {**route, "size": "big", "why": "the full pipeline was asked for",
+                     "planner": "architect" if "architect" in by_id else route["planner"]}
         _progress(pkey, "route", f"size={route['size']} · {route.get('why', '')}", size=route["size"])
         domain = str(route.get("domain") or "general")
         # R2 (opt-in): learned constraints for the top-level plan prompt.
@@ -3131,13 +3138,15 @@ async def _ensure_folder(uid: str, project: str, name: str) -> str:
     return folder
 
 
-def _ensure_session(uid: str, project: str, folder: str, title: str, origin_kind: str) -> dict:
-    """Create a new session in the project/folder, badged as agent-started."""
+def _ensure_session(uid: str, project: str, folder: str, title: str, origin_kind: str,
+                    extra: dict | None = None) -> dict:
+    """Create a new session in the project/folder, badged as agent-started.
+    ``extra``: more keys for the session record (who or what it belongs to)."""
     sessions = _read_sessions(uid, project)
     sid = uuid.uuid4().hex[:8]
     sess = {"id": sid, "title": title.strip() or f"Session {len(sessions) + 1}",
             "folder": folder, "created": time.time(), "status": "idle",
-            "source": "agent", "origin": origin_kind or "web"}
+            "source": "agent", "origin": origin_kind or "web", **(extra or {})}
     sessions.append(sess)
     _write_sessions(uid, project, sessions)
     _session_dir(uid, project, sid)
@@ -3171,6 +3180,57 @@ class CodeAgentSessionReq(CodeAgentReq):
     session_id: str = ""
 
 
+async def _approve_and_build(owner: str, project: str, session_id: str, req, user: dict,
+                             intent: str, out: dict, *, note: str) -> None:
+    """Approve the plan ``message()`` just wrote (``out`` is its answer, status
+    ``awaiting_plan``) and run the build loop to the end. ``note`` is the
+    approval line in the chat. Unless the project's blast-radius gate holds
+    the plan for a person to approve."""
+    pkey = f"{project}/{session_id}"
+    _sess, repo, sdir, _pk = _sctx(owner, project, session_id)
+    state = _read_state(sdir)
+    plan_file = state.get("plan_file") or "plan.md"
+    _route = state.get("route") or {}
+    quality = _load_quality(owner, project)
+    # R5 (opt-in): a high-blast-radius plan is NOT auto-approved — it stays
+    # `awaiting_plan` for a human to approve via the normal /plan/approve
+    # route. Default off → this check is skipped and auto-approve is
+    # byte-identical to before.
+    _held = ""
+    if quality.blast_radius_gate:
+        from captain_claw.flight_deck.blast_radius import classify_plan
+        _plan_text = str(out.get("plan") or "")
+        if not _plan_text:
+            try:
+                _pf = repo / plan_file
+                if _pf.is_file():
+                    _plan_text = _pf.read_text()
+            except Exception:  # noqa: BLE001
+                _plan_text = ""
+        _hit, _reason = classify_plan(_plan_text)
+        if _hit:
+            _held = _reason
+    if _held:
+        _append_chat(sdir, "assistant",
+                     f"⚠️ Held for approval — this plan looks high-impact "
+                     f"({_held}). It was NOT auto-approved; open the Code studio "
+                     f"session to review and approve it before it builds.",
+                     kind="note")
+        # state stays `awaiting_plan` (set by message()); nothing to build.
+    else:
+        db = get_db()
+        archetypes = await merged_archetypes(db, owner)
+        by_id = {a["id"]: a for a in archetypes}
+        registry = _load_registry()
+        tiers_map, env_vars = await _load_owner_tiers(db, owner)
+        _append_chat(sdir, "user", note, kind="approval")
+        await _run_build_loop(req, user, pkey, repo, sdir, intent, by_id,
+                              tiers_map, env_vars, registry, plan_file=plan_file,
+                              quality=quality,
+                              domain=str(_route.get("domain") or "general"),
+                              planner_id=str(_route.get("planner") or ""))
+
+
 async def _agent_code_run(owner: str, project: str, session_id: str, intent: str,
                           source_host: str, source_port: int, origin: dict,
                           title: str) -> None:
@@ -3190,50 +3250,8 @@ async def _agent_code_run(owner: str, project: str, session_id: str, intent: str
                             req, user)  # type: ignore[arg-type]
 
         if out.get("status") == "awaiting_plan":
-            _sess, repo, sdir, _pk = _sctx(owner, project, session_id)
-            state = _read_state(sdir)
-            plan_file = state.get("plan_file") or "plan.md"
-            _route = state.get("route") or {}
-            quality = _load_quality(owner, project)
-            # R5 (opt-in): a high-blast-radius plan is NOT auto-approved — it stays
-            # `awaiting_plan` for a human to approve via the normal /plan/approve
-            # route. Default off → this check is skipped and auto-approve is
-            # byte-identical to before.
-            _held = ""
-            if quality.blast_radius_gate:
-                from captain_claw.flight_deck.blast_radius import classify_plan
-                _plan_text = str(out.get("plan") or "")
-                if not _plan_text:
-                    try:
-                        _pf = repo / plan_file
-                        if _pf.is_file():
-                            _plan_text = _pf.read_text()
-                    except Exception:  # noqa: BLE001
-                        _plan_text = ""
-                _hit, _reason = classify_plan(_plan_text)
-                if _hit:
-                    _held = _reason
-            if _held:
-                _append_chat(sdir, "assistant",
-                             f"⚠️ Held for approval — this plan looks high-impact "
-                             f"({_held}). It was NOT auto-approved; open the Code studio "
-                             f"session to review and approve it before it builds.",
-                             kind="note")
-                # state stays `awaiting_plan` (set by message()); nothing to build.
-            else:
-                db = get_db()
-                archetypes = await merged_archetypes(db, owner)
-                by_id = {a["id"]: a for a in archetypes}
-                registry = _load_registry()
-                tiers_map, env_vars = await _load_owner_tiers(db, owner)
-                _append_chat(sdir, "user",
-                             "✓ Plan auto-approved (agent-initiated run) — building.",
-                             kind="approval")
-                await _run_build_loop(req, user, pkey, repo, sdir, intent, by_id,
-                                      tiers_map, env_vars, registry, plan_file=plan_file,
-                                      quality=quality,
-                                      domain=str(_route.get("domain") or "general"),
-                                      planner_id=str(_route.get("planner") or ""))
+            await _approve_and_build(owner, project, session_id, req, user, intent, out,
+                                     note="✓ Plan auto-approved (agent-initiated run) — building.")
         elif out.get("status") == "running":
             # Backlog-continuation branch runs as its own background task —
             # poll the session state until it settles (bounded).
