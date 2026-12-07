@@ -5463,6 +5463,14 @@ class FlightDeckDB:
             (agent_ref,))
         return [dict(r) for r in rows]
 
+    async def count_live_agent_apps(self, owner_id: str) -> dict[str, int]:
+        """How many switched-on apps each of the owner's agents has (agent_ref → n)."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT agent_ref, COUNT(*) AS n FROM agent_apps WHERE owner_id = ? AND enabled = 1"
+            " GROUP BY agent_ref", (owner_id,))
+        return {str(r["agent_ref"]): int(r["n"]) for r in rows}
+
     async def get_agent_app(self, app_id: str) -> dict | None:
         assert self._db is not None
         rows = await self._db.execute_fetchall(

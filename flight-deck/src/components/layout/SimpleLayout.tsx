@@ -116,6 +116,7 @@ import { AgentDatastorePanel } from '../agents/AgentDatastorePanel'
 import { SharedFilesPanel } from '../agents/SharedFilesPanel'
 import { SharedDatastorePanel } from '../agents/SharedDatastorePanel'
 import { MemberApps } from '../agents/MemberApps'
+import { MEMBER_USE, OWNER_USE } from '../../services/agentApps'
 import { appLine } from '../../public/text'
 import { AgentConfigEditor } from '../agents/AgentConfigEditor'
 import { AgentSetupDialog } from './AgentSetupDialog'
@@ -350,6 +351,7 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
   const leaveShared = useSharedAgentStore((s) => s.leave)
   // Sharing your own agents (the same as their cards' Share… off the kiosk).
   const sharedMine = useSharedAgentStore((s) => s.mine)
+  const myApps = useSharedAgentStore((s) => s.myApps)
   const packsEnabled = useSharedAgentStore((s) => s.contextPacks)
   const sharedUsage = useSharedAgentStore((s) => s.sharedUsage)
   const setLayoutMode = useUIStore((s) => s.setLayoutMode)
@@ -369,7 +371,8 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
   const [backupFor, setBackupFor] = useState<{ slug: string; name: string } | null>(null)
   // An agent of yours shared with people on this deck (⋯ → Share…), and what they gave it (⋯ → Shared context…).
   const [shareFor, setShareFor] = useState<{ ref: string; name: string; runtime: 'process' | 'docker' } | null>(null)
-  // An agent shared with me whose owner made apps for its members (MemberApps).
+  // An agent shared with me whose owner made apps for its members, or one of
+  // mine with apps switched on (MemberApps: I use them too).
   const [appsForId, setAppsForId] = useState<string | null>(null)
   const [packsFor, setPacksFor] = useState<{ ref: string; name: string } | null>(null)
   // Its own browser: watch it, take control, hand back (BrowserLiveDialog).
@@ -1062,6 +1065,16 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
       onSelect: () => setAppsForId(a.id),
     }] : []
   }
+  // My own apps on one of my agents: I use them like the people I made them for.
+  const ownerAppsMenuItems = (a: SimpleAgent): AgentMenuItem[] => {
+    if (!sharingEnabled || a.managed || a.kind !== 'process' || !a.agentRef) return []
+    const n = myApps[a.agentRef] ?? 0
+    return n > 0 ? [{
+      icon: LayoutGrid, label: 'Apps', tone: 'violet', group: 'work',
+      hint: `Use ${n === 1 ? 'your app' : `your ${n} apps`} on it yourself`,
+      onSelect: () => setAppsForId(a.id),
+    }] : []
+  }
   const agentMenuItems = (a: SimpleAgent): AgentMenuItem[] => {
     if (a.kind === 'shared') {
       return [
@@ -1082,6 +1095,7 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
         : familyInfo ? 'Its family; power it on for its intentions and topics' : 'Power it on to see its intentions and topics',
       tone: 'sky', group: 'work', onSelect: () => setAgentInfoId(a.id), disabled: !up && !familyInfo,
     }]
+    items.push(...ownerAppsMenuItems(a))
     items.push(...filesDataMenuItems(a))
     if (a.kind === 'docker' || a.kind === 'process') {
       items.push({
@@ -1157,7 +1171,7 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
   const agentRemove = agentRemoveId ? agents.find((a) => a.id === agentRemoveId) : undefined
   const agentIdentity = agentIdentityId ? agents.find((a) => a.id === agentIdentityId) : undefined
   const filesData = filesDataId ? agents.find((a) => a.id === filesDataId) : undefined
-  const appsFor = appsForId ? agents.find((a) => a.id === appsForId && a.kind === 'shared') : undefined
+  const appsFor = appsForId ? agents.find((a) => a.id === appsForId && (a.kind === 'shared' || a.kind === 'process')) : undefined
   const agentPicture = agentPictureId ? agents.find((a) => a.id === agentPictureId) : undefined
   const renaming = renameId ? agents.find((a) => a.id === renameId) : undefined
 
@@ -1701,7 +1715,8 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
       {/* A phone has the full-screen sheet its chat header opens. */}
       {appsFor && (
         <AgentDialog title="Apps" icon={LayoutGrid} agentName={appsFor.name} size="lg" onClose={() => setAppsForId(null)}>
-          <MemberApps agentRef={appsFor.sharedRef || ''} ownerName={appsFor.ownerName || ''}
+          <MemberApps agentRef={(appsFor.kind === 'shared' ? appsFor.sharedRef : appsFor.agentRef) || ''}
+            ownerName={appsFor.ownerName || ''} use={appsFor.kind === 'shared' ? MEMBER_USE : OWNER_USE}
             onSend={(text, appName) => sendFromApp(appsFor.id, text, appName)} />
         </AgentDialog>
       )}

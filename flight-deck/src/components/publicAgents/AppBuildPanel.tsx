@@ -9,7 +9,7 @@ import remarkGfm from 'remark-gfm'
 import { AlertTriangle, Check, CircleStop, Hammer, ListTree, ScrollText, X } from 'lucide-react'
 import {
   appBuild, appBuilds, stopAppBuild,
-  type AppBuild, type AppBuildRow, type BuildEvent, type BuildMessage,
+  type AppBuild, type AppBuildRow, type BuildCheck, type BuildEvent, type BuildMessage,
 } from '../../services/agentApps'
 import { Button, Notice, Pill, Segmented } from '../console/parts'
 
@@ -199,19 +199,28 @@ function CheckResult({ build }: { build: AppBuild }) {
   if (!c) return null
   return (
     <div className="space-y-1.5 text-xs" data-testid="app-build-check">
-      <p className={c.ok ? 'text-emerald-400' : 'text-amber-300'}>
+      <CheckFindings check={c} passed=". It’s in the preview: try it, then save." />
+      {!c.ok && <p className="text-zinc-500">Press Change it with “fix the app check” to have it debugged.</p>}
+    </div>
+  )
+}
+
+/** What the app check found: its verdict, each fault and warning, its notes. */
+export function CheckFindings({ check: c, passed = '' }: { check: BuildCheck; passed?: string }) {
+  return (
+    <>
+      <p className={c.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'}>
         {c.ok ? 'The app check passed' : `The app check found ${c.errors.length} fault${c.errors.length === 1 ? '' : 's'}`}
         {c.warnings.length > 0 && <span className="text-zinc-500"> · {c.warnings.length} warning{c.warnings.length === 1 ? '' : 's'}</span>}
-        {c.ok && <span className="text-zinc-500">. It’s in the preview: try it, then save.</span>}
+        {c.ok && passed && <span className="text-zinc-500">{passed}</span>}
       </p>
       {[...c.errors.map((t) => ['red', t] as const), ...c.warnings.map((t) => ['amber', t] as const)].map(([tone, t], i) => (
-        <p key={i} className={`flex gap-1.5 leading-relaxed ${tone === 'red' ? 'text-red-300' : 'text-zinc-400'}`}>
+        <p key={i} className={`flex gap-1.5 leading-relaxed ${tone === 'red' ? 'text-red-600 dark:text-red-300' : 'text-zinc-400'}`}>
           <span className="shrink-0">{tone === 'red' ? '✗' : '!'}</span><span className="break-words">{t}</span>
         </p>
       ))}
-      {c.notes.map((t, i) => <p key={`n${i}`} className="text-zinc-600">{t}</p>)}
-      {!c.ok && <p className="text-zinc-500">Press Change it with “fix the app check” to have it debugged.</p>}
-    </div>
+      {c.notes.map((t, i) => <p key={`n${i}`} className="text-zinc-500">{t}</p>)}
+    </>
   )
 }
 

@@ -1061,7 +1061,54 @@ works like a small MCP server that lives on the agent, one per audience.
   agent's, and its cost is kept with Code's. Two builds per owner at once. A build that a
   restart cut off shows as cut off and is continued with "Change it".
 
-#### 5.16.6 Not in P14
+#### 5.16.6 The owner uses the apps too
+
+- On an agent shared with people on the deck, its members open the apps from the agent's
+  ⋯ → Apps. The owner has the same ⋯ → Apps on their own agent when it has a live app.
+  Each app runs in the same frame and bridge, with `me().kind` set to `"owner"`.
+- The owner's records go through Flight Deck's owner routes (`/fd/agent-apps/live`, and
+  `/fd/agent-apps/<id>/open` and `/records*`, for the owner of a live app only). They reach
+  the agent's owner routes `/api/datastore/app/<table>/rows*` with the owner's token,
+  through the same `app_records` rules. The agent refuses a member's signed header there,
+  as on every owner route. The rows are stamped as the owner's, so the owner sees only
+  their own in the app and shows as "You" in Entries. The people who use the agent never
+  see them.
+- `/fd/shared-agents` says which of the caller's agents have live apps (`my_apps`), for the
+  menu.
+- Not in this step: the owner's chat with their own agent doesn't get the `apps` tool (its
+  conversation doesn't send `fd_speaker_apps`).
+
+#### 5.16.7 Editing the HTML, and other coding agents
+
+- The HTML tab opens the app's file in the deck's code editor: full screen, syntax colours,
+  line numbers and find. Apply (⌘S) hands it back to the form, and closing with changes
+  asks first.
+- "Skill for coding agents" (Apps, beside "Instructions for your agent") downloads
+  `captain-app-skill.zip` (`app_skill.py`): a `captain-app/` skill folder for Claude Code
+  or any agent that reads a `SKILL.md`. It holds:
+  - `SKILL.md`: when to use it, how to work (write, check, try, hand over), the same rules
+    the deck's own builders follow, the limits, and the agent's current apps;
+  - `check_app.py`: the deck's file checks, standalone (stdlib only). Its patterns and
+    limits are copied from the deck when the zip is made, so they match what the deck
+    enforces;
+  - `harness.html`: runs an app on the developer's computer under the frame's own sandbox
+    and policy, with the real bridge answered in memory as the deck answers it. It keeps
+    records per person, gives the same refusals and logs every call. It adds sample records,
+    and switches who is using the app, the size and the theme;
+  - `example/index.html`, a complete app that passes the checks;
+  - `apps/<table>.html`, the agent's apps as they are now, so an existing app can be changed.
+
+  The zip holds no address or token. The owner uploads the finished file in Apps → HTML
+  themselves.
+- An app that comes in any way other than a build (pasted, uploaded, taken from the agent's
+  files, applied from the editor, or a quick draft) gets the same app check a build ends
+  with (`POST /fd/agent-apps/check`, `app_check.check_html`): the file checks, then the
+  app in a browser at phone size against a stubbed `window.captain`. Its findings show
+  under the HTML ("App check", "Check again"), and saving an app the check faulted asks
+  first. A build's own check is reused, not run again. The deck runs at most two browser
+  checks at once, and one that takes over 90 s stops with the file checks kept.
+
+#### 5.16.8 Not in P14
 
 - Apps that read other people's records, or the owner's other tables.
 - Files from an app, and an app's own settings per person.

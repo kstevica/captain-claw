@@ -7,17 +7,20 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowLeft, Download, FileCode2, FolderOpen, Hammer, LayoutGrid, Loader2, Play, Plus, Sparkles, Table2, Trash2, Upload,
+  ArrowLeft, Code2, Download, FileCode2, FolderOpen, Hammer, LayoutGrid, ListChecks, Loader2, Play, Plus, Sparkles, Table2, Trash2,
+  Upload, X,
 } from 'lucide-react'
 import {
-  FIELD_TYPES, agentHtmlFiles, appBuild, appEntries, createAgentApp, deleteAgentApp, downloadEntries, generateApp,
+  FIELD_TYPES, agentHtmlFiles, appBuild, appEntries, checkAppHtml, createAgentApp, deleteAgentApp, downloadEntries, downloadSkill, generateApp,
   getAgentApp, listAgentApps, previewApp, readAgentHtml, readManifest, startAppBuild, updateAgentApp,
-  type AgentApp, type AgentHtmlFile, type AppDraft, type AppField, type AppsState, type Entries, type Manifest,
+  type AgentApp, type AgentHtmlFile, type AppDraft, type AppField, type AppsState, type BuildCheck, type Entries,
+  type Manifest,
 } from '../../services/agentApps'
 import { FRAME_SANDBOX, attachBridge, frameSrc, newNonce, previewHandlers } from '../../utils/appBridge'
-import { AppBuildPanel, EarlierBuilds, useAppBuild } from './AppBuildPanel'
+import { AppBuildPanel, CheckFindings, EarlierBuilds, useAppBuild } from './AppBuildPanel'
 import { Button, EmptyState, Field, Notice, Segmented, Switch, inputCls } from '../console/parts'
 import { CopyButton } from './bits'
+import { CodeEditor } from '../agents/CodeEditor'
 
 type Audience = 'visitors' | 'members'
 type Screen = { kind: 'list' } | { kind: 'edit'; id: string } | { kind: 'new' } | { kind: 'entries'; app: AgentApp }
@@ -31,6 +34,7 @@ export function AppsView({ agentRef, tick, audience }: { agentRef: string; tick:
   const [st, setSt] = useState<AppsState | null>(null)
   const [error, setError] = useState('')
   const [screen, setScreen] = useState<Screen>({ kind: 'list' })
+  const [fetchingSkill, setFetchingSkill] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -66,6 +70,20 @@ export function AppsView({ agentRef, tick, audience }: { agentRef: string; tick:
           {st?.guide && (
             <CopyButton text={st.guide} label="Instructions for your agent" boxed
               title="What an app's HTML must do: paste it to your agent and ask it to build one" />
+          )}
+          {st?.process && (
+            <Button icon={Download} busy={fetchingSkill}
+              title={'A skill for Claude Code or another coding agent: the rules, a checker, a page to try an app '
+                + 'on your computer, an example, and this agent’s apps as they are now. Unzip it into the agent’s '
+                + 'skills folder (Claude Code: ~/.claude/skills), then ask it to build or change an app.'}
+              onClick={async () => {
+                setFetchingSkill(true)
+                try { await downloadSkill(agentRef) } catch (e) {
+                  setError(e instanceof Error ? e.message : 'Couldn’t download the skill')
+                } finally { setFetchingSkill(false) }
+              }}>
+              Skill for coding agents
+            </Button>
           )}
           <Button variant="primary" icon={Plus} disabled={!st || !st.process || full} onClick={() => setScreen({ kind: 'new' })}
             title={full ? `${st?.max} apps at most` : undefined}>
@@ -178,6 +196,9 @@ function withManifest(d: AppDraft, m: Manifest, isNew: boolean): AppDraft {
 
 type Source = 'describe' | 'html' | 'file'
 
+/** The app check on the HTML it names (the draft's, when it was taken). */
+type AppCheck = { html: string; state: 'running' | 'done' | 'failed'; result?: BuildCheck; error?: string }
+
 function AppEditor({ agentRef, appId, audience, guide, onDone }: {
   agentRef: string; appId: string; audience: Audience; guide: string; onDone: () => void
 }) {
@@ -191,6 +212,8 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
   const [notes, setNotes] = useState<string[]>([])
   const [previewTick, setPreviewTick] = useState(0)
   const [buildId, setBuildId] = useState('')
+  const [chk, setChk] = useState<AppCheck | null>(null)
+  const chkSeq = useRef(0)
 
   useEffect(() => {
     if (isNew) return
@@ -201,15 +224,31 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
   const set = (patch: Partial<AppDraft>) => setDraft((d) => (d ? { ...d, ...patch } : d))
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(saved), [draft, saved])
 
-  const takeHtml = async (html: string, manifest?: Manifest) => {
+  // Pasted, uploaded, edited, picked or drafted HTML gets the app check that a
+  // build runs; a build's own result is shown as it is.
+  const runCheck = useCallback(async (html: string) => {
+    const seq = ++chkSeq.current
+    if (!html.trim()) { setChk(null); return }
+    setChk({ html, state: 'running' })
+    try {
+      const result = await checkAppHtml(agentRef, html)
+      if (seq === chkSeq.current) setChk({ html, state: 'done', result })
+    } catch (e) {
+      if (seq === chkSeq.current) setChk({ html, state: 'failed', error: e instanceof Error ? e.message : 'The check couldn’t run' })
+    }
+  }, [agentRef])
+
+  const takeHtml = async (html: string, manifest?: Manifest, checked?: BuildCheck | null) => {
     const m = manifest ?? (await readManifest(html).then((r) => r.manifest).catch(() => ({})))
     setDraft((d) => (d ? withManifest({ ...d, html }, m, isNew) : d))
     setPreviewTick((t) => t + 1)
+    if (checked) { chkSeq.current++; setChk({ html, state: 'done', result: checked }) }
+    else void runCheck(html)
   }
 
   // A build that finishes while the editor follows it lands in the draft.
   const { build, error: buildError, follow } = useAppBuild(agentRef, buildId, (b) => {
-    if (b.html) void takeHtml(b.html, b.manifest)
+    if (b.html) void takeHtml(b.html, b.manifest, b.check)
   })
   const building = build?.status === 'running'
 
@@ -233,7 +272,7 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
     setBuildId(id)
     try {
       const { build: b } = await appBuild(agentRef, id)
-      if (b.status !== 'running' && b.html) await takeHtml(b.html, b.manifest)
+      if (b.status !== 'running' && b.html) await takeHtml(b.html, b.manifest, b.check)
     } catch { /* the panel says why */ }
   }
 
@@ -253,6 +292,9 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
 
   const save = async () => {
     if (!draft) return
+    const found = chk?.state === 'done' && chk.html === draft.html ? chk.result : undefined
+    if (found && !found.ok && !window.confirm(
+      `The app check found ${found.errors.length} fault${found.errors.length === 1 ? '' : 's'}: people may not be able to use the app as it is. Save anyway?`)) return
     setBusy('save')
     setError('')
     try {
@@ -322,9 +364,12 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
                 {!buildId && <EarlierBuilds agentRef={agentRef} onPick={(id) => void pickBuild(id)} />}
               </div>
             )}
-            {source === 'html' && <HtmlSource html={draft.html} onHtml={(h) => void takeHtml(h)} />}
+            {source === 'html' && <HtmlSource html={draft.html} editorKey={`app-html:${appId || 'new'}`}
+              onHtml={(h) => void takeHtml(h)} />}
             {source === 'file' && <FileSource agentRef={agentRef} onPick={(h, m) => void takeHtml(h, m)} />}
           </section>
+
+          <AppCheckCard chk={chk} canRun={!!draft.html.trim()} onRun={() => void runCheck(draft.html)} />
 
           <section className="grid gap-4 sm:grid-cols-[5rem_minmax(0,1fr)]">
             <Field label="Icon">
@@ -390,16 +435,56 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
   )
 }
 
-function HtmlSource({ html, onHtml }: { html: string; onHtml: (html: string) => void }) {
+function AppCheckCard({ chk, canRun, onRun }: { chk: AppCheck | null; canRun: boolean; onRun: () => void }) {
+  const running = chk?.state === 'running'
+  return (
+    <section className="space-y-2 rounded-2xl border border-zinc-800 bg-zinc-950/60 p-4 text-xs" data-testid="app-check">
+      <div className="flex items-center gap-2">
+        <ListChecks className="h-4 w-4 shrink-0 text-zinc-500" />
+        <span className="flex-1 text-sm font-medium text-zinc-200">App check</span>
+        <Button variant="ghost" busy={running} disabled={!canRun || running} onClick={onRun}>
+          {chk ? 'Check again' : 'Check the app'}
+        </Button>
+      </div>
+      {!chk ? (
+        <p className="leading-relaxed text-zinc-500">
+          {canRun ? 'Checks the file (its fields, nothing the app’s frame blocks), then opens the app in a browser at phone size: empty, with records, and saving one.'
+            : 'Runs when the app’s HTML comes in.'}
+        </p>
+      ) : chk.state === 'running' ? (
+        <p className="flex items-center gap-2 text-zinc-500">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" /> Checking the file, then the app in a browser at phone size…
+        </p>
+      ) : chk.state === 'failed' || !chk.result ? (
+        <p className="text-red-600 dark:text-red-300">{chk.error || 'The check couldn’t run'}</p>
+      ) : (
+        <div className="space-y-1.5">
+          <CheckFindings check={chk.result} passed=". Try it in the preview, then save." />
+          {!chk.result.ok && (
+            <p className="text-zinc-500">Fix it in the HTML (Open in editor), or describe the fix under Describe it and press Change it.</p>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function HtmlSource({ html, editorKey, onHtml }: { html: string; editorKey: string; onHtml: (html: string) => void }) {
   const [text, setText] = useState(html)
+  const [editing, setEditing] = useState(false)
   const file = useRef<HTMLInputElement | null>(null)
   useEffect(() => { setText(html) }, [html])
   return (
     <div className="space-y-2">
+      {editing && (
+        <HtmlEditorDialog html={text} storageKey={editorKey} onClose={() => setEditing(false)}
+          onApply={(t) => { setEditing(false); setText(t); if (t !== html) onHtml(t) }} />
+      )}
       <textarea value={text} onChange={(e) => setText(e.target.value)} onBlur={() => { if (text !== html) onHtml(text) }}
         rows={14} spellCheck={false} placeholder="<!doctype html>…"
         className={`${inputCls} resize-y font-mono text-xs leading-relaxed`} aria-label="The app's HTML" />
       <div className="flex items-center gap-2">
+        <Button icon={Code2} onClick={() => setEditing(true)}>Open in editor</Button>
         <Button icon={Upload} onClick={() => file.current?.click()}>Upload .html</Button>
         <input ref={file} type="file" accept=".html,.htm,text/html" className="hidden"
           onChange={async (e) => {
@@ -408,6 +493,68 @@ function HtmlSource({ html, onHtml }: { html: string; onHtml: (html: string) => 
             if (f) { const t = await f.text(); setText(t); onHtml(t) }
           }} />
         <span className="text-xs text-zinc-500">One self-contained file, 1 MB at most.</span>
+      </div>
+    </div>
+  )
+}
+
+/** The app's HTML in the code editor (syntax colours, line numbers, ⌘F),
+ *  full screen. Apply (⌘S) hands it back; closing with changes asks first. */
+function HtmlEditorDialog({ html, storageKey, onApply, onClose }: {
+  html: string
+  storageKey: string
+  onApply: (html: string) => void
+  onClose: () => void
+}) {
+  const [draft, setDraft] = useState(html)
+  const latest = useRef({ draft, html, onApply, onClose })
+  latest.current = { draft, html, onApply, onClose }
+  const dirty = draft !== html
+  const leave = useCallback(() => {
+    const l = latest.current
+    if (l.draft === l.html || window.confirm('Close the editor without applying your changes?')) l.onClose()
+  }, [])
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        latest.current.onApply(latest.current.draft)
+      } else if (e.key === 'Escape' && !(e.target instanceof HTMLInputElement)) {
+        // The editor's find box closes itself on Escape; anywhere else closes the editor.
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        leave()
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => { window.removeEventListener('keydown', onKey, true); document.body.style.overflow = prev }
+  }, [leave])
+  const lines = useMemo(() => draft.split('\n').length, [draft])
+  const kb = new Blob([draft]).size / 1024
+  return (
+    <div data-share-layer="" className="fixed inset-0 z-[80] flex flex-col bg-zinc-950" role="dialog" aria-modal="true" aria-label="The app’s HTML">
+      <div className="flex shrink-0 items-center gap-3 border-b border-zinc-800 px-4 py-2.5">
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 text-violet-600 dark:text-violet-400">
+          <Code2 className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="truncate text-[15px] font-semibold text-zinc-100">The app’s HTML</h3>
+          <p className="truncate text-xs text-zinc-500">
+            {lines.toLocaleString()} lines · {kb < 1000 ? `${kb.toFixed(1)} KB` : `${(kb / 1024).toFixed(2)} MB`}
+            {dirty ? ' · not applied yet' : ''} · ⌘F finds, ⌘S applies
+          </p>
+        </div>
+        <Button onClick={leave}>Cancel</Button>
+        <Button variant="primary" disabled={!dirty} onClick={() => onApply(draft)}>Apply</Button>
+        <button type="button" onClick={leave} aria-label="Close" title="Close"
+          className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      <div className="min-h-0 flex-1">
+        <CodeEditor value={draft} onChange={setDraft} extension=".html" storageKey={storageKey} />
       </div>
     </div>
   )

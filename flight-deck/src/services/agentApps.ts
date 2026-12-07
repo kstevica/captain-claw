@@ -99,6 +99,10 @@ export const deleteAgentApp = (id: string) => call<{ ok: boolean; table: string 
 
 export const readManifest = (html: string) => call<{ manifest: Manifest }>('/manifest', json('POST', { html }))
 
+/** The app check (app_check.py) on HTML the owner brought: the file, then the
+ *  app in a browser at phone size when the deck has one. */
+export const checkAppHtml = (ref: string, html: string) => call<BuildCheck>('/check', json('POST', { ref, html }))
+
 export const generateApp = (ref: string, description: string, html = '') =>
   call<{ html: string; manifest: Manifest }>('/generate', json('POST', { ref, description, html }))
 
@@ -151,6 +155,20 @@ export async function downloadEntries(id: string, name: string): Promise<void> {
   setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
 }
 
+/** The skill for the owner's own coding agent (app_skill.py): a captain-app/ folder, zipped. */
+export async function downloadSkill(ref: string): Promise<void> {
+  const r = await fdFetch(`${BASE}/skill${q(ref)}`)
+  if (!r.ok) throw new Error(`Couldn’t download (${r.status})`)
+  const blob = await r.blob()
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = 'captain-app-skill.zip'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
+}
+
 // A member of a shared agent.
 
 export const memberApps = (ref: string) => call<{ apps: MemberApp[] }>(`/use${q(ref)}`)
@@ -168,3 +186,43 @@ export const memberUpdate = (id: string, rid: number, values: unknown) =>
 
 export const memberDelete = (id: string, rid: number) =>
   call<{ ok: boolean }>(`/use/${id}/records/${rid}/delete`, { method: 'POST' })
+
+// The owner, using their own apps like anyone else: their own records only
+// (/fd/agent-apps/live + /{id}/open|records).
+
+export const ownerApps = (ref: string) => call<{ apps: MemberApp[] }>(`/live${q(ref)}`)
+
+export const ownerOpen = (id: string) => call<OpenedApp>(`/${id}/open`, { method: 'POST' })
+
+export const ownerRecords = (id: string, limit: number, offset: number, order: string) =>
+  call<{ rows: AppRecord[]; total: number }>(`/${id}/records?limit=${limit}&offset=${offset}&order=${order}`)
+
+export const ownerAdd = (id: string, rows: unknown[]) =>
+  call<{ rows: AppRecord[] }>(`/${id}/records`, json('POST', { rows }))
+
+export const ownerUpdate = (id: string, rid: number, values: unknown) =>
+  call<{ row: AppRecord }>(`/${id}/records/${rid}`, json('POST', { values }))
+
+export const ownerDelete = (id: string, rid: number) =>
+  call<{ ok: boolean }>(`/${id}/records/${rid}/delete`, { method: 'POST' })
+
+/** Who uses the apps: a member of a shared agent, or its owner. */
+export interface AppsUse {
+  kind: 'member' | 'owner'
+  list: (ref: string) => Promise<{ apps: MemberApp[] }>
+  open: (id: string) => Promise<OpenedApp>
+  records: (id: string, limit: number, offset: number, order: string) => Promise<{ rows: AppRecord[]; total: number }>
+  add: (id: string, rows: unknown[]) => Promise<{ rows: AppRecord[] }>
+  update: (id: string, rid: number, values: unknown) => Promise<{ row: AppRecord }>
+  remove: (id: string, rid: number) => Promise<{ ok: boolean }>
+}
+
+export const MEMBER_USE: AppsUse = {
+  kind: 'member', list: memberApps, open: memberOpen, records: memberRecords,
+  add: memberAdd, update: memberUpdate, remove: memberDelete,
+}
+
+export const OWNER_USE: AppsUse = {
+  kind: 'owner', list: ownerApps, open: ownerOpen, records: ownerRecords,
+  add: ownerAdd, update: ownerUpdate, remove: ownerDelete,
+}

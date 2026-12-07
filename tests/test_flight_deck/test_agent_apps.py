@@ -69,9 +69,15 @@ class FakeAgent:
         self.owner_calls: list[tuple] = []
         self.member_calls: list[tuple] = []
         self.rows: list[dict] = []
+        self.owner_params: list[dict | None] = []
+        self.own: list[dict] = []          # the owner's own records (/api/datastore/app/...)
 
     async def owner_call(self, rec, method, path, *, json_body=None, params=None, timeout=0.0):
         self.owner_calls.append((method, path, json_body))
+        self.owner_params.append(params)
+        mine = re.fullmatch(r"/api/datastore/app/([a-z0-9_]+)/rows(/update|/delete)?", path)
+        if mine:
+            return self.own_rows(method, mine.group(2) or "", json_body)
         if method == "POST" and path == "/api/datastore/tables":
             self.tables[json_body["name"]] = list(json_body["columns"])
             return httpx.Response(200, json={"ok": True})
@@ -93,6 +99,26 @@ class FakeAgent:
             return httpx.Response(200, json={"name": name, "open_rows": True})
         cols = ["_id", "activity", "minutes", "saved_at", "_created_by", "_created_by_name"]
         return httpx.Response(200, json={"columns": cols, "rows": self.rows, "total": len(self.rows)})
+
+    def own_rows(self, method, tail, body):
+        if self.outdated:
+            return httpx.Response(404, text="Not Found")
+        if method == "GET":
+            return httpx.Response(200, json={"columns": [], "rows": self.own[::-1], "total": len(self.own)})
+        if tail == "/update":
+            row = next((r for r in self.own if r["_id"] == body["id"]), None)
+            if row is None:
+                return httpx.Response(404, json={"error": "No such record"})
+            row.update(body["values"])
+            return httpx.Response(200, json={"row": row})
+        if tail == "/delete":
+            self.own = [r for r in self.own if r["_id"] != body["id"]]
+            return httpx.Response(200, json={"ok": True})
+        if any("nope" in r for r in body["rows"]):
+            return httpx.Response(400, json={"error": "Unknown field: nope"})
+        added = [{"_id": len(self.own) + i + 1, **r} for i, r in enumerate(body["rows"])]
+        self.own += added
+        return httpx.Response(200, json={"rows": added})
 
     async def call_agent(self, db, user, rec, method, path, *, lane="A", params=None, json_body=None,
                          files=None, timeout=0.0):
@@ -441,6 +467,150 @@ class TestMembers:
             await c.delete(f"/fd/agent-apps/{app['id']}", headers=_hdr(OWNER))
             r = await c.get(good)
             assert r.status_code == 404
+
+
+# ── The app check on HTML the owner brought ─────────────────────────────
+
+
+class TestCheck:
+    async def test_the_owner_checks_html_they_brought(self, deck, agent, monkeypatch):
+        from captain_claw.flight_deck import app_check
+
+        seen = []
+
+        async def browser(html, manifest, report):
+            seen.append(manifest.get("table"))
+            report.notes.append("browser ran")
+
+        monkeypatch.setattr(app_check, "check_in_browser", browser)
+        async with _client() as c:
+            r = await c.post("/fd/agent-apps/check", json={"ref": REF, "html": HTML}, headers=_hdr(OWNER))
+            out = r.json()
+            assert r.status_code == 200 and out["ok"] is False
+            assert any("captain.list()" in e for e in out["errors"]), out
+            assert out["notes"] == ["browser ran"] and seen == ["app_workouts"]
+            good = HTML.replace("<h1>Log</h1>", "<h1>Log</h1><script>captain.list()</script>")
+            r = await c.post("/fd/agent-apps/check", json={"ref": REF, "html": good}, headers=_hdr(OWNER))
+            assert r.json()["ok"] is True
+            r = await c.post("/fd/agent-apps/check", json={"ref": REF, "html": "  "}, headers=_hdr(OWNER))
+            assert r.status_code == 400
+            for who in (MEMBER, OTHER):
+                r = await c.post("/fd/agent-apps/check", json={"ref": REF, "html": HTML}, headers=_hdr(who))
+                assert r.status_code == 404, who
+            assert agent.owner_calls == []          # nothing reaches the agent
+
+    async def test_a_slow_browser_check_stops_and_the_file_check_stays(self, deck, agent, monkeypatch):
+        import asyncio
+
+        from captain_claw.flight_deck import app_check
+
+        async def slow(html, manifest, report):
+            await asyncio.sleep(5)
+
+        monkeypatch.setattr(app_check, "check_in_browser", slow)
+        monkeypatch.setattr(routes, "CHECK_TIMEOUT_S", 0.05)
+        async with _client() as c:
+            r = await c.post("/fd/agent-apps/check", json={"ref": REF, "html": HTML}, headers=_hdr(OWNER))
+            out = r.json()
+            assert any("captain.list()" in e for e in out["errors"])
+            assert any("took too long" in n for n in out["notes"])
+
+
+# ── The owner, using their own apps ─────────────────────────────────────
+
+
+class TestOwnerUse:
+    async def test_the_owner_uses_an_app_with_their_own_records(self, deck, agent):
+        async with _client() as c:
+            app = (await _make(c))["app"]
+            r = await c.get("/fd/shared-agents", headers=_hdr(OWNER))
+            assert r.json()["my_apps"] == {REF: 1}
+            r = await c.get("/fd/agent-apps/live", params={"ref": REF}, headers=_hdr(OWNER))
+            assert r.json() == {"apps": [{"id": app["id"], "name": "Workout log", "icon": "",
+                                          "description": "", "chat": True, "version": 1}]}
+            r = await c.post(f"/fd/agent-apps/{app['id']}/open", headers=_hdr(OWNER))
+            opened = r.json()
+            assert opened["app"]["name"] == "Workout log" and opened["fields"][-1] == apps.STAMP_COLUMN
+            r = await c.get(opened["url"])
+            assert r.status_code == 200 and "<h1>Log</h1>" in r.text
+
+            agent.owner_calls.clear()
+            agent.owner_params.clear()
+            base = f"/fd/agent-apps/{app['id']}/records"
+            r = await c.post(base, json={"rows": [{"activity": "run"}]}, headers=_hdr(OWNER))
+            assert r.json() == {"rows": [{"_id": 1, "activity": "run"}]}
+            r = await c.get(base, params={"order": "oldest", "limit": 9999}, headers=_hdr(OWNER))
+            assert r.json() == {"rows": [{"_id": 1, "activity": "run"}], "total": 1}
+            r = await c.post(f"{base}/1", json={"values": {"minutes": 3}}, headers=_hdr(OWNER))
+            assert r.json() == {"row": {"_id": 1, "activity": "run", "minutes": 3}}
+            r = await c.post(f"{base}/1/delete", headers=_hdr(OWNER))
+            assert r.json() == {"ok": True}
+            # The agent's owner routes, never a member's (no assertion: the owner's token).
+            path = "/api/datastore/app/app_workout_log/rows"
+            assert [(m, p) for m, p, _b in agent.owner_calls] == [
+                ("POST", path), ("GET", path), ("POST", path + "/update"), ("POST", path + "/delete")]
+            assert agent.owner_params[1] == {"limit": routes.RECORDS_LIMIT_MAX, "offset": 0, "order_dir": "asc"}
+            assert agent.member_calls == []
+
+    async def test_only_the_owner_and_only_a_live_app(self, deck, agent):
+        async with _client() as c:
+            app = (await _make(c))["app"]
+            await _share(c)
+            base = f"/fd/agent-apps/{app['id']}"
+            for who in (MEMBER, OTHER):
+                r = await c.get("/fd/agent-apps/live", params={"ref": REF}, headers=_hdr(who))
+                assert r.status_code == 404, who
+                r = await c.post(f"{base}/open", headers=_hdr(who))
+                assert r.status_code == 404, who
+                r = await c.post(f"{base}/records", json={"rows": [{"activity": "a"}]}, headers=_hdr(who))
+                assert r.status_code == 404, who
+                r = await c.get("/fd/shared-agents", headers=_hdr(who))
+                assert r.json()["my_apps"] == {}, who
+            await c.put(base, json={"enabled": False}, headers=_hdr(OWNER))
+            r = await c.get("/fd/agent-apps/live", params={"ref": REF}, headers=_hdr(OWNER))
+            assert r.json() == {"apps": []}
+            r = await c.post(f"{base}/open", headers=_hdr(OWNER))
+            assert r.status_code == 404
+            r = await c.get(f"{base}/records", headers=_hdr(OWNER))
+            assert r.status_code == 404
+            r = await c.get("/fd/shared-agents", headers=_hdr(OWNER))
+            assert r.json()["my_apps"] == {}
+            assert agent.own == [] and agent.member_calls == []
+
+    async def test_the_agents_refusals_and_an_outdated_agent(self, deck, agent):
+        async with _client() as c:
+            app = (await _make(c))["app"]
+            base = f"/fd/agent-apps/{app['id']}/records"
+            r = await c.post(base, json={"rows": [{"nope": 1}]}, headers=_hdr(OWNER))
+            assert r.status_code == 400 and r.json()["detail"] == "Unknown field: nope"
+            r = await c.post(f"{base}/9", json={"values": {"minutes": 1}}, headers=_hdr(OWNER))
+            assert r.status_code == 404 and r.json()["detail"] == "No such record"
+            r = await c.post(base, json={"rows": []}, headers=_hdr(OWNER))
+            assert r.status_code == 400
+            agent.outdated = True
+            r = await c.get(base, headers=_hdr(OWNER))
+            assert r.status_code == 409 and r.json()["detail"] == apps.AGENT_OUTDATED
+
+    async def test_the_skill_for_coding_agents(self, deck, agent):
+        import io
+        import zipfile
+
+        async with _client() as c:
+            await _make(c)
+            r = await c.get("/fd/agent-apps/skill", params={"ref": REF}, headers=_hdr(OWNER))
+            assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
+            assert "captain-app-skill.zip" in r.headers["content-disposition"]
+            z = zipfile.ZipFile(io.BytesIO(r.content))
+            assert sorted(z.namelist()) == sorted([
+                "captain-app/SKILL.md", "captain-app/check_app.py", "captain-app/harness.html",
+                "captain-app/example/index.html", "captain-app/apps/app_workout_log.html"])
+            skill = z.read("captain-app/SKILL.md").decode()
+            assert skill.startswith("---\nname: captain-app\ndescription: ")
+            assert apps.GUIDE in skill and "**Workout log**" in skill and "table `app_workout_log`" in skill
+            assert z.read("captain-app/apps/app_workout_log.html").decode() == HTML
+            for who in (MEMBER, OTHER):
+                r = await c.get("/fd/agent-apps/skill", params={"ref": REF}, headers=_hdr(who))
+                assert r.status_code == 404, who
 
 
 # ── A public page's visitors ─────────────────────────────────────────────

@@ -172,6 +172,9 @@ async def list_shared_agents(user: dict = Depends(get_current_user)):
         })
     return {"enabled": True, "host_warning": sharing.HOST_TRUST_WARNING, "agents": agents,
             "mine": await _mine(db, uid),
+            # The caller's own agents with switched-on apps (agent_ref → n), for
+            # the owner's ⋯ → Apps: they use their apps like anyone else.
+            "my_apps": await _my_apps(db, uid),
             # PR B: this deck serves /fd/context-packs* (absent = an older FD).
             "context_packs": True,
             # PR C: this deck serves /fd/shared-agents/files* and
@@ -183,6 +186,14 @@ async def list_shared_agents(user: dict = Depends(get_current_user)):
             # Public agents (FD_PUBLIC_AGENTS): the Share dialog's Public side
             # and the console page; only an admin may publish.
             "public_agents": _public_agents_on()}
+
+
+async def _my_apps(db, uid: str) -> dict[str, int]:
+    try:
+        return await db.count_live_agent_apps(uid)
+    except Exception as exc:
+        log.warning("Could not count the caller's apps", error=type(exc).__name__)
+        return {}
 
 
 async def _member_apps(db, rec) -> int:

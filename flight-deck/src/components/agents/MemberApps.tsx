@@ -3,13 +3,13 @@
 // the agent through Flight Deck's member routes (/fd/agent-apps/use): I see
 // only my own records, the owner sees everyone's. An app that may write in the
 // chat sends its message into my chat with the agent, as mine.
+//
+// The owner opens the same list for their own agent (use = OWNER_USE): their
+// own records, through Flight Deck's owner routes.
 
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, LayoutGrid, Loader2 } from 'lucide-react'
-import {
-  memberAdd, memberApps, memberDelete, memberOpen, memberRecords, memberUpdate,
-  type MemberApp, type OpenedApp,
-} from '../../services/agentApps'
+import { MEMBER_USE, type AppsUse, type MemberApp, type OpenedApp } from '../../services/agentApps'
 import { FRAME_SANDBOX, attachBridge, frameSrc, newNonce } from '../../utils/appBridge'
 import { useAuthStore } from '../../stores/authStore'
 
@@ -21,11 +21,13 @@ function AppIcon({ icon }: { icon: string }) {
   )
 }
 
-export function MemberApps({ agentRef, ownerName, onSend }: {
+export function MemberApps({ agentRef, ownerName, onSend, use = MEMBER_USE }: {
   agentRef: string
   ownerName: string
   /** Put the app's message in my chat with the agent (and close the apps). */
   onSend: (text: string, appName: string) => void
+  /** A member's routes (default), or the owner's for their own agent. */
+  use?: AppsUse
 }) {
   const [apps, setApps] = useState<MemberApp[] | null>(null)
   const [error, setError] = useState('')
@@ -33,14 +35,14 @@ export function MemberApps({ agentRef, ownerName, onSend }: {
   const [run, setRun] = useState<(OpenedApp & { nonce: string }) | null>(null)
 
   useEffect(() => {
-    memberApps(agentRef).then((r) => setApps(r.apps), (e) => setError(e instanceof Error ? e.message : 'Couldn’t load the apps'))
-  }, [agentRef])
+    use.list(agentRef).then((r) => setApps(r.apps), (e) => setError(e instanceof Error ? e.message : 'Couldn’t load the apps'))
+  }, [agentRef, use])
 
   const open = async (app: MemberApp) => {
     setOpening(app.id)
     setError('')
     try {
-      setRun({ ...(await memberOpen(app.id)), nonce: newNonce() })
+      setRun({ ...(await use.open(app.id)), nonce: newNonce() })
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Couldn’t open the app')
     } finally {
@@ -48,13 +50,16 @@ export function MemberApps({ agentRef, ownerName, onSend }: {
     }
   }
 
-  if (run) return <MemberAppRunner run={run} onBack={() => setRun(null)} onSend={onSend} />
+  if (run) return <MemberAppRunner run={run} use={use} onBack={() => setRun(null)} onSend={onSend} />
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-4">
       <p className="mb-3 text-xs leading-relaxed text-zinc-500">
-        Apps {ownerName || 'its owner'} made for the people this agent is shared with. What you save in one is yours:
-        you and {ownerName || 'its owner'} can see it, and the agent when you ask it.
+        {use.kind === 'owner'
+          ? <>Your apps on this agent, to use yourself. What you save is kept as yours (“You” in each app’s Entries),
+            apart from what the people who use the agent save; the agent sees it when you ask it.</>
+          : <>Apps {ownerName || 'its owner'} made for the people this agent is shared with. What you save in one is yours:
+            you and {ownerName || 'its owner'} can see it, and the agent when you ask it.</>}
       </p>
       {error && <div className="mb-3 rounded-xl border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs text-red-600 dark:text-red-300">{error}</div>}
       {!apps ? (
@@ -82,8 +87,9 @@ export function MemberApps({ agentRef, ownerName, onSend }: {
   )
 }
 
-function MemberAppRunner({ run, onBack, onSend }: {
+function MemberAppRunner({ run, use, onBack, onSend }: {
   run: OpenedApp & { nonce: string }
+  use: AppsUse
   onBack: () => void
   onSend: (text: string, appName: string) => void
 }) {
@@ -96,11 +102,11 @@ function MemberAppRunner({ run, onBack, onSend }: {
     const id = run.app.id
     const me = useAuthStore.getState().user
     return attachBridge(frame.current, run.nonce, {
-      me: async () => ({ name: me?.display_name || me?.email || 'Me', kind: 'member' }),
-      list: async ({ limit = 100, offset = 0, order = 'newest' }) => memberRecords(id, limit, offset, order),
-      save: async (rows) => (await memberAdd(id, rows)).rows,
-      update: async (rid, values) => (await memberUpdate(id, rid, values)).row,
-      remove: async (rid) => (await memberDelete(id, rid)).ok,
+      me: async () => ({ name: me?.display_name || me?.email || 'Me', kind: use.kind }),
+      list: async ({ limit = 100, offset = 0, order = 'newest' }) => use.records(id, limit, offset, order),
+      save: async (rows) => (await use.add(id, rows)).rows,
+      update: async (rid, values) => (await use.update(id, rid, values)).row,
+      remove: async (rid) => (await use.remove(id, rid)).ok,
       send: async (text) => {
         if (!run.app.chat) throw new Error('This app can’t write in the chat')
         latest.current.onSend(text, run.app.name)
@@ -108,7 +114,7 @@ function MemberAppRunner({ run, onBack, onSend }: {
       },
       close: () => latest.current.onBack(),
     })
-  }, [run])
+  }, [run, use])
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">

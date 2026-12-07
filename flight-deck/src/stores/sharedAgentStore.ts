@@ -17,6 +17,8 @@ interface SharedAgentState {
   /** My own agents that have members (agent_ref → counts), for the owner's
    *  "shared · N" badge. Empty when Flight Deck doesn't say. */
   mine: Record<string, MineCounts>
+  /** My own agents with switched-on apps (agent_ref → n), for ⋯ → Apps. */
+  myApps: Record<string, number>
   /** Flight Deck offers context packs ("Shared context"). False on an older
    *  deck or with sharing off — every pack affordance hides. */
   contextPacks: boolean
@@ -47,6 +49,7 @@ export const useSharedAgentStore = create<SharedAgentState>((set, get) => ({
   hostWarning: '',
   agents: [],
   mine: {},
+  myApps: {},
   contextPacks: false,
   memberWorkspace: false,
   sharedUsage: false,
@@ -64,11 +67,14 @@ export const useSharedAgentStore = create<SharedAgentState>((set, get) => ({
       // when nothing changed, so they don't re-render for nothing.
       const same = JSON.stringify(cur.agents) === JSON.stringify(agents)
       const sameMine = JSON.stringify(cur.mine) === JSON.stringify(mine)
+      const myApps = enabled && r.my_apps && typeof r.my_apps === 'object' ? r.my_apps : {}
+      const sameApps = JSON.stringify(cur.myApps) === JSON.stringify(myApps)
       set({
         enabled,
         hostWarning: enabled ? String(r.host_warning || '') : '',
         agents: same ? cur.agents : agents,
         mine: sameMine ? cur.mine : mine,
+        myApps: sameApps ? cur.myApps : myApps,
         contextPacks: enabled && r.context_packs === true,
         memberWorkspace: enabled && r.member_workspace === true,
         sharedUsage: enabled && r.shared_usage === true,
