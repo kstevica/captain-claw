@@ -34,6 +34,7 @@ from captain_claw.speaker import (
     FILES_UNAVAILABLE_MESSAGE,
     PATH_REFUSED_PREFIX,
     SPEAKER_NON_PATH_PARAMS,
+    SPEAKER_BROWSER_TOOLS,
     SPEAKER_PATH_MAP,
     SPEAKER_TOOL_ALLOWLIST_MAX,
     UNKNOWN_PRINCIPAL,
@@ -242,7 +243,8 @@ def _schema_props(schema, prefix=""):
 
 
 def test_every_allowlisted_tool_has_a_path_map_entry():
-    assert set(SPEAKER_PATH_MAP) == set(SPEAKER_TOOL_ALLOWLIST_MAX)
+    # The visitor-only browser tool sits outside the member allowlist.
+    assert set(SPEAKER_PATH_MAP) == set(SPEAKER_TOOL_ALLOWLIST_MAX) | SPEAKER_BROWSER_TOOLS
 
 
 def test_every_path_like_schema_property_is_covered():

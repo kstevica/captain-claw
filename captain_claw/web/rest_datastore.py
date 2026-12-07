@@ -57,6 +57,7 @@ async def list_tables(server: WebServer, request: web.Request) -> web.Response:
                 "created_at": t.created_at,
                 "updated_at": t.updated_at,
                 "created_by": creator_dict(t.created_by, t.created_by_name),
+                "open_rows": t.open_rows,
             }
             for t in tables
         ],
@@ -79,9 +80,29 @@ async def describe_table(server: WebServer, request: web.Request) -> web.Respons
             "created_at": info.created_at,
             "updated_at": info.updated_at,
             "created_by": creator_dict(info.created_by, info.created_by_name),
+            "open_rows": info.open_rows,
         },
         dumps=_JSON_DUMPS,
     )
+
+
+async def set_open_rows(server: WebServer, request: web.Request) -> web.Response:
+    """POST /api/datastore/tables/{name}/open — ``{"open": bool}``: let members
+    (a shared agent's, a public page's visitors) add rows to this owner's table
+    and change their own (an app's table), or stop it. Never on a member's call."""
+    name = request.match_info.get("name", "")
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "Invalid JSON body"}, status=400)
+    if not isinstance(body, dict) or not isinstance(body.get("open"), bool):
+        return web.json_response({"error": "open (true or false) is required"}, status=400)
+    mgr = _resolve_manager(request)
+    try:
+        info = await mgr.set_open_rows(name, body["open"])
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    return web.json_response({"name": info.name, "open_rows": info.open_rows}, dumps=_JSON_DUMPS)
 
 
 async def create_table(server: WebServer, request: web.Request) -> web.Response:

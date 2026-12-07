@@ -18,7 +18,10 @@ their VIEW of the store, and every read and write goes through it:
 * within those, rows the owner added (``_created_by = ''``) and their own —
   anyone else's rows are invisible, in listings and counts too;
 * the owner's tables are read-only for them; in their own tables they change
-  only their own rows (owner rows there stay read-only).
+  only their own rows (owner rows there stay read-only) — except an owner's
+  table opened for members' rows (``open_rows``, an app's table: Flight Deck's
+  agent apps): there a member adds rows and changes or deletes their own,
+  and never the table itself.
 
 A member's table has a member-facing ``label`` (``_ds_tables.label``) and an
 internal name (``_ds_tables.name``, the physical ``ds_<name>``): the label
@@ -349,6 +352,9 @@ class TableInfo:
     # The owner's listing of a member's table: the member's name for it when
     # it differs from ``name`` (a member sees ``name`` = their label).
     label: str = ""
+    # An owner's table members may add rows to and change their own in (an
+    # app's table); always False for a member's own table.
+    open_rows: bool = False
 
 
 # ── DatastoreManager ─────────────────────────────────────────────────
@@ -412,7 +418,8 @@ class DatastoreManager:
                 updated_at       TEXT NOT NULL,
                 created_by       TEXT NOT NULL DEFAULT '',
                 created_by_name  TEXT NOT NULL DEFAULT '',
-                label            TEXT
+                label            TEXT,
+                open_rows        INTEGER NOT NULL DEFAULT 0
             )
         """)
         await db.execute("""
@@ -448,6 +455,10 @@ class DatastoreManager:
         # name as its label.
         if "label" not in meta_cols:
             await db.execute("ALTER TABLE _ds_tables ADD COLUMN label TEXT")
+        # An owner's table members may add rows to (an app's table).
+        if "open_rows" not in meta_cols:
+            await db.execute(
+                "ALTER TABLE _ds_tables ADD COLUMN open_rows INTEGER NOT NULL DEFAULT 0")
         await db.execute(
             "UPDATE _ds_tables SET label = name WHERE created_by != '' AND label IS NULL")
         async with db.execute("SELECT name FROM _ds_tables") as cur:
@@ -679,11 +690,12 @@ class DatastoreManager:
 
     async def require_writable(self, table_name: str) -> None:
         """Raise unless the running call may change rows of *table_name*: a
-        member only in a table they created (``Table not found`` for one they
-        can't see, :data:`DS_READ_ONLY` for the owner's)."""
+        member only in a table they created or an owner's table open for
+        members' rows (``Table not found`` for one they can't see,
+        :data:`DS_READ_ONLY` for the owner's other tables)."""
         actor = current_actor()
         safe, _internal = await self._resolve_table(table_name, actor)
-        await self._require_table_owner(safe, actor)
+        await self._require_row_writer(safe, actor)
 
     async def _table_columns(self, safe_name: str) -> list[ColumnDef]:
         assert self._db is not None
@@ -723,6 +735,30 @@ class DatastoreManager:
         if actor.kind != "member":
             return
         if await self._table_creator(safe) != actor.user_id:
+            raise MemberDeniedError(DS_READ_ONLY)
+
+    async def _table_open(self, safe: str) -> bool:
+        """An owner's table opened for members' rows (an app's table)."""
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT created_by, open_rows FROM _ds_tables WHERE name = ?", (safe,)
+        ) as cur:
+            row = await cur.fetchone()
+        return bool(row) and not str(row[0] or "") and bool(row[1])
+
+    async def _require_row_writer(self, safe: str, actor: DatastoreActor) -> None:
+        """A member adds and changes rows in tables they created, and in an
+        owner's table opened for members' rows; their changes there still
+        reach only their own rows (:meth:`_scope_where`, J3). The table itself
+        (columns, name, dropping it) stays :meth:`_require_table_owner`'s."""
+        if actor.kind != "member":
+            return
+        if await self._table_creator(safe) == actor.user_id:
+            return
+        # Never one with a UNIQUE key: another member's row (unseen) could
+        # clash with theirs, and the clash would tell them it's there.
+        if (not await self._table_open(safe)
+                or await self._unique_columns_safe(self._internal_name(safe))):
             raise MemberDeniedError(DS_READ_ONLY)
 
     def _scope_where(
@@ -1056,6 +1092,10 @@ class DatastoreManager:
         await self._ensure_db()
         assert self._db is not None
         actor = current_actor()
+        async with self._db.execute(
+            "SELECT name FROM _ds_tables WHERE open_rows = 1 AND created_by = ''"
+        ) as cur:
+            open_names = {str(r[0]) for r in await cur.fetchall()}
         tables: list[TableInfo] = []
         for (name, shown, created_at, updated_at, created_by, created_by_name,
              label) in await self._visible_tables(actor):
@@ -1067,6 +1107,7 @@ class DatastoreManager:
                 created_by=created_by or "", created_by_name=created_by_name or "",
                 unique=await self._unique_columns_safe(internal),
                 label=(label or "") if actor.kind != "member" and label != name else "",
+                open_rows=name in open_names,
             ))
         return tables
 
@@ -1077,12 +1118,13 @@ class DatastoreManager:
         row_count = await self._visible_count(internal, actor)
         assert self._db is not None
         async with self._db.execute(
-            "SELECT created_at, updated_at, created_by, created_by_name, label "
+            "SELECT created_at, updated_at, created_by, created_by_name, label, open_rows "
             "FROM _ds_tables WHERE name = ?", (safe,)
         ) as cur:
             meta = await cur.fetchone()
         label = str(meta[4] or "") if meta else ""
         return TableInfo(
+            open_rows=bool(meta and not meta[2] and meta[5]),
             name=await self._shown(safe, actor), columns=columns, row_count=row_count,
             created_at=meta[0] if meta else "",
             updated_at=meta[1] if meta else "",
@@ -1293,6 +1335,53 @@ class DatastoreManager:
                 self._sys_ok.discard(internal)
             await self._db.commit()
         return len(names)
+
+    async def purge_member_rows(self, user_id: str) -> int:
+        """Delete every row member *user_id* added to a table they didn't
+        create (an owner's table open for members' rows: an app's). The
+        owner's call only. Returns how many rows went."""
+        if current_actor().kind != "owner":
+            raise MemberDeniedError(DS_MEMBER_UNAVAILABLE)
+        uid = str(user_id or "")
+        if not uid:
+            return 0
+        await self._ensure_db()
+        gone = 0
+        async with self._writing():
+            assert self._db is not None
+            async with self._db.execute(
+                    "SELECT name FROM _ds_tables WHERE created_by != ?", (uid,)) as cur:
+                names = [str(r[0]) for r in await cur.fetchall()]
+            for safe in names:
+                internal = self._internal_name(safe)
+                if not await self._sys_cols_present(internal):
+                    continue
+                cursor = await self._db.execute(
+                    f'DELETE FROM "{internal}" WHERE "_created_by" = ?', (uid,))
+                gone += max(0, cursor.rowcount or 0)
+            await self._db.commit()
+        return gone
+
+    async def set_open_rows(self, table_name: str, open_rows: bool) -> TableInfo:
+        """Open (or close) one of the owner's tables for members' rows: an
+        app's table, where each member adds rows and changes their own. The
+        owner's call only; never a member's table, nor one with a UNIQUE key."""
+        actor = current_actor()
+        if actor.kind != "owner":
+            raise MemberDeniedError(DS_READ_ONLY)
+        async with self._writing():
+            safe, internal = await self._resolve_table(table_name, actor)
+            assert self._db is not None
+            if await self._table_creator(safe):
+                raise ValueError("Only a table of the owner's can be opened for members' rows.")
+            if open_rows and await self._unique_columns_safe(internal):
+                raise ValueError(
+                    "A table with a unique key can't be opened for members' rows.")
+            await self._ensure_system_columns(internal, actor)
+            await self._db.execute(
+                "UPDATE _ds_tables SET open_rows = ? WHERE name = ?", (1 if open_rows else 0, safe))
+            await self._db.commit()
+        return await self.describe_table(safe)
 
     async def rename_table(self, old_name: str, new_name: str) -> TableInfo:
         """Rename a user table (both meta-data and the physical SQLite table)."""
@@ -2050,10 +2139,12 @@ class DatastoreManager:
 
     async def insert_rows(
         self, table_name: str, rows: list[dict[str, Any]],
+        *, ids: list[int] | None = None,
     ) -> int:
+        """Insert *rows*; ``ids``, when given, gets each new row's ``_id``."""
         actor = current_actor()
         async with self._writing():
-            return await self._insert_rows(actor, table_name, rows)
+            return await self._insert_rows(actor, table_name, rows, ids)
 
     @staticmethod
     def _row_limit_text(actor: DatastoreActor, current: int, adding: int, verb: str) -> str:
@@ -2078,10 +2169,11 @@ class DatastoreManager:
 
     async def _insert_rows(
         self, actor: DatastoreActor, table_name: str, rows: list[dict[str, Any]],
+        ids: list[int] | None = None,
     ) -> int:
         safe, internal = await self._resolve_table(table_name, actor)
         assert self._db is not None
-        await self._require_table_owner(safe, actor)
+        await self._require_row_writer(safe, actor)
         await self._check_table_protected(safe, await self._shown(safe, actor))
         cfg = get_config()
 
@@ -2125,10 +2217,12 @@ class DatastoreManager:
                 values += [actor.user_id, actor.name]
             placeholders = ", ".join("?" for _ in col_list)
             col_clause = ", ".join(f'"{c}"' for c in col_list)
-            await self._db.execute(
+            cursor = await self._db.execute(
                 f'INSERT INTO "{internal}" ({col_clause}) VALUES ({placeholders})',
                 values,
             )
+            if ids is not None:
+                ids.append(int(cursor.lastrowid or 0))
             inserted += 1
 
         if inserted:
@@ -2397,7 +2491,7 @@ class DatastoreManager:
     ) -> int:
         safe, internal = await self._resolve_table(table_name, actor)
         assert self._db is not None
-        await self._require_table_owner(safe, actor)
+        await self._require_row_writer(safe, actor)
         shown = await self._shown(safe, actor)
         await self._check_table_protected(safe, shown)
 
@@ -2475,7 +2569,7 @@ class DatastoreManager:
             raise MemberDeniedError(DS_EXPRESSION_MEMBER)
         safe, internal = await self._resolve_table(table_name, actor)
         assert self._db is not None
-        await self._require_table_owner(safe, actor)
+        await self._require_row_writer(safe, actor)
         shown = await self._shown(safe, actor)
         await self._check_table_protected(safe, shown)
         if actor.kind == "member":
@@ -2535,7 +2629,7 @@ class DatastoreManager:
     ) -> int:
         safe, internal = await self._resolve_table(table_name, actor)
         assert self._db is not None
-        await self._require_table_owner(safe, actor)
+        await self._require_row_writer(safe, actor)
         shown = await self._shown(safe, actor)
         await self._check_table_protected(safe, shown)
 

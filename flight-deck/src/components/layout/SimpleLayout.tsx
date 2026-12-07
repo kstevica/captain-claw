@@ -115,6 +115,8 @@ import { AgentFilesPanel } from '../agents/AgentFilesPanel'
 import { AgentDatastorePanel } from '../agents/AgentDatastorePanel'
 import { SharedFilesPanel } from '../agents/SharedFilesPanel'
 import { SharedDatastorePanel } from '../agents/SharedDatastorePanel'
+import { MemberApps } from '../agents/MemberApps'
+import { appLine } from '../../public/text'
 import { AgentConfigEditor } from '../agents/AgentConfigEditor'
 import { AgentSetupDialog } from './AgentSetupDialog'
 import { OnboardingDialog, type OnboardingTab } from './OnboardingDialog'
@@ -367,6 +369,8 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
   const [backupFor, setBackupFor] = useState<{ slug: string; name: string } | null>(null)
   // An agent of yours shared with people on this deck (⋯ → Share…), and what they gave it (⋯ → Shared context…).
   const [shareFor, setShareFor] = useState<{ ref: string; name: string; runtime: 'process' | 'docker' } | null>(null)
+  // An agent shared with me whose owner made apps for its members (MemberApps).
+  const [appsForId, setAppsForId] = useState<string | null>(null)
   const [packsFor, setPacksFor] = useState<{ ref: string; name: string } | null>(null)
   // Its own browser: watch it, take control, hand back (BrowserLiveDialog).
   const [browserFor, setBrowserFor] = useState<{ slug: string; name: string } | null>(null)
@@ -1048,9 +1052,20 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
     }
     return items
   }
+  // The owner's apps for the people it is shared with: open beside the chat.
+  const memberAppsMenuItems = (a: SimpleAgent): AgentMenuItem[] => {
+    if (a.kind !== 'shared') return []
+    const n = sharedAgents.find((s) => sharedContainerId(s.agent_ref) === a.id)?.apps ?? 0
+    return n > 0 ? [{
+      icon: LayoutGrid, label: 'Apps', tone: 'violet', group: 'work',
+      hint: `${n === 1 ? 'An app' : `${n} apps`} from ${a.ownerName || 'its owner'}`,
+      onSelect: () => setAppsForId(a.id),
+    }] : []
+  }
   const agentMenuItems = (a: SimpleAgent): AgentMenuItem[] => {
     if (a.kind === 'shared') {
       return [
+        ...memberAppsMenuItems(a),
         ...filesDataMenuItems(a),
         ...renameMenuItems(a),
         pictureMenuItem(a),
@@ -1142,6 +1157,7 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
   const agentRemove = agentRemoveId ? agents.find((a) => a.id === agentRemoveId) : undefined
   const agentIdentity = agentIdentityId ? agents.find((a) => a.id === agentIdentityId) : undefined
   const filesData = filesDataId ? agents.find((a) => a.id === filesDataId) : undefined
+  const appsFor = appsForId ? agents.find((a) => a.id === appsForId && a.kind === 'shared') : undefined
   const agentPicture = agentPictureId ? agents.find((a) => a.id === agentPictureId) : undefined
   const renaming = renameId ? agents.find((a) => a.id === renameId) : undefined
 
@@ -1260,6 +1276,23 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
       if (s?.connected) { useChatStore.getState().sendMessage(a.id, content); return }
       if (++tries < (a.asleep ? 240 : 60)) { setTimeout(attempt, 250); return }
       useNotificationStore.getState().add('warning', 'The playbook wasn\'t sent', `${a.name} didn't come up in time. Open its chat and try again.`)
+    }
+    setTimeout(attempt, 150)
+  }
+  // An app (MemberApps) writes in the chat: the agent's chat opens and the
+  // message goes as the person's own, marked with the app's name.
+  const sendFromApp = (agentId: string, text: string, appName: string) => {
+    const a = agents.find((x) => x.id === agentId)
+    if (!a) return
+    setAppsForId(null)
+    handleOpen(a)
+    const content = `${text}\n\n${appLine(appName)}`
+    let tries = 0
+    const attempt = () => {
+      const s = useChatStore.getState().sessions.get(a.id)
+      if (s?.connected) { useChatStore.getState().sendMessage(a.id, content); return }
+      if (++tries < (a.asleep ? 240 : 60)) { setTimeout(attempt, 250); return }
+      useNotificationStore.getState().add('warning', 'The app’s message wasn’t sent', `${a.name} didn't come up in time. Open its chat and try again.`)
     }
     setTimeout(attempt, 150)
   }
@@ -1666,6 +1699,12 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
         />
       )}
       {/* A phone has the full-screen sheet its chat header opens. */}
+      {appsFor && (
+        <AgentDialog title="Apps" icon={LayoutGrid} agentName={appsFor.name} size="lg" onClose={() => setAppsForId(null)}>
+          <MemberApps agentRef={appsFor.sharedRef || ''} ownerName={appsFor.ownerName || ''}
+            onSend={(text, appName) => sendFromApp(appsFor.id, text, appName)} />
+        </AgentDialog>
+      )}
       {filesData && (isMobile
         ? <PhoneFilesSheet agentId={filesData.id} agentName={filesData.name} onClose={() => setFilesDataId(null)} />
         : <FilesDataDialog agentId={filesData.id} agentName={filesData.name} onClose={() => setFilesDataId(null)} />)}

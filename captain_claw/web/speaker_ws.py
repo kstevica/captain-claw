@@ -29,6 +29,7 @@ from captain_claw.speaker import (
     NOT_ALLOWED_MESSAGE,
     SPEAKER_FRAME_ALLOWLIST,
     SpeakerAuthError,
+    principal_for,
     slash_allowed,
     speaker_ack_for,
     speaker_commands,
@@ -136,6 +137,9 @@ async def speaker_ws_session(
             "speaker_ack": speaker_ack_for(header_value),
             # Takes a visitor's memory, and its changes, as fd_speaker_notes.
             "speaker_notes": True,
+            # Takes the apps live for this person, and their changes, as
+            # fd_speaker_apps (app_records: the chat's apps tool).
+            "speaker_apps": True,
             "speaker": {
                 "id": principal.speaker_id,
                 "name": principal.display_name,
@@ -209,6 +213,9 @@ async def speaker_gate(server: WebServer, ws: Any, data: Any) -> bool:
     if msg_type == "fd_speaker_notes":
         await _speaker_notes(server, ws, data)
         return False
+    if msg_type == "fd_speaker_apps":
+        await _speaker_apps(server, ws, data)
+        return False
     if msg_type == "chat":
         await _speaker_chat(server, ws, data)
         return False
@@ -266,6 +273,19 @@ async def _speaker_notes(server: WebServer, ws: Any, data: dict) -> None:
     if isinstance(cache, dict):
         cache.pop("system_prompt.md", None)
         cache.pop("micro_system_prompt.md", None)
+
+
+async def _speaker_apps(server: WebServer, ws: Any, data: dict) -> None:
+    """The apps live for this person's audience (a public page's visitors, or
+    a shared agent's members), sent by Flight Deck when the conversation
+    connects and again whenever the owner changes an app. It replaces the
+    list the agent keeps for that audience (app_records)."""
+    from captain_claw import app_records
+
+    agent = await server.resolve_agent(ws)
+    audience = app_records.audience_of(principal_for(agent))
+    if audience:
+        app_records.set_live(audience, data.get("apps"))
 
 
 async def _speaker_chat(server: WebServer, ws: Any, data: dict) -> None:

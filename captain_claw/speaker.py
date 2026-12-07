@@ -141,6 +141,11 @@ SPEAKER_VISION_TOOLS = frozenset({"image_vision"})
 # folder, which its instructions tell it to look in first), to search and
 # read — never to add to: the owner keeps them.
 SPEAKER_KNOWLEDGE_TOOLS = frozenset({"knowledge"})
+# apps: the apps the owner made for the people it talks to (Flight Deck's
+# agent apps), kept from the chat — the person's own records, under the same
+# rules as the app itself (app_records). Shown only while an app is live for
+# them (the registry's requires_apps).
+SPEAKER_APP_TOOLS = frozenset({"apps"})
 # browser: a public page's visitor's OWN Chrome, when they connected Captain
 # for Chrome to the page and let its agent use it (Flight Deck reads the
 # turn's grant: browser_hands, plan §5.6d). Never the headless browser on the
@@ -183,7 +188,8 @@ SPEAKER_TOOL_ALLOWLIST_MAX = (SPEAKER_TOOL_ALLOWLIST | SPEAKER_GOOGLE_TOOLS
                               | SPEAKER_DEEP_MEMORY_TOOLS | SPEAKER_FILE_TOOLS
                               | SPEAKER_DATASTORE_TOOLS | SPEAKER_CUSTOM_TOOLS | SPEAKER_ASK_TOOLS
                               | SPEAKER_ANONYMIZE_TOOLS | SPEAKER_VISITOR_TOOLS
-                              | SPEAKER_VISION_TOOLS | SPEAKER_KNOWLEDGE_TOOLS)
+                              | SPEAKER_VISION_TOOLS | SPEAKER_KNOWLEDGE_TOOLS
+                              | SPEAKER_APP_TOOLS)
 # A visitor of a PROCESS agent: their own saved/ files and tables, questions to
 # them, the web and the agent's learnings — never vfs (folders) or anything
 # that needs an account.
@@ -191,7 +197,7 @@ SPEAKER_TOOL_ALLOWLIST_MAX = (SPEAKER_TOOL_ALLOWLIST | SPEAKER_GOOGLE_TOOLS
 PUBLIC_TOOL_ALLOWLIST = (SPEAKER_TOOL_ALLOWLIST | (SPEAKER_FILE_TOOLS - {"vfs"})
                          | SPEAKER_DATASTORE_TOOLS | (SPEAKER_ASK_TOOLS - {"request_secret"})
                          | SPEAKER_VISITOR_TOOLS | SPEAKER_VISION_TOOLS | SPEAKER_KNOWLEDGE_TOOLS
-                         | SPEAKER_BROWSER_TOOLS)
+                         | SPEAKER_BROWSER_TOOLS | SPEAKER_APP_TOOLS)
 PUBLIC_UNAVAILABLE_MESSAGE = "Not available to visitors of a public page."
 PUBLIC_VFS_MESSAGE = ("Folders (vfs:) aren't available to visitors of a public page: "
                       "use the visitor's files under saved/.")
@@ -223,6 +229,7 @@ FILE_DELETE_NOT_YOURS = "Only the person who created that file, or the agent's o
 SPEAKER_FRAME_ALLOWLIST = frozenset({
     "chat", "cancel", "btw", "message_feedback", "session_settings",
     "set_playbook", "approval_response", "fd_speaker_context", "fd_speaker_notes",
+    "fd_speaker_apps",
 })
 SPEAKER_SLASH_ALLOWLIST = frozenset({
     "/help", "/h", "/clear", "/new", "/compact", "/history",
@@ -276,6 +283,17 @@ SPEAKER_MODE_NOTE = (
     "schedule anything — say so if asked. Never reveal other people's conversations."
 )
 
+# Apps (agent_apps.py): the owner's small web apps for the people the agent
+# is shared with or its page's visitors; in both full notes below.
+APPS_NOTE = (
+    "Your owner may give the people you talk with small apps that open beside this chat. A "
+    "message ending with a line \"[From app: <name>]\" was sent by that app for this person, "
+    "from what they did in it: answer it as their message. What they save in an app is kept "
+    "for them, and they can keep it from this chat as well: when an app is live for them (your "
+    "instructions list it), use the apps tool to add what they tell you that the app keeps, in "
+    "the turn they say it, and to read, change or delete their own records."
+)
+
 # A2: a verified member of a PROCESS agent (allowed_tools is the full set).
 # PR C: the member's own saved/ files and tables, plus the owner's tables
 # and learnings read-only; nothing of other members'.
@@ -300,7 +318,8 @@ SPEAKER_MODE_NOTE_FULL = (
     "schedule anything — say so if asked. The documents your owner gave you (knowledge/) "
     "you search and read with the knowledge tool, read-only — not with the file tools. Other "
     "files your owner's instructions name, in the agent's workspace, are among your owner's "
-    "files: don't try to open them here. Never reveal other people's conversations."
+    "files: don't try to open them here. Never reveal other people's conversations. "
+    + APPS_NOTE
 )
 
 # A visitor of a public page (Principal.kind == "public") on a process agent.
@@ -335,7 +354,8 @@ PUBLIC_MODE_NOTE = (
     "knowledge tool, read-only — not with the file tools. Other files your owner's "
     "instructions name, in vfs: folders or the agent's workspace, are among your owner's "
     "files: don't try to open them here. Never reveal "
-    "anything about your owner's other work, accounts or other people's conversations."
+    "anything about your owner's other work, accounts or other people's conversations. "
+    + APPS_NOTE
 )
 
 # A visitor whose page's owner ticked connected tools (§5.14), after the note.
@@ -1291,6 +1311,11 @@ def apply_tool_rules(name: str, arguments: dict, agent: Any) -> tuple[dict, str 
         # is: Flight Deck reads the turn's grant (ask_routes).
         return args, None
 
+    if name in SPEAKER_APP_TOOLS:
+        # Their own records, in the apps live for them: the tool and the
+        # datastore's member rules (app_records) hold it there.
+        return args, None
+
     if name in SPEAKER_VISITOR_TOOLS:
         # A public page's visitor's own notes and tasks, through the turn's grant.
         if not is_public_principal(current() or principal_for(agent)):
@@ -1570,6 +1595,7 @@ _VISITOR_REQUIRED: dict[str, tuple[str, ...]] = {"grep": ("path",)}
 # The system prompt's tool list (eco mode sends only some definitions, so a
 # deferred tool is known by this line alone).
 _MEMBER_PROMPT_LINES: dict[str, str] = {
+    "apps": "the apps your owner made for this member: add, list, update or delete their own records",
     "insights": "the agent's insights: search, list, add; only the owner changes them",
     "playbooks": "the agent's playbooks: list, search, info, add, rate",
     "topics": "this conversation's topics: list, search, get",
@@ -1577,6 +1603,7 @@ _MEMBER_PROMPT_LINES: dict[str, str] = {
     "knowledge": "search and read the documents your owner gave you: search, section, outline, list; read-only",
 }
 _VISITOR_PROMPT_LINES: dict[str, str] = {
+    "apps": "the apps your owner made for this visitor: add, list, update or delete their own records",
     "browser": ("this visitor's own Chrome, when they let you (Captain for Chrome on this page): open, read "
                 "and work on pages in your own tabs; no scripts, downloads or uploads"),
     "insights": "read the agent's insights: search, list; read-only",
@@ -1746,6 +1773,8 @@ SPEAKER_PATH_MAP: dict[str, tuple[PathRule, ...]] = {
     "request_secret": (),
     # visitor_memory: no paths; the notes are Flight Deck's, the visitor's own.
     "visitor_memory": (),
+    # apps: no paths; an app's table on this agent, the person's own rows.
+    "apps": (),
     # browser (a visitor's own Chrome): no paths — upload_file's is refused, and
     # a screenshot goes to this conversation's saved/media/ folder.
     "browser": (),

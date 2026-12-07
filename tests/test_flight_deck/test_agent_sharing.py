@@ -742,7 +742,9 @@ class TestSharedAgentsList:
             # A2 (test_agent_sharing_grants.py covers these in depth); PR C datastore
             "capabilities": {"google": True, "deep_memory": True, "files": True,
                              "datastore": True},
-            "google_enabled": False, "google_connected": False}
+            "google_enabled": False, "google_connected": False,
+            # P14: apps open to members (none here)
+            "apps": 0}
         assert helper["shared_at"]
         assert rows[_ref("sleepy", "4444444444444444")]["status"] == "stopped"
         for row in body["agents"]:

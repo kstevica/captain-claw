@@ -68,6 +68,8 @@ export interface SharedAgent {
   google_enabled: boolean
   /** I have connected my own Google account in Flight Deck. */
   google_connected: boolean
+  /** How many of the owner's apps I can open on it (absent on an older Flight Deck). */
+  apps?: number
 }
 
 export interface SharedAgentsResponse {

@@ -3,15 +3,16 @@
 // an access code can use. Before: what it means, and the one action (taking
 // it back from the team first when it is shared there). After: the Public
 // console, full window — a sidebar with the agent, its link, the live switch
-// and six sections: Overview (what visitors do), Conversations (their chats,
+// and seven sections: Overview (what visitors do), Conversations (their chats,
 // read whole), Owner chat (ask the agent about them, write to one), Visitors
-// (the codes), Page (the look, with a live preview) and
+// (the codes), Apps (small web apps for visitors, AppsView.tsx), Page (the
+// look, with a live preview) and
 // Settings (who can come in, the sign-in page, limits, replies at once, the
 // address and "make private", in SettingsView.tsx).
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  ExternalLink, Eye, Gauge, Globe, KeyRound, LayoutDashboard, Loader2, MessageCircle, MessagesSquare, Palette, QrCode, RefreshCw,
+  ExternalLink, Eye, Gauge, Globe, KeyRound, LayoutDashboard, LayoutGrid, Loader2, MessageCircle, MessagesSquare, Palette, QrCode, RefreshCw,
   RotateCcw, Settings2, X,
 } from 'lucide-react'
 import {
@@ -20,6 +21,7 @@ import {
 import { useSharedAgentStore } from '../../stores/sharedAgentStore'
 import { Button, labelCls, Switch } from '../console/parts'
 import { CopyButton } from './bits'
+import { AppsView } from './AppsView'
 import { CodesView } from './CodesView'
 import { slugProblem } from './address'
 import { AddressField, SettingsView } from './SettingsView'
@@ -33,13 +35,14 @@ import { AgentPicture, useAvatarImage } from '../agents/AgentPicture'
 import { QrDialog } from './QrCode'
 import { initials } from '../../utils/initials'
 
-type Section = 'overview' | 'conversations' | 'chat' | 'visitors' | 'page' | 'settings'
+type Section = 'overview' | 'conversations' | 'chat' | 'visitors' | 'apps' | 'page' | 'settings'
 
 const SECTIONS: { value: Section; label: string; icon: typeof KeyRound; hint: string }[] = [
   { value: 'overview', label: 'Overview', icon: LayoutDashboard, hint: 'What visitors do with it: when they come, what they ask, what it makes' },
   { value: 'conversations', label: 'Conversations', icon: MessagesSquare, hint: 'Every visitor’s chats, as their page showed them' },
   { value: 'chat', label: 'Owner chat', icon: MessageCircle, hint: 'Ask the agent about your visitors, or write to one of them' },
   { value: 'visitors', label: 'Visitors', icon: KeyRound, hint: 'Their codes: who can come in, their limits, when they were last here' },
+  { value: 'apps', label: 'Apps', icon: LayoutGrid, hint: 'Small web apps visitors open beside the chat, and what they save in them' },
   { value: 'page', label: 'Page', icon: Palette, hint: 'How the page looks, with a live preview' },
   { value: 'settings', label: 'Settings', icon: Settings2, hint: 'Who can come in, daily limits, replies at once, the address' },
 ]
@@ -441,6 +444,7 @@ export function PublicPanel({ agentRef, onClose }: { agentRef: string; onClose?:
                 <CodesView st={st} reload={reload} onError={setError} onConversations={visitorConversations} />
               </div>
             )}
+            {section === 'apps' && <AppsView agentRef={st.agent_ref} tick={tick} audience="visitors" />}
             {section === 'page' && draft && preview && (
               <div className="mx-auto grid max-w-6xl gap-8 lg:grid-cols-[minmax(0,1fr)_auto]">
                 <div className="min-w-0">

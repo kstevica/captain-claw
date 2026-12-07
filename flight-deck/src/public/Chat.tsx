@@ -3,9 +3,10 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
-  AlertCircle, ArrowDown, ArrowUpRight, BadgeCheck, Bot, Brain, Check, ChevronDown, Clock, Copy, Menu, RotateCcw, Route, SquarePen, Upload, Users, X,
+  AlertCircle, ArrowDown, ArrowUpRight, BadgeCheck, Bot, Brain, Check, ChevronDown, Clock, Copy, LayoutGrid, Menu, RotateCcw, Route, SquarePen, Upload, Users, X,
 } from 'lucide-react'
 import { AccountNeededCard } from './accounts'
+import { AppCards, AppsButton } from './apps'
 import { AgentMenu } from './Agents'
 import { PREVIEW } from './api'
 import { useAskPoll } from './askActions'
@@ -121,6 +122,7 @@ function Header({ onMenu }: { onMenu: () => void }) {
         )}
         <AgentMenu open={switcher} onClose={closeSwitcher} />
         <QuotaRing onClick={onMenu} />
+        <AppsButton />
         <NewChatButton />
         <button type="button" onClick={onMenu} className="pub-icon-btn text-pub-soft hover:bg-pub-hover hover:text-pub-ink" aria-label="Menu" title="Menu">
           <Menu size={20} />
@@ -231,6 +233,12 @@ function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
           <div className="flex max-w-[85%] items-center gap-1 text-[12px] font-medium text-pub-soft">
             <Bot size={13} className="shrink-0" aria-hidden="true" />
             <span className="min-w-0 truncate">Sent by your agent · {m.agent}</span>
+          </div>
+        )}
+        {m.app && !m.agent && (
+          <div className="flex max-w-[85%] items-center gap-1 text-[12px] font-medium text-pub-soft" data-testid="app-row">
+            <LayoutGrid size={13} className="shrink-0" aria-hidden="true" />
+            <span className="min-w-0 truncate">From the app · {m.app}</span>
           </div>
         )}
         {m.files && m.files.length > 0 && (
@@ -483,6 +491,7 @@ function Empty() {
           ))}
         </div>
       )}
+      <AppCards />
     </div>
   )
 }

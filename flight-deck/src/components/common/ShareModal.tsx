@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react'
-import { X, Users, Trash2, Loader2, Check, Search, Eye, Pencil, Globe } from 'lucide-react'
+import { X, Users, Trash2, Loader2, Check, Search, Eye, Pencil, Globe, LayoutGrid, ChevronRight } from 'lucide-react'
 import {
   listShareUsers,
   listResourceShares,
@@ -15,6 +15,7 @@ import { ownerGoogleBadgeTitle } from '../../utils/sharedAgent'
 import { useAuthStore } from '../../stores/authStore'
 import { useSharedAgentStore } from '../../stores/sharedAgentStore'
 import { PublicPanel } from '../publicAgents/PublicPanel'
+import { AppsView } from '../publicAgents/AppsView'
 import { SwitchTrack } from './SwitchTrack'
 
 /** What turning "Everyone on this deck" off does, before it is done. */
@@ -58,6 +59,10 @@ export function ShareModal({ resourceType, resourceId, resourceName, allowEdit =
   const isPublic = useSharedAgentStore((s) => isAgent && !!s.mine[resourceId]?.public)
   const [side, setSide] = useState<'team' | 'public'>(() => (canPublic && isPublic ? 'public' : 'team'))
   const onPublic = canPublic && side === 'public'
+  // Apps for the people it is shared with (AppsView): process agents only,
+  // since only those keep records for others.
+  const appsOffered = isAgent && resourceId.startsWith('process:')
+  const [appsOpen, setAppsOpen] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -147,6 +152,31 @@ export function ShareModal({ resourceType, resourceId, resourceName, allowEdit =
       <div role="dialog" aria-modal="true" aria-label={`${resourceName}: public page`}
         className="fixed inset-0 z-[60] flex bg-zinc-950">
         <PublicPanel agentRef={resourceId} onClose={onClose} />
+      </div>
+    )
+  }
+
+  if (appsOpen) {
+    return (
+      <div role="dialog" aria-modal="true" aria-label={`${resourceName}: apps`}
+        className="fixed inset-0 z-[60] flex flex-col bg-zinc-900">
+        <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800 px-4 py-3">
+          <LayoutGrid className="h-4 w-4 text-violet-400" />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-semibold text-zinc-100">Apps</div>
+            <div className="truncate text-xs text-zinc-500">{resourceName} · for the people it’s shared with</div>
+          </div>
+          <button type="button" onClick={() => setAppsOpen(false)}
+            className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800">
+            Back to sharing
+          </button>
+          <button onClick={onClose} aria-label="Close" title="Close" className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <main className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+          <AppsView agentRef={resourceId} tick={0} audience="members" />
+        </main>
       </div>
     )
   }
@@ -248,6 +278,18 @@ export function ShareModal({ resourceType, resourceId, resourceName, allowEdit =
               </div>
               {everyoneBusy && <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-zinc-500" />}
             </div>
+          )}
+
+          {appsOffered && (
+            <button type="button" onClick={() => setAppsOpen(true)}
+              className="flex w-full items-center gap-2.5 rounded-md border border-zinc-800 px-2.5 py-2 text-left hover:bg-zinc-800/50">
+              <LayoutGrid className="h-4 w-4 shrink-0 text-violet-400" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm text-zinc-200">Apps</span>
+                <span className="block text-[11px] text-zinc-500">Small web apps for the people it’s shared with, and what they save in them</span>
+              </span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-zinc-500" />
+            </button>
           )}
 
           {/* Current shares */}

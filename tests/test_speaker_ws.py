@@ -768,6 +768,31 @@ async def test_fd_speaker_notes_come_and_change_any_time(server, monkeypatch):
     await disconnect(ws)
 
 
+async def test_fd_speaker_apps_set_the_apps_live_for_the_persons_audience(server, monkeypatch):
+    """The apps live for this person (agent apps): Flight Deck's list for
+    their audience, any time — the chat's apps tool goes by it."""
+    from captain_claw import app_records as ar
+
+    monkeypatch.setattr(ar, "_LIVE", {ar.PUBLIC: (), ar.MEMBER: ()})
+    app = {"name": "Workout log", "description": "", "table": "app_log",
+           "fields": [{"name": "activity", "type": "text"}]}
+    ws = await connect(server, monkeypatch)
+    assert ws.frames()[0]["speaker_apps"] is True
+    ws.feed({"type": "fd_speaker_apps", "apps": [app]})
+    await wait_for(lambda: ar._LIVE[ar.MEMBER] != ())
+    assert ar._LIVE == {ar.MEMBER: (app,), ar.PUBLIC: ()}
+    tid = await chat(ws, "hello")
+    await settle(server, ws, tid)
+    ws.feed({"type": "fd_speaker_apps", "apps": []})
+    await wait_for(lambda: ar._LIVE[ar.MEMBER] == ())
+    await disconnect(ws)
+    guest = await connect(server, monkeypatch, sub="u-guest", kind="public")
+    guest.feed({"type": "fd_speaker_apps", "apps": [app]})
+    await wait_for(lambda: ar._LIVE[ar.PUBLIC] != ())
+    assert ar._LIVE[ar.MEMBER] == ()
+    await disconnect(guest)
+
+
 async def test_fd_speaker_context_after_a_chat_is_refused(server, monkeypatch):
     ws = await connect(server, monkeypatch)
     tid = await chat(ws, "hello")

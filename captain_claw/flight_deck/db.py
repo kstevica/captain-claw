@@ -964,6 +964,29 @@ class FlightDeckDB:
             );
             CREATE INDEX IF NOT EXISTS idx_public_file_shares_owner
                 ON public_file_shares(owner_id, agent_ref, source_path);
+            -- Agent apps (agent_apps.py): one HTML app an agent's owner made
+            -- for the people who use the agent (its public page's visitors,
+            -- its members). Records go to table_name in the agent's datastore.
+            CREATE TABLE IF NOT EXISTS agent_apps (
+                id          TEXT PRIMARY KEY,
+                agent_ref   TEXT NOT NULL,
+                owner_id    TEXT NOT NULL,
+                name        TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                icon        TEXT NOT NULL DEFAULT '',
+                html        TEXT NOT NULL,
+                table_name  TEXT NOT NULL,
+                columns     TEXT NOT NULL DEFAULT '[]',
+                visitors    INTEGER NOT NULL DEFAULT 1,
+                members     INTEGER NOT NULL DEFAULT 1,
+                chat        INTEGER NOT NULL DEFAULT 1,
+                enabled     INTEGER NOT NULL DEFAULT 1,
+                position    INTEGER NOT NULL DEFAULT 0,
+                version     INTEGER NOT NULL DEFAULT 1,
+                created_at  TEXT NOT NULL,
+                updated_at  TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_apps_ref ON agent_apps(agent_ref, position);
             -- The address each user's browser reaches this deck at (its
             -- Origin), so a link an AGENT makes points where people can open
             -- it — the agent itself only knows the deck's internal URL.
@@ -5423,6 +5446,59 @@ class FlightDeckDB:
             " FROM public_owner_messages m WHERE m.agent_ref = ? GROUP BY m.code_id", (agent_ref,))
         return {str(r[0]): {"count": int(r[1]), "last_ts": str(r[2] or ""), "last_text": str(r[3] or "")}
                 for r in rows}
+
+    # ── Agent apps (agent_apps.py) ───────────────────────────────────────
+
+    _APP_COLS = ("id, agent_ref, owner_id, name, description, icon, html, table_name, columns,"
+                 " visitors, members, chat, enabled, position, version, created_at, updated_at")
+    APP_FIELDS = ("name", "description", "icon", "html", "table_name", "columns", "visitors",
+                  "members", "chat", "enabled", "position")
+
+    async def list_agent_apps(self, agent_ref: str, *, with_html: bool = False) -> list[dict]:
+        """The apps of one agent, in the owner's order."""
+        assert self._db is not None
+        cols = self._APP_COLS if with_html else self._APP_COLS.replace(" html,", "")
+        rows = await self._db.execute_fetchall(
+            f"SELECT {cols} FROM agent_apps WHERE agent_ref = ? ORDER BY position, created_at",
+            (agent_ref,))
+        return [dict(r) for r in rows]
+
+    async def get_agent_app(self, app_id: str) -> dict | None:
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            f"SELECT {self._APP_COLS} FROM agent_apps WHERE id = ?", (app_id,))
+        return dict(rows[0]) if rows else None
+
+    async def add_agent_app(self, *, agent_ref: str, owner_id: str, fields: dict) -> dict:
+        assert self._db is not None
+        now = _utcnow()
+        row = {"id": _uuid()[:16], "agent_ref": agent_ref, "owner_id": owner_id,
+               **{k: fields[k] for k in self.APP_FIELDS if k in fields},
+               "version": 1, "created_at": now, "updated_at": now}
+        keys = list(row)
+        await self._db.execute(
+            f"INSERT INTO agent_apps ({', '.join(keys)}) VALUES ({', '.join('?' for _ in keys)})",
+            [row[k] for k in keys])
+        await self._db.commit()
+        return await self.get_agent_app(row["id"])  # type: ignore[return-value]
+
+    async def update_agent_app(self, app_id: str, fields: dict) -> dict | None:
+        """Change an app's fields (APP_FIELDS only); its version goes up."""
+        assert self._db is not None
+        sets = {k: v for k, v in fields.items() if k in self.APP_FIELDS}
+        if sets:
+            await self._db.execute(
+                f"UPDATE agent_apps SET {', '.join(f'{k} = ?' for k in sets)},"
+                " version = version + 1, updated_at = ? WHERE id = ?",
+                [*sets.values(), _utcnow(), app_id])
+            await self._db.commit()
+        return await self.get_agent_app(app_id)
+
+    async def delete_agent_app(self, app_id: str) -> bool:
+        assert self._db is not None
+        cur = await self._db.execute("DELETE FROM agent_apps WHERE id = ?", (app_id,))
+        await self._db.commit()
+        return (cur.rowcount or 0) > 0
 
     # ── A visitor's connected browsers (visitor_browsers.py) ─────────────
 

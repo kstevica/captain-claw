@@ -37,7 +37,7 @@ import * as notify from './notify'
 import type { AgentChoice, FileList, JoinableAgent, Me, PageView, Quota, Session, VisitorNote } from './api'
 import {
   activityLine, attachmentLines, cleanDraft, cleanReply, isBackgroundStatus, isIdleStatus,
-  madeByTool, mergeFiles, savedRel, splitSent, toMs, uploadName, type SentFile,
+  appLine, madeByTool, mergeFiles, savedRel, splitSent, toMs, uploadName, type SentFile,
 } from './text'
 
 export type Lane = 'A' | 'B' | 'C'
@@ -60,6 +60,8 @@ export interface Msg {
   by?: string
   /** A user row the visitor's AI agent sent (over MCP), by the name it gave. */
   agent?: string
+  /** A user row one of the page's apps sent (captain.send), by the app's name. */
+  app?: string
   files?: SentFile[]
   /** Files the agent made in the turn this reply ends: chips under it. */
   made?: SentFile[]
@@ -983,7 +985,8 @@ function replayRow(o: Data): Msg | null {
   const sent = splitSent(o.content)
   if (!sent.text && !sent.files.length) return null
   const agent = agentOf(o)
-  return { id: localId('r'), role: 'user', text: sent.text, files: sent.files, ts, ...(agent ? { agent } : {}) }
+  return { id: localId('r'), role: 'user', text: sent.text, files: sent.files, ts,
+           ...(agent ? { agent } : {}), ...(sent.app ? { app: sent.app } : {}) }
 }
 
 /** The name of the visitor's AI agent that sent a user message ('' when they typed it). */
@@ -1229,8 +1232,10 @@ function flushPending(afterTurn = false): void {
   waitsForTurn = false
   const msgs = get().messages
   const last = msgs[msgs.length - 1]
-  if (!(last && last.role === 'user' && sameSent(last, splitSent(p.content)))) {
-    appendMsg({ id: localId('u'), role: 'user', text: p.text, files: p.files, ts: p.at })
+  const resent = splitSent(p.content)
+  if (!(last && last.role === 'user' && sameSent(last, resent))) {
+    appendMsg({ id: localId('u'), role: 'user', text: p.text, files: p.files, ts: p.at,
+                ...(resent.app ? { app: resent.app } : {}) })
   }
   lastSent = p.content
   set({ busy: true, activity: 'Thinking…' })
@@ -1343,7 +1348,7 @@ export function takePendingDraft(): string {
 
 // ── Actions ──
 
-export function send(text: string, files: SentFile[] = []): boolean {
+export function send(text: string, files: SentFile[] = [], app = ''): boolean {
   if (api.PREVIEW) {
     flash(api.PREVIEW_MESSAGE)
     return false
@@ -1351,10 +1356,11 @@ export function send(text: string, files: SentFile[] = []): boolean {
   const body = text.trim()
   if (!body && !files.length) return false
   if (get().busy) return false
-  const content = files.length ? [body, attachmentLines(files)].filter(Boolean).join('\n\n') : body
+  const content = [body, files.length ? attachmentLines(files) : '', app ? appLine(app) : '']
+    .filter(Boolean).join('\n\n')
   lastSent = content
   if (get().accountNeeded?.connected) set({ accountNeeded: null })
-  appendMsg({ id: localId('u'), role: 'user', text: body, files, ts: Date.now() })
+  appendMsg({ id: localId('u'), role: 'user', text: body, files, ts: Date.now(), ...(app ? { app } : {}) })
   set({ busy: true, activity: 'Thinking…', nextSteps: [], draft: '' })
   pendingMade = []
   streamDraft = ''

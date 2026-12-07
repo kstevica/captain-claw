@@ -2566,9 +2566,15 @@ function HeldBubble({ held, place, agentName, large, conn, sharedRef, canInsert,
 // (parseAttachmentRefs) a picture is a small preview that opens the viewer,
 // a file a pill with its name only: the path is the server's (its folders,
 // an upload stamp), never something to read. What was sent is unchanged.
-function splitSentFiles(content: string): { text: string; files: AttachedFile[] } {
-  const p = parseAttachmentRefs(content || '')
-  return { text: p.refs.length ? p.text : content, files: p.files }
+// A message an app sent for you (agent_apps.py) ends with "[From app: name]":
+// shown as a word under it, not as text.
+const FROM_APP = /\n*\[From app: (.{1,80})\]\s*$/
+
+function splitSentFiles(content: string): { text: string; files: AttachedFile[]; app: string } {
+  const from = (content || '').match(FROM_APP)
+  const body = from ? (content || '').slice(0, from.index).trimEnd() : content
+  const p = parseAttachmentRefs(body || '')
+  return { text: p.refs.length ? p.text : body, files: p.files, app: from ? from[1] : '' }
 }
 
 /** Where a picture you sent is seen full size: through the deck's proxy to
@@ -2789,6 +2795,7 @@ const MessageBubble = memo(function MessageBubble({ message, sourceName, agentId
           )}
           <span className="mt-1 block text-right text-[10px] text-zinc-500">
             {message.via && <span className="mr-1.5 text-zinc-400">via {message.sourceLabel || viaLabel(message.via)}</span>}
+            {sent.app && <span className="mr-1.5 text-zinc-400" data-testid="app-row">from the app {sent.app}</span>}
             {formatTime(message.timestamp)}
           </span>
         </div>

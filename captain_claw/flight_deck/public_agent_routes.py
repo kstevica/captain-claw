@@ -1943,6 +1943,72 @@ async def guest_table_export(slug: str, name: str, request: Request,
 
 
 
+# Apps (agent_apps.py): the page's agent's apps for visitors. Records go to the
+# app's table on the agent as the visitor (their own rows only).
+
+
+async def _guest_app(request: Request, slug: str, app_id: str):
+    guest, row, _rec, _code = await _guest(request, slug)
+    from captain_claw.flight_deck import agent_apps
+
+    app = await get_db().get_agent_app(app_id) if agent_apps.valid_id(app_id) else None
+    if app is None or not agent_apps.open_for_visitors(app, row["agent_ref"]):
+        raise HTTPException(404, "No such app")
+    return _speaking(guest), app
+
+
+@visitor_router.get("/{slug}/apps")
+async def guest_apps(slug: str, request: Request) -> dict:
+    from captain_claw.flight_deck import agent_apps
+
+    _guest_user, row, _rec, _code = await _guest(request, slug)
+    rows = await get_db().list_agent_apps(row["agent_ref"])
+    return {"apps": [agent_apps.user_view(a) for a in rows
+                     if agent_apps.open_for_visitors(a, row["agent_ref"])]}
+
+
+@visitor_router.post("/{slug}/apps/{app_id}/open")
+async def guest_app_open(slug: str, app_id: str, request: Request) -> dict:
+    from captain_claw.flight_deck import agent_apps_routes
+
+    _user, app = await _guest_app(request, slug, app_id)
+    return agent_apps_routes.opened(app)
+
+
+@visitor_router.get("/{slug}/apps/{app_id}/records")
+async def guest_app_records(slug: str, app_id: str, request: Request, limit: int = 100,
+                            offset: int = 0, order: str = "newest") -> dict:
+    from captain_claw.flight_deck import agent_apps_routes
+
+    user, app = await _guest_app(request, slug, app_id)
+    return await agent_apps_routes.records_list(user, app, limit=limit, offset=offset, order=order)
+
+
+@visitor_router.post("/{slug}/apps/{app_id}/records")
+async def guest_app_add(slug: str, app_id: str, request: Request, body: dict = Body(...)) -> dict:
+    from captain_claw.flight_deck import agent_apps_routes
+
+    user, app = await _guest_app(request, slug, app_id)
+    return await agent_apps_routes.records_add(user, app, body.get("rows"))
+
+
+@visitor_router.post("/{slug}/apps/{app_id}/records/{record_id}")
+async def guest_app_update(slug: str, app_id: str, record_id: int, request: Request,
+                           body: dict = Body(...)) -> dict:
+    from captain_claw.flight_deck import agent_apps_routes
+
+    user, app = await _guest_app(request, slug, app_id)
+    return await agent_apps_routes.record_update(user, app, record_id, body.get("values"))
+
+
+@visitor_router.post("/{slug}/apps/{app_id}/records/{record_id}/delete")
+async def guest_app_delete(slug: str, app_id: str, record_id: int, request: Request) -> dict:
+    from captain_claw.flight_deck import agent_apps_routes
+
+    user, app = await _guest_app(request, slug, app_id)
+    return await agent_apps_routes.record_delete(user, app, record_id)
+
+
 # The agent's questions and approval cards (ask_user, approvals.py): they open
 # on the visitor's page, which long-polls them, and are answered there. Only
 # this page's agent's, never another one the code opens.
