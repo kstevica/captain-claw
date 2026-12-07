@@ -1,15 +1,17 @@
 // The Share dialog's Public side (an admin's own agent, on a deck with public
 // agents): give the agent a page of its own at /a/<address> that anyone with
 // an access code can use. Before: what it means, and the one action (taking
-// it back from the team first when it is shared there). After: the link, a
-// live switch, and three tabs — the codes, the page's look with a live
-// preview, and the settings: address, the sign-in page, new visitors' own
-// codes, limits, replies at once (its place in the visitor line) and "make private".
+// it back from the team first when it is shared there). After: the Public
+// console, full window — a sidebar with the agent, its link, the live switch
+// and five sections: Overview (what visitors do), Conversations (their chats,
+// read whole), Visitors (the codes), Page (the look, with a live preview) and
+// Settings (address, the sign-in page, new visitors' own codes, limits,
+// replies at once and "make private").
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  ExternalLink, Eye, Gauge, Globe, KeyRound, LogIn, Loader2, Palette, QrCode, RotateCcw, Settings2, ShieldAlert,
-  Sparkles, Users,
+  ExternalLink, Eye, Gauge, Globe, KeyRound, LayoutDashboard, LogIn, Loader2, MessagesSquare, Palette, QrCode, RefreshCw,
+  RotateCcw, Settings2, ShieldAlert, Sparkles, Users, X,
 } from 'lucide-react'
 import {
   getPublicAgent, pageUrl, setPublicAgent, type PageSettings, type PublicChange, type PublicState,
@@ -18,6 +20,8 @@ import { useSharedAgentStore } from '../../stores/sharedAgentStore'
 import { Button, inputCls, labelCls, Switch } from '../console/parts'
 import { CopyButton } from './bits'
 import { CodesView } from './CodesView'
+import { ConversationsView } from './ConversationsView'
+import { OverviewView } from './OverviewView'
 import { LookEditor, type LookDraft } from './LookEditor'
 import { PagePreview, type PreviewPage } from './PagePreview'
 import { useAgentAvatarStore } from '../../stores/agentAvatarStore'
@@ -26,7 +30,15 @@ import { QrDialog } from './QrCode'
 import { compact } from './when'
 import { initials } from '../../utils/initials'
 
-type Tab = 'codes' | 'page' | 'settings'
+type Section = 'overview' | 'conversations' | 'visitors' | 'page' | 'settings'
+
+const SECTIONS: { value: Section; label: string; icon: typeof KeyRound; hint: string }[] = [
+  { value: 'overview', label: 'Overview', icon: LayoutDashboard, hint: 'What visitors do with it: when they come, what they ask, what it makes' },
+  { value: 'conversations', label: 'Conversations', icon: MessagesSquare, hint: 'Every visitor’s chats, as their page showed them' },
+  { value: 'visitors', label: 'Visitors', icon: KeyRound, hint: 'Their codes: who can come in, their limits, when they were last here' },
+  { value: 'page', label: 'Page', icon: Palette, hint: 'How the page looks, with a live preview' },
+  { value: 'settings', label: 'Settings', icon: Settings2, hint: 'Address, the sign-in page, new visitors, limits' },
+]
 
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const HEX = /^#[0-9a-f]{6}$/i
@@ -395,13 +407,19 @@ function SettingsView({ st, busy, apply }: {
 
 // ── The panel ──
 
-export function PublicPanel({ agentRef }: { agentRef: string }) {
+export function PublicPanel({ agentRef, onClose }: { agentRef: string; onClose?: () => void }) {
   const [st, setSt] = useState<PublicState | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
-  const [tab, setTab] = useState<Tab>('codes')
+  const [picked, setPicked] = useState<Section | null>(null)
   const [draft, setDraft] = useState<LookDraft | null>(null)
   const [qr, setQr] = useState(false)
+  // Conversations: one visitor's ('' = everyone's), and the one being read.
+  const [convCode, setConvCode] = useState('')
+  const [convOpen, setConvOpen] = useState('')
+  // Fresh numbers everywhere when the owner asks.
+  const [tick, setTick] = useState(0)
+  const [refreshing, setRefreshing] = useState(false)
 
   const adopt = useCallback((next: PublicState) => {
     setSt(next)
@@ -427,7 +445,7 @@ export function PublicPanel({ agentRef }: { agentRef: string }) {
       const next = await setPublicAgent(agentRef, change)
       setSt(next)
       if (what === 'look' || what === 'on') setDraft(draftOf(next.public?.settings))
-      if (what === 'on') setTab('codes')
+      if (what === 'on') setPicked('visitors')
       setError('')
       void useSharedAgentStore.getState().fetch()
     } catch (e) {
@@ -436,6 +454,24 @@ export function PublicPanel({ agentRef }: { agentRef: string }) {
       setBusy('')
     }
   }, [agentRef])
+
+  const refresh = useCallback(async () => {
+    setRefreshing(true)
+    setTick((n) => n + 1)
+    await reload()
+    setRefreshing(false)
+  }, [reload])
+
+  const openConversation = useCallback((id: string) => {
+    setConvCode('')
+    setConvOpen(id)
+    setPicked('conversations')
+  }, [])
+  const visitorConversations = useCallback((codeId: string) => {
+    setConvCode(codeId)
+    setConvOpen('')
+    setPicked('conversations')
+  }, [])
 
   const saved = useMemo(() => draftOf(st?.public?.settings), [st?.public?.settings])
   const dirty = !!draft && !sameLook(draft, saved)
@@ -494,91 +530,172 @@ export function PublicPanel({ agentRef }: { agentRef: string }) {
   const title = pub.settings.title || st.page.defaults.title
   const accent = HEX.test(pub.settings.accent || '') ? pub.settings.accent! : st.page.defaults.accent
   const status = STATUS[st.page.status || 'open'] || STATUS.open
-  const tabs: { value: Tab; label: string; icon: typeof KeyRound; count?: number }[] = [
-    { value: 'codes', label: 'Codes', icon: KeyRound, count: st.codes.length },
-    { value: 'page', label: 'Page', icon: Palette },
-    { value: 'settings', label: 'Settings', icon: Settings2 },
-  ]
+  // New pages start where the work is: making codes; then what visitors do.
+  const section: Section = picked ?? (st.codes.length ? 'overview' : 'visitors')
+  const here = SECTIONS.find((s) => s.value === section)!
+  const count = (s: Section) => (s === 'visitors' ? st.codes.length : 0)
+
+  const picture = (big: boolean) => (
+    <span className={`relative flex shrink-0 items-center justify-center overflow-hidden font-semibold text-white shadow-sm ${big ? 'h-11 w-11 rounded-[14px] text-sm' : 'h-8 w-8 rounded-[10px] text-xs'}`}
+      style={{ background: accent }} aria-hidden="true">
+      {st.page.avatar_key ? <AgentPicture agentId={st.page.avatar_key} name={title} size={big ? 'md' : 'sm'} /> : initials(title)}
+    </span>
+  )
+  const statusPill = (
+    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-zinc-800/80 px-2 py-0.5 text-[11px] font-medium text-zinc-300" title={status.hint}>
+      <span className={`h-1.5 w-1.5 rounded-full ${status.dot} ${st.page.status === 'open' ? 'animate-pulse' : ''}`} />
+      {status.text}
+    </span>
+  )
+  const openSwitch = (
+    <Switch on={!pub.paused} busy={busy === 'pause'} label="Open to visitors"
+      onChange={(on) => void apply({ paused: !on }, 'pause')} />
+  )
+  const go = (s: Section) => setPicked(s)
 
   return (
-    <div className="flex min-h-full flex-col">
-      <div className="border-b border-zinc-800 px-5 pt-4 pb-0">
-        {banner}
-        <div className="flex flex-wrap items-center gap-3.5">
-          <span className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-[14px] text-sm font-semibold text-white shadow-sm"
-            style={{ background: accent }} aria-hidden="true">
-            {st.page.avatar_key ? <AgentPicture agentId={st.page.avatar_key} name={title} size="md" /> : initials(title)}
-          </span>
-          <div className="min-w-0 flex-1 basis-52">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="truncate text-[15px] font-semibold text-zinc-100">{title}</span>
-              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-zinc-800/80 px-2 py-0.5 text-[11px] font-medium text-zinc-300" title={status.hint}>
-                <span className={`h-1.5 w-1.5 rounded-full ${status.dot} ${st.page.status === 'open' ? 'animate-pulse' : ''}`} />
-                {status.text}
-              </span>
-            </div>
-            <div className="mt-0.5 flex min-w-0 items-center gap-0.5">
-              <a href={url} target="_blank" rel="noreferrer" className="min-w-0 truncate font-mono text-xs text-zinc-400 hover:text-violet-600 hover:underline dark:hover:text-violet-300">
-                {url.replace(/^https?:\/\//, '')}
-              </a>
-              <CopyButton text={url} compact label="Copy the page’s link" />
-              <button type="button" onClick={() => setQr(true)} aria-label="QR code" title="QR code"
-                className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
-                <QrCode className="h-3.5 w-3.5" />
-              </button>
-              <a href={url} target="_blank" rel="noreferrer" aria-label="Open the page" title="Open the page"
-                className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
+    <div className="flex h-full min-h-0 w-full">
+      {/* The sidebar: the agent, its link, the live switch, the sections. */}
+      <aside className="hidden w-64 shrink-0 flex-col border-r border-zinc-800 bg-zinc-950 md:flex">
+        <div className="border-b border-zinc-800 p-4">
+          <div className="flex items-center gap-3">
+            {picture(true)}
+            <div className="min-w-0">
+              <div className="truncate text-[15px] font-semibold text-zinc-100">{title}</div>
+              <div className="mt-0.5">{statusPill}</div>
             </div>
           </div>
-          <label className="flex w-full shrink-0 items-center justify-between gap-2.5 rounded-xl border border-zinc-800 bg-zinc-900/50 py-1.5 pl-3 pr-2 sm:w-auto">
+          <div className="mt-3 flex min-w-0 items-center gap-0.5 rounded-lg border border-zinc-800 bg-zinc-900/60 py-0.5 pl-2.5 pr-0.5">
+            <a href={url} target="_blank" rel="noreferrer" title={url}
+              className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-400 hover:text-violet-600 hover:underline dark:hover:text-violet-300">
+              {url.replace(/^https?:\/\//, '')}
+            </a>
+            <CopyButton text={url} compact label="Copy the page’s link" />
+            <button type="button" onClick={() => setQr(true)} aria-label="QR code" title="QR code"
+              className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+              <QrCode className="h-3.5 w-3.5" />
+            </button>
+            <a href={url} target="_blank" rel="noreferrer" aria-label="Open the page" title="Open the page"
+              className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          </div>
+          <label className="mt-3 flex items-center justify-between gap-2.5 rounded-xl border border-zinc-800 bg-zinc-900/60 py-1.5 pl-3 pr-2">
             <span className="text-xs">
               <span className="block font-medium text-zinc-200">{pub.paused ? 'Paused' : 'Open to visitors'}</span>
               <span className="block text-[11px] text-zinc-500">{pub.paused ? 'Nobody can chat' : pub.auto_codes.on ? 'Anyone with the link' : 'With a code'}</span>
             </span>
-            <Switch on={!pub.paused} busy={busy === 'pause'} label="Open to visitors"
-              onChange={(on) => void apply({ paused: !on }, 'pause')} />
+            {openSwitch}
           </label>
         </div>
-        <div role="tablist" aria-label="Public page" className="-mb-px mt-4 flex gap-1">
-          {tabs.map((t) => {
-            const on = tab === t.value
+        <nav aria-label="Public page" className="flex-1 space-y-0.5 overflow-y-auto p-2">
+          {SECTIONS.map((s) => {
+            const on = section === s.value
             return (
-              <button key={t.value} type="button" role="tab" aria-selected={on} onClick={() => setTab(t.value)}
-                className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium transition-colors ${on
-                  ? 'border-violet-500 text-zinc-100' : 'border-transparent text-zinc-500 hover:text-zinc-200'}`}>
-                <t.icon className="h-3.5 w-3.5" />{t.label}
-                {t.count !== undefined && t.count > 0 && (
-                  <span className="rounded-full bg-zinc-800 px-1.5 text-[11px] tabular-nums text-zinc-400">{t.count}</span>
-                )}
-                {t.value === 'page' && dirty && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" title="Unsaved changes" />}
+              <button key={s.value} type="button" onClick={() => go(s.value)} aria-current={on ? 'page' : undefined}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors ${on
+                  ? 'bg-zinc-800/80 text-zinc-100' : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100'}`}>
+                <s.icon className={`h-4 w-4 ${on ? 'text-violet-600 dark:text-violet-400' : 'text-zinc-500'}`} />
+                <span className="flex-1">{s.label}</span>
+                {count(s.value) > 0 && <span className="rounded-full bg-zinc-800 px-1.5 text-[11px] tabular-nums text-zinc-400">{count(s.value)}</span>}
+                {s.value === 'page' && dirty && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" title="Unsaved changes" />}
               </button>
             )
           })}
-        </div>
-      </div>
+        </nav>
+        <p className="border-t border-zinc-800 px-4 py-3 text-[11px] leading-relaxed text-zinc-500">
+          Visitors are told on the page that you can see their conversations.
+        </p>
+      </aside>
 
-      <div className="flex-1 p-5">
-        {tab === 'codes' && <CodesView st={st} reload={reload} onError={setError} />}
-        {tab === 'page' && draft && preview && (
-          <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_auto]">
-            <div className="min-w-0">
-              <LookEditor draft={draft} info={st.page} agentName={st.name}
-                onChange={(patch) => setDraft((d) => (d ? { ...d, ...patch } : d))} />
-              <div className="sticky bottom-0 z-10 -mb-5 mt-6 flex items-center justify-end gap-2 border-t border-zinc-800 bg-zinc-900 py-3">
-                {dirty && <span className="mr-auto text-xs text-zinc-500">Unsaved changes</span>}
-                <Button variant="ghost" disabled={!dirty} onClick={() => setDraft(saved)}>Discard</Button>
-                <Button variant="primary" busy={busy === 'look'} disabled={!dirty}
-                  onClick={() => draft && void apply({ settings: settingsOf(draft) }, 'look')}>Save</Button>
-              </div>
+      <div className="flex min-w-0 flex-1 flex-col bg-zinc-900">
+        <header className="flex items-center gap-3 border-b border-zinc-800 px-4 py-3 sm:px-6">
+          <span className="md:hidden">{picture(false)}</span>
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-center gap-2">
+              <h2 className="truncate text-base font-semibold text-zinc-100">
+                <span className="md:hidden">{title}</span><span className="hidden md:inline">{here.label}</span>
+              </h2>
+              <span className="md:hidden">{statusPill}</span>
             </div>
-            <div className="lg:sticky lg:top-0 lg:self-start">
-              <PagePreview page={preview} />
-            </div>
+            <p className="hidden truncate text-xs text-zinc-500 md:block">{here.hint}</p>
           </div>
+          <span className="md:hidden">{openSwitch}</span>
+          <button type="button" onClick={() => void refresh()} aria-label="Refresh" title="Refresh"
+            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+            <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
+          {onClose && (
+            <button type="button" onClick={onClose} aria-label="Close" title="Close"
+              className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </header>
+        {/* Narrow screens: the sections as a row of tabs, the link under them. */}
+        <nav aria-label="Public page" className="flex gap-1 overflow-x-auto border-b border-zinc-800 px-3 py-2 md:hidden">
+          {SECTIONS.map((s) => {
+            const on = section === s.value
+            return (
+              <button key={s.value} type="button" onClick={() => go(s.value)} aria-current={on ? 'page' : undefined}
+                className={`flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium ${on
+                  ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500 hover:text-zinc-200'}`}>
+                <s.icon className="h-3.5 w-3.5" />{s.label}
+                {count(s.value) > 0 && <span className="tabular-nums text-zinc-500">{count(s.value)}</span>}
+              </button>
+            )
+          })}
+          <span className="mx-1 w-px shrink-0 bg-zinc-800" aria-hidden="true" />
+          <CopyButton text={url} compact label="Copy the page’s link" />
+          <button type="button" onClick={() => setQr(true)} aria-label="QR code" title="QR code"
+            className="shrink-0 rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+            <QrCode className="h-3.5 w-3.5" />
+          </button>
+          <a href={url} target="_blank" rel="noreferrer" aria-label="Open the page" title="Open the page"
+            className="shrink-0 rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        </nav>
+
+        {section === 'conversations' ? (
+          <main className="flex min-h-0 flex-1 flex-col">
+            {banner && <div className="px-4 pt-4">{banner}</div>}
+            <div className="min-h-0 flex-1">
+              <ConversationsView st={st} tick={tick} code={convCode} openId={convOpen}
+                onCode={setConvCode} onOpen={setConvOpen} />
+            </div>
+          </main>
+        ) : (
+          <main className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+            {banner}
+            {section === 'overview' && (
+              <OverviewView agentRef={st.agent_ref} tick={tick} onOpen={openConversation} onVisitor={visitorConversations} />
+            )}
+            {section === 'visitors' && (
+              <div className="mx-auto max-w-5xl">
+                <CodesView st={st} reload={reload} onError={setError} onConversations={visitorConversations} />
+              </div>
+            )}
+            {section === 'page' && draft && preview && (
+              <div className="mx-auto grid max-w-6xl gap-8 lg:grid-cols-[minmax(0,1fr)_auto]">
+                <div className="min-w-0">
+                  <LookEditor draft={draft} info={st.page} agentName={st.name}
+                    onChange={(patch) => setDraft((d) => (d ? { ...d, ...patch } : d))} />
+                  <div className="sticky bottom-0 z-10 -mb-4 mt-6 flex items-center justify-end gap-2 border-t border-zinc-800 bg-zinc-900 py-3 sm:-mb-6">
+                    {dirty && <span className="mr-auto text-xs text-zinc-500">Unsaved changes</span>}
+                    <Button variant="ghost" disabled={!dirty} onClick={() => setDraft(saved)}>Discard</Button>
+                    <Button variant="primary" busy={busy === 'look'} disabled={!dirty}
+                      onClick={() => draft && void apply({ settings: settingsOf(draft) }, 'look')}>Save</Button>
+                  </div>
+                </div>
+                <div className="lg:sticky lg:top-0 lg:self-start">
+                  <PagePreview page={preview} />
+                </div>
+              </div>
+            )}
+            {section === 'settings' && <SettingsView key={`${pub.slug}:${pub.daily_message_cap}:${pub.daily_token_cap}`} st={st} busy={busy} apply={apply} />}
+          </main>
         )}
-        {tab === 'settings' && <SettingsView key={`${pub.slug}:${pub.daily_message_cap}:${pub.daily_token_cap}`} st={st} busy={busy} apply={apply} />}
       </div>
 
       {qr && (

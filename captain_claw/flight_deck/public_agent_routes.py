@@ -89,6 +89,7 @@ from captain_claw.flight_deck import (
     usage_quota,
     visitor_push,
 )
+from captain_claw.flight_deck import public_activity as activity
 from captain_claw.flight_deck import public_agents as pa
 from captain_claw.flight_deck import public_schedules as ps
 from captain_claw.flight_deck import shared_workspace_routes as swr
@@ -705,6 +706,55 @@ async def export_codes(request: Request, ref: str = Query(...),
     return Response(out.getvalue(), media_type="text/csv", headers={
         "Content-Disposition": f'attachment; filename="{row["slug"]}-codes.csv"',
         "Cache-Control": "no-store"})
+
+
+# ── What visitors do (the owner's Public console) ─────────────────────────
+
+
+async def _visitors_of(user: dict, ref: str) -> tuple[sharing.AgentRecord, dict[str, activity.Visitor]]:
+    """The caller's public agent and the codes that open it, by guest id:
+    the only visitors whose conversations its owner reads here."""
+    _require_admin(user)
+    rec = await _own_agent(user, ref)
+    db = get_db()
+    uid = str(user["id"])
+    row = await db.get_public_agent(rec.ref)
+    if row is None or row.get("owner_id") != uid:
+        raise HTTPException(409, "This agent isn't public")
+    codes = await db.list_public_codes(rec.ref, uid, usage_quota.today())
+    return rec, activity.visitors_of(codes)
+
+
+@owner_router.get("/activity")
+async def get_activity(ref: str = Query(...), days: int = Query(activity.DEFAULT_WINDOW),
+                       tz: str = Query("UTC", max_length=64),
+                       user: dict = Depends(get_current_user)) -> dict:
+    """What the agent's visitors did over the last 7, 30 or 90 days: when,
+    what they asked, which tools and files, who came most."""
+    rec, visitors = await _visitors_of(user, ref)
+    return await asyncio.to_thread(activity.overview, rec.slug, visitors,
+                                   days=activity.window_days(days), tz=tz)
+
+
+@owner_router.get("/conversations")
+async def list_conversations(ref: str = Query(...), code: str = Query("", max_length=64),
+                             q: str = Query("", max_length=200),
+                             user: dict = Depends(get_current_user)) -> dict:
+    """The visitors' conversations, last active first (one visitor's with
+    ``code``; with ``q``, those whose visitor's words hold it)."""
+    rec, visitors = await _visitors_of(user, ref)
+    return await asyncio.to_thread(activity.conversations, rec.slug, visitors, code_id=code, query=q)
+
+
+@owner_router.get("/conversations/{session_id}")
+async def get_conversation(session_id: str, ref: str = Query(...),
+                           user: dict = Depends(get_current_user)) -> dict:
+    """One visitor's conversation as their page showed it."""
+    rec, visitors = await _visitors_of(user, ref)
+    out = await asyncio.to_thread(activity.transcript, rec.slug, visitors, session_id[:128])
+    if out is None:
+        raise HTTPException(404, "Conversation not found")
+    return out
 
 
 # ── Admin console ─────────────────────────────────────────────────────────

@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Ban, Download, Eye, EyeOff, KeyRound, Link2, MoreHorizontal, Pencil, Plus, QrCode, RotateCcw, Search,
+  Ban, Download, Eye, EyeOff, KeyRound, Link2, MessagesSquare, MoreHorizontal, Pencil, Plus, QrCode, RotateCcw, Search,
   Sparkles, Trash2, UserRound,
 } from 'lucide-react'
 import {
@@ -74,9 +74,10 @@ function Gap() {
   return <span aria-hidden="true" className="hidden h-[26px] w-[26px] shrink-0 sm:block" />
 }
 
-function CodeRow({ c, st, onEdit, onQr, onToggle, onDelete, busy }: {
+function CodeRow({ c, st, onEdit, onQr, onToggle, onDelete, onConversations, busy }: {
   c: PublicCode
   st: PublicState
+  onConversations?: () => void
   onEdit: () => void
   onQr: () => void
   onToggle: () => void
@@ -131,6 +132,12 @@ function CodeRow({ c, st, onEdit, onQr, onToggle, onDelete, busy }: {
       </div>
 
       <div className="flex shrink-0 items-center justify-end gap-0.5">
+        {onConversations && (
+          <button type="button" onClick={onConversations} aria-label="Their conversations" title="Their conversations"
+            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+            <MessagesSquare className="h-3.5 w-3.5" />
+          </button>
+        )}
         {off ? <><Gap /><Gap /></> : (
           <>
             <CopyButton text={link} compact icon={Link2} label="Copy link with the code" />
@@ -256,10 +263,12 @@ function EditCode({ c, st, onClose, onSaved }: { c: PublicCode; st: PublicState;
   )
 }
 
-export function CodesView({ st, reload, onError }: {
+export function CodesView({ st, reload, onError, onConversations }: {
   st: PublicState
   reload: () => Promise<void>
   onError: (message: string) => void
+  /** Opens a code's visitor's conversations. */
+  onConversations?: (codeId: string) => void
 }) {
   const [filter, setFilter] = useState<Filter>('all')
   const [q, setQ] = useState('')
@@ -374,7 +383,8 @@ export function CodesView({ st, reload, onError }: {
         <ul className="divide-y divide-zinc-800/80 overflow-visible rounded-2xl border border-zinc-800">
           {shown.map((c) => (
             <CodeRow key={c.id} c={c} st={st} busy={busyId === c.id}
-              onEdit={() => setEditing(c)} onQr={() => setQr(c)} onToggle={() => toggle(c)} onDelete={() => remove(c)} />
+              onEdit={() => setEditing(c)} onQr={() => setQr(c)} onToggle={() => toggle(c)} onDelete={() => remove(c)}
+              onConversations={onConversations ? () => onConversations(c.id) : undefined} />
           ))}
         </ul>
       )}
