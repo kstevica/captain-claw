@@ -108,31 +108,92 @@ export function relFromHref(href: string): string | null {
 const SERVER_PATH_RE = /(?<![\w(/:.-])(?:file:\/\/)?(?:(?:~|\/(?:home|Users|root|srv|opt|var|data|mnt|tmp|private|app))\/[^\s`'"()<>[\]{}|,;*]*|(?:\.\/)?(?:workspace\/)?saved\/[^\s`'"()<>[\]{}|,;*]*)\/([^\s`'"()<>[\]{}|,;*/]+\.[A-Za-z0-9]{1,8})(?![\w/])/g
 const MD_LINK_RE = /(!?)\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g
 
+// Inline code (any run of backticks, closed by the same run) and Markdown
+// links: the parts of prose a rewrite treats on their own.
+const INLINE_CODE_RE = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g
+const PROSE_PART_RE = new RegExp(`${INLINE_CODE_RE.source}|${MD_LINK_RE.source}`, 'g')
+const WHOLE_PATH_RE = new RegExp(`^${SERVER_PATH_RE.source}$`)
+const FENCE_RE = /(```[\s\S]*?(?:```|$))/
+
+/** *md* with its inline code spans and links passed to *code* and *link*,
+ *  and the text between them to *text*. */
+function eachProsePart(md: string, parts: {
+  text?: (s: string) => string
+  code?: (span: string, inner: string) => string
+  link?: (s: string) => string
+}): string {
+  let out = ''
+  let at = 0
+  for (const m of md.matchAll(PROSE_PART_RE)) {
+    const i = m.index ?? 0
+    out += parts.text ? parts.text(md.slice(at, i)) : md.slice(at, i)
+    if (m[1] !== undefined) out += parts.code ? parts.code(m[0], m[2]) : m[0]
+    else out += parts.link ? parts.link(m[0]) : m[0]
+    at = i + m[0].length
+  }
+  return out + (parts.text ? parts.text(md.slice(at)) : md.slice(at))
+}
+
+/** A server path's file name, or its chip when it is below saved/. */
+function pathLink(whole: string, name: string): string {
+  const rel = savedRel(whole)
+  return rel ? `[${uploadName(name)}](${fileHref(rel)})` : name
+}
+
 function proseFileLinks(md: string): string {
   // Links and pictures that point into saved/ open as file chips; any other
   // local target is written as its name.
-  let out = md.replace(MD_LINK_RE, (match, bang: string, label: string, target: string) => {
+  const out = md.replace(MD_LINK_RE, (match, bang: string, label: string, target: string) => {
     if (/^(https?:|mailto:|#)/i.test(target)) return match
     const rel = savedRel(target)
     if (rel) return `[${label.trim() || uploadName(rel)}](${fileHref(rel)})`
     if (/^(file:|\/|~|\.\/)/i.test(target)) return bang ? (label || baseName(target)) : label || baseName(target)
     return match
   })
-  out = out.replace(SERVER_PATH_RE, (whole: string, name: string) => {
-    const rel = savedRel(whole)
-    return rel ? `[${uploadName(name)}](${fileHref(rel)})` : name
+  // A path on its own in inline code (`saved/report/x.html`) is the file:
+  // its chip, out of the code. In longer code each path becomes its name —
+  // a link inside code would show as its Markdown.
+  return eachProsePart(out, {
+    text: (s) => s.replace(SERVER_PATH_RE, pathLink),
+    code: (span, inner) => {
+      const whole = inner.trim().match(WHOLE_PATH_RE)
+      if (whole && savedRel(whole[0])) return pathLink(whole[0], whole[1])
+      return span.replace(SERVER_PATH_RE, (_m: string, name: string) => name)
+    },
   })
-  return out
 }
 
 /** Paths in a reply made safe: fenced code is left as written, except that a
  *  server path inside it becomes its file name. */
 export function fileLinks(md: string): string {
   if (!md || !/[/\\]/.test(md)) return md
-  const parts = md.split(/(```[\s\S]*?(?:```|$))/)
+  const parts = md.split(FENCE_RE)
   return parts.map((part, i) => (i % 2 === 1
     ? part.replace(SERVER_PATH_RE, (_m: string, name: string) => name)
     : proseFileLinks(part))).join('')
+}
+
+/** A reply's words for files its turn made, as their chips: the file's name
+ *  on its own in inline code, or in the text, where the reply names a file
+ *  without its folder ("saved as **`report.html`**"). Links and fenced code
+ *  are left as they are. */
+export function linkMadeNames(md: string, made: SentFile[] | undefined): string {
+  if (!md || !made?.length) return md
+  const byName = new Map<string, string>()
+  for (const f of made) {
+    for (const name of [f.name, baseName(f.rel)]) {
+      if (name && !byName.has(name)) byName.set(name, f.rel)
+    }
+  }
+  const names = [...byName.keys()].sort((a, b) => b.length - a.length)
+  const escaped = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  const nameRe = new RegExp(`(?<![\\w./\\\\-])(${escaped.join('|')})(?![\\w/\\\\-])`, 'g')
+  const chip = (name: string): string => `[${name}](${fileHref(byName.get(name)!)})`
+  const parts = md.split(FENCE_RE)
+  return parts.map((part, i) => (i % 2 === 1 ? part : eachProsePart(part, {
+    text: (s) => s.replace(nameRe, (name: string) => chip(name)),
+    code: (span, inner) => (byName.has(inner.trim()) ? chip(inner.trim()) : span),
+  }))).join('')
 }
 
 // ── Files a turn made ──

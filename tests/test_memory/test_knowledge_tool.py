@@ -9,8 +9,9 @@ model:
   one document; without the index the files are read instead;
 * a section is read whole by its title, across the parts it spans, a long
   one in pages; outline and list say what there is;
-* the tool shows only when there are documents, and a shared agent's
-  member gets nothing;
+* the tool shows only when there are documents; a shared agent's member
+  or a public page's visitor reads them and adds nothing, and a speaker
+  whose tools leave it out gets nothing;
 * a book made from a PDF is read by its subsections, a title its chapters
   share by its path, without the PDF's page heads; the owner's rules and
   the glossary give the items that match; a document is found however its
@@ -161,7 +162,7 @@ async def test_outline_and_list_say_what_there_is(workspace):
     assert not gone.success and "No document matches 'nope'" in gone.error
 
 
-async def test_the_tool_shows_only_with_documents_and_never_to_a_member(tmp_path, workspace, monkeypatch):
+async def test_the_tool_shows_only_with_documents_and_only_reads_for_a_member(tmp_path, workspace):
     registry = ToolRegistry(base_path=tmp_path)
     registry.register(_tool(workspace), metadata={"requires_knowledge": True})
     assert "knowledge" in registry.list_tools()
@@ -170,8 +171,21 @@ async def test_the_tool_shows_only_with_documents_and_never_to_a_member(tmp_path
     bare = ToolRegistry(base_path=tmp_path)
     bare.register(_tool(empty), metadata={"requires_knowledge": True})
     assert "knowledge" not in bare.list_tools()
-    monkeypatch.setattr(speaker, "member_bound", lambda: True)
-    refused = await _tool(workspace).execute(action="list")
+    member = speaker.Principal("u-m", "Ana", "Olga", "A", "process:helper:0123456789abcdef")
+    docker = speaker.Principal("u-m", "Ana", "Olga", "A", "docker:helper:0123456789abcdef")
+    tok = speaker.bind(member)
+    try:
+        listed = await _tool(workspace).execute(action="list")
+        added = await _tool(workspace).execute(action="add", text="x", name="x.md")
+    finally:
+        speaker.reset(tok)
+    assert listed.success and "Valuation manual" in listed.content
+    assert not added.success and added.error == speaker.KNOWLEDGE_READ_ONLY_MESSAGE
+    tok = speaker.bind(docker)
+    try:
+        refused = await _tool(workspace).execute(action="list")
+    finally:
+        speaker.reset(tok)
     assert not refused.success and "aren't available" in refused.error
 
 

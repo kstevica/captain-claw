@@ -206,10 +206,13 @@ def test_the_vfs_tool_itself_gets_no_note():
     assert speaker.offered_definitions([d], MEMBER)[0] is d
 
 
-def test_glob_needs_a_root_and_offers_no_scope():
+def test_glob_searches_saved_without_a_root_and_offers_no_scope():
+    """A root-less glob searches the speaker's saved/ files
+    (apply_tool_rules): the root is optional, and said to default."""
     visitor = _offered(GlobTool, VISITOR)
     assert "scope" not in _props(visitor)
-    assert visitor["parameters"]["required"] == ["pattern", "root"]
+    assert visitor["parameters"]["required"] == ["pattern"]
+    assert "(the default)" in _props(visitor)["root"]["description"]
     assert "vfs:<project>" not in str(_props(visitor))
     assert "'saved'" in _props(visitor)["root"]["description"]
     member = _offered(GlobTool, MEMBER)
@@ -218,6 +221,7 @@ def test_glob_needs_a_root_and_offers_no_scope():
     assert member["parameters"]["required"] == ["pattern"]
     assert "vfs:<project>/<glob>" in _props(member)["pattern"]["description"]
     assert "'saved'" in _props(member)["root"]["description"]
+    assert "the default" in _props(member)["root"]["description"]
 
 
 def test_grep_needs_a_path():
@@ -391,7 +395,7 @@ async def test_a_visitors_turn_sends_the_offered_definitions(monkeypatch, tmp_pa
     assert provider.tools_seen
     sent = {d["name"]: d for d in provider.tools_seen[0]}
     assert _props(sent["insights"])["action"]["enum"] == ["search", "list"]
-    assert sent["glob"]["parameters"]["required"] == ["pattern", "root"]
+    assert sent["glob"]["parameters"]["required"] == ["pattern"]
     assert sent["read"]["description"].endswith(speaker._VISITOR_FILES_NOTE)
 
 
@@ -413,9 +417,10 @@ def test_the_prompts_tool_list_says_the_limits(monkeypatch, tmp_path, use_micro)
 
     visitor = _as_speaker(agent, VISITOR)._build_tool_list()
     assert "read the agent's insights: search, list; read-only" in visitor
-    assert "root='saved'" in visitor and "only this visitor's own saved/ files" in visitor
+    assert "find this visitor's own files (under saved/)" in visitor
+    assert "only this visitor's own saved/ files" in visitor
     assert "update" not in visitor and "delete" not in visitor
 
     member = _as_speaker(agent, MEMBER)._build_tool_list()
     assert "search, list, add; only the owner changes them" in member
-    assert "root='saved' or a vfs: pattern" in member
+    assert "this member's own saved/ files (the default) or a vfs: pattern" in member

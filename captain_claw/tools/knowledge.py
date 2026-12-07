@@ -25,8 +25,10 @@ that match, not the list around them. Before a turn the agent is shown the
 sections its message bears on (``pointers``): a model left to itself
 answers what it thinks it knows, without looking.
 
-The owner's documents are the owner's: a shared agent's member gets no
-knowledge tool (``speaker.allowed_tools``), and a member turn is refused.
+The owner's documents are the owner's to change: a shared agent's member or
+a public page's visitor (a process agent's, ``speaker.allowed_tools``) reads
+them — search, section, outline, list — and never adds to them; any other
+speaker's turn is refused.
 """
 
 from __future__ import annotations
@@ -349,8 +351,12 @@ class KnowledgeTool(Tool):
                       **kwargs: Any) -> ToolResult:
         from captain_claw import speaker
 
-        if speaker.member_bound():
-            return ToolResult(success=False, error="The owner's documents aren't available in this conversation.")
+        p = speaker.current()
+        if p is not None:
+            if "knowledge" not in speaker.allowed_tools(p):
+                return ToolResult(success=False, error="The owner's documents aren't available in this conversation.")
+            if str(action or "").strip().lower() not in speaker.KNOWLEDGE_READ_ACTIONS:
+                return ToolResult(success=False, error=speaker.KNOWLEDGE_READ_ONLY_MESSAGE)
         if action == "add":
             from captain_claw import serving
 

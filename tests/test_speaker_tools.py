@@ -145,7 +145,7 @@ def test_allowlist_is_exactly_the_contract():
         "google_mail", "google_drive", "google_calendar", "typesense", "read", "write",
         "edit", "glob", "grep", "vfs", "pdf_extract", "docx_extract", "xlsx_extract",
         "pptx_extract", "datastore", "docx", "xlsx", "pptx", "custom_tools", "ask_user", "request_secret",
-        "anonymize", "visitor_memory", "visitor_schedule", "image_vision",
+        "anonymize", "visitor_memory", "visitor_schedule", "image_vision", "knowledge",
     }
 
 
@@ -1268,3 +1268,105 @@ def test_a_visitor_has_no_vfs_folders():
         assert speaker.vfs_member_segment() == "u-member"
     finally:
         speaker.reset(tok)
+
+
+# ── knowledge: the owner's documents, read-only for a member or visitor ──
+
+
+def test_knowledge_is_a_members_and_visitors_to_read():
+    """The agent's instructions tell it to look in knowledge/ first; on a
+    member's or visitor's turn it had no way to, and tried the file tools
+    (refused). A process agent's members and visitors read it; a docker
+    agent's and a Telegram group's don't."""
+    assert "knowledge" in speaker.allowed_tools(PRINCIPAL)
+    assert "knowledge" in speaker.allowed_tools(VISITOR)
+    assert "knowledge" not in speaker.allowed_tools(DOCKER)
+    assert "knowledge" not in speaker.allowed_tools(VISITOR_DOCKER)
+    assert "knowledge" not in speaker.allowed_tools(speaker.group_principal(-100, "g"))
+    assert "knowledge" not in speaker.allowed_tools(None)
+
+
+@pytest.mark.parametrize("principal", [PRINCIPAL, VISITOR], ids=["member", "visitor"])
+@pytest.mark.parametrize("signal", ["contextvar", "agent"])
+async def test_knowledge_reads_and_never_adds(principal, signal):
+    reg, tools = _registry(["knowledge"])
+    for action in ("search", "section", "outline", "list", "Search"):
+        result = await _call(reg, "knowledge", signal, {
+            "action": action, "query": "fees", "doc": "Guide", "section": "Fees",
+            "path": "/etc/passwd", "text": "x", "name": "n.md", "use": "rules",
+        }, principal=principal)
+        assert result.success
+    for call in tools["knowledge"].calls:
+        assert call["action"] in speaker.KNOWLEDGE_READ_ACTIONS
+        assert not {"path", "text", "name", "use"} & set(call), call
+    assert len(tools["knowledge"].calls) == 5
+    for action in ("add", "ADD", "", "delete"):
+        with pytest.raises(ToolBlockedError) as info:
+            await _call(reg, "knowledge", signal, {"action": action, "text": "x", "name": "n.md"},
+                        principal=principal)
+        assert "read-only" in str(info.value)
+    assert len(tools["knowledge"].calls) == 5
+
+
+@pytest.mark.parametrize("principal", [PRINCIPAL, VISITOR], ids=["member", "visitor"])
+def test_knowledge_is_offered_as_reading_only(principal):
+    from captain_claw.tools.knowledge import KnowledgeTool
+
+    reg = ToolRegistry()
+    reg.register(KnowledgeTool())
+    d = speaker.offered_definitions(reg.get_definitions(), principal)[0]
+    d = d.get("function", d)
+    props = d["parameters"]["properties"]
+    assert props["action"]["enum"] == ["search", "section", "outline", "list"]
+    assert not {"path", "text", "name", "title", "note", "use"} & set(props)
+    assert "Read-only here" in d["description"] and "add" not in d["description"].lower().split()
+
+
+@pytest.fixture
+def knowledge_tool(tmp_path):
+    from captain_claw.tools.knowledge import KnowledgeTool
+
+    folder = tmp_path / "ws" / "knowledge"
+    folder.mkdir(parents=True)
+    (folder / "INDEX.md").write_text("- [Guide](guide.md) — the house guide\n")
+    (folder / "guide.md").write_text("# Guide\n\n## Fees\n\nThe advisory fee is 42 EUR an hour.\n")
+    kt = KnowledgeTool()
+    kt._agent = types.SimpleNamespace(memory=None, workspace_base_path=str(tmp_path / "ws"))
+    return kt
+
+
+@pytest.mark.parametrize("principal", [PRINCIPAL, VISITOR], ids=["member", "visitor"])
+async def test_the_knowledge_tool_reads_for_a_member_or_visitor(knowledge_tool, principal):
+    tok = speaker.bind(principal)
+    try:
+        found = await knowledge_tool.execute("search", query="advisory fee")
+        section = await knowledge_tool.execute("section", doc="Guide", section="Fees")
+        added = await knowledge_tool.execute("add", text="mine now", name="x.md")
+    finally:
+        speaker.reset(tok)
+    assert found.success and "42 EUR" in found.content
+    assert section.success and "42 EUR" in section.content
+    assert not added.success and added.error == speaker.KNOWLEDGE_READ_ONLY_MESSAGE
+    assert sorted(p.name for p in (knowledge_tool._folder()).iterdir()) == ["INDEX.md", "guide.md"]
+
+
+@pytest.mark.parametrize("principal", [DOCKER, VISITOR_DOCKER], ids=["docker", "docker-visitor"])
+async def test_the_knowledge_tool_refuses_a_speaker_without_it(knowledge_tool, principal):
+    tok = speaker.bind(principal)
+    try:
+        result = await knowledge_tool.execute("search", query="advisory fee")
+    finally:
+        speaker.reset(tok)
+    assert not result.success and "42 EUR" not in (result.error or "")
+
+
+def test_turn_pointers_into_knowledge_follow_the_same_rule():
+    """The note naming the sections a message bears on: the owner's turn, and
+    a member's or visitor's when they may read the knowledge."""
+    owner = types.SimpleNamespace()
+    assert speaker.reads_knowledge(owner)
+    assert speaker.reads_knowledge(_speaker_agent(principal=PRINCIPAL))
+    assert speaker.reads_knowledge(_speaker_agent(principal=VISITOR))
+    assert not speaker.reads_knowledge(_speaker_agent(principal=DOCKER))
+    assert not speaker.reads_knowledge(_speaker_agent(principal=None))
+

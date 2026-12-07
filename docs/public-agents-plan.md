@@ -312,7 +312,11 @@ agents they talk to share what they know about the visitor. Only the same owner'
   went to `saved/tmp/<session>/` under a bare name: `turn_deliverables.tool_made_files`
   reads the turn's own tool reports, in that session's folders only. The page also reads
   the same reports from the relayed `monitor` frames, so an agent from before this still
-  gets its chips.
+  gets its chips. Where the reply itself names the file, the name is the chip: a `saved/`
+  path written alone in inline code (`` `saved/showcase/…/report.html` ``) becomes the
+  chip rather than its link's Markdown shown as code, and a made file's bare name
+  ("saved as **`report.html`**") links to it. A chip the reply's text holds isn't repeated
+  under it. During a turn a file card waits for the reply, so a file isn't shown twice.
 
 ### 5.6a Captain for Chrome for visitors (P7)
 
@@ -539,6 +543,17 @@ text into what the agent tells everyone else.
   visitors and members also get `image_vision`. Its path is held to their own files, the same
   as `read`'s. It is in Eco mode's core set, so a caption in any language still sends it. An
   agent that can't see doesn't offer it, since the call could only fail.
+- **The owner's documents can be read.** The agent's instructions send it to its
+  `knowledge/` folder first, so visitors and members of a process agent get the
+  `knowledge` tool read-only: search, section, outline and list, never add
+  (`speaker.KNOWLEDGE_READ_ACTIONS`; the tool refuses `add` on such a turn too). The
+  passages a message bears on are pointed out before the turn, as for the owner
+  (`speaker.reads_knowledge`). Everything in `knowledge/` is readable this way, documents
+  the owner added in chat included. The file tools still can't open the folder.
+- **A `glob` without a root searches the speaker's own files.** It runs as root `saved`
+  (a pattern starting with `saved/` loses that prefix, and a bare name pattern searches the
+  folders below), instead of being refused: a model told to give a root stopped looking.
+  What it may reach is unchanged.
 - **A visitor's turns run on the owner's instructions and learning.** That covers the
   agent's job, its rules and the lessons marked "always" (all held in its Flight Deck
   instructions), the other lessons a message bears on, and the owner's insights (read-only;
@@ -556,11 +571,12 @@ text into what the agent tells everyone else.
   (`speaker.offered_definitions`, applied before eco mode and tool search pick from them):
   `action` enums hold only allowed actions (a visitor's `insights`: search, list;
   `playbooks`: list, search, info), owner-only parameters are left out (`include_members`,
-  `glob` scope), `glob` needs a root and `grep` a path, and the file tools say that only the
-  visitor's own `saved/` files are reachable (a member's: their VFS folders too), never the
-  workspace or `knowledge/`. The system prompt's tool list says the same
+  `glob` scope), `grep` needs a path (`glob`'s root defaults to `saved`), and the file tools
+  say that only the visitor's own `saved/` files are reachable (a member's: their VFS folders
+  too), never the workspace; `knowledge/` is the `knowledge` tool's. The system prompt's tool list says the same
   (`speaker.prompt_description`; in eco mode that line may be all the model has), and the
-  mode note says files named in the owner's instructions can't be opened here. A visitor's
+  mode note says the owner's documents are read with the `knowledge` tool and other files
+  named in the owner's instructions can't be opened here. A visitor's
   "outside your files" refusal no longer points them at `vfs:` folders they don't have. The
   refusals stay the guard: tests pin that every offered action passes the rules and every
   other is still refused (`tests/test_speaker_offered_tools.py`).
