@@ -12929,6 +12929,11 @@ def main():
 
     if not http_tls.install():
         log.warning("httpx TLS contexts not shared (unknown httpx layout); memory will grow with outgoing requests")
+    # Linux: hand freed memory back to the system (glibc otherwise keeps it and
+    # the deck's RSS creeps up for days; see malloc_tune).
+    from captain_claw import malloc_tune
+
+    malloc_tune.install()
     log.info("Flight Deck starting on http://%s:%s", args.host, args.port)
     # log_config=None: keep our colored formatter from _configure_fd_logging()
     # instead of letting uvicorn slap its default handlers back on.

@@ -113,6 +113,10 @@ class Supervisor:
         self._seq = 0
         self._lock = asyncio.Lock()
         self._drain: asyncio.Task | None = None
+        # One client for the /events poll: it runs every few seconds, and a
+        # client per poll left its pool, connection and socket objects for the
+        # cycle collector (~20 a minute on a deck that runs all day).
+        self._poll_client: httpx.AsyncClient | None = None
         self._wanted = True
         self._failures = 0
         self._retry_at = 0.0
@@ -323,6 +327,17 @@ class Supervisor:
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
+        client, self._poll_client = self._poll_client, None
+        if client is not None:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
+
+    def _poller(self) -> httpx.AsyncClient:
+        if self._poll_client is None or self._poll_client.is_closed:
+            self._poll_client = httpx.AsyncClient(timeout=5.0)
+        return self._poll_client
 
     # ── calls ───────────────────────────────────────────────────────
 
@@ -406,9 +421,8 @@ class Supervisor:
                 log.warning("WhatsApp Web service restart failed (%s); next try in %.0f s", exc, pause)
                 return
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                r = await client.get(f"http://127.0.0.1:{self._port}/events", params={"after": self._seq},
-                                     headers={"Authorization": f"Bearer {self._secret()}"})
+            r = await self._poller().get(f"http://127.0.0.1:{self._port}/events", params={"after": self._seq},
+                                         headers={"Authorization": f"Bearer {self._secret()}"})
             events = r.json().get("events") or [] if r.status_code == 200 else []
         except (httpx.HTTPError, ValueError, AttributeError):
             self._port = 0
