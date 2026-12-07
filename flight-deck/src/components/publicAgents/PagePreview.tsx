@@ -22,15 +22,22 @@ export interface PreviewPage {
   picture: { emoji: string } | { image: string } | null
 }
 
-type Screen = 'gate' | 'chat'
+export type PreviewScreen = 'gate' | 'chat'
 
 // The frame shows a phone's page (390 × 780 CSS px) at this scale.
 const PHONE = { w: 390, h: 780 }
 const SCALE = 0.7
 
-export function PagePreview({ page }: { page: PreviewPage }) {
+export function PagePreview({ page, screen: shown, onScreen }: {
+  page: PreviewPage
+  /** The screen shown, when the editor picks it (it turns to the part being edited). */
+  screen?: PreviewScreen
+  onScreen?: (s: PreviewScreen) => void
+}) {
   const frame = useRef<HTMLIFrameElement | null>(null)
-  const [screen, setScreen] = useState<Screen>('gate')
+  const [own, setOwn] = useState<PreviewScreen>('gate')
+  const screen = shown ?? own
+  const setScreen = onScreen ?? setOwn
   const [auto, setAuto] = useState<'light' | 'dark'>('light')
   const forced = page.theme === 'light' || page.theme === 'dark' ? page.theme : null
   const theme = forced ?? auto

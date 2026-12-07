@@ -1,5 +1,5 @@
-// The Public console's Overview: what the agent's visitors did over the last
-// 7, 30 or 90 days, read by Flight Deck from the agent's own conversations
+// The Public console's Overview: what the agent's visitors did today or over
+// the last 7, 30 or 90 days, read by Flight Deck from the agent's own conversations
 // (public_activity.py) — when they came, what they asked, which tools the
 // agent used for them, what it made, and who came most. Every question,
 // file and visitor opens their conversation.
@@ -11,14 +11,15 @@ import {
 import { getActivity, type Activity, type ActivityWindow } from '../../services/publicAgents'
 import { Button } from '../console/parts'
 import { ChartCard, ColumnChart, RankedBars, type Column } from './charts'
-import { seen } from './when'
+import { seen, zoneName } from './when'
 
-const WINDOWS: ActivityWindow[] = [7, 30, 90]
+const WINDOWS: { value: ActivityWindow; label: string }[] = [
+  { value: 1, label: 'Today' },
+  { value: 7, label: 'Last 7 days' },
+  { value: 30, label: 'Last 30 days' },
+  { value: 90, label: 'Last 90 days' },
+]
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-
-function zoneName(): string {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' } catch { return 'UTC' }
-}
 
 function dayLabel(day: string, short: boolean): string {
   const d = new Date(`${day}T12:00:00`)
@@ -99,6 +100,8 @@ export function OverviewView({ agentRef, tick, onOpen, onVisitor }: {
 
   const t = data.totals
   const quiet = t.questions === 0 && t.scheduled_runs === 0
+  const today = data.days === 1
+  const span = today ? 'today' : `in the last ${data.days} days`
   const n = daily.length
   const dayTicks = n <= 7 ? daily.map((_, i) => i) : [0, Math.round((n - 1) / 3), Math.round((2 * (n - 1)) / 3), n - 1]
 
@@ -107,9 +110,9 @@ export function OverviewView({ agentRef, tick, onOpen, onVisitor }: {
       <div className="flex flex-wrap items-center gap-2">
         <div role="radiogroup" aria-label="Period" className="inline-flex rounded-xl border border-zinc-800 bg-zinc-950/60 p-0.5 text-xs">
           {WINDOWS.map((w) => (
-            <button key={w} type="button" role="radio" aria-checked={days === w} onClick={() => setDays(w)}
-              className={`rounded-lg px-3 py-1 font-medium transition-colors ${days === w ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500 hover:text-zinc-200'}`}>
-              Last {w} days
+            <button key={w.value} type="button" role="radio" aria-checked={days === w.value} onClick={() => setDays(w.value)}
+              className={`rounded-lg px-3 py-1 font-medium transition-colors ${days === w.value ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500 hover:text-zinc-200'}`}>
+              {w.label}
             </button>
           ))}
         </div>
@@ -126,7 +129,7 @@ export function OverviewView({ agentRef, tick, onOpen, onVisitor }: {
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         <Tile icon={MessageSquareText} label="Questions" value={t.questions} sub={`${t.replies.toLocaleString()} replies`} />
-        <Tile icon={Users} label="Visitors who asked" value={t.active}
+        <Tile icon={Users} label={today ? 'Visitors today' : 'Visitors who asked'} value={t.active}
           sub={`of ${t.visitors} · ${t.new} new · ${t.returning} came back`} />
         <Tile icon={MessagesSquare} label="Conversations" value={t.conversations} />
         <Tile icon={FileText} label="Files made" value={t.files}
@@ -139,28 +142,37 @@ export function OverviewView({ agentRef, tick, onOpen, onVisitor }: {
           <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-violet-500/10 text-violet-600 dark:text-violet-400">
             <Sparkles className="h-5 w-5" />
           </span>
-          <div className="mt-3 text-sm font-medium text-zinc-200">No visitor questions in the last {data.days} days</div>
+          <div className="mt-3 text-sm font-medium text-zinc-200">No visitor questions {span}</div>
           <p className="mt-1 max-w-sm text-xs leading-relaxed text-zinc-500">
             When visitors chat with the agent, you’ll see here when they come, what they ask and what it makes for them.
           </p>
         </div>
       ) : (
         <>
-          <ChartCard title="Questions each day" hint={`Visitors’ own messages, scheduled runs not counted`}
-            table={{ head: ['Day', 'Questions', 'Visitors'], rows: (data.per_day || []).map((d) => [dayLabel(d.day, false), d.questions, d.visitors]) }}>
-            <ColumnChart data={daily} labelled={dayTicks} unit={['question', 'questions']} height={148} />
-          </ChartCard>
-
-          <div className="grid gap-4 lg:grid-cols-3">
-            <ChartCard className="lg:col-span-2" title="Time of day"
+          {today ? (
+            <ChartCard title="Questions today, by hour" hint={`Visitors’ own messages, scheduled runs not counted`}
               table={{ head: ['Hour', 'Questions'], rows: hourly.map((h) => [h.label, h.value]) }}>
-              <ColumnChart data={hourly} labelled={[0, 6, 12, 18, 23]} unit={['question', 'questions']} height={112} />
+              <ColumnChart data={hourly} labelled={[0, 3, 6, 9, 12, 15, 18, 21]} unit={['question', 'questions']} height={148} />
             </ChartCard>
-            <ChartCard title="Day of the week"
-              table={{ head: ['Day', 'Questions'], rows: weekly.map((w) => [w.label, w.value]) }}>
-              <ColumnChart data={weekly} labelled={weekly.map((_, i) => i)} unit={['question', 'questions']} height={112} />
-            </ChartCard>
-          </div>
+          ) : (
+            <>
+              <ChartCard title="Questions each day" hint={`Visitors’ own messages, scheduled runs not counted`}
+                table={{ head: ['Day', 'Questions', 'Visitors'], rows: (data.per_day || []).map((d) => [dayLabel(d.day, false), d.questions, d.visitors]) }}>
+                <ColumnChart data={daily} labelled={dayTicks} unit={['question', 'questions']} height={148} />
+              </ChartCard>
+
+              <div className="grid gap-4 lg:grid-cols-3">
+                <ChartCard className="lg:col-span-2" title="Time of day"
+                  table={{ head: ['Hour', 'Questions'], rows: hourly.map((h) => [h.label, h.value]) }}>
+                  <ColumnChart data={hourly} labelled={[0, 6, 12, 18, 23]} unit={['question', 'questions']} height={112} />
+                </ChartCard>
+                <ChartCard title="Day of the week"
+                  table={{ head: ['Day', 'Questions'], rows: weekly.map((w) => [w.label, w.value]) }}>
+                  <ColumnChart data={weekly} labelled={weekly.map((_, i) => i)} unit={['question', 'questions']} height={112} />
+                </ChartCard>
+              </div>
+            </>
+          )}
 
           <div className="grid gap-4 lg:grid-cols-2">
             <Panel title="What they ask about" hint="The agent’s topics from visitors’ conversations">
