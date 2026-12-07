@@ -981,7 +981,17 @@ everyone's records.
   and files.
 - The owner sees everyone's records in the console's Entries. Each row says who saved it:
   a visitor by their code's name, a member by their name, or the owner. The owner can
-  download all of them as CSV, with formulas defused.
+  download them as CSV, with formulas defused.
+- Entries are read from the agent's datastore file on the deck (`app_entries.py`), the way
+  the Data library reads a table, so the agent isn't woken for them:
+  - a search: every word somewhere in the record or in "Saved by";
+  - a sort by any column, "Saved by" too (a header: up, down, then newest first again);
+  - the Data library's column filters on any column, from a funnel in its header (values
+    with counts, a range, a condition), with chips above the records. "Saved by" filters by
+    the names Entries show.
+
+  The CSV holds what Entries show. An agent whose datastore isn't on the deck is asked for
+  its rows instead, newest first, without search, sort or filters.
 
 #### 5.16.3 Running an app
 

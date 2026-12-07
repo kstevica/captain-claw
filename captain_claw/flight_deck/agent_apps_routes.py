@@ -3,7 +3,9 @@
 * ``/fd/agent-apps`` — the agent's owner: list, make, change, delete, preview,
   "Build it" (``/builds``: Code's pipeline writes the app, ``agent_app_builds``),
   a quick draft from the agent's own model (``/generate``), pick an HTML file
-  the agent made, and read everyone's records (``/{id}/entries``, CSV).
+  the agent made, and read everyone's records (``/{id}/entries``, its pickers
+  ``/{id}/entries/values``, CSV): searched, sorted and filtered from the
+  agent's datastore file (``app_entries``), or from the agent, newest first.
 * ``/fd/agent-apps/check`` — the app check on HTML the owner brought (``app_check``).
 * ``/fd/agent-apps/skill`` — a zip for the owner's own coding agent (``app_skill``).
 * ``/fd/agent-apps/live`` + ``/fd/agent-apps/{id}/open|records`` — the owner
@@ -27,6 +29,7 @@ import asyncio
 import csv
 import io
 import json
+import sqlite3
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -34,8 +37,9 @@ from fastapi.responses import HTMLResponse, Response
 
 from captain_claw.flight_deck import agent_app_builds as builds
 from captain_claw.flight_deck import agent_apps as apps
-from captain_claw.flight_deck import agent_idle, app_check, app_skill
+from captain_claw.flight_deck import agent_idle, app_check, app_entries, app_skill
 from captain_claw.flight_deck import agent_sharing as sharing
+from captain_claw.flight_deck import data_library as dl
 from captain_claw.flight_deck import shared_workspace as sw
 from captain_claw.flight_deck.auth import get_current_user, get_db
 from captain_claw.logging import get_logger
@@ -423,19 +427,103 @@ async def _entries_page(db, rec, app: dict, visitors: dict, cache: dict, *, limi
             "rows": rows, "total": int(data.get("total") or 0)}
 
 
-@owner_router.get("/{app_id}/entries")
-async def entries(app_id: str, limit: int = Query(100, ge=1), offset: int = Query(0, ge=0),
-                  user: dict = Depends(get_current_user)) -> dict:
-    """Everyone's records in the app's table, newest first, each with who
-    saved it (a visitor by their code's name, a member, or you)."""
-    app, rec = await _owned_app(user, app_id)
+async def _local(app: dict, rec: sharing.AgentRecord) -> tuple[Any, dict[str, dict]] | None:
+    """The agent's datastore file when Entries can read the app's table from
+    it, and who saved its rows (each creator id as Entries shows them)."""
+    path = app_entries.store_path(rec)
+    if path is None:
+        return None
+    try:
+        people = await asyncio.to_thread(app_entries.creators, path, app["table_name"])
+    except sqlite3.Error:
+        return None
+    if people is None:
+        return None
+    db = get_db()
+    visitors, cache = await _names(db, rec), {}
+    who = {}
+    for p in people:
+        creator = {"kind": "member" if p["user_id"] else "owner", "user_id": p["user_id"], "name": p["name"]}
+        who[p["user_id"]] = await _who(db, rec, creator, visitors, cache)
+    return path, who
+
+
+def _view(q: str, sort: str, dir: str, filters: str) -> dict:
+    return {"q": q, "sort": sort, "desc": dir == "desc", "filters": dl._parse_filters(filters)}
+
+
+async def _read_local(path, app: dict, who: dict[str, dict], view: dict, *, limit: int, offset: int) -> dict | None:
+    try:
+        page = await asyncio.to_thread(app_entries.read, path, app["table_name"],
+                                       {u: w["name"] for u, w in who.items()}, limit=limit, offset=offset, **view)
+    except ValueError as exc:
+        raise HTTPException(400, f"That filter can't be used: {exc}") from None
+    except sqlite3.Error as exc:
+        raise HTTPException(503, f"The records can't be read right now: {exc}") from None
+    if page is None:
+        return None
+    for r in page["rows"]:
+        r["_who"] = who.get(str(r.pop("__by", "")), {"kind": "member", "name": "Someone"})
+    return {**page, "narrowing": True}
+
+
+async def _from_agent(app: dict, rec: sharing.AgentRecord, *, limit: int, offset: int,
+                      visitors: dict | None = None, cache: dict | None = None) -> dict:
+    """Without the file: the agent's own rows, newest first, nothing narrowed."""
     try:
         rec = await apps.running_record(rec)
     except apps.AppError as exc:
         raise _fail(exc) from None
     db = get_db()
-    return await _entries_page(db, rec, app, await _names(db, rec), {},
-                               limit=min(limit, apps.ENTRIES_LIMIT_MAX), offset=offset)
+    visitors = await _names(db, rec) if visitors is None else visitors
+    page = await _entries_page(db, rec, app, visitors, {} if cache is None else cache, limit=limit, offset=offset)
+    return {**page, "narrowing": False}
+
+
+@owner_router.get("/{app_id}/entries")
+async def entries(app_id: str, limit: int = Query(100, ge=1), offset: int = Query(0, ge=0),
+                  q: str = "", sort: str = "", dir: str = "asc", filters: str = "",
+                  user: dict = Depends(get_current_user)) -> dict:
+    """Everyone's records in the app's table, each with who saved it (a
+    visitor by their code's name, a member, or you): searched (*q*, every
+    word somewhere in the record or its "Saved by"), filtered (*filters*, a
+    JSON list as the Data library takes, "Saved by" as ``_who``) and sorted
+    by a column or ``_who`` (*sort*, *dir*); newest first without a sort.
+    ``narrowing`` is false when the agent's datastore isn't on this machine:
+    then the agent's rows come newest first, unsearched."""
+    app, rec = await _owned_app(user, app_id)
+    limit = min(limit, apps.ENTRIES_LIMIT_MAX)
+    local = await _local(app, rec)
+    if local is not None:
+        page = await _read_local(local[0], app, local[1], _view(q, sort, dir, filters), limit=limit, offset=offset)
+        if page is not None:
+            return page
+    return await _from_agent(app, rec, limit=limit, offset=offset)
+
+
+@owner_router.get("/{app_id}/entries/values")
+async def entry_values(app_id: str, col: str, kind: str = "text", q: str = "", filters: str = "",
+                       search: str = "", limit: int = Query(200, ge=1, le=1000),
+                       user: dict = Depends(get_current_user)) -> dict:
+    """One column's values (or "Saved by"'s names, ``col=_who``) for its
+    filter to pick from, among the records the search and the other
+    filters leave, with counts and its range."""
+    app, rec = await _owned_app(user, app_id)
+    local = await _local(app, rec)
+    if local is None:
+        raise HTTPException(409, "Search and filters need the agent's records on this deck.")
+    path, who = local
+    try:
+        out = await asyncio.to_thread(app_entries.values, path, app["table_name"],
+                                      {u: w["name"] for u, w in who.items()}, col=col, kind=kind, q=q,
+                                      filters=dl._parse_filters(filters), search=search, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(400, f"That filter can't be used: {exc}") from None
+    except sqlite3.Error as exc:
+        raise HTTPException(503, f"The records can't be read right now: {exc}") from None
+    if out is None:
+        raise HTTPException(409, "Search and filters need the agent's records on this deck.")
+    return out
 
 
 def _cell(value: Any) -> str:
@@ -444,20 +532,28 @@ def _cell(value: Any) -> str:
 
 
 @owner_router.get("/{app_id}/entries/export")
-async def export_entries(app_id: str, user: dict = Depends(get_current_user)) -> Response:
-    """Everyone's records as CSV (a "Saved by" column first); cells that a
-    spreadsheet would run as a formula are defused."""
+async def export_entries(app_id: str, q: str = "", sort: str = "", dir: str = "asc", filters: str = "",
+                         user: dict = Depends(get_current_user)) -> Response:
+    """The records Entries shows (the same search, filters and order) as CSV,
+    a "Saved by" column first; cells that a spreadsheet would run as a
+    formula are defused."""
     app, rec = await _owned_app(user, app_id)
-    try:
-        rec = await apps.running_record(rec)
-    except apps.AppError as exc:
-        raise _fail(exc) from None
-    db = get_db()
-    visitors, cache = await _names(db, rec), {}
+    view = _view(q, sort, dir, filters)
+    local = await _local(app, rec)
     rows: list[dict] = []
     columns: list[str] = []
+    narrowing = local is not None
+    visitors, cache = None, {}
     while len(rows) < apps.EXPORT_ROWS_MAX:
-        page = await _entries_page(db, rec, app, visitors, cache, limit=apps.ENTRIES_LIMIT_MAX, offset=len(rows))
+        page = None
+        if narrowing:
+            page = await _read_local(local[0], app, local[1], view, limit=apps.ENTRIES_LIMIT_MAX, offset=len(rows))
+            narrowing = page is not None
+        if page is None:
+            if visitors is None:
+                visitors = await _names(get_db(), rec)
+            page = await _from_agent(app, rec, limit=apps.ENTRIES_LIMIT_MAX, offset=len(rows),
+                                     visitors=visitors, cache=cache)
         columns = columns or page["columns"]
         rows.extend(page["rows"])
         if len(page["rows"]) < apps.ENTRIES_LIMIT_MAX:
@@ -468,7 +564,7 @@ async def export_entries(app_id: str, user: dict = Depends(get_current_user)) ->
     for r in rows:
         out.writerow([_cell(r["_who"]["name"]), *(_cell(r.get(c)) for c in columns)])
     name = apps.table_slug(app["name"]) or "app"
-    return Response(content="﻿" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+    return Response(content="\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{name}.csv"'})
 
 
