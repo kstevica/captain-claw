@@ -4,6 +4,7 @@
 // through /fd/agent-apps/use.
 
 import { fdFetch } from './notifications'
+import type { ValueStats } from '../components/library/columnFilters'
 
 const BASE = '/fd/agent-apps'
 
@@ -60,7 +61,26 @@ export interface Who { kind: 'visitor' | 'member' | 'owner'; name: string; code_
 export interface Entries {
   columns: string[]
   rows: ({ _id: number; _who: Who } & Record<string, unknown>)[]
+  /** How many records the search and filters leave. */
   total: number
+  /** How many records in all. */
+  all_total?: number
+  /** Each column's stored type (text, integer, real, date, datetime, boolean…). */
+  types?: Record<string, string>
+  /** False when the agent's records aren't on this deck: newest first, no search, sort or filters. */
+  narrowing?: boolean
+}
+
+/** What Entries show: a search, a sort (a column, or `_who` for "Saved by")
+ *  and the column filters (the Data library's, as JSON). */
+export interface EntriesView { q?: string; sort?: string; dir?: 'asc' | 'desc'; filters?: string }
+
+function viewParams(v?: EntriesView): URLSearchParams {
+  const p = new URLSearchParams()
+  if (v?.q) p.set('q', v.q)
+  if (v?.sort) { p.set('sort', v.sort); p.set('dir', v.dir || 'asc') }
+  if (v?.filters) p.set('filters', v.filters)
+  return p
 }
 
 export interface MemberApp { id: string; name: string; icon: string; description: string; chat: boolean; version: number }
@@ -139,11 +159,26 @@ export const readAgentHtml = (ref: string, path: string) =>
 export const previewApp = (ref: string, d: { name: string; html: string; columns: AppField[] }) =>
   call<{ url: string; fields: AppField[] }>('/preview', json('POST', { ref, ...d }))
 
-export const appEntries = (id: string, offset: number, limit = 100) =>
-  call<Entries>(`/${id}/entries?offset=${offset}&limit=${limit}`)
+export function appEntries(id: string, offset: number, limit = 100, view?: EntriesView): Promise<Entries> {
+  const p = viewParams(view)
+  p.set('offset', String(offset))
+  p.set('limit', String(limit))
+  return call<Entries>(`/${id}/entries?${p}`)
+}
 
-export async function downloadEntries(id: string, name: string): Promise<void> {
-  const r = await fdFetch(`${BASE}/${id}/entries/export`)
+/** One column's values (or "Saved by"'s names, `_who`) for its filter to pick from. */
+export function entryValues(id: string, o: { col: string; kind: string; q?: string; filters?: string; search?: string }) {
+  const p = viewParams({ q: o.q, filters: o.filters })
+  p.set('col', o.col)
+  p.set('kind', o.kind)
+  if (o.search) p.set('search', o.search)
+  return call<ValueStats>(`/${id}/entries/values?${p}`)
+}
+
+/** The records as Entries show them (the same search, filters and order), as CSV. */
+export async function downloadEntries(id: string, name: string, view?: EntriesView): Promise<void> {
+  const p = viewParams(view).toString()
+  const r = await fdFetch(`${BASE}/${id}/entries/export${p ? `?${p}` : ''}`)
   if (!r.ok) throw new Error(`Couldn’t download (${r.status})`)
   const blob = await r.blob()
   const a = document.createElement('a')

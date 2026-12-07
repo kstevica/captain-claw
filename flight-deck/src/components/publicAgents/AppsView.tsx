@@ -7,13 +7,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowLeft, Code2, Download, FileCode2, FolderOpen, Hammer, LayoutGrid, ListChecks, Loader2, Play, Plus, Sparkles, Table2, Trash2,
-  Upload, X,
+  ArrowLeft, ChevronDown, ChevronUp, ChevronsUpDown, Code2, Download, FileCode2, FolderOpen, Hammer, LayoutGrid, ListChecks, Loader2,
+  Play, Plus, Search, Sparkles, Table2, Trash2, Upload, X,
 } from 'lucide-react'
 import {
-  FIELD_TYPES, agentHtmlFiles, appBuild, appEntries, checkAppHtml, createAgentApp, deleteAgentApp, downloadEntries, downloadSkill, generateApp,
+  FIELD_TYPES, agentHtmlFiles, appBuild, appEntries, checkAppHtml, createAgentApp, deleteAgentApp, downloadEntries, downloadSkill, entryValues, generateApp,
   getAgentApp, listAgentApps, previewApp, readAgentHtml, readManifest, startAppBuild, updateAgentApp,
   type AgentApp, type AgentHtmlFile, type AppDraft, type AppField, type AppsState, type BuildCheck, type Entries,
+  type EntriesView,
   type Manifest,
 } from '../../services/agentApps'
 import { FRAME_SANDBOX, attachBridge, frameSrc, newNonce, previewHandlers } from '../../utils/appBridge'
@@ -22,6 +23,8 @@ import { Button, EmptyState, Field, Notice, Segmented, Switch, inputCls } from '
 import { CopyButton } from './bits'
 import { CodeEditor } from '../agents/CodeEditor'
 import { AppIconPicker } from './AppIconPicker'
+import { FilterButton, FilterChips, FilterPopover } from '../library/ColumnFilterUI'
+import { filterKindOf, useColumnFilters, type ColumnFilter, type FilterKind } from '../library/columnFilters'
 
 type Audience = 'visitors' | 'members'
 type Screen = { kind: 'list' } | { kind: 'edit'; id: string } | { kind: 'new' } | { kind: 'entries'; app: AgentApp }
@@ -715,21 +718,65 @@ function cell(v: unknown): string {
   return typeof v === 'object' ? JSON.stringify(v) : String(v)
 }
 
+const ENTRIES_PAGE = 100
+/** "Saved by", as Entries' sort and filter know it. */
+const SAVED_BY = '_who'
+
+/** How a sort reads, by what the column holds. */
+const SORT_WORDS: Record<FilterKind, Record<'asc' | 'desc', string>> = {
+  text: { asc: 'A to Z', desc: 'Z to A' },
+  number: { asc: 'low to high', desc: 'high to low' },
+  date: { asc: 'oldest first', desc: 'newest first' },
+  boolean: { asc: 'no first', desc: 'yes first' },
+}
+
+/** How a column of the app's table filters, from its stored type. */
+function kindOfType(type?: string): FilterKind {
+  return filterKindOf(undefined, type === 'number' ? 'real' : type || '')
+}
+
+// Everyone's records: searched (every word somewhere in the record or who
+// saved it), sorted by a column (a header: up, down, then newest first again)
+// and filtered by any column, "Saved by" too (the Data library's filters:
+// the funnel in a header, the chips above). The CSV is what is shown.
 function EntriesView({ app, onBack }: { app: AgentApp; onBack: () => void }) {
   const [data, setData] = useState<Entries | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [q, setQ] = useState('')
+  const [dq, setDq] = useState('')
+  const [sort, setSort] = useState<{ col: string; dir: 'asc' | 'desc' } | null>(null)
+  const filt = useColumnFilters()
+  const reqId = useRef(0)
+  const types = data?.types
+  const fkOf = (col: string): FilterKind => (col === SAVED_BY ? 'text' : kindOfType(types?.[col]))
+  const filtersJson = (fs: ColumnFilter[]) => (fs.length ? JSON.stringify(fs.map((f) => ({ ...f, kind: fkOf(f.col) }))) : '')
+  const filtersParam = filtersJson(filt.filters)
+  const view: EntriesView = { q: dq, sort: sort?.col, dir: sort?.dir, filters: filtersParam }
+  const labelOf = (col: string) => (col === SAVED_BY ? 'Saved by' : col)
 
   useEffect(() => {
-    appEntries(app.id, 0).then(setData, (e) => setError(e instanceof Error ? e.message : 'Couldn’t load the records'))
-  }, [app.id])
+    const t = setTimeout(() => setDq(q.trim()), q ? 250 : 0)
+    return () => clearTimeout(t)
+  }, [q])
+
+  useEffect(() => {
+    const id = ++reqId.current
+    setLoading(true)
+    appEntries(app.id, 0, ENTRIES_PAGE, { q: dq, sort: sort?.col, dir: sort?.dir, filters: filtersParam })
+      .then((d) => { if (id === reqId.current) { setData(d); setError('') } })
+      .catch((e) => { if (id === reqId.current) setError(e instanceof Error ? e.message : 'Couldn’t load the records') })
+      .finally(() => { if (id === reqId.current) setLoading(false) })
+  }, [app.id, dq, sort, filtersParam])
 
   const more = async () => {
     if (!data) return
+    const id = reqId.current
     setBusy('more')
     try {
-      const next = await appEntries(app.id, data.rows.length)
-      setData({ ...next, rows: [...data.rows, ...next.rows] })
+      const next = await appEntries(app.id, data.rows.length, ENTRIES_PAGE, view)
+      if (id === reqId.current) setData({ ...next, rows: [...data.rows, ...next.rows] })
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Couldn’t load more')
     } finally {
@@ -737,7 +784,48 @@ function EntriesView({ app, onBack }: { app: AgentApp; onBack: () => void }) {
     }
   }
 
+  /** A column's values for its filter, among the records the search and the other filters leave. */
+  const statsFor = (col: string) => (search: string) => entryValues(app.id, {
+    col, kind: fkOf(col), q: dq, search, filters: filtersJson(filt.filters.filter((f) => f.col !== col)),
+  })
+  const toggleSort = (col: string) =>
+    setSort((cur) => (!cur || cur.col !== col ? { col, dir: 'asc' } : cur.dir === 'asc' ? { col, dir: 'desc' } : null))
+  const clearAll = () => { setQ(''); setDq(''); setSort(null); filt.clear() }
+
+  const canNarrow = data?.narrowing !== false
+  const narrowed = !!dq || filt.filters.length > 0
+  const total = data?.total ?? 0
+  const all = data?.all_total ?? total
   const columns = (data?.columns || []).filter((c) => c !== '_id')
+  const menu = filt.menu
+  const countText = !data ? 'Loading…'
+    : narrowed ? `${total.toLocaleString()} of ${all.toLocaleString()} ${all === 1 ? 'record' : 'records'}`
+      : `${total.toLocaleString()} ${total === 1 ? 'record' : 'records'}`
+  const nothing = filt.filters.length && dq ? 'No record matches the search and the filters.'
+    : filt.filters.length ? `No record matches ${filt.filters.length > 1 ? 'these filters' : 'that filter'}.`
+      : 'No record matches that search.'
+
+  const header = (col: string, label: string, mono: boolean) => {
+    const dir = sort?.col === col ? sort.dir : null
+    return (
+      <th key={col} className="whitespace-nowrap px-3 py-2 font-medium"
+        aria-sort={dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : 'none'}>
+        <span className="inline-flex items-center gap-1">
+          {canNarrow ? (
+            <button type="button" onClick={() => toggleSort(col)} title={`Sort by ${label}`}
+              className={`inline-flex items-center gap-1 rounded hover:text-zinc-200 ${mono ? 'font-mono normal-case' : ''} ${dir ? 'text-zinc-200' : ''}`}>
+              {label}
+              {dir === 'asc' ? <ChevronUp className="h-3.5 w-3.5 text-violet-500" />
+                : dir === 'desc' ? <ChevronDown className="h-3.5 w-3.5 text-violet-500" />
+                  : <ChevronsUpDown className="h-3 w-3 text-zinc-600" />}
+            </button>
+          ) : <span className={mono ? 'font-mono normal-case' : ''}>{label}</span>}
+          {canNarrow && <FilterButton label={label} active={!!filt.of(col)} onOpen={(anchor) => filt.setMenu({ col, anchor })} />}
+        </span>
+      </th>
+    )
+  }
+
   return (
     <div className="mx-auto max-w-6xl space-y-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -748,30 +836,72 @@ function EntriesView({ app, onBack }: { app: AgentApp; onBack: () => void }) {
         <div className="min-w-0 flex-1">
           <div className="truncate text-[15px] font-semibold text-zinc-100">{app.name}</div>
           <div className="text-xs text-zinc-500">
-            {data ? `${data.total.toLocaleString()} ${data.total === 1 ? 'record' : 'records'}` : 'Loading…'} · table <span className="font-mono">{app.table_name}</span>
+            {countText} · table <span className="font-mono">{app.table_name}</span>
           </div>
         </div>
-        <Button icon={Download} busy={busy === 'csv'} disabled={!data?.total}
+        <Button icon={Download} busy={busy === 'csv'} disabled={!total}
+          title={narrowed ? 'The records shown, as CSV' : 'All the records, as CSV'}
           onClick={async () => {
             setBusy('csv')
-            try { await downloadEntries(app.id, app.name) } catch (e) {
+            try { await downloadEntries(app.id, app.name, view) } catch (e) {
               setError(e instanceof Error ? e.message : 'Couldn’t download')
             } finally { setBusy('') }
           }}>
           CSV
         </Button>
       </div>
+      {data && canNarrow && (all > 0 || narrowed) && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[14rem] max-w-md flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search the records…"
+              aria-label="Search the records" className={`${inputCls} pl-9 pr-8`} />
+            {q && (
+              <button type="button" onClick={() => setQ('')} aria-label="Clear the search"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-zinc-500 hover:text-zinc-200">
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          {loading && <Loader2 className="h-4 w-4 animate-spin text-zinc-500" />}
+          <span className="text-xs text-zinc-500">
+            {sort ? <>Sorted by <span className="text-zinc-300">{labelOf(sort.col)}</span>, {SORT_WORDS[fkOf(sort.col)][sort.dir]}</>
+              : 'Newest first'}
+          </span>
+          {(narrowed || sort) && (
+            <button type="button" onClick={clearAll} title="Clear the search, the filters and the sort"
+              className="text-xs text-zinc-500 underline-offset-2 hover:text-zinc-200 hover:underline">
+              Reset view
+            </button>
+          )}
+        </div>
+      )}
+      {data && !canNarrow && (
+        <p className="text-xs text-zinc-500">Newest first. Search, sort and filters need the agent’s records on this deck.</p>
+      )}
       {error && <Notice tone="red">{error}</Notice>}
-      {data && data.rows.length === 0 && (
+      {canNarrow && filt.filters.length > 0 && (
+        <div className="overflow-hidden rounded-xl border border-zinc-800">
+          <FilterChips filters={filt.filters} labelOf={labelOf} kindOf={fkOf}
+            onEdit={(col, anchor) => filt.setMenu({ col, anchor })} onRemove={filt.remove} onClear={filt.clear} />
+        </div>
+      )}
+      {data && data.rows.length === 0 && !narrowed && (
         <EmptyState icon={Table2} title="No records yet">What people save in the app shows here, newest first.</EmptyState>
       )}
+      {data && data.rows.length === 0 && narrowed && (
+        <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-zinc-800 px-6 py-10 text-center text-sm text-zinc-500">
+          {nothing}
+          <Button icon={X} onClick={clearAll}>Clear the search and filters</Button>
+        </div>
+      )}
       {data && data.rows.length > 0 && (
-        <div className="overflow-x-auto rounded-2xl border border-zinc-800">
+        <div className={`overflow-x-auto rounded-2xl border border-zinc-800 ${loading ? 'opacity-60' : ''}`} data-testid="app-entries">
           <table className="w-full text-left text-[13px]">
             <thead className="bg-zinc-950 text-[11px] uppercase tracking-wide text-zinc-500">
               <tr>
-                <th className="whitespace-nowrap px-3 py-2 font-medium">Saved by</th>
-                {columns.map((c) => <th key={c} className="whitespace-nowrap px-3 py-2 font-mono font-medium normal-case">{c}</th>)}
+                {header(SAVED_BY, 'Saved by', false)}
+                {columns.map((c) => header(c, c, true))}
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-800">
@@ -794,6 +924,15 @@ function EntriesView({ app, onBack }: { app: AgentApp; onBack: () => void }) {
         <div className="flex justify-center">
           <Button busy={busy === 'more'} onClick={() => void more()}>Load more</Button>
         </div>
+      )}
+      {menu && (
+        <>
+          {/* The Share dialog under it leaves Escape to the filter. */}
+          <span data-share-layer="" hidden />
+          <FilterPopover key={menu.col} anchor={menu.anchor} label={labelOf(menu.col)} fk={fkOf(menu.col)}
+            current={filt.of(menu.col)} loadStats={statsFor(menu.col)} onApply={(f) => filt.apply(menu.col, f)}
+            onClose={() => filt.setMenu(null)} />
+        </>
       )}
     </div>
   )

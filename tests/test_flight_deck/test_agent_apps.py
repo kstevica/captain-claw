@@ -392,6 +392,119 @@ class TestOwner:
             assert lines[1].startswith("Mia Member,3,'=cmd(),5,")
             r = await c.get(f"/fd/agent-apps/{app['id']}/entries", headers=_hdr(MEMBER))
             assert r.status_code == 404
+            # No datastore file on this deck: the agent's rows, nothing to narrow.
+            assert data["narrowing"] is False
+            r = await c.get(f"/fd/agent-apps/{app['id']}/entries/values",
+                            params={"col": "activity"}, headers=_hdr(OWNER))
+            assert r.status_code == 409
+
+
+# ── Entries: searched, sorted and filtered from the agent's datastore ─────
+
+ENTRY_ROWS = [   # (activity, minutes, saved_at, who saved it, their name then)
+    ("run", 30, "2026-01-01T08:00:00Z", "", ""),
+    ("swim", 45, "2026-01-02T08:00:00Z", MEMBER, "Mia"),
+    ("Run fast", 10, "2026-01-03T08:00:00Z", MEMBER, "Mia"),
+    ("yoga", 60, "2026-01-04T08:00:00Z", "u-ghost", "Gina"),
+]
+
+
+async def _fill_store(table: str) -> None:
+    """The agent's datastore file, where the deck reads it, with rows saved
+    by the owner, a member and someone who left."""
+    import sqlite3
+
+    from captain_claw.datastore import DatastoreManager
+    from captain_claw.flight_deck import server
+
+    path = server.DATA_DIR / "helper" / "data" / "home-config-parent" / ".captain-claw" / "datastore.db"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mgr = DatastoreManager(db_path=path)
+    await mgr.create_table(table, [{"name": "activity", "type": "text"}, {"name": "minutes", "type": "integer"},
+                                   {"name": "saved_at", "type": "datetime"}])
+    await mgr.insert_rows(table, [{"activity": a, "minutes": m, "saved_at": t} for a, m, t, _, _ in ENTRY_ROWS])
+    await mgr.close()
+    with sqlite3.connect(path) as conn:
+        for i, (_, _, _, uid, name) in enumerate(ENTRY_ROWS, start=1):
+            conn.execute(f'UPDATE "ds_{table}" SET "_created_by" = ?, "_created_by_name" = ? WHERE "_id" = ?',
+                         (uid, name, i))
+
+
+class TestEntriesView:
+    async def test_search_sort_and_filters_read_the_agents_datastore(self, deck, agent):
+        async with _client() as c:
+            app = (await _make(c))["app"]
+            await _fill_store(app["table_name"])
+            agent.owner_calls.clear()
+            url = f"/fd/agent-apps/{app['id']}/entries"
+
+            async def ids(**params) -> list[int]:
+                if "filters" in params:
+                    params["filters"] = json.dumps(params["filters"])
+                r = await c.get(url, params=params, headers=_hdr(OWNER))
+                assert r.status_code == 200, r.text
+                return [row["_id"] for row in r.json()["rows"]]
+
+            r = await c.get(url, headers=_hdr(OWNER))
+            data = r.json()
+            assert data["narrowing"] is True and data["total"] == data["all_total"] == 4
+            assert data["columns"] == ["_id", "activity", "minutes", "saved_at"]
+            assert data["types"]["minutes"] == "integer"
+            assert [row["_id"] for row in data["rows"]] == [4, 3, 2, 1]      # newest first
+            assert [row["_who"]["name"] for row in data["rows"]] == [
+                "Gina (former member)", "Mia Member", "Mia Member", "You"]
+            assert all("__by" not in row and "_created_by" not in row for row in data["rows"])
+
+            # Search: every word somewhere in the record, or in who saved it.
+            r = await c.get(url, params={"q": "RUN"}, headers=_hdr(OWNER))
+            assert [row["_id"] for row in r.json()["rows"]] == [3, 1]
+            assert (r.json()["total"], r.json()["all_total"]) == (2, 4)
+            assert await ids(q="mia") == [3, 2]
+            assert await ids(q="mia fast") == [3]
+            # Sort by a column, or by who saved it.
+            assert await ids(sort="minutes", dir="desc") == [4, 2, 1, 3]
+            assert await ids(sort="activity", dir="asc") == [1, 3, 2, 4]
+            assert await ids(sort="_who", dir="asc") == [4, 3, 2, 1]
+            # Filters: the Data library's on a column, and on "Saved by" by name.
+            assert await ids(filters=[{"col": "minutes", "op": "gte", "value": "30", "kind": "number"}]) == [4, 2, 1]
+            assert await ids(filters=[{"col": "_who", "op": "in", "values": ["You", "gina (former member)"],
+                                       "kind": "text"}]) == [4, 1]
+            assert await ids(filters=[{"col": "_who", "op": "not_in", "values": ["You"], "kind": "text"}]) == [4, 3, 2]
+            assert await ids(filters=[{"col": "_who", "op": "contains", "value": "mia", "kind": "text"},
+                                      {"col": "minutes", "op": "lt", "value": "20", "kind": "number"}]) == [3]
+            assert await ids(q="yoga", filters=[{"col": "_who", "op": "eq", "value": "You", "kind": "text"}]) == []
+            for bad in ([{"col": "nope", "op": "eq", "value": "x", "kind": "text"}],
+                        [{"col": "_who", "op": "top", "value": "2", "kind": "text"}], {"col": "minutes"}):
+                r = await c.get(url, params={"filters": json.dumps(bad)}, headers=_hdr(OWNER))
+                assert r.status_code == 400, bad
+
+            # The pickers: names with their counts, a column's values.
+            vals = f"{url}/values"
+            r = await c.get(vals, params={"col": "_who"}, headers=_hdr(OWNER))
+            assert r.json()["values"] == [{"value": "Mia Member", "count": 2},
+                                          {"value": "Gina (former member)", "count": 1},
+                                          {"value": "You", "count": 1}]
+            r = await c.get(vals, params={"col": "_who", "q": "run"}, headers=_hdr(OWNER))
+            assert r.json()["values"] == [{"value": "Mia Member", "count": 1}, {"value": "You", "count": 1}]
+            r = await c.get(vals, params={"col": "_who", "search": "gin"}, headers=_hdr(OWNER))
+            assert [v["value"] for v in r.json()["values"]] == ["Gina (former member)"]
+            r = await c.get(vals, params={"col": "minutes", "kind": "number"}, headers=_hdr(OWNER))
+            assert (r.json()["min"], r.json()["max"], r.json()["distinct"]) == (10, 60, 4)
+            r = await c.get(vals, params={"col": "nope"}, headers=_hdr(OWNER))
+            assert r.status_code == 400
+
+            # The CSV is what Entries shows: the same search, filters and order.
+            r = await c.get(f"{url}/export", params={"q": "run", "sort": "minutes", "dir": "asc"}, headers=_hdr(OWNER))
+            lines = r.text.lstrip("\ufeff").splitlines()
+            assert lines[0] == "Saved by,_id,activity,minutes,saved_at"
+            assert [ln.split(",")[:3] for ln in lines[1:]] == [["Mia Member", "3", "Run fast"], ["You", "1", "run"]]
+
+            # Read from the file: the agent wasn't asked (or woken).
+            assert not [call for call in agent.owner_calls if "/rows" in call[1]]
+            # Only the owner.
+            for who in (MEMBER, OTHER):
+                assert (await c.get(url, headers=_hdr(who))).status_code == 404
+                assert (await c.get(f"{url}/values", params={"col": "_who"}, headers=_hdr(who))).status_code == 404
 
 
 # ── The people it is shared with ─────────────────────────────────────────
