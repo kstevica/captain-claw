@@ -12,6 +12,13 @@
 // own pages and anything that isn't a web page are off-limits, and the
 // person can stop any agent from the panel.
 //
+// A visitor of an agent's public page (…/a/<name>, lib/api.js) can let that
+// page's agent use this browser too — "Let <agent> use this browser" on that
+// connection (visitorHands), not the person's "Agents can use this browser".
+// Such a socket lends hands only (no searches, no page reads), and the agent
+// may do less there: no scripts, logs, downloads or uploads (VISITOR_ACTS —
+// Flight Deck refuses the rest too).
+//
 // A browser connected to several Flight Decks keeps a socket to each, and
 // agents on every one of them can use it. An agent is known by its deck and
 // slug together (two decks may each have a "researcher"): its tab group, a
@@ -28,7 +35,7 @@
 // needs "Work on every site"), navigation through chrome.tabs, screenshots of
 // the tab in front — and the rest say what's in the way (lib/hands-errors.js).
 
-import { browserLabel, loadDecks, onDeck } from './lib/api.js'
+import { browserLabel, deckOrigin, loadDecks, onDeck } from './lib/api.js'
 import { saveSearchPick, servedEngines } from './lib/engines.js'
 import { cleanError, LOST_DEBUGGER, needsDebugger, noScripting, OTHER_EXTENSION, plainNote } from './lib/hands-errors.js'
 import { scrollThrough, settleInPage } from './lib/settle.js'
@@ -56,6 +63,11 @@ const IS_MAC = /mac/i.test(navigator.userAgentData?.platform || navigator.userAg
 
 class Refusal extends Error {}
 
+// What a page's agent may do in a visitor's browser (browser_hands.VISITOR_ACTIONS).
+const VISITOR_ACTS = new Set(['status', 'release', 'navigate', 'back', 'forward', 'tabs', 'tab_new', 'tab_select', 'tab_close',
+  'screenshot', 'zoom', 'read_page', 'find', 'page_text', 'read', 'click', 'double_click', 'right_click', 'triple_click',
+  'hover', 'drag', 'scroll', 'scroll_to', 'type', 'press_key', 'form_input'])
+
 // ── state ──
 
 // One link per Flight Deck this browser is connected to: { conn, ws, lent,
@@ -65,6 +77,7 @@ const links = new Map()  // deck address → link
 let decks = []          // every deck this browser is connected to (lib/api.js)
 let statuses = {}       // deck address → { state, error, at }, for the panel
 let prefs = { on: false, front: false }
+let visitorHands = {}   // a page's connection (deck address) → true: its agent may use this browser
 let stopped = new Set() // agents the person stopped: "<deck>|<slug>" (a bare slug, kept from before: on every deck)
 let groups = {}         // agent key ("<deck>|<slug>") → { groupId, windowId, name, title, current }
 let log = []
@@ -176,15 +189,17 @@ const sameLent = (a, b) => a.hands === b.hands && a.search.join() === b.search.j
 async function ensureConnected() {
   await loadState()
   // Read fresh: a change can land while the first read is still on its way.
-  const got = await chrome.storage.local.get(['hands', 'handsStopped']).catch(() => ({}))
+  const got = await chrome.storage.local.get(['hands', 'handsStopped', 'visitorHands']).catch(() => ({}))
   prefs = { on: false, front: false, ...(got.hands || {}) }
   stopped = new Set(Array.isArray(got.handsStopped) ? got.handsStopped : [])
+  visitorHands = got.visitorHands && typeof got.visitorHands === 'object' ? got.visitorHands : {}
   const listed = await loadDecks().catch(() => null)
-  // A page's visitor connection (lib/api.js): no agent uses the browser through it.
-  decks = (listed?.decks || []).filter((d) => !d.visitor)
+  decks = listed?.decks || []
   const inUse = listed?.use?.url || ''
   const hands = prefs.on && permitted()
-  if ((!hands || !decks.length) && attached.size) detachAll()
+  // A page's connection lends its agent hands only when the visitor said yes there.
+  const lends = (conn) => (conn.visitor ? visitorHands[conn.url] === true && permitted() : hands)
+  if (!decks.some(lends) && attached.size) detachAll()
   // A deck disconnected, or connected again with a new token: its socket goes.
   for (const [url, link] of links) {
     if (!decks.some((d) => d.url === url && d.token === link.conn.token)) dropLink(url)
@@ -195,11 +210,14 @@ async function ensureConnected() {
   for (const conn of decks) {
     // primary: the deck in use in this panel. Another browser of the person's
     // on the same deck comes second for its agents (browser_hands.live_connections).
-    const want = { hands, search: await servedEngines(conn.url), fetch: await readsPages(conn.url), primary: conn.url === inUse }
+    const want = conn.visitor
+      ? { hands: lends(conn), search: [], fetch: false, primary: false }
+      : { hands, search: await servedEngines(conn.url), fetch: await readsPages(conn.url), primary: conn.url === inUse }
     const link = links.get(conn.url)
     if (!want.hands && !want.search.length && !want.fetch) {
       if (link) dropLink(conn.url)
-      if (statuses[conn.url]?.state !== (prefs.on ? 'permission' : 'off')) setStatus(conn.url, prefs.on ? 'permission' : 'off')
+      const asked = conn.visitor ? visitorHands[conn.url] === true : prefs.on
+      if (statuses[conn.url]?.state !== (asked ? 'permission' : 'off')) setStatus(conn.url, asked ? 'permission' : 'off')
       continue
     }
     if (link && live(link.ws)) {
@@ -237,7 +255,8 @@ function connect(conn, lent) {
   links.set(conn.url, link)
   let sock
   try {
-    sock = new WebSocket(conn.url.replace(/^http/i, 'ws') + '/fd/clip/hands/ws')
+    // A page's connection (…/a/<name>) talks to its deck's origin, as the panel's calls do.
+    sock = new WebSocket(deckOrigin(conn.url).replace(/^http/i, 'ws') + '/fd/clip/hands/ws')
   } catch (e) {
     setStatus(conn.url, 'error', String(e.message || e))
     return
@@ -296,6 +315,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (changes.search || changes.searchPicks || changes.fetchModes || changes.fetchPrefs) ensureConnected()
   if (changes.hands) {
     prefs = { on: false, front: false, ...(changes.hands.newValue || {}) }
+    ensureConnected()
+  }
+  if (changes.visitorHands) {
+    visitorHands = changes.visitorHands.newValue || {}
     ensureConnected()
   }
   if (changes.handsStopped) {
@@ -372,8 +395,13 @@ async function runAct(msg, link) {
   const before = await activeTabs()
   actsRunning++
   try {
-    if (!prefs.on) throw new Refusal("This browser isn't lent to agents (“Agents can use this browser” is off in Captain's settings).")
-    if (isStopped(agent)) throw new Refusal("The person stopped you using their browser (Stop in the Captain panel). They let you go on with “Let it again” there — ask them to, and don't try again until they say so.")
+    const visitor = !!link.conn.visitor
+    if (visitor ? visitorHands[link.conn.url] !== true : !prefs.on) {
+      throw new Refusal(visitor ? `This visitor's browser isn't open to you (“Let ${agent.name} use this browser” is off in Captain for Chrome).`
+        : "This browser isn't lent to agents (“Agents can use this browser” is off in Captain's settings).")
+    }
+    if (visitor && !VISITOR_ACTS.has(action)) throw new Refusal(`“${action}” isn't something you can do in a visitor's browser.`)
+    if (isStopped(agent)) throw new Refusal(`${visitor ? 'This visitor' : 'The person'} stopped you using their browser (Stop in the Captain panel). They let you go on with “Let it again” there — ask them to, and don't try again until they say so.`)
     const fn = ACTIONS[action]
     if (!fn) throw new Refusal(`“${action}” isn't something this browser does (Captain for Chrome ${VERSION}).`)
     const ctx = { id, agent, args, conn: link.conn, action }

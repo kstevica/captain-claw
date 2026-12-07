@@ -8,9 +8,12 @@ carry on in Flight Deck.
 
 Works in Chrome, Edge, Brave and Arc (Chromium 116+).
 
-This is version **0.12.0**. New in 0.12: a visitor of an agent's
-[public page](#on-an-agents-public-page) connects it to that page and sends
-pages into their conversation there.
+This is version **0.13.0**. New in 0.13: on a
+[public page](#on-an-agents-public-page)'s connection, the visitor can let
+that page's agent use this browser ("Let <agent> use this browser"), so it
+reads sites that block it, in tabs of its own while they watch. 0.12: a
+visitor of an agent's public page connects it to that page and sends pages
+into their conversation there.
 
 New since 0.9: the browser can be connected to
 [several Flight Decks](#several-flight-decks) at once — agents on each of them
@@ -338,9 +341,18 @@ opened with an access code. Its visitors can use Captain for Chrome too:
    with the same daily allowance as the messages you type there. The answer
    shows in the panel and on the page.
 
+4. When a site blocks the agent (a bot check, a sign-in), it can work in
+   your Chrome instead, if you let it: the panel asks **Let <agent> use this
+   browser?** (also in its settings). It's off until you say yes, and only on
+   that page's connection. The agent then opens pages in tabs of its own,
+   grouped under its name, during your own chats with it. It can't see your
+   other tabs, run scripts, read the console or network, or download or
+   upload files. **Stop** in the panel stops it, and **Turn off** takes the
+   browser back.
+
 A visitor's connection sends pages to that one agent and nothing else:
-no recordings, playbooks, anonymizing or Scheduled tasks, and no agent uses
-the browser through it. The page's own files (PDF, Word, Excel, pictures…)
+no recordings, playbooks, anonymizing or Scheduled tasks, and only that
+agent may use the browser, only when you let it. The page's own files (PDF, Word, Excel, pictures…)
 can go along; the whole page (.mhtml) doesn't. Disconnect in the panel's
 settings or on the page (menu → **Captain for Chrome**). When the code stops
 working, the browser is disconnected too.

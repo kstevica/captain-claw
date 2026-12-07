@@ -14,7 +14,10 @@ Pinned here:
   that agent's deck, and a deck disconnected loses its socket while the
   others keep theirs; each deck hears whether it's the one in use (another
   browser on that deck comes second for its agents);
-* every connected deck's pages are off-limits to every deck's agents.
+* every connected deck's pages are off-limits to every deck's agents;
+* a public page's connection lends that page's agent the browser only once
+  its visitor turns it on there (hands only, fewer actions), and stops when
+  they turn it off or the page is disconnected.
 """
 
 from __future__ import annotations
@@ -220,3 +223,75 @@ process.exit(0)   // the worker's ping timers would keep node up
     assert got["bare"] == {"work": ["researcher"], "home": ["researcher"]}
     assert got["after"] == {"homeClosed": True, "workClosed": False, "open": ["wss://work.example.com/fd/clip/hands/ws"]}
     assert got["status2"] == ["https://work.example.com"]
+
+
+def test_a_visitors_page_lends_its_agent_the_browser_only_when_they_say_so():
+    """A public page's connection (…/a/<name>, plan §5.6d): no socket until the
+    visitor turns on "Let <agent> use this browser" there — the person's
+    "Agents can use this browser" doesn't open it; then hands only, to the
+    deck's origin, fewer actions; off again (or the page disconnected) closes it."""
+    got = _node(r"""
+const api = await import(root + 'lib/api.js')
+const PAGE = 'https://deck.example/a/helper'
+await chrome.storage.local.set({ hands: { on: true, front: false } })   // the person's switch, for their own deck
+await api.saveDeck({ url: 'https://deck.example', token: 'tp', user: {} })
+await api.saveDeck({ url: PAGE, token: 'cc_vb_v', user: {}, visitor: { slug: 'helper', title: 'Ask the helper', path: '/a/helper' } })
+const hands = await import(root + 'hands.js')
+await hands.startHands()
+await tick()
+const out = {}
+const open = () => sockets.filter((s) => !s.closed)
+const helloOf = (s) => s.sent.find((m) => m.type === 'hello')
+out.before = open().map((s) => { s.open(); return helloOf(s).token })
+out.statusBefore = (await chrome.storage.session.get('handsStatus')).handsStatus[PAGE]?.state
+out.lendsBefore = await api.visitorLends(PAGE)
+await api.setVisitorLends(PAGE, true)
+await tick()
+out.lends = await api.visitorLends(PAGE)
+const page = open().find((s) => { if (s.readyState === 0) s.open(); return helloOf(s)?.token === 'cc_vb_v' })
+out.url = page?.url
+const h = helloOf(page)
+out.hello = { hands: h.hands, search: h.search, fetch: h.fetch, primary: h.primary }
+page.say({ type: 'welcome', search_pick: '', fetch_mode: '' })
+await tick()
+const agent = { slug: 'helper', name: 'Ask the helper' }
+page.say({ type: 'act', id: 'ha_v1', agent, action: 'tabs', args: {} })
+page.say({ type: 'act', id: 'ha_v2', agent, action: 'javascript', args: { text: 'document.cookie' } })
+page.say({ type: 'act', id: 'ha_v3', agent, action: 'download', args: { url: 'https://x.example/f.pdf' } })
+await tick(80)
+out.results = page.sent.filter((m) => m.type === 'result').map((m) => [m.id, m.ok, m.error || ''])
+// Stopped on this page: "This visitor"
+await chrome.storage.local.set({ handsStopped: [PAGE + '|helper'] })
+await tick()
+page.say({ type: 'act', id: 'ha_v4', agent, action: 'tabs', args: {} })
+await tick(80)
+out.stopped = page.sent.find((m) => m.id === 'ha_v4')?.error || ''
+await chrome.storage.local.set({ handsStopped: [] })
+await api.setVisitorLends(PAGE, false)
+await tick()
+out.offClosed = !!page.closed
+out.statusOff = (await chrome.storage.session.get('handsStatus')).handsStatus[PAGE]?.state
+const made = sockets.length
+await api.setVisitorLends(PAGE, true)
+await tick()
+out.again = sockets.slice(made).filter((s) => !s.closed).length
+await api.forgetDeck(PAGE)
+await tick()
+out.forgot = { lends: await api.visitorLends(PAGE), kept: (await chrome.storage.local.get('visitorHands')).visitorHands }
+out.left = open().map((s) => helloOf(s)?.token)
+console.log(JSON.stringify(out))
+process.exit(0)   // the worker's ping timers would keep node up
+""")
+    # The person's own deck lends; the page doesn't until its visitor says so.
+    assert got["before"] == ["tp"] and got["lendsBefore"] is False and got["statusBefore"] == "off"
+    assert got["lends"] is True and got["url"] == "wss://deck.example/fd/clip/hands/ws"
+    assert got["hello"] == {"hands": True, "search": [], "fetch": False, "primary": False}
+    results = {act: (ok, error) for act, ok, error in got["results"]}
+    assert set(results) == {"ha_v1", "ha_v2", "ha_v3"} and results["ha_v1"][0] is True
+    for act in ("ha_v2", "ha_v3"):   # no scripts, no downloads
+        assert results[act][0] is False and "visitor's browser" in results[act][1]
+    assert got["stopped"].startswith("This visitor stopped you")
+    assert got["offClosed"] is True and got["statusOff"] == "off"
+    assert got["again"] == 1
+    assert got["forgot"] == {"lends": False, "kept": {}}
+    assert got["left"] == ["tp"]

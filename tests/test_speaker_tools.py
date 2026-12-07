@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import types
 from unittest.mock import AsyncMock, MagicMock
 
@@ -1022,7 +1023,9 @@ def test_a_visitors_tools_are_their_own_files_tables_and_questions():
     assert got.isdisjoint(ACCOUNT_TOOLS)
     assert {"read", "write", "edit", "glob", "grep", "datastore", "ask_user",
             "web_search", "web_fetch", "insights"} <= got
-    assert got < SPEAKER_TOOL_ALLOWLIST_MAX
+    # Beyond a member's: their own Chrome, when they let the page's agent use it (plan §5.6d).
+    assert got - speaker.SPEAKER_BROWSER_TOOLS < SPEAKER_TOOL_ALLOWLIST_MAX
+    assert "browser" in got and "browser" not in SPEAKER_TOOL_ALLOWLIST_MAX
     # Without saved/ files (docker) a visitor has what an A1 member has.
     assert speaker.allowed_tools(VISITOR_DOCKER) == SPEAKER_TOOL_ALLOWLIST
 
@@ -1370,3 +1373,40 @@ def test_turn_pointers_into_knowledge_follow_the_same_rule():
     assert not speaker.reads_knowledge(_speaker_agent(principal=DOCKER))
     assert not speaker.reads_knowledge(_speaker_agent(principal=None))
 
+
+
+def test_the_browser_is_a_visitors_own_chrome():
+    """A public page's visitor's turn may drive their own Chrome (plan §5.6d):
+    fewer actions, only their arguments, always target="chrome"; a member of
+    the owner's team and the owner's turns never get it through this rule."""
+    assert "browser" in speaker.allowed_tools(VISITOR)
+    assert "browser" not in speaker.SPEAKER_TOOL_ALLOWLIST_MAX
+    assert speaker.SPEAKER_PATH_MAP["browser"] == ()
+    go = {"action": "navigate", "url": "https://blocked.example/"}
+    assert speaker.apply_tool_rules("browser", go, None)[1] == speaker.VISITOR_ONLY_MESSAGE
+    tok = speaker.bind(PRINCIPAL)
+    try:
+        assert speaker.apply_tool_rules("browser", go, None)[1] == speaker.VISITOR_ONLY_MESSAGE
+    finally:
+        speaker.reset(tok)
+    tok = speaker.bind(VISITOR)
+    try:
+        args, err = speaker.apply_tool_rules(
+            "browser", {**go, "action": "Navigate", "target": "headless", "session": "owner", "save_to": "vfs:x"}, None)
+        assert err is None and args == {**go, "target": "chrome"}
+        for action in ("javascript", "download", "upload_file", "save_page", "page_files", "network_requests",
+                       "console", "resize", "login", "credentials_list", "extension_connect", "workflow_run", ""):
+            assert speaker.apply_tool_rules("browser", {"action": action}, None)[1], action
+        # A batch's steps go through the same rule.
+        steps = [{**go, "target": "headless"}, {"action": "screenshot", "region": [0, 0, 9, 9], "save_to": "x"}]
+        args, err = speaker.apply_tool_rules("browser", {"action": "batch", "steps": json.dumps(steps)}, None)
+        assert err is None and args["target"] == "chrome"
+        assert args["steps"] == [{**go, "target": "chrome"},
+                                 {"action": "screenshot", "region": [0, 0, 9, 9], "target": "chrome"}]
+        bad = [go, {"action": "javascript", "text": "document.cookie"}]
+        assert speaker.apply_tool_rules("browser", {"action": "batch", "steps": bad}, None)[1]
+        nested = [{"action": "batch", "steps": [go]}]
+        assert "can't be batches" in speaker.apply_tool_rules("browser", {"action": "batch", "steps": nested}, None)[1]
+        assert speaker.apply_tool_rules("browser", {"action": "batch", "steps": ["navigate"]}, None)[1]
+    finally:
+        speaker.reset(tok)

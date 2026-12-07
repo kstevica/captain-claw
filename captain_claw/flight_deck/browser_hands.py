@@ -41,6 +41,20 @@ drive the owner's browser either. Only a browser's own token
 agent to its own tab group and refuses Flight Deck's own address and pages
 that aren't on the web; the person can stop any agent from the panel.
 
+**A public page's visitor's Chrome** (plan §5.6d). A visitor who connected
+Captain for Chrome to an agent's public page (``visitor_browsers``) can let
+that agent use it: the extension opens this socket with the page's visitor
+token (``cc_vb_…``). Its sockets are kept apart from every account's
+(``guest:<id>``, with the page's agent) and lend hands only — never searches
+or page reads. The agent reaches them only during that visitor's own turns:
+``/act``, ``/status`` and ``/turn-over`` are grant-aware (``GRANT_AWARE``), and
+with the turn's grant Flight Deck uses that guest's browsers on that page's
+agent alone, re-checking the token, page and code at every act (and on the
+socket's pings, once a minute: ``VISITOR_RECHECK_S``), and refusing
+what a visitor's browser never does (``VISITOR_ACTIONS``). Without a grant —
+the owner's own turns — they're never reached; a shared agent's member gets
+nothing.
+
 **Searches.** The same socket can carry the agents' web searches
 (``browser_search.py``) — opened for that alone when the person allowed it in
 the panel but didn't lend the browser's hands. The hello says which: ``hands``
@@ -98,6 +112,7 @@ agent_router = APIRouter(prefix="/fd/browser-hands/agent", tags=["browser-hands"
 PROTOCOL = 1
 HELLO_WAIT_S = 10.0          # the extension says who it is this soon, or goes
 STALE_S = 75.0               # a browser silent this long is gone (it pings every 20 s)
+VISITOR_RECHECK_S = 60.0     # a visitor's browser: its code and page re-checked this often, on its pings
 ACT_WAIT_DEFAULT = 40.0
 ACT_WAIT_MAX = 55.0          # under the browser tool's own 60 s
 MAX_CONNS_PER_USER = 8
@@ -115,6 +130,31 @@ NO_BROWSER = (
     "connect your own: browser(action=\"extension_connect\") pairs Captain for Chrome in your headless "
     "browser (the person approves it), and target=\"chrome\" then runs there while theirs is away."
 )
+VISITOR_NO_BROWSER = (
+    "This visitor's Chrome isn't open to you. They can let you use it: in Captain for Chrome (0.13 or "
+    "later), connected to this page, turn on “Let {agent} use this browser” — then try again. Or they open the "
+    "page in their Chrome and send it to you from Captain's side panel. Ask them once (ask_user); if they'd "
+    "rather not, say you couldn't get the page and why."
+)
+# What a public page's agent may do in its visitor's Chrome (plan §5.6d): no
+# scripts, no console or network logs (they read the visitor's session), no
+# files fetched (they'd land in the owner's Web clips) or sent from the agent's
+# computer, no resizing. The agent's speaker rules and the extension refuse the
+# rest too; this is the guard that counts (an older extension has no list).
+VISITOR_ACTIONS = frozenset({
+    "status", "release", "navigate", "back", "forward", "tabs", "tab_new", "tab_select", "tab_close",
+    "screenshot", "zoom", "read_page", "find", "page_text", "read",
+    "click", "double_click", "right_click", "triple_click", "hover", "drag",
+    "scroll", "scroll_to", "type", "press_key", "form_input",
+})
+VISITOR_REFUSED = ("“{action}” isn't something you can do in a visitor's Chrome: there you open, read and "
+                   "work on pages in your own tabs — no scripts, logs, downloads or uploads.")
+MEMBER_REFUSED = "Not available during a shared-agent member's turn"
+GUEST_PREFIX = "guest:"        # a visitor's sockets: _CONNS key "guest:<guest id>"
+# The agent's calls that act for the visitor whose turn it is (speaker_grants
+# GRANT_AWARE_PATHS and GUEST_GRANT_PATHS hold them too; a test keeps them so).
+GRANT_AWARE = frozenset({"/fd/browser-hands/agent/act", "/fd/browser-hands/agent/status",
+                         "/fd/browser-hands/agent/turn-over"})
 AGENT_TOKEN_PREFIX = "cc_ab_"
 AGENT_BROWSERS_FILE = "agent-browsers.json"
 CONNECT_WAIT_S = 600.0
@@ -139,6 +179,9 @@ class _Conn:
     primary: bool = False       # this deck is the one in use in that browser's panel
     stopped: tuple[str, ...] = ()   # agents the person stopped in the panel
     agent_slug: str = ""        # an agent's own (headless) browser: only that agent uses it
+    guest_id: str = ""          # a public page's visitor's browser (plan §5.6d) …
+    agent_ref: str = ""         # … lent to that page's agent alone
+    checked_at: float = field(default_factory=_now)   # a visitor's: last re-checked (VISITOR_RECHECK_S)
     hands: bool = True          # lent to the agents' browser tool (older extensions connect only then)
     search_engines: tuple[str, ...] = ()   # engines it runs web searches on (browser_search.py)
     reads_pages: bool = False   # it reads pages for web_fetch (browser_fetch.py)
@@ -148,6 +191,10 @@ class _Conn:
     async def send(self, msg: dict) -> None:
         async with self.send_lock:
             await self.ws.send_text(json.dumps(msg, ensure_ascii=False))
+
+    @property
+    def visitor(self) -> bool:
+        return bool(self.guest_id)
 
     def view(self) -> dict:
         return {"browser": self.browser, "version": self.version, "own_of": self.agent_slug,
@@ -452,7 +499,7 @@ def describe(act: _Act, doing: str, did: str, site: str = "", *, says_doing: str
     """Put the words on *act*; an act without a site of its own is on the
     page that agent's tab was on last."""
     key = (act.user_id, act.slug)
-    if act.action in BACKGROUND_ACTS:
+    if act.action in BACKGROUND_ACTS or act.conn.visitor:
         here = {"site": site, "page": page or site, "title": ""}
     else:
         if site:
@@ -474,7 +521,8 @@ def _error_said(result: dict | None) -> str:
 
 def finish(act: _Act, result: dict | None) -> None:
     """Note an act that ended (``result`` None: it never got an answer)."""
-    if act.conn.agent_slug or act.action in QUIET_ACTS or not act.did:
+    # Neither an agent's own browser nor a visitor's is the person's Chrome.
+    if act.conn.agent_slug or act.conn.visitor or act.action in QUIET_ACTS or not act.did:
         return
     answered = result if isinstance(result, dict) else {}
     ok = bool(answered.get("ok"))
@@ -549,6 +597,15 @@ def usable_by(user_id: str, slug: str) -> list[_Conn]:
     that agent's own headless one. Never another agent's."""
     conns = connections(user_id)
     return [c for c in conns if not c.agent_slug] + [c for c in conns if slug and c.agent_slug == slug]
+
+
+def guest_key(guest_id: str) -> str:
+    return GUEST_PREFIX + str(guest_id)
+
+
+def visitor_connections(guest_id: str, agent_ref: str) -> list[_Conn]:
+    """A public page's visitor's browsers lent to that page's agent, freshest first."""
+    return [c for c in connections(guest_key(guest_id)) if c.visitor and c.agent_ref == str(agent_ref)]
 
 
 # ── Agents' own browsers (tokens of their own, not personal access tokens) ──
@@ -653,8 +710,19 @@ async def _browser_token(raw: str) -> tuple[dict, dict] | None:
     Browser token, or an agent's own-browser token — else None."""
     from captain_claw.flight_deck import auth as fd_auth
 
+    from captain_claw.flight_deck import visitor_browsers as vb
+
     raw = str(raw or "").strip()
     db = get_db()
+    if raw.startswith(vb.TOKEN_PREFIX):
+        # A public page's visitor's browser: it lends itself to that page's agent.
+        try:
+            visitor = await vb.visitor_for(raw)
+        except HTTPException:
+            return None
+        user = {"id": guest_key(visitor.guest["id"]), "display_name": visitor.speaking()["display_name"]}
+        return user, {"id": visitor.browser_id, "token_hash": hash_token(raw), "guest_id": str(visitor.guest["id"]),
+                      "agent_ref": visitor.ref}
     if raw.startswith(AGENT_TOKEN_PREFIX):
         row = _agent_row_for(raw)
         if row is None:
@@ -676,8 +744,25 @@ async def _browser_token(raw: str) -> tuple[dict, dict] | None:
     return user, row
 
 
+async def _visitor_now(conn: _Conn) -> Any:
+    """The visitor behind a visitor's browser, every part still valid
+    (``visitor_browsers.Visitor``), else None."""
+    from captain_claw.flight_deck import visitor_browsers as vb
+
+    try:
+        visitor = await vb.visitor_by_hash(conn.token_hash)
+    except HTTPException:
+        return None
+    if visitor.browser_id != conn.token_id or str(visitor.guest["id"]) != conn.guest_id or visitor.ref != conn.agent_ref:
+        return None
+    return visitor
+
+
 async def _still_valid(conn: _Conn) -> bool:
-    """The browser's token wasn't revoked since it connected."""
+    """The browser's token wasn't revoked since it connected (a visitor's:
+    nor its code, nor its page turned off)."""
+    if conn.visitor:
+        return await _visitor_now(conn) is not None
     if conn.agent_slug:
         return any(r.get("id") == conn.token_id and r.get("token_hash") == conn.token_hash
                    for r in agent_browser_rows(conn.user_id))
@@ -746,11 +831,12 @@ async def hands_ws(ws: WebSocket) -> None:
                  token_hash=str(row.get("token_hash") or ""),
                  browser=one_line((row.get("name") if row.get("agent_slug") else first.get("browser"))
                                   or row.get("name") or "Browser", 80),
-                 version=one_line(first.get("version"), 20), agent_slug=str(row.get("agent_slug") or ""))
+                 version=one_line(first.get("version"), 20), agent_slug=str(row.get("agent_slug") or ""),
+                 guest_id=str(row.get("guest_id") or ""), agent_ref=str(row.get("agent_ref") or ""))
     conn.stopped = _stopped_list(first.get("stopped"))
     _apply_prefs(conn, first)
     _register(conn)
-    if not conn.agent_slug:
+    if not conn.agent_slug and not conn.visitor:
         from captain_claw.flight_deck.browser_clip import note_version
 
         note_version(conn.token_id, conn.version)
@@ -758,9 +844,10 @@ async def hands_ws(ws: WebSocket) -> None:
     try:
         # The engine the person picked for searches here (browser_search.py): with
         # Chrome already letting Captain read that site, the browser serves it.
-        pick = "" if conn.agent_slug else await search_pick(conn.user_id)
+        # A visitor's browser serves neither.
+        pick = "" if conn.agent_slug or conn.visitor else await search_pick(conn.user_id)
         # … and whether it reads pages for their agents' web_fetch (browser_fetch.py).
-        reading = "" if conn.agent_slug else await fetch_mode(conn.user_id)
+        reading = "" if conn.agent_slug or conn.visitor else await fetch_mode(conn.user_id)
         await conn.send({"type": "welcome", "protocol": PROTOCOL, "search_pick": pick, "fetch_mode": reading,
                          "user": str(user.get("display_name") or user.get("email") or "")})
         while True:
@@ -774,6 +861,13 @@ async def hands_ws(ws: WebSocket) -> None:
                 continue
             kind = msg.get("type")
             if kind == "ping":
+                if conn.visitor and _now() - conn.checked_at >= VISITOR_RECHECK_S:
+                    # Its code revoked, its page turned off or paused, or the visitor
+                    # removed it on the page: closed (it connects again once it may).
+                    conn.checked_at = _now()
+                    if await _visitor_now(conn) is None:
+                        await _close(ws, 4401, "Disconnected.")
+                        break
                 await conn.send({"type": "pong"})
             elif kind == "focus":
                 conn.focused_at = _now()
@@ -809,11 +903,11 @@ def _apply_prefs(conn: _Conn, msg: dict) -> None:
     if "hands" in msg:
         conn.hands = bool(msg.get("hands"))
     if "fetch" in msg:
-        conn.reads_pages = bool(msg.get("fetch")) and not conn.agent_slug
+        conn.reads_pages = bool(msg.get("fetch")) and not conn.agent_slug and not conn.visitor
     if "primary" in msg:
         conn.primary = bool(msg.get("primary"))
     raw = msg.get("search")
-    if isinstance(raw, list) and not conn.agent_slug:
+    if isinstance(raw, list) and not conn.agent_slug and not conn.visitor:
         conn.search_engines = tuple(e for e in dict.fromkeys(str(x) for x in raw[:20]) if e in ENGINES)
 
 
@@ -901,6 +995,58 @@ def _owner_of(request: Request, what: str) -> tuple[str, str]:
     return owner, caller.slug
 
 
+@dataclass
+class _Caller:
+    """Whose browsers an agent's call may use: its owner's (``key`` = the
+    owner's id), or — in a public page's visitor's turn — that visitor's on
+    that page's agent (``key`` = ``guest:<id>``, ``visitor`` = the turn's
+    ``speaker_grants.ActingMember``)."""
+    key: str
+    slug: str
+    visitor: Any = None
+
+    def browsers(self) -> list[_Conn]:
+        if self.visitor is not None:
+            return visitor_connections(self.visitor.user_id, self.visitor.agent_ref)
+        return usable_by(self.key, self.slug)
+
+
+async def _caller(request: Request, what: str) -> _Caller:
+    """The agent calling, and whose browsers it may use: the turn's grant says
+    when it answers a public page's visitor (plan §5.6d); without one, its
+    owner's (:func:`_owner_of`). A shared agent's member has none to lend."""
+    from captain_claw.flight_deck import speaker_grants
+
+    member = await speaker_grants.acting_member(request)
+    if member is None:
+        owner, slug = _owner_of(request, what)
+        return _Caller(owner, slug)
+    if not member.public:
+        raise HTTPException(403, MEMBER_REFUSED)
+    return _Caller(guest_key(member.user_id), member.slug, member)
+
+
+async def _visitor_page_title(caller: _Caller) -> str:
+    from captain_claw.flight_deck.visitor_memory import _page_title
+
+    return await _page_title(get_db(), caller.visitor.agent_ref, caller.visitor.name or caller.slug)
+
+
+async def _visitor_status(caller: _Caller) -> dict:
+    """``/status`` in a visitor's turn: their browsers on this page's agent."""
+    conns = caller.browsers()
+    try:
+        rows = await get_db().list_public_browsers(str(caller.visitor.user_id))
+    except Exception:
+        rows = []
+    return {"connected": bool(conns), "browsers": [c.view() for c in conns], "visitor": True,
+            "person_connected": bool(conns),
+            "extension_set_up": any(r.get("agent_ref") == caller.visitor.agent_ref for r in rows),
+            "own_connected": False, "own_paired": False,
+            "stopped": any(caller.slug in c.stopped for c in conns[:1]),
+            "agent": await _visitor_page_title(caller)}
+
+
 class ActBody(BaseModel):
     action: str = Field(..., pattern=r"^[a-z_]{1,40}$")
     args: dict[str, Any] = Field(default_factory=dict)
@@ -909,7 +1055,10 @@ class ActBody(BaseModel):
 
 @agent_router.get("/status")
 async def agent_status(request: Request) -> dict:
-    owner, slug = _owner_of(request, "the person's browser")
+    caller = await _caller(request, "the person's browser")
+    if caller.visitor is not None:
+        return await _visitor_status(caller)
+    owner, slug = caller.key, caller.slug
     conns = usable_by(owner, slug)
     # Whether Captain for Chrome is set up in one of the person's browsers at
     # all (a pairing's token, still unrevoked) — an agent a site blocks asks
@@ -928,8 +1077,12 @@ async def agent_status(request: Request) -> dict:
 
 @agent_router.post("/act")
 async def agent_act(body: ActBody, request: Request) -> dict:
-    """Do one thing in the person's browser and answer with what happened."""
-    owner, slug = _owner_of(request, "the person's browser")
+    """Do one thing in the person's browser and answer with what happened —
+    in a public page's visitor's turn, in that visitor's (plan §5.6d)."""
+    caller = await _caller(request, "the person's browser")
+    owner, slug = caller.key, caller.slug
+    if caller.visitor is not None and body.action not in VISITOR_ACTIONS:
+        return {"ok": False, "refused": True, "error": VISITOR_REFUSED.format(action=body.action)}
     try:
         size = len(json.dumps(body.args, ensure_ascii=False))
     except (TypeError, ValueError):
@@ -937,23 +1090,34 @@ async def agent_act(body: ActBody, request: Request) -> dict:
     if size > MAX_ARGS_BYTES:
         raise HTTPException(413, "The arguments are too large.")
     conn = None
-    for cand in usable_by(owner, slug):
-        if await _still_valid(cand):
+    name = ""
+    for cand in caller.browsers():
+        if cand.visitor:
+            visitor = await _visitor_now(cand)
+            if visitor is not None:
+                conn, name = cand, visitor.title
+                break
+        elif await _still_valid(cand):
             conn = cand
             break
         cand.closed = True
         await _close(cand.ws, 4401, "Disconnected.")
     if conn is None:
+        if caller.visitor is not None:
+            return {"ok": False, "no_browser": True, "visitor": True,
+                    "error": VISITOR_NO_BROWSER.format(agent=await _visitor_page_title(caller))}
         return {"ok": False, "no_browser": True, "error": NO_BROWSER}
     if slug in conn.stopped:
+        who = "This visitor" if conn.visitor else "The person"
         return {"ok": False, "stopped": True,
-                "error": "The person stopped you using their browser (Stop in the Captain for Chrome panel). They "
+                "error": f"{who} stopped you using their browser (Stop in the Captain for Chrome panel). They "
                          "let you go on with “Let it again” there: ask them to, and don't try again until they say so."}
     if sum(1 for a in _ACTS.values() if a.conn is conn) >= MAX_ACTS_PER_CONN:
         return {"ok": False, "error": "The browser is busy with other requests; try again in a moment."}
-    from captain_claw.flight_deck.agent_names import display_name
+    if not conn.visitor:
+        from captain_claw.flight_deck.agent_names import display_name
 
-    name = await display_name(slug, owner) or slug or "Agent"
+        name = await display_name(slug, owner) or slug or "Agent"
     act = _Act(id="ha_" + secrets.token_hex(10), user_id=owner, slug=slug, agent_name=name,
                action=body.action, conn=conn, future=asyncio.get_running_loop().create_future())
     describe(act, *act_words(body.action, body.args), **act_says(body.action, body.args))
@@ -1090,9 +1254,10 @@ async def agent_wait_cancel(body: WaitFollow, request: Request) -> dict:
 async def agent_turn_over(request: Request) -> dict:
     """The agent's run is over: the browsers it may use hear it, and go back to
     the tab the person was on if one of its tabs took the front."""
-    owner, slug = _owner_of(request, "the person's browser")
+    caller = await _caller(request, "the person's browser")
+    slug = caller.slug
     told = 0
-    for conn in usable_by(owner, slug):
+    for conn in caller.browsers():
         try:
             await conn.send({"type": "turn_over", "agent": {"slug": slug}})
             told += 1
