@@ -2390,8 +2390,11 @@ class AgentOrchestrationMixin:
             self._refresh_external_memory_context_cache(query=_turn_query))
         await self._refresh_insights_context_cache(query=_turn_query)
         await self._refresh_lessons_context_cache(query=_turn_query)
-        # The owner's documents are the owner's: a member's turn gets no pointers into them.
-        if getattr(self, "_speaker_scoped", False) is not True:
+        # The owner's documents: pointers into them on a member's or visitor's
+        # turn too when they may read them (read-only, speaker.reads_knowledge).
+        from captain_claw import speaker as _speaker
+
+        if _speaker.reads_knowledge(self):
             await self._refresh_knowledge_context_cache(query=_turn_query)
         else:
             self._knowledge_context_cache = []

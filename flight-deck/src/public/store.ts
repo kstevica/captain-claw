@@ -1101,8 +1101,11 @@ function onChatMessage(d: Data): void {
     return
   }
   if (d.role === 'file' || d.role === 'image' || d.role === 'html_file') {
+    // During a turn the file goes under its reply, as its tool's own line
+    // does (a row of its own here, before the reply, showed it twice).
     const file = cardFile(d)
-    if (file) attachMade([file])
+    if (file && get().busy) pendingMade = mergeFiles(pendingMade, [file])
+    else if (file) attachMade([file])
     return
   }
   if (d.role === 'user') return onEcho(d) // our own message, taken: already shown

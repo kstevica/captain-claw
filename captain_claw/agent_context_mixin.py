@@ -4892,7 +4892,11 @@ class AgentContextMixin:
         lessons_note = self._build_lessons_context_note()
         if lessons_note:
             notes.append(("lessons_context", lessons_note))
-        knowledge_note = self._build_knowledge_context_note() if owner_notes else ""
+        # A member's or visitor's turn too, when they may read the knowledge.
+        from captain_claw import speaker as _speaker
+
+        knowledge_note = (self._build_knowledge_context_note()
+                          if owner_notes or _speaker.reads_knowledge(self) else "")
         if knowledge_note:
             notes.append(("knowledge_context", knowledge_note))
         insights_note = self._build_insights_context_note()

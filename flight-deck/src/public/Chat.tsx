@@ -21,7 +21,7 @@ import {
   askAgain, canSwitch, dismissRemembered, newChat, placeText, scheduledTask, send, undoRemembered, useStore, type LineSpot,
   type Msg,
 } from './store'
-import { fileHref, fileLinks, type SentFile } from './text'
+import { fileHref, fileLinks, linkMadeNames, type SentFile } from './text'
 import { Avatar, PrivacyLine } from './ui'
 
 // ── Header ──
@@ -241,11 +241,12 @@ function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
     )
   }
   if (m.role === 'assistant') {
-    const made = madeChips(m.text, m.made)
+    const text = linkMadeNames(m.text, m.made)
+    const made = madeChips(text, m.made)
     return (
       <div className={`group ${anim}`}>
         {m.steps && m.steps.length > 0 && <Steps steps={m.steps} open={!m.text} />}
-        {m.text && <PublicMarkdown text={m.text} />}
+        {text && <PublicMarkdown text={text} />}
         {made.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Files from this reply">
             {made.map((f) => <FileChip key={f.rel} rel={f.rel} label={f.name} />)}

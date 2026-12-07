@@ -521,8 +521,6 @@ async def test_glob_rules(world):
     result = await call(world, "glob", {"pattern": "vfs:**/*.md"})
     assert result.success and "vfs:p/a.md" in result.content and "vfs:p/sub/b.md" in result.content
     assert "OWNER" not in result.content and "secret" not in result.content
-    reason = await refused(world, "glob", {"pattern": "**/*"})
-    assert "root folder" in reason
     reason = await refused(world, "glob", {"pattern": "*.md", "scope": "workflow"})
     assert reason == speaker.NOT_ALLOWED_MESSAGE
     for bad in ("vfs:p//etc/*", "vfs:p/../owner/*", "vfs:*/.vfs-links.json"):
@@ -530,6 +528,36 @@ async def test_glob_rules(world):
         assert reason.startswith(PATH_REFUSED_PREFIX), bad
     reason = await refused(world, "glob", {"pattern": "/etc/*", "root": f"saved/tmp/{SLUG}"})
     assert reason.startswith(PATH_REFUSED_PREFIX)
+
+
+@pytest.mark.parametrize("args", [
+    {"pattern": "**/*"},
+    {"pattern": "*.md"},
+    {"pattern": "saved/**/*.md"},
+    {"pattern": "./saved/tmp/**"},
+    {"pattern": "*.md", "root": "saved"},
+])
+async def test_a_glob_without_a_root_searches_the_speakers_saved_files(world, args):
+    """No root (or root 'saved' with a bare name pattern): the speaker's own
+    files under saved/, found — it was refused ("give a root folder"), and a
+    model told so stopped looking. Never another session's or the owner's."""
+    result = await call(world, "glob", dict(args))
+    assert result.success, result.error
+    assert f"{SLUG}/x.md" in result.content
+    for other in ("other-session", "notes.md", "config.yaml", "OWNER"):
+        assert other not in result.content, (args, other)
+    _no_host_paths(result.content, world)
+
+
+async def test_a_glob_without_a_root_still_reaches_nothing_else(world):
+    """The default root changes where a glob looks, not what it may reach."""
+    for bad in ("/etc/*", "../*", "saved/../notes.md"):
+        reason = await refused(world, "glob", {"pattern": bad})
+        assert reason.startswith(PATH_REFUSED_PREFIX), bad
+    (world.ws / "knowledge").mkdir()
+    (world.ws / "knowledge" / "INDEX.md").write_text("OWNER KNOWLEDGE\n")
+    result = await call(world, "glob", {"pattern": "knowledge/**"})
+    assert result.success and result.content.startswith("No files found"), result.content
 
 
 @pytest.mark.parametrize("root,expected", [

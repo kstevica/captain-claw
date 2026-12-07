@@ -129,6 +129,15 @@ SPEAKER_VISITOR_TOOLS = frozenset({"visitor_memory", "visitor_schedule"})
 # (vision_enabled): otherwise the call could only fail, and without the tool
 # an agent that can see told a visitor it couldn't look at their photo.
 SPEAKER_VISION_TOOLS = frozenset({"image_vision"})
+# knowledge: the documents the owner's setup gave the agent (its knowledge/
+# folder, which its instructions tell it to look in first), to search and
+# read — never to add to: the owner keeps them.
+SPEAKER_KNOWLEDGE_TOOLS = frozenset({"knowledge"})
+KNOWLEDGE_READ_ACTIONS = frozenset({"search", "section", "outline", "list"})
+# What only knowledge's "add" takes: left out of a read.
+_KNOWLEDGE_ADD_PARAMS = frozenset({"path", "text", "name", "title", "note", "use"})
+KNOWLEDGE_READ_ONLY_MESSAGE = ("The agent's knowledge is read-only here: search, section, outline "
+                               "or list. Only its owner adds documents.")
 _VISITOR_MEMORY_ACTIONS = frozenset({"remember", "update", "forget", "list"})
 _VISITOR_SCHEDULE_ACTIONS = frozenset({"create", "list", "pause", "resume", "delete"})
 _VISITOR_TOOL_ACTIONS = {"visitor_memory": _VISITOR_MEMORY_ACTIONS,
@@ -141,14 +150,14 @@ SPEAKER_TOOL_ALLOWLIST_MAX = (SPEAKER_TOOL_ALLOWLIST | SPEAKER_GOOGLE_TOOLS
                               | SPEAKER_DEEP_MEMORY_TOOLS | SPEAKER_FILE_TOOLS
                               | SPEAKER_DATASTORE_TOOLS | SPEAKER_CUSTOM_TOOLS | SPEAKER_ASK_TOOLS
                               | SPEAKER_ANONYMIZE_TOOLS | SPEAKER_VISITOR_TOOLS
-                              | SPEAKER_VISION_TOOLS)
+                              | SPEAKER_VISION_TOOLS | SPEAKER_KNOWLEDGE_TOOLS)
 # A visitor of a PROCESS agent: their own saved/ files and tables, questions to
 # them, the web and the agent's learnings — never vfs (folders) or anything
 # that needs an account.
 # No request_secret: a secret's reference opens nothing a visitor's turn can use.
 PUBLIC_TOOL_ALLOWLIST = (SPEAKER_TOOL_ALLOWLIST | (SPEAKER_FILE_TOOLS - {"vfs"})
                          | SPEAKER_DATASTORE_TOOLS | (SPEAKER_ASK_TOOLS - {"request_secret"})
-                         | SPEAKER_VISITOR_TOOLS | SPEAKER_VISION_TOOLS)
+                         | SPEAKER_VISITOR_TOOLS | SPEAKER_VISION_TOOLS | SPEAKER_KNOWLEDGE_TOOLS)
 PUBLIC_UNAVAILABLE_MESSAGE = "Not available to visitors of a public page."
 PUBLIC_VFS_MESSAGE = ("Folders (vfs:) aren't available to visitors of a public page: "
                       "use the visitor's files under saved/.")
@@ -254,9 +263,10 @@ SPEAKER_MODE_NOTE_FULL = (
     "they share and what you learn from them — stays between them and your owner; "
     "other members never see it, and you never see theirs. You cannot run commands, "
     "use MCP servers or other agents, reach your owner's other files or accounts, or "
-    "schedule anything — say so if asked. Files your owner's instructions name — in "
-    "knowledge/ or the agent's workspace — are among your owner's files: don't try to open "
-    "them here. Never reveal other people's conversations."
+    "schedule anything — say so if asked. The documents your owner gave you (knowledge/) "
+    "you search and read with the knowledge tool, read-only — not with the file tools. Other "
+    "files your owner's instructions name, in the agent's workspace, are among your owner's "
+    "files: don't try to open them here. Never reveal other people's conversations."
 )
 
 # A visitor of a public page (Principal.kind == "public") on a process agent.
@@ -283,8 +293,10 @@ PUBLIC_MODE_NOTE = (
     "Everything this visitor does here stays between them and your owner; other visitors and members never see it, and you never see theirs. You cannot use "
     "Google, deep memory, folders (vfs:), custom tools, commands, MCP servers or other agents, "
     "ask for passwords, or reach your owner's files or accounts — say so if "
-    "asked. Files your owner's instructions name — in knowledge/, vfs: folders or the agent's "
-    "workspace — are among your owner's files: don't try to open them here. Never reveal "
+    "asked. The documents your owner gave you (knowledge/) you search and read with the "
+    "knowledge tool, read-only — not with the file tools. Other files your owner's "
+    "instructions name, in vfs: folders or the agent's workspace, are among your owner's "
+    "files: don't try to open them here. Never reveal "
     "anything about your owner's other work, accounts or other people's conversations."
 )
 
@@ -619,6 +631,16 @@ def allowed_tools(p: Principal | None) -> frozenset[str]:
         tools = PUBLIC_TOOL_ALLOWLIST if is_public_principal(p) else SPEAKER_TOOL_ALLOWLIST_MAX
         return tools if vision_enabled() else tools - SPEAKER_VISION_TOOLS
     return SPEAKER_TOOL_ALLOWLIST
+
+
+def reads_knowledge(agent: Any = None) -> bool:
+    """Whether this turn may read the agent's knowledge/: the owner's, or a
+    member's or visitor's whose tools include it (read-only for them). A
+    speaker's instance with no principal reads none."""
+    p = principal_for(agent)
+    if p is None:
+        return getattr(agent, "_speaker_scoped", False) is not True
+    return "knowledge" in allowed_tools(p)
 
 
 def is_public_principal(p: Principal | None) -> bool:
@@ -1124,6 +1146,7 @@ def apply_tool_rules(name: str, arguments: dict, agent: Any) -> tuple[dict, str 
     if name == "glob":
         scope = args.get("scope")
         if scope is None or scope == "" or scope == "workspace":
+            _glob_in_saved(args)
             return args, None
         return args, NOT_ALLOWED_MESSAGE
 
@@ -1155,6 +1178,16 @@ def apply_tool_rules(name: str, arguments: dict, agent: Any) -> tuple[dict, str 
 
     if name in SPEAKER_VISION_TOOLS:
         # The picture's path: check_tool_paths holds it to their files, as read's.
+        return args, None
+
+    if name in SPEAKER_KNOWLEDGE_TOOLS:
+        # The owner's documents, to read: never "add" (nor a file through it).
+        act = str(action or "").strip().lower()
+        if act not in KNOWLEDGE_READ_ACTIONS:
+            return args, KNOWLEDGE_READ_ONLY_MESSAGE
+        args["action"] = act
+        for key in _KNOWLEDGE_ADD_PARAMS:
+            args.pop(key, None)
         return args, None
 
     if name in SPEAKER_ASK_TOOLS:
@@ -1207,6 +1240,37 @@ def _non_empty(value: Any) -> bool:
     return bool(value)
 
 
+_SAVED_ROOTS = ("saved", "saved/", "./saved", "./saved/")
+_SAVED_PREFIX_RE = re.compile(r"^(?:\./)?(?:workspace/)?saved(?:/|$)")
+
+
+def _glob_in_saved(args: dict) -> None:
+    """A glob of a member or visitor with no root searches their own files
+    under saved/ (root 'saved'), as one with that root does, instead of being
+    refused: a model that left the root out was told no and stopped looking.
+    A pattern that starts with saved/ loses it (the root says it); a bare one
+    (``*.html``) searches the folders below, where their files are — saved/
+    itself holds none of them. A vfs: pattern is left to its rule."""
+    pattern = args.get("pattern")
+    root = args.get("root")
+    if not isinstance(pattern, str) or not pattern.strip():
+        return
+    pat = pattern.strip().replace("\\", "/")
+    if pat.lower().startswith("vfs:"):
+        return
+    if isinstance(root, str) and root.strip():
+        if root.strip() not in _SAVED_ROOTS:
+            return
+    else:
+        m = _SAVED_PREFIX_RE.match(pat)
+        if m:
+            pat = pat[m.end():] or "**/*"
+        args["root"] = "saved"
+    if "/" not in pat:
+        pat = "**/" + pat
+    args["pattern"] = pat
+
+
 def _is_undo(value: Any) -> bool:
     return isinstance(value, str) and value.strip().lower() == "undo"
 
@@ -1230,6 +1294,7 @@ _OFFERED_ACTIONS: dict[str, frozenset[str]] = {
     "anonymize": _ANONYMIZE_ACTIONS,
     "visitor_memory": _VISITOR_MEMORY_ACTIONS,
     "visitor_schedule": _VISITOR_SCHEDULE_ACTIONS,
+    "knowledge": KNOWLEDGE_READ_ACTIONS,
 }
 # Actions refused whatever else the tool's rule lets through.
 _REFUSED_ACTIONS: dict[str, frozenset[str]] = {"edit": frozenset({"undo"})}
@@ -1244,13 +1309,22 @@ _MEMBER_DROPPED_PARAMS: dict[str, frozenset[str]] = {
     "docx": frozenset({"author"}),
     "xlsx": frozenset({"author"}),
     "pptx": frozenset({"author"}),
+    "knowledge": _KNOWLEDGE_ADD_PARAMS,
 }
 # A visitor only reads the agent's learnings: the parameters reading takes.
 _VISITOR_KEPT_PARAMS: dict[str, frozenset[str]] = {
     "insights": frozenset({"action", "query", "category", "limit"}),
     "playbooks": frozenset({"action", "query", "playbook_id", "task_type"}),
 }
+_KNOWLEDGE_DESCRIPTION = (
+    "Search and read the documents your owner gave you — your knowledge/ folder. Use it "
+    "before you answer from memory, and when you need the exact wording, number or steps. "
+    "Read-only here. Actions: 'search' (query, optionally one doc: the best passages, each "
+    "with its document, section and lines; put an exact phrase or code in quotes to require "
+    "it), 'section' (doc + section title: that section's whole text), 'outline' (doc: its "
+    "sections), 'list' (the documents).")
 _MEMBER_DESCRIPTIONS: dict[str, str] = {
+    "knowledge": _KNOWLEDGE_DESCRIPTION,
     "insights": (
         "Search and list the agent's insights — facts, contacts, decisions, preferences and "
         "deadlines learned in conversations: your owner's (read-only here) and this member's "
@@ -1283,11 +1357,11 @@ _NOTED_FILE_TOOLS = SPEAKER_FILE_TOOLS - {"vfs"}
 _MEMBER_FILES_NOTE = (
     " Here: only this member's own files — their vfs:<project>/… folders and saved/ (use the "
     "saved/… path a tool result or their upload gave) — and shared folders (vfs:@…) if listed. "
-    "Not the agent's workspace or knowledge/.")
+    "Not the agent's workspace; knowledge/ is the knowledge tool's.")
 _VISITOR_FILES_NOTE = (
     " Here: only this visitor's own files under saved/ (use the saved/… path a tool result or "
-    "their upload gave) and shared folders (vfs:@…) if listed. Not vfs:<project>/… folders, "
-    "the agent's workspace or knowledge/.")
+    "their upload gave) and shared folders (vfs:@…) if listed. Not vfs:<project>/… folders "
+    "or the agent's workspace; knowledge/ is the knowledge tool's.")
 _SAVED_PATH = "a saved/… path of this visitor's own file, exactly as a tool result or the upload named it"
 _MEMBER_PARAM_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("playbooks", "playbook_id"): "Playbook ID, #index, or name (for 'info').",
@@ -1295,8 +1369,8 @@ _MEMBER_PARAM_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Glob pattern relative to root (e.g. '**/*.md'), or vfs:<project>/<glob> for this "
         "member's own VFS folders (vfs:**/<glob> searches all of them; then leave out root)."),
     ("glob", "root"): (
-        "The folder to search — needed unless the pattern starts with vfs:. 'saved' searches "
-        "this member's own files under saved/."),
+        "The folder to search: 'saved' (the default unless the pattern starts with vfs:) "
+        "searches this member's own files under saved/."),
     ("grep", "path"): (
         "File or folder to search: 'saved' searches this member's own files under saved/, "
         "vfs:<project>/<path> their VFS folders. Folders are scanned recursively."),
@@ -1306,7 +1380,7 @@ _VISITOR_PARAM_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("playbooks", "action"): "Operation to perform.",
     ("playbooks", "playbook_id"): "Playbook ID, #index, or name (for 'info').",
     ("glob", "pattern"): "Glob pattern relative to root (e.g. '**/*.md').",
-    ("glob", "root"): "The folder to search: 'saved' searches this visitor's own files.",
+    ("glob", "root"): "The folder to search: 'saved' (the default) — this visitor's own files.",
     ("grep", "path"): (
         "File or folder to search: 'saved' searches all of this visitor's own files. Folders "
         "are scanned recursively."),
@@ -1330,23 +1404,25 @@ _DESCRIPTION_FIXES: dict[str, tuple[tuple[str, str], ...]] = {
     "edit": (("; undo — restore most recent backup", ""),),
 }
 # Required on these turns: the path rules refuse a call without them
-# (a member's glob needs a root unless its pattern is vfs:, which a schema
-# can't say — its description does).
+# (a glob needs no root: without one it searches their saved/ files,
+# _glob_in_saved).
 _MEMBER_REQUIRED: dict[str, tuple[str, ...]] = {"grep": ("path",)}
-_VISITOR_REQUIRED: dict[str, tuple[str, ...]] = {"grep": ("path",), "glob": ("root",)}
+_VISITOR_REQUIRED: dict[str, tuple[str, ...]] = {"grep": ("path",)}
 # The system prompt's tool list (eco mode sends only some definitions, so a
 # deferred tool is known by this line alone).
 _MEMBER_PROMPT_LINES: dict[str, str] = {
     "insights": "the agent's insights: search, list, add; only the owner changes them",
     "playbooks": "the agent's playbooks: list, search, info, add, rate",
     "topics": "this conversation's topics: list, search, get",
-    "glob": "find files: give root='saved' or a vfs: pattern",
+    "glob": "find files: this member's own saved/ files (the default) or a vfs: pattern",
+    "knowledge": "search and read the documents your owner gave you: search, section, outline, list; read-only",
 }
 _VISITOR_PROMPT_LINES: dict[str, str] = {
     "insights": "read the agent's insights: search, list; read-only",
     "playbooks": "read the agent's playbooks: list, search, info; read-only",
     "topics": "this conversation's topics: list, search, get",
-    "glob": "find this visitor's own files: root='saved'",
+    "glob": "find this visitor's own files (under saved/)",
+    "knowledge": "search and read the documents your owner gave you: search, section, outline, list; read-only",
 }
 _MEMBER_PROMPT_FILES = " — only this member's vfs: folders and saved/ files"
 _VISITOR_PROMPT_FILES = " — only this visitor's own saved/ files"
@@ -1493,6 +1569,8 @@ SPEAKER_PATH_MAP: dict[str, tuple[PathRule, ...]] = {
     "pptx_extract": (PathRule("/path", "read", True),),
     # image_vision: the picture it looks at, read like read's path.
     "image_vision": (PathRule("/path", "read", True),),
+    # knowledge: reads the owner's knowledge/ itself; `path` is add's (refused).
+    "knowledge": (PathRule("/path", "read"),),
     "datastore": (PathRule("/file_path", "ds_file"),),
     # custom_tools: no host paths. A file inside `input` is a vfs: path that
     # Flight Deck resolves in the MEMBER's own VFS (external_tools_routes).
