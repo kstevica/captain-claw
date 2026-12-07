@@ -825,7 +825,10 @@ class FlightDeckDB:
                 listed            INTEGER NOT NULL DEFAULT 1,
                 -- Its visitors' replies at once in the line (public_line.py);
                 -- 0: the deck's limit for one agent.
-                line_limit        INTEGER NOT NULL DEFAULT 0
+                line_limit        INTEGER NOT NULL DEFAULT 0,
+                -- Other agents over MCP (public_agent_mcp.py; JSON: on and
+                -- their limits).
+                agents            TEXT NOT NULL DEFAULT '{}'
             );
             CREATE TABLE IF NOT EXISTS public_codes (
                 id           TEXT PRIMARY KEY,
@@ -840,7 +843,9 @@ class FlightDeckDB:
                 created_at   TEXT NOT NULL,
                 last_seen_at TEXT NOT NULL DEFAULT '',
                 -- 'owner': made by the owner; 'auto': a new visitor got it.
-                origin       TEXT NOT NULL DEFAULT 'owner'
+                origin       TEXT NOT NULL DEFAULT 'owner',
+                -- 'person', or 'agent': made for software (public_agent_mcp.py).
+                kind         TEXT NOT NULL DEFAULT 'person'
             );
             CREATE INDEX IF NOT EXISTS idx_public_codes_agent
                 ON public_codes(agent_ref, owner_id);
@@ -1440,6 +1445,10 @@ class FlightDeckDB:
             ("public_agents", "listed", "INTEGER NOT NULL DEFAULT 1"),
             ("public_agents", "line_limit", "INTEGER NOT NULL DEFAULT 0"),
             ("public_codes", "origin", "TEXT NOT NULL DEFAULT 'owner'"),
+            # Other agents over MCP (public_agent_mcp.py): the page's switch and
+            # limits, and codes made for agents.
+            ("public_agents", "agents", "TEXT NOT NULL DEFAULT '{}'"),
+            ("public_codes", "kind", "TEXT NOT NULL DEFAULT 'person'"),
             # The visitor added this agent themself (join_public_code_agent):
             # it counts toward the agent's door for new visitors.
             ("public_code_agents", "joined", "INTEGER NOT NULL DEFAULT 0"),
@@ -4852,10 +4861,10 @@ class FlightDeckDB:
 
     async def update_public_agent(self, agent_ref: str, owner_id: str, **fields) -> dict | None:
         """Change a public agent's ``slug``, ``settings``, ``paused``, daily
-        caps, ``auto_codes``, ``listed`` or ``line_limit``. ValueError("slug")
-        when another agent has the slug."""
+        caps, ``auto_codes``, ``listed``, ``line_limit`` or ``agents``.
+        ValueError("slug") when another agent has the slug."""
         allowed = ("slug", "settings", "paused", "daily_message_cap", "daily_token_cap",
-                   "auto_codes", "listed", "line_limit")
+                   "auto_codes", "listed", "line_limit", "agents")
         sets = {k: v for k, v in fields.items() if k in allowed and v is not None}
         if not sets:
             return await self.get_public_agent(agent_ref)
@@ -4928,7 +4937,8 @@ class FlightDeckDB:
         (``via_public``) and the code row, all or nothing. ``agent_ref`` is the
         agent the code is made on; ``also``, more of the owner's public agents
         it opens. Each item: ``code_hash``, ``code_enc``, ``label``,
-        ``expires_at``, ``messages_per_day``, ``tokens_per_day``. ``origin``:
+        ``expires_at``, ``messages_per_day``, ``tokens_per_day`` and ``kind``
+        (``person``, or ``agent`` for software). ``origin``:
         ``owner`` (the owner made them) or ``auto`` (a new visitor got one).
         Refused (LookupError, the ref) unless every agent is public,
         (OverflowError) past ``max_codes`` codes of that origin on an agent,
@@ -4958,11 +4968,12 @@ class FlightDeckDB:
                      json.dumps(meta)))
                 conn.execute(
                     "INSERT INTO public_codes (id, agent_ref, owner_id, user_id, code_hash, code_enc,"
-                    " label, status, expires_at, created_at, origin)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
+                    " label, status, expires_at, created_at, origin, kind)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)",
                     (code_id, agent_ref, owner_id, uid, item["code_hash"],
                      item.get("code_enc") or "", item.get("label") or "",
-                     item.get("expires_at") or "", now, origin))
+                     item.get("expires_at") or "", now, origin,
+                     "agent" if item.get("kind") == "agent" else "person"))
                 for ref in refs:
                     conn.execute(
                         "INSERT INTO resource_shares (id, resource_type, resource_id, owner_id,"
@@ -4974,6 +4985,7 @@ class FlightDeckDB:
                         (code_id, ref, now))
                 out.append({"id": code_id, "user_id": uid, "agent_ref": agent_ref,
                             "agent_refs": refs, "owner_id": owner_id, "origin": origin,
+                            "kind": "agent" if item.get("kind") == "agent" else "person",
                             "label": item.get("label") or "",
                             "status": "active", "expires_at": item.get("expires_at") or "",
                             "created_at": now})
@@ -5099,7 +5111,7 @@ class FlightDeckDB:
     # ``agent_refs``: the agents the code opens, a JSON array (oldest first).
     _PUBLIC_CODE_COLS = (
         "c.id, c.agent_ref, c.owner_id, c.user_id, c.code_enc, c.label, c.status, c.expires_at,"
-        " c.created_at, c.last_seen_at, c.origin, u.display_name AS guest_name,"
+        " c.created_at, c.last_seen_at, c.origin, c.kind, u.display_name AS guest_name,"
         " u.metadata AS guest_metadata,"
         " (SELECT json_group_array(agent_ref) FROM (SELECT x.agent_ref FROM public_code_agents x"
         "  WHERE x.code_id = c.id ORDER BY x.added_at, x.rowid)) AS agent_refs")

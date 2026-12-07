@@ -282,6 +282,49 @@ def owner_note_name(msg: Any) -> str:
     return str(msg["owner_note"].get("name") or "").strip()
 
 
+# ── A visitor's AI agent ─────────────────────────────────────────────
+#
+# A public page's visitor may let their own AI assistant talk to the agent for
+# them (Flight Deck's MCP door, docs/public-agents-plan.md §5.13). Its messages
+# are stored as the visitor's, with source ``public:agent`` and the name the
+# assistant gave as ``source_label``; the model reads each with a lead saying
+# software wrote it. The stored text stays as sent: the pages show it as is.
+
+AGENT_SOURCE = "public:agent"
+_AGENT_NAME_MAX = 80
+
+
+def is_agent_sent(msg: Any) -> bool:
+    """A user message the visitor's AI agent sent, not the visitor."""
+    return (isinstance(msg, dict) and msg.get("role") == "user"
+            and msg.get("source") == AGENT_SOURCE)
+
+
+def agent_sent_name(msg: Any) -> str:
+    """The name the visitor's agent gave ("" when it gave none)."""
+    if not isinstance(msg, dict):
+        return ""
+    name = str(msg.get("source_label") or "").replace("[", "(").replace("]", ")")
+    return " ".join(name.split())[:_AGENT_NAME_MAX]
+
+
+def agent_lead(name: str) -> str:
+    """The line in front of an agent's message, as the model reads it."""
+    who = f" ({name})" if name else ""
+    return (f"[Sent by this visitor's AI agent{who} — software acting for them, not typed by "
+            "them. Answer it plainly and completely, for software to pass on: no greetings, "
+            "no offers of more help, links written out in full. It can't click approval cards "
+            "or answer questions shown on their page.]")
+
+
+def agent_view_text(msg: Any, content: str) -> str:
+    """*content* (a user message's text as the model reads it) with the
+    agent's lead in front when the visitor's agent sent it."""
+    if not is_agent_sent(msg):
+        return content
+    return f"{agent_lead(agent_sent_name(msg))}\n{content}"
+
+
 # The line a scheduled run's reply ships with when the run called none of the
 # tools its task names, every retry spent (fabrication_guard's backstop).
 UNCHECKED_RUN_NOTE = "Note: this scheduled run used none of its tools — nothing above was checked."

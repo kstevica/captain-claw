@@ -1469,6 +1469,8 @@ async def _handle_speaker_chat(
     Those early returns never touch ``agent._turn_grant``: a rejected
     second chat must not overwrite the running turn's grant.
     """
+    from captain_claw import msg_origin as _msg_origin_mod
+    from captain_claw import speaker as _speaker_mod
     from captain_claw.speaker import speaker_error
     from captain_claw.web_server import SpeakerCapacityError
 
@@ -1504,12 +1506,19 @@ async def _handle_speaker_chat(
 
         await _rewind_session(agent, rewind_to)
 
+        # A visitor's AI agent sending for them (Flight Deck's MCP door): the
+        # message is recorded as its, and every socket on the chat shows so.
+        _p = getattr(ws, "_speaker_principal", None)
+        _via_agent = getattr(_p, "via", "") == _speaker_mod.VIA_AGENT
+        _via_name = str(getattr(_p, "via_name", "") or "") if _via_agent else ""
+
         send = server._speaker_send(speaker_key)
         send({"type": "status", "status": "thinking"})
         send({
             "type": "chat_message", "role": "user",
             "content": content,
             "timestamp": datetime.now(UTC).isoformat(),
+            **({"via_agent": {"name": _via_name}} if _via_agent else {}),
         })
 
         recent = getattr(agent, "_recent_prompts", None)
@@ -1533,6 +1542,8 @@ async def _handle_speaker_chat(
             speaker_turn=speaker_turn,
             speaker_grant=speaker_grant,
             turn_channel="member",
+            turn_source=_msg_origin_mod.AGENT_SOURCE if _via_agent else "",
+            turn_source_label=(_via_name or "AI agent") if _via_agent else "",
         ))
         agent._public_task = task  # type: ignore[attr-defined]
         return True

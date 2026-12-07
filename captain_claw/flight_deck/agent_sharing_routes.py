@@ -295,6 +295,10 @@ class _MemberConn:
         self.sent: set[str] = set()
         self.push_reply = ""
         self.push_title = ""
+        # A visitor's AI agent driving this socket (public_agent_mcp: no browser
+        # behind it): the name it gave, signed into the speaker assertion so
+        # the agent records its messages as the agent's. "" for a person.
+        self.via_agent = ""
 
     async def send(self, frame: dict) -> None:
         await self.ws.send_text(json.dumps(frame))
@@ -490,7 +494,9 @@ async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRec
     header = sharing.sign_speaker_assertion(rec.web_auth, sharing.speaker_payload(
         speaker_id=sub, name=display, owner=rec.owner, owner_name=owner_name,
         ref=ref, lane=lane, conn=conn_id,
-        kind=sharing.SPEAKER_KIND_PUBLIC if conn.public else ""))
+        kind=sharing.SPEAKER_KIND_PUBLIC if conn.public else "",
+        via=sharing.SPEAKER_VIA_AGENT if (conn.public and conn.via_agent) else "",
+        via_name=conn.via_agent if conn.public else ""))
     expected_ack = sharing.speaker_ack_for(header)
     url = f"ws://localhost:{int(rec.port)}/ws?token={quote(rec.web_auth, safe='')}"
 

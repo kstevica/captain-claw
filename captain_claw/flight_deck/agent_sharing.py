@@ -458,10 +458,17 @@ def speaker_ack_for(header_value: str) -> str:
 # doesn't know the field still fails closed: Flight Deck refuses a guest's
 # account-bound calls (speaker_grants.GUEST_GRANT_PATHS) whatever it asks.
 SPEAKER_KIND_PUBLIC = "public"
+# Who is at the keyboard of a public guest's socket: "" for the person, "agent"
+# for software acting for them (public_agent_mcp: their AI assistant over MCP),
+# with the name it gave. An agent that doesn't know the fields reads the turn
+# as the person's, as before.
+SPEAKER_VIA_AGENT = "agent"
+SPEAKER_VIA_NAME_MAX = 80
 
 
 def speaker_payload(*, speaker_id: str, name: str, owner: str, owner_name: str, ref: str,
-                    lane: str, conn: str, now: int | None = None, kind: str = "") -> dict:
+                    lane: str, conn: str, now: int | None = None, kind: str = "",
+                    via: str = "", via_name: str = "") -> dict:
     iat = int(time.time()) if now is None else int(now)
     payload = {
         "v": 1, "sub": speaker_id, "name": name, "owner": owner, "owner_name": owner_name,
@@ -470,6 +477,9 @@ def speaker_payload(*, speaker_id: str, name: str, owner: str, owner_name: str, 
     }
     if kind == SPEAKER_KIND_PUBLIC:
         payload["kind"] = SPEAKER_KIND_PUBLIC
+        if via == SPEAKER_VIA_AGENT:
+            payload["via"] = SPEAKER_VIA_AGENT
+            payload["via_name"] = " ".join(str(via_name or "").split())[:SPEAKER_VIA_NAME_MAX]
     return payload
 
 

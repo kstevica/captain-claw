@@ -457,8 +457,10 @@ def _frame(text: str) -> dict | None:
 def note(conn: Any, text: str) -> None:
     """A frame from the agent on a visitor's socket: keeps the reply it
     carries; at the end of one of their own turns, decides on a notification.
-    Before the relay forgets the turn (it's still in ``conn.outstanding``)."""
-    if not getattr(conn, "public", False):
+    Before the relay forgets the turn (it's still in ``conn.outstanding``).
+    Never for a turn their AI agent asked over MCP (``conn.via_agent``): the
+    agent waits for that reply itself."""
+    if not getattr(conn, "public", False) or getattr(conn, "via_agent", ""):
         return
     if '"chat_message"' in text and '"assistant"' in text:
         data = _frame(text)

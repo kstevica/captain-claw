@@ -5610,6 +5610,12 @@ class AgentContextMixin:
                         msg = dict(msg)
                         msg["content"] = _view
                         msg.pop("token_count", None)
+                # A public visitor's AI agent wrote this one, not the visitor:
+                # the model reads it with a lead saying so (§5.13).
+                if msg_origin.is_agent_sent(msg) and isinstance(msg.get("content"), str):
+                    msg = dict(msg)
+                    msg["content"] = msg_origin.agent_view_text(msg, msg["content"])
+                    msg.pop("token_count", None)
                 # Skip empty assistant messages (no content, no tool_calls).
                 # These are leftover poison from prior failed turns where the
                 # local LLM returned nothing — sending them back as history

@@ -471,6 +471,9 @@ async def get_mcp_user(
             # A data-room connector token reads chosen rooms only (rooms_mcp.py) —
             # never the fleet, its agents or anything else this dependency guards.
             raise _unauth("This token is for the data-room connector only")
+        if str(mcp_payload.get("scope") or "").startswith("public:"):
+            # A visitor's token for one public agent's door (public_agent_mcp.py).
+            raise _unauth("This token is for a public agent's page only")
         user_id = mcp_payload.get("sub")
         user = _person(await db.get_user_by_id(user_id)) if user_id else None
         if not user:

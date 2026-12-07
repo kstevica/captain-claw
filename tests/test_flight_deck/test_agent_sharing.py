@@ -429,6 +429,14 @@ class TestSpeakerAssertion:
         assert {k for k in p} == {"v", "sub", "name", "owner", "owner_name", "ref", "lane",
                                   "conn", "iat", "exp", "nonce"}
 
+    def test_a_visitors_agent_rides_only_on_a_visitors_payload(self):
+        kw = dict(speaker_id=MEMBER, name="Mia", owner=OWNER, owner_name="Olga", ref=REF, lane="B",
+                  conn="c0ffee00c0ffee00", now=1000, via="agent", via_name=" Claude \n Code ")
+        p = sharing.speaker_payload(kind="public", **kw)
+        assert p["kind"] == "public" and p["via"] == "agent" and p["via_name"] == "Claude Code"
+        assert "via" not in sharing.speaker_payload(**kw)     # a member is never an agent
+        assert "via" not in sharing.speaker_payload(kind="public", **{**kw, "via": ""})
+
     def test_refuses_without_token(self):
         with pytest.raises(ValueError):
             sharing.sign_speaker_assertion("", dict(VECTOR_PAYLOAD))

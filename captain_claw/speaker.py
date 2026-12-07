@@ -87,6 +87,9 @@ GROUP_TOOL_ALLOWLIST = frozenset({"web_search", "web_fetch"})
 # tables, the web, and the agent's learnings. (Flight Deck refuses those calls
 # for a visitor too: this is the agent's own half of the same rule.)
 PUBLIC_KIND = "public"
+# A visitor's socket driven by their AI agent (Flight Deck's public MCP door).
+VIA_AGENT = "agent"
+VIA_NAME_MAX = 80
 
 # ── A2: the member's own Google / deep memory / files (contract part 0 §8) ──
 
@@ -358,6 +361,10 @@ class Principal:
     # "public": a visitor who came in through a public agent's link with an
     # access code (no Flight Deck account behind them). "" for a member.
     kind: str = ""
+    # A visitor's socket driven by software acting for them (their AI agent,
+    # over MCP): "agent", and the name it gave. "" for the person themself.
+    via: str = ""
+    via_name: str = ""
 
 
 CURRENT: ContextVar[Principal | None] = ContextVar("claw_speaker", default=None)
@@ -930,6 +937,8 @@ def verify_assertion(
     ref = _str_field(payload, "ref", required=False)
     _str_field(payload, "conn", required=False)
     kind = _str_field(payload, "kind", required=False)
+    via = _str_field(payload, "via", required=False)
+    via_name = _str_field(payload, "via_name", required=False)
     nonce = _str_field(payload, "nonce", required=True)
     lane = payload.get("lane")
     if lane not in MEMBER_LANES:
@@ -970,6 +979,10 @@ def verify_assertion(
         agent_ref=ref,
         # Only a kind this agent knows; anything else reads as a member.
         kind=PUBLIC_KIND if kind == PUBLIC_KIND else "",
+        # Only a visitor's socket may be an agent's.
+        via=VIA_AGENT if (kind == PUBLIC_KIND and via == VIA_AGENT) else "",
+        via_name=(" ".join(via_name.split())[:VIA_NAME_MAX]
+                  if (kind == PUBLIC_KIND and via == VIA_AGENT) else ""),
     )
 
 

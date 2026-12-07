@@ -410,3 +410,55 @@ def test_the_visitors_page_gets_it_back_as_the_owners():
     assert item["owner_note"] == {"name": "Olga"}
     assert item["content"] == "The kitchen closes at 22:00 tonight."      # the lead is the model's
     assert item["id"] == s.messages[-1]["message_id"]
+
+
+# ── A visitor's AI agent (Flight Deck's public MCP door, §5.13) ──────
+
+
+def _agent_sent(text: str = "List tonight's events.", name: str = "Claude Code") -> dict:
+    return {"role": "user", "content": text, "origin": "human", "source": msg_origin.AGENT_SOURCE,
+            "source_label": name}
+
+
+def test_an_agents_message_says_whose_it_is():
+    msg = _agent_sent()
+    assert msg_origin.is_agent_sent(msg) and msg_origin.agent_sent_name(msg) == "Claude Code"
+    assert not msg_origin.is_agent_sent({**msg, "source": "public"})
+    assert not msg_origin.is_agent_sent({**msg, "role": "assistant"})
+    # A name can't close the lead early; none says only "AI agent".
+    assert msg_origin.agent_sent_name(_agent_sent(name="Bo]t [x]")) == "Bo)t (x)"
+    lead = msg_origin.agent_lead("")
+    assert lead.startswith("[Sent by this visitor's AI agent —") and lead.endswith("]")
+    seen = msg_origin.agent_view_text(msg, msg["content"])
+    assert seen.startswith("[Sent by this visitor's AI agent (Claude Code)")
+    assert seen.endswith("]\nList tonight's events.")
+    assert msg_origin.agent_view_text({"role": "user", "content": "hi"}, "hi") == "hi"
+
+
+def test_the_model_reads_the_lead_and_the_page_the_words():
+    from captain_claw.web.ws_handler import _build_replay_batch
+
+    class _Words:
+        provider = "openai"
+        model = "stub"
+
+        def count_tokens(self, text):
+            return len(str(text or "").split()) or 1
+
+    agent = Agent(provider=_Words())
+    agent.session = Session(id="v", name="v")
+    agent._build_env_now_text = lambda: ""
+    agent.session.add_message("user", "Hello", origin="human")
+    agent.session.add_message("assistant", "Hi!", origin="model")
+    agent.session.messages.append(_agent_sent())
+    agent.session.add_message("assistant", "A concert at eight.", origin="model")
+    agent.session.add_message("user", "Thanks", origin="human")
+    agent._turn_user_text = "Thanks"
+    messages = agent._build_messages(tool_messages_from_index=len(agent.session.messages) - 1, query="Thanks")
+    users = [str(m.content) for m in messages if m.role == "user"]
+    assert any("this visitor's AI agent (Claude Code)" in u and "List tonight's events." in u for u in users)
+    assert not any("AI agent" in u for u in users if "Hello" in u)
+    batch = _build_replay_batch(agent.session)
+    item = next(i for i in batch if i.get("content") == "List tonight's events.")
+    assert item["via_agent"] == {"name": "Claude Code"}
+    assert not any("via_agent" in i for i in batch if i is not item)
