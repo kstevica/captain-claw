@@ -794,6 +794,10 @@ As built (`components/publicAgents/`):
   switch (off = paused) and six sections: **Overview · Conversations · Owner chat ·
   Visitors · Page · Settings**. On a narrow screen the sections are a row of tabs under the header. Escape
   and ✕ close it. A new page opens on Visitors (make the first codes), later on Overview.
+  Opening a section, even the one already open, loads it again: its own data and the
+  codes, look and settings. An unsaved look is kept. Overview, Conversations, Owner chat
+  and Visitors also have a **Refresh** button in the header; its tooltip says when the data
+  was loaded. Refreshing an open conversation keeps it on screen, at the same place.
 - **Overview** (`GET /fd/public-agents/activity?ref=&days=1|7|30|90&tz=`): today or the
   last 7, 30 or 90 days. Totals (questions, visitors who asked of all, new, and those who
   came back — asked on two days of the span or before it — conversations, files made and

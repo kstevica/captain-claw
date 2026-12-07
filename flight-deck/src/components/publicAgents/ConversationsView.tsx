@@ -153,24 +153,29 @@ function Steps({ steps }: { steps: Step[] }) {
 
 export interface AgentLook { name: string; picture: ReactNode }
 
-function TranscriptPane({ agentRef, id, agent, onBack, onVisitor }: {
+function TranscriptPane({ agentRef, id, agent, tick, onBack, onVisitor }: {
   agentRef: string
   id: string
   agent: AgentLook
+  /** Changes when the owner asks for fresh data. */
+  tick: number
   onBack: () => void
   onVisitor: (codeId: string) => void
 }) {
   const [again, setAgain] = useState(0)
-  const key = `${agentRef}:${id}:${again}`
-  const [got, setGot] = useState<{ key: string; t?: Transcript; error?: string } | null>(null)
-  const t = got?.key === key ? got.t ?? null : null
-  const error = got?.key === key ? got.error ?? '' : ''
+  const key = `${agentRef}:${id}:${tick}:${again}`
+  // A refresh keeps the conversation (and where the owner is in it) on
+  // screen until the fresh one comes.
+  const [got, setGot] = useState<{ id: string; t: Transcript } | null>(null)
+  const [failed, setFailed] = useState<{ key: string; error: string } | null>(null)
+  const t = got?.id === id ? got.t : null
+  const error = failed?.key === key ? failed.error : ''
 
   useEffect(() => {
     let live = true
     getConversation(agentRef, id)
-      .then((x) => { if (live) setGot({ key, t: x }) })
-      .catch((e) => { if (live) setGot({ key, error: e instanceof Error ? e.message : 'Couldn’t open the conversation' }) })
+      .then((x) => { if (live) { setGot({ id, t: x }); setFailed(null) } })
+      .catch((e) => { if (live) setFailed({ key, error: e instanceof Error ? e.message : 'Couldn’t open the conversation' }) })
     return () => { live = false }
   }, [agentRef, id, key])
 
@@ -212,6 +217,7 @@ function TranscriptPane({ agentRef, id, agent, onBack, onVisitor }: {
           <UserRound className="h-3.5 w-3.5" />All their chats
         </button>
       </div>
+      {error && <p role="alert" className="border-b border-zinc-800 px-4 py-2 text-xs text-red-600 dark:text-red-400 sm:px-6">{error}</p>}
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl space-y-7 px-4 py-6 sm:px-8">
           {turns.length === 0 && <p className="py-10 text-center text-xs text-zinc-500">Nothing was said here yet.</p>}
@@ -408,7 +414,7 @@ export function ConversationsView({ st, agent, tick, code, openId, onCode, onOpe
       </div>
       <div className={`min-h-0 ${openId ? 'block' : 'hidden md:block'}`}>
         {openId ? (
-          <TranscriptPane key={`${openId}:${tick}`} agentRef={st.agent_ref} id={openId} agent={agent} onBack={() => onOpen('')}
+          <TranscriptPane key={openId} agentRef={st.agent_ref} id={openId} agent={agent} tick={tick} onBack={() => onOpen('')}
             onVisitor={(c) => { onCode(c); onOpen('') }} />
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-2 bg-zinc-950 px-6 text-center">
