@@ -3,7 +3,7 @@
 // connection, so the owner ticks them one by one; nothing is ticked at first.
 
 import { useEffect, useState } from 'react'
-import { Braces, ChevronDown, Globe, Loader2, TriangleAlert } from 'lucide-react'
+import { Braces, ChevronDown, Globe, Loader2, TriangleAlert, UserRound } from 'lucide-react'
 import { getConnections, type ConnectedSystem, type Connections } from '../../services/publicAgents'
 import { MAX_CONNECTED_TOOLS, countTools } from './connections'
 
@@ -39,6 +39,14 @@ function ServerBlock({ server, value, onChange }: {
         )}
         {server.deck_wide && (
           <span className="rounded-full border border-zinc-700 px-1.5 py-px text-[10px] text-zinc-400">Deck-wide</span>
+        )}
+        {server.visitor?.mode && (
+          <span className="inline-flex items-center gap-1 rounded-full border border-violet-500/30 bg-violet-500/10 px-1.5 py-px text-[10px] text-violet-600 dark:text-violet-300"
+            title="Each visitor's calls go out on their own account; set on Connections → MCP servers">
+            <UserRound className="h-2.5 w-2.5" />
+            {server.visitor.mode === 'oauth' ? 'Visitors sign in' : 'Visitors’ own key'}
+            {' · '}{server.visitor.connected} connected
+          </span>
         )}
         <span className="ml-auto text-[11px] tabular-nums text-zinc-500">
           {picked.size ? `${picked.size} of ${server.tools.length} for visitors` : `${server.tools.length} tool${server.tools.length === 1 ? '' : 's'}`}

@@ -292,6 +292,43 @@ export const taskAction = (token: string, id: string, action: 'pause' | 'resume'
 export const deleteTask = (token: string, id: string) =>
   call<TaskList>(`/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' }, token)
 
+/** One of the visitor's own accounts on a system the agent uses (plan
+ *  §5.15): its owner chose that visitors use their own key or sign-in there.
+ *  Never a key or token: only whether it's connected. */
+export interface VisitorAccount {
+  server: string
+  title: string
+  mode: 'key' | 'oauth'
+  /** For a key: how it's sent (basic also takes a user name). */
+  kind: '' | 'bearer' | 'header' | 'basic' | 'query'
+  label: string
+  help: string
+  connected: boolean
+  connected_at: string
+}
+
+export interface AccountList {
+  accounts: VisitorAccount[]
+  /** False when this deck can't keep secrets (no encryption key set). */
+  available: boolean
+}
+
+/** The message a visitor's sign-in popup posts back when it ends. */
+export const ACCOUNT_MESSAGE = 'captain-claw-visitor-account'
+
+export const listAccounts = (token: string) => call<AccountList>('/accounts', {}, token)
+
+export const saveAccountKey = (token: string, server: string, key: string, user = '') =>
+  call<AccountList>(`/accounts/${encodeURIComponent(server)}`,
+    { method: 'PUT', body: JSON.stringify({ key, user }) }, token)
+
+export const disconnectAccount = (token: string, server: string) =>
+  call<AccountList>(`/accounts/${encodeURIComponent(server)}`, { method: 'DELETE' }, token)
+
+/** The popup's first address (a one-use ticket, also set as a cookie). */
+export const connectAccount = (token: string, server: string) =>
+  call<{ url: string }>(`/accounts/${encodeURIComponent(server)}/connect`, { method: 'POST' }, token)
+
 // Notifications on this device (notify.ts): the deck's key, and this device on or off.
 export const pushKey = (token: string) => call<{ key: string }>('/push', {}, token)
 

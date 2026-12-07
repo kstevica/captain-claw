@@ -211,7 +211,16 @@ def _coerce_record(raw: Any) -> dict[str, Any] | None:
         "deck_wide": deck_wide,
         "added_at": float(raw.get("added_at") or 0.0),
         **(_api_fields(raw) if transport == "api" else {}),
+        **(_visitor_fields(raw, transport) if transport in ("http", "api") else {}),
     }
+
+
+def _visitor_fields(raw: dict[str, Any], transport: str) -> dict[str, Any]:
+    """Whose account a public page's visitors use (visitor_accounts, plan §5.15)."""
+    from captain_claw.flight_deck import visitor_accounts
+
+    cfg = visitor_accounts.coerce_config(raw.get("visitor_auth"), transport)
+    return {"visitor_auth": cfg} if cfg.get("mode") else {}
 
 
 def _api_fields(raw: dict[str, Any]) -> dict[str, Any]:
@@ -236,6 +245,10 @@ def _public_view(record: dict[str, Any]) -> dict[str, Any]:
     else:
         out["client_secret"] = ""
         out["client_secret_set"] = False
+    if isinstance(out.get("visitor_auth"), dict):
+        from captain_claw.flight_deck import visitor_accounts
+
+        out["visitor_auth"] = visitor_accounts.masked_config(out["visitor_auth"])
     return out
 
 

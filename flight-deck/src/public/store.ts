@@ -6,7 +6,7 @@
 // chat_message, status (… turn_end), thinking, narration, monitor,
 // response_stream, next_steps, command_result, owner_message (the agent's
 // owner wrote to this visitor), error — plus Flight Deck's
-// fd_quota, fd_line, fd_memory, fd_pong, fd_auth_ok and fd_close. A visitor sends chat,
+// fd_quota, fd_line, fd_memory, fd_account_needed, fd_pong, fd_auth_ok and fd_close. A visitor sends chat,
 // cancel, fd_ping and fd_auth (a renewed guest token) only.
 //
 // fd_line: when many visitors (of every public agent on the deck) are talking
@@ -23,6 +23,10 @@
 // fd_memory: the visitor's notes changed (visitor memory: what every agent
 // their code opens keeps in mind about them) — the whole list, and what
 // changed when an agent remembered, updated or forgot one.
+//
+// fd_account_needed: a tool the agent called acts on the visitor's own
+// account on another system, which they haven't connected (visitor_accounts):
+// {server, title, mode}. The page offers to connect it (a key or a sign-in).
 //
 // Three conversations (lanes A, B, C), one socket at a time: switching lanes
 // reconnects and the agent replays that lane's conversation.
@@ -133,7 +137,17 @@ interface State {
   /** The deck is being updated (its notice, update.ts): the chat pauses and
    *  comes back by itself. */
   updating: boolean
+  /** The visitor's own accounts on the systems the agent uses (null until
+   *  loaded), and whether this deck can keep them. */
+  accounts: api.VisitorAccount[] | null
+  accountsAvailable: boolean
+  /** The agent needed one of them that isn't connected: the chat offers it. */
+  accountNeeded: AccountNeeded | null
 }
+
+/** fd_account_needed: which account the agent needed; connected once the
+ *  visitor has connected it (the card then offers to ask again). */
+export interface AccountNeeded { server: string; title: string; mode: 'key' | 'oauth'; connected?: boolean }
 
 export const useStore = create<State>(() => ({
   page: null,
@@ -167,6 +181,9 @@ export const useStore = create<State>(() => ({
   tasksMax: 5,
   tasksAllowed: true,
   updating: false,
+  accounts: null,
+  accountsAvailable: true,
+  accountNeeded: null,
 }))
 
 const get = useStore.getState
@@ -266,7 +283,7 @@ function toGate(notice = ''): void {
   if (renewTimer) clearTimeout(renewTimer)
   set({ phase: 'gate', gateNotice: notice, blocked: null, messages: [], draft: '', busy: false,
     activity: '', steps: [], me: null, quota: null, files: null, tables: null, newCode: '', notes: null, remembered: null,
-    tasks: null })
+    tasks: null, accounts: null, accountNeeded: null })
 }
 
 // ── Boot ──
@@ -1044,6 +1061,7 @@ function onFrame(d: Data): void {
       return
     }
     case 'fd_memory': return onMemory(d)
+    case 'fd_account_needed': return onAccountNeeded(d)
     case 'error': return onError(d)
     case 'session_info': return onSessionInfo(d)
     default:
@@ -1335,6 +1353,7 @@ export function send(text: string, files: SentFile[] = []): boolean {
   if (get().busy) return false
   const content = files.length ? [body, attachmentLines(files)].filter(Boolean).join('\n\n') : body
   lastSent = content
+  if (get().accountNeeded?.connected) set({ accountNeeded: null })
   appendMsg({ id: localId('u'), role: 'user', text: body, files, ts: Date.now() })
   set({ busy: true, activity: 'Thinking…', nextSteps: [], draft: '' })
   pendingMade = []
@@ -1554,6 +1573,133 @@ export async function undoRemembered(): Promise<void> {
   } catch (e) {
     flash((e as api.ApiError).message || 'Couldn’t undo that.')
   }
+}
+
+// ── The visitor's own accounts (visitor_accounts.py, plan §5.15) ──
+
+function adoptAccounts(list: api.AccountList): void {
+  const accounts = Array.isArray(list.accounts) ? list.accounts : []
+  const need = get().accountNeeded
+  // Connected (here or on another tab): the chat's offer turns into "Ask again".
+  const done = !!need && !need.connected && accounts.some((a) => a.server === need.server && a.connected)
+  set({ accounts, accountsAvailable: list.available !== false,
+    ...(done && need ? { accountNeeded: { ...need, connected: true } } : {}) })
+}
+
+async function withAccounts(run: (t: string) => Promise<api.AccountList>): Promise<void> {
+  try {
+    adoptAccounts(await run(await freshToken()))
+  } catch (e) {
+    const err = e as api.ApiError
+    if (err.status === 401 && await renew()) {
+      adoptAccounts(await run(token))
+      return
+    }
+    throw err
+  }
+}
+
+export async function loadAccounts(): Promise<void> {
+  if (api.PREVIEW) { if (get().accounts === null) set({ accounts: [] }); return }
+  try {
+    await withAccounts(api.listAccounts)
+  } catch {
+    if (get().accounts === null) set({ accounts: [] })
+  }
+}
+
+function onAccountNeeded(d: Data): void {
+  const server = str(d.server)
+  if (!server) return
+  const mode = str(d.mode) === 'oauth' ? 'oauth' : 'key'
+  set({ accountNeeded: { server, title: str(d.title) || server, mode } })
+  void loadAccounts()
+}
+
+function connectedTo(server: string): boolean {
+  return !!get().accounts?.some((a) => a.server === server && a.connected)
+}
+
+export function dismissAccountNeeded(): void {
+  set({ accountNeeded: null })
+}
+
+/** After connecting from the chat's card: ask the last question again. */
+export function askAgainWithAccount(): void {
+  const msgs = get().messages
+  let u = msgs.length - 1
+  while (u >= 0 && msgs[u].role !== 'user') u--
+  if (u < 0) { set({ accountNeeded: null }); return }
+  if (get().busy) { flash('One moment — the agent is still answering.'); return }
+  set({ accountNeeded: null })
+  send(msgs[u].text, msgs[u].files || [])
+}
+
+export const saveAccountKey = (server: string, key: string, user = '') =>
+  withAccounts((t) => api.saveAccountKey(t, server, key, user))
+
+export const disconnectAccount = (server: string) => withAccounts((t) => api.disconnectAccount(t, server))
+
+let signInWatch: ((e: MessageEvent) => void) | null = null
+let signInPoll: ReturnType<typeof setInterval> | null = null
+
+function stopWatchingSignIn(): void {
+  if (signInWatch) window.removeEventListener('message', signInWatch)
+  if (signInPoll) clearInterval(signInPoll)
+  signInWatch = null
+  signInPoll = null
+}
+
+/** Sign in to an account in a popup (the system's own sign-in page). The
+ *  window opens at once, on the click, so no popup blocker stops it; it goes
+ *  to Flight Deck's one-use address once that's made. Resolves when the
+ *  popup ends: true when the account is connected. */
+export async function signInAccount(server: string, title: string): Promise<boolean> {
+  if (api.PREVIEW) { flash(api.PREVIEW_MESSAGE); return false }
+  const popup = window.open('', 'captain-claw-visitor-account', 'popup,width=520,height=720')
+  let url = ''
+  try {
+    const t = await freshToken()
+    try {
+      url = (await api.connectAccount(t, server)).url
+    } catch (e) {
+      if ((e as api.ApiError).status === 401 && await renew()) url = (await api.connectAccount(token, server)).url
+      else throw e
+    }
+  } catch (e) {
+    popup?.close()
+    flash((e as Error).message || `Couldn’t start signing in to ${title}.`)
+    return false
+  }
+  if (!popup || popup.closed) {
+    // Blocked after all: this tab goes there, and the sign-in brings it back.
+    window.location.assign(url)
+    return false
+  }
+  popup.location.href = url
+  stopWatchingSignIn()
+  return await new Promise<boolean>((resolve) => {
+    const finish = async (said: { ok: boolean; title: string } | null) => {
+      stopWatchingSignIn()
+      await loadAccounts()
+      const connected = connectedTo(server)
+      if (connected) flash(`Your ${title} account is connected.`)
+      else if (said) flash(said.title || `Not connected to ${title}.`)
+      // Closed without a word: some sign-in pages cut the popup off from this
+      // tab, which then sees it as closed while the visitor still signs in.
+      // Look again when they come back to this tab.
+      else window.addEventListener('focus', () => void loadAccounts(), { once: true })
+      resolve(connected)
+    }
+    signInWatch = (e: MessageEvent) => {
+      if (e.origin !== window.location.origin) return
+      const m = e.data as { type?: unknown; status?: unknown; title?: unknown } | null
+      if (!m || typeof m !== 'object' || m.type !== api.ACCOUNT_MESSAGE) return
+      void finish({ ok: m.status === 'success', title: typeof m.title === 'string' ? m.title : '' })
+    }
+    window.addEventListener('message', signInWatch)
+    signInPoll = setInterval(() => { if (popup.closed) void finish(null) }, 800)
+  })
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null

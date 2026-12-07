@@ -1,5 +1,6 @@
 // The side panel: the visitor's agents, three conversations, their memory,
-// their scheduled tasks, notifications on this device, today's allowance, their files and tables, Captain for Chrome,
+// their scheduled tasks, notifications on this device, today's allowance, their files and tables,
+// their own accounts on the systems the agent uses (when the owner chose that), Captain for Chrome,
 // their own AI assistant (MCP, when the owner lets agents in), their name, the page's look, and signing out.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -7,6 +8,7 @@ import {
   Bell, Bot, Brain, Check, ChevronRight, Clock, Copy, Download, FileText, Image as ImageIcon, LogOut, Monitor, Moon, Pause, Pencil, Play,
   Plus, RotateCw, Sun, Table2, Trash2, Video, X,
 } from 'lucide-react'
+import { AccountsSection } from './accounts'
 import { AgentList } from './Agents'
 import { BrowserSection } from './browsers'
 import { deleteFile, timeZone, type Theme, type VisitorFile, type VisitorNote, type VisitorTask } from './api'
@@ -719,6 +721,7 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
           <Allowance />
           <Files />
           <Tables onOpen={onClose} />
+          <AccountsSection />
           <BrowserSection />
           <Assistant />
           <Appearance />

@@ -18,6 +18,28 @@ export interface APIOperation {
   body?: string
 }
 
+/** Whose account a public page's visitors use on this server (visitor_accounts.py):
+ * '' the owner's connection; 'key' each visitor's own key; 'oauth' each visitor signs in. */
+export type VisitorMode = '' | 'key' | 'oauth'
+export type VisitorKeyKind = 'bearer' | 'header' | 'query' | 'basic'
+
+export interface VisitorAuth {
+  mode: VisitorMode
+  title?: string
+  // key
+  kind?: VisitorKeyKind
+  name?: string
+  label?: string
+  help?: string
+  // oauth (an API names its endpoints; an MCP server's are discovered)
+  authorize_url?: string
+  token_url?: string
+  client_id?: string
+  client_secret?: string
+  client_secret_set?: boolean
+  scope?: string
+}
+
 export interface OpenAPIImport {
   operations: APIOperation[]
   base_url: string
@@ -70,6 +92,8 @@ export interface MCPServer {
   api_auth?: APIAuth
   api_key_name?: string
   operations?: APIOperation[]
+  // http / api: public pages' visitors on their own accounts
+  visitor_auth?: VisitorAuth
 }
 
 export interface MCPProbeResult {
@@ -106,10 +130,13 @@ export interface MCPServerInput {
   api_auth?: APIAuth
   api_key_name?: string
   operations?: APIOperation[]
+  visitor_auth?: VisitorAuth
 }
 
 interface MCPStore {
   servers: MCPServer[]
+  // The redirect address an owner registers for visitors' own sign-ins.
+  visitorCallback: string
   loading: boolean
   saving: boolean
   testing: Record<string, boolean>
@@ -205,6 +232,7 @@ registerSignOutTeardown(() => {
 
 export const useMCPStore = create<MCPStore>((set, get) => ({
   servers: [],
+  visitorCallback: '',
   loading: false,
   saving: false,
   testing: {},
@@ -218,6 +246,7 @@ export const useMCPStore = create<MCPStore>((set, get) => ({
       const data = await fetchJson('/fd/mcp/servers')
       set({
         servers: (data?.servers as MCPServer[]) || [],
+        visitorCallback: String(data?.visitor_callback || ''),
         loading: false,
       })
     } catch (exc) {
