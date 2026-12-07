@@ -4,6 +4,10 @@
   "Build it" (``/builds``: Code's pipeline writes the app, ``agent_app_builds``),
   a quick draft from the agent's own model (``/generate``), pick an HTML file
   the agent made, and read everyone's records (``/{id}/entries``, CSV).
+* ``/fd/agent-apps/skill`` — a zip for the owner's own coding agent (``app_skill``).
+* ``/fd/agent-apps/live`` + ``/fd/agent-apps/{id}/open|records`` — the owner
+  using their own apps like anyone else: their own records (the agent's
+  owner routes ``/api/datastore/app/...``; rows stamped as the owner's).
 * ``/fd/agent-apps/use`` — a member of a shared agent: its apps for members,
   a frame address, and their own records.
 * ``/fd/app-frames/{id}`` — the app itself, for a signed address only, with the
@@ -29,7 +33,7 @@ from fastapi.responses import HTMLResponse, Response
 
 from captain_claw.flight_deck import agent_app_builds as builds
 from captain_claw.flight_deck import agent_apps as apps
-from captain_claw.flight_deck import agent_idle
+from captain_claw.flight_deck import agent_idle, app_skill
 from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck import shared_workspace as sw
 from captain_claw.flight_deck.auth import get_current_user, get_db
@@ -100,6 +104,17 @@ async def list_apps(ref: str = Query(...), user: dict = Depends(get_current_user
 async def guide(user: dict = Depends(get_current_user)) -> dict:
     """What an app's HTML must do: for the owner to hand to their agent."""
     return {"guide": apps.GUIDE}
+
+
+@owner_router.get("/skill")
+async def skill(ref: str = Query(...), user: dict = Depends(get_current_user)) -> Response:
+    """A skill for the owner's own coding agent (``app_skill``): how to build an
+    app, a checker, a local harness, an example, and this agent's apps as they are."""
+    rec = await _owned(user, ref)
+    rows = await get_db().list_agent_apps(rec.ref, with_html=True)
+    data = await asyncio.to_thread(app_skill.build_zip, rec.name, rows)
+    return Response(data, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="{app_skill.ZIP_NAME}"', "Cache-Control": "no-store"})
 
 
 @owner_router.post("/manifest")
@@ -235,6 +250,86 @@ async def create_app(body: dict = Body(...), user: dict = Depends(get_current_us
     log.info("Agent app made", agent=rec.slug, app=app["id"], table=app["table_name"])
     await apps.push(db, rec.ref)   # open chats keep it from now on (their apps tool)
     return {"app": apps.view(app, html=True), "notes": notes}
+
+
+# ── the owner, using an app ───────────────────────────────────────────────
+
+
+@owner_router.get("/live")
+async def live_apps(ref: str = Query(...), user: dict = Depends(get_current_user)) -> dict:
+    """The owner's switched-on apps on their agent, to use them (not edit)."""
+    rec = await _owned(user, ref)
+    rows = await get_db().list_agent_apps(rec.ref)
+    return {"apps": [apps.user_view(a) for a in rows if a.get("enabled")]}
+
+
+async def _usable(user: dict, app_id: str) -> tuple[dict, sharing.AgentRecord]:
+    app, rec = await _owned_app(user, app_id)
+    if not app.get("enabled"):
+        raise HTTPException(404, NO_APP)
+    return app, rec
+
+
+async def _own_rows(user: dict, app_id: str, method: str, tail: str = "", *,
+                    params: dict | None = None, json_body: Any = None) -> dict:
+    """One of the agent's owner app routes, for the owner's own records."""
+    app, rec = await _usable(user, app_id)
+    try:
+        rec = await apps.running_record(rec)
+        resp = await apps._owner_call(rec, method, f"/api/datastore/app/{app['table_name']}/rows{tail}",
+                                      params=params, json_body=json_body)
+    except apps.AppError as exc:
+        raise _fail(exc) from None
+    try:
+        data = resp.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        if resp.status_code in (404, 405):
+            raise HTTPException(409, apps.AGENT_OUTDATED)
+        raise HTTPException(502, sw.AGENT_ERROR_DETAIL)
+    if resp.status_code >= 400:
+        raise HTTPException(resp.status_code if resp.status_code < 500 else 502,
+                            str(data.get("error") or sw.AGENT_ERROR_DETAIL)[:300])
+    return data
+
+
+@owner_router.post("/{app_id}/open")
+async def owner_open(app_id: str, user: dict = Depends(get_current_user)) -> dict:
+    app, _rec = await _usable(user, app_id)
+    return opened(app)
+
+
+@owner_router.get("/{app_id}/records")
+async def owner_records(app_id: str, limit: int = Query(100), offset: int = Query(0),
+                        order: str = Query("newest"), user: dict = Depends(get_current_user)) -> dict:
+    params = {"limit": max(1, min(int(limit), RECORDS_LIMIT_MAX)), "offset": max(0, int(offset)),
+              "order_dir": "asc" if order == "oldest" else "desc"}
+    data = await _own_rows(user, app_id, "GET", params=params)
+    return {"rows": data.get("rows") or [], "total": int(data.get("total") or 0)}
+
+
+@owner_router.post("/{app_id}/records")
+async def owner_add(app_id: str, body: dict = Body(...), user: dict = Depends(get_current_user)) -> dict:
+    rows = body.get("rows")
+    if not isinstance(rows, list) or not rows:
+        raise HTTPException(400, "Send at least one record")
+    data = await _own_rows(user, app_id, "POST", json_body={"rows": rows})
+    return {"rows": data.get("rows") or []}
+
+
+@owner_router.post("/{app_id}/records/{record_id}")
+async def owner_update(app_id: str, record_id: int, body: dict = Body(...),
+                       user: dict = Depends(get_current_user)) -> dict:
+    data = await _own_rows(user, app_id, "POST", "/update",
+                           json_body={"id": record_id, "values": body.get("values")})
+    return {"row": data.get("row")}
+
+
+@owner_router.post("/{app_id}/records/{record_id}/delete")
+async def owner_delete(app_id: str, record_id: int, user: dict = Depends(get_current_user)) -> dict:
+    await _own_rows(user, app_id, "POST", "/delete", json_body={"id": record_id})
+    return {"ok": True}
 
 
 @owner_router.get("/{app_id}")

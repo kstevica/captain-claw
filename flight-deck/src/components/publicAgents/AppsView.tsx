@@ -7,10 +7,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowLeft, Download, FileCode2, FolderOpen, Hammer, LayoutGrid, Loader2, Play, Plus, Sparkles, Table2, Trash2, Upload,
+  ArrowLeft, Code2, Download, FileCode2, FolderOpen, Hammer, LayoutGrid, Loader2, Play, Plus, Sparkles, Table2, Trash2, Upload, X,
 } from 'lucide-react'
 import {
-  FIELD_TYPES, agentHtmlFiles, appBuild, appEntries, createAgentApp, deleteAgentApp, downloadEntries, generateApp,
+  FIELD_TYPES, agentHtmlFiles, appBuild, appEntries, createAgentApp, deleteAgentApp, downloadEntries, downloadSkill, generateApp,
   getAgentApp, listAgentApps, previewApp, readAgentHtml, readManifest, startAppBuild, updateAgentApp,
   type AgentApp, type AgentHtmlFile, type AppDraft, type AppField, type AppsState, type Entries, type Manifest,
 } from '../../services/agentApps'
@@ -18,6 +18,7 @@ import { FRAME_SANDBOX, attachBridge, frameSrc, newNonce, previewHandlers } from
 import { AppBuildPanel, EarlierBuilds, useAppBuild } from './AppBuildPanel'
 import { Button, EmptyState, Field, Notice, Segmented, Switch, inputCls } from '../console/parts'
 import { CopyButton } from './bits'
+import { CodeEditor } from '../agents/CodeEditor'
 
 type Audience = 'visitors' | 'members'
 type Screen = { kind: 'list' } | { kind: 'edit'; id: string } | { kind: 'new' } | { kind: 'entries'; app: AgentApp }
@@ -31,6 +32,7 @@ export function AppsView({ agentRef, tick, audience }: { agentRef: string; tick:
   const [st, setSt] = useState<AppsState | null>(null)
   const [error, setError] = useState('')
   const [screen, setScreen] = useState<Screen>({ kind: 'list' })
+  const [fetchingSkill, setFetchingSkill] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -66,6 +68,20 @@ export function AppsView({ agentRef, tick, audience }: { agentRef: string; tick:
           {st?.guide && (
             <CopyButton text={st.guide} label="Instructions for your agent" boxed
               title="What an app's HTML must do: paste it to your agent and ask it to build one" />
+          )}
+          {st?.process && (
+            <Button icon={Download} busy={fetchingSkill}
+              title={'A skill for Claude Code or another coding agent: the rules, a checker, a page to try an app '
+                + 'on your computer, an example, and this agent’s apps as they are now. Unzip it into the agent’s '
+                + 'skills folder (Claude Code: ~/.claude/skills), then ask it to build or change an app.'}
+              onClick={async () => {
+                setFetchingSkill(true)
+                try { await downloadSkill(agentRef) } catch (e) {
+                  setError(e instanceof Error ? e.message : 'Couldn’t download the skill')
+                } finally { setFetchingSkill(false) }
+              }}>
+              Skill for coding agents
+            </Button>
           )}
           <Button variant="primary" icon={Plus} disabled={!st || !st.process || full} onClick={() => setScreen({ kind: 'new' })}
             title={full ? `${st?.max} apps at most` : undefined}>
@@ -322,7 +338,8 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
                 {!buildId && <EarlierBuilds agentRef={agentRef} onPick={(id) => void pickBuild(id)} />}
               </div>
             )}
-            {source === 'html' && <HtmlSource html={draft.html} onHtml={(h) => void takeHtml(h)} />}
+            {source === 'html' && <HtmlSource html={draft.html} editorKey={`app-html:${appId || 'new'}`}
+              onHtml={(h) => void takeHtml(h)} />}
             {source === 'file' && <FileSource agentRef={agentRef} onPick={(h, m) => void takeHtml(h, m)} />}
           </section>
 
@@ -390,16 +407,22 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
   )
 }
 
-function HtmlSource({ html, onHtml }: { html: string; onHtml: (html: string) => void }) {
+function HtmlSource({ html, editorKey, onHtml }: { html: string; editorKey: string; onHtml: (html: string) => void }) {
   const [text, setText] = useState(html)
+  const [editing, setEditing] = useState(false)
   const file = useRef<HTMLInputElement | null>(null)
   useEffect(() => { setText(html) }, [html])
   return (
     <div className="space-y-2">
+      {editing && (
+        <HtmlEditorDialog html={text} storageKey={editorKey} onClose={() => setEditing(false)}
+          onApply={(t) => { setEditing(false); setText(t); if (t !== html) onHtml(t) }} />
+      )}
       <textarea value={text} onChange={(e) => setText(e.target.value)} onBlur={() => { if (text !== html) onHtml(text) }}
         rows={14} spellCheck={false} placeholder="<!doctype html>…"
         className={`${inputCls} resize-y font-mono text-xs leading-relaxed`} aria-label="The app's HTML" />
       <div className="flex items-center gap-2">
+        <Button icon={Code2} onClick={() => setEditing(true)}>Open in editor</Button>
         <Button icon={Upload} onClick={() => file.current?.click()}>Upload .html</Button>
         <input ref={file} type="file" accept=".html,.htm,text/html" className="hidden"
           onChange={async (e) => {
@@ -408,6 +431,68 @@ function HtmlSource({ html, onHtml }: { html: string; onHtml: (html: string) => 
             if (f) { const t = await f.text(); setText(t); onHtml(t) }
           }} />
         <span className="text-xs text-zinc-500">One self-contained file, 1 MB at most.</span>
+      </div>
+    </div>
+  )
+}
+
+/** The app's HTML in the code editor (syntax colours, line numbers, ⌘F),
+ *  full screen. Apply (⌘S) hands it back; closing with changes asks first. */
+function HtmlEditorDialog({ html, storageKey, onApply, onClose }: {
+  html: string
+  storageKey: string
+  onApply: (html: string) => void
+  onClose: () => void
+}) {
+  const [draft, setDraft] = useState(html)
+  const latest = useRef({ draft, html, onApply, onClose })
+  latest.current = { draft, html, onApply, onClose }
+  const dirty = draft !== html
+  const leave = useCallback(() => {
+    const l = latest.current
+    if (l.draft === l.html || window.confirm('Close the editor without applying your changes?')) l.onClose()
+  }, [])
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        latest.current.onApply(latest.current.draft)
+      } else if (e.key === 'Escape' && !(e.target instanceof HTMLInputElement)) {
+        // The editor's find box closes itself on Escape; anywhere else closes the editor.
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        leave()
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => { window.removeEventListener('keydown', onKey, true); document.body.style.overflow = prev }
+  }, [leave])
+  const lines = useMemo(() => draft.split('\n').length, [draft])
+  const kb = new Blob([draft]).size / 1024
+  return (
+    <div data-share-layer="" className="fixed inset-0 z-[80] flex flex-col bg-zinc-950" role="dialog" aria-modal="true" aria-label="The app’s HTML">
+      <div className="flex shrink-0 items-center gap-3 border-b border-zinc-800 px-4 py-2.5">
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 text-violet-600 dark:text-violet-400">
+          <Code2 className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="truncate text-[15px] font-semibold text-zinc-100">The app’s HTML</h3>
+          <p className="truncate text-xs text-zinc-500">
+            {lines.toLocaleString()} lines · {kb < 1000 ? `${kb.toFixed(1)} KB` : `${(kb / 1024).toFixed(2)} MB`}
+            {dirty ? ' · not applied yet' : ''} · ⌘F finds, ⌘S applies
+          </p>
+        </div>
+        <Button onClick={leave}>Cancel</Button>
+        <Button variant="primary" disabled={!dirty} onClick={() => onApply(draft)}>Apply</Button>
+        <button type="button" onClick={leave} aria-label="Close" title="Close"
+          className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      <div className="min-h-0 flex-1">
+        <CodeEditor value={draft} onChange={setDraft} extension=".html" storageKey={storageKey} />
       </div>
     </div>
   )

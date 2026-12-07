@@ -18,7 +18,7 @@ export interface AppRecord { _id: number; [field: string]: unknown }
 export interface ListOptions { limit?: number; offset?: number; order?: 'newest' | 'oldest' }
 
 export interface AppHandlers {
-  me(): Promise<{ name: string; kind: 'visitor' | 'member' | 'preview' }>
+  me(): Promise<{ name: string; kind: 'visitor' | 'member' | 'owner' | 'preview' }>
   list(o: ListOptions): Promise<{ rows: AppRecord[]; total: number }>
   save(rows: unknown[]): Promise<AppRecord[]>
   update(id: number, values: unknown): Promise<AppRecord>

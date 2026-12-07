@@ -21,7 +21,8 @@ the agent: its public page's visitors and the members it is shared with.
   app (``app_<name>``), the owner's, opened for members' rows
   (``ensure_table``). Each row is stamped with who added it; a visitor or a
   member reaches only their own rows (the agent's ``/api/speaker/datastore/
-  app/...`` routes), the owner reads everyone's (``entries``).
+  app/...`` routes), the owner reads everyone's (``entries``) and uses the apps
+  with their own rows (the agent's owner routes ``/api/datastore/app/...``).
 * **The chat keeps them too**: each conversation of a visitor or a member
   tells its agent which apps are live for them (``fd_speaker_apps``: when it
   connects, and again whenever the owner changes an app — ``push``), and the
@@ -556,7 +557,7 @@ Rules
 - Never ask for passwords, card numbers or other secrets.
 
 The bridge: window.captain is ready before the app's own scripts run. Every call returns a Promise; a failure rejects with an Error whose message can be shown as it is.
-- captain.me() -> {name, kind: "visitor" | "member" | "preview"}
+- captain.me() -> {name, kind: "visitor" | "member" | "owner" | "preview"}
 - captain.list({limit?, offset?, order?: "newest" | "oldest"}) -> {rows: [{_id, ...fields}], total}: only this person's own records
 - captain.save({field: value, ...}) -> the saved record, with its _id
 - captain.saveMany([{...}, ...]) -> the saved records (50 at most)

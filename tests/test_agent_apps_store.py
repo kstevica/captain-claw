@@ -349,6 +349,61 @@ async def test_only_an_owners_open_table_is_an_apps(http, dm):
     assert status in (400, 404)
 
 
+async def _owner(client, method: str, tail: str = "", *, table: str = TABLE, params: dict | None = None,
+                 body=None, headers: dict | None = None):
+    """The owner's own use of an app: the owner token, no member assertion."""
+    resp = await client.request(method, f"/api/datastore/app/{table}/rows{tail}",
+                                params={"token": TOKEN, **(params or {})}, headers=headers, json=body)
+    return resp.status, json.loads(await resp.read() or b"null")
+
+
+async def test_the_owner_uses_an_app_with_their_own_records(http, dm):
+    await _app_table(dm)                                   # the owner's "example" row is there
+    _s, out = await _call(http, "POST", body={"rows": [{"activity": "anas run"}]})
+    ana_id = out["rows"][0]["_id"]
+
+    status, out = await _owner(http, "POST", body={"rows": [{"activity": "owners swim", "minutes": 20}]})
+    assert status == 200, out
+    mine = out["rows"][0]
+    assert mine["activity"] == "owners swim" and mine["saved_at"]
+    status, out = await _owner(http, "GET")
+    assert status == 200 and [r["activity"] for r in out["rows"]] == ["owners swim", "example"]
+    # Stamped as the owner's: "You" in Entries, never a member's.
+    stamped = await dm.query(TABLE, ["activity", "_created_by"], None, ["_id"], 100, 0)
+    assert [tuple(r) for r in stamped["rows"]] == [("example", ""), ("anas run", "u-ana"), ("owners swim", "")]
+
+    status, out = await _owner(http, "POST", "/update", body={"id": mine["_id"], "values": {"minutes": 25}})
+    assert status == 200 and out["row"]["minutes"] == 25
+    # A member's record isn't the owner's to change or delete here.
+    for tail, body in (("/update", {"id": ana_id, "values": {"minutes": 1}}), ("/delete", {"id": ana_id})):
+        status, out = await _owner(http, "POST", tail, body=body)
+        assert status == 404 and out == {"error": ar.NO_RECORD_MESSAGE}, tail
+    status, out = await _owner(http, "POST", "/delete", body={"id": mine["_id"]})
+    assert status == 200 and out == {"ok": True}
+    # Ana never saw the owner's; her own is untouched.
+    _s, out = await _call(http, "GET")
+    assert [(r["activity"], r["minutes"]) for r in out["rows"]] == [("anas run", None)]
+    # The same rules as a member's.
+    status, out = await _owner(http, "POST", body={"rows": [{"nope": 1}]})
+    assert status == 400 and "Unknown field: nope" in out["error"]
+    status, out = await _owner(http, "GET", table="ghost")
+    assert status == 404 and out == {"error": ar.NO_TABLE_MESSAGE}
+
+
+async def test_the_owner_routes_are_the_owners_only(http, dm):
+    await _app_table(dm)
+    path = f"/api/datastore/app/{TABLE}/rows"
+    # A member's assertion never reaches an owner route…
+    status, out = await _owner(http, "GET", headers={"X-FD-Speaker": _assertion("GET", path, ANA)})
+    assert status == 403
+    # …nor does anyone without the owner token.
+    resp = await http.get(path)
+    assert resp.status in (401, 403)
+    # And a member route still needs the member.
+    resp = await http.get(f"/api/speaker/datastore/app/{TABLE}/rows", params={"token": TOKEN})
+    assert resp.status == 403
+
+
 async def test_removing_a_visitor_takes_their_records_too(http, dm):
     await _app_table(dm)
     await _call(http, "POST", body={"rows": [{"activity": "run"}, {"activity": "swim"}]})

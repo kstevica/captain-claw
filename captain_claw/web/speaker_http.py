@@ -77,6 +77,8 @@ BAD_TABLE_MESSAGE = "Invalid table name"
 PURGE_PATH = "/api/speaker/purge"
 PURGE_VISITORS_ONLY_MESSAGE = "Only a public page's visitor is removed this way"
 OWNER_MESSAGE_PATH = "/api/speaker/owner_message"
+# The owner's own records in an app (owner token, never X-FD-Speaker).
+OWNER_APP_ROWS = "/api/datastore/app/{name}/rows"
 OWNER_MESSAGE_WAIT_S = 60.0
 OWNER_MESSAGE_VISITORS_ONLY = "Only a public page's visitor gets the owner's messages this way"
 OWNER_MESSAGE_EMPTY = "Write a message first (4,000 characters at most)"
@@ -544,6 +546,11 @@ async def export_table(request: web.Request) -> web.Response:
 # Deck, as the person: a shared agent's member, a public page's visitor)
 # lists, adds, changes and deletes only their OWN rows there. The rules are
 # app_records', the same ones the chat's ``apps`` tool keeps.
+#
+# The owner uses the same apps through ``/api/datastore/app/...`` (owner token,
+# no X-FD-Speaker — the middleware refuses that header off /api/speaker/*):
+# the same handlers, in the owner's context, so their rows are stamped ''
+# and they too reach only their own.
 
 
 def _app_failed(exc: Exception) -> web.Response:
@@ -559,11 +566,7 @@ async def _app_body(request: web.Request) -> dict | None:
     return body if isinstance(body, dict) else None
 
 
-async def app_rows(request: web.Request) -> web.Response:
-    """GET /api/speaker/datastore/app/{name}/rows — the member's own records
-    in an app's table, newest first unless ``order_dir=asc``."""
-    if _principal(request) is None:
-        return _error(NOT_AVAILABLE_MESSAGE, 403)
+async def _rows(request: web.Request) -> web.Response:
     limit = _int_param(request.query.get("limit", ""), 100)
     offset = _int_param(request.query.get("offset", ""), 0)
     order_dir = (request.query.get("order_dir", "") or "desc").lower()
@@ -577,11 +580,15 @@ async def app_rows(request: web.Request) -> web.Response:
     return web.json_response(out, dumps=_json_dumps)
 
 
-async def app_add_rows(request: web.Request) -> web.Response:
-    """POST /api/speaker/datastore/app/{name}/rows — ``{"rows": [{…}]}``: add
-    the member's records (at most app_records.ROWS_MAX); answers them as stored."""
+async def app_rows(request: web.Request) -> web.Response:
+    """GET /api/speaker/datastore/app/{name}/rows — the member's own records
+    in an app's table, newest first unless ``order_dir=asc``."""
     if _principal(request) is None:
         return _error(NOT_AVAILABLE_MESSAGE, 403)
+    return await _rows(request)
+
+
+async def _add_rows(request: web.Request) -> web.Response:
     body = await _app_body(request)
     try:
         rows = await app_records.add_records(request.match_info.get("name", ""),
@@ -591,11 +598,15 @@ async def app_add_rows(request: web.Request) -> web.Response:
     return web.json_response({"rows": rows}, dumps=_json_dumps)
 
 
-async def app_update_row(request: web.Request) -> web.Response:
-    """POST /api/speaker/datastore/app/{name}/rows/update — ``{"id", "values"}``:
-    change one of the member's own records; answers it as stored."""
+async def app_add_rows(request: web.Request) -> web.Response:
+    """POST /api/speaker/datastore/app/{name}/rows — ``{"rows": [{…}]}``: add
+    the member's records (at most app_records.ROWS_MAX); answers them as stored."""
     if _principal(request) is None:
         return _error(NOT_AVAILABLE_MESSAGE, 403)
+    return await _add_rows(request)
+
+
+async def _update_row(request: web.Request) -> web.Response:
     body = await _app_body(request) or {}
     try:
         row = await app_records.update_record(request.match_info.get("name", ""),
@@ -605,17 +616,56 @@ async def app_update_row(request: web.Request) -> web.Response:
     return web.json_response({"row": row}, dumps=_json_dumps)
 
 
-async def app_delete_row(request: web.Request) -> web.Response:
-    """POST /api/speaker/datastore/app/{name}/rows/delete — ``{"id"}``: delete
-    one of the member's own records."""
+async def app_update_row(request: web.Request) -> web.Response:
+    """POST /api/speaker/datastore/app/{name}/rows/update — ``{"id", "values"}``:
+    change one of the member's own records; answers it as stored."""
     if _principal(request) is None:
         return _error(NOT_AVAILABLE_MESSAGE, 403)
+    return await _update_row(request)
+
+
+async def _delete_row(request: web.Request) -> web.Response:
     body = await _app_body(request) or {}
     try:
         await app_records.delete_record(request.match_info.get("name", ""), body.get("id"))
     except app_records.RecordError as exc:
         return _app_failed(exc)
     return web.json_response({"ok": True})
+
+
+async def app_delete_row(request: web.Request) -> web.Response:
+    """POST /api/speaker/datastore/app/{name}/rows/delete — ``{"id"}``: delete
+    one of the member's own records."""
+    if _principal(request) is None:
+        return _error(NOT_AVAILABLE_MESSAGE, 403)
+    return await _delete_row(request)
+
+
+def _owner_only(request: web.Request) -> web.Response | None:
+    return _error(NOT_AVAILABLE_MESSAGE, 403) if _principal(request) is not None else None
+
+
+async def owner_app_rows(request: web.Request) -> web.Response:
+    """GET /api/datastore/app/{name}/rows — the owner's own records in one of
+    their apps (Flight Deck, for the owner using the app)."""
+    return _owner_only(request) or await _rows(request)
+
+
+async def owner_app_add_rows(request: web.Request) -> web.Response:
+    """POST /api/datastore/app/{name}/rows — ``{"rows": [{…}]}`` as the owner."""
+    return _owner_only(request) or await _add_rows(request)
+
+
+async def owner_app_update_row(request: web.Request) -> web.Response:
+    """POST /api/datastore/app/{name}/rows/update — ``{"id", "values"}`` on one
+    of the owner's own records."""
+    return _owner_only(request) or await _update_row(request)
+
+
+async def owner_app_delete_row(request: web.Request) -> web.Response:
+    """POST /api/datastore/app/{name}/rows/delete — ``{"id"}``: one of the
+    owner's own records."""
+    return _owner_only(request) or await _delete_row(request)
 
 
 def _json_dumps(obj: Any) -> str:
@@ -800,5 +850,10 @@ def register_speaker_routes(app: web.Application, server: Any) -> None:
     app.router.add_post("/api/speaker/datastore/app/{name}/rows", app_add_rows)
     app.router.add_post("/api/speaker/datastore/app/{name}/rows/update", app_update_row)
     app.router.add_post("/api/speaker/datastore/app/{name}/rows/delete", app_delete_row)
+    # The owner's own use of the same apps (owner token; not a member route).
+    app.router.add_get(OWNER_APP_ROWS, owner_app_rows)
+    app.router.add_post(OWNER_APP_ROWS, owner_app_add_rows)
+    app.router.add_post(OWNER_APP_ROWS + "/update", owner_app_update_row)
+    app.router.add_post(OWNER_APP_ROWS + "/delete", owner_app_delete_row)
     app.router.add_post(PURGE_PATH, make_purge_handler(server))
     app.router.add_post(OWNER_MESSAGE_PATH, make_owner_message_handler(server))

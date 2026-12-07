@@ -81,6 +81,9 @@ export interface SharedAgentsResponse {
    *  them turned their Google on; `everyone` when it is shared with everyone
    *  on this deck. Absent → no owner badge. */
   mine?: Record<string, MineCounts>
+  /** My own agents with switched-on apps (agent_ref → how many), for ⋯ → Apps:
+   *  I use my apps like anyone else. Absent on an older Flight Deck. */
+  my_apps?: Record<string, number>
   /** Context packs: users can share their own profile, folders and deep
    *  memory with everyone who uses an agent. Absent (an older Flight Deck) or
    *  false → every "Shared context" affordance hides. */
