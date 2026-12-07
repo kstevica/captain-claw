@@ -898,6 +898,24 @@ class FlightDeckDB:
             );
             CREATE INDEX IF NOT EXISTS idx_public_visitor_notes_guest
                 ON public_visitor_notes(guest_id, created_at);
+            -- What a public agent's owner wrote to one visitor (the console's
+            -- Owner chat, public_owner.py). The visitor's conversation on the
+            -- agent keeps it too (the agent reads it there); this is the
+            -- owner's own log of it. Gone with the code.
+            CREATE TABLE IF NOT EXISTS public_owner_messages (
+                id          TEXT PRIMARY KEY,
+                code_id     TEXT NOT NULL REFERENCES public_codes(id) ON DELETE CASCADE,
+                agent_ref   TEXT NOT NULL,
+                owner_id    TEXT NOT NULL,
+                text        TEXT NOT NULL,
+                lane        TEXT NOT NULL DEFAULT 'A',
+                session_id  TEXT NOT NULL DEFAULT '',
+                -- 'live': a page of theirs showed that chat; 'saved': later.
+                delivered   TEXT NOT NULL DEFAULT 'saved',
+                created_at  TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_public_owner_messages_code
+                ON public_owner_messages(agent_ref, code_id, created_at);
 
             -- Public file links (public_file_shares.py): one agent file,
             -- snapshotted into <data dir>/public_shares/<token>, readable by
@@ -5268,6 +5286,41 @@ class FlightDeckDB:
         cur = await self._db.execute("DELETE FROM public_visitor_notes WHERE guest_id = ?", (guest_id,))
         await self._db.commit()
         return int(cur.rowcount or 0)
+
+    # ── The owner's messages to a visitor (public_owner.py) ──────────────
+
+    _OWNER_MSG_COLS = "id, code_id, agent_ref, text, lane, session_id, delivered, created_at"
+
+    async def add_public_owner_message(self, *, code_id: str, agent_ref: str, owner_id: str, text: str,
+                                       lane: str, session_id: str, delivered: str) -> dict:
+        assert self._db is not None
+        row = {"id": _uuid(), "code_id": code_id, "agent_ref": agent_ref, "text": text, "lane": lane,
+               "session_id": session_id, "delivered": delivered, "created_at": _utcnow()}
+        await self._db.execute(
+            f"INSERT INTO public_owner_messages ({self._OWNER_MSG_COLS}, owner_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (*row.values(), owner_id))
+        await self._db.commit()
+        return row
+
+    async def list_public_owner_messages(self, agent_ref: str, code_id: str, limit: int = 200) -> list[dict]:
+        """The owner's messages to one visitor on one agent, oldest first (the last *limit*)."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            f"SELECT {self._OWNER_MSG_COLS} FROM public_owner_messages WHERE agent_ref = ? AND code_id = ?"
+            " ORDER BY created_at DESC, rowid DESC LIMIT ?", (agent_ref, code_id, int(limit)))
+        return [dict(r) for r in reversed(rows)]
+
+    async def public_owner_threads(self, agent_ref: str) -> dict[str, dict]:
+        """For each visitor written to on *agent_ref*: how many messages, and the last."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT m.code_id, COUNT(*) AS n, MAX(m.created_at) AS last_ts,"
+            " (SELECT text FROM public_owner_messages l WHERE l.agent_ref = m.agent_ref"
+            "  AND l.code_id = m.code_id ORDER BY l.created_at DESC, l.rowid DESC LIMIT 1) AS last_text"
+            " FROM public_owner_messages m WHERE m.agent_ref = ? GROUP BY m.code_id", (agent_ref,))
+        return {str(r[0]): {"count": int(r[1]), "last_ts": str(r[2] or ""), "last_text": str(r[3] or "")}
+                for r in rows}
 
     # ── A visitor's connected browsers (visitor_browsers.py) ─────────────
 

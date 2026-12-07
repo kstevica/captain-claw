@@ -373,6 +373,13 @@ def _build_replay_batch(session) -> list[dict]:
                 if not label and head.startswith("[") and head.endswith("]"):
                     label = head[1:-1].partition(" — ")[0].strip()
                 payload["automation_label"] = label or "Automated turn"
+            if msg.get("origin_detail") == "owner_message" and isinstance(msg.get("owner_note"), dict):
+                # The owner's message to a public page's visitor: the page
+                # shows the owner's words as theirs; the lead line is the model's.
+                note = msg["owner_note"]
+                payload["owner_note"] = {"name": str(note.get("name") or "")}
+                payload["content"] = str(note.get("text") or "")
+                payload["id"] = str(msg.get("message_id") or "")
             if msg.get("feedback"):
                 payload["feedback"] = msg["feedback"]
             # Where the message came from (human, corrective, fleet notice…),

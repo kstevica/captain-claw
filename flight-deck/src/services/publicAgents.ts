@@ -321,6 +321,8 @@ export type TranscriptItem =
   | { kind: 'user'; ts: string; text: string; files: string[]; scheduled: boolean }
   | { kind: 'step'; ts: string; text: string; tools: TranscriptTool[] }
   | { kind: 'reply'; ts: string; text: string; files: string[] }
+  /** The owner wrote to them (Owner chat): shown in their chat as from the owner. */
+  | { kind: 'owner'; ts: string; text: string; name: string }
 
 export interface Transcript {
   id: string
@@ -346,6 +348,53 @@ export const listConversations = (ref: string, opts: { code?: string; q?: string
 
 export const getConversation = (ref: string, id: string) =>
   call<Transcript>(`/conversations/${encodeURIComponent(id)}?ref=${encodeURIComponent(ref)}`)
+
+// ── The owner's chat: writing to a visitor, asking about the visitors ──
+
+/** A message the owner wrote to a visitor: in their chat, marked as from the owner. */
+export interface OwnerMessage {
+  id: string
+  text: string
+  ts: string
+  /** The conversation it went into, and its title. */
+  session_id: string
+  title: string
+  /** 'live': shown on a page the visitor had open; 'saved': they see it when they come back. */
+  delivered: 'live' | 'saved'
+}
+
+export interface VisitorThread {
+  visitor: VisitorRef
+  messages: OwnerMessage[]
+  /** Their latest questions, for what they've been asking. */
+  recent: { text: string; ts: string; session_id: string }[]
+  stats: { questions: number; conversations: number; files: number; last: string }
+  /** The conversation a new message goes into ('' = a new one). */
+  target: { session_id: string; title: string }
+}
+
+/** Messages written to each visitor so far: how many and the last, by code id. */
+export interface ThreadSummary { [codeId: string]: { count: number; last_ts: string; last_text: string } }
+
+export const listThreads = (ref: string) =>
+  call<{ threads: ThreadSummary }>(`/messages?ref=${encodeURIComponent(ref)}`)
+
+export const getThread = (ref: string, code: string) =>
+  call<VisitorThread>(`/messages/${encodeURIComponent(code)}?ref=${encodeURIComponent(ref)}`)
+
+export const sendToVisitor = (ref: string, code: string, text: string) =>
+  call<OwnerMessage>(`/messages/${encodeURIComponent(code)}`, json('POST', { ref, text }))
+
+export interface AskTurn { role: 'user' | 'assistant'; content: string }
+
+export interface AskAnswer {
+  answer: string
+  /** What the agent read: the span and how much of it. */
+  scope: { days: number; conversations: number; questions: number; visitors: number; left_out: number }
+}
+
+export const askAboutVisitors = (ref: string, question: string, history: AskTurn[], days: ActivityWindow, tz: string) =>
+  call<AskAnswer>('/ask', json('POST', { ref, question, history, days, tz }))
 
 /** The agent's active codes as a CSV file (label, code, link, expiry). */
 export async function downloadCodesCsv(ref: string, slug: string): Promise<void> {

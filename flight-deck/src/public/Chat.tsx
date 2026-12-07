@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
-  AlertCircle, ArrowDown, ArrowUpRight, Brain, Check, ChevronDown, Clock, Copy, Menu, RotateCcw, Route, SquarePen, Upload, Users, X,
+  AlertCircle, ArrowDown, ArrowUpRight, BadgeCheck, Brain, Check, ChevronDown, Clock, Copy, Menu, RotateCcw, Route, SquarePen, Upload, Users, X,
 } from 'lucide-react'
 import { AgentMenu } from './Agents'
 import { PREVIEW } from './api'
@@ -263,6 +263,7 @@ function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
       </div>
     )
   }
+  if (m.role === 'owner') return <OwnerRow m={m} anim={anim} />
   if (m.role === 'system') {
     return (
       <div className={`mx-auto max-w-xl rounded-2xl bg-pub-raised px-4 py-3 text-[13px] text-pub-soft ${anim}`}>
@@ -271,6 +272,30 @@ function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
     )
   }
   return <ErrorCard m={m} anim={anim} />
+}
+
+/** The agent's owner wrote to the visitor (from Flight Deck's Owner chat):
+ *  on the agent's side, but a card with the owner's name on it, so it never
+ *  reads as the agent's reply. */
+function OwnerRow({ m, anim }: { m: Msg; anim: string }) {
+  const who = m.by || ''
+  return (
+    <div className={anim} data-testid="owner-row">
+      <div className="max-w-[92%] rounded-[22px] rounded-bl-lg bg-pub-surface px-4 pt-2.5 pb-3 shadow-sm ring-1 ring-pub-accent/30"
+        role="note" aria-label={who ? `Message from ${who}, the owner of this agent` : 'Message from the owner of this agent'}>
+        <div className="flex items-center gap-1.5 text-[12.5px] text-pub-soft">
+          <BadgeCheck size={15} className="shrink-0 text-pub-accent-text" aria-hidden="true" />
+          <span className="min-w-0 truncate">
+            {who
+              ? <><span className="font-semibold text-pub-ink">{who}</span> · owner of this agent</>
+              : <span className="font-semibold text-pub-ink">From the owner of this agent</span>}
+          </span>
+          <span className="ml-auto shrink-0 pl-2 text-[11px] text-pub-faint">{time(m.ts)}</span>
+        </div>
+        <PublicMarkdown text={m.text} className="mt-1" />
+      </div>
+    </div>
+  )
 }
 
 /** Under a reply that never came, or stopped part way (a restart stopped the

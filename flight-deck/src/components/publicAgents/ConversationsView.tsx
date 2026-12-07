@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
-  ArrowLeft, CalendarClock, Check, ChevronRight, FileText, Loader2, MessageSquareText, MessagesSquare, Paperclip, RotateCcw,
+  ArrowLeft, BadgeCheck, CalendarClock, Check, ChevronRight, FileText, Loader2, MessageSquareText, MessagesSquare, Paperclip, RotateCcw,
   Search, UserRound, Wrench, X,
 } from 'lucide-react'
 import {
@@ -80,26 +80,30 @@ function hhmm(iso: string): string {
 type Step = Extract<TranscriptItem, { kind: 'step' }>
 type Reply = Extract<TranscriptItem, { kind: 'reply' }>
 type Asked = Extract<TranscriptItem, { kind: 'user' }>
+type OwnerNote = Extract<TranscriptItem, { kind: 'owner' }>
 
-/** One exchange: what the visitor said, then the agent's steps and replies. */
-interface Turn { ask: Asked | null; steps: Step[]; replies: Reply[]; day: string }
+/** One exchange: what the visitor said, then the agent's steps and replies,
+ *  and what the owner wrote to them after it. */
+interface Turn { ask: Asked | null; steps: Step[]; replies: Reply[]; owners: OwnerNote[]; day: string }
 
 function turnsOf(items: TranscriptItem[]): Turn[] {
   const out: Turn[] = []
   for (const it of items) {
     if (it.kind === 'user' || !out.length) {
-      out.push({ ask: it.kind === 'user' ? it : null, steps: [], replies: [], day: '' })
+      out.push({ ask: it.kind === 'user' ? it : null, steps: [], replies: [], owners: [], day: '' })
       if (it.kind === 'user') continue
     }
     const t = out[out.length - 1]
     if (it.kind === 'step') t.steps.push(it)
     else if (it.kind === 'reply') t.replies.push(it)
+    else if (it.kind === 'owner') t.owners.push(it)
   }
   // The day above a turn that is the first of its day.
   let last = ''
   for (const t of out) {
-    const d = t.ask?.ts ? new Date(t.ask.ts).toDateString() : ''
-    if (d && d !== last) { t.day = t.ask!.ts; last = d }
+    const ts = t.ask?.ts || t.owners[0]?.ts || ''
+    const d = ts ? new Date(ts).toDateString() : ''
+    if (d && d !== last) { t.day = ts; last = d }
   }
   return out
 }
@@ -261,6 +265,16 @@ function TranscriptPane({ agentRef, id, agent, onBack, onVisitor }: {
                   </div>
                 </div>
               )}
+              {turn.owners.map((o, j) => (
+                <div key={`o${j}`} className="rounded-2xl border border-violet-500/30 bg-violet-500/5 px-4 py-3" data-testid="owner-note">
+                  <div className="mb-1 flex items-center gap-1.5 text-xs">
+                    <BadgeCheck className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
+                    <span className="font-semibold text-violet-700 dark:text-violet-300">You wrote to them</span>
+                    {o.ts && <span className="text-zinc-500">· {hhmm(o.ts)}</span>}
+                  </div>
+                  <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-zinc-200">{o.text}</p>
+                </div>
+              ))}
             </section>
           ))}
         </div>

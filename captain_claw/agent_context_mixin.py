@@ -4631,7 +4631,9 @@ class AgentContextMixin:
                            "_rc_counted", "reasoning_token_count", "server_blocks")
         }
         converted["role"] = "user"
-        converted["content"] = f"{lead}\n{body.strip()}"
+        # The owner's message to a visitor already says whose it is.
+        converted["content"] = (content.strip() if msg_origin.is_owner_note(msg)
+                                else f"{lead}\n{body.strip()}")
         return converted
 
     @staticmethod

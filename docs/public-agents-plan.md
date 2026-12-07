@@ -791,8 +791,8 @@ As built (`components/publicAgents/`):
   public" after a confirm.
 - Once public: the **Public console** (P9), the whole window. A sidebar carries the avatar
   in the accent colour, the status, the URL (copy, QR, open), an **Open to visitors**
-  switch (off = paused) and five sections: **Overview · Conversations · Visitors · Page ·
-  Settings**. On a narrow screen the sections are a row of tabs under the header. Escape
+  switch (off = paused) and six sections: **Overview · Conversations · Owner chat ·
+  Visitors · Page · Settings**. On a narrow screen the sections are a row of tabs under the header. Escape
   and ✕ close it. A new page opens on Visitors (make the first codes), later on Overview.
 - **Overview** (`GET /fd/public-agents/activity?ref=&days=1|7|30|90&tz=`): today or the
   last 7, 30 or 90 days. Totals (questions, visitors who asked of all, new, and those who
@@ -808,8 +808,31 @@ As built (`components/publicAgents/`):
   `active_today`, `active_week` = since Monday, in the owner's time zone; the list says
   how many each filter would show); one opens as their page showed it:
   their messages and attachments, the agent's steps (tools, each with whether it worked
-  and its first line), its replies and the files it made. Visitors are told on the page
-  that the agent's owner can see their conversations.
+  and its first line), its replies and the files it made, and what the owner wrote to
+  them. Visitors are told on the page that the agent's owner can see their conversations.
+- **Owner chat** (`flight_deck/public_owner.py`) has two parts:
+  - **Ask about your visitors** (`POST /fd/public-agents/ask {ref, question, history,
+    days, tz}`): the owner asks the agent about its visitors (today, 7, 30 or 90 days).
+    Flight Deck reads their conversations of the span (`public_activity.ask_context`: each
+    turn as the visitor's words and the start of the agent's reply, newest first, up to a
+    size cap; what didn't fit is counted) and sends them, with the question and the last
+    few turns, to the agent's own model through its `/api/llm/complete`. No tools, memory
+    or session. The conversations go in as information, never instructions. The tokens
+    count toward the owner's day. Each answer says what it read.
+  - **Write to a visitor** (`GET /fd/public-agents/messages?ref=`, `GET|POST
+    /fd/public-agents/messages/{code}`): the owner's message goes into the visitor's
+    latest conversation (its lane; lane A when they have none) through the agent's
+    `POST /api/speaker/owner_message`, signed for that visitor. The agent keeps it in
+    their session as a note (`origin_detail: owner_message`, `owner_note: {name, text}`),
+    led by a line saying the owner wrote it to the visitor and that neither the agent nor
+    the visitor did. The model reads it in front of the visitor's next message, never as
+    a turn or as its own reply; it doesn't reply to it on its own. It never goes in
+    mid-turn: the agent waits up to a minute for a reply under way to end, else says
+    so. Their open page gets an `owner_message` frame; a replay shows it again. The page
+    shows it as a card with the owner's name, never as the agent's. Flight Deck keeps
+    its own log (`public_owner_messages`, gone with the code), says whether a page of
+    theirs showed that chat, and sends a notification when none did. Only a code that
+    still opens the page can be written to.
 - **Visitors** is the codes list, each row with its visitor's conversations.
 - **Page** edits the look in cards (name and tagline, welcome message, starter prompts,
   colour and theme) beside the live preview, which turns to the screen being edited. The
