@@ -13,10 +13,14 @@ a message they type there.
   has none (``auth._person``), and this one opens only the extension's visitor
   routes (:func:`clip_caller`): ``/me``, ``/send``, a run's progress and its
   stop, ``/asks`` (always empty) and ``/disconnect``. Every other extension
-  route (recordings, playbooks, lending the browser to agents, searches and
-  page reads through it) refuses it like any unknown token. Every call
-  re-checks the code (active, unexpired, still this guest's) and the page
-  (public, not paused).
+  route (recordings, playbooks, searches and page reads through it) refuses
+  it like any unknown token. Every call re-checks the code (active,
+  unexpired, still this guest's) and the page (public, not paused); a page
+  turned off or removed disconnects the browser.
+* **The agent's hands.** With the visitor's yes in the panel, the page's agent
+  works in this browser during that visitor's own turns: the hands socket
+  takes this token too (``browser_hands``, plan §5.6d), re-checked here
+  (:func:`visitor_by_hash`) at every act.
 * **A page sent** (:func:`send`). Its parts go into the visitor's own folder
   on the agent through the member upload (as the page's composer does), then
   one message on the visitor's conversation A goes through the member relay
@@ -62,6 +66,7 @@ _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
 
 NOT_CONNECTED = "This browser isn't connected to Flight Deck."
 NOT_HERE = "That isn't available to a visitor."
+GONE = "This page isn't available"
 
 # What a visitor's panel offers: what needs no clip folder of the owner's
 # (web clips), no Scheduled task and no memory of the owner's agent. The
@@ -142,21 +147,32 @@ class Visitor:
 async def visitor_for(raw_token: str) -> Visitor:
     """The visitor behind a ``cc_vb_`` token, every part still valid; else an
     HTTPException (401 when the browser is no longer connected)."""
-    db = get_db()
-    if not pa.public_active():
+    raw = str(raw_token or "")
+    if not raw.startswith(TOKEN_PREFIX):
         raise HTTPException(401, NOT_CONNECTED)
-    row = await db.get_public_browser_by_hash(hash_token(raw_token)) if raw_token.startswith(TOKEN_PREFIX) else None
+    return await visitor_by_hash(hash_token(raw))
+
+
+async def visitor_by_hash(token_hash: str) -> Visitor:
+    """:func:`visitor_for` by the token's hash — what the browser hands
+    socket keeps (``browser_hands``) to re-check a visitor's browser at every
+    act. A page that was turned off or removed disconnects the browser (401),
+    so the extension drops it; a paused one keeps it (503)."""
+    db = get_db()
+    if not pa.public_active() or not token_hash:
+        raise HTTPException(401, NOT_CONNECTED)
+    row = await db.get_public_browser_by_hash(token_hash)
     if row is None:
         raise HTTPException(401, NOT_CONNECTED)
     page = await db.get_public_agent(row["agent_ref"])
     if page is None:
-        raise HTTPException(404, "This page isn't available")
+        raise HTTPException(401, f"{GONE} — this browser was disconnected.")
     try:
         page, rec = await pa.resolve_public(db, page["slug"])
         code = await db.get_public_code(row["code_id"])
         guest, page, rec, code = await pa._check_code(db, code, page, rec, row["guest_id"])
     except pa.GuestRefused as exc:
-        if exc.status == 401 or exc.code in ("revoked", "expired"):
+        if exc.status == 401 or exc.code in ("revoked", "expired", "gone"):
             raise HTTPException(401, f"{exc.reason} — this browser was disconnected.") from None
         raise HTTPException(exc.status, exc.reason) from None
     try:
@@ -251,6 +267,9 @@ def me(visitor: Visitor, version: str = "") -> dict:
         "extension": bc.extension_note(version),
         "search": None,
         "fetch": {"mode": ""},
+        # The page's agent may work in this browser when the visitor lets it
+        # (browser_hands, plan §5.6d): the panel offers the switch only then.
+        "hands": True,
         **catalog(),
     }
 

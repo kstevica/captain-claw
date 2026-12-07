@@ -166,7 +166,7 @@ async def test_the_end_of_a_run_that_used_chrome_tells_flight_deck_once(deck, tm
 
     told: list[bool] = []
 
-    async def _tell():
+    async def _tell(*_grant):
         told.append(True)
 
     monkeypatch.setattr(bc, "_tell_turn_over", _tell)

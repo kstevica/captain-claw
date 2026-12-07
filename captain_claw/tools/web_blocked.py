@@ -270,6 +270,21 @@ def _member_turn(kwargs: dict[str, Any]) -> bool:
         return False
 
 
+def _visitor_turn(kwargs: dict[str, Any]) -> bool:
+    """A public page's visitor's turn on an agent with the browser tool: their
+    own Chrome may be open to it (plan §5.6d), and the notes say so."""
+    try:
+        from captain_claw import speaker
+
+        agent = kwargs.get("_agent")
+        p = speaker.principal_for(agent)
+        tools = getattr(agent, "tools", None)
+        return (speaker.is_public_principal(p) and "browser" in speaker.allowed_tools(p)
+                and bool(tools is not None and tools.has_tool("browser")))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _prune(now: float) -> None:
     for key in [k for k, v in _SEEN.items() if now - v.get("at", 0) > KEEP_S]:
         _SEEN.pop(key, None)
@@ -303,14 +318,21 @@ def recent_block(kwargs: dict[str, Any]) -> str:
 async def chrome_status() -> dict[str, Any] | None:
     """What Flight Deck knows about the person's Chrome for this agent, or
     ``None`` (no Flight Deck, or it didn't say)."""
+    from captain_claw import speaker
     from captain_claw.fd_client import flight_deck_base, flight_deck_headers
 
     base = flight_deck_base()
     if not base:
         return None
     try:
+        # A visitor's turn asks about the visitor's own Chrome (the turn's grant).
+        grant, params = speaker.grant_headers(), speaker.grant_params()
+    except speaker.SpeakerGrantMissing:
+        return None
+    try:
         async with httpx.AsyncClient(timeout=STATUS_TIMEOUT_S) as client:
-            resp = await client.get(f"{base}/fd/browser-hands/agent/status", headers=flight_deck_headers())
+            resp = await client.get(f"{base}/fd/browser-hands/agent/status",
+                                    headers={**flight_deck_headers(), **grant}, params=params)
         if resp.status_code != 200:
             return None
         data = resp.json()
@@ -354,6 +376,8 @@ async def note_failure(kwargs: dict[str, Any], url: str, via: str, why: str, *, 
     site = site_of(url)
     if not site or not why or via not in (BROWSER, FETCH):
         return ""
+    if _visitor_turn(kwargs):
+        return await _visitor_note(kwargs, url, site, via, why, strong=strong, tried_chrome=tried_chrome)
     if _member_turn(kwargs):
         return ""
     now = time.time()
@@ -403,6 +427,63 @@ async def note_failure(kwargs: dict[str, Any], url: str, via: str, why: str, *, 
     return ask_chrome_note(site, rec["url"], browser_why, fetch_why, status)
 
 
+async def _visitor_note(kwargs: dict[str, Any], url: str, site: str, via: str, why: str, *,
+                        strong: bool, tried_chrome: bool) -> str:
+    """A site blocks the agent in a public page's visitor's turn: go to the
+    visitor's own Chrome when it's open to this agent, else ask them once to
+    open it (the switch on Captain for Chrome's connection to this page), or
+    to send the page from its side panel. Their turn has no server browser to
+    try (its headless browser holds the owner's sign-ins)."""
+    if via != FETCH or not strong:
+        return ""
+    now = time.time()
+    _prune(now)
+    rec = _SEEN.setdefault((_session(kwargs), site), {})
+    rec[via] = {"why": why, "strong": True}
+    rec["at"] = now
+    rec["url"] = str(url).strip()
+    if tried_chrome:
+        return ""
+    status = await chrome_status()
+    if chrome_usable(status):
+        rec["hinted"] = True
+        return go_visitor_chrome_note(site, rec["url"], why)
+    if rec.get("hinted"):
+        return ""
+    rec["hinted"] = True
+    return ask_visitor_note(site, rec["url"], why, status)
+
+
+def go_visitor_chrome_note(site: str, url: str, why: str) -> str:
+    return ("\n\n--- Blocked here: use their Chrome ---\n"
+            f"{site} blocks you here ({why}). This visitor's own Chrome is open to you — go on there now: "
+            f"browser(action=\"navigate\", url=\"{url}\", target=\"chrome\"), then page_text / read_page in that "
+            "tab. Don't ask first, and don't tell them you couldn't get the page while their Chrome is there.")
+
+
+def ask_visitor_note(site: str, url: str, why: str, status: dict[str, Any] | None) -> str:
+    """Both ways for a visitor: their Chrome isn't open to the agent."""
+    agent = str((status or {}).get("agent") or "this agent")
+    head = ("\n\n--- Blocked: their Chrome can get it ---\n"
+            f"web_fetch couldn't get {site} ({why}). This visitor's own Chrome usually gets through. ")
+    if status and status.get("stopped"):
+        return head + ("They stopped you using their Chrome in Captain for Chrome, so don't use it: tell them "
+                       f"{site} blocks you, and that they can send you the page from Captain's side panel, or "
+                       "let you use their Chrome again (“Let it again”).")
+    set_up = bool(status and status.get("extension_set_up"))
+    how = ("In Captain for Chrome, connected to this page, turn on “Let {agent} use this browser”" if set_up else
+           "Install Captain for Chrome (this page's menu → Captain for Chrome shows how), connect it to this page, "
+           "then turn on “Let {agent} use this browser” in it").format(agent=agent)
+    return head + (
+        "Ask, once:\n"
+        f"ask_user(question=\"{site} blocks my server. Can I open it in your Chrome?\", "
+        "choices=[\"It's on — go ahead\", \"I'll send the page\", \"Not now\"], "
+        f"help=\"{how}. Or open the page in your Chrome and send it to me from Captain's side panel.\")\n"
+        f"Go ahead → browser(action=\"navigate\", url=\"{url}\", target=\"chrome\"), then page_text / read_page "
+        "there. They'll send it → wait for it in this chat. Not now → don't ask again for this site; say you "
+        "couldn't get it and why.")
+
+
 def ask_chrome_note(site: str, url: str, browser_why: str, fetch_why: str, status: dict[str, Any] | None) -> str:
     """Both ways are blocked: how to ask the person for their Chrome, fitting
     what Flight Deck said about it."""
@@ -445,7 +526,7 @@ def chrome_missing_note(kwargs: dict[str, Any]) -> str:
     """Said when ``target="chrome"`` finds no Chrome right after a site
     blocked this session — instead of pointing back at the headless browser."""
     site = recent_block(kwargs)
-    if not site:
+    if not site or _visitor_turn(kwargs):
         return ""
     return (f"Their Chrome still isn't connected for agents, and {site} blocks your headless browser (your own "
             "Chrome via extension_connect too), so only theirs helps here. Ask them (ask_user) to open Captain for "

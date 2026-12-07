@@ -77,10 +77,24 @@ NO_DECK = ("The person's Chrome is reached through Flight Deck, and this agent i
            "Use the headless browser (target=\"headless\") instead.")
 
 
+NO_GRANT = "This visitor's turn has no grant, so their Chrome can't be reached."
+
+
 def _fd() -> tuple[str, dict[str, str]]:
     from captain_claw.fd_client import flight_deck_base, flight_deck_headers
 
     return flight_deck_base(), flight_deck_headers()
+
+
+def _turn_grant() -> tuple[dict[str, str], dict[str, str]]:
+    """The headers and query a call to the person's browser adds: none on the
+    owner's turns; on a public page's visitor's turn, the turn's grant, so
+    Flight Deck uses that visitor's own Chrome (browser_hands, plan §5.6d).
+    Raises ``speaker.SpeakerGrantMissing`` when the turn should have one and
+    hasn't."""
+    from captain_claw import speaker
+
+    return speaker.grant_headers(), speaker.grant_params()
 
 
 _PENDING: set[asyncio.Task] = set()
@@ -96,13 +110,14 @@ def note_used(kwargs: dict[str, Any]) -> None:
             pass
 
 
-async def _tell_turn_over() -> None:
+async def _tell_turn_over(grant: tuple[dict[str, str], dict[str, str]] = ({}, {})) -> None:
     base, headers = _fd()
     if not base:
         return
     try:
         async with httpx.AsyncClient(timeout=8) as client:
-            await client.post(f"{base}/fd/browser-hands/agent/turn-over", headers=headers, json={})
+            await client.post(f"{base}/fd/browser-hands/agent/turn-over", headers={**headers, **grant[0]},
+                              params=grant[1], json={})
     except httpx.HTTPError:
         pass
 
@@ -115,7 +130,13 @@ def turn_over(agent: Any) -> None:
         if not getattr(agent, "_chrome_used_turn", False):
             return
         agent._chrome_used_turn = False
-        task = asyncio.get_running_loop().create_task(_tell_turn_over())
+        from captain_claw import speaker
+
+        try:
+            grant = _turn_grant()
+        except speaker.SpeakerGrantMissing:
+            return
+        task = asyncio.get_running_loop().create_task(_tell_turn_over(grant))
         _PENDING.add(task)
         task.add_done_callback(_PENDING.discard)
     except Exception:
@@ -124,13 +145,20 @@ def turn_over(agent: Any) -> None:
 
 async def call_deck(action: str, args: dict[str, Any], wait: float) -> dict[str, Any]:
     """One act in the person's browser: Flight Deck's answer, as a dict."""
+    from captain_claw import speaker
+
     base, headers = _fd()
     if not base:
         return {"ok": False, "error": NO_DECK}
+    try:
+        grant_headers, params = _turn_grant()
+    except speaker.SpeakerGrantMissing:
+        return {"ok": False, "error": NO_GRANT}
     body = {"action": action, "args": args, "wait": wait}
     try:
         async with httpx.AsyncClient(timeout=wait + 8) as client:
-            resp = await client.post(f"{base}/fd/browser-hands/agent/act", headers=headers, json=body)
+            resp = await client.post(f"{base}/fd/browser-hands/agent/act", headers={**headers, **grant_headers},
+                                     params=params, json=body)
     except httpx.HTTPError as exc:
         return {"ok": False, "error": f"Couldn't reach Flight Deck ({type(exc).__name__})."}
     try:
@@ -230,9 +258,10 @@ class ChromeHands:
 
         if not data.get("ok"):
             error = str(data.get("error") or "The browser couldn't do that.")
-            if data.get("no_browser"):
+            if data.get("no_browser") and not data.get("visitor"):
                 # A site blocks this session's server browsers: pointing back
                 # at them (the deck's usual advice) would only hit the wall again.
+                # (A visitor's turn has none: Flight Deck's answer says what to ask.)
                 error = web_blocked.chrome_missing_note(self.kwargs) or error
             return ToolResult(success=False, error=error)
         content = str(data.get("content") or "").strip()

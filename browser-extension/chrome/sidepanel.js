@@ -14,7 +14,7 @@
 
 import { icon } from './lib/icons.js'
 import { renderMarkdown, escapeHtml as esc } from './lib/md.js'
-import { AuthError, api, browserLabel, deckOrigin, forgetDeck, loadDecks, normalizeDeckUrl, pageOf, publicCall, saveDeck, upload, useDeck } from './lib/api.js'
+import { AuthError, api, browserLabel, deckOrigin, forgetDeck, loadDecks, normalizeDeckUrl, pageOf, publicCall, saveDeck, setVisitorLends, upload, useDeck, visitorLends } from './lib/api.js'
 import { SEARCH_ENGINES, loadSearchPick, loadSearchPrefs, saveSearchPick, saveSearchPrefs, servedEngines } from './lib/engines.js'
 import { loadFetchMode, readsPages, saveFetchMode, setFetchDeclined } from './pages.js'
 
@@ -287,7 +287,7 @@ function renderView() {
     if (S.view === 'agent') $view.innerHTML = viewAgentOwned()
     else if (S.view === 'connect') $view.innerHTML = viewConnect()
     else if (S.view === 'main') {
-      $view.innerHTML = viewVersion() + (isVisitor() ? '' : viewRecBanner() + viewHands() + viewSearchAsk() + viewFetchAsk()) + viewMain()
+      $view.innerHTML = viewVersion() + (isVisitor() ? viewVisitorHands() : viewRecBanner() + viewHands() + viewSearchAsk() + viewFetchAsk()) + viewMain()
     }
     else if (S.view === 'rec') $view.innerHTML = viewRec()
     else if (S.view === 'rec-edit') $view.innerHTML = viewRecEdit()
@@ -489,6 +489,7 @@ async function enterDeck(conn) {
   PB.store = null; PB.storeError = ''; PB.items = null; PB.open = null
   S.view = S.rec ? 'rec' : 'main'
   if (conn.agent) S.view = 'agent'
+  S.visitorLends = isVisitor(conn) ? await visitorLends(conn.url) : false
   await refreshSearch()
   await refreshFetch()
   render()
@@ -541,7 +542,10 @@ async function disconnected(why, url = S.conn?.url) {
 function deckState(url) {
   const st = S.handsStatus?.[url]
   if (!st || st.state === 'off') return null
-  if (st.state === 'on') return { tone: 'done', text: 'Agents can use this browser' }
+  if (st.state === 'on') {
+    const page = S.decks.find((d) => d.url === url)?.visitor
+    return { tone: 'done', text: page ? `${page.title || 'Its agent'} can use this browser` : 'Agents can use this browser' }
+  }
   if (st.state === 'search') return { tone: 'done', text: 'Runs agents\' searches and page reads' }
   if (st.state === 'connecting') return { tone: 'working', text: st.error || 'Connecting…' }
   if (st.state === 'permission') return { tone: 'error', text: 'Needs a reload of Captain for Chrome' }
@@ -1205,13 +1209,15 @@ function handsStatusText() {
   return lines.join(' · ')
 }
 
-function viewHands() {
-  if (!S.hands.on) return ''
+// *only*: a page's connection (a visitor's) — its agent's work here alone.
+function viewHands(only = '', title = '') {
+  if (!only && !S.hands.on) return ''
+  const mine = (e) => !only || e.deck === only
   const now = Date.now()
   const latest = new Map()
-  for (const e of S.handsLog) if (now - e.at < HANDS_RECENT_MS) latest.set(handsKey(e), e)
+  for (const e of S.handsLog) if (now - e.at < HANDS_RECENT_MS && mine(e)) latest.set(handsKey(e), e)
   const working = [...latest.values()].filter((e) => !isHandsStopped(e)).reverse()
-  const status = handsStatusText()
+  const status = only ? handsStatusFor(S.handsStatus?.[only]) : handsStatusText()
   const rows = working.map((e) => `
     <div class="hands-agent">
       <span class="status-pill ${e.state === 'working' ? 'working' : e.state === 'failed' ? 'error' : 'done'}"><span class="dot"></span>${esc(handsName(handsKey(e), e.name))}</span>
@@ -1219,19 +1225,21 @@ function viewHands() {
       <button class="link-btn" data-act="hands-show" data-slug="${esc(handsKey(e))}">Show</button>
       <button class="link-btn danger" data-act="hands-stop" data-slug="${esc(handsKey(e))}">Stop</button>
     </div>`).join('')
-  const stoppedRows = S.handsStopped.map((key) => `
+  const stoppedRows = S.handsStopped.filter((key) => !only || key.startsWith(`${only}|`)).map((key) => `
     <div class="hands-agent"><div class="grow dim">${esc(handsName(key))} is stopped — it can't use this browser.</div>
       <button class="link-btn" data-act="hands-let" data-slug="${esc(key)}">Let it again</button></div>`).join('')
-  const past = S.handsLog.slice(-15).reverse()
+  const past = S.handsLog.filter(mine).slice(-15).reverse()
   const history = past.length ? `
     <details class="hands-log">
-      <summary class="dim">What agents did here</summary>
+      <summary class="dim">${only ? `What ${esc(title)} did here` : 'What agents did here'}</summary>
       ${past.map((e) => `<div class="step ${e.state === 'failed' ? 'err' : ''}"><b>${esc(handsName(handsKey(e), e.name))}</b>&nbsp;${esc(e.text)}${e.state === 'failed' ? ` — ${esc(e.error || 'failed')}` : ''} <span class="dim">· ${esc(agoText(e.at))}</span></div>`).join('')}
     </details>` : ''
   return `
     <div class="card hands ${working.length ? 'active' : ''}">
-      <div class="row">${icon('globe', 'sm')}<div class="grow"><b>${working.length ? 'An agent is using this browser' : 'Agents can use this browser'}</b>
+      <div class="row">${icon('globe', 'sm')}<div class="grow"><b>${only ? `${esc(title)} ${working.length ? 'is using' : 'can use'} this browser`
+        : working.length ? 'An agent is using this browser' : 'Agents can use this browser'}</b>
         ${status ? `<div class="dim">${esc(status)}</div>` : ''}</div>
+        ${only ? '<button class="link-btn" data-act="visitor-hands-off">Turn off</button>' : ''}
         ${Object.values(S.handsStatus || {}).some((st) => st?.state === 'permission') ? '<button class="btn" data-act="hands-extensions" style="padding:3px 9px">Open extensions</button>' : ''}</div>
       ${rows}${stoppedRows}${history}
     </div>`
@@ -1266,6 +1274,50 @@ async function turnHandsOn(want) {
   S.hands = { ...S.hands, on: want }
   await setStore({ hands: S.hands })
   render()
+}
+
+// ── a page's agent in a visitor's browser (hands.js, plan §5.6d) ──
+//
+// On a page's connection the visitor decides, for that page alone, whether its
+// agent may use this browser: "Let <agent> use this browser" (off at first).
+// The person's own "Agents can use this browser" is for their decks only.
+
+const visitorTitle = () => S.me?.visitor?.title || S.me?.agents?.[0]?.name || S.conn?.visitor?.title || 'This agent'
+
+function visitorHandsWhat(title) {
+  return `When a page won't open for ${esc(title)} — a bot check, a sign-in — it can open it here, signed in as you: in tabs of its own, ` +
+    "grouped under its name, while you watch. It can't see your other tabs, run scripts, or download or upload files, and you can stop it any time. " +
+    'Chrome shows that Captain is debugging the browser while it works.'
+}
+
+function viewVisitorHands() {
+  if (!S.me?.hands) return ''     // a deck from before visitors could lend their browser
+  const title = visitorTitle()
+  if (S.visitorLends) return viewHands(S.conn.url, title)
+  if (S.kept[S.conn.url]?.handsLater) return ''
+  return `
+    <div class="card">
+      <div class="row">${icon('globe', 'sm')}<div class="grow"><b>Let ${esc(title)} use this browser?</b>
+        <div class="dim">${visitorHandsWhat(title)}</div></div></div>
+      <div class="row" style="margin-top:8px;gap:8px">
+        <button class="btn primary" data-act="visitor-hands-on">Let it</button>
+        <button class="btn" data-act="visitor-hands-later">Not now</button>
+      </div>
+    </div>`
+}
+
+async function turnVisitorHands(want) {
+  if (!isVisitor()) return
+  if (want && !(chrome.debugger && chrome.tabGroups)) {
+    toast('Reload Captain for Chrome in chrome://extensions first — this update needs it.')
+    render()
+    return
+  }
+  await setVisitorLends(S.conn.url, want)
+  S.visitorLends = want
+  if (want) keep({ handsLater: false })
+  render()
+  toast(want ? `${visitorTitle()} can use this browser now` : `${visitorTitle()} can't use this browser now`)
 }
 
 // ── the agents' web searches, run here (search.js) ──
@@ -3200,6 +3252,12 @@ function viewSettings() {
           <span class="seg-a" style="font-size:${Math.round(13 * scale)}px">A</span>${esc(label)}
         </button>`).join('')}</div>
     </div>
+    ${isVisitor() && S.me?.hands ? `<div class="card">
+      <div class="label">${esc(visitorTitle())}</div>
+      <label class="switch"><input type="checkbox" id="visitorHandsOn" ${S.visitorLends ? 'checked' : ''}><div>Let ${esc(visitorTitle())} use this browser<div class="dim">${visitorHandsWhat(visitorTitle())}</div></div></label>
+      <label class="switch"><input type="checkbox" id="handsFront" ${S.hands.front ? 'checked' : ''} ${S.visitorLends ? '' : 'disabled'}><div>Bring its tab to the front while it works</div></label>
+      ${S.visitorLends && handsStatusFor(S.handsStatus?.[S.conn.url]) ? `<div class="dim" style="margin-top:4px">${esc(handsStatusFor(S.handsStatus?.[S.conn.url]))}</div>` : ''}
+    </div>` : ''}
     ${isVisitor() ? '' : `<div class="card">
       <div class="label">Agents</div>
       <label class="switch"><input type="checkbox" id="handsOn" ${S.hands.on ? 'checked' : ''}><div>Agents can use this browser<div class="dim">Your agents' browser tool works here, signed in as you — in tabs of their own, grouped under the agent's name. Chrome shows that Captain is debugging the browser while one works. Flight Deck's own pages stay off-limits.${S.decks.length > 1 ? ` Agents on each of your ${S.decks.length} Flight Decks can.` : ''}</div></div></label>
@@ -3334,6 +3392,9 @@ $view.addEventListener('click', (ev) => {
   else if (act === 'hands-show') handsShow(el.dataset.slug)
   else if (act === 'hands-stop') setHandsStopped([...S.handsStopped, el.dataset.slug]).then(() => toast(`${handsName(el.dataset.slug)} can't use this browser now`))
   else if (act === 'hands-let') setHandsStopped(S.handsStopped.filter((s) => s !== el.dataset.slug))
+  else if (act === 'visitor-hands-on') turnVisitorHands(true)
+  else if (act === 'visitor-hands-off') turnVisitorHands(false)
+  else if (act === 'visitor-hands-later') { keep({ handsLater: true }); render() }
   else if (act === 'hands-extensions') chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id })
   else if (act === 'search-allow') allowSearch(el.dataset.engine)
   else if (act === 'search-decline') stopSearch(el.dataset.engine)
@@ -3392,6 +3453,8 @@ $view.addEventListener('change', (ev) => {
     applyDefaults()
   } else if (el.id === 'handsOn') {
     turnHandsOn(el.checked)
+  } else if (el.id === 'visitorHandsOn') {
+    turnVisitorHands(el.checked)
   } else if (el.id === 'fetchOn') {
     if (el.checked) allowFetch()
     else stopFetch().then(() => toast("Your agents don't read pages in this browser now"))
@@ -3526,6 +3589,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   // A deck connected or disconnected in another window's panel.
   if (area === 'local' && changes.decks) decksChanged()
+  if (area === 'local' && changes.visitorHands && isVisitor()) {
+    S.visitorLends = changes.visitorHands.newValue?.[S.conn.url] === true
+    if (S.view === 'main' || S.view === 'settings') render()
+  }
   if (area === 'local' && (changes.hands || changes.handsStopped)) {
     if (changes.hands) S.hands = { on: false, front: false, ...(changes.hands.newValue || {}) }
     if (changes.handsStopped) S.handsStopped = changes.handsStopped.newValue || []

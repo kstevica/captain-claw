@@ -354,12 +354,68 @@ A visitor can send web pages to the agent from their own browser, with Captain f
 - **What a visitor's panel leaves out:** recordings, playbooks, anonymizing, new topics,
   the actions that need the owner's things ("Save to space" and "Grab files": a clip
   folder; "Watch it": a Scheduled task; "Remember": the agent's memory), the whole-page
-  snapshot, and agents using the browser (hands, searches, page reads). The extension never calls a route outside the
+  snapshot, and agents' web searches and page reads through the browser. The page's agent
+  may work in the browser only when the visitor lets it (§5.6d). The extension never calls a route outside the
   visitor's list for such a connection, so a refusal can't read as "disconnected".
+- **A page that's gone.** A browser connected to a page that was turned off or removed is
+  disconnected (401, not 404), so the extension drops it instead of showing an error at
+  every call. A paused page keeps its browsers.
 - **On the page:** the menu's **Captain for Chrome** section (download, the steps, copy the
   page's link, the connected browsers with Disconnect) and the approval dialog, which shows
   the browser's name and the code to compare, and warns when the request came from another
   network.
+
+### 5.6d The agent works in the visitor's Chrome (P13)
+
+Asked 2026-12-07, after a visitor asked the agent to read a site behind a bot check and
+to "use the Chrome extension". The agent's own fetcher hit the wall, and it had no way
+into the visitor's Chrome. With this, the page's agent can use the visitor's own Chrome,
+as an owner's agents use the owner's (the `browser` tool, `target="chrome"`,
+`browser_hands.py`). The visitor lets it, watches it, and can stop it.
+
+- **The visitor lets it, per page.** The extension (0.13+) has a switch on a page's
+  connection: **Let <agent> use this browser**. It's off until the visitor turns it on, in
+  the panel's card or in Settings. The owner's switch, "Agents can use this browser", is
+  for their own decks only and doesn't apply here. With the switch on, the extension opens
+  the hands socket (`/fd/clip/hands/ws`) with the page's visitor token (`cc_vb_…`). That
+  socket lends only hands: never the agents' web searches or page reads.
+- **Only that agent, only in that visitor's turns.** Flight Deck keeps the visitor's
+  sockets apart from every account's (`guest:<id>`, with the page's agent). The agent's
+  `/fd/browser-hands/agent/act`, `/status` and `/turn-over` calls are grant-aware: in a
+  visitor's turn the agent sends the turn's grant, and Flight Deck uses only that guest's
+  browsers connected to that page's agent. Without a grant (the owner's turns) the calls
+  never reach a visitor's browser. A shared agent's member gets nothing (403). Every act
+  re-checks the browser's token, the page (public, not paused) and the code (active, still
+  this guest's), as the visitor's other calls do. Flight Deck also re-checks an open
+  socket once a minute, on the browser's pings: a revoked code, a page turned off or a
+  browser the visitor removed closes it.
+- **Where it works.** In the agent's own tab group, as for owners: the agent can't read
+  or touch any other tab (the visitor can drag one in to share it). Flight Deck's own
+  address (the page's site) and pages that aren't on the web stay off-limits.
+- **Fewer actions than an owner's agent.** Allowed: open, navigate, back, forward, the
+  tabs of its own group (tabs, tab_new, tab_select, tab_close), status, close, wait,
+  screenshot, zoom, read_page, find, page_text, read, observe, click (and double, right,
+  triple, hover, drag), scroll, scroll_to, type, press_key, form_input, and a batch of
+  these. Left out: javascript, console and network_requests, which read the visitor's
+  session; download, save_page and page_files, whose files would land in the owner's Web
+  clips; upload_file, which sends files from the agent's computer; resize; and typing a
+  secret (`secret_ref`). The rule holds in three places. The agent's speaker rules refuse
+  the call, Flight Deck refuses the act, and the extension refuses it on a page's
+  connection. Flight Deck is the guard that counts, because an older extension doesn't
+  know the list.
+- **Never the server's browser.** A visitor's turn runs the browser tool in their Chrome
+  only (`target` is forced to `"chrome"`). The headless browser on the agent's computer
+  holds the owner's sign-ins and saved logins, so a visitor's turn never uses it.
+- **Watching and stopping.** The panel shows the agent at work, as for owners: what it's
+  doing, Show, Stop (and "Let it again"), what it did. The switch going off ends it.
+  Chrome shows that Captain is debugging the browser while the agent works.
+- **The agent knows.** The visitor's turn note says the browser tool works in their Chrome
+  only when they connected Captain for Chrome to this page and turned the switch on.
+  Otherwise the visitor can open the page in their Chrome and send it from the side panel
+  (§5.6a). When a site blocks the agent's web_fetch in a visitor's turn, the note it gets
+  matches the visitor's browser status (`/status` through the grant). With their Chrome
+  connected, it goes there. With it off, it asks once (ask_user) whether the visitor will
+  turn it on, or send the page from the panel.
 
 ### 5.6b Scheduled tasks
 
@@ -1194,6 +1250,7 @@ goes to it). Each card wears its page's colour.
 | **P10 Other agents (MCP)** | §5.13: the page's switch; `/a/<slug>/mcp` with code sign-in and code keys; `about`, `ask`, `check`, `read`, `files`, `inbox`; agent turns marked on the agent, the page and the console; agent limits; agent codes | a visitor's assistant connects with their code, asks, and the owner sees its messages marked as an agent's |
 | **P11 Connected systems** | §5.14: HTTP APIs as MCP connections (`transport: "api"`, OpenAPI paste); the page's ticked tools; the tools in the visitor's assertion and tool set; Flight Deck's check on every visitor call; the console picker | a visitor asks, and the agent answers from the owner's API through a tool the owner ticked; an unticked tool is refused |
 | **P12 Visitors' own accounts** | §5.15: `visitor_auth` per server (own key or OAuth); sealed per-visitor accounts; the page's Connected accounts; visitor calls on their own credential | a visitor connects their account, asks, and the system answers as them; without it the agent says how to connect |
+| **P13 The visitor's Chrome** | §5.6d: the extension's switch per page; visitor hands sockets apart from accounts'; the grant-aware act, status and turn-over; fewer actions, refused in three places; the agent's note and blocked-site notes | a visitor turns the switch on, and the agent reads a site that blocks the server, in the visitor's Chrome, while the visitor watches |
 
 P1 and P2 can overlap once the P1 API is frozen. Each phase is its own branch and PR.
 

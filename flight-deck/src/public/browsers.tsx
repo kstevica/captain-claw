@@ -104,6 +104,11 @@ export function BrowserSection() {
         Send any web page to {title} from your browser: summarize it, ask about it, pull out its data. It goes into
         your conversation here, with your allowance.
       </p>
+      <p className="mt-2 text-[13px] leading-relaxed text-pub-soft">
+        When a site won’t open for {title} (a bot check, a sign-in), you can let it open the page in your Chrome:
+        turn on <span className="font-medium text-pub-ink">Let {title} use this browser</span> in Captain’s panel. It
+        works in tabs of its own while you watch, and you can stop it any time.
+      </p>
       {connected.length > 0 && (
         <ul className="-mx-2 mt-3 space-y-0.5">
           {connected.map((b) => <BrowserRow key={b.id} b={b} onGone={() => setTick((t) => t + 1)} />)}

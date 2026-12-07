@@ -424,3 +424,23 @@ def test_the_prompts_tool_list_says_the_limits(monkeypatch, tmp_path, use_micro)
     member = _as_speaker(agent, MEMBER)._build_tool_list()
     assert "search, list, add; only the owner changes them" in member
     assert "this member's own saved/ files (the default) or a vfs: pattern" in member
+
+
+def test_a_visitor_is_offered_their_own_chrome_and_what_the_rule_lets_through():
+    from captain_claw.tools.browser import BrowserTool
+
+    before = _definition(BrowserTool)
+    offered = _offered(BrowserTool, VISITOR)
+    props = _props(offered)
+    assert props["target"]["enum"] == ["chrome"]
+    assert set(props) <= speaker._VISITOR_BROWSER_PARAMS
+    assert "OWN Chrome" in offered["description"] and "headless" not in offered["description"].lower()
+    enum = props["action"]["enum"]
+    assert enum and set(enum) <= speaker.VISITOR_BROWSER_ACTIONS
+    tok = speaker.bind(VISITOR)
+    try:
+        for action in _props(before)["action"]["enum"]:
+            _args, err = speaker.apply_tool_rules("browser", {"action": action}, None)
+            assert (err is None) == (action in enum), (action, err)
+    finally:
+        speaker.reset(tok)

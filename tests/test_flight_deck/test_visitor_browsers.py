@@ -155,6 +155,7 @@ class TestPairing:
             assert me["search"] is None and me["fetch"] == {"mode": ""} and me["folder"] == ""
             assert [a["id"] for a in me["actions"]] == list(vb.ACTION_IDS)
             assert "screen" not in me
+            assert me["hands"] is True   # the panel offers "Let … use this browser" (browser_hands)
             # Kept hashed, for this guest, code and agent.
             gid = await _guest_id(pdeck.db, code["id"])
             row = await pdeck.db.get_public_browser_by_hash(hash_token(token))

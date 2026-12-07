@@ -83,6 +83,10 @@ GRANT_AWARE_PATHS = frozenset({
     "/fd/visitor-memory/agent",
     # ... and their scheduled tasks (public_schedules.GRANT_AWARE).
     "/fd/visitor-schedules/agent",
+    # ... and their own Chrome, when they let the page's agent use it
+    # (browser_hands.GRANT_AWARE; a member gets nothing there).
+    "/fd/browser-hands/agent/act", "/fd/browser-hands/agent/status",
+    "/fd/browser-hands/agent/turn-over",
     # Anonymization and the privacy gate: the member's own vaults and gate
     # setting (anonymize_routes.GRANT_AWARE).
     "/fd/anonymize/agent/run", "/fd/anonymize/agent/restore",
@@ -96,7 +100,8 @@ GRANT_AWARE_PATHS = frozenset({
 # grant-aware routes (the allowance; the agent's questions and approval cards,
 # which open in the visitor's page; the visitor's own memory and scheduled
 # tasks; the connected systems' tools the page's owner ticked, which
-# mcp_routes checks per call against the page); every other one refuses them.
+# mcp_routes checks per call against the page; their own Chrome, when they let
+# the agent use it); every other one refuses them.
 GUEST_GRANT_PATHS = frozenset({
     "/fd/quota/agent/usage",
     "/fd/asks/agent", "/fd/asks/agent/follow", "/fd/asks/agent/cancel",
@@ -104,6 +109,8 @@ GUEST_GRANT_PATHS = frozenset({
     "/fd/visitor-memory/agent",
     "/fd/visitor-schedules/agent",
     "/fd/mcp/agent/calls",
+    "/fd/browser-hands/agent/act", "/fd/browser-hands/agent/status",
+    "/fd/browser-hands/agent/turn-over",
 })
 GUEST_REFUSED_DETAIL = "Not available to a public agent's visitors"
 

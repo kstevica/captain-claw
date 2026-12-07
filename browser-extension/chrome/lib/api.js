@@ -9,12 +9,14 @@
 // A visitor of an assistant's public page (…/a/<name>) connects to that page
 // instead: its ``url`` is the page's link, its ``visitor`` says which page,
 // and its token opens only what a visitor may do — send pages to that
-// assistant and follow the answers (VISITOR_CALLS). No agent uses the browser
-// through it.
+// assistant and follow the answers (VISITOR_CALLS). That assistant may use the
+// browser only when the visitor lets it on that connection (VISITOR_HANDS_KEY,
+// hands.js).
 
 const DECKS_KEY = 'decks'   // [{ url, token, user, agent?, agent_name?, visitor? }], oldest first
 const USE_KEY = 'deck'      // the address of the deck in use
 const OLD_KEY = 'conn'      // one deck, kept the way it was before 0.10 — and how Flight Deck seeds an agent's own browser
+const VISITOR_HANDS_KEY = 'visitorHands'   // { <page connection's url>: true } — its agent may use this browser
 
 /** "Chrome on macOS", "Edge on Windows"… — how Flight Deck names this browser. */
 export function browserLabel() {
@@ -68,8 +70,25 @@ export async function forgetDeck(url) {
   const { decks, use } = await loadDecks()
   const left = decks.filter((d) => d.url !== url)
   const next = (use && use.url !== url ? use : left[left.length - 1]) || null
-  await chrome.storage.local.set({ [DECKS_KEY]: left, [USE_KEY]: next ? next.url : '' })
+  const got = await chrome.storage.local.get(VISITOR_HANDS_KEY).catch(() => ({}))
+  const lent = { ...(got[VISITOR_HANDS_KEY] || {}) }
+  delete lent[url]
+  await chrome.storage.local.set({ [DECKS_KEY]: left, [USE_KEY]: next ? next.url : '', [VISITOR_HANDS_KEY]: lent })
   return next
+}
+
+/** Whether a page's agent may use this browser (a visitor's connection), and setting it. */
+export async function visitorLends(url) {
+  const got = await chrome.storage.local.get(VISITOR_HANDS_KEY).catch(() => ({}))
+  return got[VISITOR_HANDS_KEY]?.[url] === true
+}
+
+export async function setVisitorLends(url, yes) {
+  const got = await chrome.storage.local.get(VISITOR_HANDS_KEY).catch(() => ({}))
+  const lent = { ...(got[VISITOR_HANDS_KEY] || {}) }
+  if (yes) lent[url] = true
+  else delete lent[url]
+  await chrome.storage.local.set({ [VISITOR_HANDS_KEY]: lent })
 }
 
 /** Is *url* a page of one of these decks? Flight Deck's own pages are off-limits to agents. */

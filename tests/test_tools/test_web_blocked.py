@@ -15,12 +15,17 @@ Pinned here:
   this browser"), not set up (recommend installing it, and how), or they
   stopped this agent (don't ask); after that, a short reminder;
 * nothing for two timeouts, a member's turn, or without Flight Deck;
+* a public page's visitor's turn (plan §5.6d): their own Chrome, asked about
+  with the turn's grant — open to the agent → go there; not → ask them once
+  to turn on "Let … use this browser" (or install it, or send the page);
+  stopped → don't ask; never the owner's Chrome or the headless browser;
 * the tools carry it: browser navigate (a self-clearing check gets a moment),
   web_fetch, web_get, and target="chrome" finding no Chrome after a block.
 """
 
 from __future__ import annotations
 
+import types
 from typing import Any
 
 import httpx
@@ -417,3 +422,93 @@ async def test_when_their_chrome_cant_take_it_the_usual_note_follows(fresh, no_w
     _walled(tool, monkeypatch)
     r = await tool._navigate(url="https://shop.example/", **_kw("m"))
     assert hands["calls"] == [] and "Blocked" not in r.content
+
+
+# ── a public page's visitor's turn (plan §5.6d) ──────────────────────
+
+
+class _Tools:
+    def __init__(self, names: set[str]):
+        self.names = names
+
+    def has_tool(self, name: str) -> bool:
+        return name in self.names
+
+
+@pytest.fixture
+def visitor(monkeypatch):
+    """A public page's visitor's turn, on an agent that has the browser tool."""
+    from captain_claw import speaker
+
+    p = speaker.Principal("u-guest", "Guest", "Olga", "A", "process:helper:0123456789abcdef", kind="public")
+    monkeypatch.setattr(speaker, "principal_for", lambda agent=None: p)
+    return p
+
+
+def _vkw(sid: str = "v1", *, browser: bool = True) -> dict[str, Any]:
+    return _kw(sid, _agent=types.SimpleNamespace(tools=_Tools({"browser"} if browser else set())))
+
+
+async def test_a_visitors_open_chrome_is_used_without_asking(fresh, visitor):
+    fresh["status"] = {"connected": True, "person_connected": True, "visitor": True, "agent": "Ask the helper"}
+    note = await wb.note_failure(_vkw(), "https://www.shop.example/item/1", wb.FETCH, "a bot check (Cloudflare)")
+    assert "This visitor's own Chrome is open to you" in note and "Blocked here: use their Chrome" in note
+    assert 'browser(action="navigate", url="https://www.shop.example/item/1", target="chrome")' in note
+    assert "headless" not in note and "Agents can use this browser" not in note
+    # Their turn has no server browser: a block there, a shrug, or Chrome already tried say nothing.
+    assert await wb.note_failure(_vkw("b"), "https://x.example/", wb.BROWSER, "a bot check") == ""
+    assert await wb.note_failure(_vkw("w"), "https://x.example/", wb.FETCH, "no answer", strong=False) == ""
+    assert await wb.note_failure(_vkw("t"), "https://x.example/", wb.FETCH, "a bot check", tried_chrome=True) == ""
+
+
+@pytest.mark.parametrize(("status", "expect", "absent"), [
+    ({"connected": False, "extension_set_up": True, "agent": "Ask the helper"},
+     ["ask_user(", "turn on “Let Ask the helper use this browser”", "send it to me from Captain's side panel"],
+     ["Install Captain for Chrome", "Agents can use this browser"]),
+    ({"connected": False, "extension_set_up": False, "agent": "Ask the helper"},
+     ["ask_user(", "Install Captain for Chrome", "connect it to this page"], ["Agents can use this browser"]),
+    ({"connected": True, "stopped": True, "agent": "Ask the helper"},
+     ["They stopped you", "“Let it again”"], ["ask_user("]),
+    (None, ["ask_user(", "“Let this agent use this browser”"], []),
+])
+async def test_a_visitor_is_asked_once_for_their_chrome(fresh, visitor, status, expect, absent):
+    fresh["status"] = status
+    note = await wb.note_failure(_vkw(), "https://shop.example/a", wb.FETCH, "it refuses automated visitors (HTTP 403)")
+    for text in expect:
+        assert text in note, text
+    for text in absent:
+        assert text not in note, text
+    assert "headless" not in note
+    assert await wb.note_failure(_vkw(), "https://shop.example/b", wb.FETCH, "a bot check") == ""
+
+
+async def test_a_visitor_turn_without_the_browser_tool_hears_nothing(fresh, visitor):
+    fresh["status"] = {"connected": True, "person_connected": True, "visitor": True}
+    assert await wb.note_failure(_vkw(browser=False), "https://shop.example/", wb.FETCH, "a bot check") == ""
+    # … and target="chrome" finding no Chrome after a block never points at the owner's setting.
+    await wb.note_failure(_kw("m"), "https://shop.example/", wb.BROWSER, "a bot check")
+    assert wb.chrome_missing_note(_vkw("m")) == ""
+
+
+async def test_chrome_status_asks_about_the_visitors_chrome_with_the_turns_grant(monkeypatch):
+    from captain_claw import speaker
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"connected": False, "visitor": True})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(wb.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr(speaker, "grant_headers", lambda: {speaker.GRANT_HEADER: "g-1"})
+    monkeypatch.setattr(speaker, "grant_params", lambda: {speaker.MEMBER_MARKER_PARAM: "1"})
+    assert await ORIGINAL_CHROME_STATUS() == {"connected": False, "visitor": True}
+    assert seen[0].headers[speaker.GRANT_HEADER] == "g-1"
+    assert seen[0].url.params[speaker.MEMBER_MARKER_PARAM] == "1"
+
+    def missing():
+        raise speaker.SpeakerGrantMissing()
+
+    monkeypatch.setattr(speaker, "grant_headers", missing)
+    assert await ORIGINAL_CHROME_STATUS() is None and len(seen) == 1
