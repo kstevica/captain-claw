@@ -159,9 +159,10 @@ export function PublicPanel({ agentRef, onClose }: { agentRef: string; onClose?:
   // Conversations: one visitor's ('' = everyone's), and the one being read.
   const [convCode, setConvCode] = useState('')
   const [convOpen, setConvOpen] = useState('')
-  // Fresh numbers everywhere when the owner asks.
+  // Fresh numbers whenever a page opens, and when the owner asks.
   const [tick, setTick] = useState(0)
   const [refreshing, setRefreshing] = useState(false)
+  const [fresh, setFresh] = useState<Date | null>(null)
 
   const adopt = useCallback((next: PublicState) => {
     setSt(next)
@@ -172,6 +173,7 @@ export function PublicPanel({ agentRef, onClose }: { agentRef: string; onClose?:
   const reload = useCallback(async () => {
     try {
       adopt(await getPublicAgent(agentRef))
+      setFresh(new Date())
       setError('')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Couldn’t load the public page')
@@ -197,6 +199,7 @@ export function PublicPanel({ agentRef, onClose }: { agentRef: string; onClose?:
     }
   }, [agentRef])
 
+  // The page's own numbers (tick) and the codes, the look and the settings (reload).
   const refresh = useCallback(async () => {
     setRefreshing(true)
     setTick((n) => n + 1)
@@ -204,16 +207,23 @@ export function PublicPanel({ agentRef, onClose }: { agentRef: string; onClose?:
     setRefreshing(false)
   }, [reload])
 
+  // Opening a page, even the one already open, shows it as it is now. A look
+  // or settings being edited is kept: adopt() leaves an unsaved draft alone.
+  const open = useCallback((s: Section) => {
+    setPicked(s)
+    void refresh()
+  }, [refresh])
+
   const openConversation = useCallback((id: string) => {
     setConvCode('')
     setConvOpen(id)
-    setPicked('conversations')
-  }, [])
+    open('conversations')
+  }, [open])
   const visitorConversations = useCallback((codeId: string) => {
     setConvCode(codeId)
     setConvOpen('')
-    setPicked('conversations')
-  }, [])
+    open('conversations')
+  }, [open])
 
   const saved = useMemo(() => draftOf(st?.public?.settings), [st?.public?.settings])
   const dirty = !!draft && !sameLook(draft, saved)
@@ -293,7 +303,11 @@ export function PublicPanel({ agentRef, onClose }: { agentRef: string; onClose?:
     <Switch on={!pub.paused} busy={busy === 'pause'} label="Open to visitors"
       onChange={(on) => void apply({ paused: !on }, 'pause')} />
   )
-  const go = (s: Section) => setPicked(s)
+  const go = open
+  // Pages that show what visitors do get a Refresh button; Page and Settings
+  // are forms, fresh each time they open.
+  const live = section !== 'page' && section !== 'settings'
+  const updated = fresh ? fresh.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''
 
   return (
     <div className="flex h-full min-h-0 w-full">
@@ -363,10 +377,14 @@ export function PublicPanel({ agentRef, onClose }: { agentRef: string; onClose?:
             <p className="hidden truncate text-xs text-zinc-500 md:block">{here.hint}</p>
           </div>
           <span className="md:hidden">{openSwitch}</span>
-          <button type="button" onClick={() => void refresh()} aria-label="Refresh" title="Refresh"
-            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
-            <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
-          </button>
+          {live && (
+            <button type="button" onClick={() => void refresh()} disabled={refreshing} aria-label="Refresh"
+              title={updated ? `Updated at ${updated}` : 'Refresh'} data-testid="refresh"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 p-1.5 text-xs font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-70 sm:px-2.5">
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
+          )}
           {onClose && (
             <button type="button" onClick={onClose} aria-label="Close" title="Close"
               className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
