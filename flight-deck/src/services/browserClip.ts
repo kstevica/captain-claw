@@ -63,6 +63,22 @@ export interface PairInfo {
 }
 
 export const EXTENSION_ZIP = '/fd/clip/extension.zip'
+/** Captain for Firefox, signed by Mozilla: opened in Firefox, it offers to install it. */
+export const FIREFOX_XPI = '/fd/clip/extension.xpi'
+/** Captain for Firefox unsigned, for about:debugging → Load Temporary Add-on. */
+export const FIREFOX_ZIP = '/fd/clip/extension-firefox.zip'
+
+/** What a deck hands Firefox: the signed build's version ('' = none yet), and whether it can make the unsigned one. */
+export interface FirefoxBuild {
+  version: string
+  build: boolean
+}
+
+/** Whether a browser's name ("Firefox on macOS") is Firefox's. */
+export const isFirefox = (name: string | undefined | null) => /firefox/i.test(name || '')
+
+/** Flight Deck itself is open in Firefox (the setup steps start with Firefox's). */
+export const IN_FIREFOX = typeof navigator !== 'undefined' && /\bFirefox\//.test(navigator.userAgent)
 export const MAC_APP_ZIP = '/fd/clip/mac-app.zip'
 export const PAIR_PATH = '/connect-browser'
 
@@ -70,8 +86,9 @@ export const listBrowsers = () => fdFetch<{ browsers: ConnectedBrowser[] }>('/fd
 
 /** The connected browsers and Macs, and whether this deck has Captain for Mac to hand out. */
 export const listConnections = () =>
-  fdFetch<{ browsers: ConnectedBrowser[]; mac_app?: boolean; extension_version?: string }>('/fd/browsers')
-    .then((r) => ({ browsers: r.browsers, macApp: !!r.mac_app, extensionVersion: r.extension_version || '' }))
+  fdFetch<{ browsers: ConnectedBrowser[]; mac_app?: boolean; extension_version?: string; firefox?: FirefoxBuild }>('/fd/browsers')
+    .then((r) => ({ browsers: r.browsers, macApp: !!r.mac_app, extensionVersion: r.extension_version || '',
+      firefox: r.firefox || { version: '', build: false } }))
 
 export const removeBrowser = (id: string) =>
   fdFetch<{ ok: boolean }>(`/fd/browsers/${encodeURIComponent(id)}`, { method: 'DELETE' })
@@ -279,6 +296,8 @@ export interface ChromeActivity {
   extension_version: string
   /** This Flight Deck has the extension to hand out. */
   download: boolean
+  /** … and for Firefox (older decks don't say). */
+  firefox?: FirefoxBuild
 }
 
 /** `recent`: how many finished acts to send — the sidebar's row needs the newest only. */

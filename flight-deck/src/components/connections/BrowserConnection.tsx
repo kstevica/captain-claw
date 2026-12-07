@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AlertCircle, Check, Copy, Download, Globe, Loader2, Monitor, Trash2 } from 'lucide-react'
-import { EXTENSION_ZIP, MAC_APP_ZIP, listConnections, removeBrowser, type ConnectedBrowser } from '../../services/browserClip'
+import {
+  EXTENSION_ZIP, FIREFOX_XPI, FIREFOX_ZIP, MAC_APP_ZIP, isFirefox, listConnections, removeBrowser,
+  type ConnectedBrowser, type FirefoxBuild,
+} from '../../services/browserClip'
 import BrowserRecordings from './BrowserRecordings'
 
-// Connections → Browser: Captain for Chrome — how to put it in Chrome — and
+// Connections → Browser: Captain for Chrome and Firefox — how to put it in each — and
 // Captain for Mac (the same for any app on a Mac), with the browsers and Macs
 // connected to this account (each holds a token of its own).
 
@@ -31,6 +34,7 @@ export default function BrowserConnection({ active = true, onStatus }: { active?
   const [browsers, setBrowsers] = useState<ConnectedBrowser[] | null>(null)
   const [macApp, setMacApp] = useState(false)
   const [extVersion, setExtVersion] = useState('')
+  const [firefox, setFirefox] = useState<FirefoxBuild>({ version: '', build: false })
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
   const [removing, setRemoving] = useState('')
@@ -38,10 +42,11 @@ export default function BrowserConnection({ active = true, onStatus }: { active?
 
   const load = useCallback(async () => {
     try {
-      const { browsers: list, macApp: hasMac, extensionVersion } = await listConnections()
+      const { browsers: list, macApp: hasMac, extensionVersion, firefox: ff } = await listConnections()
       setBrowsers(list)
       setMacApp(hasMac)
       setExtVersion(extensionVersion)
+      setFirefox(ff)
       setError('')
       onStatus?.({ connected: list.length })
     } catch (e) {
@@ -85,7 +90,7 @@ export default function BrowserConnection({ active = true, onStatus }: { active?
         </div>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-sm font-semibold text-zinc-100">Captain for Chrome</h3>
+            <h3 className="text-sm font-semibold text-zinc-100">Captain for Chrome and Firefox</h3>
             {browsers && browsers.length > 0 && (
               <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30">
                 {browsers.length} connected
@@ -134,6 +139,37 @@ export default function BrowserConnection({ active = true, onStatus }: { active?
             </li>
           </ol>
           <p className="text-xs text-zinc-500">Open it with the toolbar icon, <b>Alt+Shift+C</b>, or right-click a page, a selection, a link or a picture.</p>
+        </section>
+
+        <section className="space-y-2">
+          <h4 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">Put it in Firefox</h4>
+          <ol className="space-y-2 text-sm text-zinc-300 list-decimal pl-5">
+            <li>
+              {firefox.version ? (
+                <>
+                  <a
+                    href={FIREFOX_XPI}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-700"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Install Captain for Firefox
+                  </a>
+                  <span className="text-zinc-500"> {firefox.version} — click it in Firefox (140 or newer), press <b>Continue to Installation</b>, then <b>Add</b>.</span>
+                </>
+              ) : firefox.build ? (
+                <span className="text-zinc-400">
+                  No build signed by Mozilla on this deck yet — run{' '}
+                  <code className="rounded bg-zinc-800 px-1 py-0.5 text-xs">scripts/firefox-extension.sh sign</code> in the Captain checkout.
+                  To try it until then,{' '}
+                  <a href={FIREFOX_ZIP} download className="underline hover:no-underline">download the test build</a>, open{' '}
+                  <code className="rounded bg-zinc-800 px-1 py-0.5 text-xs">about:debugging</code> → This Firefox → <b>Load Temporary Add-on</b>
+                  {' '}and pick the zip (gone when Firefox restarts).
+                </span>
+              ) : (
+                <span className="text-zinc-400">This deck has no copy of the extension.</span>
+              )}
+            </li>
+            <li>Click the Captain icon on the toolbar, type this deck's address and approve the code that shows up here.</li>
+          </ol>
         </section>
 
         <section className="space-y-2">
@@ -212,7 +248,13 @@ export default function BrowserConnection({ active = true, onStatus }: { active?
                       Connected {when(b.created_at)} · last used {when(b.last_used_at)}
                       {b.version ? ` · extension ${b.version}` : ''}
                     </div>
-                    {b.version_state === 'update' && (
+                    {b.version_state === 'update' && isFirefox(b.name) && (
+                      <div className="mt-0.5 text-[11px] text-amber-600 dark:text-amber-400">
+                        Version {firefox.version} is ready —{' '}
+                        <a href={FIREFOX_XPI} className="underline hover:no-underline">install it</a> in that Firefox; it replaces this one.
+                      </div>
+                    )}
+                    {b.version_state === 'update' && !isFirefox(b.name) && (
                       <div className="mt-0.5 text-[11px] text-amber-600 dark:text-amber-400">
                         Version {extVersion} is ready —{' '}
                         <a href={EXTENSION_ZIP} download className="underline hover:no-underline">download it</a>, unzip it over the
@@ -221,7 +263,7 @@ export default function BrowserConnection({ active = true, onStatus }: { active?
                     )}
                     {b.version_state === 'ahead' && (
                       <div className="mt-0.5 text-[11px] text-amber-600 dark:text-amber-400">
-                        Newer than this Flight Deck's copy ({extVersion}) — some things may not work until Flight Deck is updated.
+                        Newer than this Flight Deck's copy ({isFirefox(b.name) ? firefox.version : extVersion}) — some things may not work until Flight Deck is updated.
                       </div>
                     )}
                   </div>

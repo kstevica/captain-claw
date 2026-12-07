@@ -34,11 +34,23 @@
 // go without it run plain — the page helpers through chrome.scripting (which
 // needs "Work on every site"), navigation through chrome.tabs, screenshots of
 // the tab in front — and the rest say what's in the way (lib/hands-errors.js).
+//
+// Firefox has no debugger at all (lib/browser.js): there every tab is worked
+// plain, and what Chrome does through the debugger is done another way —
+// clicks at a point, hovering, dragging, keys and scrolling as page events
+// (hands-page.js), screenshots of the tab brought in front for a moment, the
+// console from a hook in the page, the network log from webRequest, and the
+// whole page saved as .html. It runs no script an agent writes (Mozilla's
+// add-on rules): the javascript act refuses.
+// Firefox suspends a background script after 30 s without an event of its
+// own, and a socket's traffic isn't one: keepAwake gives it one.
 
 import { browserLabel, deckOrigin, loadDecks, onDeck } from './lib/api.js'
+import { BROWSER, FIREFOX, HAS_DEBUGGER, PRODUCT } from './lib/browser.js'
 import { saveSearchPick, servedEngines } from './lib/engines.js'
-import { cleanError, LOST_DEBUGGER, needsDebugger, noScripting, OTHER_EXTENSION, plainNote } from './lib/hands-errors.js'
+import { cleanError, FIREFOX_NO_JS, LOST_DEBUGGER, needsDebugger, noScripting, OTHER_EXTENSION, plainNote } from './lib/hands-errors.js'
 import { scrollThrough, settleInPage } from './lib/settle.js'
+import { snapshotHtml } from './lib/snapshot.js'
 import { readsPages, runFetch, saveFetchMode } from './pages.js'
 import { runSearch } from './search.js'
 
@@ -59,6 +71,7 @@ const READ_TOTAL = 60000        // characters a read of several pages gives, sha
 const READ_PER_MIN = 8000
 const READ_PAGE_MS = 48000      // one page of a read, all in (Flight Deck waits 55 s for the act)
 const GROUP_COLORS = ['blue', 'purple', 'cyan', 'green', 'orange', 'pink', 'yellow', 'red', 'grey']
+const KEEP_AWAKE_MS = 20000     // Firefox: under its 30 s idle limit for a background script
 const IS_MAC = /mac/i.test(navigator.userAgentData?.platform || navigator.userAgent || '')
 
 class Refusal extends Error {}
@@ -174,13 +187,26 @@ const offLimits = (url, conn) => onDeck(url, conn ? [...decks, conn] : decks)
 export async function startHands() {
   await loadState()
   chrome.alarms?.create('captain-hands', { periodInMinutes: 0.5 })
+  if (FIREFOX) setInterval(keepAwake, KEEP_AWAKE_MS)
   ensureConnected()
+}
+
+// Firefox suspends the background script after 30 s in which no event reached
+// it — a socket's messages don't count (Chrome counts them) — and the socket
+// closes with it. While a deck's socket is wanted, it gets an event of its own
+// (storage.onChanged below) and an API call every 20 s. The alarm still opens
+// the sockets again should Firefox suspend it anyway.
+function keepAwake() {
+  if (!links.size) return
+  chrome.storage.session.set({ handsAwake: Date.now() }).catch(() => {})
+  chrome.runtime.getPlatformInfo?.().catch?.(() => {})
 }
 
 // Both are in the manifest's permissions (Chrome won't have debugger as an
 // optional one); an install that hasn't been reloaded since may lack them.
+// Firefox has no debugger: its agents' acts go without it (plain tabs).
 function permitted() {
-  return !!(chrome.debugger?.attach && chrome.tabGroups?.update)
+  return !!((HAS_DEBUGGER || FIREFOX) && chrome.tabGroups?.update)
 }
 
 const live = (ws) => !!ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)
@@ -397,13 +423,13 @@ async function runAct(msg, link) {
   try {
     const visitor = !!link.conn.visitor
     if (visitor ? visitorHands[link.conn.url] !== true : !prefs.on) {
-      throw new Refusal(visitor ? `This visitor's browser isn't open to you (“Let ${agent.name} use this browser” is off in Captain for Chrome).`
+      throw new Refusal(visitor ? `This visitor's browser isn't open to you (“Let ${agent.name} use this browser” is off in ${PRODUCT}).`
         : "This browser isn't lent to agents (“Agents can use this browser” is off in Captain's settings).")
     }
     if (visitor && !VISITOR_ACTS.has(action)) throw new Refusal(`“${action}” isn't something you can do in a visitor's browser.`)
     if (isStopped(agent)) throw new Refusal(`${visitor ? 'This visitor' : 'The person'} stopped you using their browser (Stop in the Captain panel). They let you go on with “Let it again” there — ask them to, and don't try again until they say so.`)
     const fn = ACTIONS[action]
-    if (!fn) throw new Refusal(`“${action}” isn't something this browser does (Captain for Chrome ${VERSION}).`)
+    if (!fn) throw new Refusal(`“${action}” isn't something this browser does (${PRODUCT} ${VERSION}).`)
     const ctx = { id, agent, args, conn: link.conn, action }
     try {
       result = await fn(ctx)
@@ -613,7 +639,7 @@ async function tabFor(agent, args, { create = false } = {}) {
     }
   }
   if (create) return newTab(agent)
-  throw new Refusal("You have no tab open in the person's Chrome yet: navigate to a page first (it opens one in your own tab group).")
+  throw new Refusal(`You have no tab open in the person's ${BROWSER} yet: navigate to a page first (it opens one in your own tab group).`)
 }
 
 function guardTab(tab, conn) {
@@ -645,7 +671,9 @@ function checkUrl(raw, conn) {
 // (another extension's frame is in the page) the tab comes back marked plain
 // for an act that can go without it — opts.plain: 'script' (needs
 // chrome.scripting there) or 'tabs' (chrome.tabs is enough) — and any other
-// act is refused, saying why (opts.need names it, else the act).
+// act is refused, saying why (opts.need names it, else the act). Firefox has
+// no debugger: every tab comes back plain, and every act can go (one with no
+// opts.plain does it with chrome.scripting).
 async function useTab(ctx, args, opts = {}) {
   const tab = await tabFor(ctx.agent, args, opts)
   guardTab(tab, ctx.conn)
@@ -654,10 +682,11 @@ async function useTab(ctx, args, opts = {}) {
     await attach(tab.id)
     plainTabs.delete(tab.id)
   } catch (e) {
-    if (!OTHER_EXTENSION.test(String(e?.message || e))) throw e
+    if (!goesPlain(e)) throw e
     plain = await goPlain(tab.id)
-    if (!opts.plain) throw new Refusal(needsDebugger(opts.need || ctx.action || 'that', plain))
-    if (opts.plain === 'script' && !plain.scriptable) throw new Refusal(noScripting(plain))
+    const how = opts.plain || (HAS_DEBUGGER ? '' : 'script')
+    if (!how) throw new Refusal(needsDebugger(opts.need || ctx.action || 'that', plain))
+    if (how === 'script' && !plain.scriptable) throw new Refusal(noScripting(plain))
   }
   if (prefs.front && !tab.active) await chrome.tabs.update(tab.id, { active: true }).catch(() => {})
   const now = await chrome.tabs.get(tab.id)
@@ -667,18 +696,30 @@ async function useTab(ctx, args, opts = {}) {
 
 // The tab holds another extension's frame: from now on its page helpers run
 // through chrome.scripting (while the person lets Captain work on every site).
+// In Firefox every tab is worked so; its console and network log are kept
+// from here on (watch).
 async function goPlain(tabId) {
   attached.delete(tabId)
   const page = { ext: [], scriptable: true, shotScale: plainTabs.get(tabId)?.shotScale || 1 }
   try {
-    const [r] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: extensionFrames })
+    const [r] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: HAS_DEBUGGER ? extensionFrames : () => [] })
     page.ext = (Array.isArray(r?.result) ? r.result : []).filter((id) => id !== chrome.runtime.id)
   } catch {
     page.scriptable = false
   }
   plainTabs.set(tabId, page)
+  if (!HAS_DEBUGGER) await watch(tabId, page.scriptable)
   return page
 }
+
+// Chrome's debugger can't go there (another extension's frame), or there's
+// none at all (Firefox): the tab is worked plain.
+function goesPlain(e) {
+  return !HAS_DEBUGGER || OTHER_EXTENSION.test(String(e?.message || e))
+}
+
+// Whether a tab's page helpers run through chrome.scripting.
+const isPlain = (tabId) => !HAS_DEBUGGER || plainTabs.has(tabId)
 
 // Runs in the page: the ids of extensions whose frames are in it (in shadow roots too).
 function extensionFrames() {
@@ -706,9 +747,12 @@ async function debuggerNote(tabId) {
     plainTabs.delete(tabId)
     return ''
   } catch (e) {
-    if (!OTHER_EXTENSION.test(String(e?.message || e))) return ''
+    if (!goesPlain(e)) return ''
   }
-  return `\n${plainNote(await goPlain(tabId))}`
+  const page = await goPlain(tabId)
+  // Firefox: working plain is the usual way, worth a word only when it can't.
+  if (!HAS_DEBUGGER) return page.scriptable ? '' : `\nNote: ${noScripting(page)}`
+  return `\n${plainNote(page)}`
 }
 
 chrome.tabs.onCreated.addListener((tab) => {
@@ -721,6 +765,7 @@ chrome.tabs.onCreated.addListener((tab) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   attached.delete(tabId)
   plainTabs.delete(tabId)
+  unwatch(tabId)
   openedFrom.delete(tabId)
 })
 
@@ -739,6 +784,7 @@ function cdpS(tabId, sid, method, params = {}) {
 async function attach(tabId) {
   const t = attached.get(tabId)
   if (t) { t.lastUse = Date.now(); return t }
+  if (!HAS_DEBUGGER) throw new Error(`${BROWSER} has no debugger.`)
   await chrome.debugger.attach({ tabId }, '1.3')
   const state = { lastUse: Date.now(), since: Date.now(), world: null, console: [], net: new Map(), shotScale: 1, loads: [],
     frames: new Map(), frameIx: 0 }
@@ -881,6 +927,112 @@ chrome.debugger?.onEvent.addListener((src, method, p) => {
   }
 })
 
+// ── Firefox: the console and network log, without the debugger ──
+
+// An agent's tab in Firefox → { since, net: Map(requestId → request) }: what
+// webRequest saw it ask for (the network log, and whether data is still on its
+// way — dataPending). Its console is kept in the page itself (consoleHook).
+const watched = new Map()
+const NET_TYPES = { xmlhttprequest: 'XHR', script: 'Script', main_frame: 'Document', sub_frame: 'Document', stylesheet: 'Stylesheet',
+  image: 'Image', imageset: 'Image', font: 'Font', media: 'Media', websocket: 'WebSocket', ping: 'Ping', beacon: 'Ping', object: 'Other',
+  csp_report: 'Other', other: 'Other' }
+const netListening = { on: false }
+
+function netEntry(d) {
+  const t = watched.get(d.tabId)
+  return t ? t.net.get(d.requestId) : null
+}
+
+const NET_LISTENERS = {
+  onBeforeRequest(d) {
+    const t = watched.get(d.tabId)
+    if (!t) return
+    t.net.set(d.requestId, { at: Date.now(), method: d.method, url: d.url, type: NET_TYPES[d.type] || 'Other', done: false })
+    if (t.net.size > BUFFER_MAX) t.net.delete(t.net.keys().next().value)
+  },
+  onCompleted(d) {
+    const r = netEntry(d)
+    if (r) { r.status = d.statusCode; r.done = true }
+  },
+  onErrorOccurred(d) {
+    const r = netEntry(d)
+    if (r) { r.failed = String(d.error || 'failed').replace(/^NS_ERROR_/, '').toLowerCase(); r.done = true }
+  },
+}
+
+// webRequest listens only while an agent's tab is watched — never to the
+// person's own browsing — and sees only sites Captain may work on.
+function listenNet(on) {
+  const wr = chrome.webRequest
+  if (!wr || netListening.on === on) return
+  netListening.on = on
+  for (const [name, fn] of Object.entries(NET_LISTENERS)) {
+    try {
+      if (on) wr[name].addListener(fn, { urls: ['<all_urls>'] })
+      else wr[name].removeListener(fn)
+    } catch { /* no host permission yet: nothing to see */ }
+  }
+}
+
+async function watch(tabId, scriptable) {
+  if (!watched.has(tabId)) watched.set(tabId, { since: Date.now(), net: new Map() })
+  listenNet(true)
+  if (scriptable) await hookConsole(tabId)
+}
+
+function unwatch(tabId) {
+  watched.delete(tabId)
+  if (!watched.size) listenNet(false)
+}
+
+// A new page in a watched tab: its console is kept from the start.
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.status === 'loading' && watched.has(tabId)) hookConsole(tabId, true)
+})
+
+async function hookConsole(tabId, early = false) {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, world: 'MAIN', func: consoleHook, args: [BUFFER_MAX],
+      ...(early ? { injectImmediately: true } : {}) })
+  } catch { /* not a page Captain may work on, or it's between pages */ }
+}
+
+// Runs in the page's own world: the console's messages and the page's
+// uncaught errors are kept (a copy; the console still shows them) for the
+// agent's console act.
+function consoleHook(max) {
+  const KEY = '__captainConsole'
+  if (Object.prototype.hasOwnProperty.call(window, KEY)) return true
+  const kept = []
+  Object.defineProperty(window, KEY, { value: kept, enumerable: false })
+  const text = (a) => {
+    try {
+      if (typeof a === 'string') return a
+      if (a instanceof Error) return a.stack || String(a)
+      if (a instanceof Node) return `<${(a.nodeName || '').toLowerCase()}>`
+      const j = JSON.stringify(a)
+      return j === undefined ? String(a) : j
+    } catch { return String(a) }
+  }
+  const keep = (level, parts, where = '') => {
+    try {
+      kept.push({ at: Date.now(), level, text: parts.map(text).join(' ').slice(0, 2000), where })
+      if (kept.length > max) kept.splice(0, kept.length - max)
+    } catch { /* never in the page's way */ }
+  }
+  for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
+    const original = console[level]
+    if (typeof original !== 'function') continue
+    console[level] = function (...parts) {
+      keep(level === 'warn' ? 'warning' : level, parts, location.href)
+      return original.apply(this, parts)
+    }
+  }
+  addEventListener('error', (e) => keep('error', [e.message || 'Script error'], e.filename ? `${e.filename}:${e.lineno}` : location.href))
+  addEventListener('unhandledrejection', (e) => keep('error', ['Unhandled promise rejection:', e.reason], location.href))
+  return true
+}
+
 let helperSrc = ''
 let captureSrc = ''
 async function source(file) {
@@ -926,7 +1078,7 @@ async function evaluate(tabId, expression, { main = false, timeout = 20000, repl
 }
 
 async function helper(tabId, fn, arg = {}, sid = '') {
-  if (plainTabs.has(tabId) && !sid) return plainHelper(tabId, fn, arg)
+  if (isPlain(tabId) && !sid) return plainHelper(tabId, fn, arg)
   if (!helperSrc) helperSrc = await source('hands-page.js')
   const prefix = sid ? `f${holderOf(tabId, sid).index}_` : ''
   const res = await evaluate(tabId, `${helperSrc}\n;globalThis.__captainRefPrefix = ${JSON.stringify(prefix)};globalThis.__captainHands.${fn}(${JSON.stringify(arg)})`, { sid })
@@ -1058,7 +1210,9 @@ function textParts(cap, tab) {
   const facts = [cap.tables?.length ? `${cap.tables.length} tables` : '', cap.files?.length ? `${cap.files.length} files (page_files lists them)` : '',
     cap.selection ? 'a selection' : ''].filter(Boolean)
   const head = `# ${cap.meta?.title || tab.title || ''}\n${cap.meta?.url || tab.url}${facts.length ? `\nThe page has ${facts.join(', ')}.` : ''}\n\n`
-  const body = (cap.selection ? `Selected on the page:\n> ${cap.selection.replace(/\n/g, '\n> ')}\n\n` : '') + (cap.markdown || '(no text found)')
+  // capture.js gives the selection as { text, markdown }.
+  const sel = typeof cap.selection === 'string' ? cap.selection : (cap.selection?.markdown || cap.selection?.text || '')
+  const body = (sel ? `Selected on the page:\n> ${sel.replace(/\n/g, '\n> ')}\n\n` : '') + (cap.markdown || '(no text found)')
   return { head, body }
 }
 
@@ -1068,7 +1222,7 @@ async function readInTab(tabId, url, per, ctx) {
   try {
     await attach(tabId)
   } catch (e) {
-    if (!OTHER_EXTENSION.test(String(e?.message || e))) throw e
+    if (!goesPlain(e)) throw e
     const page = await goPlain(tabId)
     if (!page.scriptable) throw new Refusal(noScripting(page))
     plain = true
@@ -1087,7 +1241,7 @@ async function readInTab(tabId, url, per, ctx) {
 
 async function capturePage(tabId) {
   let v
-  if (plainTabs.has(tabId)) {
+  if (isPlain(tabId)) {
     const [res] = await withTimeout(chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: ['capture.js'] }),
       30000, 'The page took too long to answer.')
     v = res?.result
@@ -1114,7 +1268,7 @@ const DATA_TYPES = new Set(['XHR', 'Fetch', 'Script', 'Document'])
 const LONG_POLL_MS = 15000    // a request open longer is a live connection, not data on its way
 
 function dataPending(tabId) {
-  const t = attached.get(tabId)
+  const t = attached.get(tabId) || watched.get(tabId)
   if (!t) return 0
   const now = Date.now()
   let n = 0
@@ -1149,7 +1303,7 @@ async function scrollToLoad(tabId, opts) {
 // One of lib/settle.js's functions run in the page: through the debugger, or
 // through chrome.scripting where the debugger can't go.
 async function inPage(tabId, func, arg, timeout) {
-  if (plainTabs.has(tabId)) {
+  if (isPlain(tabId)) {
     const [res] = await withTimeout(chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func, args: [arg] }),
       timeout, 'The page took too long to answer.')
     return res?.result ?? null
@@ -1235,7 +1389,8 @@ async function settle(ctx, tab, beforeUrl, before = null) {
       if (nt.groupId !== g.groupId) await chrome.tabs.group({ groupId: g.groupId, tabIds: [nt.id] }).catch(() => {})
       g.current = nt.id
       saveGroups()
-      await attach(nt.id).catch(() => {})
+      if (HAS_DEBUGGER) await attach(nt.id).catch(() => {})
+      else await goPlain(nt.id)
       await waitComplete(nt.id, SETTLE_WAIT_MS)
       await waitDrawn(nt.id, { maxMs: 8000, quietMs: 700 })
       const fresh = await chrome.tabs.get(nt.id)
@@ -1372,6 +1527,38 @@ async function typeText(tabId, text) {
   }
 }
 
+// ── input without any debugger (Firefox) ──
+
+// One key or combination as page events on what has the keyboard, and what
+// the key does there (hands-page.js key). Returns a note when part of it
+// can't be done that way (pasting, say).
+async function pageKey(tabId, combo) {
+  const parts = combo.split('+').filter(Boolean)
+  if (!parts.length) return ''
+  const keyName = parts.pop()
+  const mods = modsOf(parts.join('+'))
+  const spec = keySpec(keyName, mods)
+  const r = await helper(tabId, 'key', { key: spec.key, code: spec.code, keyCode: spec.keyCode, text: spec.text, mods, mac: IS_MAC })
+  return r?.note || ''
+}
+
+// What the page's console said since its hook went in (consoleHook); *clear*
+// empties it after.
+async function pageConsole(tabId, clear = false) {
+  try {
+    const [res] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, world: 'MAIN', args: [!!clear], func: (empty) => {
+      const kept = window.__captainConsole
+      if (!kept) return null
+      const out = kept.slice()
+      if (empty) kept.length = 0
+      return out
+    } })
+    if (Array.isArray(res?.result)) return res.result
+  } catch { /* between pages */ }
+  await hookConsole(tabId)
+  return []
+}
+
 // ── screenshots ──
 
 function b64ToBlob(b64, type) {
@@ -1389,12 +1576,23 @@ async function blobToB64(blob) {
 }
 
 async function rawShot(tabId) {
-  if (plainTabs.has(tabId)) {
-    // Without the debugger Chrome pictures only the tab in front of its window.
+  if (isPlain(tabId)) {
+    // Without the debugger a browser pictures only the tab in front of its
+    // window (Firefox's MV3 has no tabs.captureTab). Firefox is always so:
+    // the tab the person was on comes back to the front afterwards.
     const tab = await chrome.tabs.get(tabId)
-    if (!tab.active) { await chrome.tabs.update(tabId, { active: true }); await sleep(300) }
-    const url = await withTimeout(chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }), 10000, 'The tab did not draw a picture in time.')
-    return { data: String(url).split(',')[1] || '' }
+    let back = null
+    if (!tab.active) {
+      if (FIREFOX) [back] = await chrome.tabs.query({ active: true, windowId: tab.windowId }).catch(() => [])
+      await chrome.tabs.update(tabId, { active: true })
+      await sleep(300)
+    }
+    try {
+      const url = await withTimeout(chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }), 10000, 'The tab did not draw a picture in time.')
+      return { data: String(url).split(',')[1] || '' }
+    } finally {
+      if (back && back.id !== tabId) chrome.tabs.update(back.id, { active: true }).catch(() => {})
+    }
   }
   const params = { format: 'png', fromSurface: true }
   try {
@@ -1442,9 +1640,13 @@ async function shoot(tabId, region = null) {
 
 // ── pointing ──
 
+// Screenshot pixels per CSS pixel of the tab's last screenshot (a coordinate
+// an agent gives is a point in that picture).
+const shotScaleOf = (tabId) => (attached.get(tabId) || plainTabs.get(tabId))?.shotScale || 1
+
 async function pointFor(tab, args) {
   if (Array.isArray(args.coordinate) && args.coordinate.length >= 2) {
-    const scale = attached.get(tab.id)?.shotScale || 1
+    const scale = shotScaleOf(tab.id)
     const [x, y] = args.coordinate.map(Number)
     if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Refusal('coordinate is [x, y] from a screenshot.')
     return { x: x / scale, y: y / scale, what: `(${x}, ${y})` }
@@ -1468,7 +1670,27 @@ function pointNotes(p) {
     p.visible === false ? 'It has no size on the page (hidden?) — check with a screenshot.' : '', p.note || ''].filter(Boolean)
 }
 
-const PLAIN_SAYS = '(made of page events — no debugger on this page; check it took)'
+// What a plain act says it was: page events, so the agent checks it took.
+const PLAIN_SAYS = HAS_DEBUGGER ? '(made of page events — no debugger on this page; check it took)'
+  : `(made of page events — ${BROWSER} gives extensions no real input; check it took)`
+
+// A coordinate from the agent's last screenshot, as a point in the page (CSS px).
+function scaledPoint(tabId, coordinate) {
+  const scale = shotScaleOf(tabId)
+  const [x, y] = (Array.isArray(coordinate) ? coordinate : []).map(Number)
+  if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Refusal('coordinate is [x, y] from a screenshot.')
+  return { x: x / scale, y: y / scale }
+}
+
+// What a plain act points at, for the page helpers: a ref, a selector, text or
+// a role — or, without the debugger at all (Firefox), a point.
+function plainTarget(tab, args) {
+  const at = !HAS_DEBUGGER && Array.isArray(args.coordinate) && args.coordinate.length >= 2 ? scaledPoint(tab.id, args.coordinate) : null
+  if (!at && !args.ref && !args.selector && !args.text && !args.role) {
+    throw new Refusal(`Point at something: ref (from read_page or find — best), ${HAS_DEBUGGER ? '' : 'coordinate (from a screenshot), '}selector, or text.`)
+  }
+  return at ? { at } : { ref: args.ref || '', selector: args.selector || '', text: args.text || '', role: args.role || '', nth: args.nth ?? null }
+}
 
 async function clickLike(ctx, args, { button = 'left', count = 1, verb = 'Clicked' } = {}) {
   const atPoint = Array.isArray(args.coordinate) && args.coordinate.length >= 2
@@ -1477,9 +1699,15 @@ async function clickLike(ctx, args, { button = 'left', count = 1, verb = 'Clicke
     : { need: atPoint ? 'a click at a coordinate (click a ref instead)' : args.modifiers ? 'a click with keys held' : ctx.action })
   const pre = await problemsAll(tab.id)
   if (tab.plain) {
-    if (!args.ref && !args.selector && !args.text && !args.role) throw new Refusal('Point at something: ref (from read_page or find — best), selector, or text.')
+    // Only Firefox gets here with more than a plain left click (Chrome refused it above).
+    const how = HAS_DEBUGGER ? {} : { button, count, mods: modsOf(args.modifiers), mac: IS_MAC }
     const before = await groupTabIds(ctx.agent)
-    const p = await helper(tab.id, 'press', { ref: args.ref || '', selector: args.selector || '', text: args.text || '', role: args.role || '', nth: args.nth ?? null })
+    const p = await helper(tab.id, 'press', { ...plainTarget(tab, args), ...how })
+    // A link meant for a new tab: the page saw the click, the tab is opened here
+    // (from the agent's tab, so it joins the agent's group).
+    if (p.open && /^https?:/i.test(p.open)) {
+      await chrome.tabs.create({ url: p.open, openerTabId: tab.id, windowId: tab.windowId, active: false, index: tab.index + 1 }).catch(() => {})
+    }
     const after = await settle(ctx, tab, tab.url, before)
     const said = newProblems(pre, await problemsAll(tab.id))
     return { content: [`${verb} ${p.what}${p.ref ? ` [${p.ref}]` : ''} ${PLAIN_SAYS}.`, ...pointNotes(p), after, said].filter(Boolean).join('\n') }
@@ -1497,9 +1725,16 @@ async function clickLike(ctx, args, { button = 'left', count = 1, verb = 'Clicke
 async function typeInto(ctx, tab, args, text) {
   const pre = await problemsAll(tab.id)
   if (tab.plain) {
-    if (Array.isArray(args.coordinate)) throw new Refusal(needsDebugger('typing at a coordinate (give the field\'s ref instead)', tab.plain))
+    let where = { ref: args.ref || '', selector: args.selector || '', nth: args.nth ?? null }
+    if (Array.isArray(args.coordinate)) {
+      if (HAS_DEBUGGER) throw new Refusal(needsDebugger('typing at a coordinate (give the field\'s ref instead)', tab.plain))
+      // Firefox: a click there puts the field in focus, and the text goes into it.
+      await helper(tab.id, 'press', { at: scaledPoint(tab.id, args.coordinate) })
+      where = {}
+    }
     const before = await groupTabIds(ctx.agent)
-    const r = await helper(tab.id, 'typeIn', { ref: args.ref || '', selector: args.selector || '', nth: args.nth ?? null, value: text, append: !!args.append })
+    // Without any debugger (Firefox) each character comes with its key's events, as typing does.
+    const r = await helper(tab.id, 'typeIn', { ...where, value: text, append: !!args.append, keys: !HAS_DEBUGGER })
     const after = await settle(ctx, tab, tab.url, before)
     const said = newProblems(pre, await problemsAll(tab.id))
     return [`Typed ${text.length} character${text.length === 1 ? '' : 's'} into ${r.what} [${r.ref}]${args.append ? '' : ', replacing what was there'} ${PLAIN_SAYS}.`,
@@ -1543,7 +1778,7 @@ async function pageFetch(url, max) {
 
 async function fetchInPage(tabId, url) {
   try {
-    if (plainTabs.has(tabId)) {
+    if (isPlain(tabId)) {
       const [res] = await withTimeout(chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: pageFetch, args: [url, FILE_MAX] }),
         45000, 'The page took too long to answer.')
       return res?.result || { ok: false }
@@ -1606,15 +1841,16 @@ function tabLine(t, current) {
 async function listTabs(ctx) {
   const g = await agentGroup(ctx.agent)
   const tabs = await groupTabs(g)
-  if (!tabs.length) return 'You have no tabs open yet. navigate opens a page in a tab of your own (your tab group in the person\'s Chrome).'
+  if (!tabs.length) return `You have no tabs open yet. navigate opens a page in a tab of your own (your tab group in the person's ${BROWSER}).`
   return [`Your tabs (group “${ctx.agent.title}”):`, ...tabs.map((t) => tabLine(t, g.current))].join('\n')
 }
 
 const ACTIONS = {
   async status(ctx) {
     const own = ctx.conn?.agent
-      ? `Connected: your own headless browser on the server (Captain for Chrome ${VERSION}) — not the person's Chrome; their sign-ins aren't here.`
-      : `Connected: the person's own Chrome (${browserLabel()}, Captain for Chrome ${VERSION}), signed in as them.`
+      ? `Connected: your own headless browser on the server (${PRODUCT} ${VERSION}) — not the person's Chrome; their sign-ins aren't here.`
+      : `Connected: the person's own ${BROWSER} (${browserLabel()}, ${PRODUCT} ${VERSION}), signed in as them.${HAS_DEBUGGER ? ''
+        : ` ${BROWSER} gives extensions no real input: clicks, keys, hovering, dragging and scrolling are page events (most pages take them; check it took), and it runs no scripts an agent writes (no javascript action).`}`
     const lines = [own, await listTabs(ctx)]
     return { content: lines.join('\n') }
   },
@@ -1626,9 +1862,9 @@ const ACTIONS = {
   async tab_new(ctx, args = ctx.args) {
     const url = args.url ? checkUrl(args.url, ctx.conn) : ''
     const tab = await newTab(ctx.agent)
-    await attach(tab.id)
+    if (HAS_DEBUGGER) await attach(tab.id)
     if (!url) return { content: `Opened a new empty tab ${tab.id} — now your current tab.` }
-    const done = await navigateTab(tab.id, url)
+    const done = HAS_DEBUGGER ? await navigateTab(tab.id, url) : await plainNavigate(tab.id, url)
     const t = await chrome.tabs.get(tab.id)
     return { content: `Opened tab ${t.id} (now current): ${clip(t.title || '', 120)} — ${t.url}${done ? '' : '\n(It was still loading after 30 s.)'}${await debuggerNote(t.id)}` }
   },
@@ -1662,6 +1898,8 @@ const ACTIONS = {
       await waitDrawn(tab.id, { maxMs: 8000, quietMs: 700 })
       const t = await chrome.tabs.get(tab.id)
       guardTab(t, ctx.conn)
+      // Firefox goes nowhere without a word when there's no page that way.
+      if (FIREFOX && t.url === tab.url) throw new Refusal(`There's no page to go ${where} to — the tab is still at ${t.url}.`)
       return { content: `Went ${where}: ${clip(t.title || '', 120)} — ${t.url}${plain}` }
     }
     const url = checkUrl(where, ctx.conn)
@@ -1754,6 +1992,7 @@ const ACTIONS = {
       if (!j.tab) continue
       await detach(j.tab.id)
       plainTabs.delete(j.tab.id)
+      unwatch(j.tab.id)
       await chrome.tabs.remove(j.tab.id).catch(() => {})
     }
     await keep()
@@ -1820,11 +2059,19 @@ const ACTIONS = {
   },
 
   async save_page(ctx, args = ctx.args) {
-    const tab = await useTab(ctx, args, { plain: 'tabs' })
+    const tab = await useTab(ctx, args, { plain: HAS_DEBUGGER ? 'tabs' : 'script' })
+    const base = (oneLine(tab.title) || hostOf(tab.url) || 'page').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 80)
+    if (!HAS_DEBUGGER) {
+      // Firefox saves no .mhtml: the page as it is now, in one .html file.
+      const [res] = await withTimeout(chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, func: snapshotHtml, args: [FILE_MAX] }),
+        45000, 'Saving the page took too long.')
+      if (!res?.result) throw new Refusal('The page is too big to save as one file (over 25 MB) — save_page works on smaller pages; download its files instead.')
+      const up = await uploadFiles(ctx, [{ blob: new Blob([res.result], { type: 'text/html' }), name: `${base}.html` }], { url: tab.url, title: tab.title })
+      return { content: `Saved the whole page (${tab.url}) as ${(up.saved || [])[0]?.path || up.folder} — one .html file with its text and styles as they are now (${BROWSER} saves no .mhtml); its pictures still load from the site.` }
+    }
     const blob = tab.plain
       ? await withTimeout(chrome.pageCapture.saveAsMHTML({ tabId: tab.id }), 45000, 'Saving the page took too long.')
       : new Blob([(await withTimeout(cdp(tab.id, 'Page.captureSnapshot', { format: 'mhtml' }), 45000, 'Saving the page took too long.')).data], { type: 'multipart/related' })
-    const base = (oneLine(tab.title) || hostOf(tab.url) || 'page').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 80)
     const up = await uploadFiles(ctx, [{ blob, name: `${base}.mhtml` }], { url: tab.url, title: tab.title })
     return { content: `Saved the whole page (${tab.url}) as ${(up.saved || [])[0]?.path || up.folder} — it opens offline in a browser.` }
   },
@@ -1861,6 +2108,13 @@ const ACTIONS = {
 
   async hover(ctx, args = ctx.args) {
     const tab = await useTab(ctx, args)
+    if (tab.plain) {
+      // Firefox: the pointer's events reach it; menus a page opens by script show, :hover styles alone don't.
+      const p = await helper(tab.id, 'hover', plainTarget(tab, args))
+      await sleep(250)
+      return { content: [`The pointer is on ${p.what}${p.ref ? ` [${p.ref}]` : ''} ${PLAIN_SAYS} — what the page opens on hover by script shows; a look made only with CSS :hover doesn't.`,
+        ...pointNotes(p)].join('\n') }
+    }
     const p = await pointFor(tab, args)
     await cdp(tab.id, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y })
     await sleep(250)
@@ -1870,7 +2124,12 @@ const ACTIONS = {
   async drag(ctx, args = ctx.args) {
     const tab = await useTab(ctx, args)
     if (!Array.isArray(args.start_coordinate)) throw new Refusal('drag needs start_coordinate and coordinate (or ref) for where to drop.')
-    const scale = attached.get(tab.id)?.shotScale || 1
+    if (tab.plain) {
+      // Firefox: pointer and mouse events along the way, and a drag-and-drop where the page has one.
+      const r = await helper(tab.id, 'drag', { from: scaledPoint(tab.id, args.start_coordinate), ...plainTarget(tab, args) })
+      return { content: [`Dragged from (${args.start_coordinate.join(', ')}) to ${r.what}${r.ref ? ` [${r.ref}]` : ''} ${PLAIN_SAYS}.`, r.note || ''].filter(Boolean).join('\n') }
+    }
+    const scale = shotScaleOf(tab.id)
     const [sx, sy] = args.start_coordinate.map((v) => Number(v) / scale)
     const end = await pointFor(tab, args)
     await cdp(tab.id, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: sx, y: sy })
@@ -1896,9 +2155,15 @@ const ACTIONS = {
     const tab = await useTab(ctx, args)
     const pre = await problemsAll(tab.id)
     const before = await groupTabIds(ctx.agent)
-    for (const combo of keys.split(/\s+/)) await pressCombo(tab.id, combo)
+    const notes = []
+    for (const combo of keys.split(/\s+/)) {
+      if (!tab.plain) { await pressCombo(tab.id, combo); continue }
+      // Firefox: the key's events, and what the key does (a field's Enter, Tab to the next field…).
+      const note = await pageKey(tab.id, combo)
+      if (note && !notes.includes(note)) notes.push(note)
+    }
     const after = await settle(ctx, tab, tab.url, before)
-    return { content: [`Pressed ${keys}.`, after, newProblems(pre, await problemsAll(tab.id))].filter(Boolean).join('\n') }
+    return { content: [`Pressed ${keys}${tab.plain ? ` ${PLAIN_SAYS}` : ''}.`, ...notes, after, newProblems(pre, await problemsAll(tab.id))].filter(Boolean).join('\n') }
   },
 
   async scroll(ctx, args = ctx.args) {
@@ -1906,14 +2171,16 @@ const ACTIONS = {
     const dir = String(args.scroll_direction || 'down')
     const amount = Math.min(Math.max(Number(args.scroll_amount) || 500, 10), 20000)
     if (tab.plain) {
-      const inf = await helper(tab.id, 'wheel', { ref: args.ref || '', dx: dir === 'left' ? -amount : dir === 'right' ? amount : 0,
+      // Firefox scrolls at a point too: the wheel's event there, then what's under it scrolls.
+      const at = !HAS_DEBUGGER && Array.isArray(args.coordinate) ? { at: scaledPoint(tab.id, args.coordinate) } : {}
+      const inf = await helper(tab.id, 'wheel', { ref: args.ref || '', ...at, dx: dir === 'left' ? -amount : dir === 'right' ? amount : 0,
         dy: dir === 'up' ? -amount : dir === 'down' ? amount : 0 })
       return { content: `Scrolled ${dir} ${amount} px. The page is at ${inf.sy} of ${inf.sh} px${inf.sx ? `, x ${inf.sx}` : ''}.` }
     }
     let x
     let y
     if (Array.isArray(args.coordinate)) {
-      const scale = attached.get(tab.id)?.shotScale || 1
+      const scale = shotScaleOf(tab.id)
       x = Number(args.coordinate[0]) / scale
       y = Number(args.coordinate[1]) / scale
     } else if (args.ref) {
@@ -1957,6 +2224,9 @@ const ACTIONS = {
   async javascript(ctx, args = ctx.args) {
     const code = String(args.code || '').trim()
     if (!code) throw new Refusal('javascript needs code (its last expression is the answer; await works).')
+    // Mozilla's add-on rules: an add-on runs only the code it shipped with —
+    // never a script written later, by an agent or anyone.
+    if (FIREFOX) throw new Refusal(FIREFOX_NO_JS)
     const tab = await useTab(ctx, args)
     await waitDrawn(tab.id, { maxMs: 3000, quietMs: 500 })
     let res
@@ -1975,22 +2245,26 @@ const ACTIONS = {
   async console(ctx, args = ctx.args) {
     const tab = await useTab(ctx, args)
     const t = attached.get(tab.id)
-    let items = t.console.slice()
+    // Firefox: what the hook in the page kept (consoleHook).
+    let items = t ? t.console.slice() : await pageConsole(tab.id)
     if (args.only_errors) items = items.filter((m) => m.level === 'error')
     if (args.pattern) {
       let re = null
       try { re = new RegExp(args.pattern, 'i') } catch { re = null }
       items = items.filter((m) => (re ? re.test(m.text) : m.text.toLowerCase().includes(String(args.pattern).toLowerCase())))
     }
-    if (args.clear) t.console = []
-    const since = new Date(t.since).toLocaleTimeString()
-    if (!items.length) return { content: `No console messages${args.only_errors ? ' that are errors' : ''}${args.pattern ? ` matching ${q(args.pattern)}` : ''} since ${since} (when you started on this tab — reload it to catch what the page logs while loading).` }
+    if (args.clear) { if (t) t.console = []; else await pageConsole(tab.id, true) }
+    const since = new Date(t ? t.since : watched.get(tab.id)?.since || Date.now()).toLocaleTimeString()
+    const when = t ? 'when you started on this tab — reload it to catch what the page logs while loading'
+      : 'when you started on this tab; each page it opens since is kept from its start, the one before only from when you came to it'
+    if (!items.length) return { content: `No console messages${args.only_errors ? ' that are errors' : ''}${args.pattern ? ` matching ${q(args.pattern)}` : ''} since ${since} (${when}).` }
     return { content: `Console since ${since}:\n${items.slice(-100).map((m) => `[${m.level}] ${m.text}${m.where ? `  (${clip(m.where, 120)})` : ''}`).join('\n')}` }
   },
 
   async network_requests(ctx, args = ctx.args) {
     const tab = await useTab(ctx, args)
-    const t = attached.get(tab.id)
+    const t = attached.get(tab.id) || watched.get(tab.id)
+    if (!t) throw new Refusal('This tab has no network log yet — open a page in it first.')
     let items = [...t.net.values()]
     if (args.url_pattern) items = items.filter((r) => r.url.includes(String(args.url_pattern)))
     if (args.clear) t.net.clear()
@@ -2020,9 +2294,9 @@ const ACTIONS = {
   async release(ctx) {
     const g = await agentGroup(ctx.agent)
     const tabs = await groupTabs(g)
-    for (const t of tabs) { await detach(t.id); plainTabs.delete(t.id) }
+    for (const t of tabs) { await detach(t.id); plainTabs.delete(t.id); unwatch(t.id) }
     if (g) { g.current = null; saveGroups() }
-    return { content: `Let go of the person's Chrome.${tabs.length ? ` Your ${tabs.length} tab${tabs.length === 1 ? ' stays' : 's stay'} open in the “${ctx.agent.title}” group for them.` : ''}` }
+    return { content: `Let go of the person's ${BROWSER}.${tabs.length ? ` Your ${tabs.length} tab${tabs.length === 1 ? ' stays' : 's stay'} open in the “${ctx.agent.title}” group for them.` : ''}` }
   },
 }
 

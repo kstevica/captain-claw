@@ -408,13 +408,18 @@ export const decideBrowser = (token: string, code: string, approve: boolean) =>
   call<{ ok: boolean; status: string }>('/browser/pair', { method: 'POST', body: JSON.stringify({ code, approve }) }, token)
 
 export const listBrowsers = (token: string) =>
-  call<{ browsers: VisitorBrowser[]; download: boolean; extension_version: string }>('/browsers', {}, token)
+  call<{ browsers: VisitorBrowser[]; download: boolean; extension_version: string;
+    firefox?: { version: string; build: boolean } }>('/browsers', {}, token)
 
 export const removeBrowser = (token: string, id: string) =>
   call<{ ok: boolean }>(`/browsers/${encodeURIComponent(id)}`, { method: 'DELETE' }, token)
 
 /** The extension, for "Load unpacked" (Flight Deck's own copy). */
 export const EXTENSION_ZIP = '/fd/clip/extension.zip'
+/** Captain for Firefox, signed by Mozilla: opened in Firefox, it offers to install it. */
+export const FIREFOX_XPI = '/fd/clip/extension.xpi'
+/** This page is open in Firefox: it offers Captain for Firefox instead. */
+export const IN_FIREFOX = typeof navigator !== 'undefined' && /\bFirefox\//.test(navigator.userAgent)
 
 /** A table of the visitor's as a file (every formula-like cell defused). */
 export const exportTable = (token: string, name: string, format: ExportFormat) =>

@@ -12,7 +12,9 @@
 // works with the one in use, picked from the menu at its top; agents on every
 // one of them can use the browser all the same (hands.js).
 
+import { BROWSER, EXTENSIONS_PAGE, FIREFOX, HAS_DEBUGGER, PRODUCT, SNAPSHOT_EXT } from './lib/browser.js'
 import { icon } from './lib/icons.js'
+import { snapshotHtml } from './lib/snapshot.js'
 import { renderMarkdown, escapeHtml as esc } from './lib/md.js'
 import { AuthError, api, browserLabel, deckOrigin, forgetDeck, loadDecks, normalizeDeckUrl, pageOf, publicCall, saveDeck, setVisitorLends, upload, useDeck, visitorLends } from './lib/api.js'
 import { SEARCH_ENGINES, loadSearchPick, loadSearchPrefs, saveSearchPick, saveSearchPrefs, servedEngines } from './lib/engines.js'
@@ -234,9 +236,9 @@ function viewAgentOwned() {
     <div class="card">
       <div class="label">Connected</div>
       <div><b>${esc(S.conn.agent_name || S.conn.agent)}</b>'s own browser</div>
-      <div class="dim">Flight Deck connected this browser for that agent's browser tool (${esc(hostOf(S.conn.url))}). It isn't a person's Chrome: sending pages from here is off.</div>
+      <div class="dim">Flight Deck connected this browser for that agent's browser tool (${esc(hostOf(S.conn.url))}). It isn't a person's own browser: sending pages from here is off.</div>
     </div>
-    <div class="foot">Captain for Chrome ${esc(VERSION)}</div>`
+    <div class="foot">${PRODUCT} ${esc(VERSION)}</div>`
 }
 
 // ── this extension's version against the one Flight Deck hands out ──
@@ -257,14 +259,16 @@ function viewVersion(always = false) {
   const ext = versionGap()
   if (!ext || (!always && S.verSkip === `${ext.state}:${ext.version}`)) return ''
   if (ext.state === 'ahead') {
-    return `<div class="notice ver"><div class="grow">This Captain for Chrome (${esc(VERSION)}) is newer than the one your Flight Deck has (${esc(ext.version)}). Some things may not work until Flight Deck is updated.</div>
+    return `<div class="notice ver"><div class="grow">This ${PRODUCT} (${esc(VERSION)}) is newer than the one your Flight Deck has (${esc(ext.version)}). Some things may not work until Flight Deck is updated.</div>
       ${always ? '' : '<button class="btn" data-act="ver-later" style="padding:3px 9px">OK</button>'}</div>`
   }
-  return `<div class="notice ver update">${icon('refresh')}<div class="grow"><b>Captain for Chrome ${esc(ext.version)} is ready</b> — this one is ${esc(VERSION)}.
-    <div class="dim" style="margin-top:3px">Download it, unzip it over the folder you loaded this from, then press Reload.</div>
+  // Firefox installs the signed .xpi it's given (it asks first), over this one.
+  return `<div class="notice ver update">${icon('refresh')}<div class="grow"><b>${PRODUCT} ${esc(ext.version)} is ready</b> — this one is ${esc(VERSION)}.
+    <div class="dim" style="margin-top:3px">${FIREFOX ? 'Press Update: Firefox asks whether to install it, over this one.'
+      : 'Download it, unzip it over the folder you loaded this from, then press Reload.'}</div>
     <div class="row" style="margin-top:7px;gap:6px;flex-wrap:wrap">
-      <button class="btn primary" data-act="ver-get" style="padding:3px 10px">Download</button>
-      <button class="btn" data-act="ver-reload" style="padding:3px 10px">Reload</button>
+      <button class="btn primary" data-act="ver-get" style="padding:3px 10px">${FIREFOX ? 'Update' : 'Download'}</button>
+      ${FIREFOX ? '' : '<button class="btn" data-act="ver-reload" style="padding:3px 10px">Reload</button>'}
       ${always ? '' : '<button class="link-btn" data-act="ver-later">Later</button>'}
     </div></div></div>`
 }
@@ -419,7 +423,7 @@ async function loadMe() {
   const conn = S.conn
   if (!conn) return
   try {
-    const me = await api(conn, `/fd/clip/me?v=${encodeURIComponent(VERSION)}`)
+    const me = await api(conn, `/fd/clip/me?v=${encodeURIComponent(VERSION)}${FIREFOX ? '&b=firefox' : ''}`)
     if (S.conn !== conn) return   // another deck was picked meanwhile
     S.me = me
     S.meAt = Date.now()
@@ -548,7 +552,7 @@ function deckState(url) {
   }
   if (st.state === 'search') return { tone: 'done', text: 'Runs agents\' searches and page reads' }
   if (st.state === 'connecting') return { tone: 'working', text: st.error || 'Connecting…' }
-  if (st.state === 'permission') return { tone: 'error', text: 'Needs a reload of Captain for Chrome' }
+  if (st.state === 'permission') return { tone: 'error', text: `Needs a reload of ${PRODUCT}` }
   if (st.state === 'denied') return { tone: 'error', text: 'It disconnected this browser' }
   return { tone: 'error', text: st.error || 'Not connected' }
 }
@@ -605,13 +609,27 @@ function scheduleScan(delay = 350) {
   scanTimer = setTimeout(() => { if (S.view === 'main' && !S.sending) scan() }, delay)
 }
 
+// Firefox keeps extensions off Mozilla's own sites (add-ons, accounts, support).
+const MOZ_ONLY = /^https:\/\/([a-z0-9-]+\.)*(addons\.mozilla\.org|accounts\.firefox\.com|support\.mozilla\.org|addons\.cdn\.mozilla\.net|accounts-static\.cdn\.mozilla\.net|content\.cdn\.mozilla\.net|install\.mozilla\.org|sync\.services\.mozilla\.com)(\/|$)/i
+
 function readable(url) {
+  if (FIREFOX && MOZ_ONLY.test(url || '')) return false
   return /^(https?|file):/i.test(url || '')
 }
 
 async function capture(tabId) {
   const [res] = await chrome.scripting.executeScript({ target: { tabId }, files: ['capture.js'] })
   return res?.result || null
+}
+
+// The whole page in one file: Chrome saves an .mhtml with its pictures; Firefox
+// has no pageCapture, so the page writes itself out as one .html with its
+// styles (null when it's bigger than `max` bytes).
+async function wholePage(tabId, max) {
+  if (!FIREFOX && chrome.pageCapture) return chrome.pageCapture.saveAsMHTML({ tabId })
+  const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: snapshotHtml, args: [max] })
+  const html = res?.result
+  return html ? new Blob([html], { type: 'text/html' }) : null
 }
 
 async function scan() {
@@ -631,7 +649,8 @@ async function scan() {
   }
   if (!tab || !readable(tab.url)) {
     S.scan = null
-    S.scanError = "Captain can't read this kind of page (browser pages, the Web Store, new tabs)."
+    S.scanError = FIREFOX ? "Captain can't read this kind of page (Firefox's own pages, Mozilla's add-on and account sites, new tabs)."
+      : "Captain can't read this kind of page (browser pages, the Web Store, new tabs)."
     render()
     return
   }
@@ -644,7 +663,8 @@ async function scan() {
   } catch (e) {
     const msg = String(e?.message || e)
     if (/^file:/i.test(tab.url)) {
-      S.scanError = 'To read files on this computer, turn on “Allow access to file URLs” for Captain in chrome://extensions.'
+      S.scanError = FIREFOX ? "Firefox doesn't let Captain read files on this computer."
+        : 'To read files on this computer, turn on “Allow access to file URLs” for Captain in chrome://extensions.'
     } else if (/\.pdf($|[?#])/i.test(tab.url)) {
       S.scan = pdfScan(tab)
     } else if (/permission|cannot access|host|not allowed/i.test(msg)) {
@@ -991,7 +1011,7 @@ function viewMain() {
       <div style="margin-top:6px">
         <label class="opt"><input type="checkbox" checked disabled><div>Page text<div class="sub">The page as Markdown, with its files and links listed</div></div></label>
         ${sel ? `<label class="opt"><input type="checkbox" data-inc="selection" ${S.include.selection ? 'checked' : ''}><div>Selected text<div class="sub">${esc(sel.text.slice(0, 80))}${sel.text.length > 80 ? '…' : ''}</div></div></label>` : ''}
-        ${isVisitor() ? '' : `<label class="opt"><input type="checkbox" data-inc="snapshot" ${S.include.snapshot ? 'checked' : ''}><div>Whole page<div class="sub">One .mhtml file with its pictures and styles — opens offline</div></div></label>`}
+        ${isVisitor() ? '' : `<label class="opt"><input type="checkbox" data-inc="snapshot" ${S.include.snapshot ? 'checked' : ''}><div>Whole page<div class="sub">${FIREFOX ? 'One .html file as the page looks now, with its styles — opens offline' : 'One .mhtml file with its pictures and styles — opens offline'}</div></div></label>`}
         <label class="opt"><input type="checkbox" data-inc="screenshot" ${S.include.screenshot ? 'checked' : ''}><div>Screenshot<div class="sub">What's on screen now — the agent sees it</div></div></label>
         ${scan?.tables?.length ? `<label class="opt"><input type="checkbox" data-inc="tables" ${S.include.tables ? 'checked' : ''}><div>Tables as CSV<div class="sub">${plural(scan.tables.length, 'table')}</div></div></label>` : ''}
         ${files.length ? `
@@ -1156,7 +1176,7 @@ function viewAnon() {
       </div>
     </div>
     ${body}
-    <div class="foot">Captain for Chrome ${esc(VERSION)}</div>`
+    <div class="foot">${PRODUCT} ${esc(VERSION)}</div>`
 }
 
 function selectedFiles() {
@@ -1193,7 +1213,7 @@ const isHandsStopped = (e) => S.handsStopped.includes(handsKey(e)) || S.handsSto
 function handsStatusFor(st) {
   const state = st?.state
   if (state === 'on' || state === 'search' || state === 'off') return ''
-  if (state === 'permission') return 'Reload Captain for Chrome in chrome://extensions to finish its update (it needs the debugger permission).'
+  if (state === 'permission') return `Reload ${PRODUCT} in ${EXTENSIONS_PAGE} to finish its update (it needs ${HAS_DEBUGGER || !FIREFOX ? 'the debugger permission' : 'Firefox 140 or newer'}).`
   if (state === 'denied') return st.error || 'Flight Deck refused this browser — connect it again.'
   if (state === 'connecting') return st.error || 'Connecting to Flight Deck…'
   if (state === 'error') return st.error || 'Not connected.'
@@ -1240,7 +1260,7 @@ function viewHands(only = '', title = '') {
         : working.length ? 'An agent is using this browser' : 'Agents can use this browser'}</b>
         ${status ? `<div class="dim">${esc(status)}</div>` : ''}</div>
         ${only ? '<button class="link-btn" data-act="visitor-hands-off">Turn off</button>' : ''}
-        ${Object.values(S.handsStatus || {}).some((st) => st?.state === 'permission') ? '<button class="btn" data-act="hands-extensions" style="padding:3px 9px">Open extensions</button>' : ''}</div>
+        ${!FIREFOX && Object.values(S.handsStatus || {}).some((st) => st?.state === 'permission') ? '<button class="btn" data-act="hands-extensions" style="padding:3px 9px">Open extensions</button>' : ''}</div>
       ${rows}${stoppedRows}${history}
     </div>`
 }
@@ -1265,9 +1285,14 @@ async function setHandsStopped(list) {
   render()
 }
 
+// What lending the browser needs: Chrome's debugger and tab groups; Firefox's tab groups (Firefox 139+).
+const handsReady = () => !!((HAS_DEBUGGER || FIREFOX) && chrome.tabGroups)
+const handsNotReady = () => (FIREFOX ? 'Your agents need Firefox 140 or newer to use this browser — update Firefox first.'
+  : `Reload ${PRODUCT} in ${EXTENSIONS_PAGE} first — this update needs it.`)
+
 async function turnHandsOn(want) {
-  if (want && !(chrome.debugger && chrome.tabGroups)) {
-    toast('Reload Captain for Chrome in chrome://extensions first — this update needs it.')
+  if (want && !handsReady()) {
+    toast(handsNotReady())
     render()
     return
   }
@@ -1286,8 +1311,8 @@ const visitorTitle = () => S.me?.visitor?.title || S.me?.agents?.[0]?.name || S.
 
 function visitorHandsWhat(title) {
   return `When a page won't open for ${esc(title)} — a bot check, a sign-in — it can open it here, signed in as you: in tabs of its own, ` +
-    "grouped under its name, while you watch. It can't see your other tabs, run scripts, or download or upload files, and you can stop it any time. " +
-    'Chrome shows that Captain is debugging the browser while it works.'
+    "grouped under its name, while you watch. It can't see your other tabs, run scripts, or download or upload files, and you can stop it any time." +
+    (HAS_DEBUGGER ? ' Chrome shows that Captain is debugging the browser while it works.' : '')
 }
 
 function viewVisitorHands() {
@@ -1308,8 +1333,8 @@ function viewVisitorHands() {
 
 async function turnVisitorHands(want) {
   if (!isVisitor()) return
-  if (want && !(chrome.debugger && chrome.tabGroups)) {
-    toast('Reload Captain for Chrome in chrome://extensions first — this update needs it.')
+  if (want && !handsReady()) {
+    toast(handsNotReady())
     render()
     return
   }
@@ -1323,7 +1348,7 @@ async function turnVisitorHands(want) {
 // ── the agents' web searches, run here (search.js) ──
 //
 // Flight Deck says which engine the person picked (/fd/clip/me → search); the
-// panel asks Chrome, once, to let Captain read that engine's result pages.
+// panel asks the browser, once, to let Captain read that engine's result pages.
 
 function searchPick() {
   const id = S.me && 'search' in S.me ? (S.me.search?.engine || '') : S.searchPickId
@@ -1339,7 +1364,7 @@ async function refreshSearch() {
 function searchWhat(eng) {
   return `Your agents' web searches open ${esc(eng.name)} in a background tab here — never in front of you — and the tab closes once the results are in. ` +
     `They show in this browser's history${eng.id === 'google' || eng.id === 'bing' ? `, and in your ${esc(eng.name)} activity if you're signed in` : ''}. ` +
-    "When Chrome is closed, Flight Deck's own search engine answers instead."
+    `When ${BROWSER} is closed, Flight Deck's own search engine answers instead.`
 }
 
 function viewSearchAsk() {
@@ -1348,7 +1373,7 @@ function viewSearchAsk() {
   return `
     <div class="card">
       <div class="row">${icon('globe', 'sm')}<div class="grow"><b>Run your agents' searches on ${esc(eng.name)} here?</b>
-        <div class="dim">${searchWhat(eng)} Chrome asks you once to let Captain read ${esc(eng.host)}.</div></div></div>
+        <div class="dim">${searchWhat(eng)} ${BROWSER} asks you once to let Captain read ${esc(eng.host)}.</div></div></div>
       <div class="row" style="margin-top:8px;gap:8px">
         <button class="btn primary" data-act="search-allow" data-engine="${esc(eng.id)}">Allow</button>
         <button class="btn" data-act="search-decline" data-engine="${esc(eng.id)}">Not in this browser</button>
@@ -1409,7 +1434,7 @@ async function refreshFetch() {
 
 const FETCH_WHAT = "Your agents' web_fetch opens pages here, signed in as you, in a background tab that closes once the page is read — " +
   'so sites that turn Flight Deck away (LinkedIn, Facebook, sign-in walls, bot checks) open for them. ' +
-  "Never Flight Deck itself or addresses on your own network. When Chrome is closed, they fetch as before."
+  `Never Flight Deck itself or addresses on your own network. When ${BROWSER} is closed, they fetch as before.`
 
 function viewFetchAsk() {
   const f = S.fetch
@@ -1417,7 +1442,7 @@ function viewFetchAsk() {
   return `
     <div class="card">
       <div class="row">${icon('globe', 'sm')}<div class="grow"><b>Let your agents read web pages here?</b>
-        <div class="dim">${esc(FETCH_WHAT)} It needs Captain to work on every site — Chrome asks you once.</div></div></div>
+        <div class="dim">${esc(FETCH_WHAT)} It needs Captain to work on every site — ${BROWSER} asks you once.</div></div></div>
       <div class="row" style="margin-top:8px;gap:8px">
         <button class="btn primary" data-act="fetch-allow">Allow</button>
         <button class="btn" data-act="fetch-decline">Not in this browser</button>
@@ -1607,7 +1632,7 @@ function pageMarkdown(cap, saved, unfetched, unticked, tablesSent) {
   if (m.published) fm.push(`published: ${yamlStr(m.published)}`)
   if (m.lang) fm.push(`language: ${m.lang}`)
   if (cap.structured_types?.length) fm.push(`types: ${yamlStr(cap.structured_types.join(', '))}`)
-  fm.push(`captured: ${new Date().toISOString()}`, `captured_with: Captain for Chrome ${VERSION}`, '---')
+  fm.push(`captured: ${new Date().toISOString()}`, `captured_with: ${PRODUCT} ${VERSION}`, '---')
   const out = [fm.join('\n'), '']
   // The page's own heading, when it opens with one, is the title.
   let body = cap.markdown || ''
@@ -1616,7 +1641,7 @@ function pageMarkdown(cap, saved, unfetched, unticked, tablesSent) {
   if (own) body = body.slice(own[0].length).replace(/^\n+/, '')
   if (m.description) out.push(`> ${m.description}`, '')
   if (cap.pdf) out.push('This page is a PDF document — it is in files/.', '')
-  out.push(body || '(No readable text on this page — look at screenshot.png or page.mhtml when they were sent.)')
+  out.push(body || '(No readable text on this page — look at screenshot.png or page.${SNAPSHOT_EXT} when they were sent.)')
   const fileLines = [
     ...saved.map((f) => `- [${f.label}](${f.url}) — saved as files/${f.name}`),
     ...unfetched.map((f) => `- [${f.name}](${f.url}) — not downloaded: ${f.why}`),
@@ -1688,9 +1713,10 @@ async function send(asked) {
       S.sending = { text: 'Saving the whole page…', progress: null }
       render()
       try {
-        mhtml = await chrome.pageCapture.saveAsMHTML({ tabId: tab.id })
+        mhtml = await wholePage(tab.id, Math.min(maxFile, budget))
         if (mhtml && mhtml.size > Math.min(maxFile, budget)) { mhtml = null; notes.push('the whole page was too big to send') }
         else if (mhtml) budget -= mhtml.size
+        else notes.push('the whole page was too big to send')
       } catch (e) {
         notes.push('the whole page could not be saved')
       }
@@ -1733,7 +1759,8 @@ async function send(asked) {
     if (cap.selection && S.include.selection) {
       form.append('selection', new Blob([`# Selected on ${m.title || tab.url}\n\n${cap.selection.markdown}\n`], { type: 'text/markdown' }), 'selection.md')
     }
-    if (mhtml) form.append('mhtml', mhtml, 'page.mhtml')
+    // Firefox's is page.html (it saves no .mhtml): a part of its own.
+    if (mhtml) form.append(FIREFOX ? 'snapshot' : 'mhtml', mhtml, `page.${SNAPSHOT_EXT}`)
     if (shot) form.append('screenshot', shot, 'screenshot.png')
     for (const f of saved) form.append('file', f.blob, f.name)
 
@@ -2710,7 +2737,7 @@ $askLayer.addEventListener('keydown', (ev) => {
 
 const PB_HUE = { travel: 205, local: 152, shopping: 330, accounts: 35, work: 250, research: 188, money: 140, home: 18, media: 280, regional: 0 }
 const PB_ICON = { travel: 'plane', local: 'pin', shopping: 'bag', accounts: 'receipt', work: 'briefcase', research: 'search', money: 'coins', home: 'home', media: 'film', regional: 'flag' }
-const PB_WHERE = { any: 'Any browser', prefer_chrome: 'Best in your Chrome', chrome: 'Your Chrome, signed in' }
+const PB_WHERE = { any: 'Any browser', prefer_chrome: `Best in your ${BROWSER}`, chrome: `Your ${BROWSER}, signed in` }
 const PB_FOR_KEEP_MS = 60 * 1000
 const PB_SEARCH_WAIT_MS = 180
 
@@ -2744,7 +2771,7 @@ function pbTile(p, cls = '') {
 function pbMeta(p) {
   const bits = [p.site ? esc(pbSiteName(p.site)) : 'a site you name']
   bits.push(p.kind === 'act' ? `<span class="pb-kind act">Fills it in</span>` : 'Looks it up')
-  if (p.where === 'chrome') bits.push('your Chrome')
+  if (p.where === 'chrome') bits.push(`your ${BROWSER}`)
   if (p.region && p.region.length === 2) bits.push(`${flagOf(p.region)} ${esc(p.region.toUpperCase())}`)
   return bits.join(' · ')
 }
@@ -3260,7 +3287,7 @@ function viewSettings() {
     </div>` : ''}
     ${isVisitor() ? '' : `<div class="card">
       <div class="label">Agents</div>
-      <label class="switch"><input type="checkbox" id="handsOn" ${S.hands.on ? 'checked' : ''}><div>Agents can use this browser<div class="dim">Your agents' browser tool works here, signed in as you — in tabs of their own, grouped under the agent's name. Chrome shows that Captain is debugging the browser while one works. Flight Deck's own pages stay off-limits.${S.decks.length > 1 ? ` Agents on each of your ${S.decks.length} Flight Decks can.` : ''}</div></div></label>
+      <label class="switch"><input type="checkbox" id="handsOn" ${S.hands.on ? 'checked' : ''}><div>Agents can use this browser<div class="dim">Your agents' browser tool works here, signed in as you — in tabs of their own, grouped under the agent's name.${HAS_DEBUGGER ? ' Chrome shows that Captain is debugging the browser while one works.' : ' Firefox lets extensions click and type only as page events, which most pages take.'} Flight Deck's own pages stay off-limits.${S.decks.length > 1 ? ` Agents on each of your ${S.decks.length} Flight Decks can.` : ''}</div></div></label>
       <label class="switch"><input type="checkbox" id="handsFront" ${S.hands.front ? 'checked' : ''} ${S.hands.on ? '' : 'disabled'}><div>Bring an agent's tab to the front while it works</div></label>
       ${S.hands.on && handsStatusText() ? `<div class="dim" style="margin-top:4px">${esc(handsStatusText())}</div>` : ''}
     </div>
@@ -3269,12 +3296,12 @@ function viewSettings() {
     <div class="card">
       <div class="label">Every time</div>
       <label class="switch"><input type="checkbox" id="prefAll" ${S.allSites ? 'checked' : ''}><div>Work on every site without asking<div class="dim">Reads pages and fetches their files anywhere; also lets screenshots work.</div></div></label>
-      ${isVisitor() ? '' : `<label class="switch"><input type="checkbox" id="prefSnapshot" ${S.prefs.snapshot ? 'checked' : ''}><div>Always send the whole page (.mhtml)</div></label>`}
+      ${isVisitor() ? '' : `<label class="switch"><input type="checkbox" id="prefSnapshot" ${S.prefs.snapshot ? 'checked' : ''}><div>Always send the whole page (.${SNAPSHOT_EXT})</div></label>`}
       <label class="switch"><input type="checkbox" id="prefShot" ${S.prefs.screenshot ? 'checked' : ''}><div>Always send a screenshot</div></label>
     </div>
     <button class="btn block" data-act="open-deck">${icon('external', 'sm')} ${isVisitor() ? 'Open the page' : 'Open Flight Deck'}</button>
     <button class="btn block danger" data-act="disconnect">${S.decks.length > 1 ? `Disconnect from ${esc(hostOf(S.conn?.url || ''))}` : 'Disconnect this browser'}</button>
-    <div class="foot">Captain for Chrome ${esc(VERSION)}${S.me?.extension?.version && S.me.extension.version !== VERSION ? ` · Flight Deck has ${esc(S.me.extension.version)}` : ''}</div>`
+    <div class="foot">${PRODUCT} ${esc(VERSION)}${S.me?.extension?.version && S.me.extension.version !== VERSION ? ` · Flight Deck has ${esc(S.me.extension.version)}` : ''}</div>`
 }
 
 // ── text size ──
@@ -3380,7 +3407,7 @@ $view.addEventListener('click', (ev) => {
   } else if (act === 'copy' && S.run?.result) {
     navigator.clipboard.writeText(S.run.result).then(() => toast('Copied'), () => toast("Couldn't copy"))
   } else if (act === 'open-deck' && S.conn) chrome.tabs.create({ url: isVisitor() ? S.conn.url : `${S.conn.url}/` })
-  else if (act === 'ver-get' && S.conn) chrome.tabs.create({ url: `${deckOrigin(S.conn.url)}/fd/clip/extension.zip` })
+  else if (act === 'ver-get' && S.conn) chrome.tabs.create({ url: `${deckOrigin(S.conn.url)}/fd/clip/${FIREFOX ? 'extension.xpi' : 'extension.zip'}` })
   else if (act === 'ver-reload') chrome.runtime.reload()
   else if (act === 'ver-later') {
     const ext = versionGap()
@@ -3395,7 +3422,7 @@ $view.addEventListener('click', (ev) => {
   else if (act === 'visitor-hands-on') turnVisitorHands(true)
   else if (act === 'visitor-hands-off') turnVisitorHands(false)
   else if (act === 'visitor-hands-later') { keep({ handsLater: true }); render() }
-  else if (act === 'hands-extensions') chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id })
+  else if (act === 'hands-extensions' && !FIREFOX) chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id })
   else if (act === 'search-allow') allowSearch(el.dataset.engine)
   else if (act === 'search-decline') stopSearch(el.dataset.engine)
   else if (act === 'fetch-allow') allowFetch()

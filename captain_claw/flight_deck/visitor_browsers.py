@@ -253,7 +253,7 @@ async def browsers(guest: dict, ref: str) -> list[dict]:
 # ── The extension's calls, as a visitor ─────────────────────────────────
 
 
-def me(visitor: Visitor, version: str = "") -> dict:
+def me(visitor: Visitor, version: str = "", browser: str = "") -> dict:
     view = pa.page_view(visitor.row, visitor.rec)
     agent = {"name": view["title"], "slug": visitor.rec.slug, "description": view.get("tagline") or "",
              "status": "running" if visitor.rec.running else "asleep", "kind": "visitor"}
@@ -264,7 +264,7 @@ def me(visitor: Visitor, version: str = "") -> dict:
         "agents": [agent],
         "folder": "",
         "limits": {"file_bytes": sw.MEMBER_UPLOAD_MAX_BYTES, "clip_bytes": MAX_CLIP_BYTES, "files": MAX_FILES},
-        "extension": bc.extension_note(version),
+        "extension": bc.extension_note(version, browser),
         "search": None,
         "fetch": {"mode": ""},
         # The page's agent may work in this browser when the visitor lets it

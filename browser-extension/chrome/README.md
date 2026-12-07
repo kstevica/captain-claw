@@ -8,7 +8,13 @@ carry on in Flight Deck.
 
 Works in Chrome, Edge, Brave and Arc (Chromium 116+).
 
-This is version **0.13.0**. New in 0.13: on a
+**Firefox:** the same extension runs in Firefox 140 or newer as **Captain for
+Firefox** — see [`../firefox/README.md`](../firefox/README.md) for how it's
+built, signed and installed, and what works differently there.
+
+This is version **0.14.0**. New in 0.14: Captain for Firefox, from this same
+code (one change for Chrome too: an agent's click on a link that opens a new
+tab, in a tab Captain works in without the debugger, opens that tab). 0.13: on a
 [public page](#on-an-agents-public-page)'s connection, the visitor can let
 that page's agent use this browser ("Let <agent> use this browser"), so it
 reads sites that block it, in tabs of its own while they watch. 0.12: a
