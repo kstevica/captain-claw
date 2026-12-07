@@ -491,36 +491,391 @@
   // ── without the debugger ──
   // Where Chrome keeps the debugger off the tab (another extension put a frame
   // of its own in the page), the worker runs these through chrome.scripting:
-  // a click and typing made of DOM events, scrolling by script.
+  // a click and typing made of DOM events, scrolling by script. Firefox has
+  // no debugger at all, so there every act is made so — clicks at a point,
+  // double and right clicks, hovering, dragging and keys too, each with what
+  // a browser would do for it (a field's Enter submits its form, Tab moves on).
 
-  /** Click *el* (a ref, or a selector, text or role): pointer and mouse events, then click(). */
-  function press({ ref = '', selector = '', text = '', role = '', nth = null } = {}) {
+  const isMod = (mods, bit) => !!(mods & bit)   // 1 alt, 2 ctrl, 4 meta, 8 shift
+
+  function mouseInit(x, y, { button = 0, buttons = 0, detail = 0, mods = 0 } = {}) {
+    return { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, screenX: x + (window.screenX || 0),
+      screenY: y + (window.screenY || 0), button, buttons, detail, altKey: isMod(mods, 1), ctrlKey: isMod(mods, 2),
+      metaKey: isMod(mods, 4), shiftKey: isMod(mods, 8) }
+  }
+
+  function pointerInit(init) {
+    return { ...init, pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1, pressure: init.buttons ? 0.5 : 0 }
+  }
+
+  /** The element at a point of the viewport (CSS px) — inside open shadow
+   * roots and this site's frames, where the pointer would land — and the
+   * point in that element's own document. */
+  function atPoint(x, y) {
+    let doc = document
+    let ox = 0
+    let oy = 0
+    let el = doc.elementFromPoint(x, y)
+    for (let depth = 0; el && depth < 8; depth++) {
+      if (el.shadowRoot && el.shadowRoot.elementFromPoint) {
+        const inner = el.shadowRoot.elementFromPoint(x - ox, y - oy)
+        if (inner && inner !== el) { el = inner; continue }
+      }
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let inside = null
+        try { inside = el.contentDocument } catch { inside = null }
+        if (inside) {
+          const r = el.getBoundingClientRect()
+          ox += r.left + (el.clientLeft || 0)
+          oy += r.top + (el.clientTop || 0)
+          const inner = inside.elementFromPoint(x - ox, y - oy)
+          if (inner) { el = inner; doc = inside; continue }
+        }
+      }
+      break
+    }
+    if (!el) throw new Error(`Nothing on the page is at (${Math.round(x)}, ${Math.round(y)}) — it's outside the page; take a screenshot again.`)
+    return { el, x: x - ox, y: y - oy }
+  }
+
+  /** What a person would say they clicked: the control around the element hit. */
+  function controlOf(el) {
+    for (let n = el, i = 0; n && i < 6; n = n.parentElement, i++) {
+      if (n === document.body) break
+      if (isInteractive(n, roleOf(n)) || n.tagName === 'A' || n.tagName === 'BUTTON' || n.tagName === 'LABEL') return n
+    }
+    return el
+  }
+
+  /** What an act points at: a point, or a ref / selector / text / role. */
+  function targetOf({ ref = '', selector = '', text = '', role = '', nth = null, at = null } = {}) {
+    if (at) {
+      const hit = atPoint(Number(at.x), Number(at.y))
+      const shown = controlOf(hit.el)
+      return { el: hit.el, x: hit.x, y: hit.y,
+        p: { x: Math.round(at.x), y: Math.round(at.y), what: describe(shown), ref: refOf(shown), covered: '', visible: true } }
+    }
     const { el, note } = ref ? { el: byRef(ref), note: '' } : findOne({ selector, text, role, nth })
-    if (el.disabled) throw new Error(`${describe(el)} is disabled.`)
     const p = pointAt(el)
-    const at = { bubbles: true, cancelable: true, composed: true, clientX: p.x, clientY: p.y, button: 0 }
-    const ptr = { ...at, pointerId: 1, pointerType: 'mouse', isPrimary: true }
-    el.dispatchEvent(new PointerEvent('pointerover', ptr))
-    el.dispatchEvent(new MouseEvent('mouseover', at))
-    el.dispatchEvent(new PointerEvent('pointerdown', { ...ptr, buttons: 1 }))
-    el.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }))
-    if (typeof el.focus === 'function') el.focus({ preventScroll: true })
-    el.dispatchEvent(new PointerEvent('pointerup', ptr))
-    el.dispatchEvent(new MouseEvent('mouseup', at))
-    el.click()
     if (note) p.note = note
+    return { el, x: p.x, y: p.y, p }
+  }
+
+  function focusFrom(el) {
+    for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
+      if (typeof n.focus === 'function' && (n.tabIndex >= 0 || n.isContentEditable)) { n.focus({ preventScroll: true }); return }
+    }
+  }
+
+  let hovered = null   // where the pointer was last (hover), to leave it first
+
+  function moveTo(el, x, y, init = {}) {
+    const at = mouseInit(x, y, init)
+    if (hovered && hovered !== el && hovered.isConnected) {
+      hovered.dispatchEvent(new PointerEvent('pointerout', pointerInit(at)))
+      hovered.dispatchEvent(new MouseEvent('mouseout', at))
+      for (let n = hovered; n && !n.contains(el); n = n.parentElement) {
+        n.dispatchEvent(new PointerEvent('pointerleave', { ...pointerInit(at), bubbles: false }))
+        n.dispatchEvent(new MouseEvent('mouseleave', { ...at, bubbles: false }))
+      }
+    }
+    if (hovered !== el) {
+      el.dispatchEvent(new PointerEvent('pointerover', pointerInit(at)))
+      el.dispatchEvent(new MouseEvent('mouseover', at))
+      const entered = []
+      for (let n = el; n && !(hovered && n.contains(hovered)); n = n.parentElement) entered.unshift(n)
+      for (const n of entered) {
+        n.dispatchEvent(new PointerEvent('pointerenter', { ...pointerInit(at), bubbles: false }))
+        n.dispatchEvent(new MouseEvent('mouseenter', { ...at, bubbles: false }))
+      }
+    }
+    el.dispatchEvent(new PointerEvent('pointermove', pointerInit(at)))
+    el.dispatchEvent(new MouseEvent('mousemove', at))
+    hovered = el
+  }
+
+  /** Click *el* (a ref, a selector, text, a role — or, Firefox, a point): pointer
+   * and mouse events, then the click. button 'right' opens the page's own menu
+   * (contextmenu), count 2 or 3 is a double or triple click, mods are keys held
+   * (bits: 1 alt, 2 ctrl, 4 meta, 8 shift). A link clicked with the keys that
+   * open it in a new tab (or the middle button), or a link that opens a new tab
+   * itself (target=_blank — a browser blocks that from a script as a pop-up),
+   * says so (open) instead of going there: the worker opens that tab. */
+  function press({ button = 'left', count = 1, mods = 0, mac = false, ...how } = {}) {
+    const { el, x, y, p } = targetOf(how)
+    const shown = how.at ? controlOf(el) : el
+    if (shown.disabled) throw new Error(`${describe(shown)} is disabled.`)
+    const b = button === 'right' ? 2 : button === 'middle' ? 1 : 0
+    const bits = b === 2 ? 2 : b === 1 ? 4 : 1
+    moveTo(el, x, y, { mods })
+    const link = el.closest ? el.closest('a[href]') : null
+    const target = link ? (link.getAttribute('target') || link.ownerDocument.querySelector('base[target]')?.getAttribute('target') || '') : ''
+    const newTab = !!link && (b === 1 || (b === 0 && (isMod(mods, mac ? 4 : 2) || isMod(mods, 8) || /^_blank$/i.test(target.trim()))))
+    for (let i = 1; i <= Math.max(1, Math.min(3, Number(count) || 1)); i++) {
+      const down = mouseInit(x, y, { button: b, buttons: bits, detail: i, mods })
+      el.dispatchEvent(new PointerEvent('pointerdown', pointerInit(down)))
+      const go = el.dispatchEvent(new MouseEvent('mousedown', down))
+      if (go && i === 1 && b === 0) focusFrom(el)
+      const up = mouseInit(x, y, { button: b, buttons: 0, detail: i, mods })
+      el.dispatchEvent(new PointerEvent('pointerup', pointerInit(up)))
+      el.dispatchEvent(new MouseEvent('mouseup', up))
+      if (newTab && i === 1) {
+        // The page's own handlers see the click; the link isn't followed here
+        // (a listener after theirs cancels it) — unless they cancelled it, the
+        // worker opens it in a new tab.
+        const click = new MouseEvent(b === 0 ? 'click' : 'auxclick', up)
+        let pageTook = false
+        const hold = (e) => { pageTook = e.defaultPrevented; e.preventDefault() }
+        window.addEventListener(click.type, hold)
+        try { el.dispatchEvent(click) } finally { window.removeEventListener(click.type, hold) }
+        if (!pageTook) p.open = link.href
+      } else if (b === 0 && i === 1 && !mods) el.click()
+      else if (b === 0) el.dispatchEvent(new MouseEvent('click', up))
+      if (b === 0 && i === 2) el.dispatchEvent(new MouseEvent('dblclick', up))
+    }
+    if (b === 2) el.dispatchEvent(new MouseEvent('contextmenu', mouseInit(x, y, { button: 2, buttons: 0, detail: 1, mods })))
+    // A double or triple click selects the word or the line, as it does for a person.
+    if (b === 0 && count >= 2) selectAround(el, count >= 3)
     return p
   }
 
-  /** Type *value* into a field (a ref, a selector, or the one that has the keyboard) as text input. */
-  function typeIn({ ref = '', selector = '', nth = null, value = '', append = false } = {}) {
+  function selectAround(el, whole) {
+    try {
+      if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') { if (whole) el.select(); return }
+      const sel = el.ownerDocument.getSelection()
+      if (!sel) return
+      const range = el.ownerDocument.createRange()
+      range.selectNodeContents(whole ? (el.closest('p, li, td, th, h1, h2, h3, h4, h5, h6, div') || el) : el)
+      sel.removeAllRanges()
+      sel.addRange(range)
+    } catch { /* nothing to select */ }
+  }
+
+  /** The pointer on *el* (a point, or a ref…): the events a page reacts to. */
+  function hover(how = {}) {
+    const { el, x, y, p } = targetOf(how)
+    moveTo(el, x, y)
+    return p
+  }
+
+  /** From a point to a point (or a ref…): the pointer pressed along the way,
+   * and an HTML drag-and-drop where what's under the start can be dragged. */
+  function drag({ from, ...to } = {}) {
+    const src = atPoint(Number(from.x), Number(from.y))
+    const end = targetOf(to)
+    const dst = to.at ? end : { ...atPoint(end.x, end.y), p: end.p }
+    moveTo(src.el, src.x, src.y)
+    const start = mouseInit(src.x, src.y, { buttons: 1, detail: 1 })
+    src.el.dispatchEvent(new PointerEvent('pointerdown', pointerInit(start)))
+    src.el.dispatchEvent(new MouseEvent('mousedown', start))
+    const steps = 10
+    for (let i = 1; i <= steps; i++) {
+      const x = src.x + ((dst.x - src.x) * i) / steps
+      const y = src.y + ((dst.y - src.y) * i) / steps
+      const under = document.elementFromPoint(x, y) || src.el
+      const move = mouseInit(x, y, { buttons: 1 })
+      under.dispatchEvent(new PointerEvent('pointermove', pointerInit(move)))
+      under.dispatchEvent(new MouseEvent('mousemove', move))
+    }
+    let note = ''
+    const source = src.el.closest ? src.el.closest('[draggable="true"]') : null
+    if (source) {
+      const dt = new DataTransfer()
+      const at = (x, y) => ({ ...mouseInit(x, y, { buttons: 1 }), dataTransfer: dt })
+      if (source.dispatchEvent(new DragEvent('dragstart', at(src.x, src.y)))) {
+        source.dispatchEvent(new DragEvent('drag', at(dst.x, dst.y)))
+        dst.el.dispatchEvent(new DragEvent('dragenter', at(dst.x, dst.y)))
+        const over = dst.el.dispatchEvent(new DragEvent('dragover', at(dst.x, dst.y)))
+        // A drop target says so by cancelling dragover.
+        if (!over) dst.el.dispatchEvent(new DragEvent('drop', at(dst.x, dst.y)))
+        source.dispatchEvent(new DragEvent('dragend', at(dst.x, dst.y)))
+        note = over ? "What's under the end didn't take the drop (it isn't a drop target)." : ''
+      }
+    }
+    const done = mouseInit(dst.x, dst.y, { detail: 1 })
+    dst.el.dispatchEvent(new PointerEvent('pointerup', pointerInit(done)))
+    dst.el.dispatchEvent(new MouseEvent('mouseup', done))
+    hovered = dst.el
+    return { what: dst.p.what, ref: dst.p.ref, note }
+  }
+
+  function deepActive() {
+    let el = document.activeElement
+    for (;;) {
+      if (el && el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue }
+      if (el && (el.tagName === 'IFRAME' || el.tagName === 'FRAME')) {
+        let inner = null
+        try { inner = el.contentDocument && el.contentDocument.activeElement } catch { inner = null }
+        if (inner && inner !== el.contentDocument.body) { el = inner; continue }
+      }
+      return el && el !== document.documentElement ? el : document.body
+    }
+  }
+
+  function editable(el) {
+    if (!el) return false
+    if (el.isContentEditable) return true
+    if (el.tagName === 'TEXTAREA') return !el.readOnly && !el.disabled
+    if (el.tagName === 'INPUT') return !el.readOnly && !el.disabled && TYPED_KINDS.has((el.type || '').toLowerCase())
+    return false
+  }
+
+  /** *text* into the field that has the keyboard: as an editing command (pages see input), else as a page would set it. */
+  function insertText(el, text) {
+    const doc = el.ownerDocument
+    const before = el.isContentEditable ? el.innerText : el.value
+    let done = false
+    try { done = doc.execCommand('insertText', false, text) } catch { done = false }
+    const now = el.isContentEditable ? el.innerText : el.value
+    if ((!done || now === before) && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
+      const start = el.selectionStart ?? el.value.length
+      const end = el.selectionEnd ?? el.value.length
+      const proto = el.tagName === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
+      let value = el.value
+      try { value = el.value.slice(0, start) + text + el.value.slice(end) } catch { value = el.value + text }
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value)
+      try { el.setSelectionRange(start + text.length, start + text.length) } catch { /* no caret */ }
+      fire(el, 'input', text)
+      return false
+    }
+    return true
+  }
+
+  function keyInit(key, code, keyCode, mods) {
+    return { key, code, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true,
+      altKey: isMod(mods, 1), ctrlKey: isMod(mods, 2), metaKey: isMod(mods, 4), shiftKey: isMod(mods, 8) }
+  }
+
+  function codeOf(ch) {
+    if (/^[a-z]$/i.test(ch)) return [`Key${ch.toUpperCase()}`, ch.toUpperCase().charCodeAt(0)]
+    if (/^[0-9]$/.test(ch)) return [`Digit${ch}`, ch.charCodeAt(0)]
+    if (ch === ' ') return ['Space', 32]
+    return ['', 0]
+  }
+
+  function focusables() {
+    const all = Array.from(document.querySelectorAll('a[href], area[href], button, input:not([type="hidden"]), select, textarea, iframe, [tabindex], [contenteditable=""], [contenteditable="true"]'))
+      .filter((el) => !el.disabled && el.tabIndex >= 0 && shown(el))
+    const first = all.filter((el) => el.tabIndex > 0).sort((a, b) => a.tabIndex - b.tabIndex)
+    return [...first, ...all.filter((el) => el.tabIndex === 0)]
+  }
+
+  /** What a key does when the page lets it (keydown not cancelled). */
+  function keyDoes(el, { key, text, mods, mac }) {
+    const doc = el.ownerDocument
+    const cmd = isMod(mods, mac ? 4 : 2)
+    const field = editable(el)
+    if (cmd && !isMod(mods, 1)) {
+      const k = key.toLowerCase()
+      if (k === 'a') {
+        if (field) { if (el.select) el.select(); else doc.execCommand('selectAll') } else doc.getSelection()?.selectAllChildren(doc.body)
+      } else if (k === 'c' || k === 'x') {
+        try { doc.execCommand(k === 'c' ? 'copy' : 'cut') } catch { /* needs the person's gesture */ }
+      } else if (k === 'v') {
+        return "Pasting needs the clipboard, which page events can't reach — type the text instead."
+      } else if (k === 'z') {
+        doc.execCommand(isMod(mods, 8) ? 'redo' : 'undo')
+      } else if (k === 'y' && !mac) {
+        doc.execCommand('redo')
+      }
+      return ''
+    }
+    if (text && !isMod(mods, 2) && !isMod(mods, 4)) {
+      el.dispatchEvent(new KeyboardEvent('keypress', { ...keyInit(key, '', text.charCodeAt(0), mods), charCode: text.charCodeAt(0) }))
+      if (field) insertText(el, text === '\r' ? '\n' : text)
+      else if (text === ' ') {
+        if (/^(BUTTON|SUMMARY)$/.test(el.tagName) || (el.tagName === 'INPUT' && /^(checkbox|radio|button|submit|reset)$/.test(el.type)) ||
+            ['button', 'checkbox', 'radio', 'switch', 'menuitem', 'tab', 'option'].includes(roleOf(el))) el.click()
+        else window.scrollBy({ top: (isMod(mods, 8) ? -1 : 1) * innerHeight * 0.875, behavior: 'instant' })
+      } else if (text === '\r') {
+        return keyDoes(el, { key: 'Enter', text: '', mods, mac })
+      }
+      return ''
+    }
+    const sel = doc.getSelection()
+    const caret = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && typeof el.selectionStart === 'number'
+    switch (key) {
+      case 'Enter': {
+        if (field && (el.tagName === 'TEXTAREA' || el.isContentEditable)) { insertText(el, '\n'); return '' }
+        if (el.tagName === 'INPUT' && el.form) {
+          // Enter in a form's field submits it, as with the form's own button.
+          const button = el.form.querySelector('button:not([type]), button[type="submit"], input[type="submit"], input[type="image"]')
+          if (button && !button.disabled) button.click()
+          else if (el.form.requestSubmit) el.form.requestSubmit()
+          return ''
+        }
+        if (/^(A|BUTTON|SUMMARY)$/.test(el.tagName) || ['button', 'link', 'menuitem', 'tab', 'option', 'treeitem'].includes(roleOf(el))) el.click()
+        return ''
+      }
+      case 'Tab': {
+        const list = focusables()
+        if (!list.length) return ''
+        const i = list.indexOf(el)
+        const next = list[(i < 0 ? (isMod(mods, 8) ? list.length - 1 : 0) : i + (isMod(mods, 8) ? -1 : 1) + list.length) % list.length]
+        next.focus()
+        return ''
+      }
+      case 'Backspace':
+      case 'Delete':
+        if (field) doc.execCommand(key === 'Backspace' ? 'delete' : 'forwardDelete')
+        return ''
+      case 'ArrowLeft':
+      case 'ArrowRight':
+      case 'ArrowUp':
+      case 'ArrowDown': {
+        const back = key === 'ArrowLeft' || key === 'ArrowUp'
+        if (el.tagName === 'SELECT') {
+          const i = Math.min(Math.max(el.selectedIndex + (back ? -1 : 1), 0), el.options.length - 1)
+          if (i !== el.selectedIndex) { el.selectedIndex = i; fire(el, 'input'); fire(el, 'change') }
+          return ''
+        }
+        if (caret && (key === 'ArrowLeft' || key === 'ArrowRight' || el.tagName === 'INPUT')) {
+          const at = back ? (key === 'ArrowUp' ? 0 : Math.max(0, el.selectionStart - 1)) : (key === 'ArrowDown' ? el.value.length : Math.min(el.value.length, el.selectionEnd + 1))
+          try { el.setSelectionRange(isMod(mods, 8) ? Math.min(at, el.selectionStart) : at, isMod(mods, 8) ? Math.max(at, el.selectionEnd) : at) } catch { /* no caret */ }
+          return ''
+        }
+        if (field && sel && sel.modify) {
+          sel.modify(isMod(mods, 8) ? 'extend' : 'move', back ? 'backward' : 'forward', key === 'ArrowUp' || key === 'ArrowDown' ? 'line' : isMod(mods, 1) ? 'word' : 'character')
+          return ''
+        }
+        if (key === 'ArrowUp' || key === 'ArrowDown') window.scrollBy({ top: back ? -40 : 40, behavior: 'instant' })
+        else window.scrollBy({ left: back ? -40 : 40, behavior: 'instant' })
+        return ''
+      }
+      case 'Home':
+      case 'End':
+        if (caret) { const at = key === 'Home' ? 0 : el.value.length; try { el.setSelectionRange(at, at) } catch { /* no caret */ } return '' }
+        if (!field) window.scrollTo({ top: key === 'Home' ? 0 : document.documentElement.scrollHeight, behavior: 'instant' })
+        return ''
+      case 'PageUp':
+      case 'PageDown':
+        if (!field) window.scrollBy({ top: (key === 'PageUp' ? -1 : 1) * innerHeight * 0.875, behavior: 'instant' })
+        return ''
+      default:
+        return ''
+    }
+  }
+
+  /** One key (or combination) on what has the keyboard: keydown, what it does, keyup. */
+  function key({ key: name = '', code = '', keyCode = 0, text = '', mods = 0, mac = false } = {}) {
+    const el = deepActive()
+    const init = keyInit(name, code, keyCode, mods)
+    const go = el.dispatchEvent(new KeyboardEvent('keydown', init))
+    const note = go ? keyDoes(el, { key: name, text, mods, mac }) : ''
+    deepActive().dispatchEvent(new KeyboardEvent('keyup', init))
+    return { what: describe(el), note }
+  }
+
+  /** Type *value* into a field (a ref, a selector, or the one that has the
+   * keyboard) as text input — with *keys*, each character with its key's
+   * events (keydown, keypress, keyup), as typing does. */
+  function typeIn({ ref = '', selector = '', nth = null, value = '', append = false, keys = false } = {}) {
     let el
     let note = ''
     if (ref) el = byRef(ref)
     else if (selector) ({ el, note } = findOne({ selector, nth }))
     else {
-      el = document.activeElement
-      while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement
+      el = deepActive()
       if (!el || el === document.body || el === document.documentElement) {
         throw new Error('Nothing on the page has the keyboard — say where to type: a ref (from read_page or find).')
       }
@@ -544,6 +899,22 @@
       selectField({ ref: refOf(el) })
     }
     const text = String(value ?? '')
+    if (keys && text && text.length <= 300) {
+      // As typed: each character's keydown, keypress, the character, keyup.
+      for (const ch of text) {
+        // A line break goes in as text, never as an Enter (that could send or submit).
+        if (ch === '\n') { insertText(el, ch); continue }
+        const [code, keyCode] = codeOf(ch)
+        const init = keyInit(ch, code, keyCode, /[A-Z]/.test(ch) ? 8 : 0)
+        const go = el.dispatchEvent(new KeyboardEvent('keydown', init))
+        if (go) {
+          el.dispatchEvent(new KeyboardEvent('keypress', { ...init, charCode: ch.charCodeAt(0) }))
+          insertText(el, ch)
+        }
+        el.dispatchEvent(new KeyboardEvent('keyup', init))
+      }
+      return { field: fieldInfo(el), what: describe(el), ref: refOf(el), note }
+    }
     const before = el.isContentEditable ? el.innerText : el.value
     const done = text ? doc.execCommand('insertText', false, text) : doc.execCommand('delete')
     const now = el.isContentEditable ? el.innerText : el.value
@@ -557,17 +928,25 @@
     return { field: fieldInfo(el), what: describe(el), ref: refOf(el), note }
   }
 
-  /** Scroll what's under *ref* (its nearest scrolling box) or the page by dx, dy. */
-  function wheel({ ref = '', dx = 0, dy = 0 } = {}) {
+  /** Scroll what's under *ref* — or under a point (Firefox; the wheel's event
+   * goes there first, and a page that handles it itself keeps it) — or the
+   * page, by dx, dy. */
+  function wheel({ ref = '', at = null, dx = 0, dy = 0 } = {}) {
+    let start = ref ? byRef(ref) : null
+    if (at) {
+      const hit = atPoint(Number(at.x), Number(at.y))
+      start = hit.el
+      const go = start.dispatchEvent(new WheelEvent('wheel', { ...mouseInit(hit.x, hit.y), deltaX: dx, deltaY: dy, deltaMode: 0 }))
+      if (!go) return { ...info(), handled: true }
+    }
     let box = null
-    for (let n = ref ? byRef(ref) : null; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+    for (let n = start; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
       const st = styleOf(n)
       if (st && /(auto|scroll|overlay)/.test(st.overflowY + st.overflowX) && (n.scrollHeight > n.clientHeight || n.scrollWidth > n.clientWidth)) { box = n; break }
     }
     ;(box || window).scrollBy({ left: dx, top: dy, behavior: 'instant' })
     return info()
   }
-
   function scrollTo({ ref } = {}) {
     const el = byRef(ref)
     el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
@@ -767,5 +1146,5 @@
   }
 
   globalThis.__captainHands = { tree, find, point, pointBy, scrollTo, formInput, upload, info,
-    fieldKind, selectField, field, focused, problems, press, typeIn, wheel }
+    fieldKind, selectField, field, focused, problems, press, typeIn, wheel, hover, drag, key }
 })()

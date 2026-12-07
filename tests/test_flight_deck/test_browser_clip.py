@@ -17,7 +17,9 @@ Pinned here:
 from __future__ import annotations
 
 import asyncio
+import io
 import json
+import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -285,12 +287,12 @@ async def deck(tmp_path: Path, monkeypatch):
         set_auth_db(prev)
 
 
-async def _pair(c, jwt) -> str:
-    start = (await c.post("/fd/clip/pair", json={"browser": "Chrome on macOS"})).json()
+async def _pair(c, jwt, browser: str = "Chrome on macOS") -> str:
+    start = (await c.post("/fd/clip/pair", json={"browser": browser})).json()
     assert start["approve_path"] == f"/connect-browser#{start['code']}"
     assert (await c.get(f"/fd/clip/pair/{start['pair_id']}")).json() == {"status": "pending"}
     info = (await c.get(f"/fd/browsers/pair?code={start['code'].lower()}", headers=jwt)).json()
-    assert info["browser"] == "Chrome on macOS" and info["same_network"] is True
+    assert info["browser"] == browser and info["same_network"] is True
     assert (await c.post("/fd/browsers/pair", json={"code": start["code"]}, headers=jwt)).json()["status"] == "approved"
     got = (await c.get(f"/fd/clip/pair/{start['pair_id']}")).json()
     assert got["status"] == "approved" and got["token"].startswith("cc_pat_") and got["user"]["name"] == "Alice"
@@ -522,7 +524,7 @@ def test_versions_are_compared_as_numbers():
 async def test_the_deck_keeps_each_browsers_version_and_says_when_its_own_is_newer(deck, monkeypatch, tmp_path):
     c, jwt = deck["client"], deck["jwt"]
     pat = {"Authorization": f"Bearer {await _pair(c, jwt)}"}
-    monkeypatch.setattr(bc, "extension_version", lambda: "0.6.0")
+    monkeypatch.setattr(bc, "extension_version", lambda browser="": "0.6.0")
     # An extension from before this, or one that doesn't say: nothing to compare.
     assert (await c.get("/fd/clip/me", headers=pat)).json()["extension"] == {"version": "0.6.0", "yours": "", "state": ""}
     row = (await c.get("/fd/browsers", headers=jwt)).json()
@@ -546,7 +548,7 @@ async def test_the_deck_keeps_each_browsers_version_and_says_when_its_own_is_new
     assert (await c.get("/fd/browsers", headers=jwt)).json()["browsers"][0]["version"] == "0.7.0"
 
     # A deck with no copy of the extension says nothing.
-    monkeypatch.setattr(bc, "extension_version", lambda: "")
+    monkeypatch.setattr(bc, "extension_version", lambda browser="": "")
     assert (await c.get("/fd/clip/me?v=0.5.0", headers=pat)).json()["extension"]["state"] == ""
     # A browser that goes takes its version with it.
     await c.post("/fd/clip/disconnect", headers=pat)
@@ -569,6 +571,90 @@ async def test_the_extension_zip_downloads(deck):
     names = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
     assert "captain-for-chrome/manifest.json" in names and "captain-for-chrome/sidepanel.js" in names
     assert {f"captain-for-chrome/lib/{m}.js" for m in ("api", "icons", "md")} <= set(names)
+
+
+# ── Captain for Firefox: the signed build, and the version Firefox is told ──
+
+
+def _signed_firefox(tmp_path: Path, monkeypatch, version: str = "") -> Path:
+    from captain_claw.flight_deck import browser_firefox as bf
+
+    ff = tmp_path / "ff-signed"
+    (ff / "signed").mkdir(parents=True, exist_ok=True)
+    if version:
+        (ff / "signed" / f"captain-for-firefox-{version}.xpi").write_bytes(b"PK signed " + version.encode())
+    monkeypatch.setattr(bf, "signed_xpi", lambda: (
+        (ff / "signed" / f"captain-for-firefox-{version}.xpi", version) if version else None))
+    return ff
+
+
+@pytest.mark.asyncio
+async def test_firefox_gets_the_signed_build_or_a_word_on_why_not(deck, tmp_path, monkeypatch):
+    c = deck["client"]
+    _signed_firefox(tmp_path, monkeypatch)
+    r = await c.get("/fd/clip/extension.xpi")
+    assert r.status_code == 404 and "firefox-extension.sh sign" in r.json()["detail"]
+    _signed_firefox(tmp_path, monkeypatch, "0.14.0")
+    r = await c.get("/fd/clip/extension.xpi")
+    assert r.status_code == 200 and r.content == b"PK signed 0.14.0"
+    assert r.headers["content-type"] == "application/x-xpinstall"
+    assert "captain-for-firefox-0.14.0.xpi" in r.headers["content-disposition"]
+
+
+@pytest.mark.asyncio
+async def test_the_unsigned_firefox_build_downloads_as_an_add_on(deck):
+    from captain_claw.flight_deck import browser_firefox as bf
+
+    r = await deck["client"].get("/fd/clip/extension-firefox.zip")
+    assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
+    assert f"captain-for-firefox-{bf.version()}-unsigned.zip" in r.headers["content-disposition"]
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    manifest = json.loads(z.read("manifest.json"))
+    assert manifest["browser_specific_settings"]["gecko"]["id"] and manifest["version"] == bc.extension_version()
+    assert {"sidepanel.html", "background.js", "lib/browser.js"} <= set(z.namelist())
+
+
+@pytest.mark.asyncio
+async def test_firefox_is_measured_against_the_signed_build_not_the_source(deck, tmp_path, monkeypatch):
+    c, jwt = deck["client"], deck["jwt"]
+    chrome = bc.extension_version()
+    ff = {"Authorization": f"Bearer {await _pair(c, jwt, 'Firefox on Linux')}"}
+    # No signed build: Firefox is told nothing to update to (never an endless notice).
+    _signed_firefox(tmp_path, monkeypatch)
+    me = (await c.get("/fd/clip/me?v=0.1.0&b=firefox", headers=ff)).json()["extension"]
+    assert me == {"version": "", "yours": "0.1.0", "state": ""}
+    row = (await c.get("/fd/browsers", headers=jwt)).json()
+    assert row["firefox"] == {"version": "", "build": True}
+    assert row["browsers"][0]["name"] == "Firefox on Linux" and row["browsers"][0]["version_state"] == ""
+
+    _signed_firefox(tmp_path, monkeypatch, "0.13.5")
+    me = (await c.get("/fd/clip/me?v=0.1.0&b=firefox", headers=ff)).json()["extension"]
+    assert me == {"version": "0.13.5", "yours": "0.1.0", "state": "update"}
+    row = (await c.get("/fd/browsers", headers=jwt)).json()
+    assert row["firefox"]["version"] == "0.13.5" and row["extension_version"] == chrome
+    assert row["browsers"][0]["version_state"] == "update"
+    assert (await c.get("/fd/clip/me?v=0.13.5&b=firefox", headers=ff)).json()["extension"]["state"] == "same"
+    assert (await c.get("/fd/browsers", headers=jwt)).json()["browsers"][0]["version_state"] == "same"
+    # Chrome still goes by the deck's own copy.
+    cr = {"Authorization": f"Bearer {await _pair(c, jwt)}"}
+    assert (await c.get(f"/fd/clip/me?v={chrome}", headers=cr)).json()["extension"] == {
+        "version": chrome, "yours": chrome, "state": "same"}
+
+
+@pytest.mark.asyncio
+async def test_firefoxs_whole_page_lands_as_page_html(deck):
+    c = deck["client"]
+    pat = {"Authorization": f"Bearer {await _pair(c, deck['jwt'], 'Firefox on macOS')}"}
+    meta = {"agent": "scout", "action": "save", "browser": "Firefox on macOS",
+            "page": {"url": "https://acme.vc/raise", "title": "Acme raises seed"}}
+    res = await c.post("/fd/clip/send", headers=pat, files=_form(
+        meta, page=[("page.md", b"# Acme\n")], snapshot=[("page.html", b"<!doctype html><p>Acme</p>")]))
+    assert res.status_code == 200, res.text
+    root = deck["clips"] / res.json()["folder"]
+    assert (root / "page.html").read_bytes() == b"<!doctype html><p>Acme</p>" and not (root / "page.mhtml").exists()
+    await _until_done(c, pat, res.json()["clip_id"])
+    frame = deck["agent"].frames[0]
+    assert any("page.html (the whole page as it looked" in n for n in frame["attachment_notes"])
 
 
 # ── "Read it as": the agent's own lenses ─────────────────────────────

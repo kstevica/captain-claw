@@ -6,6 +6,12 @@
 // works on that page without the debugger (chrome.scripting, chrome.tabs);
 // these are the words for it. Nothing here touches chrome.*, so it's tested
 // outside Chrome too (tests/test_flight_deck/test_browser_hands.py).
+//
+// Firefox has no debugger to keep off: there the only thing in the way is a
+// site Captain may not work on yet, or a page Firefox keeps every extension
+// out of (about: pages, addons.mozilla.org).
+
+import { FIREFOX } from './browser.js'
 
 /** Chrome refused the debugger: the tab holds another extension's frame. */
 export const OTHER_EXTENSION = /Cannot access a chrome-extension:\/\/ URL of (a )?different extension/i
@@ -39,8 +45,18 @@ export function needsDebugger(what, page = {}) {
     `For ${what}, ${pauseHint(page.ext)}.`
 }
 
+/** Firefox: Captain may not work on this site yet, or no extension may (its own pages). */
+export const FIREFOX_NO_SCRIPTING = "Captain can't read or use this page in Firefox: either it may not work on every site yet — ask the " +
+  "person to turn on “Work on every site” in Captain's settings (the sidebar) — or it's a page Firefox keeps all extensions out of " +
+  '(about: pages, addons.mozilla.org). Navigating it to another address still works.'
+
+/** Firefox: the javascript act (Mozilla's add-on rules allow no code the add-on didn't ship with). */
+export const FIREFOX_NO_JS = "Captain for Firefox doesn't run scripts an agent writes (Mozilla's add-on rules allow only the code it " +
+  'shipped with). read_page, find, page_text and form_input read the page; click, type and press_key use it.'
+
 /** Not even chrome.scripting may run there: Captain may not "Work on every site". */
 export function noScripting(page = {}) {
+  if (FIREFOX) return FIREFOX_NO_SCRIPTING
   return `${why(page.ext)}. Without the debugger Captain can still navigate this tab and save_page, but reading and using the page ` +
     "also needs Captain to “Work on every site” — ask the person to turn that on in Captain's settings, or " +
     `${pauseHint(page.ext)}.`
@@ -56,6 +72,9 @@ export function plainNote(page = {}) {
 export function cleanError(e) {
   let s = String(e?.message || e || 'Something went wrong.')
   s = s.replace(/^(Uncaught )?(Error|TypeError): /, '').split('\n    at ')[0]
+  if (FIREFOX && /Missing host permission|Cannot access (contents of|a page)|Permission denied to access|matches? (the )?(host|pattern)/i.test(s)) {
+    return FIREFOX_NO_SCRIPTING
+  }
   if (OTHER_EXTENSION.test(s)) {
     return `${why()} (this isn't a chrome:// page). Try again: reading, navigating, filling fields and clicks by ref ` +
       `work there without the debugger. For the rest, ${pauseHint()}.`

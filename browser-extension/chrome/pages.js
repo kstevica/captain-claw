@@ -21,6 +21,7 @@
 // addresses on a private network or this computer, or anything but http(s).
 
 import { loadDecks } from './lib/api.js'
+import { BROWSER } from './lib/browser.js'
 import { handOver, passesByItself, robotCheck, siteOf } from './lib/robot-check.js'
 import { scrollThrough, settleInPage } from './lib/settle.js'
 import { inBackgroundTab } from './search.js'
@@ -108,10 +109,10 @@ export async function runFetch(msg, isCancelled, tell = () => {}, deck = '') {
 }
 
 const OUTCOME_WORDS = {
-  timeout: "the person didn't answer it in time — the tab is left open in their Chrome",
+  timeout: `the person didn't answer it in time — the tab is left open in their ${BROWSER}`,
   closed: 'the person closed that tab',
   declined: "the person closed this site's check a moment ago",
-  cancelled: 'the agent stopped waiting — the tab is left open in their Chrome',
+  cancelled: `the agent stopped waiting — the tab is left open in their ${BROWSER}`,
 }
 
 async function settleAndRead(tabId, msg, isCancelled, tell) {

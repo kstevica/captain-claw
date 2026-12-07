@@ -74,8 +74,8 @@ function BrowserRow({ b, onGone }: { b: api.VisitorBrowser; onGone: () => void }
 export function BrowserSection() {
   const title = useStore((s) => s.page?.title || 'the agent')
   // The owner's preview shows the steps; it never asks Flight Deck.
-  const [state, setState] = useState<{ browsers: api.VisitorBrowser[]; download: boolean } | null>(
-    () => (api.PREVIEW ? { browsers: [], download: true } : null))
+  const [state, setState] = useState<{ browsers: api.VisitorBrowser[]; download: boolean; firefox?: { version: string } } | null>(
+    () => (api.PREVIEW ? { browsers: [], download: true, firefox: { version: 'preview' } } : null))
   const [failed, setFailed] = useState(false)
 
   const [tick, setTick] = useState(0)   // asked again after a browser is disconnected
@@ -87,7 +87,7 @@ export function BrowserSection() {
       try {
         const r = await api.listBrowsers(await freshToken())
         if (!live) return
-        setState({ browsers: r.browsers, download: r.download })
+        setState({ browsers: r.browsers, download: r.download, firefox: r.firefox })
         setFailed(false)
       } catch {
         if (live) setFailed(true)
@@ -97,15 +97,18 @@ export function BrowserSection() {
   }, [tick])
 
   const connected = state?.browsers || []
+  // In Firefox: the build Mozilla signed, when this deck has one.
+  const firefox = api.IN_FIREFOX ? (state?.firefox?.version || '') : ''
+  const word = api.IN_FIREFOX ? 'Firefox' : 'Chrome'
   return (
     <section className="px-5 py-4">
-      <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-[0.08em] text-pub-faint">Captain for Chrome</h2>
+      <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-[0.08em] text-pub-faint">Captain for {word}</h2>
       <p className="text-[13px] leading-relaxed text-pub-soft">
         Send any web page to {title} from your browser: summarize it, ask about it, pull out its data. It goes into
         your conversation here, with your allowance.
       </p>
       <p className="mt-2 text-[13px] leading-relaxed text-pub-soft">
-        When a site won’t open for {title} (a bot check, a sign-in), you can let it open the page in your Chrome:
+        When a site won’t open for {title} (a bot check, a sign-in), you can let it open the page in your {word}:
         turn on <span className="font-medium text-pub-ink">Let {title} use this browser</span> in Captain’s panel. It
         works in tabs of its own while you watch, and you can stop it any time.
       </p>
@@ -114,7 +117,18 @@ export function BrowserSection() {
           {connected.map((b) => <BrowserRow key={b.id} b={b} onGone={() => setTick((t) => t + 1)} />)}
         </ul>
       )}
-      {state && !connected.length && (
+      {state && !connected.length && api.IN_FIREFOX && (
+        <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-[13px] leading-relaxed text-pub-soft marker:text-pub-faint">
+          <li>
+            {firefox
+              ? <>Press Install: Firefox asks you to let this site install it, then to add it.</>
+              : <>Get Captain for Firefox from the person who runs this page.</>}
+          </li>
+          <li>Click its icon on the toolbar, paste this page’s link and press Connect.</li>
+          <li>Approve it here when this page asks.</li>
+        </ol>
+      )}
+      {state && !connected.length && !api.IN_FIREFOX && (
         <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-[13px] leading-relaxed text-pub-soft marker:text-pub-faint">
           <li>
             {state.download
@@ -128,7 +142,14 @@ export function BrowserSection() {
       )}
       {failed && <p className="mt-3 text-[13px] text-pub-faint">Couldn’t check your connected browsers right now.</p>}
       <div className="mt-3 flex flex-wrap gap-2">
-        {state?.download && (
+        {firefox && (
+          <a href={api.PREVIEW ? undefined : api.FIREFOX_XPI} aria-disabled={api.PREVIEW || undefined}
+            onClick={(e) => { if (api.PREVIEW) { e.preventDefault(); flash(api.PREVIEW_MESSAGE) } }}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-pub-raised px-3 text-[13px] font-medium text-pub-ink hover:bg-pub-hover">
+            <Download size={14} aria-hidden="true" /> Install
+          </a>
+        )}
+        {state?.download && !api.IN_FIREFOX && (
           <a href={api.PREVIEW ? undefined : api.EXTENSION_ZIP} download aria-disabled={api.PREVIEW || undefined}
             onClick={(e) => { if (api.PREVIEW) { e.preventDefault(); flash(api.PREVIEW_MESSAGE) } }}
             className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-pub-raised px-3 text-[13px] font-medium text-pub-ink hover:bg-pub-hover">

@@ -9,6 +9,7 @@ Flight Deck saves it as a clip in the person's **Web clips** shared folder
   page.md         the page as text (title, address, its files and links listed)
   selection.md    what was selected, when something was
   page.mhtml      the whole page in one file (open it in a browser)
+  page.html       … from Firefox, which saves no .mhtml: the page as it looked, styles in
   screenshot.png  what was on screen
   tables/*.csv    the page's tables
   files/*         the files the browser downloaded from the page
@@ -494,7 +495,7 @@ def compose_turn(meta: dict, saved: dict, *, owner: str = "",
 
     *meta*: what the extension sent (action, perspective, note, page).
     *saved*: what was stored — ``folder`` (inside web-clips), ``page`` /
-    ``selection`` / ``mhtml`` / ``screenshot`` (bools), ``tables`` (count),
+    ``selection`` / ``mhtml`` / ``snapshot`` / ``screenshot`` (bools), ``tables`` (count),
     ``files`` ([{name, size}]), ``unfetched`` ([{name, url, why}]).
     *lenses*: the agent's own lenses (``parse_lenses``), looked up first.
     *watch*: the Scheduled task Flight Deck made for "Watch it" ({name, when}).
@@ -560,6 +561,8 @@ def compose_turn(meta: dict, saved: dict, *, owner: str = "",
     extra = []
     if saved.get("mhtml"):
         extra.append("page.mhtml (the whole page in one file — open it in a browser)")
+    if saved.get("snapshot"):
+        extra.append("page.html (the whole page as it looked, in one file — open it in a browser)")
     if saved.get("screenshot"):
         extra.append("screenshot.png (what was on screen)")
     if saved.get("tables"):
@@ -943,7 +946,7 @@ async def list_browsers(user: dict = Depends(get_current_user)):
     live = live_connections(str(user["id"]))
     searching = {c.token_id: list(c.search_engines) for c in live}
     reading = {c.token_id for c in live if c.reads_pages}
-    served, seen = extension_version(), seen_versions()
+    seen = seen_versions()
     out = []
     for r in rows:
         kind = token_kind(r.get("name"))
@@ -956,7 +959,7 @@ async def list_browsers(user: dict = Depends(get_current_user)):
                "reads_pages": r["id"] in reading}
         if kind == "browser":
             row["version"] = str((seen.get(str(r["id"])) or {}).get("version") or "")
-            row["version_state"] = version_state(row["version"], served)
+            row["version_state"] = version_state(row["version"], extension_version(name))
         out.append(row)
     from captain_claw.flight_deck.agent_names import display_name
     from captain_claw.flight_deck.browser_hands import agent_browser_rows
@@ -967,7 +970,7 @@ async def list_browsers(user: dict = Depends(get_current_user)):
                     "created_at": r.get("created_at"), "last_used_at": None,
                     "agents_can_use": r["id"] in lent, "agent": r.get("slug")})
     return {"browsers": out, "mac_app": mac_app_zip() is not None or bool(mac_app_url()),
-            "extension_version": served}
+            "extension_version": extension_version(), "firefox": firefox_note()}
 
 
 @owner_router.get("/activity")
@@ -986,11 +989,12 @@ async def browser_activity(user: dict = Depends(get_current_user), recent: int |
     uid = str(user["id"])
     rows = [r for r in await get_db().list_pats(uid) if token_kind(r.get("name")) == "browser"]
     live = [c for c in live_connections(uid) if not c.agent_slug]
-    served, seen = extension_version(), seen_versions()
+    seen = seen_versions()
     browsers = []
     for c in live:
         version = c.version or str((seen.get(c.token_id) or {}).get("version") or "")
-        browsers.append({"name": c.browser, "version": version, "version_state": version_state(version, served),
+        browsers.append({"name": c.browser, "version": version,
+                         "version_state": version_state(version, extension_version(c.browser)),
                          "agents_can_use": c.hands, "searches": list(c.search_engines),
                          "reads_pages": c.reads_pages, "connected_s": int(time.monotonic() - c.connected_at)})
     prefix = TOKEN_PREFIXES["browser"]
@@ -999,7 +1003,8 @@ async def browser_activity(user: dict = Depends(get_current_user), recent: int |
     state = "connected" if live else "offline" if rows else "not_set_up"
     return {"state": state, "lent": any(c.hands for c in live), "browsers": browsers, "paired": paired,
             **activity(uid, RECENT_KEEP if recent is None else max(0, min(recent, RECENT_KEEP))),
-            "extension_version": served, "download": extension_dir() is not None}
+            "extension_version": extension_version(), "download": extension_dir() is not None,
+            "firefox": firefox_note()}
 
 
 @owner_router.delete("/{token_id}")
@@ -1099,9 +1104,10 @@ def _agents_for(user_id: str) -> list[dict]:
 
 
 @router.get("/me")
-async def clip_me(request: Request, v: str = "", user: dict = Depends(get_clip_caller)):
+async def clip_me(request: Request, v: str = "", b: str = "", user: dict = Depends(get_clip_caller)):
     """Who the browser is connected as, their agents, and what it can ask.
-    ``v`` is the extension's own version: kept, and answered with this deck's.
+    ``v`` is the extension's own version: kept, and answered with this deck's
+    (``b`` = "firefox": the signed Firefox build's).
     A public page's visitor: that page's agent only (``visitor_browsers.me``)."""
     from captain_claw.flight_deck import server as srv
     from captain_claw.flight_deck.browser_fetch import fetch_mode
@@ -1111,7 +1117,7 @@ async def clip_me(request: Request, v: str = "", user: dict = Depends(get_clip_c
     if visitor is not None:
         from captain_claw.flight_deck.visitor_browsers import me
 
-        return me(visitor, v)
+        return me(visitor, v, b)
     if v:
         try:   # which browser said so; never a reason for this call to fail
             row = await get_db().get_pat_by_hash(hash_token(_bearer(request)))
@@ -1130,7 +1136,7 @@ async def clip_me(request: Request, v: str = "", user: dict = Depends(get_clip_c
         "agents": _agents_for(str(user["id"])),
         "folder": CLIP_PROJECT,
         "limits": {"file_bytes": MAX_FILE_BYTES, "clip_bytes": MAX_CLIP_BYTES, "files": MAX_FILES},
-        "extension": extension_note(v),
+        "extension": extension_note(v, b),
         # Searches through this browser: the engine the person picked in Flight
         # Deck (None = off), so the panel can ask Chrome for that site once.
         "search": await search_note(str(user["id"])),
@@ -1595,9 +1601,10 @@ async def clip_send(request: Request, user: dict = Depends(get_clip_caller)):
 
     Multipart: ``meta`` (JSON: agent, action, perspective, note, page{url,
     title…}, browser, captured_at, unfetched[], follow_up{folder}) and the
-    parts ``page`` (page.md), ``selection``, ``mhtml``, ``screenshot``,
-    ``table`` (repeated) and ``file`` (repeated; the part's filename is the
-    file's name).
+    parts ``page`` (page.md), ``selection``, ``mhtml``, ``snapshot`` (the
+    whole page as page.html, from Firefox, which saves no .mhtml),
+    ``screenshot``, ``table`` (repeated) and ``file`` (repeated; the part's
+    filename is the file's name).
 
     From Captain for Mac: ``meta.kind`` "screen", ``meta.screen`` {app,
     bundle, window, url, pointer, text_from} in place of ``page``, the parts
@@ -1647,11 +1654,11 @@ async def clip_send(request: Request, user: dict = Depends(get_clip_caller)):
         title = one_line(page.get("title"), MAX_TITLE_CHARS)
         url = one_line(page.get("url"), 2000)
         parts_saved = (("page", "page.md"), ("selection", "selection.md"),
-                       ("mhtml", "page.mhtml"), ("screenshot", "screenshot.png"))
+                       ("mhtml", "page.mhtml"), ("snapshot", "page.html"), ("screenshot", "screenshot.png"))
     now = datetime.now(UTC)
     root = _clip_root(user_id, project)
     follow = meta.get("follow_up") if isinstance(meta.get("follow_up"), dict) else None
-    saved: dict[str, Any] = {"page": False, "screen": False, "selection": False, "mhtml": False, "screenshot": False,
+    saved: dict[str, Any] = {"page": False, "screen": False, "selection": False, "mhtml": False, "snapshot": False, "screenshot": False,
                              "tables": 0, "files": [], "unfetched": []}
     screenshot: bytes = b""
 
@@ -2029,8 +2036,14 @@ def extension_dir() -> Path | None:
 # ── Which version each browser runs, against the one this deck hands out ──
 
 
-def extension_version() -> str:
-    """The version of the extension this deck hands out ("" = it has no copy)."""
+def extension_version(browser: str = "") -> str:
+    """The version of the extension this deck hands out ("" = it has no copy).
+    *browser* is a browser's name ("Firefox on macOS") or "firefox": Firefox
+    is handed the newest build Mozilla signed — its version, "" when there's none."""
+    from captain_claw.flight_deck import browser_firefox
+
+    if browser_firefox.is_firefox(browser):
+        return browser_firefox.signed_version()
     src = extension_dir()
     if src is None:
         return ""
@@ -2111,11 +2124,20 @@ def forget_version(token_id: str) -> None:
         _write_versions()
 
 
-def extension_note(yours: str) -> dict:
-    """What the extension is told about itself: this deck's version, and how
-    its own stands against it."""
-    served = extension_version()
+def extension_note(yours: str, browser: str = "") -> dict:
+    """What the extension is told about itself: this deck's version (for
+    Firefox, *browser*, the signed build's), and how its own stands against it."""
+    served = extension_version(browser)
     return {"version": served, "yours": one_line(yours, 20), "state": version_state(yours, served)}
+
+
+def firefox_note() -> dict:
+    """What this deck hands Firefox: ``version`` of the signed build ("" =
+    none — Firefox installs only signed add-ons for good), ``build`` = it can
+    make the unsigned one (to try in about:debugging)."""
+    from captain_claw.flight_deck import browser_firefox
+
+    return {"version": browser_firefox.signed_version(), "build": bool(browser_firefox.version())}
 
 
 # Captain for Mac as published on GitHub (its own release, never "latest": the
@@ -2170,4 +2192,32 @@ async def extension_zip():
     version = extension_version()
     name = f"captain-for-chrome{'-' + version if version else ''}.zip"
     return Response(buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@router.get("/extension.xpi")
+async def extension_xpi():
+    """Captain for Firefox, signed by Mozilla: opened in Firefox, it offers to
+    install it (and installs it over an older one)."""
+    from captain_claw.flight_deck import browser_firefox
+
+    got = browser_firefox.signed_xpi()
+    if got is None:
+        raise HTTPException(404, "This deck has no signed Captain for Firefox yet — "
+                                 "scripts/firefox-extension.sh sign makes one (it needs Mozilla's API key).")
+    path, version = got
+    return FileResponse(path, media_type="application/x-xpinstall", filename=f"captain-for-firefox-{version}.xpi")
+
+
+@router.get("/extension-firefox.zip")
+async def extension_firefox_zip():
+    """Captain for Firefox unsigned, to try: about:debugging → This Firefox →
+    Load Temporary Add-on → the zip (gone when Firefox restarts)."""
+    from captain_claw.flight_deck import browser_firefox
+
+    version = browser_firefox.version()
+    if not version:
+        raise HTTPException(404, "This deck has no copy of the browser extension.")
+    name = f"captain-for-firefox-{version}-unsigned.zip"
+    return Response(browser_firefox.zip_bytes(), media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})

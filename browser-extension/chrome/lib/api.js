@@ -18,10 +18,11 @@ const USE_KEY = 'deck'      // the address of the deck in use
 const OLD_KEY = 'conn'      // one deck, kept the way it was before 0.10 — and how Flight Deck seeds an agent's own browser
 const VISITOR_HANDS_KEY = 'visitorHands'   // { <page connection's url>: true } — its agent may use this browser
 
-/** "Chrome on macOS", "Edge on Windows"… — how Flight Deck names this browser. */
+/** "Chrome on macOS", "Edge on Windows", "Firefox on Linux"… — how Flight Deck names this browser. */
 export function browserLabel() {
   const ua = navigator.userAgentData
-  const brand = (ua?.brands || []).map((b) => b.brand).find((b) => !/not.?a.?brand|chromium/i.test(b)) || 'Chrome'
+  const brand = (ua?.brands || []).map((b) => b.brand).find((b) => !/not.?a.?brand|chromium/i.test(b)) ||
+    (/\bFirefox\//.test(navigator.userAgent) ? 'Firefox' : 'Chrome')
   const platform = ua?.platform || (/Mac/.test(navigator.platform) ? 'macOS' : /Win/.test(navigator.platform) ? 'Windows' : 'Linux')
   return `${brand.replace(/^Google /, '')} on ${platform}`
 }

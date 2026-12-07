@@ -171,9 +171,11 @@ async function openBackground(href, groupTitle) {
   if (!win) {
     // No window open (Chrome running in the background on a Mac): a minimized
     // one of its own, closed afterwards.
+    // (Firefox may refuse focused with a state: then just minimized.)
     const made = await chrome.windows.create({ url: href, focused: false, state: 'minimized', type: 'normal' })
+      .catch(() => chrome.windows.create({ url: href, state: 'minimized', type: 'normal' }))
     const tabId = made.tabs?.[0]?.id
-    if (tabId === undefined) throw new Error("Chrome didn't open the search window.")
+    if (tabId === undefined) throw new Error("The browser didn't open the search window.")
     chrome.tabs.update(tabId, { muted: true }).catch(() => {})
     return { tabId, windowId: made.id, ownWindow: true }
   }

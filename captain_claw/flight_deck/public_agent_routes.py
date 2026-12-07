@@ -2097,7 +2097,8 @@ async def browser_list(slug: str, request: Request) -> dict:
 
     guest, row, _rec, _code = await _guest(request, slug)
     return {"browsers": await vb.browsers(guest, row["agent_ref"]),
-            "download": bc.extension_dir() is not None, "extension_version": bc.extension_version()}
+            "download": bc.extension_dir() is not None, "extension_version": bc.extension_version(),
+            "firefox": bc.firefox_note()}
 
 
 @visitor_router.delete("/{slug}/browsers/{browser_id}")
