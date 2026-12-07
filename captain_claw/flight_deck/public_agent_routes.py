@@ -729,8 +729,8 @@ async def _visitors_of(user: dict, ref: str) -> tuple[sharing.AgentRecord, dict[
 async def get_activity(ref: str = Query(...), days: int = Query(activity.DEFAULT_WINDOW),
                        tz: str = Query("UTC", max_length=64),
                        user: dict = Depends(get_current_user)) -> dict:
-    """What the agent's visitors did over the last 7, 30 or 90 days: when,
-    what they asked, which tools and files, who came most."""
+    """What the agent's visitors did today or over the last 7, 30 or 90
+    days: when, what they asked, which tools and files, who came most."""
     rec, visitors = await _visitors_of(user, ref)
     return await asyncio.to_thread(activity.overview, rec.slug, visitors,
                                    days=activity.window_days(days), tz=tz)
@@ -739,11 +739,15 @@ async def get_activity(ref: str = Query(...), days: int = Query(activity.DEFAULT
 @owner_router.get("/conversations")
 async def list_conversations(ref: str = Query(...), code: str = Query("", max_length=64),
                              q: str = Query("", max_length=200),
+                             when: str = Query("", max_length=20),
+                             tz: str = Query("UTC", max_length=64),
                              user: dict = Depends(get_current_user)) -> dict:
     """The visitors' conversations, last active first (one visitor's with
-    ``code``; with ``q``, those whose visitor's words hold it)."""
+    ``code``; with ``q``, those whose visitor's words hold it; with
+    ``when``, those started today, active today or this week, in ``tz``)."""
     rec, visitors = await _visitors_of(user, ref)
-    return await asyncio.to_thread(activity.conversations, rec.slug, visitors, code_id=code, query=q)
+    return await asyncio.to_thread(activity.conversations, rec.slug, visitors, code_id=code, query=q,
+                                   when=when, tz=tz)
 
 
 @owner_router.get("/conversations/{session_id}")

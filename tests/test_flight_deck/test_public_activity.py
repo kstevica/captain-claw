@@ -8,9 +8,12 @@
 * **As their page showed it**: what the visitor typed (not the page's lines
   or the agent's notes), the agent's steps with their tools, its replies with
   the files it made; host paths from saved/ on.
-* **The overview**: per day and hour in the owner's time zone, what they ask
-  (topics, words, recent questions), tools, files, who came most; scheduled
-  runs counted apart.
+* **The overview**: today or the last 7, 30 or 90 days; per day and hour in
+  the owner's time zone, what they ask (topics, words, recent questions),
+  tools, files, who came most and who came back; scheduled runs counted
+  apart.
+* **The list's filters**: conversations started today, active today or this
+  week (since Monday, in the owner's zone), with how many each would show.
 * **The routes**: admins only, the agent's owner only, a public agent only.
 """
 
@@ -221,6 +224,24 @@ def test_a_short_window_leaves_older_out(agent):
     assert act.window_days(14) == act.DEFAULT_WINDOW and act.window_days("90") == 90
 
 
+def test_today(agent):
+    out = act.overview("helper", _visitors(), days=1, tz="UTC", now=NOW)
+    assert [d["day"] for d in out["per_day"]] == ["2026-12-07"]
+    t = out["totals"]
+    assert t["questions"] == 1 and t["scheduled_runs"] == 1 and t["active"] == 1
+    assert t["returning"] == 0               # Ben asked for the first time today
+    assert out["hours"][9] == 1 and sum(out["hours"]) == 1
+    assert act.window_days(1) == 1
+
+
+def test_who_came_back(agent):
+    week = act.overview("helper", _visitors(), days=7, tz="UTC", now=NOW)
+    assert week["totals"]["returning"] == 1  # Ana, on two days
+    ana = {k: v for k, v in _visitors().items() if k == ANA}
+    today = act.overview("helper", ana, days=1, tz="UTC", now=datetime(2026, 12, 6, 20, 0, tzinfo=UTC))
+    assert today["totals"]["active"] == 1 and today["totals"]["returning"] == 1   # she asked the day before too
+
+
 def test_no_store_is_said(tmp_path, monkeypatch):
     from captain_claw.flight_deck import server
 
@@ -242,6 +263,24 @@ def test_the_visitors_conversations(agent):
     assert rows[0]["title"] == "What wines pair with fish?" and rows[0]["scheduled"] == 1
     assert [r["id"] for r in act.conversations("helper", _visitors(), code_id="code-ana")["conversations"]] == ["s-ana"]
     assert [r["id"] for r in act.conversations("helper", _visitors(), query="  FISH ")["conversations"]] == ["s-ben"]
+
+
+def test_conversations_of_today_and_this_week(agent):
+    today = act.conversations("helper", _visitors(), when="active_today", tz="Europe/Zagreb", now=NOW)
+    assert [r["id"] for r in today["conversations"]] == ["s-ben"]
+    assert today["counts"] == {"all": 2, "started_today": 1, "active_today": 1, "active_week": 1}
+    started = act.conversations("helper", _visitors(), when="started_today", now=NOW)
+    assert [r["id"] for r in started["conversations"]] == ["s-ben"]
+    saturday = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
+    week = act.conversations("helper", _visitors(), when="active_week", now=saturday)
+    assert [r["id"] for r in week["conversations"]] == ["s-ben"]    # Ana's was on Sunday, last week
+    assert week["counts"]["active_today"] == 0
+    sunday = datetime(2026, 12, 6, 21, 0, tzinfo=UTC)
+    assert act.conversations("helper", _visitors(), when="active_week", now=sunday)["counts"]["active_week"] == 2
+    anything = act.conversations("helper", _visitors(), when="whenever", now=NOW)
+    assert len(anything["conversations"]) == 2      # an unknown filter shows them all
+    only_ana = act.conversations("helper", _visitors(), code_id="code-ana", when="active_today", now=NOW)
+    assert only_ana["conversations"] == [] and only_ana["counts"]["all"] == 1
 
 
 def test_a_conversation_as_the_page_showed_it(agent):
@@ -304,6 +343,11 @@ class TestRoutes:
             r = await c.get("/fd/public-agents/conversations", params={"ref": REF}, headers=h)
             rows = r.json()["conversations"]
             assert [x["id"] for x in rows] == ["s-1"] and rows[0]["visitor"]["name"] == "Table 4"
+            r = await c.get("/fd/public-agents/conversations",
+                            params={"ref": REF, "when": "active_today", "tz": "Europe/Zagreb"}, headers=h)
+            assert r.status_code == 200 and r.json()["counts"]["all"] == 1
+            r = await c.get("/fd/public-agents/activity", params={"ref": REF, "days": 1}, headers=h)
+            assert r.json()["days"] == 1
             r = await c.get("/fd/public-agents/conversations/s-1", params={"ref": REF}, headers=h)
             assert r.status_code == 200 and r.json()["items"][0]["kind"] == "user"
             r = await c.get("/fd/public-agents/conversations/s-owner", params={"ref": REF}, headers=h)

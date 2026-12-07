@@ -33,7 +33,7 @@ from captain_claw.logging import get_logger
 
 log = get_logger(__name__)
 
-WINDOWS = (7, 30, 90)        # the overview's spans, in days
+WINDOWS = (1, 7, 30, 90)     # the overview's spans, in days (1: today)
 DEFAULT_WINDOW = 30
 MAX_SESSIONS = 3000          # visitors' sessions read, newest first
 RECENT_QUESTIONS = 25
@@ -43,6 +43,9 @@ TOP_VISITORS = 10
 TOP_TOOLS = 12
 RECENT_FILES = 12
 LIST_LIMIT = 200             # conversations listed at once
+# The conversation list's filters, in the owner's time zone: started today,
+# active today, active this week (since Monday).
+WHEN = ("started_today", "active_today", "active_week")
 TEXT_CAP = 600               # a question in the overview
 TITLE_CAP = 140              # a conversation's title (its first question)
 TOOL_SUMMARY_CAP = 220
@@ -460,6 +463,7 @@ def overview(slug: str, visitors: dict[str, Visitor], *, days: int = DEFAULT_WIN
     files: list[tuple[datetime, str, Digest]] = []
     per_visitor: dict[str, dict] = {}
     active_days: dict[str, set[str]] = {}
+    asked_before: set[str] = set()      # visitors who asked before the window
     conversations = 0
     for d in digests:
         v = visitors.get(d.guest_id)
@@ -470,6 +474,8 @@ def overview(slug: str, visitors: dict[str, Visitor], *, days: int = DEFAULT_WIN
         touched = False
         for ts, text, is_scheduled in d.asks:
             if ts < since:
+                if not is_scheduled:
+                    asked_before.add(d.guest_id)
                 continue
             touched = True
             local = ts.astimezone(tzinfo)
@@ -511,7 +517,8 @@ def overview(slug: str, visitors: dict[str, Visitor], *, days: int = DEFAULT_WIN
         "visitors": len(visitors),
         "active": len(active),
         "new": new,
-        "returning": sum(1 for g in active if len(active_days.get(g, ())) >= 2),
+        # Came back: asked on two days of the window, or asked before it too.
+        "returning": sum(1 for g in active if len(active_days.get(g, ())) >= 2 or g in asked_before),
         "conversations": conversations,
         "questions": len(questions),
         "replies": replies,
@@ -545,13 +552,42 @@ def overview(slug: str, visitors: dict[str, Visitor], *, days: int = DEFAULT_WIN
 # ── Conversations ─────────────────────────────────────────────────────────
 
 
-def conversations(slug: str, visitors: dict[str, Visitor], *, code_id: str = "", query: str = "") -> dict:
+def when_of(value: Any) -> str:
+    value = str(value or "")
+    return value if value in WHEN else ""
+
+
+def _when_since(tz: str, now: datetime | None) -> dict[str, datetime]:
+    """Where each of the list's filters starts, in UTC: today's midnight and
+    this week's Monday, in the owner's zone."""
+    tzinfo = zone(tz)
+    today = (now or datetime.now(UTC)).astimezone(tzinfo).date()
+    midnight = datetime.combine(today, datetime.min.time(), tzinfo).astimezone(UTC)
+    monday = datetime.combine(today - timedelta(days=today.weekday()), datetime.min.time(),
+                              tzinfo).astimezone(UTC)
+    return {"started_today": midnight, "active_today": midnight, "active_week": monday}
+
+
+def _in(when: str, since: dict[str, datetime], first: datetime | None, last: datetime | None) -> bool:
+    if not when:
+        return True
+    at = first if when == "started_today" else last
+    return at is not None and at >= since[when]
+
+
+def conversations(slug: str, visitors: dict[str, Visitor], *, code_id: str = "", query: str = "",
+                  when: str = "", tz: str = "UTC", now: datetime | None = None) -> dict:
     """The visitors' conversations, last active first: one visitor's when
-    *code_id* is given; those whose visitor's words hold *query*."""
+    *code_id* is given; those whose visitor's words hold *query*; with
+    *when*, those started today, active today or active this week (in *tz*).
+    ``counts`` says how many each filter would show."""
     digests = sessions(slug, list(visitors))
     if digests is None:
-        return {"available": False, "conversations": [], "more": 0}
+        return {"available": False, "conversations": [], "more": 0, "counts": {}}
+    when = when_of(when)
+    since = _when_since(tz, now)
     needle = " ".join(str(query or "").lower().split())
+    counts = {"all": 0, **{w: 0 for w in WHEN}}
     rows = []
     for d in digests:
         v = visitors.get(d.guest_id)
@@ -560,6 +596,11 @@ def conversations(slug: str, visitors: dict[str, Visitor], *, code_id: str = "",
         if needle and not any(needle in " ".join(t.lower().split()) for _ts, t, _s in d.asks):
             continue
         last, first = d.last, d.first
+        counts["all"] += 1
+        for w in WHEN:
+            counts[w] += _in(w, since, first, last)
+        if not _in(when, since, first, last):
+            continue
         rows.append({
             "id": d.id, "visitor": v.ref(d.typed_name), "lane": d.lane, "title": d.title(),
             "questions": sum(1 for a in d.asks if not a[2]), "scheduled": sum(1 for a in d.asks if a[2]),
@@ -568,7 +609,8 @@ def conversations(slug: str, visitors: dict[str, Visitor], *, code_id: str = "",
             "last": last.isoformat() if last else d.updated_at,
         })
     rows.sort(key=lambda r: r["last"], reverse=True)
-    return {"available": True, "conversations": rows[:LIST_LIMIT], "more": max(0, len(rows) - LIST_LIMIT)}
+    return {"available": True, "conversations": rows[:LIST_LIMIT], "more": max(0, len(rows) - LIST_LIMIT),
+            "counts": counts}
 
 
 def transcript(slug: str, visitors: dict[str, Visitor], session_id: str) -> dict | None:

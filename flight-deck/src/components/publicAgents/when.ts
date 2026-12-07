@@ -63,3 +63,8 @@ export function compact(n: number): string {
   if (n >= 1000) return `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1).replace(/\.0$/, '')}k`
   return String(n)
 }
+
+/** The owner's time zone, for days and hours counted on the deck. */
+export function zoneName(): string {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' } catch { return 'UTC' }
+}

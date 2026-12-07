@@ -1,6 +1,6 @@
 // The Public console's Conversations: every visitor's chats with the agent,
-// last active first — one visitor's, or those whose questions hold a word —
-// and one read whole, as the visitor's page showed it: their messages, the
+// last active first — one visitor's, those whose questions hold a word, those
+// started today, active today or this week — and one read whole, as the visitor's page showed it: their messages, the
 // agent's steps with the tools each used, its replies and the files it made.
 // Visitors are told on their page that the agent's owner can see them.
 
@@ -12,11 +12,12 @@ import {
   Search, UserRound, Wrench, X,
 } from 'lucide-react'
 import {
-  getConversation, listConversations, type ConversationList, type PublicState, type Transcript, type TranscriptItem,
+  getConversation, listConversations, type ConversationList, type ConversationWhen, type PublicState, type Transcript,
+  type TranscriptItem,
 } from '../../services/publicAgents'
 import { Button } from '../console/parts'
 import { initials } from '../../utils/initials'
-import { seen } from './when'
+import { seen, zoneName } from './when'
 
 function when(iso: string): string {
   const d = new Date(iso)
@@ -25,6 +26,21 @@ function when(iso: string): string {
   return d.toLocaleString(undefined, {
     day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }), hour: '2-digit', minute: '2-digit',
   })
+}
+
+// The list's filters: when a conversation started or was last active, in
+// the owner's time zone (the deck counts; "this week" is since Monday).
+const SPANS: { value: ConversationWhen; label: string; hint: string }[] = [
+  { value: '', label: 'All', hint: 'Every conversation' },
+  { value: 'started_today', label: 'Started today', hint: 'Conversations that began today' },
+  { value: 'active_today', label: 'Active today', hint: 'A message today, in any conversation' },
+  { value: 'active_week', label: 'This week', hint: 'A message since Monday' },
+]
+
+const EMPTY: Record<Exclude<ConversationWhen, ''>, string> = {
+  started_today: 'No conversation started today.',
+  active_today: 'No conversation was active today.',
+  active_week: 'No conversation was active this week.',
 }
 
 /** A visitor's name in the list: the code's label, or the name they gave. */
@@ -267,9 +283,10 @@ export function ConversationsView({ st, agent, tick, code, openId, onCode, onOpe
 }) {
   const [q, setQ] = useState('')
   const [query, setQuery] = useState('')
+  const [span, setSpan] = useState<ConversationWhen>('')
   const [list, setList] = useState<ConversationList | null>(null)
   const [error, setError] = useState('')
-  const key = `${st.agent_ref}:${code}:${query}:${tick}`
+  const key = `${st.agent_ref}:${code}:${query}:${span}:${tick}`
   const [answered, setAnswered] = useState('')
   const loading = answered !== key
 
@@ -280,18 +297,18 @@ export function ConversationsView({ st, agent, tick, code, openId, onCode, onOpe
 
   useEffect(() => {
     let live = true
-    listConversations(st.agent_ref, { code, q: query })
+    listConversations(st.agent_ref, { code, q: query, when: span, tz: zoneName() })
       .then((l) => { if (live) { setList(l); setError('') } })
       .catch((e) => { if (live) setError(e instanceof Error ? e.message : 'Couldn’t load the conversations') })
       .finally(() => { if (live) setAnswered(key) })
     return () => { live = false }
-  }, [st.agent_ref, code, query, key])
+  }, [st.agent_ref, code, query, span, key])
 
   const codes = useMemo(() => [...st.codes].sort((a, b) => codeName(a).localeCompare(codeName(b))), [st.codes])
   const rows = list?.conversations || []
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] md:grid-cols-[minmax(17rem,22rem)_minmax(0,1fr)]">
+    <div className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] md:grid-cols-[minmax(18rem,24rem)_minmax(0,1fr)]">
       <div className={`min-h-0 flex-col border-zinc-800 md:flex md:border-r ${openId ? 'hidden' : 'flex'}`}>
         <div className="space-y-2 border-b border-zinc-800 p-3">
           <select value={code} onChange={(e) => onCode(e.target.value)} aria-label="Whose conversations"
@@ -303,6 +320,22 @@ export function ConversationsView({ st, agent, tick, code, openId, onCode, onOpe
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-600" />
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Words they asked" aria-label="Search their questions"
               className="w-full rounded-xl border border-zinc-700 bg-zinc-950 py-1.5 pl-8 pr-2.5 text-xs text-zinc-200 placeholder-zinc-600 focus:border-violet-500/60 focus:outline-none" />
+          </div>
+          <div role="radiogroup" aria-label="When" className="flex flex-wrap gap-1">
+            {SPANS.map((s) => {
+              const on = span === s.value
+              const n = list?.counts?.[s.value || 'all']
+              return (
+                <button key={s.value} type="button" role="radio" aria-checked={on} onClick={() => setSpan(s.value)} title={s.hint}
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition-colors ${on
+                    ? 'bg-violet-600 text-white' : 'bg-zinc-950 text-zinc-400 ring-1 ring-zinc-800 hover:text-zinc-100 hover:ring-zinc-700'}`}>
+                  {s.label}
+                  {n !== undefined && (
+                    <span className={`tabular-nums ${on ? 'text-white/75' : 'text-zinc-500'}`}>{n}</span>
+                  )}
+                </button>
+              )
+            })}
           </div>
         </div>
         {list?.available && rows.length > 0 && (
@@ -321,7 +354,7 @@ export function ConversationsView({ st, agent, tick, code, openId, onCode, onOpe
             </p>
           ) : rows.length === 0 ? (
             <p className="px-4 py-10 text-center text-xs text-zinc-500">
-              {query ? 'No conversation has those words.' : code ? 'This visitor hasn’t chatted yet.' : 'No visitor has chatted yet.'}
+              {span && list.counts?.all ? EMPTY[span] : query ? 'No conversation has those words.' : code ? 'This visitor hasn’t chatted yet.' : 'No visitor has chatted yet.'}
             </p>
           ) : (
             <ul className="space-y-0.5 p-2">

@@ -794,19 +794,32 @@ As built (`components/publicAgents/`):
   switch (off = paused) and five sections: **Overview · Conversations · Visitors · Page ·
   Settings**. On a narrow screen the sections are a row of tabs under the header. Escape
   and ✕ close it. A new page opens on Visitors (make the first codes), later on Overview.
-- **Overview** (`GET /fd/public-agents/activity?ref=&days=7|30|90&tz=`): totals (questions,
-  visitors who asked of all, new and returning, conversations, files made and sent,
-  scheduled runs), questions per day and by hour and weekday in the owner's time zone,
+- **Overview** (`GET /fd/public-agents/activity?ref=&days=1|7|30|90&tz=`): today or the
+  last 7, 30 or 90 days. Totals (questions, visitors who asked of all, new, and those who
+  came back — asked on two days of the span or before it — conversations, files made and
+  sent, scheduled runs), questions per day and by hour and weekday in the owner's time
+  zone (today: by hour only),
   the agent's topics from visitors' conversations, the words they use most, the tools it
   used for them, the latest questions, who comes most and the files it made. Each chart
   has a table view; every question, file and visitor opens their conversations.
-- **Conversations** (`GET /fd/public-agents/conversations?ref=&code=&q=`,
+- **Conversations** (`GET /fd/public-agents/conversations?ref=&code=&q=&when=&tz=`,
   `GET /fd/public-agents/conversations/{id}?ref=`): every visitor's chats, last active
-  first, filtered by visitor or by words they asked; one opens as their page showed it:
+  first, filtered by visitor, by words they asked and by when (`started_today`,
+  `active_today`, `active_week` = since Monday, in the owner's time zone; the list says
+  how many each filter would show); one opens as their page showed it:
   their messages and attachments, the agent's steps (tools, each with whether it worked
   and its first line), its replies and the files it made. Visitors are told on the page
   that the agent's owner can see their conversations.
 - **Visitors** is the codes list, each row with its visitor's conversations.
+- **Page** edits the look in cards (name and tagline, welcome message, starter prompts,
+  colour and theme) beside the live preview, which turns to the screen being edited. The
+  welcome has a growing editor with a formatting bar (bold, italic, lists, link; ⌘B/⌘I/⌘K)
+  and a character count.
+- **Settings** is one form with one Save (a single `PUT` with only what changed, one
+  confirm for anything with a cost): who can come in (people with a code, or anyone with
+  the link and what each new visitor gets), showing it on the sign-in page, daily limits
+  for all visitors with today's use, replies at once and the address. An empty number box
+  means no limit. Making it private is apart, at the bottom.
 - **Live preview:** the real visitor bundle in an iframe at `/a/_preview` (`_` is never
   valid in an address). In that mode (`public/preview.ts`) the page only listens to its
   same-origin parent, which posts `{type: 'fd-public-preview', page, screen, theme}`; every

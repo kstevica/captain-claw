@@ -249,7 +249,8 @@ export const deleteCode = (id: string) =>
 /** A visitor as the owner knows them: their code, and its label or the name they gave. */
 export interface VisitorRef { code_id: string; name: string }
 
-export type ActivityWindow = 7 | 30 | 90
+/** Days the overview spans; 1 is today. */
+export type ActivityWindow = 1 | 7 | 30 | 90
 
 export interface Activity {
   days: ActivityWindow
@@ -303,7 +304,16 @@ export interface ConversationRow {
   last: string
 }
 
-export interface ConversationList { available: boolean; conversations: ConversationRow[]; more: number }
+/** The list's filters, in the owner's time zone ('' = any time). */
+export type ConversationWhen = '' | 'started_today' | 'active_today' | 'active_week'
+
+export interface ConversationList {
+  available: boolean
+  conversations: ConversationRow[]
+  more: number
+  /** How many each filter would show (the visitor and words picked). */
+  counts: Partial<Record<'all' | Exclude<ConversationWhen, ''>, number>>
+}
 
 export interface TranscriptTool { name: string; summary: string; ok: boolean; files: string[] }
 
@@ -325,10 +335,12 @@ export interface Transcript {
 export const getActivity = (ref: string, days: ActivityWindow, tz: string) =>
   call<Activity>(`/activity?ref=${encodeURIComponent(ref)}&days=${days}&tz=${encodeURIComponent(tz)}`)
 
-export const listConversations = (ref: string, opts: { code?: string; q?: string } = {}) => {
+export const listConversations = (ref: string, opts: { code?: string; q?: string; when?: ConversationWhen; tz?: string } = {}) => {
   const p = new URLSearchParams({ ref })
   if (opts.code) p.set('code', opts.code)
   if (opts.q) p.set('q', opts.q)
+  if (opts.when) p.set('when', opts.when)
+  if (opts.tz) p.set('tz', opts.tz)
   return call<ConversationList>(`/conversations?${p.toString()}`)
 }
 

@@ -1,0 +1,347 @@
+// The Public console's Settings, as one form with one Save: who can come in
+// (people with a code, or anyone with the link, and what each new visitor
+// gets), showing the page on the sign-in page, daily limits for all visitors
+// together (with today's use), replies at once, the address — and making the
+// agent private, apart, at the bottom. An empty number box means no limit.
+
+import { useState, type ReactNode } from 'react'
+import {
+  DoorOpen, Gauge, KeyRound, Link2, ShieldAlert, Sparkles, TriangleAlert, Users,
+} from 'lucide-react'
+import type { AutoCodes, PublicChange, PublicState } from '../../services/publicAgents'
+import { Button, Switch } from '../console/parts'
+import { slugProblem } from './address'
+import { compact } from './when'
+
+export function AddressField({ value, onChange, id }: { value: string; onChange: (v: string) => void; id: string }) {
+  return (
+    <div className="flex items-stretch overflow-hidden rounded-xl border border-zinc-700 bg-zinc-950 focus-within:border-violet-500/60 focus-within:ring-2 focus-within:ring-violet-500/15">
+      <span className="flex items-center whitespace-nowrap border-r border-zinc-800 bg-zinc-900/60 px-3 font-mono text-xs text-zinc-500">
+        {window.location.host}/a/
+      </span>
+      <input id={id} value={value} maxLength={48} spellCheck={false} autoCapitalize="off"
+        onChange={(e) => onChange(e.target.value.toLowerCase().replace(/\s+/g, '-'))}
+        className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-sm text-zinc-100 focus:outline-none" />
+    </div>
+  )
+}
+
+// ── The form's draft: numbers as typed ('' = 0, no limit) ──
+
+interface Draft {
+  anyone: boolean
+  msgs: string
+  toks: string
+  perDay: string
+  days: string
+  listed: boolean
+  msgCap: string
+  tokCap: string
+  line: string
+  slug: string
+}
+
+const box = (n: number) => (n ? String(n) : '')
+const num = (v: string) => Number(v || 0)
+const digits = (v: string) => v.replace(/[^\d]/g, '').slice(0, 10)
+
+function draftOf(st: PublicState): Draft {
+  const pub = st.public!
+  const a = pub.auto_codes
+  return {
+    anyone: a.on, msgs: box(a.messages_per_day), toks: box(a.tokens_per_day), perDay: box(a.per_day),
+    days: box(a.expires_days), listed: pub.listed, msgCap: box(pub.daily_message_cap),
+    tokCap: box(pub.daily_token_cap), line: box(pub.line_limit), slug: pub.slug,
+  }
+}
+
+/** What the form changes, as one request (only what differs from what is saved). */
+function changeOf(st: PublicState, d: Draft): PublicChange {
+  const pub = st.public!
+  const a = pub.auto_codes
+  const out: PublicChange = {}
+  const auto: Partial<AutoCodes> = {}
+  if (d.anyone !== a.on) auto.on = d.anyone
+  if (num(d.msgs) !== a.messages_per_day) auto.messages_per_day = num(d.msgs)
+  if (num(d.toks) !== a.tokens_per_day) auto.tokens_per_day = num(d.toks)
+  if (num(d.perDay) !== a.per_day) auto.per_day = num(d.perDay)
+  if (num(d.days) !== a.expires_days) auto.expires_days = num(d.days)
+  if (Object.keys(auto).length) out.auto_codes = auto
+  if (d.listed !== pub.listed) out.listed = d.listed
+  if (num(d.msgCap) !== pub.daily_message_cap) out.daily_message_cap = num(d.msgCap)
+  if (num(d.tokCap) !== pub.daily_token_cap) out.daily_token_cap = num(d.tokCap)
+  if (num(d.line) !== pub.line_limit) out.line_limit = num(d.line)
+  if (d.slug !== pub.slug) out.slug = d.slug
+  return out
+}
+
+// ── Pieces ──
+
+function Card({ icon: Icon, title, hint, tone = 'plain', children }: {
+  icon: typeof Gauge
+  title: string
+  hint: ReactNode
+  tone?: 'plain' | 'danger'
+  children: ReactNode
+}) {
+  const danger = tone === 'danger'
+  return (
+    <section className={`rounded-2xl border p-5 shadow-sm ${danger ? 'border-red-500/25 bg-red-500/[0.03]' : 'border-zinc-800 bg-zinc-950'}`}>
+      <div className="flex items-start gap-3">
+        <span className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${danger
+          ? 'bg-red-500/10 text-red-600 dark:text-red-400' : 'bg-violet-500/10 text-violet-600 dark:text-violet-400'}`}>
+          <Icon className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-semibold text-zinc-100">{title}</h3>
+          <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">{hint}</p>
+        </div>
+      </div>
+      <div className="mt-4">{children}</div>
+    </section>
+  )
+}
+
+/** A setting: what it is on the left, its control on the right. */
+function Row({ id, label, hint, children, note }: {
+  id?: string
+  label: string
+  hint?: ReactNode
+  children: ReactNode
+  /** Under the control: today's use, a problem. */
+  note?: ReactNode
+}) {
+  return (
+    <div className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
+      <div className="min-w-0 sm:pt-2">
+        {id ? <label htmlFor={id} className="text-sm font-medium text-zinc-200">{label}</label>
+          : <span className="text-sm font-medium text-zinc-200">{label}</span>}
+        {hint && <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">{hint}</p>}
+      </div>
+      <div className="w-full shrink-0 sm:w-56">
+        {children}
+        {note && <div className="mt-1.5">{note}</div>}
+      </div>
+    </div>
+  )
+}
+
+function NumberBox({ id, value, onChange, unit, empty, bad }: {
+  id: string
+  value: string
+  onChange: (v: string) => void
+  unit: string
+  /** What an empty box means. */
+  empty: string
+  bad?: boolean
+}) {
+  return (
+    <div className={`flex items-stretch overflow-hidden rounded-xl border bg-zinc-950 focus-within:ring-2 ${bad
+      ? 'border-amber-500/70 focus-within:ring-amber-500/15'
+      : 'border-zinc-700 focus-within:border-violet-500/60 focus-within:ring-violet-500/15'}`}>
+      <input id={id} inputMode="numeric" autoComplete="off" value={value} placeholder={empty}
+        onChange={(e) => onChange(digits(e.target.value))}
+        className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm tabular-nums text-zinc-100 placeholder-zinc-500 focus:outline-none" />
+      {value && <span className="flex items-center pr-3 text-xs text-zinc-500">{unit}</span>}
+    </div>
+  )
+}
+
+function Problem({ children }: { children: ReactNode }) {
+  return <p className="flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400"><TriangleAlert className="h-3 w-3" />{children}</p>
+}
+
+function Note({ children }: { children: ReactNode }) {
+  return <p className="text-[11px] tabular-nums text-zinc-500">{children}</p>
+}
+
+/** Today's use against a daily limit: a line that fills, amber near the end. */
+function Meter({ used, cap, show = String }: { used: number; cap: number; show?: (n: number) => string }) {
+  if (!cap) return <Note>Today: {show(used)}</Note>
+  const share = Math.min(1, used / cap)
+  return (
+    <div>
+      <div className="flex justify-between text-[11px] tabular-nums text-zinc-500">
+        <span>Today: {show(used)}</span><span>{Math.round(share * 100)}%</span>
+      </div>
+      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-zinc-800" role="meter" aria-valuemin={0} aria-valuemax={cap}
+        aria-valuenow={Math.min(used, cap)} aria-label={`Used today: ${used} of ${cap}`}>
+        <div className={`h-full rounded-full ${share >= 0.9 ? 'bg-amber-500' : 'bg-violet-500'}`} style={{ width: `${share * 100}%` }} />
+      </div>
+    </div>
+  )
+}
+
+function Choice({ on, icon: Icon, title, text, onPick }: {
+  on: boolean
+  icon: typeof Gauge
+  title: string
+  text: string
+  onPick: () => void
+}) {
+  return (
+    <button type="button" role="radio" aria-checked={on} onClick={onPick}
+      className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition-colors ${on
+        ? 'border-violet-500/70 bg-violet-500/5 ring-2 ring-violet-500/15' : 'border-zinc-800 hover:border-zinc-600'}`}>
+      <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${on ? 'border-violet-600 bg-violet-600' : 'border-zinc-600'}`}
+        aria-hidden="true">
+        {on && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
+      </span>
+      <span className="min-w-0">
+        <span className={`flex items-center gap-1.5 text-sm font-medium ${on ? 'text-violet-700 dark:text-violet-200' : 'text-zinc-200'}`}>
+          <Icon className="h-3.5 w-3.5" />{title}
+        </span>
+        <span className="mt-0.5 block text-xs leading-relaxed text-zinc-500">{text}</span>
+      </span>
+    </button>
+  )
+}
+
+// ── The form ──
+
+export function SettingsView({ st, busy, apply }: {
+  st: PublicState
+  busy: string
+  apply: (change: PublicChange, what: string, confirm?: string) => Promise<void>
+}) {
+  const pub = st.public!
+  const [saved] = useState(() => draftOf(st))
+  const [d, setD] = useState<Draft>(saved)
+  const set = (patch: Partial<Draft>) => setD((x) => ({ ...x, ...patch }))
+  const change = changeOf(st, d)
+  const dirty = Object.keys(change).length > 0
+
+  const lim = st.limits
+  const line = st.line
+  const slugBad = slugProblem(d.slug)
+  const daysBad = num(d.days) > lim.max_expiry_days
+  const perDayBad = num(d.perDay) > lim.max_new_visitors_per_day
+  const lineBad = num(d.line) > line.max_limit
+  const problem = slugBad ? `The address: ${slugBad.toLowerCase()}`
+    : d.anyone && daysBad ? `A new visitor’s code lasts at most ${lim.max_expiry_days} days`
+      : d.anyone && perDayBad ? `At most ${lim.max_new_visitors_per_day.toLocaleString()} new visitors a day`
+        : lineBad ? `At most ${line.max_limit} replies at once` : ''
+  const noCaps = !num(d.msgCap) && !num(d.tokCap)
+  const autoLeft = st.codes.filter((c) => c.origin === 'auto' && c.status === 'active').length
+  const activeCodes = st.codes.filter((c) => c.status === 'active').length
+  const title = pub.settings.title || st.page.defaults.title
+  const lineZero = line.max_running > 0 && line.per_agent > 0 ? `Deck’s: ${line.per_agent}` : 'No limit'
+
+  const save = () => {
+    const asks: string[] = []
+    if (change.auto_codes?.on) {
+      asks.push(`Anyone with the page’s link can come in: each new visitor gets a code of their own with ${num(d.msgs) ? `${num(d.msgs)} messages a day` : 'no daily message limit'}${num(d.perDay) ? `, up to ${num(d.perDay)} new visitors a day` : ''}. Their turns count against your own allowance.`)
+    }
+    if (change.slug) asks.push('The address changes: links you’ve sent stop working, and visitors sign in again with their code.')
+    void apply(change, 'settings', asks.length ? `${asks.join('\n\n')}\n\nSave?` : undefined)
+  }
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-4">
+      <Card icon={DoorOpen} title="Who can come in" hint="How a visitor gets in to chat. Pausing the page stops everyone, whichever you pick.">
+        <div role="radiogroup" aria-label="Who can come in" className="grid gap-2.5 sm:grid-cols-2">
+          <Choice on={!d.anyone} icon={KeyRound} title="People with a code" onPick={() => set({ anyone: false })}
+            text="You make codes under Visitors and hand them out. No code, no chat." />
+          <Choice on={d.anyone} icon={Sparkles} title="Anyone with the link" onPick={() => set({ anyone: true })}
+            text="A new visitor presses Start and gets a code of their own — it shows up under Visitors." />
+        </div>
+        {!d.anyone && autoLeft > 0 && (
+          <p className="mt-3 text-[11px] text-zinc-500">
+            {autoLeft === 1 ? 'One code a new visitor got still works' : `${autoLeft} codes new visitors got still work`}. Revoke them under Visitors if you want them gone.
+          </p>
+        )}
+        {d.anyone && (
+          <div className="mt-4 rounded-xl bg-zinc-900/60 px-4 py-1 ring-1 ring-zinc-800">
+            <div className="divide-y divide-zinc-800">
+              <Row id="pub-auto-msgs" label="Messages a day" hint="Each new visitor’s own limit.">
+                <NumberBox id="pub-auto-msgs" value={d.msgs} onChange={(msgs) => set({ msgs })} unit="a day" empty="No limit" />
+              </Row>
+              <Row id="pub-auto-toks" label="Tokens a day" hint="Each new visitor’s own limit."
+                note={num(d.toks) >= 1000 ? <Note>{compact(num(d.toks))} tokens</Note> : undefined}>
+                <NumberBox id="pub-auto-toks" value={d.toks} onChange={(toks) => set({ toks })} unit="tokens" empty="No limit" />
+              </Row>
+              <Row id="pub-auto-days" label="Their code lasts" hint="After that, it stops working."
+                note={daysBad ? <Problem>At most {lim.max_expiry_days} days</Problem> : undefined}>
+                <NumberBox id="pub-auto-days" value={d.days} onChange={(days) => set({ days })} unit="days" empty="Forever" bad={daysBad} />
+              </Row>
+              <Row id="pub-auto-perday" label="New visitors a day" hint="Past this, new visitors are asked to come back tomorrow. Codes they already have keep working."
+                note={perDayBad ? <Problem>At most {lim.max_new_visitors_per_day.toLocaleString()}</Problem>
+                  : <Note>Today: {st.new_visitors_today}</Note>}>
+                <NumberBox id="pub-auto-perday" value={d.perDay} onChange={(perDay) => set({ perDay })} unit="a day" empty="No limit" bad={perDayBad} />
+              </Row>
+            </div>
+            <p className="pb-3 pt-1 text-[11px] text-zinc-500">Changes apply to visitors who come in from now on.</p>
+          </div>
+        )}
+        <div className="mt-4 border-t border-zinc-800 pt-1">
+          <Row label="Show on the sign-in page"
+            hint={`People who open this deck’s sign-in page see ${title} there and can open its page — ${d.anyone
+              ? 'new visitors start chatting right away' : 'they still need a code to chat'}. Not while the page is paused.`}>
+            <div className="flex sm:justify-end sm:pt-2">
+              <Switch on={d.listed} label="Show on the sign-in page" onChange={(listed) => set({ listed })} />
+            </div>
+          </Row>
+        </div>
+      </Card>
+
+      <Card icon={Gauge} title="Daily limits for the whole page"
+        hint="All visitors together, on top of each code’s own limits. Leave a box empty for no limit.">
+        <div className="-my-3 divide-y divide-zinc-800">
+          <Row id="pub-msgcap" label="Messages a day" note={<Meter used={st.today.messages} cap={num(d.msgCap)} />}>
+            <NumberBox id="pub-msgcap" value={d.msgCap} onChange={(msgCap) => set({ msgCap })} unit="a day" empty="No limit" />
+          </Row>
+          <Row id="pub-tokcap" label="Tokens a day" note={<Meter used={st.today.tokens} cap={num(d.tokCap)} show={compact} />}>
+            <NumberBox id="pub-tokcap" value={d.tokCap} onChange={(tokCap) => set({ tokCap })} unit="tokens" empty="No limit" />
+          </Row>
+        </div>
+        {d.anyone && noCaps && (
+          <p className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
+            Anyone with the link can come in. Set a limit here so strangers can’t spend more than you mean to.
+          </p>
+        )}
+      </Card>
+
+      <Card icon={Users} title="Replies at once"
+        hint={<>How many visitors get a reply at the same time; the others wait their turn and see their place in line.{line.max_running > 0 && ` All public agents together get at most ${line.max_running}.`}</>}>
+        <div className="-my-3">
+          <Row id="pub-line-limit" label="At most"
+            note={lineBad ? <Problem>At most {line.max_limit}</Problem>
+              : <Note>Now: {line.running} running{line.waiting ? `, ${line.waiting} waiting` : ''}</Note>}>
+            <NumberBox id="pub-line-limit" value={d.line} onChange={(v) => set({ line: v.slice(0, 4) })} unit="at once" empty={lineZero} bad={lineBad} />
+          </Row>
+        </div>
+      </Card>
+
+      <Card icon={Link2} title="Address" hint="Where the page lives.">
+        <AddressField id="pub-slug" value={d.slug} onChange={(slug) => set({ slug })} />
+        {d.slug !== pub.slug && (
+          <div className="mt-1.5">
+            {slugBad ? <Problem>{slugBad}</Problem>
+              : <Note>Links you’ve sent stop working; visitors sign in again with their code.</Note>}
+          </div>
+        )}
+      </Card>
+
+      <Card icon={ShieldAlert} tone="danger" title="Make private"
+        hint="The page goes offline and its codes stop working here. A code that also opens another of your public agents keeps working there. You can make it public again later and restore the codes.">
+        <div className="flex justify-end">
+          <Button variant="danger" busy={busy === 'off'}
+            onClick={() => apply({ on: false }, 'off',
+              `Make ${st.name} private? The page goes offline${activeCodes ? ` and its ${activeCodes} active ${activeCodes === 1 ? 'code stops' : 'codes stop'} working` : ''}.`)}>
+            Make private
+          </Button>
+        </div>
+      </Card>
+
+      <div className="sticky -bottom-4 z-10 -mb-4 flex items-center justify-end gap-2 border-t border-zinc-800 bg-zinc-900 py-3 sm:-bottom-6 sm:-mb-6">
+        <span className="mr-auto min-w-0 truncate text-xs">
+          {problem ? <span className="text-amber-600 dark:text-amber-400">{problem}</span>
+            : dirty ? <span className="text-zinc-400">Unsaved changes</span>
+              : <span className="text-zinc-500">All saved</span>}
+        </span>
+        <Button variant="ghost" disabled={!dirty} onClick={() => setD(saved)}>Discard</Button>
+        <Button variant="primary" busy={busy === 'settings'} disabled={!dirty || !!problem} onClick={save}>Save changes</Button>
+      </div>
+    </div>
+  )
+}
