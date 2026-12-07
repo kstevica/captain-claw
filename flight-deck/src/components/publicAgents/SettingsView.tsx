@@ -1,17 +1,20 @@
 // The Public console's Settings, as one form with one Save: who can come in
 // (people with a code, or anyone with the link, and what each new visitor
 // gets), showing the page on the sign-in page, other AI agents (over MCP),
+// connected systems' tools visitors may use (plan §5.14),
 // daily limits for all visitors together (with today's use), replies at
 // once, the address — and making the agent private, apart, at the bottom. An
 // empty number box means no limit.
 
 import { useState, type ReactNode } from 'react'
 import {
-  Bot, DoorOpen, Gauge, KeyRound, Link2, ShieldAlert, Sparkles, TriangleAlert, Users,
+  Bot, DoorOpen, Gauge, KeyRound, Link2, Plug, ShieldAlert, Sparkles, TriangleAlert, Users,
 } from 'lucide-react'
 import {
-  pageUrl, type AgentAccess, type AutoCodes, type PublicChange, type PublicState,
+  pageUrl, type AgentAccess, type AutoCodes, type Connections, type PublicChange, type PublicState,
 } from '../../services/publicAgents'
+import { ConnectionsList } from './ConnectionsCard'
+import { MAX_CONNECTED_TOOLS, connectionsKey, countTools } from './connections'
 import { Button, Switch } from '../console/parts'
 import { slugProblem } from './address'
 import { CopyButton } from './bits'
@@ -47,6 +50,7 @@ interface Draft {
   agentHour: string
   agentMsgs: string
   agentToks: string
+  conn: Connections
 }
 
 const box = (n: number) => (n ? String(n) : '')
@@ -62,6 +66,7 @@ function draftOf(st: PublicState): Draft {
     tokCap: box(pub.daily_token_cap), line: box(pub.line_limit), slug: pub.slug,
     agentsOn: pub.agents.on, agentHour: box(pub.agents.per_hour),
     agentMsgs: box(pub.agents.messages_per_day), agentToks: box(pub.agents.tokens_per_day),
+    conn: pub.connections || {},
   }
 }
 
@@ -89,6 +94,7 @@ function changeOf(st: PublicState, d: Draft): PublicChange {
   if (num(d.tokCap) !== pub.daily_token_cap) out.daily_token_cap = num(d.tokCap)
   if (num(d.line) !== pub.line_limit) out.line_limit = num(d.line)
   if (d.slug !== pub.slug) out.slug = d.slug
+  if (connectionsKey(d.conn) !== connectionsKey(pub.connections || {})) out.connections = { tools: d.conn }
   return out
 }
 
@@ -239,7 +245,8 @@ export function SettingsView({ st, busy, apply }: {
     : d.anyone && daysBad ? `A new visitor’s code lasts at most ${lim.max_expiry_days} days`
       : d.anyone && perDayBad ? `At most ${lim.max_new_visitors_per_day.toLocaleString()} new visitors a day`
         : lineBad ? `At most ${line.max_limit} replies at once`
-          : d.agentsOn && hourBad ? `At most ${lim.max_agent_messages_per_hour.toLocaleString()} agent messages an hour` : ''
+          : d.agentsOn && hourBad ? `At most ${lim.max_agent_messages_per_hour.toLocaleString()} agent messages an hour`
+            : countTools(d.conn) > MAX_CONNECTED_TOOLS ? `Visitors may use at most ${MAX_CONNECTED_TOOLS} connected tools` : ''
   const mcpUrl = pageUrl(pub.mcp_path)
   const noCaps = !num(d.msgCap) && !num(d.tokCap)
   const autoLeft = st.codes.filter((c) => c.origin === 'auto' && c.status === 'active').length
@@ -254,6 +261,13 @@ export function SettingsView({ st, busy, apply }: {
     }
     if (change.agents?.on) {
       asks.push(`AI agents can connect at ${mcpUrl} with a visitor’s code${d.anyone ? ', or get a code of their own like any new visitor' : ''}. What they send counts against that code’s limits, and you see it in Conversations marked as an agent’s.`)
+    }
+    if (change.connections) {
+      const before = pub.connections || {}
+      const added = Object.entries(d.conn).flatMap(([s, ts]) => ts.filter((t) => !(before[s] || []).includes(t)).map((t) => `${s} → ${t}`))
+      if (added.length) {
+        asks.push(`Visitors can have the agent use ${added.length === 1 ? 'this tool' : 'these tools'} on your connection: ${added.join(', ')}. Anyone with a code can ask for it.`)
+      }
     }
     if (change.slug) asks.push('The address changes: links you’ve sent stop working, and visitors sign in again with their code.')
     void apply(change, 'settings', asks.length ? `${asks.join('\n\n')}\n\nSave?` : undefined)
@@ -344,6 +358,11 @@ export function SettingsView({ st, busy, apply }: {
             </>
           )}
         </div>
+      </Card>
+
+      <Card icon={Plug} title="Connected systems"
+        hint="Tools from your MCP servers and APIs that visitors may have the agent use. They run on your connection — the visitor signs in to nothing — so pick what’s safe for anyone with a code: a lookup, a booking request; not “send mail as me”.">
+        <ConnectionsList agentRef={st.agent_ref} value={d.conn} onChange={(conn) => set({ conn })} />
       </Card>
 
       <Card icon={Gauge} title="Daily limits for the whole page"

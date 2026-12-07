@@ -1,7 +1,28 @@
 import { create } from 'zustand'
 import { registerSignOutTeardown, useAuthStore } from './authStore'
 
-export type MCPTransport = 'http' | 'stdio'
+// 'api': an HTTP API Flight Deck serves as MCP tools (mcp_api.py).
+export type MCPTransport = 'http' | 'stdio' | 'api'
+// How an API signs in; the secret is client_secret (basic: client_id is the
+// user name; client_credentials: client_id + client_secret + token_endpoint).
+export type APIAuth = '' | 'bearer' | 'header' | 'query' | 'basic' | 'client_credentials'
+
+/** One API operation, served as one tool. */
+export interface APIOperation {
+  name: string
+  description: string
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+  path: string
+  input_schema: Record<string, unknown>
+  query?: string[]
+  body?: string
+}
+
+export interface OpenAPIImport {
+  operations: APIOperation[]
+  base_url: string
+  skipped: number
+}
 // '' = none, or client_credentials when client_id + token_endpoint are set;
 // 'oauth' = interactive sign-in (discovery + Dynamic Client Registration).
 export type MCPAuthMode = '' | 'oauth'
@@ -45,6 +66,10 @@ export interface MCPServer {
   command?: string
   args?: string[]
   env?: Record<string, string>
+  // api-only
+  api_auth?: APIAuth
+  api_key_name?: string
+  operations?: APIOperation[]
 }
 
 export interface MCPProbeResult {
@@ -77,6 +102,10 @@ export interface MCPServerInput {
   command?: string
   args?: string[]
   env?: Record<string, string>
+  // api
+  api_auth?: APIAuth
+  api_key_name?: string
+  operations?: APIOperation[]
 }
 
 interface MCPStore {
@@ -100,6 +129,8 @@ interface MCPStore {
   removeServer: (name: string) => Promise<boolean>
   testServer: (name: string) => Promise<MCPProbeResult>
   probeTransient: (input: MCPServerInput) => Promise<MCPProbeResult>
+  // A pasted OpenAPI document (JSON) as operations to pick from; throws its refusal.
+  importOpenAPI: (spec: string) => Promise<OpenAPIImport>
 }
 
 function authHeaders(): Record<string, string> {
@@ -337,6 +368,19 @@ export const useMCPStore = create<MCPStore>((set, get) => ({
     }
     window.addEventListener('message', handler)
     return () => window.removeEventListener('message', handler)
+  },
+
+  importOpenAPI: async (spec) => {
+    try {
+      return (await fetchJson('/fd/mcp/api/openapi', {
+        method: 'POST',
+        body: JSON.stringify({ spec }),
+      })) as OpenAPIImport
+    } catch (exc) {
+      const raw = exc instanceof Error ? exc.message : String(exc)
+      const m = raw.match(/"detail"\s*:\s*"([^"]+)"/)
+      throw new Error(m ? m[1] : raw)
+    }
   },
 
   probeTransient: async (input) => {

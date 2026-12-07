@@ -95,14 +95,15 @@ GRANT_AWARE_PATHS = frozenset({
 # deep memory, folders, custom tools or secrets. Their turns reach only these
 # grant-aware routes (the allowance; the agent's questions and approval cards,
 # which open in the visitor's page; the visitor's own memory and scheduled
-# tasks); every other one
-# refuses them.
+# tasks; the connected systems' tools the page's owner ticked, which
+# mcp_routes checks per call against the page); every other one refuses them.
 GUEST_GRANT_PATHS = frozenset({
     "/fd/quota/agent/usage",
     "/fd/asks/agent", "/fd/asks/agent/follow", "/fd/asks/agent/cancel",
     "/fd/approvals/agent", "/fd/approvals/agent/follow", "/fd/approvals/agent/cancel",
     "/fd/visitor-memory/agent",
     "/fd/visitor-schedules/agent",
+    "/fd/mcp/agent/calls",
 })
 GUEST_REFUSED_DETAIL = "Not available to a public agent's visitors"
 

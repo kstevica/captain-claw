@@ -739,6 +739,73 @@ as bytes.
 - The MCP Tasks extension.
 - Answering the agent's approval cards and questions over MCP.
 
+### 5.14 Connected systems for visitors (P11)
+
+Some public agents have to reach other systems for their visitors: a booking calendar, a
+product catalogue, a ticket desk, an internal API. The owner connects the system once and
+picks what visitors may use. Flight Deck already proxies every MCP call for agents, so
+P11 builds on that: an HTTP API becomes one more kind of MCP connection, and a visitor's
+turn gets the tools the owner ticked.
+
+#### 5.14.1 What the owner connects
+
+- **An MCP server**, as today, on Connections → MCP servers.
+- **An HTTP API**, a new kind in the same list (`transport: "api"`, `mcp_api.py`). The
+  owner gives:
+  - the base address, e.g. `https://api.example.com/v1`;
+  - how it signs in (`api_auth`): none; a bearer token; a key in a header or in a query
+    parameter (`api_key_name`); a user name and password (basic); or OAuth client
+    credentials. The secret is kept like an MCP server's client secret, shown masked and
+    kept when the form sends it back masked;
+  - its operations: a name, a description, a method, a path with `{placeholders}` and
+    the inputs as JSON Schema. Pasting an OpenAPI document (JSON) fills them in, and the
+    owner keeps the ones they want. Flight Deck never fetches the document itself.
+
+  Flight Deck serves each operation as an MCP tool, so an API works wherever an MCP
+  server does: the owner's agents, the per-agent allowlist, the owner's chat and visitors.
+- **How an API call is made.** Path inputs are URL-encoded into the path, so they can't
+  leave it. Other inputs go to the query for GET and DELETE, and to a JSON body for POST,
+  PUT and PATCH. Only the base address's scheme and host are called. Redirects are not
+  followed. A call waits at most 30 s. The answer is cut at 100 KB. A 4xx or 5xx answer
+  is an error result that carries the status and the start of the body.
+
+#### 5.14.2 What visitors may use
+
+Nothing, until the owner picks. In the console's **Settings → Connected systems**, the
+owner sees the servers and APIs this agent can use (its owner's, and deck-wide ones open
+to it) and ticks the tools visitors may use (`public_agents.connections`, JSON
+`{"tools": {"<server>": ["<tool>", …]}}`, at most 32 tools).
+
+The calls run on the owner's connection, like a service account: the visitor signs in to
+nothing. The owner picks with that in mind, e.g. a read-only lookup, or a booking request
+on a shared calendar, never "send mail as me". The console says so next to the picker.
+
+#### 5.14.3 How a visitor's turn gets them
+
+Flight Deck signs the ticked tools into the visitor's speaker assertion (`tools`: the
+agent's tool names, `mcp_<server>_<tool>`). The agent adds them to that visitor's tool
+set (`speaker.allowed_tools`), so they appear in the turn's tool definitions and the
+prompt's tool list. A ticked tool the agent doesn't have (its server isn't registered on
+it) just isn't there. A visitor's own agent (§5.13) and their scheduled tasks get the
+same tools. A change reaches new conversations; a tool the owner unticks is refused at
+once (§5.14.4).
+
+#### 5.14.4 Flight Deck checks every call
+
+- `/fd/mcp/agent/calls` joins the routes a visitor's grant may reach. On a visitor's
+  turn Flight Deck checks the page as it is now: public and not paused, the (server,
+  tool) pair ticked, and the server still one this agent may use. Anything else: 403.
+- A server's question during a visitor's call (MCP elicitation) is declined: a visitor
+  can't answer for the owner's account.
+- Each visitor call is logged with the page, server and tool, never its arguments.
+
+#### 5.14.5 Not in P11
+
+- Each visitor signing in to a system with their own account (OAuth per visitor), or
+  bringing their own key.
+- Custom (Crew-built) tools for visitors.
+- Limits per tool per day. The code's daily limits bound the turns that make the calls.
+
 ## 6. UI
 
 ### 6.1 Visitor: `/a/<slug>`
@@ -1052,6 +1119,7 @@ goes to it). Each card wears its page's colour.
 | **P8 One visitor, more agents** | more agents to join from the switcher and the menu; the visitor's memory, shared by the owner's agents they talk to (§5.3c) | a visitor goes from one agent to another without a new code, and the second already knows what they told the first |
 | **P9 Public console** ✓ | the Public side full window with a sidebar (§6.2): Overview of what visitors do, their conversations read whole, Visitors, Page, Settings | an owner sees what visitors ask and reads any visitor's chat without opening the agent |
 | **P10 Other agents (MCP)** | §5.13: the page's switch; `/a/<slug>/mcp` with code sign-in and code keys; `about`, `ask`, `check`, `read`, `files`, `inbox`; agent turns marked on the agent, the page and the console; agent limits; agent codes | a visitor's assistant connects with their code, asks, and the owner sees its messages marked as an agent's |
+| **P11 Connected systems** | §5.14: HTTP APIs as MCP connections (`transport: "api"`, OpenAPI paste); the page's ticked tools; the tools in the visitor's assertion and tool set; Flight Deck's check on every visitor call; the console picker | a visitor asks, and the agent answers from the owner's API through a tool the owner ticked; an unticked tool is refused |
 
 P1 and P2 can overlap once the P1 API is frozen. Each phase is its own branch and PR.
 

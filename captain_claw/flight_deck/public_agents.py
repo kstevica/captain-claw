@@ -333,6 +333,84 @@ def clean_agents(value: object, *, base: dict | None = None) -> dict:
     return out
 
 
+# Connected systems (plan §5.14): the tools of the agent's MCP servers and
+# HTTP APIs its visitors may use, on the owner's connection. None until the
+# owner ticks some. Each goes into the visitor's speaker assertion by the
+# agent's name for it (mcp_names.proxy_tool_name), so the names are bounded
+# to keep that header small.
+MAX_CONNECTED_TOOLS = 32
+CONNECTED_NAMES_MAX_CHARS = 2400
+_PROXY_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_CONN_SERVER_MAX = 200
+_CONN_TOOL_MAX = 256
+
+
+def _connections_of(data: object) -> dict[str, list[str]]:
+    tools = data.get("tools") if isinstance(data, dict) else None
+    out: dict[str, list[str]] = {}
+    if not isinstance(tools, dict):
+        return out
+    count = 0
+    for server, names in tools.items():
+        if not isinstance(server, str) or not server or len(server) > _CONN_SERVER_MAX:
+            continue
+        if not isinstance(names, list):
+            continue
+        kept = [n for n in dict.fromkeys(names)
+                if isinstance(n, str) and n and len(n) <= _CONN_TOOL_MAX]
+        kept = kept[:max(0, MAX_CONNECTED_TOOLS - count)]
+        if kept:
+            out[server] = kept
+            count += len(kept)
+    return out
+
+
+def load_connections(raw: object) -> dict[str, list[str]]:
+    """The page's connected tools: ``{server: [tool, ...]}`` ({} for none)."""
+    try:
+        data = json.loads(raw or "{}") if isinstance(raw, str) else (raw or {})
+    except ValueError:
+        data = {}
+    return _connections_of(data)
+
+
+def clean_connections(value: object) -> dict[str, list[str]]:
+    """The owner's pick, ``{"tools": {server: [tool, ...]}}``, validated for
+    shape and size (whether the agent may use each server is the route's
+    check). ValueError otherwise."""
+    from captain_claw.mcp_names import proxy_tool_name
+
+    if not isinstance(value, dict) or not isinstance(value.get("tools", {}), dict):
+        raise ValueError("Invalid connected tools")
+    tools = value.get("tools", {})
+    count = 0
+    for server, names in tools.items():
+        if not isinstance(server, str) or not server or len(server) > _CONN_SERVER_MAX:
+            raise ValueError("Invalid connected tools")
+        if not isinstance(names, list) or not all(
+                isinstance(n, str) and n and len(n) <= _CONN_TOOL_MAX for n in names):
+            raise ValueError("Invalid connected tools")
+        count += len(set(names))
+    if count > MAX_CONNECTED_TOOLS:
+        raise ValueError(f"Visitors may use at most {MAX_CONNECTED_TOOLS} connected tools")
+    out = _connections_of(value)
+    names = [proxy_tool_name(s, t) for s, ts in out.items() for t in ts]
+    bad = next((n for n in names if not _PROXY_NAME_RE.fullmatch(n)), None)
+    if bad is not None:
+        raise ValueError(f"{bad} can't be offered to visitors: its name is too long or "
+                         "has characters a model's tool name can't")
+    if sum(len(n) for n in names) > CONNECTED_NAMES_MAX_CHARS:
+        raise ValueError("Those tools' names are too long together: pick fewer")
+    return out
+
+
+def connected_tool_names(raw: object) -> list[str]:
+    """The agent's names for the page's connected tools (``mcp_<server>_<tool>``)."""
+    from captain_claw.mcp_names import proxy_tool_name
+
+    return [proxy_tool_name(s, t) for s, ts in load_connections(raw).items() for t in ts]
+
+
 def auto_expiry(auto: dict, now: datetime | None = None) -> str:
     """When a code made for a new visitor now stops working ("" never)."""
     days = int(auto.get("expires_days") or 0)

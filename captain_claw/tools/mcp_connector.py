@@ -35,6 +35,7 @@ from typing import Any
 from captain_claw import mail_authority
 from captain_claw.fd_client import FDClient, is_under_flight_deck
 from captain_claw.logging import get_logger
+from captain_claw.mcp_names import proxy_tool_name
 from captain_claw.tools.registry import Tool, ToolResult
 
 log = get_logger(__name__)
@@ -110,10 +111,15 @@ class MCPProxyConnector:
         headers: dict[str, str] = {}
         params: dict[str, str] = {}
         nobody = False
+        # A public page's visitor (their connected tools, plan §5.14): only
+        # with their turn's grant, so Flight Deck checks the page's pick.
+        visitor = speaker.is_public_principal(speaker.current())
         try:
             headers = speaker.grant_headers()
             params = speaker.grant_params()
         except speaker.SpeakerGrantMissing:
+            if visitor:
+                raise RuntimeError(VISITOR_NO_GRANT) from None
             # A member's turn without its grant: the call runs, but a
             # question from the server can't reach them, so it's cancelled.
             nobody = True
@@ -126,6 +132,8 @@ class MCPProxyConnector:
             resp = await self._calls.post("/fd/mcp/agent/calls", json=payload, headers=headers, params=params)
             if _route_missing(resp):
                 finished = True
+                if visitor:  # the old route can't tell a visitor's call from the owner's
+                    raise RuntimeError(VISITOR_NO_GRANT)
                 return await self._call_once(tool_name, arguments)
             told = False
             while True:
@@ -149,6 +157,7 @@ class MCPProxyConnector:
 
 
 _CALL_HTTP_TIMEOUT = 45.0  # each request waits at most 30 s on Flight Deck's side
+VISITOR_NO_GRANT = "This tool works only while answering the visitor's own message."
 WAITING_NOTE = "Waiting for your answer in Flight Deck: {server} asks you before it goes on…\n"
 
 
@@ -258,9 +267,7 @@ class MCPProxyTool(Tool):
     ) -> None:
         # Anthropic restricts tool names to ^[a-zA-Z0-9_-]{1,128}$ so we
         # need to sanitise the upstream identifier.
-        safe_name = mcp_tool_name.replace(".", "_").replace(" ", "_")
-        safe_server = server_name.replace(".", "_").replace(" ", "_")
-        self.name = f"mcp_{safe_server}_{safe_name}"
+        self.name = proxy_tool_name(server_name, mcp_tool_name)
         # Use the upstream description verbatim.  An earlier version
         # prepended ``[MCP:<server>]`` for traceability, but the
         # ``MCP`` token in tool descriptions appeared to bias

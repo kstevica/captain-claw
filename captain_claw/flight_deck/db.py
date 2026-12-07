@@ -828,7 +828,10 @@ class FlightDeckDB:
                 line_limit        INTEGER NOT NULL DEFAULT 0,
                 -- Other agents over MCP (public_agent_mcp.py; JSON: on and
                 -- their limits).
-                agents            TEXT NOT NULL DEFAULT '{}'
+                agents            TEXT NOT NULL DEFAULT '{}',
+                -- The connected systems' tools visitors may use (JSON:
+                -- {"tools": {server: [tool, ...]}}; public_agents.py).
+                connections       TEXT NOT NULL DEFAULT '{}'
             );
             CREATE TABLE IF NOT EXISTS public_codes (
                 id           TEXT PRIMARY KEY,
@@ -1448,6 +1451,8 @@ class FlightDeckDB:
             # Other agents over MCP (public_agent_mcp.py): the page's switch and
             # limits, and codes made for agents.
             ("public_agents", "agents", "TEXT NOT NULL DEFAULT '{}'"),
+            # The connected systems' tools its visitors may use (public_agents.py).
+            ("public_agents", "connections", "TEXT NOT NULL DEFAULT '{}'"),
             ("public_codes", "kind", "TEXT NOT NULL DEFAULT 'person'"),
             # The visitor added this agent themself (join_public_code_agent):
             # it counts toward the agent's door for new visitors.
@@ -4861,10 +4866,10 @@ class FlightDeckDB:
 
     async def update_public_agent(self, agent_ref: str, owner_id: str, **fields) -> dict | None:
         """Change a public agent's ``slug``, ``settings``, ``paused``, daily
-        caps, ``auto_codes``, ``listed``, ``line_limit`` or ``agents``.
-        ValueError("slug") when another agent has the slug."""
+        caps, ``auto_codes``, ``listed``, ``line_limit``, ``agents`` or
+        ``connections``. ValueError("slug") when another agent has the slug."""
         allowed = ("slug", "settings", "paused", "daily_message_cap", "daily_token_cap",
-                   "auto_codes", "listed", "line_limit", "agents")
+                   "auto_codes", "listed", "line_limit", "agents", "connections")
         sets = {k: v for k, v in fields.items() if k in allowed and v is not None}
         if not sets:
             return await self.get_public_agent(agent_ref)

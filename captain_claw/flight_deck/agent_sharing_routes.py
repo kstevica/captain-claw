@@ -479,6 +479,23 @@ async def _owner_instructions(rec: sharing.AgentRecord) -> str:
         return ""
 
 
+async def _visitor_tools(db, rec: sharing.AgentRecord) -> list[str]:
+    """The connected tools a public page's owner lets its visitors use, by
+    the agent's names for them (plan §5.14); [] when none or unreadable.
+    Flight Deck checks each call against the page as it is then anyway."""
+    from captain_claw.flight_deck import public_agents as pa
+
+    try:
+        row = await db.get_public_agent(rec.ref)
+    except Exception as exc:  # noqa: BLE001 — the conversation goes on without them
+        log.info("Could not read the page's connected tools", agent=rec.slug,
+                 error=type(exc).__name__)
+        return []
+    if row is None or row.get("owner_id") != rec.owner:
+        return []
+    return pa.connected_tool_names(row.get("connections"))
+
+
 async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRecord,
                         ref: str, lane: str, conn_id: str) -> None:
     import websockets
@@ -496,7 +513,8 @@ async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRec
         ref=ref, lane=lane, conn=conn_id,
         kind=sharing.SPEAKER_KIND_PUBLIC if conn.public else "",
         via=sharing.SPEAKER_VIA_AGENT if (conn.public and conn.via_agent) else "",
-        via_name=conn.via_agent if conn.public else ""))
+        via_name=conn.via_agent if conn.public else "",
+        tools=await _visitor_tools(db, rec) if conn.public else None))
     expected_ack = sharing.speaker_ack_for(header)
     url = f"ws://localhost:{int(rec.port)}/ws?token={quote(rec.web_auth, safe='')}"
 

@@ -59,7 +59,32 @@ export interface PublicView {
   listed: boolean
   /** Its visitors' replies at once in the visitor line; 0: the deck's limit for one agent. */
   line_limit: number
+  /** The connected systems' tools its visitors may use: server → tools (plan §5.14). */
+  connections: Connections
   created_at: string
+}
+
+/** Connected systems' tools visitors may use: server name → tool names. */
+export type Connections = Record<string, string[]>
+
+/** One MCP server or HTTP API the agent can use, as the console's picker lists it. */
+export interface ConnectedSystem {
+  name: string
+  /** '' when the agent can't use it any more (a pick to untick). */
+  kind: 'mcp' | 'api' | ''
+  deck_wide: boolean
+  enabled: boolean
+  tools: { name: string; description: string }[]
+  /** Why its tools aren't listed ('' when they are). */
+  error: string
+}
+
+export interface ConnectedSystems {
+  /** Only an agent that runs as a process can give visitors connected tools. */
+  process: boolean
+  chosen: Connections
+  servers: ConnectedSystem[]
+  max_tools: number
 }
 
 /** The visitor line as the agent's settings see it (public_line.py). */
@@ -164,6 +189,8 @@ export interface PublicChange {
   agents?: Partial<AgentAccess>
   listed?: boolean
   line_limit?: number
+  /** The whole pick of connected tools visitors may use. */
+  connections?: { tools: Connections }
   /** With on: stop sharing it with people on this deck first. */
   take_from_team?: boolean
 }
@@ -257,6 +284,9 @@ export const getPublicAgent = (ref: string) =>
 
 export const setPublicAgent = (ref: string, change: PublicChange) =>
   call<PublicState>('', json('PUT', { ref, ...change }))
+
+export const getConnections = (ref: string) =>
+  call<ConnectedSystems>(`/connections?ref=${encodeURIComponent(ref)}`)
 
 export const createCodes = (ref: string, body: NewCodes) =>
   call<{ codes: NewCode[] }>('/codes', json('POST', { ref, ...body }))

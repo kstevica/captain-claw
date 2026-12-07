@@ -54,7 +54,7 @@ from fastapi.responses import (
 from pydantic import BaseModel, Field
 
 from captain_claw.flight_deck import google_oauth_routes as _g
-from captain_claw.flight_deck import mcp_calls, mcp_client_oauth, mcp_events, mcp_storage
+from captain_claw.flight_deck import mcp_api, mcp_calls, mcp_client_oauth, mcp_events, mcp_storage
 from captain_claw.flight_deck.agent_identity import AgentCaller, require_agent_caller
 from captain_claw.flight_deck.auth import get_current_user
 from captain_claw.flight_deck.mcp_elicitation import Asker
@@ -232,6 +232,9 @@ async def add_or_update_server(
     if transport == "stdio" or _is_stdio(existing):
         _require_stdio_admin(user)
     owner_id, deck_wide = _ownership(payload, existing, user)
+    api = _api_fields(payload) if transport == "api" else {}
+    if api:
+        url = api.pop("url")
     if transport == "http" and not url:
         raise HTTPException(status_code=400, detail="url is required for http transport")
     if transport == "stdio" and not command:
@@ -264,6 +267,7 @@ async def add_or_update_server(
         "allowed_agents": payload.get("allowed_agents") or [],
         "owner_id": owner_id,
         "deck_wide": deck_wide,
+        **api,
     }
     existed_before = existing is not None
     saved = await mcp_storage.upsert_server(record)
@@ -382,6 +386,9 @@ async def probe_transient(
     if transport == "stdio":
         # A stdio probe spawns ``command`` right now.
         _require_stdio_admin(user)
+    api = _api_fields(payload) if transport == "api" else {}
+    if api:
+        url = api.pop("url")
     if transport == "http" and not url:
         raise HTTPException(status_code=400, detail="url is required for http transport")
     if transport == "stdio" and not command:
@@ -421,8 +428,38 @@ async def probe_transient(
         "headers": payload.get("headers") or {},
         "enabled": True,
         "allowed_agents": payload.get("allowed_agents") or [],
+        **api,
     }
     return await get_manager().probe_record(record)
+
+
+def _api_fields(payload: dict) -> dict[str, Any]:
+    """An HTTP API's fields from a save or probe (``mcp_api``): its base
+    ``url``, ``api_auth``, ``api_key_name`` and ``operations``; 400 when one
+    isn't valid."""
+    try:
+        url = mcp_api.clean_base_url(payload.get("url"))
+        auth, key_name = mcp_api.clean_auth(payload.get("api_auth"), payload.get("api_key_name"))
+        operations = mcp_api.clean_operations(payload.get("operations"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if not operations:
+        raise HTTPException(status_code=400, detail="Add at least one operation")
+    return {"url": url, "api_auth": auth, "api_key_name": key_name, "operations": operations}
+
+
+@router.post("/api/openapi")
+async def api_from_openapi(
+    payload: dict = Body(...),
+    user: dict = Depends(get_current_user),
+) -> dict[str, Any]:
+    """An OpenAPI document (JSON, pasted: Flight Deck fetches nothing) as an
+    API connection's operations, to pick from before saving."""
+    spec = payload.get("spec")
+    try:
+        return mcp_api.from_openapi(spec if isinstance(spec, (str, dict)) else "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 # ── user-facing: OAuth sign-in to a remote server (DCR) ─────────────
@@ -744,26 +781,45 @@ class AgentFollowBody(BaseModel):
     wait: float = Field(25, ge=0, le=30)
 
 
-async def _asker_for(request: Request, body: AgentCallBody) -> Asker | None:
+VISITOR_TOOL_DETAIL = "This page's owner hasn't let visitors use that tool"
+
+
+async def _visitor_may_call(member: Any, server: str, tool: str) -> None:
+    """A public page's visitor calls only the tools its owner ticked
+    (``public_agents.connections``, plan §5.14), while the page is public
+    and not paused; 403 otherwise."""
+    from captain_claw.flight_deck import public_agents as pa
+    from captain_claw.flight_deck.auth import get_db
+
+    row = await get_db().get_public_agent(member.agent_ref)
+    if (row is None or not row.get("enabled") or row.get("paused")
+            or row.get("owner_id") != member.owner
+            or tool not in pa.load_connections(row.get("connections")).get(server, [])):
+        raise HTTPException(status_code=403, detail=VISITOR_TOOL_DETAIL)
+
+
+async def _asker_for(request: Request, body: AgentCallBody, member: Any = None) -> Asker | None:
     """The person this call is for: the member whose turn it is (by its
-    grant), else the agent's owner; None when there's nobody to ask."""
+    grant, ``member``), else the agent's owner; None when there's nobody to
+    ask."""
     if body.nobody:
         return None
-    from captain_claw.flight_deck import speaker_grants
     from captain_claw.flight_deck.agent_names import display_name
     from captain_claw.flight_deck.ask_routes import _runner
 
+    if member is not None:
+        user_id, agent = member.user_id, member.slug
+    else:
+        try:
+            runner = await _runner(request)
+        except HTTPException:
+            return None  # an agent with no owner on record: nobody to ask
+        user_id, agent = runner.user_id, runner.agent
     try:
-        runner = await _runner(request)
-    except HTTPException:
-        if speaker_grants.member_request(request):
-            raise  # a member's turn never falls back to the owner
-        return None  # an agent with no owner on record: nobody to ask
-    try:
-        name = await display_name(runner.agent, runner.user_id)
+        name = await display_name(agent, user_id)
     except Exception:  # noqa: BLE001 — the card still names the server
         name = ""
-    return Asker(user_id=runner.user_id, agent=runner.agent, agent_name=name or runner.agent,
+    return Asker(user_id=user_id, agent=agent, agent_name=name or agent,
                  origin=body.origin, session_id=body.session_id)
 
 
@@ -783,11 +839,25 @@ async def _followed(run: mcp_calls.Run, wait: float) -> dict[str, Any]:
 async def agent_call(body: AgentCallBody, request: Request) -> dict[str, Any]:
     """Start a tool call for the person this turn is for: its result, or
     ``{"pending": id, "asking": bool}`` to follow."""
+    from captain_claw.flight_deck import speaker_grants
+
     caller = _authorize_agent_call(request)
     record = mcp_storage.get_server(body.server)
     if not _agent_may_use(record, caller):
         raise HTTPException(status_code=404, detail=f"No MCP server named '{body.server}'")
-    asker = await _asker_for(request, body)
+    # A member's or visitor's turn (its grant; a marked request acts for
+    # them or is refused, never for the owner).
+    member = (await speaker_grants.acting_member(request)
+              if speaker_grants.member_request(request) else None)
+    if member is not None and member.public:
+        await _visitor_may_call(member, body.server, body.tool)
+        # On the owner's connection: a server's question can't go to a
+        # visitor (they can't answer for the owner's account), so it's declined.
+        asker = None
+        log.info("Visitor used a connected tool", agent=member.slug, server=body.server,
+                 tool=body.tool)
+    else:
+        asker = await _asker_for(request, body, member)
     try:
         run = mcp_calls.start(call_id=body.call_id, caller=(caller.slug, caller.owner), server=body.server,
                               tool=body.tool, arguments=body.arguments, asker=asker,

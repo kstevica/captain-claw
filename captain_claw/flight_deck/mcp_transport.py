@@ -930,4 +930,8 @@ def build_transport(record: dict[str, Any]) -> Transport:
     transport = str(record.get("transport") or "http").strip().lower()
     if transport == "stdio":
         return StdioTransport(record)
+    if transport == "api":  # an HTTP API served as MCP tools (mcp_api)
+        from captain_claw.flight_deck.mcp_api import ApiTransport
+
+        return ApiTransport(record)
     return HttpTransport(record)
