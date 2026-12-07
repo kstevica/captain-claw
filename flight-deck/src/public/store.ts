@@ -4,7 +4,8 @@
 // The socket is the member socket (agent_sharing_routes.serve_member_socket):
 // the agent's own frames, relayed — welcome, replay_batch/replay_done,
 // chat_message, status (… turn_end), thinking, narration, monitor,
-// response_stream, next_steps, command_result, error — plus Flight Deck's
+// response_stream, next_steps, command_result, owner_message (the agent's
+// owner wrote to this visitor), error — plus Flight Deck's
 // fd_quota, fd_line, fd_memory, fd_pong, fd_auth_ok and fd_close. A visitor sends chat,
 // cancel, fd_ping and fd_auth (a renewed guest token) only.
 //
@@ -48,9 +49,11 @@ export interface Blocked { kind: BlockedKind; message: string }
 
 export interface Msg {
   id: string
-  role: 'user' | 'assistant' | 'system' | 'error'
+  role: 'user' | 'assistant' | 'system' | 'error' | 'owner'
   text: string
   ts: number
+  /** An owner row: who wrote it (the agent's owner, by name). */
+  by?: string
   files?: SentFile[]
   /** Files the agent made in the turn this reply ends: chips under it. */
   made?: SentFile[]
@@ -780,17 +783,19 @@ function markUnanswered(): void {
   if (turnRunning || pending || get().line) return
   const msgs = get().messages
   let at = msgs.length - 1
-  // The turn's own rows (its steps, its files) carry no reply.
-  while (at >= 0 && msgs[at].role === 'assistant' && !msgs[at].text) at--
+  // The turn's own rows (its steps, its files) carry no reply; the owner's
+  // messages aren't one either.
+  while (at >= 0 && ((msgs[at].role === 'assistant' && !msgs[at].text) || msgs[at].role === 'owner')) at--
   if (at < 0 || msgs[at].role !== 'user') return
   const tail = msgs.slice(at + 1)
+  const owners = tail.filter((m) => m.role === 'owner')
   const steps = [...tail.flatMap((m) => m.steps || []), ...(cut?.steps || [])]
   const made = mergeFiles(tail.flatMap((m) => m.made || []), cut?.made || [])
   set({
     messages: [...msgs.slice(0, at + 1), {
       id: localId('c'), role: 'assistant', text: cut?.text || '', ts: Date.now(), cut: true,
       ...(steps.length ? { steps: dedupeSteps(steps) } : {}), ...(made.length ? { made } : {}),
-    }],
+    }, ...owners],
   })
 }
 
@@ -947,6 +952,8 @@ function replayRow(o: Data): Msg | null {
   const role = o.role
   const origin = str(o.origin)
   const ts = toMs(o.timestamp)
+  const owner = ownerRow(o)
+  if (owner) return owner
   if (role === 'assistant') {
     if (origin === 'rejected' || o.step) return null
     const text = cleanReply(o.content)
@@ -957,6 +964,24 @@ function replayRow(o: Data): Msg | null {
   const sent = splitSent(o.content)
   if (!sent.text && !sent.files.length) return null
   return { id: localId('r'), role: 'user', text: sent.text, files: sent.files, ts }
+}
+
+/** The agent's owner wrote to this visitor (the console's Owner chat): a
+ *  row of its own, marked as theirs — never the agent's reply. */
+function ownerRow(o: Data): Msg | null {
+  const note = o.owner_note && typeof o.owner_note === 'object' ? (o.owner_note as Data) : null
+  if (o.type !== 'owner_message' && !note) return null
+  const text = str(o.content).trim()
+  if (!text) return null
+  const id = str(o.id)
+  return { id: id ? `o-${id}` : localId('o'), role: 'owner', text, ts: toMs(o.timestamp) || Date.now(), by: str(note ? note.name : o.name) }
+}
+
+function onOwnerMessage(d: Data): void {
+  const row = ownerRow(d)
+  if (!row || get().messages.some((m) => m.id === row.id)) return
+  // Never mid-turn: the agent waits for its reply to end before it keeps one.
+  appendMsg(row)
 }
 
 function onFrame(d: Data): void {
@@ -979,6 +1004,7 @@ function onFrame(d: Data): void {
       return
     }
     case 'chat_message': return onChatMessage(d)
+    case 'owner_message': return onOwnerMessage(d)
     case 'status': return onStatus(d)
     case 'thinking': {
       const line = activityLine(str(d.text), str(d.tool))

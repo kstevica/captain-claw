@@ -3,14 +3,15 @@
 // an access code can use. Before: what it means, and the one action (taking
 // it back from the team first when it is shared there). After: the Public
 // console, full window — a sidebar with the agent, its link, the live switch
-// and five sections: Overview (what visitors do), Conversations (their chats,
-// read whole), Visitors (the codes), Page (the look, with a live preview) and
+// and six sections: Overview (what visitors do), Conversations (their chats,
+// read whole), Owner chat (ask the agent about them, write to one), Visitors
+// (the codes), Page (the look, with a live preview) and
 // Settings (who can come in, the sign-in page, limits, replies at once, the
 // address and "make private", in SettingsView.tsx).
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  ExternalLink, Eye, Gauge, Globe, KeyRound, LayoutDashboard, Loader2, MessagesSquare, Palette, QrCode, RefreshCw,
+  ExternalLink, Eye, Gauge, Globe, KeyRound, LayoutDashboard, Loader2, MessageCircle, MessagesSquare, Palette, QrCode, RefreshCw,
   RotateCcw, Settings2, X,
 } from 'lucide-react'
 import {
@@ -24,6 +25,7 @@ import { slugProblem } from './address'
 import { AddressField, SettingsView } from './SettingsView'
 import { ConversationsView } from './ConversationsView'
 import { OverviewView } from './OverviewView'
+import { OwnerChatView } from './OwnerChatView'
 import { LookEditor, type LookDraft } from './LookEditor'
 import { PagePreview, type PreviewPage, type PreviewScreen } from './PagePreview'
 import { useAgentAvatarStore } from '../../stores/agentAvatarStore'
@@ -31,11 +33,12 @@ import { AgentPicture, useAvatarImage } from '../agents/AgentPicture'
 import { QrDialog } from './QrCode'
 import { initials } from '../../utils/initials'
 
-type Section = 'overview' | 'conversations' | 'visitors' | 'page' | 'settings'
+type Section = 'overview' | 'conversations' | 'chat' | 'visitors' | 'page' | 'settings'
 
 const SECTIONS: { value: Section; label: string; icon: typeof KeyRound; hint: string }[] = [
   { value: 'overview', label: 'Overview', icon: LayoutDashboard, hint: 'What visitors do with it: when they come, what they ask, what it makes' },
   { value: 'conversations', label: 'Conversations', icon: MessagesSquare, hint: 'Every visitor’s chats, as their page showed them' },
+  { value: 'chat', label: 'Owner chat', icon: MessageCircle, hint: 'Ask the agent about your visitors, or write to one of them' },
   { value: 'visitors', label: 'Visitors', icon: KeyRound, hint: 'Their codes: who can come in, their limits, when they were last here' },
   { value: 'page', label: 'Page', icon: Palette, hint: 'How the page looks, with a live preview' },
   { value: 'settings', label: 'Settings', icon: Settings2, hint: 'Who can come in, daily limits, replies at once, the address' },
@@ -396,12 +399,17 @@ export function PublicPanel({ agentRef, onClose }: { agentRef: string; onClose?:
           </a>
         </nav>
 
-        {section === 'conversations' ? (
+        {section === 'conversations' || section === 'chat' ? (
           <main className="flex min-h-0 flex-1 flex-col">
             {banner && <div className="px-4 pt-4">{banner}</div>}
             <div className="min-h-0 flex-1">
-              <ConversationsView st={st} agent={{ name: title, picture: picture(false) }} tick={tick} code={convCode} openId={convOpen}
-                onCode={setConvCode} onOpen={setConvOpen} />
+              {section === 'conversations' ? (
+                <ConversationsView st={st} agent={{ name: title, picture: picture(false) }} tick={tick} code={convCode} openId={convOpen}
+                  onCode={setConvCode} onOpen={setConvOpen} />
+              ) : (
+                <OwnerChatView st={st} agent={{ name: title, picture: picture(false) }} tick={tick}
+                  onConversations={visitorConversations} onOpen={openConversation} />
+              )}
             </div>
           </main>
         ) : (

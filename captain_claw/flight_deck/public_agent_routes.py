@@ -85,6 +85,7 @@ from captain_claw.flight_deck import agent_sharing_routes as member_routes
 from captain_claw.flight_deck import (
     person_asks,
     public_line,
+    public_owner,
     speaker_grants,
     usage_quota,
     visitor_push,
@@ -759,6 +760,74 @@ async def get_conversation(session_id: str, ref: str = Query(...),
     if out is None:
         raise HTTPException(404, "Conversation not found")
     return out
+
+
+# ── Owner chat: asking the agent about its visitors, writing to one ───────
+
+
+class AskBody(BaseModel):
+    ref: str
+    question: str = Field("", max_length=public_owner.ASK_QUESTION_MAX * 2)
+    history: list[dict[str, Any]] = Field(default_factory=list, max_length=40)
+    days: int = activity.DEFAULT_WINDOW
+    tz: str = Field("UTC", max_length=64)
+
+
+@owner_router.post("/ask")
+async def ask_about_visitors(body: AskBody, user: dict = Depends(get_current_user)) -> dict:
+    """The agent's answer to its owner's question about its visitors'
+    conversations (today, or the last 7, 30 or 90 days)."""
+    rec, visitors = await _visitors_of(user, body.ref)
+    db = get_db()
+    row = await db.get_public_agent(rec.ref) or {}
+    title = pa.load_settings(row.get("settings")).get("title") or rec.name
+    try:
+        return await public_owner.ask(db, rec, str(user["id"]), visitors, question=body.question,
+                                      history=body.history, days=activity.window_days(body.days),
+                                      tz=body.tz, title=title)
+    except public_owner.AskError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+
+
+def _visitor(visitors: dict[str, activity.Visitor], code_id: str) -> activity.Visitor:
+    v = next((v for v in visitors.values() if v.code_id == code_id), None)
+    if v is None:
+        raise HTTPException(404, "Visitor not found")
+    return v
+
+
+@owner_router.get("/messages")
+async def list_owner_threads(ref: str = Query(...), user: dict = Depends(get_current_user)) -> dict:
+    """The visitors the owner wrote to on this agent: how many, and the last."""
+    rec, _visitors = await _visitors_of(user, ref)
+    return {"threads": await public_owner.threads(get_db(), rec)}
+
+
+@owner_router.get("/messages/{code_id}")
+async def get_owner_thread(code_id: str, ref: str = Query(...),
+                           user: dict = Depends(get_current_user)) -> dict:
+    """One visitor, for writing to them: what the owner wrote, what they
+    asked lately, and the chat a new message goes into."""
+    rec, visitors = await _visitors_of(user, ref)
+    return await public_owner.thread(get_db(), rec, _visitor(visitors, code_id[:64]))
+
+
+class OwnerMessageBody(BaseModel):
+    ref: str
+    text: str = Field(..., max_length=8000)
+
+
+@owner_router.post("/messages/{code_id}")
+async def send_owner_message(code_id: str, body: OwnerMessageBody,
+                             user: dict = Depends(get_current_user)) -> dict:
+    """Write to one visitor: their page shows it as the owner's, and the
+    agent reads it with their next message."""
+    rec, visitors = await _visitors_of(user, body.ref)
+    try:
+        return await public_owner.send(get_db(), rec, str(user["id"]), _visitor(visitors, code_id[:64]),
+                                       body.text)
+    except public_owner.AskError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
 
 
 # ── Admin console ─────────────────────────────────────────────────────────

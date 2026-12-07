@@ -418,6 +418,7 @@ class Visitor:
     origin: str = "owner"
     created_at: str = ""
     last_seen_at: str = ""
+    expires_at: str = ""
 
     def shown(self, typed: str = "") -> str:
         return self.label or self.name or typed or f"Visitor {self.code_id[:6]}"
@@ -435,7 +436,8 @@ def visitors_of(code_rows: list[dict]) -> dict[str, Visitor]:
             out[gid] = Visitor(code_id=str(r["id"]), guest_id=gid, label=str(r.get("label") or ""),
                                name=str(r.get("guest_name") or ""), status=str(r.get("status") or ""),
                                origin=str(r.get("origin") or "owner"), created_at=str(r.get("created_at") or ""),
-                               last_seen_at=str(r.get("last_seen_at") or ""))
+                               last_seen_at=str(r.get("last_seen_at") or ""),
+                               expires_at=str(r.get("expires_at") or ""))
     return out
 
 
@@ -613,6 +615,93 @@ def conversations(slug: str, visitors: dict[str, Visitor], *, code_id: str = "",
             "counts": counts}
 
 
+# ── What the agent reads when its owner asks about the visitors ────────────
+
+ASK_CHARS = 60_000           # the visitors' conversations, at most, in one ask
+ASK_QUESTION_CAP = 700
+ASK_REPLY_CAP = 500
+
+
+def ask_context(slug: str, visitors: dict[str, Visitor], *, days: int = DEFAULT_WINDOW, tz: str = "UTC",
+                now: datetime | None = None, chars: int = ASK_CHARS) -> dict:
+    """The visitors' conversations of the last *days* days as plain text, for
+    the agent's model to answer its owner's questions about them: newest
+    first, each turn as the visitor's words and the start of the agent's
+    reply (with the files it made), until *chars*. ``text`` is that block;
+    the counts say what is in it and what was left out."""
+    tzinfo = zone(tz)
+    now = now or datetime.now(UTC)
+    first_day = now.astimezone(tzinfo).date() - timedelta(days=days - 1)
+    since = datetime.combine(first_day, datetime.min.time(), tzinfo).astimezone(UTC)
+    out = {"days": days, "tz": str(tzinfo.key), "available": False, "text": "", "conversations": 0,
+           "questions": 0, "visitors": 0, "left_out": 0}
+    conn = _sessions_conn(slug) if visitors else None
+    if conn is None:
+        return out
+    try:
+        rows = _guest_rows(conn, list(visitors), columns="id, messages, created_at, updated_at, metadata")
+    except sqlite3.Error:
+        rows = []
+    finally:
+        conn.close()
+    out["available"] = True
+    blocks: list[str] = []
+    used = 0
+    who: set[str] = set()
+    for row in rows:
+        meta = _loads(row["metadata"], {})
+        v = visitors.get(str(meta.get("speaker_id") or ""))
+        if v is None:
+            continue
+        lines: list[str] = []
+        questions = 0
+        made: list[str] = []
+        for msg in _loads(row["messages"], []):
+            ts = _when(msg.get("timestamp")) if isinstance(msg, dict) else None
+            if ts is None or ts < since:
+                continue
+            if msg_origin.is_owner_note(msg):
+                text = _cap(msg_origin.owner_note_text(msg), ASK_QUESTION_CAP)
+                lines.append(f"[{_stamp(ts, tzinfo)}] Owner (you) wrote to them: {text}")
+                continue
+            if not _visible(msg):
+                continue
+            role = msg.get("role")
+            if role == "user":
+                text, files = visitor_words(msg)
+                if not (text or files):
+                    continue
+                if not text.startswith(SCHEDULED_PREFIX):
+                    questions += 1
+                sent = f" (sent {', '.join(files)})" if files else ""
+                lines.append(f"[{_stamp(ts, tzinfo)}] Visitor: {_cap(text, ASK_QUESTION_CAP)}{sent}")
+            elif role == "tool":
+                made += made_files(str(msg.get("tool_name") or ""), str(msg.get("content") or ""))
+            elif role == "assistant" and not tool_names(msg) and str(msg.get("content") or "").strip():
+                files = f" (made {', '.join(dict.fromkeys(made))})" if made else ""
+                made = []
+                lines.append(f"[{_stamp(ts, tzinfo)}] Agent: {_cap(shown_path(str(msg['content'])), ASK_REPLY_CAP)}{files}")
+        if not lines:
+            continue
+        head = f"### {v.shown(str(meta.get('speaker_name') or ''))} — conversation {str(row['id'])[:8]}"
+        block = "\n".join([head, *lines])
+        if used + len(block) > chars:
+            out["left_out"] += 1
+            continue
+        blocks.append(block)
+        used += len(block) + 2
+        out["conversations"] += 1
+        out["questions"] += questions
+        who.add(v.code_id)
+    out["visitors"] = len(who)
+    out["text"] = "\n\n".join(blocks)
+    return out
+
+
+def _stamp(ts: datetime, tzinfo: ZoneInfo) -> str:
+    return ts.astimezone(tzinfo).strftime("%Y-%m-%d %H:%M")
+
+
 def transcript(slug: str, visitors: dict[str, Visitor], session_id: str) -> dict | None:
     """One of the visitors' conversations, as their page showed it: their
     messages, the agent's steps with the tools each used, and its replies
@@ -642,6 +731,12 @@ def transcript(slug: str, visitors: dict[str, Visitor], session_id: str) -> dict
     calls: dict[str, dict] = {}
     made: list[str] = []
     for msg in _loads(row["messages"], []):
+        if msg_origin.is_owner_note(msg):
+            # The owner wrote to them (Owner chat): shown on their page as such.
+            items.append({"kind": "owner", "ts": str(msg.get("timestamp") or ""),
+                          "text": msg_origin.owner_note_text(msg), "name": msg_origin.owner_note_name(msg)})
+            step = None
+            continue
         if not _visible(msg):
             continue
         ts = str(msg.get("timestamp") or "")

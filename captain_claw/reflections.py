@@ -495,6 +495,7 @@ def _tool_call_label(call: Any) -> str:
 # summary. Read as "[assistant]" lines with no call marker, both looked like
 # claims made without a call.
 _LANE_NOTE_LABEL = "automation result — another run; its tool calls ran there"
+_OWNER_NOTE_LABEL = "the owner's message to this visitor — not the user's, not yours"
 _SUMMARY_LABEL = "summary"
 _CHECK_LABEL = "automatic check, not the user — the user never saw it"
 
@@ -514,7 +515,9 @@ def _reflection_transcript(messages: list[dict[str, Any]]) -> str:
         content = str(m.get("content", ""))[:500]
         calls = (m.get("tool_calls") or []) if role == "assistant" else []
         if content.strip() or not calls:
-            if msg_origin.is_lane_note(m):
+            if msg_origin.is_owner_note(m):
+                label = _OWNER_NOTE_LABEL
+            elif msg_origin.is_lane_note(m):
                 label = _LANE_NOTE_LABEL
             elif role == "assistant" and str(m.get("tool_name") or "") == "compaction_summary":
                 label = _SUMMARY_LABEL

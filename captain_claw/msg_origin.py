@@ -238,6 +238,50 @@ def is_lane_note(msg: Any) -> bool:
     )
 
 
+# ── The owner's message to a public page's visitor ───────────────────
+#
+# The owner writes to one visitor from Flight Deck's Public console. It is
+# kept in that visitor's conversation as a lane note (an assistant
+# ``system_note``, so the model reads it in front of the visitor's next
+# message, never as a turn of its own and never as its own reply), with
+# ``owner_note`` = {"name", "text"} for the pages that show it.
+
+OWNER_NOTE_DETAIL = "owner_message"
+OWNER_NOTE_MAX = 4000
+
+
+def owner_note_content(name: str, text: str) -> str:
+    """The owner's message as the conversation keeps it (and the model reads
+    it): who wrote it, that the visitor saw it as the owner's, then the text."""
+    who = " ".join(str(name or "").replace("[", "(").replace("]", ")").split())[:80]
+    lead = (f"[{who}, this agent's owner, wrote this to the visitor" if who
+            else "[This agent's owner wrote this to the visitor")
+    return (f"{lead} — it shows in their chat as a message from the owner. Neither you nor the "
+            f"visitor wrote it; they may answer it or ask about it.]\n{str(text or '').strip()}")
+
+
+def is_owner_note(msg: Any) -> bool:
+    """The owner's message to a public page's visitor, kept in their chat."""
+    return (
+        is_lane_note(msg)
+        and msg.get("origin_detail") == OWNER_NOTE_DETAIL
+        and isinstance(msg.get("owner_note"), dict)
+    )
+
+
+def owner_note_text(msg: Any) -> str:
+    """What the owner wrote, without the note's lead line."""
+    if not isinstance(msg, dict) or not isinstance(msg.get("owner_note"), dict):
+        return ""
+    return str(msg["owner_note"].get("text") or "").strip()
+
+
+def owner_note_name(msg: Any) -> str:
+    if not isinstance(msg, dict) or not isinstance(msg.get("owner_note"), dict):
+        return ""
+    return str(msg["owner_note"].get("name") or "").strip()
+
+
 # The line a scheduled run's reply ships with when the run called none of the
 # tools its task names, every retry spent (fabrication_guard's backstop).
 UNCHECKED_RUN_NOTE = "Note: this scheduled run used none of its tools — nothing above was checked."

@@ -336,3 +336,77 @@ def test_the_persons_words_ride_on_the_turns_opener_only():
     Agent._set_turn_origin(agent, stored, None, "web", None)
     agent._add_session_message("user", stored)
     assert "words" not in agent.session.messages[-1]
+
+
+# ── The owner's message to a public page's visitor (Owner chat) ──────
+
+
+def _owner_note(text: str = "The kitchen closes at 22:00 tonight.", name: str = "Olga") -> dict:
+    s = Session(id="v", name="v")
+    s.add_message("assistant", msg_origin.owner_note_content(name, text),
+                  origin="system_note", origin_detail=msg_origin.OWNER_NOTE_DETAIL)
+    s.messages[-1]["owner_note"] = {"name": name, "text": text}
+    return s.messages[-1]
+
+
+def test_the_owners_message_says_whose_it_is():
+    msg = _owner_note()
+    assert msg_origin.is_owner_note(msg) and msg_origin.is_lane_note(msg)
+    assert not msg_origin.is_human_input(msg) and not msg_origin.is_turn_opener(msg)
+    assert msg_origin.owner_note_text(msg) == "The kitchen closes at 22:00 tonight."
+    assert msg_origin.owner_note_name(msg) == "Olga"
+    assert msg["content"].startswith("[Olga, this agent's owner, wrote this to the visitor")
+    assert "Neither you nor the visitor wrote it" in msg["content"]
+    assert msg["content"].endswith("]\nThe kitchen closes at 22:00 tonight.")
+    # A name can't close the lead early; no name says "the owner".
+    assert msg_origin.owner_note_content("Ol]ga [x]", "hi").startswith("[Ol)ga (x), this agent's owner")
+    assert msg_origin.owner_note_content("", "hi").startswith("[This agent's owner wrote this")
+    # Another lane note is not the owner's.
+    assert not msg_origin.is_owner_note({**msg, "origin_detail": "automation_result"})
+    assert not msg_origin.is_owner_note({k: v for k, v in msg.items() if k != "owner_note"})
+
+
+def test_the_model_reads_it_in_front_of_the_visitors_next_message():
+    from captain_claw.agent_context_mixin import AgentContextMixin
+
+    note = _owner_note()
+    seen = AgentContextMixin._lane_note_as_user(note)
+    assert seen["role"] == "user" and seen["content"] == note["content"]   # no "another run's result" lead
+
+    class _Words:
+        provider = "openai"
+        model = "stub"
+
+        def count_tokens(self, text):
+            return len(str(text or "").split()) or 1
+
+    agent = Agent(provider=_Words())
+    agent.session = Session(id="v", name="v")
+    agent._build_env_now_text = lambda: ""
+    agent.session.add_message("user", "Are you open tonight?", origin="human")
+    agent.session.add_message("assistant", "Yes, until late.", origin="model")
+    agent.session.messages.append(note)
+    agent.session.add_message("user", "Thanks! Until when exactly?", origin="human")
+    agent._turn_user_text = "Thanks! Until when exactly?"
+    messages = agent._build_messages(tool_messages_from_index=len(agent.session.messages) - 1,
+                                     query="Thanks! Until when exactly?")
+    roles = [m.role for m in messages if m.role in ("user", "assistant")]
+    assert all(a != b for a, b in zip(roles, roles[1:])), roles      # never two user turns in a row
+    last = next(m for m in reversed(messages) if m.role == "user")
+    assert "this agent's owner, wrote this to the visitor" in str(last.content)
+    assert str(last.content).rstrip().endswith("Thanks! Until when exactly?")
+    replies = [str(m.content) for m in messages if m.role == "assistant"]
+    assert not any("this agent's owner" in r for r in replies)        # never read as its own reply
+
+
+def test_the_visitors_page_gets_it_back_as_the_owners():
+    from captain_claw.web.ws_handler import _build_replay_batch
+
+    s = Session(id="v", name="v")
+    s.add_message("user", "Are you open tonight?", origin="human")
+    s.messages.append(_owner_note())
+    _ask, item = _build_replay_batch(s)
+    assert item["role"] == "assistant" and item["origin"] == "system_note"
+    assert item["owner_note"] == {"name": "Olga"}
+    assert item["content"] == "The kitchen closes at 22:00 tonight."      # the lead is the model's
+    assert item["id"] == s.messages[-1]["message_id"]

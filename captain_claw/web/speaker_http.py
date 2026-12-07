@@ -76,6 +76,11 @@ NO_FREE_NAME_MESSAGE = "Try again in a second"
 BAD_TABLE_MESSAGE = "Invalid table name"
 PURGE_PATH = "/api/speaker/purge"
 PURGE_VISITORS_ONLY_MESSAGE = "Only a public page's visitor is removed this way"
+OWNER_MESSAGE_PATH = "/api/speaker/owner_message"
+OWNER_MESSAGE_WAIT_S = 60.0
+OWNER_MESSAGE_VISITORS_ONLY = "Only a public page's visitor gets the owner's messages this way"
+OWNER_MESSAGE_EMPTY = "Write a message first (4,000 characters at most)"
+OWNER_MESSAGE_BUSY = "They're in the middle of a reply. Try again in a minute."
 NO_TABLE_MESSAGE = "No such table"
 UNKNOWN_COLUMN_MESSAGE = "Unknown column"
 BAD_PAGE_MESSAGE = "Invalid limit, offset or order"
@@ -133,8 +138,10 @@ async def _run_member_handler(
 ) -> web.StreamResponse:
     if server.config.web.public_run:
         return _error(PUBLIC_AGENT_MESSAGE, 403)
-    if not p.speaker_id or (speaker.runtime_of(p) != "process" and request.path != PURGE_PATH):
-        # (A visitor's conversations are removed on every runtime.)
+    if not p.speaker_id or (speaker.runtime_of(p) != "process"
+                            and request.path not in (PURGE_PATH, OWNER_MESSAGE_PATH)):
+        # (A visitor's conversations are removed, and the owner writes to
+        # them, on every runtime.)
         return _error(NOT_AVAILABLE_MESSAGE, 403)
     request["fd_speaker"] = p
     tok = speaker.bind(p)
@@ -612,6 +619,85 @@ def make_purge_handler(server: Any):
     return purge
 
 
+# ── the owner's message to a visitor ─────────────────────────────────
+
+
+async def add_owner_message(server: Any, p: speaker.Principal, text: str, *,
+                            wait_s: float = OWNER_MESSAGE_WAIT_S) -> dict | None:
+    """Put the owner's message in visitor *p*'s conversation on *p*'s lane:
+    kept as a note the model reads in front of their next message
+    (``msg_origin.owner_note_content``), and shown at once on any page of
+    theirs that is open. Never while their instance is mid-turn — a note
+    between a tool call and its result breaks the turn — so it waits up to
+    *wait_s* for the reply to end; None when it didn't."""
+    from captain_claw import msg_origin
+    from captain_claw.session import get_session_manager
+
+    key = (p.speaker_id, p.lane)
+    name = " ".join(str(p.owner_name or "").split())[:80]
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(0.0, wait_s)
+    while True:
+        agent = server._speaker_agents.get(key)
+        if agent is None or not getattr(agent, "_lane_busy", False):
+            # The instance lock: an instance built meanwhile would load the
+            # session from before this message and save over it.
+            async with server._speaker_locks.setdefault(key, asyncio.Lock()):
+                agent = server._speaker_agents.get(key)
+                if agent is None or not getattr(agent, "_lane_busy", False):
+                    session = agent.session if agent is not None else await server._speaker_session(p)
+                    mid = session.add_message(
+                        "assistant", msg_origin.owner_note_content(name, text),
+                        origin="system_note", origin_detail=msg_origin.OWNER_NOTE_DETAIL)
+                    stored = session.messages[-1]
+                    stored["owner_note"] = {"name": name, "text": text}
+                    await get_session_manager().save_session(session)
+                    break
+        if loop.time() >= deadline:
+            return None
+        await asyncio.sleep(0.5)
+    live = any(not ws.closed for ws in server._speaker_sockets.get(key, ()))
+    server._speaker_send(key)({
+        "type": "owner_message", "id": mid, "name": name, "content": text,
+        "timestamp": stored.get("timestamp") or datetime.now(UTC).isoformat(),
+        "session_id": session.id,
+    })
+    return {"id": mid, "session_id": session.id, "live": live,
+            "timestamp": stored.get("timestamp") or ""}
+
+
+def make_owner_message_handler(server: Any):
+    async def owner_message(request: web.Request) -> web.Response:
+        """``POST /api/speaker/owner_message`` ``{"text"}``: Flight Deck relays
+        what the owner wrote to this visitor (signed for the visitor, with
+        the owner's name)."""
+        from captain_claw import msg_origin
+
+        p = _principal(request)
+        if p is None:
+            return _error(ONLY_MEMBERS_MESSAGE, 403)
+        if not speaker.is_public_principal(p):
+            return _error(OWNER_MESSAGE_VISITORS_ONLY, 403)
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeDecodeError):
+            body = None
+        text = str((body or {}).get("text") or "").strip() if isinstance(body, dict) else ""
+        if not text or len(text) > msg_origin.OWNER_NOTE_MAX:
+            return _error(OWNER_MESSAGE_EMPTY, 400)
+        tok = speaker.bind(None)  # the owner's own action, not the visitor's
+        try:
+            out = await add_owner_message(server, p, text)
+        finally:
+            speaker.reset(tok)
+        if out is None:
+            return _error(OWNER_MESSAGE_BUSY, 409)
+        log.info("The owner wrote to a public page's visitor", lane=p.lane, live=out["live"])
+        return web.json_response({"ok": True, **out})
+
+    return owner_message
+
+
 # ── wiring ───────────────────────────────────────────────────────────
 
 
@@ -626,3 +712,4 @@ def register_speaker_routes(app: web.Application, server: Any) -> None:
     app.router.add_get("/api/speaker/datastore/tables/{name}/rows", table_rows)
     app.router.add_get("/api/speaker/datastore/tables/{name}/export", export_table)
     app.router.add_post(PURGE_PATH, make_purge_handler(server))
+    app.router.add_post(OWNER_MESSAGE_PATH, make_owner_message_handler(server))

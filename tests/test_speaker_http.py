@@ -989,3 +989,90 @@ async def test_only_a_visitor_can_be_purged(http, dm, saved):
     assert anas.exists() and "anas" in {t.name for t in await dm.list_tables()}
     resp = await http.client.post(sh.PURGE_PATH, params={"token": TOKEN})
     assert resp.status == 403                                   # no assertion: not the owner's call either
+
+
+# ── the owner's message to a visitor (the console's Owner chat) ──────
+
+
+def _owner_chat(stub, session_id: str = "") -> list:
+    """What add_owner_message needs from the WebServer: the instances, their
+    locks and sockets, and a sender per key (frames recorded)."""
+    from captain_claw.session import get_session_manager
+
+    stub._speaker_agents, stub._speaker_locks, stub._speaker_sockets = {}, {}, {}
+    sent: list = []
+    stub._speaker_send = lambda key: (lambda msg: sent.append((key, msg)))
+    if session_id:
+        async def _session(p):
+            stub.session_calls.append(p)
+            return await get_session_manager().load_session(session_id)
+        stub._speaker_session = _session
+    return sent
+
+
+async def test_the_owner_writes_to_a_visitor_into_their_conversation(http):
+    from captain_claw import msg_origin
+    from captain_claw.session import get_session_manager
+
+    sm = get_session_manager()
+    theirs = await sm.create_session("visitor", metadata={"speaker_id": "u-guest"})
+    sent = _owner_chat(http.stub, theirs.id)
+    resp, body, header = await member(http, "POST", sh.OWNER_MESSAGE_PATH, p=VISITOR,
+                                      json={"text": "  The kitchen closes at 22:00 tonight.  "})
+    assert resp.status == 200 and acked(resp, header)
+    out = json.loads(body)
+    assert out["ok"] is True and out["session_id"] == theirs.id and out["live"] is False
+    kept = (await sm.load_session(theirs.id)).messages[-1]
+    assert msg_origin.is_owner_note(kept) and kept["message_id"] == out["id"]
+    assert kept["owner_note"] == {"name": "Olga", "text": "The kitchen closes at 22:00 tonight."}
+    assert kept["content"].startswith("[Olga, this agent's owner, wrote this to the visitor")
+    ((key, frame),) = sent
+    assert key == ("u-guest", "A")
+    assert {k: frame[k] for k in ("type", "id", "name", "content", "session_id")} == {
+        "type": "owner_message", "id": out["id"], "name": "Olga",
+        "content": "The kitchen closes at 22:00 tonight.", "session_id": theirs.id}
+    assert http.stub.broadcasts == []                           # only that visitor's sockets
+
+
+async def test_only_a_visitor_gets_the_owners_messages(http):
+    from captain_claw.session import get_session_manager
+
+    theirs = await get_session_manager().create_session("visitor", metadata={"speaker_id": "u-guest"})
+    sent = _owner_chat(http.stub, theirs.id)
+    resp, body, _ = await member(http, "POST", sh.OWNER_MESSAGE_PATH, json={"text": "hi"})   # a member
+    assert resp.status == 403 and json.loads(body)["error"] == sh.OWNER_MESSAGE_VISITORS_ONLY
+    for text in ("", "   ", "x" * 4001):
+        resp, body, _ = await member(http, "POST", sh.OWNER_MESSAGE_PATH, p=VISITOR, json={"text": text})
+        assert resp.status == 400 and json.loads(body)["error"] == sh.OWNER_MESSAGE_EMPTY
+    resp = await http.client.post(sh.OWNER_MESSAGE_PATH, params={"token": TOKEN}, json={"text": "hi"})
+    assert resp.status == 403                                   # no assertion: refused
+    assert sent == [] and (await get_session_manager().load_session(theirs.id)).messages == []
+
+
+async def test_a_reply_under_way_is_waited_for(http):
+    from captain_claw import msg_origin
+    from captain_claw.session import get_session_manager
+
+    sm = get_session_manager()
+    theirs = await sm.create_session("visitor", metadata={"speaker_id": "u-guest"})
+    sent = _owner_chat(http.stub)
+    live = types.SimpleNamespace(session=theirs, _lane_busy=True)
+    key = ("u-guest", "A")
+    http.stub._speaker_agents[key] = live
+    http.stub._speaker_sockets[key] = [types.SimpleNamespace(closed=False)]
+
+    assert await sh.add_owner_message(http.stub, VISITOR, "hello", wait_s=0.1) is None
+    assert theirs.messages == [] and sent == []                 # never between a call and its result
+
+    async def finish():
+        await asyncio.sleep(0.3)
+        live._lane_busy = False
+
+    done = asyncio.create_task(finish())
+    out = await sh.add_owner_message(http.stub, VISITOR, "hello", wait_s=5)
+    await done
+    assert out["live"] is True and out["session_id"] == theirs.id
+    assert msg_origin.is_owner_note(theirs.messages[-1])        # the instance's own session…
+    assert msg_origin.is_owner_note((await sm.load_session(theirs.id)).messages[-1])   # …saved
+    assert http.stub.session_calls == []
+    assert sent[0][1]["type"] == "owner_message"
