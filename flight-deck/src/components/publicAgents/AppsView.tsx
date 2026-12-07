@@ -21,6 +21,7 @@ import { AppBuildPanel, CheckFindings, EarlierBuilds, useAppBuild } from './AppB
 import { Button, EmptyState, Field, Notice, Segmented, Switch, inputCls } from '../console/parts'
 import { CopyButton } from './bits'
 import { CodeEditor } from '../agents/CodeEditor'
+import { AppIconPicker } from './AppIconPicker'
 
 type Audience = 'visitors' | 'members'
 type Screen = { kind: 'list' } | { kind: 'edit'; id: string } | { kind: 'new' } | { kind: 'entries'; app: AgentApp }
@@ -373,8 +374,7 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
 
           <section className="grid gap-4 sm:grid-cols-[5rem_minmax(0,1fr)]">
             <Field label="Icon">
-              <input value={draft.icon} onChange={(e) => set({ icon: e.target.value.slice(0, 8) })} placeholder="🏃"
-                className={`${inputCls} text-center text-lg`} aria-label="Icon (an emoji)" />
+              <AppIconPicker value={draft.icon} onChange={(icon) => set({ icon })} />
             </Field>
             <Field label="Name">
               <input value={draft.name} onChange={(e) => set({ name: e.target.value })} maxLength={60} className={inputCls}
@@ -508,7 +508,7 @@ function HtmlEditorDialog({ html, storageKey, onApply, onClose }: {
 }) {
   const [draft, setDraft] = useState(html)
   const latest = useRef({ draft, html, onApply, onClose })
-  latest.current = { draft, html, onApply, onClose }
+  useEffect(() => { latest.current = { draft, html, onApply, onClose } })
   const dirty = draft !== html
   const leave = useCallback(() => {
     const l = latest.current

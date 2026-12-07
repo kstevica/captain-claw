@@ -28,12 +28,15 @@ interface AppsState {
 export const useApps = create<AppsState>(() => ({ apps: null, running: null, opening: '' }))
 
 let loading: Promise<void> | null = null
+let loadedAt = 0
+const FRESH_MS = 3000
 
 export function loadApps(force = false): Promise<void> {
   if (loading && !force) return loading
   loading = (async () => {
     try {
       useApps.setState({ apps: (await listApps(await freshToken())).apps })
+      loadedAt = Date.now()
     } catch {
       useApps.setState((s) => ({ apps: s.apps ?? [] }))
     } finally {
@@ -42,6 +45,18 @@ export function loadApps(force = false): Promise<void> {
   })()
   return loading
 }
+
+/** Lists the apps again, unless a list is on its way or came a moment ago. */
+function refreshApps(): void {
+  if (loading || Date.now() - loadedAt < FRESH_MS) return
+  void loadApps(true)
+}
+
+// Every connection (the first, a reconnect, another chat) lists the apps
+// again: the owner may have added, changed or closed one in the meantime.
+useStore.subscribe((s, prev) => {
+  if (s.conn === 'open' && prev.conn !== 'open' && s.me) refreshApps()
+})
 
 function problem(e: unknown, fallback: string): string {
   const err = e as ApiError
@@ -79,7 +94,7 @@ function AppIcon({ app, size = 36 }: { app: PageApp; size?: number }) {
 function usePageApps(): PageApp[] {
   const signedIn = useStore((s) => !!s.me)
   const apps = useApps((s) => s.apps)
-  useEffect(() => { if (signedIn) void loadApps() }, [signedIn])
+  useEffect(() => { if (signedIn) refreshApps() }, [signedIn])
   return apps || []
 }
 

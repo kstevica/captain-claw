@@ -951,7 +951,8 @@ everyone's records.
   `{"name", "description", "icon", "table", "fields": {"name": "type"}}`.
 - Flight Deck keeps the app (table `agent_apps`): its name, icon, description and HTML;
   its table and fields; Live; and "Can write in the chat". At most 20 apps per agent, 1 MB
-  of HTML each.
+  of HTML each. The icon is one emoji: the owner picks it from 32 in the editor, and a
+  build or a file's manifest may set another, which stays until the owner picks one.
 - The owner makes one in the console (Public → Apps, or Share → Team → Apps). They can:
   - describe it, and Code's pipeline builds it (§5.16.5), or changes it the same way;
   - ask for a quick draft: one answer from the agent's own model, with no plan, reviews or
@@ -984,6 +985,9 @@ everyone's records.
 
 #### 5.16.3 Running an app
 
+- The visitor's page lists the apps at sign-in and again on every connection (a reconnect,
+  another chat), so an app the owner added, changed or closed meanwhile shows without a
+  reload.
 - The person's page opens the app in an iframe. Its address is signed, works for one hour
   and says which app it is. Flight Deck serves it with its own policy (a header, so it holds
   when the address is opened on its own):
