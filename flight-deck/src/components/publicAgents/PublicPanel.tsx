@@ -661,7 +661,7 @@ export function PublicPanel({ agentRef, onClose }: { agentRef: string; onClose?:
           <main className="flex min-h-0 flex-1 flex-col">
             {banner && <div className="px-4 pt-4">{banner}</div>}
             <div className="min-h-0 flex-1">
-              <ConversationsView st={st} tick={tick} code={convCode} openId={convOpen}
+              <ConversationsView st={st} agent={{ name: title, picture: picture(false) }} tick={tick} code={convCode} openId={convOpen}
                 onCode={setConvCode} onOpen={setConvOpen} />
             </div>
           </main>
