@@ -32,7 +32,7 @@ from typing import Any
 
 from aiohttp import web
 
-from captain_claw import saved_attribution, speaker
+from captain_claw import app_records, saved_attribution, speaker
 from captain_claw.logging import get_logger
 
 log = get_logger(__name__)
@@ -85,8 +85,6 @@ NO_TABLE_MESSAGE = "No such table"
 UNKNOWN_COLUMN_MESSAGE = "Unknown column"
 BAD_PAGE_MESSAGE = "Invalid limit, offset or order"
 BAD_FORMAT_MESSAGE = "Unsupported format"
-
-
 def _error(message: str, status: int) -> web.Response:
     return web.json_response({"error": message}, status=status)
 
@@ -540,6 +538,86 @@ async def export_table(request: web.Request) -> web.Response:
     return web.Response(body=body, content_type="application/octet-stream")
 
 
+# ── an app's records (Flight Deck's agent apps) ──────────────────────
+# An app's table is one of the owner's tables, opened for members' rows
+# (``DatastoreManager.set_open_rows``). Through these routes the app (Flight
+# Deck, as the person: a shared agent's member, a public page's visitor)
+# lists, adds, changes and deletes only their OWN rows there. The rules are
+# app_records', the same ones the chat's ``apps`` tool keeps.
+
+
+def _app_failed(exc: Exception) -> web.Response:
+    return _error(exc.message, exc.status) if isinstance(exc, app_records.RecordError) else \
+        _error(str(exc)[:300], 400)
+
+
+async def _app_body(request: web.Request) -> dict | None:
+    try:
+        body = await request.json()
+    except Exception:
+        return None
+    return body if isinstance(body, dict) else None
+
+
+async def app_rows(request: web.Request) -> web.Response:
+    """GET /api/speaker/datastore/app/{name}/rows — the member's own records
+    in an app's table, newest first unless ``order_dir=asc``."""
+    if _principal(request) is None:
+        return _error(NOT_AVAILABLE_MESSAGE, 403)
+    limit = _int_param(request.query.get("limit", ""), 100)
+    offset = _int_param(request.query.get("offset", ""), 0)
+    order_dir = (request.query.get("order_dir", "") or "desc").lower()
+    if limit is None or offset is None or offset < 0 or order_dir not in ("asc", "desc"):
+        return _error(BAD_PAGE_MESSAGE, 400)
+    try:
+        out = await app_records.list_records(request.match_info.get("name", ""), limit=limit,
+                                             offset=offset, newest=order_dir == "desc")
+    except app_records.RecordError as exc:
+        return _app_failed(exc)
+    return web.json_response(out, dumps=_json_dumps)
+
+
+async def app_add_rows(request: web.Request) -> web.Response:
+    """POST /api/speaker/datastore/app/{name}/rows — ``{"rows": [{…}]}``: add
+    the member's records (at most app_records.ROWS_MAX); answers them as stored."""
+    if _principal(request) is None:
+        return _error(NOT_AVAILABLE_MESSAGE, 403)
+    body = await _app_body(request)
+    try:
+        rows = await app_records.add_records(request.match_info.get("name", ""),
+                                             body.get("rows") if body else None)
+    except app_records.RecordError as exc:
+        return _app_failed(exc)
+    return web.json_response({"rows": rows}, dumps=_json_dumps)
+
+
+async def app_update_row(request: web.Request) -> web.Response:
+    """POST /api/speaker/datastore/app/{name}/rows/update — ``{"id", "values"}``:
+    change one of the member's own records; answers it as stored."""
+    if _principal(request) is None:
+        return _error(NOT_AVAILABLE_MESSAGE, 403)
+    body = await _app_body(request) or {}
+    try:
+        row = await app_records.update_record(request.match_info.get("name", ""),
+                                              body.get("id"), body.get("values"))
+    except app_records.RecordError as exc:
+        return _app_failed(exc)
+    return web.json_response({"row": row}, dumps=_json_dumps)
+
+
+async def app_delete_row(request: web.Request) -> web.Response:
+    """POST /api/speaker/datastore/app/{name}/rows/delete — ``{"id"}``: delete
+    one of the member's own records."""
+    if _principal(request) is None:
+        return _error(NOT_AVAILABLE_MESSAGE, 403)
+    body = await _app_body(request) or {}
+    try:
+        await app_records.delete_record(request.match_info.get("name", ""), body.get("id"))
+    except app_records.RecordError as exc:
+        return _app_failed(exc)
+    return web.json_response({"ok": True})
+
+
 def _json_dumps(obj: Any) -> str:
     import json
 
@@ -556,7 +634,7 @@ async def purge_visitor(server: Any, speaker_id: str) -> dict[str, int]:
     principal bound). Each part is best effort; the counts say what went."""
     from captain_claw.session import get_session_manager
 
-    out = {"sessions": 0, "files": 0, "tables": 0}
+    out = {"sessions": 0, "files": 0, "tables": 0, "rows": 0}
     for lane in ("A", "B", "C"):
         try:
             server._drop_speaker_agent((speaker_id, lane))
@@ -597,6 +675,13 @@ async def purge_visitor(server: Any, speaker_id: str) -> dict[str, int]:
         out["tables"] = await get_datastore_manager().purge_member(speaker_id)
     except Exception as exc:
         log.warning("Couldn't remove a visitor's tables", error=type(exc).__name__)
+    try:
+        from captain_claw.datastore import get_datastore_manager
+
+        # Their records in the owner's tables (apps' tables).
+        out["rows"] = await get_datastore_manager().purge_member_rows(speaker_id)
+    except Exception as exc:
+        log.warning("Couldn't remove a visitor's records", error=type(exc).__name__)
     return out
 
 
@@ -711,5 +796,9 @@ def register_speaker_routes(app: web.Application, server: Any) -> None:
     app.router.add_get("/api/speaker/datastore/tables", list_tables)
     app.router.add_get("/api/speaker/datastore/tables/{name}/rows", table_rows)
     app.router.add_get("/api/speaker/datastore/tables/{name}/export", export_table)
+    app.router.add_get("/api/speaker/datastore/app/{name}/rows", app_rows)
+    app.router.add_post("/api/speaker/datastore/app/{name}/rows", app_add_rows)
+    app.router.add_post("/api/speaker/datastore/app/{name}/rows/update", app_update_row)
+    app.router.add_post("/api/speaker/datastore/app/{name}/rows/delete", app_delete_row)
     app.router.add_post(PURGE_PATH, make_purge_handler(server))
     app.router.add_post(OWNER_MESSAGE_PATH, make_owner_message_handler(server))

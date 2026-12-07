@@ -55,6 +55,8 @@ _TOOL_RISK: dict[str, str] = {
     "visitor_memory": "write",
     # ... and their scheduled tasks, which they see and manage there too
     "visitor_schedule": "write",
+    # an app's records for the person whose turn it is, which they see in the app
+    "apps": "write",
     "synthesize_flow": "write", "pocket_tts": "write", "clipboard": "write",
     "reasoning_effort": "write",
     "drive_level": "write",

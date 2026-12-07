@@ -2527,6 +2527,13 @@ app.include_router(public_agent_routes.owner_router)
 app.include_router(public_agent_routes.visitor_router)
 app.include_router(public_agent_routes.page_router)
 app.include_router(public_agent_routes.listing_router)
+# Agent apps (agent_apps.py): a member's /fd/agent-apps/use first, so "use"
+# never reads as an app's id; the frame at /fd/app-frames/<id>.
+from captain_claw.flight_deck import agent_apps_routes  # noqa: E402
+
+app.include_router(agent_apps_routes.member_router)
+app.include_router(agent_apps_routes.owner_router)
+app.include_router(agent_apps_routes.frame_router)
 # Other AI agents as visitors: the page's MCP door, /a/<slug>/mcp (§5.13).
 from captain_claw.flight_deck import public_agent_mcp  # noqa: E402
 

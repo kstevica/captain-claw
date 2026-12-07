@@ -44,6 +44,7 @@ from pydantic import BaseModel
 from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck.archetypes import disclaimer_text
 from captain_claw.flight_deck import (
+    agent_apps,
     agent_idle,
     public_line,
     speaker_grants,
@@ -166,6 +167,8 @@ async def list_shared_agents(user: dict = Depends(get_current_user)):
             "google_enabled": bool(process and await speaker_grants.google_opted_in(
                 db, uid, ref, owner_id)),
             "google_connected": google_connected,
+            # The owner's apps for the people it is shared with (agent_apps.py).
+            "apps": await _member_apps(db, rec) if process else 0,
         })
     return {"enabled": True, "host_warning": sharing.HOST_TRUST_WARNING, "agents": agents,
             "mine": await _mine(db, uid),
@@ -180,6 +183,15 @@ async def list_shared_agents(user: dict = Depends(get_current_user)):
             # Public agents (FD_PUBLIC_AGENTS): the Share dialog's Public side
             # and the console page; only an admin may publish.
             "public_agents": _public_agents_on()}
+
+
+async def _member_apps(db, rec) -> int:
+    """How many of the agent's apps its members can open."""
+    try:
+        return sum(1 for a in await db.list_agent_apps(rec.ref) if agent_apps.open_for_members(a, rec.ref))
+    except Exception as exc:
+        log.warning("Could not count an agent's apps", error=type(exc).__name__)
+        return 0
 
 
 def _public_agents_on() -> bool:
@@ -286,6 +298,9 @@ class _MemberConn:
         # the agent takes changes to it while connected (``fd_speaker_notes``).
         self.notes = ""
         self.notes_live = False
+        # The apps live for this person (agent_apps): whether the agent takes
+        # them (``fd_speaker_apps``), for its chat's apps tool.
+        self.apps_live = False
         # A visitor's notifications (visitor_push): whether this device list
         # has one for this page, whether the page is in front (its
         # ``fd_presence``), the turns that reached the agent, the reply of the
@@ -428,6 +443,7 @@ async def serve_member_socket(conn: _MemberConn, db, user: dict, ref: str, lane:
     conn.owner, conn.runtime, conn.slug = rec.owner, rec.runtime, rec.slug
     if conn.public:
         await public_line.LINE.load(db)
+    agent_apps.attach(conn)
     try:
         await _serve_member(conn, db, user, rec, ref, lane, conn_id)
     except Exception as exc:
@@ -439,6 +455,7 @@ async def serve_member_socket(conn: _MemberConn, db, user: dict, ref: str, lane:
             # come back to their place; one Flight Deck closed on leaves it.
             public_line.LINE.conn_gone(conn, rejoin=conn.close_code in _LINE_REJOIN_CODES)
         sharing.unregister_member_socket(conn_id)
+        agent_apps.detach(conn)
         # The grants of this socket's turns outlive it by ORPHAN_GRACE_S at most.
         speaker_grants.conn_dropped(conn_id)
         await conn.wait_client_closed()
@@ -585,6 +602,9 @@ async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRec
     except ConnectionClosed:
         await conn.close(4502, "Agent connection lost")
         return
+    # The apps live for this person, for the chat's apps tool (agent_apps).
+    conn.apps_live = welcome.get("speaker_apps") is True
+    await agent_apps.send_live(db, conn)
     if conn.public:
         # A visitor back on this lane takes back their place in the line (and
         # a message started from it now goes on this socket, after the context).

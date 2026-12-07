@@ -685,6 +685,7 @@ class ToolRegistry:
                     and not self._tool_metadata.get(t.name, {}).get("requires_line")
                     and not self._tool_metadata.get(t.name, {}).get("requires_knowledge")
                     and not self._tool_metadata.get(t.name, {}).get("requires_team_up")
+                    and not self._tool_metadata.get(t.name, {}).get("requires_apps")
                 ]
         except Exception:
             pass
@@ -803,6 +804,18 @@ class ToolRegistry:
                     tools = [t for t in tools if not self._tool_metadata.get(t.name, {}).get("requires_visitor")]
         except Exception:
             tools = [t for t in tools if not self._tool_metadata.get(t.name, {}).get("requires_visitor")]
+
+        # apps: the apps live for this visitor or member (Flight Deck's list,
+        # app_records), on their own turn only. Fails closed.
+        try:
+            if any(self._tool_metadata.get(t.name, {}).get("requires_apps") for t in tools):
+                from captain_claw import app_records as _app_records
+                from captain_claw import speaker as _speaker
+
+                if not _app_records.live_for(_speaker.current()):
+                    tools = [t for t in tools if not self._tool_metadata.get(t.name, {}).get("requires_apps")]
+        except Exception:
+            tools = [t for t in tools if not self._tool_metadata.get(t.name, {}).get("requires_apps")]
 
         # ask_user: its dialog is Flight Deck's, so it's shown only under one.
         try:

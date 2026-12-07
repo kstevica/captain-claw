@@ -3014,6 +3014,10 @@ class WebServer:
         from captain_claw.web.rest_datastore import add_column
         return await add_column(self, request)
 
+    async def _ds_set_open_rows(self, request: web.Request) -> web.Response:
+        from captain_claw.web.rest_datastore import set_open_rows
+        return await set_open_rows(self, request)
+
     async def _ds_drop_column(self, request: web.Request) -> web.Response:
         from captain_claw.web.rest_datastore import drop_column
         return await drop_column(self, request)
@@ -3608,6 +3612,7 @@ class WebServer:
         app.router.add_patch("/api/datastore/tables/{name}/rows", self._ds_update_rows)
         app.router.add_delete("/api/datastore/tables/{name}/rows", self._ds_delete_rows)
         app.router.add_post("/api/datastore/tables/{name}/columns", self._ds_add_column)
+        app.router.add_post("/api/datastore/tables/{name}/open", self._ds_set_open_rows)
         app.router.add_delete("/api/datastore/tables/{name}/columns/{col}", self._ds_drop_column)
         app.router.add_post("/api/datastore/sql", self._ds_run_sql)
         app.router.add_get("/api/datastore/tables/{name}/protections", self._ds_list_protections)

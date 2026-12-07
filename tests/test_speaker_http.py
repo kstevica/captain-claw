@@ -962,7 +962,7 @@ async def test_a_deleted_visitor_takes_their_sessions_files_and_tables(http, dm,
     resp, body, header = await member(http, "POST", sh.PURGE_PATH, p=VISITOR)
     assert resp.status == 200 and acked(resp, header)
     out = json.loads(body)
-    assert out == {"ok": True, "sessions": 2, "files": 2, "tables": 1}
+    assert out == {"ok": True, "sessions": 2, "files": 2, "tables": 1, "rows": 0}
     assert await sm.load_session(theirs.id) is None
     assert await sm.load_session(listed.id) is None
     assert await sm.load_session(anas.id) is not None        # another speaker's, never theirs

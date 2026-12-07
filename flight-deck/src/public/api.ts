@@ -475,3 +475,31 @@ export function tokenClaims(token: string): { sub: string; cid: string } {
     return { sub: '', cid: '' }
   }
 }
+
+// Apps the agent's owner made for visitors (agent_apps.py): each runs in a
+// sandboxed frame; its records go to the app's table on the agent, as the
+// visitor's own rows.
+
+export interface PageApp { id: string; name: string; icon: string; description: string; chat: boolean; version: number }
+
+export interface OpenedApp { app: PageApp; url: string; fields: { name: string; type: string }[] }
+
+export interface AppRecord { _id: number; [field: string]: unknown }
+
+export const listApps = (token: string) => call<{ apps: PageApp[] }>('/apps', {}, token)
+
+export const openApp = (token: string, id: string) =>
+  call<OpenedApp>(`/apps/${encodeURIComponent(id)}/open`, { method: 'POST' }, token)
+
+export const appRecords = (token: string, id: string, limit: number, offset: number, order: string) =>
+  call<{ rows: AppRecord[]; total: number }>(
+    `/apps/${encodeURIComponent(id)}/records?limit=${limit}&offset=${offset}&order=${encodeURIComponent(order)}`, {}, token)
+
+export const addAppRecords = (token: string, id: string, rows: unknown[]) =>
+  call<{ rows: AppRecord[] }>(`/apps/${encodeURIComponent(id)}/records`, { method: 'POST', body: JSON.stringify({ rows }) }, token)
+
+export const updateAppRecord = (token: string, id: string, rid: number, values: unknown) =>
+  call<{ row: AppRecord }>(`/apps/${encodeURIComponent(id)}/records/${rid}`, { method: 'POST', body: JSON.stringify({ values }) }, token)
+
+export const deleteAppRecord = (token: string, id: string, rid: number) =>
+  call<{ ok: boolean }>(`/apps/${encodeURIComponent(id)}/records/${rid}/delete`, { method: 'POST' }, token)

@@ -10,6 +10,7 @@ import { Arrival, BootScreen, NameStep, Welcome } from './Gate'
 import { StateScreen } from './StateScreen'
 import { useStore } from './store'
 import { TableViewer } from './tables'
+import { AppRunner } from './apps'
 import { Toast } from './ui'
 import { UpdateNotice } from './UpdateNotice'
 
@@ -28,6 +29,7 @@ export function PublicApp() {
       {phase === 'blocked' && <StateScreen />}
       <FileViewer />
       <TableViewer />
+      <AppRunner />
       <Leaving />
       <Toast />
     </>

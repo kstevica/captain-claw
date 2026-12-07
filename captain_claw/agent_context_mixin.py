@@ -3144,6 +3144,11 @@ class AgentContextMixin:
             from captain_claw.tools.visitor_schedule import VisitorScheduleTool
             self.tools.register(VisitorScheduleTool(),
                                 metadata={"requires_flight_deck": True, "requires_visitor": True})
+            # Apps — the apps the owner made for the people the agent talks to,
+            # kept from the chat as well. Shown on a visitor's or member's turn
+            # while an app is live for them (requires_apps, app_records).
+            from captain_claw.tools.apps import AppsTool
+            self.tools.register(AppsTool(), metadata={"requires_apps": True})
             # Colleagues — the owner's other agents, and handing them work on
             # the Taskboard. Under Flight Deck on the owner's own turns only,
             # the Line's gate (requires_line).
@@ -4178,6 +4183,12 @@ class AgentContextMixin:
                 _notes = str(getattr(self, "_speaker_notes", "") or "").strip()
                 if _notes:
                     _member_block = f"{_member_block}\n\n{_notes}"
+                # The apps live for them (Flight Deck's fd_speaker_apps).
+                from captain_claw.app_records import prompt_block as _apps_block
+
+                _apps = _apps_block(principal_for(self))
+                if _apps:
+                    _member_block = f"{_member_block}\n\n{_apps}"
                 base_prompt = insert_tenant_block(base_prompt, _member_block)
                 if _shared:
                     base_prompt = insert_tenant_block(base_prompt, _shared)

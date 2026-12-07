@@ -286,6 +286,9 @@ _ECO_CORE_TOOLS: frozenset[str] = frozenset({
     # worth keeping without being asked. Without the schema the agent told a
     # visitor it had no scheduling tool. Hidden on every turn but a visitor's.
     "visitor_schedule", "visitor_memory",
+    # "I ran 5 km today" comes in any language: an app the owner made keeps it.
+    # Hidden on every turn but a visitor's or member's with a live app.
+    "apps",
 })
 
 # ── Nano-mode: barebone tool allowlist for tiny local models. ──

@@ -935,6 +935,104 @@ An MCP server or API record (http or api, not stdio) gets `visitor_auth`:
 - The deck vouching for a visitor to the owner's own backend (a signed visitor header).
 - Testing a key when it's entered.
 
+### 5.16 Apps (P14)
+
+Chat is not always the best shape. A workout log, an intake form, a small calculator or a
+tracker works better as a screen. The owner gives the people who use an agent small web
+apps that open beside the chat. Those people are its page's visitors or, on an agent shared
+on the deck, its members. An agent is one or the other, so an app's audience follows the
+agent. What each person saves goes to the agent's datastore, where the owner reads
+everyone's records.
+
+#### 5.16.1 What an app is
+
+- One self-contained HTML file. A `<script type="application/json" id="captain-app">`
+  block may name it and declare its record fields:
+  `{"name", "description", "icon", "table", "fields": {"name": "type"}}`.
+- Flight Deck keeps the app (table `agent_apps`): its name, icon, description and HTML;
+  its table and fields; Live; and "Can write in the chat". At most 20 apps per agent, 1 MB
+  of HTML each.
+- The owner makes one in the console (Public → Apps, or Share → Team → Apps). They can:
+  - describe it, and the agent's own model writes the HTML, or changes it the same way
+    (it counts toward the owner's usage);
+  - paste or upload an HTML file;
+  - pick an HTML file the agent made in the owner's chat ("Instructions for your agent"
+    copies the contract for it).
+
+  The manifest fills the form. A live preview runs the app with its records kept in the
+  page.
+
+#### 5.16.2 Records: one table per app
+
+- Each app has one owner's table on the agent, `app_<name>`. Every row is stamped with who
+  saved it (`_created_by`, as every member row is) and when (`saved_at`, set by the agent
+  and never by the app).
+- The table is opened for members' rows (`_ds_tables.open_rows`). A member or visitor adds
+  rows there, and changes or deletes only their own. Their datastore view already shows
+  them only the owner's rows and their own. The table itself (its columns, its name,
+  dropping it) stays the owner's.
+- A table with a unique key is never opened: a clash would show one person that another's
+  row is there. Upsert stays with the table's creator.
+- Saving an app makes the table or adds the fields it lacks, then opens it. It never drops
+  or retypes a column. Deleting an app leaves its records in the table.
+- Removing a visitor removes their rows in every app's table, along with their own tables
+  and files.
+- The owner sees everyone's records in the console's Entries. Each row says who saved it:
+  a visitor by their code's name, a member by their name, or the owner. The owner can
+  download all of them as CSV, with formulas defused.
+
+#### 5.16.3 Running an app
+
+- The person's page opens the app in an iframe. Its address is signed, works for one hour
+  and says which app it is. Flight Deck serves it with its own policy (a header, so it holds
+  when the address is opened on its own):
+  - `sandbox` without `allow-same-origin`, so the app has an opaque origin;
+  - `connect-src 'none'`;
+  - `form-action 'none'`;
+  - `frame-ancestors 'self'`;
+  - scripts, styles, fonts and pictures from https or inline.
+- Flight Deck puts a small bridge in front of the app's own scripts, as `window.captain`:
+  `app`, `fields`, `me()`, `list()`, `save()`, `saveMany()`, `update()`, `remove()`,
+  `send()` and `close()`.
+- The bridge talks to the page with `postMessage`. The page answers only its own frame,
+  and only with the nonce it gave that frame in the address's `#`. Every record call goes
+  from the page to Flight Deck and on to the agent's member routes
+  (`/api/speaker/datastore/app/<table>/rows*`), signed for that person, as their files and
+  tables are. The app never holds a token or reaches the agent itself.
+- `send(text)` puts a message in the person's chat as theirs, marked `[From app: <name>]`.
+  It counts toward their allowance, and only an app the owner let write in the chat may
+  send. The page shows it as "From the app · name". The agent's note says what such a line
+  means and where the person's records are.
+
+#### 5.16.4 Records from the chat
+
+A person can keep an app's records by telling the agent as well ("I ran 5 km today"). It
+works like a small MCP server that lives on the agent, one per audience.
+
+- Flight Deck tells each conversation's agent which apps are live for its person, in a
+  frame of its own (`fd_speaker_apps`): name, description, table and fields. It sends the
+  list when the conversation connects, and again to every open conversation on the agent
+  whenever the owner makes, changes, switches or deletes an app. An app without fields
+  keeps nothing, so it isn't sent. Only an agent whose welcome says it takes the frame
+  (`speaker_apps`) gets it. A person's browser can't send it: Flight Deck relays only the
+  chat's own frames.
+- The agent keeps the list per audience (a public page's visitors, or a shared agent's
+  members: an agent is shared one way or the other). It names the live apps and their
+  fields in the person's prompt.
+- The `apps` tool adds, lists, changes and deletes the person's own records in a live app.
+  It is shown only on a visitor's or member's turn while an app is live for them, never on
+  the owner's turns.
+- The tool and the app's routes share one set of rules (`app_records`): the same field
+  checks and sizes, `saved_at` set by the agent, and the datastore's member rules. The tool
+  reaches only tables on the list, so an app switched off can't be written from the chat.
+- A record saved from the chat is a row like any other. The app lists it the next time it
+  opens, and the owner's Entries show it with everyone's.
+
+#### 5.16.5 Not in P14
+
+- Apps that read other people's records, or the owner's other tables.
+- Files from an app, and an app's own settings per person.
+
 ## 6. UI
 
 ### 6.1 Visitor: `/a/<slug>`
@@ -1251,6 +1349,7 @@ goes to it). Each card wears its page's colour.
 | **P11 Connected systems** | §5.14: HTTP APIs as MCP connections (`transport: "api"`, OpenAPI paste); the page's ticked tools; the tools in the visitor's assertion and tool set; Flight Deck's check on every visitor call; the console picker | a visitor asks, and the agent answers from the owner's API through a tool the owner ticked; an unticked tool is refused |
 | **P12 Visitors' own accounts** | §5.15: `visitor_auth` per server (own key or OAuth); sealed per-visitor accounts; the page's Connected accounts; visitor calls on their own credential | a visitor connects their account, asks, and the system answers as them; without it the agent says how to connect |
 | **P13 The visitor's Chrome** | §5.6d: the extension's switch per page; visitor hands sockets apart from accounts'; the grant-aware act, status and turn-over; fewer actions, refused in three places; the agent's note and blocked-site notes | a visitor turns the switch on, and the agent reads a site that blocks the server, in the visitor's Chrome, while the visitor watches |
+| **P14 Apps** | §5.16: owners' apps for visitors and members (Describe it, paste, upload, the agent's files); one opened table per app; the sandboxed frame and its bridge; Entries and CSV; app messages in the chat; records from the chat (the `apps` tool) | a visitor logs a workout in the owner's app, tells the agent about another in the chat, finds both in the app, and the owner sees the entries by the visitor's name |
 
 P1 and P2 can overlap once the P1 API is frozen. Each phase is its own branch and PR.
 
@@ -1300,6 +1399,19 @@ are:
   a code opens, none of another visitor's; gone with the code. The agent route works only
   on a visitor's turn. Notes reach an older agent inside the profile, and a newer one in
   its own frame with every change, while the page gets the list.
+- Apps (`test_agent_apps_store.py`, `test_flight_deck/test_agent_apps.py`): an opened table
+  takes each member's rows and shows them only their own (and the owner's); members change
+  and delete only theirs, never the table; a closed table or one with a unique key stays
+  read-only; the routes stamp `saved_at` and refuse unknown fields; removing a visitor
+  takes their rows. In Flight Deck: the owner's routes for their own agents only, the table
+  made and opened, fields added and never retyped; members and visitors open only live
+  apps of an agent they may use, and their records go out as them; the frame only from a
+  signed address, with its policy; Entries name who saved each record; the CSV is defused.
+  From the chat: the live list is kept per audience and cleaned; the `apps` tool is listed
+  only on a turn with a live app; what the person says lands as their record, which the
+  app's route then lists; they change and delete only their own; an app not on the list
+  can't be reached; Flight Deck sends the list on connect and on every change, and none to
+  an agent from before.
 - Agent side: `visitor_memory` is listed and runs on a visitor's turn only; members and
   visitors may use `ask_user`; `fd_speaker_notes` is taken at any time and capped.
 

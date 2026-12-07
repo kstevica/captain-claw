@@ -9,6 +9,7 @@ import {
   Plus, RotateCw, Sun, Table2, Trash2, Video, X,
 } from 'lucide-react'
 import { AccountsSection } from './accounts'
+import { AppsList, useApps } from './apps'
 import { AgentList } from './Agents'
 import { BrowserSection } from './browsers'
 import { deleteFile, timeZone, type Theme, type VisitorFile, type VisitorNote, type VisitorTask } from './api'
@@ -389,6 +390,17 @@ function Tables({ onOpen }: { onOpen: () => void }) {
   )
 }
 
+// The apps the agent's owner made for visitors. Shown only when there are some.
+function Apps({ onOpen }: { onOpen: () => void }) {
+  const some = useApps((s) => !!s.apps?.length)
+  if (!some) return null
+  return (
+    <Section title="Apps">
+      <AppsList onOpen={onOpen} />
+    </Section>
+  )
+}
+
 function You() {
   const name = useStore((s) => s.me?.name || '')
   const [editing, setEditing] = useState(false)
@@ -715,6 +727,7 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
         <div className="divide-y divide-pub-line border-t border-pub-line">
           <AgentList onPick={onClose} />
           <Conversations onPick={onClose} />
+          <Apps onOpen={onClose} />
           <Memory />
           <Scheduled />
           <Notifications />
