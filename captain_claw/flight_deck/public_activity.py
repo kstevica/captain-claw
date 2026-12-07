@@ -50,6 +50,7 @@ TEXT_CAP = 600               # a question in the overview
 TITLE_CAP = 140              # a conversation's title (its first question)
 TOOL_SUMMARY_CAP = 220
 SCHEDULED_PREFIX = "⏰ Scheduled task:"
+AGENT_NAME = "AI agent"      # a visitor's agent that gave no name
 
 # What a visitor's message carries besides their words (the page's lines).
 _ATTACHED = re.compile(r"^\[Attached (?:file|image):\s*(?:(.+?) → )?(.+?)\s*\]$")
@@ -159,6 +160,7 @@ class Digest:
     tools: list[tuple[datetime, str]] = field(default_factory=list)
     files: list[tuple[datetime, str]] = field(default_factory=list)
     uploads: list[tuple[datetime, str]] = field(default_factory=list)
+    agent_asks: int = 0      # of the asks, those the visitor's AI agent sent (public_agent_mcp)
 
     @property
     def last(self) -> datetime | None:
@@ -241,8 +243,8 @@ def tool_names(msg: dict) -> list[str]:
     return out
 
 
-def made_files(tool: str, content: str) -> list[str]:
-    """The files a tool's result says it made (none for an error)."""
+def made_paths(tool: str, content: str) -> list[str]:
+    """The paths a tool's result says it made, as it wrote them (none for an error)."""
     tool = str(tool or "").strip().lower()
     if (tool not in _DOCUMENT_TOOLS and tool != "write") or str(content).lstrip().lower().startswith("error"):
         return []
@@ -251,10 +253,35 @@ def made_files(tool: str, content: str) -> list[str]:
         raw = next((m.group(1).strip() for rx in _MADE if (m := rx.match(line.strip()))), "")
         if not raw or (tool == "write" and Path(raw).suffix.lower() not in _WRITTEN_DOCS):
             continue
+        if raw not in out:
+            out.append(raw)
+    return out
+
+
+def made_files(tool: str, content: str) -> list[str]:
+    """The files a tool's result says it made (none for an error)."""
+    out: list[str] = []
+    for raw in made_paths(tool, content):
         name = file_name(raw)
         if name and name not in out:
             out.append(name)
     return out
+
+
+def saved_rel(path: str) -> str:
+    """*path* below the agent's saved/ folder, as its file routes take it
+    ("" when it isn't in there). The visitor's page reads paths the same way."""
+    p = str(path or "").strip().replace("\\", "/")
+    if p.lower().startswith("file://"):
+        p = p[len("file://"):]
+    at = p.find("/workspace/saved/")
+    if at >= 0:
+        return p[at + len("/workspace/saved/"):]
+    rel = p[2:] if p.startswith("./") else p
+    if rel.startswith("saved/"):
+        return rel[len("saved/"):]
+    at = p.find("/saved/")
+    return p[at + len("/saved/"):] if at >= 0 else ""
 
 
 def _visible(msg: dict) -> bool:
@@ -290,6 +317,7 @@ def digest(row: sqlite3.Row | dict) -> Digest:
             scheduled = text.startswith(SCHEDULED_PREFIX)
             if text or files:
                 d.asks.append((ts, text, scheduled))
+                d.agent_asks += msg_origin.is_agent_sent(msg)
         elif role == "assistant":
             names = tool_names(msg)
             if names:
@@ -578,10 +606,11 @@ def _in(when: str, since: dict[str, datetime], first: datetime | None, last: dat
 
 
 def conversations(slug: str, visitors: dict[str, Visitor], *, code_id: str = "", query: str = "",
-                  when: str = "", tz: str = "UTC", now: datetime | None = None) -> dict:
+                  when: str = "", who: str = "", tz: str = "UTC", now: datetime | None = None) -> dict:
     """The visitors' conversations, last active first: one visitor's when
     *code_id* is given; those whose visitor's words hold *query*; with
-    *when*, those started today, active today or active this week (in *tz*).
+    *when*, those started today, active today or active this week (in *tz*);
+    with *who* ``agents``, those a visitor's AI agent wrote in.
     ``counts`` says how many each filter would show."""
     digests = sessions(slug, list(visitors))
     if digests is None:
@@ -589,7 +618,7 @@ def conversations(slug: str, visitors: dict[str, Visitor], *, code_id: str = "",
     when = when_of(when)
     since = _when_since(tz, now)
     needle = " ".join(str(query or "").lower().split())
-    counts = {"all": 0, **{w: 0 for w in WHEN}}
+    counts = {"all": 0, **{w: 0 for w in WHEN}, "agents": 0}
     rows = []
     for d in digests:
         v = visitors.get(d.guest_id)
@@ -601,12 +630,13 @@ def conversations(slug: str, visitors: dict[str, Visitor], *, code_id: str = "",
         counts["all"] += 1
         for w in WHEN:
             counts[w] += _in(w, since, first, last)
-        if not _in(when, since, first, last):
+        counts["agents"] += d.agent_asks > 0
+        if not _in(when, since, first, last) or (who == "agents" and not d.agent_asks):
             continue
         rows.append({
             "id": d.id, "visitor": v.ref(d.typed_name), "lane": d.lane, "title": d.title(),
             "questions": sum(1 for a in d.asks if not a[2]), "scheduled": sum(1 for a in d.asks if a[2]),
-            "replies": len(d.replies), "files": len(d.files),
+            "replies": len(d.replies), "files": len(d.files), "agents": d.agent_asks,
             "started": first.isoformat() if first else d.created_at,
             "last": last.isoformat() if last else d.updated_at,
         })
@@ -746,8 +776,11 @@ def transcript(slug: str, visitors: dict[str, Visitor], session_id: str) -> dict
             if not (text or files):
                 continue
             step, made = None, []
-            items.append({"kind": "user", "ts": ts, "text": text, "files": files,
-                          "scheduled": text.startswith(SCHEDULED_PREFIX)})
+            item = {"kind": "user", "ts": ts, "text": text, "files": files,
+                    "scheduled": text.startswith(SCHEDULED_PREFIX)}
+            if msg_origin.is_agent_sent(msg):  # their AI agent sent it (public_agent_mcp)
+                item["agent"] = msg_origin.agent_sent_name(msg) or AGENT_NAME
+            items.append(item)
         elif role == "assistant":
             names = tool_names(msg)
             text = str(msg.get("content") or "").strip()

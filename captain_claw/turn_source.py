@@ -55,6 +55,7 @@ KIND_LABELS: dict[str, str] = {
     "app:android": "Captain app (Android)",
     "app:browser": "Captain app (browser)",
     "browser:mac": "Captain for Mac",
+    "public:agent": "A visitor's AI agent",
 }
 
 # The groups the agent settings show, in order: (title, sources). Web chat is

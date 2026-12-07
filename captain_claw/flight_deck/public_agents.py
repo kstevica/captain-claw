@@ -284,6 +284,55 @@ def clean_auto(value: object, *, base: dict | None = None) -> dict:
     return out
 
 
+# Other AI agents over MCP (public_agent_mcp, plan §5.13): whether they may
+# connect at all (``on``, off until the owner turns it on), how many messages
+# one code's agents may send an hour (``per_hour``, 0: no limit), and the
+# daily limits of codes made for agents — by the owner, or at an agent's
+# sign-in when the page makes codes for new visitors.
+AGENT_DEFAULTS: dict = {"on": False, "per_hour": 30, "messages_per_day": 20,
+                        "tokens_per_day": 200_000}
+AGENT_PER_HOUR_MAX = 1000
+CODE_KINDS = ("person", "agent")
+
+
+def load_agents(raw: object) -> dict:
+    """An agent's settings for other AI agents, with the defaults filled in."""
+    try:
+        data = json.loads(raw or "{}") if isinstance(raw, str) else (raw or {})
+    except ValueError:
+        data = {}
+    out = dict(AGENT_DEFAULTS)
+    if isinstance(data, dict):
+        out["on"] = bool(data.get("on", False))
+        for key in ("per_hour", "messages_per_day", "tokens_per_day"):
+            value = data.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                out[key] = value
+    return out
+
+
+def clean_agents(value: object, *, base: dict | None = None) -> dict:
+    """Settings for other AI agents from the owner, validated; keys not sent
+    keep ``base``'s. ValueError otherwise."""
+    out = load_agents(base or {})
+    if not isinstance(value, dict):
+        raise ValueError("Invalid settings for AI agents")
+    if "on" in value:
+        if not isinstance(value["on"], bool):
+            raise ValueError("Invalid settings for AI agents")
+        out["on"] = value["on"]
+    if "per_hour" in value:
+        per_hour = value["per_hour"]
+        if isinstance(per_hour, bool) or not isinstance(per_hour, int) or not (
+                0 <= per_hour <= AGENT_PER_HOUR_MAX):
+            raise ValueError(f"Agent messages an hour: 0 (no limit) to {AGENT_PER_HOUR_MAX:,}")
+        out["per_hour"] = per_hour
+    for key in ("messages_per_day", "tokens_per_day"):
+        if key in value:
+            out[key] = clean_limit(value[key], out[key])
+    return out
+
+
 def auto_expiry(auto: dict, now: datetime | None = None) -> str:
     """When a code made for a new visitor now stops working ("" never)."""
     days = int(auto.get("expires_days") or 0)
@@ -499,6 +548,8 @@ def page_view(row: dict, rec: sharing.AgentRecord | None, *, disclaimer: str = "
         "files": bool(rec is not None and rec.runtime == "process"),
         # A visitor without a code can press Start and get one.
         "auto": bool(load_auto(row.get("auto_codes"))["on"]),
+        # Other AI agents may connect at this address (public_agent_mcp).
+        "mcp": f"/a/{row['slug']}/mcp" if load_agents(row.get("agents"))["on"] else "",
     }
 
 

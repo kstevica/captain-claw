@@ -1,10 +1,10 @@
 // The side panel: the visitor's agents, three conversations, their memory,
-// their scheduled tasks, notifications on this device, today's allowance, their files and tables, Captain for Chrome, their name,
-// the page's look, and signing out.
+// their scheduled tasks, notifications on this device, today's allowance, their files and tables, Captain for Chrome,
+// their own AI assistant (MCP, when the owner lets agents in), their name, the page's look, and signing out.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Bell, Brain, Check, ChevronRight, Clock, Download, FileText, Image as ImageIcon, LogOut, Monitor, Moon, Pause, Pencil, Play,
+  Bell, Bot, Brain, Check, ChevronRight, Clock, Copy, Download, FileText, Image as ImageIcon, LogOut, Monitor, Moon, Pause, Pencil, Play,
   Plus, RotateCw, Sun, Table2, Trash2, Video, X,
 } from 'lucide-react'
 import { AgentList } from './Agents'
@@ -649,6 +649,40 @@ function Notifications() {
   )
 }
 
+/** Their own AI assistant (Claude, ChatGPT…) can chat here for them over
+ *  MCP, with their code: shown when the owner lets agents in. */
+function Assistant() {
+  const title = useStore((s) => s.page?.title || 'the agent')
+  const path = useStore((s) => s.page?.mcp || '')
+  if (!path) return null
+  const url = `${window.location.origin}${path}`
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(url)
+      flash('Address copied — add it to your assistant as a connector.')
+    } catch {
+      flash(url)
+    }
+  }
+  return (
+    <Section title="Your AI assistant">
+      <p className="text-[13px] leading-relaxed text-pub-soft">
+        Let Claude, ChatGPT or another assistant chat with {title} for you. Add this address as a custom
+        connector (MCP server); it asks for your code. What it sends shows in your chats as your agent’s, and
+        counts toward your allowance.
+      </p>
+      <div className="mt-3 flex items-center gap-2 rounded-2xl bg-pub-raised py-1.5 pr-1.5 pl-3.5">
+        <Bot size={16} className="shrink-0 text-pub-accent-text" aria-hidden="true" />
+        <code className="min-w-0 flex-1 truncate text-[12.5px] text-pub-ink" data-testid="mcp-address">{url}</code>
+        <button type="button" onClick={() => void copy()} aria-label="Copy the address" title="Copy"
+          className="pub-icon-btn h-8 w-8 shrink-0 text-pub-soft hover:bg-pub-hover hover:text-pub-ink">
+          <Copy size={15} />
+        </button>
+      </div>
+    </Section>
+  )
+}
+
 export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const title = useStore((s) => s.page?.title || 'Agent')
   const panel = useRef<HTMLDivElement | null>(null)
@@ -686,6 +720,7 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
           <Files />
           <Tables onOpen={onClose} />
           <BrowserSection />
+          <Assistant />
           <Appearance />
         </div>
         <div className="mt-auto border-t border-pub-line px-5 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">

@@ -268,7 +268,8 @@ def test_the_visitors_conversations(agent):
 def test_conversations_of_today_and_this_week(agent):
     today = act.conversations("helper", _visitors(), when="active_today", tz="Europe/Zagreb", now=NOW)
     assert [r["id"] for r in today["conversations"]] == ["s-ben"]
-    assert today["counts"] == {"all": 2, "started_today": 1, "active_today": 1, "active_week": 1}
+    assert today["counts"] == {"all": 2, "started_today": 1, "active_today": 1, "active_week": 1,
+                               "agents": 0}
     started = act.conversations("helper", _visitors(), when="started_today", now=NOW)
     assert [r["id"] for r in started["conversations"]] == ["s-ben"]
     saturday = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
@@ -364,3 +365,28 @@ class TestRoutes:
                 assert r.status_code == 403, path
                 r = await c.get(path, params={"ref": REF})
                 assert r.status_code == 401, path
+
+
+# ── A visitor's AI agent (public MCP door, §5.13) ─────────────────────────
+
+
+def test_what_a_visitors_agent_sent(agent):
+    conn = _sessions_db(agent / "sessions.db")
+    _add(conn, "s-ana-b", [
+        _u("Book a table for two", "2026-12-07T10:00:00+00:00", source="public:agent", source_label="Claude Code"),
+        _a("Booked for eight.", "2026-12-07T10:00:09+00:00"),
+        _u("And for four?", "2026-12-07T10:05:00+00:00", source="public:agent"),
+        _a("Also fine.", "2026-12-07T10:05:09+00:00"),
+    ], {"speaker_id": ANA, "speaker_lane": "B"}, updated="2026-12-07T10:05:09+00:00")
+    conn.close()
+    act._CACHE.clear()
+    out = act.conversations("helper", _visitors())
+    assert out["counts"]["agents"] == 1
+    rows = {r["id"]: r for r in out["conversations"]}
+    assert rows["s-ana-b"]["agents"] == 2 and rows["s-ben"]["agents"] == 0
+    only = act.conversations("helper", _visitors(), who="agents")
+    assert [r["id"] for r in only["conversations"]] == ["s-ana-b"] and only["counts"]["all"] == 3
+    items = act.transcript("helper", _visitors(), "s-ana-b")["items"]
+    users = [i for i in items if i["kind"] == "user"]
+    assert [u.get("agent") for u in users] == ["Claude Code", act.AGENT_NAME]
+    assert "agent" not in act.transcript("helper", _visitors(), "s-ben")["items"][0]

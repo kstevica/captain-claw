@@ -57,15 +57,28 @@ ROOMS_SCOPE = "rooms"
 
 def scope_for(scope: str, resource: str) -> str:
     """The scope a sign-in is for. The resource the client names decides
-    (RFC 8707): the room connector's address gets "rooms", any other the
-    fleet's "mcp" — whatever scopes it asked for. A client may ask for every
-    scope a server lists ("mcp rooms"); a sign-in for the fleet must never end
-    as a rooms-only token the fleet then refuses. Without a resource, "rooms"
-    only when that is all it asked for."""
+    (RFC 8707): the room connector's address gets "rooms", a public agent's
+    door (``/a/<slug>/mcp``) "public:<slug>", any other the fleet's "mcp" —
+    whatever scopes it asked for. A client may ask for every scope a server
+    lists ("mcp rooms"); a sign-in for the fleet must never end as a
+    rooms-only token the fleet then refuses. Without a resource, "rooms" only
+    when that is all it asked for."""
+    from captain_claw.flight_deck import public_agent_mcp as pam
+
     res = (resource or "").split("?", 1)[0].rstrip("/")
     if res:
+        slug = pam.slug_of_resource(res)
+        if slug:
+            return pam.scope_of(slug)
         return ROOMS_SCOPE if res.endswith(ROOMS_PATH) else "mcp"
     return ROOMS_SCOPE if set((scope or "").split()) == {ROOMS_SCOPE} else "mcp"
+
+
+def _public_slug(scope: object) -> str:
+    """The page a public agent's sign-in is for ("" for any other sign-in)."""
+    from captain_claw.flight_deck import public_agent_mcp as pam
+
+    return pam.slug_of_scope(scope)
 
 
 def _public_base(request: Request) -> str:
@@ -88,11 +101,14 @@ def _json_no_store(data: dict, status_code: int = 200) -> JSONResponse:
 # ── Discovery (RFC 9728 / RFC 8414) ──────────────────────────────────
 
 def _protected_resource(request: Request, path: str = RESOURCE_PATH) -> dict:
+    from captain_claw.flight_deck import public_agent_mcp as pam
+
     base = _public_base(request)
+    slug = pam.slug_of_resource(path)
     return {
         "resource": f"{base}{path}",
         "authorization_servers": [base],
-        "scopes_supported": [ROOMS_SCOPE if path == ROOMS_PATH else "mcp"],
+        "scopes_supported": [pam.scope_of(slug) if slug else ROOMS_SCOPE if path == ROOMS_PATH else "mcp"],
         "bearer_methods_supported": ["header"],
     }
 
@@ -106,8 +122,14 @@ def protected_resource(request: Request) -> JSONResponse:
 def protected_resource_variant(rest: str, request: Request) -> JSONResponse:
     # RFC 9728 clients insert the well-known path BEFORE the resource path, e.g.
     # /.well-known/oauth-protected-resource/fd/mcp-server. The room connector
-    # has its own; anything else answers as the fleet endpoint, as before.
-    path = ROOMS_PATH if "/" + rest.strip("/") == ROOMS_PATH else RESOURCE_PATH
+    # and each public agent's door (/a/<slug>/mcp) have their own; anything
+    # else answers as the fleet endpoint, as before.
+    from captain_claw.flight_deck import public_agent_mcp as pam
+
+    asked = "/" + rest.strip("/")
+    slug = pam.slug_of_resource(asked)
+    path = (pam.resource_path(slug) if slug else ROOMS_PATH if asked == ROOMS_PATH
+            else RESOURCE_PATH)
     return _json_no_store(_protected_resource(request, path))
 
 
@@ -282,6 +304,8 @@ async def authorize_get(
         "code_challenge": code_challenge, "state": state,
         "scope": granted, "resource": resource or None,
     })
+    if _public_slug(granted):
+        return await _public_page(client.get("client_name") or "", blob, _public_slug(granted))
     return _consent_page(client.get("client_name") or "", blob, scope=granted)
 
 
@@ -315,6 +339,10 @@ async def authorize_post(request: Request):
     if not client or redirect_uri not in (client.get("redirect_uris") or []):
         return _error_page("Invalid request", "Client or redirect_uri is no longer valid.", 400)
 
+    if form.get("decision") not in ("approve", "new"):
+        return RedirectResponse(_append_query(redirect_uri, {"error": "access_denied", "state": state}), 302)
+    if _public_slug(req.get("scope")):
+        return await _public_sign_in(request, db, form, req, client, blob)
     if form.get("decision") != "approve":
         return RedirectResponse(_append_query(redirect_uri, {"error": "access_denied", "state": state}), 302)
 
@@ -352,6 +380,123 @@ async def _issue_code(db, req: dict, user_id: str) -> RedirectResponse:
         req.get("resource"), expires_at,
     )
     return RedirectResponse(_append_query(redirect_uri, {"code": raw_code, "state": state}), 302)
+
+
+# ── A public agent's door: the visitor's code, not a deck account ──────
+
+
+async def _public_page(client_name: str, blob: str, slug: str, error: str = "",
+                       status_code: int = 200) -> HTMLResponse:
+    """Sign in to a public agent's MCP door with a visitor's code; when the
+    page makes codes for new visitors, it can make one here too."""
+    from captain_claw.flight_deck import public_agents as pa
+
+    db = get_db()
+    try:
+        row, rec = await pa.resolve_public(db, slug)
+    except pa.GuestRefused as exc:
+        return _error_page("Not available", exc.reason, exc.status)
+    if not pa.load_agents(row.get("agents"))["on"]:
+        return _error_page("Not available", "This page doesn't take AI agents. Its owner can turn that on.", 403)
+    title = html.escape(pa.page_view(row, rec)["title"])
+    name = html.escape(client_name or "An application")
+    err = f"<div class=err>{html.escape(error)}</div>" if error else ""
+    new = ""
+    if pa.load_auto(row.get("auto_codes"))["on"]:
+        new = (f"<form method=post action='/authorize'>"
+               f"<input type=hidden name=request value='{html.escape(blob)}'>"
+               f"<p style='margin:18px 0 0'>No code? This page makes one for new visitors.</p>"
+               f"<div class=row><button class=deny name=decision value=new>Make me a code</button></div></form>")
+    inner = (
+        f"<h1>Connect to {title}</h1>"
+        f"<p>{name} wants to chat with {title} for you, as a visitor. It will use the code's chats, "
+        f"files and daily allowance, and what it sends shows in your chats as your agent's.</p>"
+        f"{err}"
+        f"<form method=post action='/authorize'>"
+        f"<input type=hidden name=request value='{html.escape(blob)}'>"
+        f"<label>Access code</label><input name=code autocomplete=off autocapitalize=characters "
+        f"spellcheck=false placeholder='XXXX-XXXX-XXXX' autofocus>"
+        f"<div class=row>"
+        f"<button class=deny name=decision value=deny>Deny</button>"
+        f"<button class=approve name=decision value=approve>Connect</button>"
+        f"</div></form>{new}"
+    )
+    page = _page(inner, status_code)
+    return page
+
+
+async def _public_sign_in(request: Request, db, form: dict, req: dict, client: dict,
+                          blob: str) -> HTMLResponse | RedirectResponse:
+    """POST /authorize for a public agent's door: the visitor's code (rate
+    limited as the page's own sign-in), or a new one when the page makes them."""
+    from fastapi import HTTPException
+
+    from captain_claw.flight_deck import public_agent_routes as routes
+    from captain_claw.flight_deck import public_agents as pa
+
+    slug = _public_slug(req.get("scope"))
+    cname = client.get("client_name") or ""
+    if not pa.public_active():
+        return _error_page("Not available", "Public agents are off on this Flight Deck.", 404)
+    try:
+        if form.get("decision") == "new":
+            routes._rate_limit_start(request, slug)
+            guest, row, code = await routes.make_agent_code(db, slug)
+        else:
+            routes._rate_limit_redeem(request, slug)
+            guest, row, _rec, code = await pa.redeem(db, slug, form.get("code") or "")
+    except HTTPException as exc:
+        detail = exc.detail.get("message") if isinstance(exc.detail, dict) else exc.detail
+        return await _public_page(cname, blob, slug, str(detail or "Try again later."), exc.status_code)
+    except pa.GuestRefused as exc:
+        return await _public_page(cname, blob, slug, exc.reason, exc.status)
+    if not pa.load_agents(row.get("agents"))["on"]:
+        return _error_page("Not available", "This page doesn't take AI agents. Its owner can turn that on.", 403)
+    await db.touch_public_code(code["id"])
+    if form.get("decision") != "new":
+        return await _issue_code(db, req, str(guest["id"]))
+    # The new code, shown once: it signs in other apps and opens the page.
+    step = A.make_oauth_request({**{k: v for k, v in req.items() if k not in ("type", "iat", "exp")},
+                                 "step": "public_new", "user_id": str(guest["id"]), "cid": code["id"]})
+    title = html.escape(pa.page_view(row, None)["title"])
+    inner = (
+        f"<h1>Your code for {title}</h1>"
+        f"<p>Keep it somewhere safe: it is the only way back to these chats, from another app "
+        f"or in a browser at this page. It won't be shown again.</p>"
+        f"<p style='font:600 20px ui-monospace,monospace;letter-spacing:.06em;color:#e4e4e7'>"
+        f"{html.escape(code['code'])}</p>"
+        f"<form method=post action='/authorize/public'>"
+        f"<input type=hidden name=request value='{html.escape(step)}'>"
+        f"<div class=row><button class=approve name=decision value=approve>Continue</button></div></form>"
+    )
+    return _page(inner)
+
+
+@router.post("/authorize/public")
+async def authorize_public(request: Request):
+    """After a new code was shown: sign the app in as that code's visitor."""
+    from captain_claw.flight_deck import public_agents as pa
+
+    form = await _read_form(request)
+    blob = form.get("request", "")
+    req = A.decode_oauth_request(blob) if blob else None
+    if not req or req.get("step") != "public_new" or not _public_slug(req.get("scope")) or not req.get("user_id"):
+        return _error_page("Session expired", "Please start the connection again.", 400)
+    db = get_db()
+    client = await db.get_oauth_client(req.get("client_id", ""))
+    redirect_uri, state = req.get("redirect_uri", ""), req.get("state", "")
+    if not client or redirect_uri not in (client.get("redirect_uris") or []):
+        return _error_page("Invalid request", "Client or redirect_uri is no longer valid.", 400)
+    if form.get("decision") != "approve":
+        return RedirectResponse(_append_query(redirect_uri, {"error": "access_denied", "state": state}), 302)
+    slug = _public_slug(req.get("scope"))
+    try:
+        row, rec = await pa.resolve_public(db, slug)
+        await pa._check_code(db, await db.get_public_code(str(req.get("cid") or "")), row, rec,
+                             str(req["user_id"]))
+    except pa.GuestRefused as exc:
+        return _error_page("Not available", exc.reason, exc.status)
+    return await _issue_code(db, req, str(req["user_id"]))
 
 
 # ── The room connector's second step: which rooms ────────────────────
@@ -487,6 +632,8 @@ async def token(request: Request):
             return _token_error("invalid_grant", "invalid refresh token")
         if client_id and row["client_id"] != client_id:
             return _token_error("invalid_grant", "client mismatch")
+        if _public_slug(row.get("scope")) and not await db.get_user_by_id(row["user_id"]):
+            return _token_error("invalid_grant", "this visitor's code was deleted")
         if not await db.rotate_oauth_refresh(row["id"]):
             return _token_error("invalid_grant", "refresh token already used")
         return await _issue_tokens(db, row["user_id"], row["client_id"],

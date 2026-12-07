@@ -639,6 +639,106 @@ silently.
 - A visitor's scheduled tasks are reachable only from their page and by the agent on their
   turn (§5.6b). Tests try every other caller and every other list.
 
+### 5.13 Other agents as visitors (P10, MCP)
+
+Another AI agent can talk to a public agent over MCP. It may be a visitor's own assistant
+(Claude, ChatGPT, Cursor and the like) or software the owner gave a code to. It comes in
+as a visitor: a code, that code's chats, memory, files and limits. The owner sees what it
+says in the console. MCP comes first because every common assistant can add a server by
+its address; A2A can follow later as a second door over the same turn (§5.13.6).
+
+#### 5.13.1 Who
+
+- **A visitor's own assistant**, signed in with the visitor's code. It is the same
+  visitor: the same three chats, the same memory, the same limits. One chat can hold both
+  the person's messages and their agent's, and every message says which (§5.13.4).
+- **A code the owner makes for an agent** (`public_codes.kind = 'agent'`): a visitor that
+  is software. Its daily limits start from the page's agent defaults (§5.13.5).
+- **Anyone's agent, when the page makes codes for new visitors** (§5.3b): the sign-in step
+  can make one, an agent code with the agent defaults.
+
+Nothing works over MCP until the owner turns on **Other agents can connect** in the
+page's Settings (`public_agents.agents`, JSON). It is off by default.
+
+#### 5.13.2 The door
+
+`POST /a/<slug>/mcp`: Streamable HTTP with plain JSON answers. GET and DELETE answer 405,
+as `/fd/mcp-server` does. Two ways in:
+
+- **OAuth 2.1**, through the deck's authorization server (`mcp_oauth_routes.py`). The
+  resource is `<base>/a/<slug>/mcp` and the scope is `public:<slug>`, so a token opens
+  that one page's door. The sign-in page asks for the visitor code, not a deck account.
+  When the page makes codes for new visitors, the page also offers a new code, shown
+  once. The token's subject is the code's guest, so every `get_current_user` route refuses
+  it, as they refuse guests today, and the fleet's MCP refuses a `public:` scope by name.
+  A refresh for a deleted code fails.
+- **The code as a bearer key** (`Authorization: Bearer <code>`), for scripts and command-line
+  agents. Wrong codes count toward the same rate limit as redeem; past it, no code is
+  checked until the window passes.
+
+Every call checks again that the code is active, not expired and opens this agent; that
+the agent is public and not paused; and that the switch is on.
+
+#### 5.13.3 Tools
+
+- `about`: the agent's name and tagline, what it offers (its welcome text and starters),
+  the visitor's chats and what is left of today's allowance.
+- `ask {message, chat?, new?, files?}`: one turn as the visitor in chat A, B or C
+  (default A). `new` starts that chat afresh first. It returns the reply, the files the
+  turn made (as links) and the chat. It waits up to 50 s; a longer turn returns
+  `{status: "working", turn}`.
+- `check {turn}`: that turn's reply once it is done (waits up to 50 s).
+- `read {chat?, limit?}`: the chat so far, as the page would show it, with who wrote each
+  message.
+- `files`: the visitor's files, with links.
+- `inbox`: the owner's messages and scheduled-task results since the agent's last call.
+
+The MCP Tasks extension (spec 2026-07-28) can replace `check` once clients support it.
+
+#### 5.13.4 How a turn runs, and who wrote what
+
+Flight Deck opens the same member socket a page opens (`serve_member_socket`), with no
+browser behind it: it feeds one `chat` frame and reads frames until that turn's
+`turn_end`. So everything a page's turn goes through applies: the line, the code's, the
+owner's and the agent's daily limits, grants, the visitor's memory and owner messages.
+An agent's turn sends no notification to the person's phone.
+
+The speaker assertion carries `via: "agent"` and `via_name`: the name the MCP client gave
+in `initialize`, one line, bounded. The agent then:
+
+- records the turn's first message with source `public:agent` and that name;
+- shows the model that message, now and later, with a lead line: sent by the visitor's AI
+  agent, not typed by them, so answer plainly and completely, without greetings or offers
+  of more, with links in full, and without approval cards or questions it can't click.
+
+The person's open page shares the chat, so its frames reach Flight Deck's socket too: the
+reply counts only after the agent echoes the message back as the agent's, and only that
+turn's own `turn_end` ends it.
+
+The page shows those messages as "Sent by your agent · <name>". The console marks them
+with an agent badge, and Conversations gets an **Agents** filter.
+
+#### 5.13.5 Limits for agents
+
+Agent turns count toward the code's daily limits, like the person's own. On top of that:
+
+- **Agent messages per hour** for each code (default 30, set in Settings), and at least
+  5 s between two agent turns, so two agents can't keep each other busy all day.
+- **Agent codes' daily defaults** (messages and tokens), lower than people's, used for
+  codes made for agents and for codes agents make at sign-in.
+- One agent turn at a time per code. When the chat is busy with the person's own message,
+  Flight Deck asks again a few times before it gives up.
+
+Files: `ask` takes up to 5 files, 10 MB each and 25 MB in all, which go into the visitor's
+uploads as the page's do. Files go out as signed links (§5.6) that last 15 minutes, never
+as bytes.
+
+#### 5.13.6 Not in P10
+
+- A2A (an agent card and JSON-RPC over the same headless turn), push to the calling agent.
+- The MCP Tasks extension.
+- Answering the agent's approval cards and questions over MCP.
+
 ## 6. UI
 
 ### 6.1 Visitor: `/a/<slug>`
@@ -951,6 +1051,7 @@ goes to it). Each card wears its page's colour.
 | **P7 Browser + files** ✓ | Captain for Chrome for visitors (§5.6a); made files as chips under the reply (§5.6) | a visitor sends a web page from Chrome and gets the agent's document as a link in the chat |
 | **P8 One visitor, more agents** | more agents to join from the switcher and the menu; the visitor's memory, shared by the owner's agents they talk to (§5.3c) | a visitor goes from one agent to another without a new code, and the second already knows what they told the first |
 | **P9 Public console** ✓ | the Public side full window with a sidebar (§6.2): Overview of what visitors do, their conversations read whole, Visitors, Page, Settings | an owner sees what visitors ask and reads any visitor's chat without opening the agent |
+| **P10 Other agents (MCP)** | §5.13: the page's switch; `/a/<slug>/mcp` with code sign-in and code keys; `about`, `ask`, `check`, `read`, `files`, `inbox`; agent turns marked on the agent, the page and the console; agent limits; agent codes | a visitor's assistant connects with their code, asks, and the owner sees its messages marked as an agent's |
 
 P1 and P2 can overlap once the P1 API is frozen. Each phase is its own branch and PR.
 
@@ -1017,3 +1118,14 @@ are:
 6. **Not in v1:** an "open door" with no code. *Changed 2026-12-05 (P5):* there is still no
    door without a code, but the page can make a visitor their own code with one tap
    (§5.3b), and the sign-in page lists public agents (§6.4).
+
+## 10. Decisions (owner, 2026-12-07): other agents (§5.13)
+
+1. **MCP first.** A2A later, as a second door.
+2. **Who:** a visitor's own assistant with their code; codes the owner makes for agents;
+   and agents' own codes when the page makes codes for new visitors, with lower limits.
+3. **The agent knows** when software, not the person, is asking.
+4. **Limits for agents** on top of the code's.
+5. **Files:** in with `ask`, out as links.
+6. **The console** marks agents' messages and can show only them. One chat can hold both
+   the person's and their agent's messages.

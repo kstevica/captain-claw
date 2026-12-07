@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Ban, Download, Eye, EyeOff, KeyRound, Link2, MessagesSquare, MoreHorizontal, Pencil, Plus, QrCode, RotateCcw, Search,
+  Ban, Bot, Download, Eye, EyeOff, KeyRound, Link2, MessagesSquare, MoreHorizontal, Pencil, Plus, QrCode, RotateCcw, Search,
   Sparkles, Trash2, UserRound,
 } from 'lucide-react'
 import {
@@ -93,9 +93,12 @@ function CodeRow({ c, st, onEdit, onQr, onToggle, onDelete, onConversations, bus
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">
           <span className={`truncate text-sm font-medium ${off ? 'text-zinc-500' : 'text-zinc-100'}`}>
-            {c.label || (c.origin === 'auto' ? 'New visitor' : 'Code')}
+            {c.label || (c.origin === 'auto' ? (c.kind === 'agent' ? 'New AI agent' : 'New visitor') : 'Code')}
           </span>
           <StatusPill c={c} />
+          {c.kind === 'agent' && (
+            <Pill tone="sky" icon={Bot} title="Made for software that connects over MCP">AI agent</Pill>
+          )}
           {c.origin === 'auto' && (
             <Pill tone="violet" icon={Sparkles} title="The visitor got this code from the page: no one made it">Automatic</Pill>
           )}

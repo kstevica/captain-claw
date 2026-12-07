@@ -1,19 +1,21 @@
 // The Public console's Conversations: every visitor's chats with the agent,
 // last active first — one visitor's, those whose questions hold a word, those
-// started today, active today or this week — and one read whole, as the visitor's page showed it: their messages, the
-// agent's steps with the tools each used, its replies and the files it made.
-// Visitors are told on their page that the agent's owner can see them.
+// started today, active today or this week, those a visitor's AI agent wrote
+// in — and one read whole, as the visitor's page showed it: their messages
+// (and their agent's, marked), the agent's steps with the tools each used, its
+// replies and the files it made. Visitors are told on their page that the
+// agent's owner can see them.
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
-  ArrowLeft, BadgeCheck, CalendarClock, Check, ChevronRight, FileText, Loader2, MessageSquareText, MessagesSquare, Paperclip, RotateCcw,
+  ArrowLeft, BadgeCheck, Bot, CalendarClock, Check, ChevronRight, FileText, Loader2, MessageSquareText, MessagesSquare, Paperclip, RotateCcw,
   Search, UserRound, Wrench, X,
 } from 'lucide-react'
 import {
-  getConversation, listConversations, type ConversationList, type ConversationWhen, type PublicState, type Transcript,
-  type TranscriptItem,
+  getConversation, listConversations, type ConversationList, type ConversationWhen, type ConversationWho, type PublicState,
+  type Transcript, type TranscriptItem,
 } from '../../services/publicAgents'
 import { Button } from '../console/parts'
 import { initials } from '../../utils/initials'
@@ -232,7 +234,13 @@ function TranscriptPane({ agentRef, id, agent, tick, onBack, onVisitor }: {
               )}
               {turn.ask && (
                 <div className="flex flex-col items-end">
-                  <div className="max-w-[85%] rounded-2xl rounded-br-md bg-violet-600 px-4 py-2.5 text-white shadow-sm">
+                  <div className={`max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-white shadow-sm ${turn.ask.agent
+                    ? 'bg-sky-700' : 'bg-violet-600'}`} data-testid={turn.ask.agent ? 'agent-ask' : undefined}>
+                    {turn.ask.agent && (
+                      <div className="mb-1 inline-flex items-center gap-1 text-[11px] font-medium text-white/80">
+                        <Bot className="h-3 w-3" />Sent by their AI agent · {turn.ask.agent}
+                      </div>
+                    )}
                     {turn.ask.scheduled && (
                       <div className="mb-1 inline-flex items-center gap-1 text-[11px] font-medium text-white/80">
                         <CalendarClock className="h-3 w-3" />Scheduled task
@@ -304,9 +312,10 @@ export function ConversationsView({ st, agent, tick, code, openId, onCode, onOpe
   const [q, setQ] = useState('')
   const [query, setQuery] = useState('')
   const [span, setSpan] = useState<ConversationWhen>('')
+  const [who, setWho] = useState<ConversationWho>('')
   const [list, setList] = useState<ConversationList | null>(null)
   const [error, setError] = useState('')
-  const key = `${st.agent_ref}:${code}:${query}:${span}:${tick}`
+  const key = `${st.agent_ref}:${code}:${query}:${span}:${who}:${tick}`
   const [answered, setAnswered] = useState('')
   const loading = answered !== key
 
@@ -317,12 +326,12 @@ export function ConversationsView({ st, agent, tick, code, openId, onCode, onOpe
 
   useEffect(() => {
     let live = true
-    listConversations(st.agent_ref, { code, q: query, when: span, tz: zoneName() })
+    listConversations(st.agent_ref, { code, q: query, when: span, who, tz: zoneName() })
       .then((l) => { if (live) { setList(l); setError('') } })
       .catch((e) => { if (live) setError(e instanceof Error ? e.message : 'Couldn’t load the conversations') })
       .finally(() => { if (live) setAnswered(key) })
     return () => { live = false }
-  }, [st.agent_ref, code, query, span, key])
+  }, [st.agent_ref, code, query, span, who, key])
 
   const codes = useMemo(() => [...st.codes].sort((a, b) => codeName(a).localeCompare(codeName(b))), [st.codes])
   const rows = list?.conversations || []
@@ -356,6 +365,17 @@ export function ConversationsView({ st, agent, tick, code, openId, onCode, onOpe
                 </button>
               )
             })}
+            {(who === 'agents' || !!list?.counts?.agents) && (
+              <button type="button" aria-pressed={who === 'agents'} onClick={() => setWho(who === 'agents' ? '' : 'agents')}
+                title="Conversations a visitor’s AI agent wrote in"
+                className={`ml-auto inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition-colors ${who === 'agents'
+                  ? 'bg-sky-700 text-white' : 'bg-zinc-950 text-zinc-400 ring-1 ring-zinc-800 hover:text-zinc-100 hover:ring-zinc-700'}`}>
+                <Bot className="h-3 w-3" />Agents
+                {list?.counts?.agents !== undefined && (
+                  <span className={`tabular-nums ${who === 'agents' ? 'text-white/75' : 'text-zinc-500'}`}>{list.counts.agents}</span>
+                )}
+              </button>
+            )}
           </div>
         </div>
         {list?.available && rows.length > 0 && (
@@ -374,7 +394,8 @@ export function ConversationsView({ st, agent, tick, code, openId, onCode, onOpe
             </p>
           ) : rows.length === 0 ? (
             <p className="px-4 py-10 text-center text-xs text-zinc-500">
-              {span && list.counts?.all ? EMPTY[span] : query ? 'No conversation has those words.' : code ? 'This visitor hasn’t chatted yet.' : 'No visitor has chatted yet.'}
+              {who === 'agents' && list.counts?.all ? 'No AI agent wrote in these conversations.'
+                : span && list.counts?.all ? EMPTY[span] : query ? 'No conversation has those words.' : code ? 'This visitor hasn’t chatted yet.' : 'No visitor has chatted yet.'}
             </p>
           ) : (
             <ul className="space-y-0.5 p-2">
@@ -399,6 +420,11 @@ export function ConversationsView({ st, agent, tick, code, openId, onCode, onOpe
                           <span className="inline-flex items-center gap-1"><MessageSquareText className="h-3 w-3" />{r.questions}</span>
                           {r.files > 0 && <span className="inline-flex items-center gap-1"><FileText className="h-3 w-3" />{r.files}</span>}
                           {r.scheduled > 0 && <span className="inline-flex items-center gap-1"><CalendarClock className="h-3 w-3" />{r.scheduled}</span>}
+                          {r.agents > 0 && (
+                            <span className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-300" title="Messages their AI agent sent">
+                              <Bot className="h-3 w-3" />{r.agents}
+                            </span>
+                          )}
                         </span>
                       </span>
                     </button>

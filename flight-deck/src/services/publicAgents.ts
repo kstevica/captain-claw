@@ -31,6 +31,19 @@ export interface AutoCodes {
   expires_days: number
 }
 
+/** Other AI agents over MCP (public_agent_mcp.py): a visitor's assistant
+ *  with their code, or software with a code of its own. */
+export interface AgentAccess {
+  on: boolean
+  /** Agent messages an hour, per code (0: no limit). */
+  per_hour: number
+  /** Daily limits of codes made for agents (0: none). */
+  messages_per_day: number
+  tokens_per_day: number
+}
+
+export type CodeKind = 'person' | 'agent'
+
 export interface PublicView {
   slug: string
   path: string
@@ -39,6 +52,9 @@ export interface PublicView {
   daily_message_cap: number
   daily_token_cap: number
   auto_codes: AutoCodes
+  agents: AgentAccess
+  /** Where other agents connect (prefix the deck's address). */
+  mcp_path: string
   /** Shown on the deck's sign-in page. */
   listed: boolean
   /** Its visitors' replies at once in the visitor line; 0: the deck's limit for one agent. */
@@ -79,6 +95,8 @@ export interface PublicCode {
   tokens_today: number
   /** 'auto': a new visitor got it from the page. */
   origin: 'owner' | 'auto'
+  /** 'agent': made for software. */
+  kind: CodeKind
 }
 
 /** A code just made: its agents by ref only. */
@@ -93,6 +111,7 @@ export interface NewCode {
   messages_per_day: number
   tokens_per_day: number
   agent_refs: string[]
+  kind: CodeKind
 }
 
 export interface OtherPage { ref: string; slug: string; title: string; name: string; paused: boolean }
@@ -129,6 +148,7 @@ export interface PublicState {
     max_auto_codes: number
     max_new_visitors_per_day: number
     max_expiry_days: number
+    max_agent_messages_per_hour: number
   }
 }
 
@@ -141,6 +161,7 @@ export interface PublicChange {
   daily_token_cap?: number
   /** Keys not sent are kept. */
   auto_codes?: Partial<AutoCodes>
+  agents?: Partial<AgentAccess>
   listed?: boolean
   line_limit?: number
   /** With on: stop sharing it with people on this deck first. */
@@ -156,6 +177,8 @@ export interface NewCodes {
   expires_at?: string
   /** More of the owner's public agents the codes open. */
   also?: string[]
+  /** 'agent': for software (the agent limits are its defaults). */
+  kind?: CodeKind
 }
 
 export interface CodeChange {
@@ -300,9 +323,14 @@ export interface ConversationRow {
   scheduled: number
   replies: number
   files: number
+  /** Messages a visitor's AI agent sent in it. */
+  agents: number
   started: string
   last: string
 }
+
+/** Only conversations a visitor's AI agent wrote in. */
+export type ConversationWho = '' | 'agents'
 
 /** The list's filters, in the owner's time zone ('' = any time). */
 export type ConversationWhen = '' | 'started_today' | 'active_today' | 'active_week'
@@ -312,13 +340,14 @@ export interface ConversationList {
   conversations: ConversationRow[]
   more: number
   /** How many each filter would show (the visitor and words picked). */
-  counts: Partial<Record<'all' | Exclude<ConversationWhen, ''>, number>>
+  counts: Partial<Record<'all' | 'agents' | Exclude<ConversationWhen, ''>, number>>
 }
 
 export interface TranscriptTool { name: string; summary: string; ok: boolean; files: string[] }
 
 export type TranscriptItem =
-  | { kind: 'user'; ts: string; text: string; files: string[]; scheduled: boolean }
+  /** ``agent``: their AI agent sent it, by the name it gave. */
+  | { kind: 'user'; ts: string; text: string; files: string[]; scheduled: boolean; agent?: string }
   | { kind: 'step'; ts: string; text: string; tools: TranscriptTool[] }
   | { kind: 'reply'; ts: string; text: string; files: string[] }
   /** The owner wrote to them (Owner chat): shown in their chat as from the owner. */
@@ -337,11 +366,12 @@ export interface Transcript {
 export const getActivity = (ref: string, days: ActivityWindow, tz: string) =>
   call<Activity>(`/activity?ref=${encodeURIComponent(ref)}&days=${days}&tz=${encodeURIComponent(tz)}`)
 
-export const listConversations = (ref: string, opts: { code?: string; q?: string; when?: ConversationWhen; tz?: string } = {}) => {
+export const listConversations = (ref: string, opts: { code?: string; q?: string; when?: ConversationWhen; who?: ConversationWho; tz?: string } = {}) => {
   const p = new URLSearchParams({ ref })
   if (opts.code) p.set('code', opts.code)
   if (opts.q) p.set('q', opts.q)
   if (opts.when) p.set('when', opts.when)
+  if (opts.who) p.set('who', opts.who)
   if (opts.tz) p.set('tz', opts.tz)
   return call<ConversationList>(`/conversations?${p.toString()}`)
 }

@@ -1,16 +1,20 @@
 // The Public console's Settings, as one form with one Save: who can come in
 // (people with a code, or anyone with the link, and what each new visitor
-// gets), showing the page on the sign-in page, daily limits for all visitors
-// together (with today's use), replies at once, the address — and making the
-// agent private, apart, at the bottom. An empty number box means no limit.
+// gets), showing the page on the sign-in page, other AI agents (over MCP),
+// daily limits for all visitors together (with today's use), replies at
+// once, the address — and making the agent private, apart, at the bottom. An
+// empty number box means no limit.
 
 import { useState, type ReactNode } from 'react'
 import {
-  DoorOpen, Gauge, KeyRound, Link2, ShieldAlert, Sparkles, TriangleAlert, Users,
+  Bot, DoorOpen, Gauge, KeyRound, Link2, ShieldAlert, Sparkles, TriangleAlert, Users,
 } from 'lucide-react'
-import type { AutoCodes, PublicChange, PublicState } from '../../services/publicAgents'
+import {
+  pageUrl, type AgentAccess, type AutoCodes, type PublicChange, type PublicState,
+} from '../../services/publicAgents'
 import { Button, Switch } from '../console/parts'
 import { slugProblem } from './address'
+import { CopyButton } from './bits'
 import { compact } from './when'
 
 export function AddressField({ value, onChange, id }: { value: string; onChange: (v: string) => void; id: string }) {
@@ -39,6 +43,10 @@ interface Draft {
   tokCap: string
   line: string
   slug: string
+  agentsOn: boolean
+  agentHour: string
+  agentMsgs: string
+  agentToks: string
 }
 
 const box = (n: number) => (n ? String(n) : '')
@@ -52,6 +60,8 @@ function draftOf(st: PublicState): Draft {
     anyone: a.on, msgs: box(a.messages_per_day), toks: box(a.tokens_per_day), perDay: box(a.per_day),
     days: box(a.expires_days), listed: pub.listed, msgCap: box(pub.daily_message_cap),
     tokCap: box(pub.daily_token_cap), line: box(pub.line_limit), slug: pub.slug,
+    agentsOn: pub.agents.on, agentHour: box(pub.agents.per_hour),
+    agentMsgs: box(pub.agents.messages_per_day), agentToks: box(pub.agents.tokens_per_day),
   }
 }
 
@@ -67,6 +77,13 @@ function changeOf(st: PublicState, d: Draft): PublicChange {
   if (num(d.perDay) !== a.per_day) auto.per_day = num(d.perDay)
   if (num(d.days) !== a.expires_days) auto.expires_days = num(d.days)
   if (Object.keys(auto).length) out.auto_codes = auto
+  const ag = pub.agents
+  const agents: Partial<AgentAccess> = {}
+  if (d.agentsOn !== ag.on) agents.on = d.agentsOn
+  if (num(d.agentHour) !== ag.per_hour) agents.per_hour = num(d.agentHour)
+  if (num(d.agentMsgs) !== ag.messages_per_day) agents.messages_per_day = num(d.agentMsgs)
+  if (num(d.agentToks) !== ag.tokens_per_day) agents.tokens_per_day = num(d.agentToks)
+  if (Object.keys(agents).length) out.agents = agents
   if (d.listed !== pub.listed) out.listed = d.listed
   if (num(d.msgCap) !== pub.daily_message_cap) out.daily_message_cap = num(d.msgCap)
   if (num(d.tokCap) !== pub.daily_token_cap) out.daily_token_cap = num(d.tokCap)
@@ -217,10 +234,13 @@ export function SettingsView({ st, busy, apply }: {
   const daysBad = num(d.days) > lim.max_expiry_days
   const perDayBad = num(d.perDay) > lim.max_new_visitors_per_day
   const lineBad = num(d.line) > line.max_limit
+  const hourBad = num(d.agentHour) > lim.max_agent_messages_per_hour
   const problem = slugBad ? `The address: ${slugBad.toLowerCase()}`
     : d.anyone && daysBad ? `A new visitor’s code lasts at most ${lim.max_expiry_days} days`
       : d.anyone && perDayBad ? `At most ${lim.max_new_visitors_per_day.toLocaleString()} new visitors a day`
-        : lineBad ? `At most ${line.max_limit} replies at once` : ''
+        : lineBad ? `At most ${line.max_limit} replies at once`
+          : d.agentsOn && hourBad ? `At most ${lim.max_agent_messages_per_hour.toLocaleString()} agent messages an hour` : ''
+  const mcpUrl = pageUrl(pub.mcp_path)
   const noCaps = !num(d.msgCap) && !num(d.tokCap)
   const autoLeft = st.codes.filter((c) => c.origin === 'auto' && c.status === 'active').length
   const activeCodes = st.codes.filter((c) => c.status === 'active').length
@@ -231,6 +251,9 @@ export function SettingsView({ st, busy, apply }: {
     const asks: string[] = []
     if (change.auto_codes?.on) {
       asks.push(`Anyone with the page’s link can come in: each new visitor gets a code of their own with ${num(d.msgs) ? `${num(d.msgs)} messages a day` : 'no daily message limit'}${num(d.perDay) ? `, up to ${num(d.perDay)} new visitors a day` : ''}. Their turns count against your own allowance.`)
+    }
+    if (change.agents?.on) {
+      asks.push(`AI agents can connect at ${mcpUrl} with a visitor’s code${d.anyone ? ', or get a code of their own like any new visitor' : ''}. What they send counts against that code’s limits, and you see it in Conversations marked as an agent’s.`)
     }
     if (change.slug) asks.push('The address changes: links you’ve sent stop working, and visitors sign in again with their code.')
     void apply(change, 'settings', asks.length ? `${asks.join('\n\n')}\n\nSave?` : undefined)
@@ -281,6 +304,45 @@ export function SettingsView({ st, busy, apply }: {
               <Switch on={d.listed} label="Show on the sign-in page" onChange={(listed) => set({ listed })} />
             </div>
           </Row>
+        </div>
+      </Card>
+
+      <Card icon={Bot} title="Other AI agents"
+        hint="Let a visitor’s own AI assistant (Claude, ChatGPT, Cursor…) or your software chat with this agent over MCP, with a visitor’s code. Its messages count against that code’s limits and show as the agent’s.">
+        <div className="-my-3 divide-y divide-zinc-800">
+          <Row label="AI agents can connect"
+            hint={d.agentsOn ? undefined : 'Off: the MCP address answers that this page doesn’t take agents.'}>
+            <div className="flex sm:justify-end sm:pt-2">
+              <Switch on={d.agentsOn} label="AI agents can connect" onChange={(agentsOn) => set({ agentsOn })} />
+            </div>
+          </Row>
+          {d.agentsOn && (
+            <>
+              <div className="py-3">
+                <span className="text-sm font-medium text-zinc-200">MCP address</span>
+                <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">
+                  Add it as a custom connector or MCP server. It signs in with a visitor’s code{d.anyone ? ', or makes a new one' : ''}; scripts can send the code as a bearer key.
+                </p>
+                <div className="mt-2 flex items-center gap-1 rounded-xl border border-zinc-700 bg-zinc-950 py-1 pl-3 pr-1">
+                  <code className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-200">{mcpUrl}</code>
+                  <CopyButton text={mcpUrl} compact label="Copy MCP address" />
+                </div>
+                {!pub.agents.on && <p className="mt-1.5 text-[11px] text-zinc-500">It works once you save.</p>}
+              </div>
+              <Row id="pub-agent-hour" label="Agent messages an hour" hint="For each code: how often its agents may ask."
+                note={hourBad ? <Problem>At most {lim.max_agent_messages_per_hour.toLocaleString()}</Problem> : undefined}>
+                <NumberBox id="pub-agent-hour" value={d.agentHour} onChange={(agentHour) => set({ agentHour })} unit="an hour" empty="No limit" bad={hourBad} />
+              </Row>
+              <Row id="pub-agent-msgs" label="Agent codes: messages a day"
+                hint={`Each code made for an agent${d.anyone ? ', by you or by an agent signing in' : ''}.`}>
+                <NumberBox id="pub-agent-msgs" value={d.agentMsgs} onChange={(agentMsgs) => set({ agentMsgs })} unit="a day" empty="No limit" />
+              </Row>
+              <Row id="pub-agent-toks" label="Agent codes: tokens a day"
+                note={num(d.agentToks) >= 1000 ? <Note>{compact(num(d.agentToks))} tokens</Note> : undefined}>
+                <NumberBox id="pub-agent-toks" value={d.agentToks} onChange={(agentToks) => set({ agentToks })} unit="tokens" empty="No limit" />
+              </Row>
+            </>
+          )}
         </div>
       </Card>
 

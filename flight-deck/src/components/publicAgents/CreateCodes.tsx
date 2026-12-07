@@ -1,11 +1,11 @@
-// New access codes: how many, a label, each one's daily limits, an expiry and
-// (when the owner has more public agents) which others they open. Then the
-// codes, ready to copy, send or download.
+// New access codes: for people or for AI agents, how many, a label, each
+// one's daily limits, an expiry and (when the owner has more public agents)
+// which others they open. Then the codes, ready to copy, send or download.
 
 import { useState } from 'react'
-import { Download, KeyRound, Link2, Sparkles } from 'lucide-react'
+import { Bot, Download, KeyRound, Link2, Sparkles, User } from 'lucide-react'
 import {
-  createCodes, pageUrl, saveBlob, type NewCode, type PublicState,
+  createCodes, pageUrl, saveBlob, type CodeKind, type NewCode, type PublicState,
 } from '../../services/publicAgents'
 import { Button, inputCls, labelCls } from '../console/parts'
 import { CopyButton, InnerDialog } from './bits'
@@ -45,8 +45,17 @@ export function CreateCodes({ st, onClose, onMade }: {
   const room = Math.max(0, Math.min(st.limits.max_per_request, st.limits.max_codes - st.codes.length))
   const [count, setCount] = useState(String(Math.min(1, room)))
   const [label, setLabel] = useState('')
+  const [kind, setKind] = useState<CodeKind>('person')
   const [msgs, setMsgs] = useState(String(st.limits.default_messages_per_day))
   const [toks, setToks] = useState(String(st.limits.default_tokens_per_day))
+  const agents = st.public?.agents
+  const mcpUrl = st.public ? pageUrl(st.public.mcp_path) : ''
+  /** A person's or an agent's daily limits, as the page sets them. */
+  const pick = (k: CodeKind) => {
+    setKind(k)
+    setMsgs(String(k === 'agent' ? agents?.messages_per_day ?? 0 : st.limits.default_messages_per_day))
+    setToks(String(k === 'agent' ? agents?.tokens_per_day ?? 0 : st.limits.default_tokens_per_day))
+  }
   const [expiry, setExpiry] = useState<ExpiryChoice>('never')
   const [date, setDate] = useState(tomorrowValue())
   const [also, setAlso] = useState<string[]>([])
@@ -63,7 +72,7 @@ export function CreateCodes({ st, onClose, onMade }: {
     try {
       const r = await createCodes(st.agent_ref, {
         count: n, label: label.trim(), messages_per_day: Number(msgs), tokens_per_day: Number(toks),
-        expires_at: expiryIso(expiry, date), also,
+        expires_at: expiryIso(expiry, date), also, kind,
       })
       setMade(r.codes)
       onMade()
@@ -93,9 +102,20 @@ export function CreateCodes({ st, onClose, onMade }: {
           </>
         )}
       >
-        <p className="mb-3 text-sm leading-relaxed text-zinc-400">
-          Give each person their own code, or the link with the code in it. The code list keeps them, so you can copy them again later.
-        </p>
+        {kind === 'agent' ? (
+          <div className="mb-3 space-y-2 text-sm leading-relaxed text-zinc-400">
+            <p>Give the software its code and this MCP address. It signs in with the code, or sends it as a bearer key. The code list keeps them, so you can copy them again later.</p>
+            <div className="flex items-center gap-1 rounded-xl border border-zinc-700 bg-zinc-950 py-1 pl-3 pr-1">
+              <code className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-200">{mcpUrl}</code>
+              <CopyButton text={mcpUrl} compact label="Copy MCP address" />
+            </div>
+            {!agents?.on && <p className="text-[11px] text-amber-700 dark:text-amber-300">AI agents can’t connect yet: turn it on in Settings → Other AI agents.</p>}
+          </div>
+        ) : (
+          <p className="mb-3 text-sm leading-relaxed text-zinc-400">
+            Give each person their own code, or the link with the code in it. The code list keeps them, so you can copy them again later.
+          </p>
+        )}
         <ul className="divide-y divide-zinc-800/80 overflow-hidden rounded-xl border border-zinc-800">
           {made.map((c) => (
             <li key={c.id} className="flex items-center gap-3 px-3.5 py-2.5">
@@ -129,6 +149,26 @@ export function CreateCodes({ st, onClose, onMade }: {
         <p className="text-sm leading-relaxed text-zinc-400">
           Each code is one visitor, with their own private conversations and files. Their turns count against your daily allowance too.
         </p>
+        <div>
+          <span className={labelCls}>For</span>
+          <div role="radiogroup" aria-label="Who the codes are for" className="grid gap-2 sm:grid-cols-2">
+            {([['person', User, 'People', 'They chat on the page.'],
+              ['agent', Bot, 'AI agents', 'Software that connects over MCP.']] as const).map(([k, Icon, title, text]) => (
+              <button key={k} type="button" role="radio" aria-checked={kind === k} onClick={() => pick(k)}
+                className={`flex items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-colors ${kind === k
+                  ? 'border-violet-500/60 bg-violet-500/10' : 'border-zinc-800 hover:border-zinc-600'}`}>
+                <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${kind === k ? 'text-violet-600 dark:text-violet-300' : 'text-zinc-500'}`} />
+                <span className="min-w-0">
+                  <span className={`block text-sm font-medium ${kind === k ? 'text-violet-700 dark:text-violet-200' : 'text-zinc-200'}`}>{title}</span>
+                  <span className="block text-xs text-zinc-500">{text}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+          {kind === 'agent' && !agents?.on && (
+            <p className="mt-2 text-[11px] text-amber-700 dark:text-amber-300">AI agents can’t connect until you turn it on in Settings → Other AI agents.</p>
+          )}
+        </div>
         {room === 0 && (
           <p className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-3.5 py-2.5 text-sm text-amber-700 dark:text-amber-300">
             This agent has {st.limits.max_codes} codes, the most it can have. Delete some first.

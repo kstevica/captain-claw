@@ -30,6 +30,8 @@ export interface PageView {
   /** A visitor without a code can press Start and get one of their own. */
   auto: boolean
   picture?: AgentPicture | null
+  /** Where the visitor's own AI assistant connects (MCP), '' when the owner keeps agents out. */
+  mcp?: string
 }
 
 export interface Allowance { used: number; limit: number; remaining: number | null }

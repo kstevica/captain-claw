@@ -9,16 +9,19 @@ Owner (a deck admin, signed in; only admins may make their agents public):
   owner's other public agents (``others``: a code can open them too) and what
   the page shows when the look leaves a field empty (``page``);
 * ``PUT    /fd/public-agents`` ``{ref, on?, slug?, settings?, paused?,
-  daily_message_cap?, daily_token_cap?, auto_codes?, listed?,
+  daily_message_cap?, daily_token_cap?, auto_codes?, agents?, listed?,
   take_from_team?}`` — turn the page on or off, pause it, change its address,
   look and caps, whether new visitors get a code of their own
   (``auto_codes``: ``{on, messages_per_day, tokens_per_day, per_day,
-  expires_days}``) and whether the deck's sign-in page shows it
+  expires_days}``), whether other AI agents may connect over MCP
+  (``agents``: ``{on, per_hour, messages_per_day, tokens_per_day}``,
+  public_agent_mcp) and whether the deck's sign-in page shows it
   (``listed``). ``take_from_team`` with ``on``: first stop sharing it with
   people on this deck (one action);
 * ``POST   /fd/public-agents/codes`` ``{ref, count?, label?, messages_per_day?,
-  tokens_per_day?, expires_at?, also?}`` — new codes (each a guest), made on
-  ``ref`` and opening ``also`` (more of the owner's public agents) too;
+  tokens_per_day?, expires_at?, also?, kind?}`` — new codes (each a guest),
+  made on ``ref`` and opening ``also`` (more of the owner's public agents)
+  too; ``kind`` ``agent``: for software (the agent limits are its defaults);
 * ``PATCH  /fd/public-agents/codes/{id}`` ``{label?, messages_per_day?,
   tokens_per_day?, expires_at?, active?, agents?}`` — change, revoke or
   restore one, or set the agents it opens;
@@ -157,16 +160,24 @@ _redeem_hourly = None
 _redeem_page = None
 
 
-def _rate_limit_redeem(request: Request, slug: str) -> None:
+def _redeem_limiters():
+    """Redeem's limiters: per network a minute and an hour, per page. A wrong
+    code at an agent's door (public_agent_mcp) counts on them too."""
     global _redeem_net, _redeem_hourly, _redeem_page
-    ar = _limiters()
     if _redeem_net is None:
+        ar = _limiters()
         _redeem_net, _redeem_hourly, _redeem_page = (
             ar._PairLimiter(), ar._PairLimiter(), ar._PairLimiter())
+    return _redeem_net, _redeem_hourly, _redeem_page
+
+
+def _rate_limit_redeem(request: Request, slug: str) -> None:
+    ar = _limiters()
+    by_net, hourly, by_page = _redeem_limiters()
     net = ar._client_network(ar._client_ip(request))
-    ar._rate_limit(_redeem_net, net, REDEEM_LIMIT)
-    ar._rate_limit(_redeem_hourly, net, REDEEM_HOURLY_LIMIT)
-    ar._rate_limit(_redeem_page, slug, REDEEM_PAGE_LIMIT)
+    ar._rate_limit(by_net, net, REDEEM_LIMIT)
+    ar._rate_limit(hourly, net, REDEEM_HOURLY_LIMIT)
+    ar._rate_limit(by_page, slug, REDEEM_PAGE_LIMIT)
 
 
 _start_hourly = None
@@ -255,6 +266,8 @@ def _code_view(row: dict, slug: str, pages: dict[str, dict] | None = None) -> di
         "tokens_today": int(row.get("tokens_today") or 0),
         # "auto": a new visitor got it from the page, no one made it.
         "origin": row.get("origin") or "owner",
+        # "agent": made for software (by the owner, or at an agent's sign-in).
+        "kind": "agent" if row.get("kind") == "agent" else "person",
     }
 
 
@@ -269,6 +282,9 @@ def _agent_view(row: dict | None) -> dict | None:
         "daily_message_cap": int(row.get("daily_message_cap") or 0),
         "daily_token_cap": int(row.get("daily_token_cap") or 0),
         "auto_codes": pa.load_auto(row.get("auto_codes")),
+        # Other AI agents over MCP (public_agent_mcp), at this address.
+        "agents": pa.load_agents(row.get("agents")),
+        "mcp_path": f"/a/{row['slug']}/mcp",
         "listed": bool(row.get("listed", 1)),
         # Its visitors' replies at once (public_line); 0: the deck's limit.
         "line_limit": int(row.get("line_limit") or 0),
@@ -341,7 +357,8 @@ async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
                    "default_tokens_per_day": pa.DEFAULT_TOKENS_PER_DAY,
                    "max_auto_codes": pa.MAX_AUTO_CODES_PER_AGENT,
                    "max_new_visitors_per_day": pa.AUTO_PER_DAY_MAX,
-                   "max_expiry_days": pa.EXPIRY_MAX_DAYS},
+                   "max_expiry_days": pa.EXPIRY_MAX_DAYS,
+                   "max_agent_messages_per_hour": pa.AGENT_PER_HOUR_MAX},
     }
 
 
@@ -384,6 +401,9 @@ class PublicAgentBody(BaseModel):
     # New visitors get a code of their own: {on, messages_per_day,
     # tokens_per_day, per_day, expires_days} (keys not sent are kept).
     auto_codes: Any = None
+    # Other AI agents over MCP: {on, per_hour, messages_per_day,
+    # tokens_per_day} (keys not sent are kept).
+    agents: Any = None
     # Shown on the deck's sign-in page.
     listed: bool | None = None
     # Its visitors' replies at once in the line; 0: the deck's limit for one agent.
@@ -433,6 +453,8 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
                    if body.daily_token_cap is not None else None)
         if body.auto_codes is not None:
             pa.clean_auto(body.auto_codes)  # refused before anything changes
+        if body.agents is not None:
+            pa.clean_agents(body.agents)
         line_limit = (public_line.clean_agent_limit(body.line_limit)
                       if body.line_limit is not None else None)
     except ValueError as exc:
@@ -488,6 +510,9 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
     if body.auto_codes is not None:
         fields["auto_codes"] = pa.json_dumps(pa.clean_auto(body.auto_codes,
                                                            base=pa.load_auto(current.get("auto_codes"))))
+    if body.agents is not None:
+        fields["agents"] = pa.json_dumps(pa.clean_agents(body.agents,
+                                                         base=pa.load_agents(current.get("agents"))))
     if body.listed is not None:
         fields["listed"] = int(body.listed)
     if line_limit is not None:
@@ -516,6 +541,8 @@ class NewCodesBody(BaseModel):
     expires_at: Any = None
     # More of the owner's public agents the codes open (a visitor picks).
     also: list[str] | None = None
+    # "agent": codes for software; their limits default to the page's for agents.
+    kind: str = "person"
 
 
 async def _own_public_refs(db, user: dict, refs: list[str] | None) -> list[str]:
@@ -546,9 +573,15 @@ async def create_codes(body: NewCodesBody, user: dict = Depends(get_current_user
     if isinstance(count, bool) or not isinstance(count, int) or not (
             1 <= count <= pa.MAX_CODES_PER_REQUEST):
         raise HTTPException(400, f"Make 1 to {pa.MAX_CODES_PER_REQUEST} codes at a time")
+    if body.kind not in pa.CODE_KINDS:
+        raise HTTPException(400, "A code is for a person or an agent")
+    agents = pa.load_agents(row.get("agents"))
+    for_agent = body.kind == "agent"
     try:
-        msgs = pa.clean_limit(body.messages_per_day, pa.DEFAULT_MESSAGES_PER_DAY)
-        toks = pa.clean_limit(body.tokens_per_day, pa.DEFAULT_TOKENS_PER_DAY)
+        msgs = pa.clean_limit(body.messages_per_day, agents["messages_per_day"] if for_agent
+                              else pa.DEFAULT_MESSAGES_PER_DAY)
+        toks = pa.clean_limit(body.tokens_per_day, agents["tokens_per_day"] if for_agent
+                              else pa.DEFAULT_TOKENS_PER_DAY)
         expires = pa.clean_expiry(body.expires_at)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
@@ -562,7 +595,8 @@ async def create_codes(body: NewCodesBody, user: dict = Depends(get_current_user
         plain[h] = code
         items.append({"code_hash": h, "code_enc": pa.seal_code(code),
                       "label": (f"{label} {i + 1}" if label else "") if count > 1 else label,
-                      "expires_at": expires, "messages_per_day": msgs, "tokens_per_day": toks})
+                      "expires_at": expires, "messages_per_day": msgs, "tokens_per_day": toks,
+                      "kind": body.kind})
     try:
         made = await db.create_public_codes(
             rec.ref, uid, items, password_hash=await asyncio.to_thread(pa.unusable_password_hash),
@@ -580,7 +614,7 @@ async def create_codes(body: NewCodesBody, user: dict = Depends(get_current_user
         out.append({"id": m["id"], "code": code, "link": f"/a/{row['slug']}#c={code}",
                     "label": m["label"], "status": "active", "expires_at": m["expires_at"],
                     "created_at": m["created_at"], "messages_per_day": msgs,
-                    "tokens_per_day": toks, "agent_refs": m["agent_refs"]})
+                    "tokens_per_day": toks, "agent_refs": m["agent_refs"], "kind": m["kind"]})
     return {"codes": out}
 
 
@@ -741,14 +775,16 @@ async def get_activity(ref: str = Query(...), days: int = Query(activity.DEFAULT
 async def list_conversations(ref: str = Query(...), code: str = Query("", max_length=64),
                              q: str = Query("", max_length=200),
                              when: str = Query("", max_length=20),
+                             who: str = Query("", max_length=20),
                              tz: str = Query("UTC", max_length=64),
                              user: dict = Depends(get_current_user)) -> dict:
     """The visitors' conversations, last active first (one visitor's with
     ``code``; with ``q``, those whose visitor's words hold it; with
-    ``when``, those started today, active today or this week, in ``tz``)."""
+    ``when``, those started today, active today or this week, in ``tz``;
+    with ``who=agents``, those a visitor's AI agent wrote in)."""
     rec, visitors = await _visitors_of(user, ref)
     return await asyncio.to_thread(activity.conversations, rec.slug, visitors, code_id=code, query=q,
-                                   when=when, tz=tz)
+                                   when=when, who=who, tz=tz)
 
 
 @owner_router.get("/conversations/{session_id}")
@@ -1203,22 +1239,8 @@ async def start(slug: str, request: Request, response: Response,
     auto = pa.load_auto(row.get("auto_codes"))
     if not auto["on"]:
         raise HTTPException(403, {"code": "no_auto", "message": pa.NO_AUTO_REASON})
-    code = pa.new_code()
-    item = {"code_hash": pa.code_hash(code), "code_enc": pa.seal_code(code), "label": "",
-            "expires_at": pa.auto_expiry(auto), "messages_per_day": auto["messages_per_day"],
-            "tokens_per_day": auto["tokens_per_day"]}
-    try:
-        (made,) = await db.create_public_codes(
-            row["agent_ref"], str(row["owner_id"]), [item],
-            password_hash=await asyncio.to_thread(pa.unusable_password_hash),
-            max_codes=pa.MAX_AUTO_CODES_PER_AGENT, origin="auto",
-            day_cap=auto["per_day"], day_start=pa.day_start())
-    except LookupError:
-        raise HTTPException(404, {"code": "gone", "message": "This page isn't available"}) from None
-    except PublicDoorFull:
-        raise HTTPException(429, {"code": "full", "message": pa.DOOR_FULL_REASON}) from None
-    except OverflowError:
-        raise HTTPException(429, {"code": "full", "message": pa.DOOR_CLOSED_REASON}) from None
+    code, made = await _new_auto_code(db, row, auto, kind="person",
+                                      messages=auto["messages_per_day"], tokens=auto["tokens_per_day"])
     try:
         guest, row, rec, stored = await pa._check_code(db, await db.get_public_code(made["id"]),
                                                        row, rec)
@@ -1232,6 +1254,52 @@ async def start(slug: str, request: Request, response: Response,
     response.headers["Cache-Control"] = "no-store"
     log.info("A new visitor got a code", agent=rec.slug)
     return {**await _session_payload(db, guest, row, rec, stored), "code": code}
+
+
+async def _new_auto_code(db, row: dict, auto: dict, *, kind: str, messages: int,
+                         tokens: int) -> tuple[str, dict]:
+    """A code the page makes for a new visitor (``auto``: its settings for
+    them), with these daily limits: ``(the code, its row)``; HTTPException
+    when the page can't make one now."""
+    code = pa.new_code()
+    item = {"code_hash": pa.code_hash(code), "code_enc": pa.seal_code(code), "label": "",
+            "expires_at": pa.auto_expiry(auto), "messages_per_day": messages,
+            "tokens_per_day": tokens, "kind": kind}
+    try:
+        (made,) = await db.create_public_codes(
+            row["agent_ref"], str(row["owner_id"]), [item],
+            password_hash=await asyncio.to_thread(pa.unusable_password_hash),
+            max_codes=pa.MAX_AUTO_CODES_PER_AGENT, origin="auto",
+            day_cap=auto["per_day"], day_start=pa.day_start())
+    except LookupError:
+        raise HTTPException(404, {"code": "gone", "message": "This page isn't available"}) from None
+    except PublicDoorFull:
+        raise HTTPException(429, {"code": "full", "message": pa.DOOR_FULL_REASON}) from None
+    except OverflowError:
+        raise HTTPException(429, {"code": "full", "message": pa.DOOR_CLOSED_REASON}) from None
+    return code, made
+
+
+async def make_agent_code(db, slug: str) -> tuple[dict, dict, dict]:
+    """A code the page makes for an AI agent at its MCP sign-in
+    (``mcp_oauth_routes``), when it makes codes for new visitors and takes
+    agents: as Start's, with the page's daily limits for agents' codes.
+    ``(guest, public row, code row + "code": the code, shown once)``;
+    HTTPException or GuestRefused otherwise."""
+    row, rec = await pa.resolve_public(db, slug)
+    auto = pa.load_auto(row.get("auto_codes"))
+    if not auto["on"]:
+        raise HTTPException(403, {"code": "no_auto", "message": pa.NO_AUTO_REASON})
+    agents = pa.load_agents(row.get("agents"))
+    if not agents["on"]:
+        raise HTTPException(403, {"code": "agents_off",
+                                  "message": "This page doesn't take AI agents."})
+    code, made = await _new_auto_code(db, row, auto, kind="agent",
+                                      messages=agents["messages_per_day"],
+                                      tokens=agents["tokens_per_day"])
+    guest, row, rec, stored = await pa._check_code(db, await db.get_public_code(made["id"]), row, rec)
+    log.info("An AI agent got a code", agent=rec.slug)
+    return guest, row, {**stored, "code": code}
 
 
 @visitor_router.post("/{slug}/refresh")

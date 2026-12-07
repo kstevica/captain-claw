@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
-  AlertCircle, ArrowDown, ArrowUpRight, BadgeCheck, Brain, Check, ChevronDown, Clock, Copy, Menu, RotateCcw, Route, SquarePen, Upload, Users, X,
+  AlertCircle, ArrowDown, ArrowUpRight, BadgeCheck, Bot, Brain, Check, ChevronDown, Clock, Copy, Menu, RotateCcw, Route, SquarePen, Upload, Users, X,
 } from 'lucide-react'
 import { AgentMenu } from './Agents'
 import { PREVIEW } from './api'
@@ -225,7 +225,13 @@ function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
   if (m.role === 'user' && scheduledTask(m.text)) return <ScheduledRow m={m} anim={anim} />
   if (m.role === 'user') {
     return (
-      <div className={`flex flex-col items-end gap-1.5 ${anim}`}>
+      <div className={`flex flex-col items-end gap-1.5 ${anim}`} data-testid={m.agent ? 'agent-row' : undefined}>
+        {m.agent && (
+          <div className="flex max-w-[85%] items-center gap-1 text-[12px] font-medium text-pub-soft">
+            <Bot size={13} className="shrink-0" aria-hidden="true" />
+            <span className="min-w-0 truncate">Sent by your agent · {m.agent}</span>
+          </div>
+        )}
         {m.files && m.files.length > 0 && (
           <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
             {m.files.map((f, i) => (f.rel ? <FileChip key={i} rel={f.rel} label={f.name} /> : <span key={i} className="pub-chip">{f.name}</span>))}

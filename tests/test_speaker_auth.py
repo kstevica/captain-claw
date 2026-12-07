@@ -352,3 +352,26 @@ def test_kind_is_signed():
     forged = base64.urlsafe_b64encode(json.dumps(body).encode()).rstrip(b"=").decode()
     with pytest.raises(SpeakerAuthError, match="bad signature"):
         verify_assertion(f"v1.{forged}.{HEADER.split('.')[2]}", WEB_AUTH, now=NOW)
+
+
+# ── A visitor's AI agent at the keyboard (public MCP door, §5.13) ────
+
+
+def test_a_visitors_agent_is_said_with_its_name():
+    p = verify_assertion(sign_assertion(_payload(kind="public", via="agent", via_name="  Claude\n Code "),
+                                        WEB_AUTH), WEB_AUTH, now=NOW)
+    assert p.kind == "public" and p.via == "agent" and p.via_name == "Claude Code"
+
+
+def test_only_a_visitor_can_be_an_agent():
+    p = verify_assertion(sign_assertion(_payload(via="agent", via_name="Bot"), WEB_AUTH), WEB_AUTH, now=NOW)
+    assert p.kind == "" and p.via == "" and p.via_name == ""
+    p = verify_assertion(sign_assertion(_payload(kind="public", via="robot", via_name="Bot",
+                                                 nonce="77665544332211aa"), WEB_AUTH), WEB_AUTH, now=NOW)
+    assert p.via == "" and p.via_name == ""
+
+
+def test_the_agents_name_is_capped():
+    p = verify_assertion(sign_assertion(_payload(kind="public", via="agent", via_name="x" * 500),
+                                        WEB_AUTH), WEB_AUTH, now=NOW)
+    assert p.via_name == "x" * speaker.VIA_NAME_MAX

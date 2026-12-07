@@ -54,6 +54,8 @@ export interface Msg {
   ts: number
   /** An owner row: who wrote it (the agent's owner, by name). */
   by?: string
+  /** A user row the visitor's AI agent sent (over MCP), by the name it gave. */
+  agent?: string
   files?: SentFile[]
   /** Files the agent made in the turn this reply ends: chips under it. */
   made?: SentFile[]
@@ -963,7 +965,14 @@ function replayRow(o: Data): Msg | null {
   if (origin && origin !== 'human') return null // the agent's own machinery
   const sent = splitSent(o.content)
   if (!sent.text && !sent.files.length) return null
-  return { id: localId('r'), role: 'user', text: sent.text, files: sent.files, ts }
+  const agent = agentOf(o)
+  return { id: localId('r'), role: 'user', text: sent.text, files: sent.files, ts, ...(agent ? { agent } : {}) }
+}
+
+/** The name of the visitor's AI agent that sent a user message ('' when they typed it). */
+function agentOf(o: Data): string {
+  const via = o.via_agent && typeof o.via_agent === 'object' ? (o.via_agent as Data) : null
+  return via ? str(via.name).trim() || 'AI agent' : ''
 }
 
 /** The agent's owner wrote to this visitor (the console's Owner chat): a
@@ -1157,6 +1166,16 @@ function onEcho(d: Data): void {
   const ts = toMs(d.timestamp)
   if (ts > lastUserStamp) lastUserStamp = ts
   if (pending && str(d.content).trim() === pending.content.trim()) { keepPending(null); return }
+  // Their AI agent sent it (over MCP), while this page is open on the chat:
+  // its own row, and the agent's work on it follows here too.
+  const agent = agentOf(d)
+  if (agent) {
+    const sent = splitSent(d.content)
+    appendMsg({ id: localId('u'), role: 'user', text: sent.text, files: sent.files, ts: ts || Date.now(), agent })
+    set({ busy: true, activity: 'Thinking…' })
+    if (sent.text) rememberLane(sent.text)
+    return
+  }
   // A scheduled task of theirs, said by Flight Deck while they're here: it
   // shows as its own row, and the agent's work on it follows.
   const text = str(d.content)

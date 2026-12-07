@@ -390,6 +390,9 @@ def _build_replay_batch(session) -> list[dict]:
             payload["origin"] = msg_origin.origin_of(msg)
             if msg.get("channel"):
                 payload["channel"] = msg["channel"]
+            if msg_origin.is_agent_sent(msg):
+                # A public visitor's AI agent sent it (§5.13): the page says so.
+                payload["via_agent"] = {"name": msg_origin.agent_sent_name(msg)}
             if role == "user" and isinstance(msg.get("words"), str):
                 # What the person typed, when the stored turn holds more (a
                 # picture's lines and the agent's guidance for it): the chat
