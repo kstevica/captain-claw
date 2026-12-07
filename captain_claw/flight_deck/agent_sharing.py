@@ -464,11 +464,16 @@ SPEAKER_KIND_PUBLIC = "public"
 # as the person's, as before.
 SPEAKER_VIA_AGENT = "agent"
 SPEAKER_VIA_NAME_MAX = 80
+# A public guest's connected tools (plan §5.14): the agent's names for the
+# MCP and API tools the page's owner ticked, which the agent adds to the
+# visitor's tool set. Bounded (public_agents.clean_connections) so the header
+# stays small; an agent that doesn't know the field offers none of them.
+SPEAKER_TOOLS_MAX = 32
 
 
 def speaker_payload(*, speaker_id: str, name: str, owner: str, owner_name: str, ref: str,
                     lane: str, conn: str, now: int | None = None, kind: str = "",
-                    via: str = "", via_name: str = "") -> dict:
+                    via: str = "", via_name: str = "", tools: list[str] | None = None) -> dict:
     iat = int(time.time()) if now is None else int(now)
     payload = {
         "v": 1, "sub": speaker_id, "name": name, "owner": owner, "owner_name": owner_name,
@@ -480,6 +485,9 @@ def speaker_payload(*, speaker_id: str, name: str, owner: str, owner_name: str, 
         if via == SPEAKER_VIA_AGENT:
             payload["via"] = SPEAKER_VIA_AGENT
             payload["via_name"] = " ".join(str(via_name or "").split())[:SPEAKER_VIA_NAME_MAX]
+        names = [t for t in dict.fromkeys(tools or ()) if isinstance(t, str) and t]
+        if names:
+            payload["tools"] = names[:SPEAKER_TOOLS_MAX]
     return payload
 
 

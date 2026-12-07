@@ -19,7 +19,7 @@ Schema (one element per configured server)::
 
     {
         "name":          "examplemcp",                     # unique key
-        "transport":     "http",                          # "http" (default) or "stdio"
+        "transport":     "http",                          # "http" (default), "stdio" or "api"
         "url":           "https://example.com/mcp",       # http: streamable-http endpoint
         "command":       "uvx",                           # stdio: executable to launch
         "args":          ["mcp-server-foo", "--flag"],    # stdio: argv after command
@@ -36,6 +36,10 @@ Schema (one element per configured server)::
         "deck_wide":     false,                           # admin opt-in: every user's agents
         "added_at":      1715000000.0                     # unix seconds
     }
+
+An ``"api"`` record is an HTTP API served as MCP tools (``mcp_api``): ``url``
+is its base address, ``api_auth`` / ``api_key_name`` how it signs in (the
+secret is ``client_secret``), and ``operations`` its tools.
 
 The file is rewritten atomically (write to ``*.tmp`` then ``rename``)
 so a crashed FD never leaves callers with a half-written JSON.
@@ -138,10 +142,11 @@ _write_lock = asyncio.Lock()
 def _coerce_record(raw: Any) -> dict[str, Any] | None:
     """Validate a record loaded from disk; drop entries we can't parse.
 
-    Two transport flavours are accepted:
+    Three transport flavours are accepted:
 
     * ``transport == "http"`` (default) — requires ``url``.
     * ``transport == "stdio"`` — requires ``command``; ``url`` is ignored.
+    * ``transport == "api"`` — an HTTP API (``mcp_api``); requires ``url``.
 
     Records without the matching transport-specific field are dropped.
     """
@@ -151,13 +156,13 @@ def _coerce_record(raw: Any) -> dict[str, Any] | None:
     if not name:
         return None
     transport = str(raw.get("transport") or "http").strip().lower()
-    if transport not in ("http", "stdio"):
+    if transport not in ("http", "stdio", "api"):
         transport = "http"
 
     url = str(raw.get("url") or "").strip()
     command = str(raw.get("command") or "").strip()
 
-    if transport == "http" and not url:
+    if transport in ("http", "api") and not url:
         return None
     if transport == "stdio" and not command:
         return None
@@ -205,7 +210,20 @@ def _coerce_record(raw: Any) -> dict[str, Any] | None:
         "owner_id": str(raw.get("owner_id") or "").strip(),
         "deck_wide": deck_wide,
         "added_at": float(raw.get("added_at") or 0.0),
+        **(_api_fields(raw) if transport == "api" else {}),
     }
+
+
+def _api_fields(raw: dict[str, Any]) -> dict[str, Any]:
+    """An API record's own fields, as far as they're valid (never raises)."""
+    from captain_claw.flight_deck import mcp_api
+
+    try:
+        auth, key_name = mcp_api.clean_auth(raw.get("api_auth"), raw.get("api_key_name"))
+    except ValueError:
+        auth, key_name = "", ""
+    return {"api_auth": auth, "api_key_name": key_name,
+            "operations": mcp_api.coerce_operations(raw.get("operations"))}
 
 
 def _public_view(record: dict[str, Any]) -> dict[str, Any]:

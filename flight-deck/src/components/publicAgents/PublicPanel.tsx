@@ -462,7 +462,7 @@ export function PublicPanel({ agentRef, onClose }: { agentRef: string; onClose?:
             {/* The form starts again from what is saved whenever that changes. */}
             {section === 'settings' && (
               <SettingsView st={st} busy={busy} apply={apply}
-                key={JSON.stringify([pub.slug, pub.auto_codes, pub.listed, pub.daily_message_cap, pub.daily_token_cap, pub.line_limit])} />
+                key={JSON.stringify([pub.slug, pub.auto_codes, pub.listed, pub.daily_message_cap, pub.daily_token_cap, pub.line_limit, pub.connections])} />
             )}
           </main>
         )}

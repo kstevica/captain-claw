@@ -15,9 +15,13 @@ Owner (a deck admin, signed in; only admins may make their agents public):
   (``auto_codes``: ``{on, messages_per_day, tokens_per_day, per_day,
   expires_days}``), whether other AI agents may connect over MCP
   (``agents``: ``{on, per_hour, messages_per_day, tokens_per_day}``,
-  public_agent_mcp) and whether the deck's sign-in page shows it
-  (``listed``). ``take_from_team`` with ``on``: first stop sharing it with
-  people on this deck (one action);
+  public_agent_mcp), whether the deck's sign-in page shows it
+  (``listed``) and which connected systems' tools visitors may use
+  (``connections``: ``{tools: {server: [tool, ...]}}``, plan §5.14).
+  ``take_from_team`` with ``on``: first stop sharing it with people on this
+  deck (one action);
+* ``GET    /fd/public-agents/connections?ref=`` — the MCP servers and APIs
+  the agent can use, their tools, and the ones visitors may use;
 * ``POST   /fd/public-agents/codes`` ``{ref, count?, label?, messages_per_day?,
   tokens_per_day?, expires_at?, also?, kind?}`` — new codes (each a guest),
   made on ``ref`` and opening ``also`` (more of the owner's public agents)
@@ -285,6 +289,8 @@ def _agent_view(row: dict | None) -> dict | None:
         # Other AI agents over MCP (public_agent_mcp), at this address.
         "agents": pa.load_agents(row.get("agents")),
         "mcp_path": f"/a/{row['slug']}/mcp",
+        # The connected systems' tools its visitors may use (plan §5.14).
+        "connections": pa.load_connections(row.get("connections")),
         "listed": bool(row.get("listed", 1)),
         # Its visitors' replies at once (public_line); 0: the deck's limit.
         "line_limit": int(row.get("line_limit") or 0),
@@ -406,6 +412,9 @@ class PublicAgentBody(BaseModel):
     agents: Any = None
     # Shown on the deck's sign-in page.
     listed: bool | None = None
+    # The connected systems' tools visitors may use: {tools: {server: [tool, ...]}}
+    # (the whole pick; plan §5.14).
+    connections: Any = None
     # Its visitors' replies at once in the line; 0: the deck's limit for one agent.
     line_limit: Any = None
     # With on: stop sharing it with people on this deck first (one action).
@@ -455,6 +464,8 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
             pa.clean_auto(body.auto_codes)  # refused before anything changes
         if body.agents is not None:
             pa.clean_agents(body.agents)
+        connections = (pa.clean_connections(body.connections)
+                       if body.connections is not None else None)
         line_limit = (public_line.clean_agent_limit(body.line_limit)
                       if body.line_limit is not None else None)
     except ValueError as exc:
@@ -495,6 +506,8 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
         raise HTTPException(409, "This agent isn't public")
 
     current = await db.get_public_agent(rec.ref) or {}
+    if connections is not None:
+        await _check_connections(rec, connections, pa.load_connections(current.get("connections")))
     fields: dict[str, Any] = {}
     if settings is not None:
         fields["settings"] = pa.json_dumps(pa.clean_settings(settings, base=pa.load_settings(
@@ -517,6 +530,8 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
         fields["listed"] = int(body.listed)
     if line_limit is not None:
         fields["line_limit"] = line_limit
+    if connections is not None:
+        fields["connections"] = pa.json_dumps({"tools": connections})
     if fields:
         try:
             await db.update_public_agent(rec.ref, uid, **fields)
@@ -530,6 +545,89 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
         await _close_guests(rec.ref, 4001, "This page moved. Open the new link.")
     await _refresh_members(db, rec.ref)  # the owner's agent's note on its page
     return await _owner_state(db, user, rec)
+
+
+# ── Connected systems (plan §5.14) ────────────────────────────────────────
+
+CONNECTIONS_PROCESS_ONLY = ("Only an agent that runs on this deck as a process can give its "
+                            "visitors connected tools")
+_LIST_TOOLS_TIMEOUT_S = 10.0
+_TOOL_DESCRIPTION_MAX = 300
+
+
+async def _server_tools(name: str) -> tuple[list[dict], str]:
+    """``(tools, error)`` for one server, as the agent's proxy lists them."""
+    from captain_claw.flight_deck.mcp_manager import get_manager
+
+    try:
+        tools = await asyncio.wait_for(get_manager().list_tools(name),
+                                       timeout=_LIST_TOOLS_TIMEOUT_S)
+    except TimeoutError:
+        return [], "It didn't answer in time"
+    except Exception as exc:  # noqa: BLE001 — the owner sees why, the page still loads
+        log.info("Could not list a connected system's tools", server=name,
+                 error=type(exc).__name__)
+        return [], "Its tools couldn't be read right now"
+    return [{"name": str(t.get("name") or ""),
+             "description": " ".join(str(t.get("description") or "").split())[:_TOOL_DESCRIPTION_MAX]}
+            for t in tools if isinstance(t, dict) and t.get("name")], ""
+
+
+async def _check_connections(rec: sharing.AgentRecord, chosen: dict[str, list[str]],
+                             current: dict[str, list[str]]) -> None:
+    """Each picked server one this agent may use, and each newly picked tool
+    one it has; HTTPException otherwise. A tool picked before is kept
+    without asking its server (it may be down; the owner can still untick)."""
+    from captain_claw.flight_deck import mcp_storage
+
+    if chosen and rec.runtime != "process":
+        raise HTTPException(409, CONNECTIONS_PROCESS_ONLY)
+    for server, tools in chosen.items():
+        record = mcp_storage.get_server(server)
+        if (record is None or not record.get("enabled", True)
+                or not mcp_storage.agent_may_use(record, rec.slug, rec.owner)):
+            raise HTTPException(400, f"This agent can't use {server}")
+        added = [t for t in tools if t not in current.get(server, [])]
+        if not added:
+            continue
+        listed, error = await _server_tools(server)
+        if error:
+            raise HTTPException(502, f"{server}: {error}")
+        names = {t["name"] for t in listed}
+        missing = next((t for t in added if t not in names), None)
+        if missing is not None:
+            raise HTTPException(400, f"{server} has no tool named {missing}")
+
+
+@owner_router.get("/connections")
+async def get_connections(ref: str = Query(...), user: dict = Depends(get_current_user)) -> dict:
+    """The MCP servers and HTTP APIs this agent can use, with their tools,
+    and the tools its visitors may use (``chosen``)."""
+    from captain_claw.flight_deck import mcp_storage
+
+    _require_admin(user)
+    rec = await _own_agent(user, ref)
+    row = await get_db().get_public_agent(rec.ref)
+    chosen = (pa.load_connections(row.get("connections"))
+              if row is not None and row.get("owner_id") == str(user["id"]) else {})
+    records = [r for r in mcp_storage.load_servers()
+               if mcp_storage.agent_may_use(r, rec.slug, rec.owner)
+               and mcp_storage.user_may_use(r, user)]
+    listed = await asyncio.gather(*(
+        _server_tools(r["name"]) if r.get("enabled", True) else asyncio.sleep(0, ([], "Turned off"))
+        for r in records))
+    servers = [{"name": r["name"], "kind": "api" if r.get("transport") == "api" else "mcp",
+                "deck_wide": bool(r.get("deck_wide")), "enabled": bool(r.get("enabled", True)),
+                "tools": tools, "error": error}
+               for r, (tools, error) in zip(records, listed, strict=True)]
+    seen = {s["name"] for s in servers}
+    # A pick whose server this agent can't use any more: shown, to untick.
+    servers += [{"name": name, "kind": "", "deck_wide": False, "enabled": False,
+                 "tools": [{"name": t, "description": ""} for t in tools],
+                 "error": "This agent can't use it any more"}
+                for name, tools in chosen.items() if name not in seen]
+    return {"process": rec.runtime == "process", "chosen": chosen, "servers": servers,
+            "max_tools": pa.MAX_CONNECTED_TOOLS}
 
 
 class NewCodesBody(BaseModel):

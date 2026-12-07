@@ -90,6 +90,11 @@ PUBLIC_KIND = "public"
 # A visitor's socket driven by their AI agent (Flight Deck's public MCP door).
 VIA_AGENT = "agent"
 VIA_NAME_MAX = 80
+# A visitor's connected tools (public agents plan §5.14): the MCP and API
+# tools the page's owner ticked, by this agent's names for them
+# (mcp_names.proxy_tool_name), signed by Flight Deck into the assertion.
+CONNECTED_TOOLS_MAX = 32
+_CONNECTED_TOOL_RE = re.compile(r"^mcp_[A-Za-z0-9_-]{1,124}$")
 
 # ── A2: the member's own Google / deep memory / files (contract part 0 §8) ──
 
@@ -303,6 +308,14 @@ PUBLIC_MODE_NOTE = (
     "anything about your owner's other work, accounts or other people's conversations."
 )
 
+# A visitor whose page's owner ticked connected tools (§5.14), after the note.
+CONNECTED_TOOLS_NOTE = (
+    "Your owner does let visitors use these connected tools: {tools}. They act on your "
+    "owner's account, not the visitor's: use them for what this visitor asks, as your "
+    "owner's instructions say, and never show their settings or keys, or data in them that "
+    "belongs to other people."
+)
+
 # A visitor of a public page on an agent without saved/ files (docker): the
 # web and the agent's learnings only.
 PUBLIC_MODE_NOTE_CHAT = (
@@ -365,6 +378,9 @@ class Principal:
     # over MCP): "agent", and the name it gave. "" for the person themself.
     via: str = ""
     via_name: str = ""
+    # A visitor's connected tools (§5.14): the owner's MCP / API tools they
+    # may use, by this agent's names. Empty for everyone else.
+    tools: frozenset[str] = frozenset()
 
 
 CURRENT: ContextVar[Principal | None] = ContextVar("claw_speaker", default=None)
@@ -635,9 +651,20 @@ def allowed_tools(p: Principal | None) -> frozenset[str]:
     if is_group_principal(p):
         return GROUP_TOOL_ALLOWLIST
     if _full_set(p):
-        tools = PUBLIC_TOOL_ALLOWLIST if is_public_principal(p) else SPEAKER_TOOL_ALLOWLIST_MAX
+        if is_public_principal(p):
+            tools = PUBLIC_TOOL_ALLOWLIST | connected_tools(p)
+        else:
+            tools = SPEAKER_TOOL_ALLOWLIST_MAX
         return tools if vision_enabled() else tools - SPEAKER_VISION_TOOLS
     return SPEAKER_TOOL_ALLOWLIST
+
+
+def connected_tools(p: Principal | None) -> frozenset[str]:
+    """A public page's visitor's connected tools (§5.14): the owner's MCP
+    and API tools Flight Deck signed for them; empty for anyone else."""
+    if not is_public_principal(p) or not isinstance(p.tools, frozenset):
+        return frozenset()
+    return frozenset(t for t in p.tools if isinstance(t, str) and _CONNECTED_TOOL_RE.fullmatch(t))
 
 
 def reads_knowledge(agent: Any = None) -> bool:
@@ -696,7 +723,12 @@ def speaker_mode_note(p: Principal | None) -> str:
     if is_group_principal(p):
         return GROUP_MODE_NOTE
     if is_public_principal(p):
-        return PUBLIC_MODE_NOTE if _full_set(p) else PUBLIC_MODE_NOTE_CHAT
+        if not _full_set(p):
+            return PUBLIC_MODE_NOTE_CHAT
+        connected = connected_tools(p)
+        if connected:
+            return f"{PUBLIC_MODE_NOTE} {CONNECTED_TOOLS_NOTE.format(tools=', '.join(sorted(connected)))}"
+        return PUBLIC_MODE_NOTE
     if _full_set(p):
         return SPEAKER_MODE_NOTE_FULL
     return SPEAKER_MODE_NOTE
@@ -877,6 +909,15 @@ def _str_field(payload: dict[str, Any], name: str, *, required: bool) -> str:
     return value
 
 
+def _tools_field(payload: dict[str, Any]) -> frozenset[str]:
+    """The assertion's ``tools`` (§5.14): a list of connected tool names."""
+    value = payload.get("tools", [])
+    if (not isinstance(value, list) or len(value) > CONNECTED_TOOLS_MAX
+            or not all(isinstance(t, str) and _CONNECTED_TOOL_RE.fullmatch(t) for t in value)):
+        raise SpeakerAuthError("bad field: tools")
+    return frozenset(value)
+
+
 def _int_field(payload: dict[str, Any], name: str) -> int:
     value = payload.get(name)
     if isinstance(value, bool) or not isinstance(value, int):
@@ -939,6 +980,7 @@ def verify_assertion(
     kind = _str_field(payload, "kind", required=False)
     via = _str_field(payload, "via", required=False)
     via_name = _str_field(payload, "via_name", required=False)
+    tools = _tools_field(payload)
     nonce = _str_field(payload, "nonce", required=True)
     lane = payload.get("lane")
     if lane not in MEMBER_LANES:
@@ -983,6 +1025,8 @@ def verify_assertion(
         via=VIA_AGENT if (kind == PUBLIC_KIND and via == VIA_AGENT) else "",
         via_name=(" ".join(via_name.split())[:VIA_NAME_MAX]
                   if (kind == PUBLIC_KIND and via == VIA_AGENT) else ""),
+        # Only a visitor gets connected tools.
+        tools=tools if kind == PUBLIC_KIND else frozenset(),
     )
 
 
@@ -1066,6 +1110,12 @@ def apply_tool_rules(name: str, arguments: dict, agent: Any) -> tuple[dict, str 
     refused, so growing the allowlist without a rule fails closed.
     """
     args = dict(arguments or {})
+    if name.startswith("mcp_"):
+        # A visitor's connected tool (§5.14): Flight Deck checks the page's
+        # pick again on the call. No one else on a shared turn has MCP tools.
+        if name in connected_tools(principal_for(agent)):
+            return args, None
+        return args, NOT_ALLOWED_MESSAGE
     action = _action_of(args)
     visitor = name in ("insights", "playbooks") and is_public_principal(principal_for(agent))
 

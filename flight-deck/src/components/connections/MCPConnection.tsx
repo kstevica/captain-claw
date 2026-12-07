@@ -16,6 +16,7 @@ import {
   Globe,
   LogIn,
   LogOut,
+  Braces,
 } from 'lucide-react'
 import {
   openSignInPopup,
@@ -24,7 +25,9 @@ import {
   type MCPServerInput,
   type MCPProbeResult,
   type MCPTransport,
+  type APIOperation,
 } from '../../stores/mcpStore'
+import { APIConnectionFields } from './APIConnectionFields'
 import { useAuthStore } from '../../stores/authStore'
 import { AgentAllowlistPicker } from './AgentAllowlistPicker'
 
@@ -94,6 +97,9 @@ function emptyForm(): MCPServerInput {
     command: '',
     args: [],
     env: {},
+    api_auth: '',
+    api_key_name: '',
+    operations: [],
   }
 }
 
@@ -114,8 +120,13 @@ function fromServer(server: MCPServer): MCPServerInput {
     command: server.command || '',
     args: server.args || [],
     env: server.env || {},
+    api_auth: server.api_auth || '',
+    api_key_name: server.api_key_name || '',
+    operations: server.operations || [],
   }
 }
+
+const TRANSPORT_LABEL: Record<MCPTransport, string> = { http: 'http', stdio: 'stdio', api: 'API' }
 
 interface ServerRowProps {
   server: MCPServer
@@ -170,15 +181,19 @@ function ServerRow({ server, onEdit, readOnly = false }: ServerRowProps) {
                 'inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border ' +
                 (transport === 'stdio'
                   ? 'bg-violet-500/10 text-violet-300 border-violet-500/30'
+                  : transport === 'api'
+                  ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30'
                   : 'bg-blue-500/10 text-blue-400 border-blue-500/30')
               }
             >
               {transport === 'stdio' ? (
                 <Terminal className="h-3 w-3" />
+              ) : transport === 'api' ? (
+                <Braces className="h-3 w-3" />
               ) : (
                 <Globe className="h-3 w-3" />
               )}
-              {transport}
+              {TRANSPORT_LABEL[transport]}
             </span>
             {isOAuth ? (
               <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border bg-blue-500/10 text-blue-400 border-blue-500/30">
@@ -232,10 +247,13 @@ function ServerRow({ server, onEdit, readOnly = false }: ServerRowProps) {
                 : `${allowed.length} agent${allowed.length === 1 ? '' : 's'}`}
             </span>
           </div>
-          {transport === 'http' ? (
+          {transport === 'http' || transport === 'api' ? (
             <div className="text-xs text-zinc-500 mt-1 break-all">
               <LinkIcon className="inline h-3 w-3 mr-1 -mt-0.5" />
               {server.url}
+              {transport === 'api' && server.operations
+                ? ` · ${server.operations.length} operation${server.operations.length === 1 ? '' : 's'}`
+                : ''}
             </div>
           ) : (
             <div className="text-xs text-zinc-500 mt-1 break-all font-mono">
@@ -424,12 +442,17 @@ function ServerForm({ initial, onClose, allowStdio = true }: ServerFormProps) {
 
   const transport: MCPTransport = form.transport || 'http'
   const isEdit = !!initial
-  const transportOptions: MCPTransport[] = allowStdio ? ['http', 'stdio'] : ['http']
+  const transportOptions: MCPTransport[] = allowStdio ? ['http', 'api', 'stdio'] : ['http', 'api']
+  // An API's operations as they'd be saved, and whether each one can be.
+  const [apiOps, setApiOps] = useState<{ ops: APIOperation[]; valid: boolean }>(() => ({
+    ops: form.operations || [], valid: (form.operations || []).length > 0,
+  }))
 
   const valid = (() => {
     if (!form.name.trim()) return false
     if (transport === 'http') return !!(form.url || '').trim()
     if (transport === 'stdio') return !!(form.command || '').trim()
+    if (transport === 'api') return !!(form.url || '').trim() && apiOps.valid
     return false
   })()
 
@@ -447,7 +470,17 @@ function ServerForm({ initial, onClose, allowStdio = true }: ServerFormProps) {
     }
     // Non-admins leave it out: the server keeps its setting (private).
     if (canShareDeckWide) payload.deck_wide = !!form.deck_wide
-    if (transport === 'http') {
+    if (transport === 'api') {
+      const auth = form.api_auth || ''
+      payload.url = (form.url || '').trim()
+      payload.api_auth = auth
+      payload.api_key_name = auth === 'header' || auth === 'query' ? (form.api_key_name || '').trim() : ''
+      payload.client_id = auth === 'basic' || auth === 'client_credentials' ? (form.client_id || '').trim() : ''
+      // SECRET_PLACEHOLDER (or blank) keeps what was already stored.
+      payload.client_secret = form.client_secret === SECRET_PLACEHOLDER ? '' : form.client_secret || ''
+      payload.token_endpoint = auth === 'client_credentials' ? (form.token_endpoint || '').trim() : ''
+      payload.operations = apiOps.ops
+    } else if (transport === 'http') {
       payload.url = (form.url || '').trim()
       payload.auth = authChoice === 'oauth' ? 'oauth' : ''
       payload.scope = authChoice === 'oauth' ? (form.scope || '').trim() : ''
@@ -514,7 +547,9 @@ function ServerForm({ initial, onClose, allowStdio = true }: ServerFormProps) {
     <div className="rounded-md border border-zinc-800 bg-zinc-950/70 px-4 py-3 space-y-3">
       <div className="flex items-center justify-between">
         <span className="text-sm font-semibold text-zinc-100">
-          {isEdit ? `Edit MCP server — ${initial!.name}` : 'Add MCP server'}
+          {isEdit
+            ? `Edit ${transport === 'api' ? 'API' : 'MCP server'} — ${initial!.name}`
+            : transport === 'api' ? 'Add an API' : 'Add MCP server'}
         </span>
         <button
           type="button"
@@ -545,15 +580,19 @@ function ServerForm({ initial, onClose, allowStdio = true }: ServerFormProps) {
                 ? 'Transport cannot be changed after creation. Remove and re-add the server to switch.'
                 : t === 'http'
                 ? 'Streamable HTTP / SSE'
+                : t === 'api'
+                ? 'A plain HTTP API: each operation becomes a tool'
                 : 'Local subprocess (npx, uvx, …)'
             }
           >
             {t === 'http' ? (
               <Globe className="h-3 w-3" />
+            ) : t === 'api' ? (
+              <Braces className="h-3 w-3" />
             ) : (
               <Terminal className="h-3 w-3" />
             )}
-            {t}
+            {TRANSPORT_LABEL[t]}
           </button>
         ))}
       </div>
@@ -565,12 +604,19 @@ function ServerForm({ initial, onClose, allowStdio = true }: ServerFormProps) {
             value={form.name}
             onChange={(e) => update('name', e.target.value)}
             disabled={isEdit}
-            placeholder="mymcp"
+            placeholder={transport === 'api' ? 'shop' : 'mymcp'}
             className="w-full rounded-md bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-sm text-zinc-100 focus:outline-none focus:border-violet-500 disabled:opacity-60"
           />
         </label>
 
-        {transport === 'http' ? (
+        {transport === 'api' ? (
+          <APIConnectionFields
+            form={form}
+            update={update}
+            isEdit={isEdit}
+            onOperations={(ops, ok) => setApiOps({ ops, valid: ok })}
+          />
+        ) : transport === 'http' ? (
           <>
             <label className="text-xs text-zinc-400 space-y-1">
               <span>Server URL *</span>
@@ -846,7 +892,7 @@ export default function MCPConnection() {
             )}
           </div>
           <div className="text-xs text-zinc-500 mt-0.5">
-            Model Context Protocol — Flight Deck proxies tool calls (HTTP and stdio) to MCP servers and exposes them to your fleet, with per-agent allowlists.
+            Model Context Protocol — Flight Deck proxies tool calls (HTTP and stdio) to MCP servers, and serves plain HTTP APIs as tools, for your fleet, with per-agent allowlists.
           </div>
         </div>
         {loading && <Loader2 className="h-4 w-4 animate-spin text-zinc-500" />}
