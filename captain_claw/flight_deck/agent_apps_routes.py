@@ -4,6 +4,7 @@
   "Build it" (``/builds``: Code's pipeline writes the app, ``agent_app_builds``),
   a quick draft from the agent's own model (``/generate``), pick an HTML file
   the agent made, and read everyone's records (``/{id}/entries``, CSV).
+* ``/fd/agent-apps/check`` — the app check on HTML the owner brought (``app_check``).
 * ``/fd/agent-apps/skill`` — a zip for the owner's own coding agent (``app_skill``).
 * ``/fd/agent-apps/live`` + ``/fd/agent-apps/{id}/open|records`` — the owner
   using their own apps like anyone else: their own records (the agent's
@@ -33,7 +34,7 @@ from fastapi.responses import HTMLResponse, Response
 
 from captain_claw.flight_deck import agent_app_builds as builds
 from captain_claw.flight_deck import agent_apps as apps
-from captain_claw.flight_deck import agent_idle, app_skill
+from captain_claw.flight_deck import agent_idle, app_check, app_skill
 from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck import shared_workspace as sw
 from captain_claw.flight_deck.auth import get_current_user, get_db
@@ -48,6 +49,9 @@ NO_APP = "No such app"
 FRAME_GONE = ("<!doctype html><meta charset=utf-8><body style=\"font:15px system-ui;color:#666;"
               "padding:2rem\">This app's address has expired. Close it and open it again.</body>")
 RECORDS_LIMIT_MAX = 500
+CHECK_TIMEOUT_S = 90.0
+# Each browser check starts a Chromium: a few at once per deck, the rest wait.
+_BROWSER_CHECKS = asyncio.Semaphore(2)
 
 
 def _fail(exc: apps.AppError) -> HTTPException:
@@ -115,6 +119,20 @@ async def skill(ref: str = Query(...), user: dict = Depends(get_current_user)) -
     data = await asyncio.to_thread(app_skill.build_zip, rec.name, rows)
     return Response(data, media_type="application/zip", headers={
         "Content-Disposition": f'attachment; filename="{app_skill.ZIP_NAME}"', "Cache-Control": "no-store"})
+
+
+@owner_router.post("/check")
+async def check_html(body: dict = Body(...), user: dict = Depends(get_current_user)) -> dict:
+    """The app check (``app_check``) on HTML the owner pasted, uploaded or
+    edited: the file, then the app in a browser at phone size when this deck
+    has one. What "Build it" runs, for an app that wasn't built here."""
+    await _owned(user, str(body.get("ref") or ""))
+    html = str(body.get("html") or "")
+    if not html.strip():
+        raise HTTPException(400, "The app has no HTML yet")
+    async with _BROWSER_CHECKS:
+        report = await app_check.check_html(html, timeout=CHECK_TIMEOUT_S)
+    return report.as_dict()
 
 
 @owner_router.post("/manifest")

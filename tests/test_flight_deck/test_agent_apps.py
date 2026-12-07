@@ -469,6 +469,53 @@ class TestMembers:
             assert r.status_code == 404
 
 
+# ── The app check on HTML the owner brought ─────────────────────────────
+
+
+class TestCheck:
+    async def test_the_owner_checks_html_they_brought(self, deck, agent, monkeypatch):
+        from captain_claw.flight_deck import app_check
+
+        seen = []
+
+        async def browser(html, manifest, report):
+            seen.append(manifest.get("table"))
+            report.notes.append("browser ran")
+
+        monkeypatch.setattr(app_check, "check_in_browser", browser)
+        async with _client() as c:
+            r = await c.post("/fd/agent-apps/check", json={"ref": REF, "html": HTML}, headers=_hdr(OWNER))
+            out = r.json()
+            assert r.status_code == 200 and out["ok"] is False
+            assert any("captain.list()" in e for e in out["errors"]), out
+            assert out["notes"] == ["browser ran"] and seen == ["app_workouts"]
+            good = HTML.replace("<h1>Log</h1>", "<h1>Log</h1><script>captain.list()</script>")
+            r = await c.post("/fd/agent-apps/check", json={"ref": REF, "html": good}, headers=_hdr(OWNER))
+            assert r.json()["ok"] is True
+            r = await c.post("/fd/agent-apps/check", json={"ref": REF, "html": "  "}, headers=_hdr(OWNER))
+            assert r.status_code == 400
+            for who in (MEMBER, OTHER):
+                r = await c.post("/fd/agent-apps/check", json={"ref": REF, "html": HTML}, headers=_hdr(who))
+                assert r.status_code == 404, who
+            assert agent.owner_calls == []          # nothing reaches the agent
+
+    async def test_a_slow_browser_check_stops_and_the_file_check_stays(self, deck, agent, monkeypatch):
+        import asyncio
+
+        from captain_claw.flight_deck import app_check
+
+        async def slow(html, manifest, report):
+            await asyncio.sleep(5)
+
+        monkeypatch.setattr(app_check, "check_in_browser", slow)
+        monkeypatch.setattr(routes, "CHECK_TIMEOUT_S", 0.05)
+        async with _client() as c:
+            r = await c.post("/fd/agent-apps/check", json={"ref": REF, "html": HTML}, headers=_hdr(OWNER))
+            out = r.json()
+            assert any("captain.list()" in e for e in out["errors"])
+            assert any("took too long" in n for n in out["notes"])
+
+
 # ── The owner, using their own apps ─────────────────────────────────────
 
 

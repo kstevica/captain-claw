@@ -340,16 +340,25 @@ async def check_in_browser(html: str, manifest: dict, report: Report) -> None:
         report.notes.append(f"The browser check stopped early: {str(exc).splitlines()[0][:160]}")
 
 
-async def check(path: Path, *, browser: bool = True) -> Report:
+async def check_html(html: str, *, browser: bool = True, timeout: float | None = None) -> Report:
+    """The file, then (when *browser*) the app in a browser. A browser check
+    that outlasts *timeout* stops; what the file check found is kept."""
     report = Report()
+    manifest = check_file(html, report)
+    if browser and html.strip() and len(html.encode("utf-8")) <= apps.HTML_MAX:
+        try:
+            await asyncio.wait_for(check_in_browser(html, manifest, report), timeout)
+        except TimeoutError:
+            report.notes.append("The browser check took too long and stopped; the file was checked.")
+    return report
+
+
+async def check(path: Path, *, browser: bool = True) -> Report:
     if not path.is_file():
+        report = Report()
         report.error(f"There's no {path.name}: the whole app goes in this one file at the top of the folder.")
         return report
-    html = path.read_text(encoding="utf-8", errors="replace")
-    manifest = check_file(html, report)
-    if browser and html.strip():
-        await check_in_browser(html, manifest, report)
-    return report
+    return await check_html(path.read_text(encoding="utf-8", errors="replace"), browser=browser)
 
 
 def main(argv: list[str] | None = None) -> int:

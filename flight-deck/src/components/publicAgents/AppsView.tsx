@@ -7,15 +7,17 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowLeft, Code2, Download, FileCode2, FolderOpen, Hammer, LayoutGrid, Loader2, Play, Plus, Sparkles, Table2, Trash2, Upload, X,
+  ArrowLeft, Code2, Download, FileCode2, FolderOpen, Hammer, LayoutGrid, ListChecks, Loader2, Play, Plus, Sparkles, Table2, Trash2,
+  Upload, X,
 } from 'lucide-react'
 import {
-  FIELD_TYPES, agentHtmlFiles, appBuild, appEntries, createAgentApp, deleteAgentApp, downloadEntries, downloadSkill, generateApp,
+  FIELD_TYPES, agentHtmlFiles, appBuild, appEntries, checkAppHtml, createAgentApp, deleteAgentApp, downloadEntries, downloadSkill, generateApp,
   getAgentApp, listAgentApps, previewApp, readAgentHtml, readManifest, startAppBuild, updateAgentApp,
-  type AgentApp, type AgentHtmlFile, type AppDraft, type AppField, type AppsState, type Entries, type Manifest,
+  type AgentApp, type AgentHtmlFile, type AppDraft, type AppField, type AppsState, type BuildCheck, type Entries,
+  type Manifest,
 } from '../../services/agentApps'
 import { FRAME_SANDBOX, attachBridge, frameSrc, newNonce, previewHandlers } from '../../utils/appBridge'
-import { AppBuildPanel, EarlierBuilds, useAppBuild } from './AppBuildPanel'
+import { AppBuildPanel, CheckFindings, EarlierBuilds, useAppBuild } from './AppBuildPanel'
 import { Button, EmptyState, Field, Notice, Segmented, Switch, inputCls } from '../console/parts'
 import { CopyButton } from './bits'
 import { CodeEditor } from '../agents/CodeEditor'
@@ -194,6 +196,9 @@ function withManifest(d: AppDraft, m: Manifest, isNew: boolean): AppDraft {
 
 type Source = 'describe' | 'html' | 'file'
 
+/** The app check on the HTML it names (the draft's, when it was taken). */
+type AppCheck = { html: string; state: 'running' | 'done' | 'failed'; result?: BuildCheck; error?: string }
+
 function AppEditor({ agentRef, appId, audience, guide, onDone }: {
   agentRef: string; appId: string; audience: Audience; guide: string; onDone: () => void
 }) {
@@ -207,6 +212,8 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
   const [notes, setNotes] = useState<string[]>([])
   const [previewTick, setPreviewTick] = useState(0)
   const [buildId, setBuildId] = useState('')
+  const [chk, setChk] = useState<AppCheck | null>(null)
+  const chkSeq = useRef(0)
 
   useEffect(() => {
     if (isNew) return
@@ -217,15 +224,31 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
   const set = (patch: Partial<AppDraft>) => setDraft((d) => (d ? { ...d, ...patch } : d))
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(saved), [draft, saved])
 
-  const takeHtml = async (html: string, manifest?: Manifest) => {
+  // Pasted, uploaded, edited, picked or drafted HTML gets the app check that a
+  // build runs; a build's own result is shown as it is.
+  const runCheck = useCallback(async (html: string) => {
+    const seq = ++chkSeq.current
+    if (!html.trim()) { setChk(null); return }
+    setChk({ html, state: 'running' })
+    try {
+      const result = await checkAppHtml(agentRef, html)
+      if (seq === chkSeq.current) setChk({ html, state: 'done', result })
+    } catch (e) {
+      if (seq === chkSeq.current) setChk({ html, state: 'failed', error: e instanceof Error ? e.message : 'The check couldn’t run' })
+    }
+  }, [agentRef])
+
+  const takeHtml = async (html: string, manifest?: Manifest, checked?: BuildCheck | null) => {
     const m = manifest ?? (await readManifest(html).then((r) => r.manifest).catch(() => ({})))
     setDraft((d) => (d ? withManifest({ ...d, html }, m, isNew) : d))
     setPreviewTick((t) => t + 1)
+    if (checked) { chkSeq.current++; setChk({ html, state: 'done', result: checked }) }
+    else void runCheck(html)
   }
 
   // A build that finishes while the editor follows it lands in the draft.
   const { build, error: buildError, follow } = useAppBuild(agentRef, buildId, (b) => {
-    if (b.html) void takeHtml(b.html, b.manifest)
+    if (b.html) void takeHtml(b.html, b.manifest, b.check)
   })
   const building = build?.status === 'running'
 
@@ -249,7 +272,7 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
     setBuildId(id)
     try {
       const { build: b } = await appBuild(agentRef, id)
-      if (b.status !== 'running' && b.html) await takeHtml(b.html, b.manifest)
+      if (b.status !== 'running' && b.html) await takeHtml(b.html, b.manifest, b.check)
     } catch { /* the panel says why */ }
   }
 
@@ -269,6 +292,9 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
 
   const save = async () => {
     if (!draft) return
+    const found = chk?.state === 'done' && chk.html === draft.html ? chk.result : undefined
+    if (found && !found.ok && !window.confirm(
+      `The app check found ${found.errors.length} fault${found.errors.length === 1 ? '' : 's'}: people may not be able to use the app as it is. Save anyway?`)) return
     setBusy('save')
     setError('')
     try {
@@ -343,6 +369,8 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
             {source === 'file' && <FileSource agentRef={agentRef} onPick={(h, m) => void takeHtml(h, m)} />}
           </section>
 
+          <AppCheckCard chk={chk} canRun={!!draft.html.trim()} onRun={() => void runCheck(draft.html)} />
+
           <section className="grid gap-4 sm:grid-cols-[5rem_minmax(0,1fr)]">
             <Field label="Icon">
               <input value={draft.icon} onChange={(e) => set({ icon: e.target.value.slice(0, 8) })} placeholder="🏃"
@@ -404,6 +432,40 @@ function AppEditor({ agentRef, appId, audience, guide, onDone }: {
         </div>
       </div>
     </div>
+  )
+}
+
+function AppCheckCard({ chk, canRun, onRun }: { chk: AppCheck | null; canRun: boolean; onRun: () => void }) {
+  const running = chk?.state === 'running'
+  return (
+    <section className="space-y-2 rounded-2xl border border-zinc-800 bg-zinc-950/60 p-4 text-xs" data-testid="app-check">
+      <div className="flex items-center gap-2">
+        <ListChecks className="h-4 w-4 shrink-0 text-zinc-500" />
+        <span className="flex-1 text-sm font-medium text-zinc-200">App check</span>
+        <Button variant="ghost" busy={running} disabled={!canRun || running} onClick={onRun}>
+          {chk ? 'Check again' : 'Check the app'}
+        </Button>
+      </div>
+      {!chk ? (
+        <p className="leading-relaxed text-zinc-500">
+          {canRun ? 'Checks the file (its fields, nothing the app’s frame blocks), then opens the app in a browser at phone size: empty, with records, and saving one.'
+            : 'Runs when the app’s HTML comes in.'}
+        </p>
+      ) : chk.state === 'running' ? (
+        <p className="flex items-center gap-2 text-zinc-500">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" /> Checking the file, then the app in a browser at phone size…
+        </p>
+      ) : chk.state === 'failed' || !chk.result ? (
+        <p className="text-red-600 dark:text-red-300">{chk.error || 'The check couldn’t run'}</p>
+      ) : (
+        <div className="space-y-1.5">
+          <CheckFindings check={chk.result} passed=". Try it in the preview, then save." />
+          {!chk.result.ok && (
+            <p className="text-zinc-500">Fix it in the HTML (Open in editor), or describe the fix under Describe it and press Change it.</p>
+          )}
+        </div>
+      )}
+    </section>
   )
 }
 

@@ -99,6 +99,10 @@ export const deleteAgentApp = (id: string) => call<{ ok: boolean; table: string 
 
 export const readManifest = (html: string) => call<{ manifest: Manifest }>('/manifest', json('POST', { html }))
 
+/** The app check (app_check.py) on HTML the owner brought: the file, then the
+ *  app in a browser at phone size when the deck has one. */
+export const checkAppHtml = (ref: string, html: string) => call<BuildCheck>('/check', json('POST', { ref, html }))
+
 export const generateApp = (ref: string, description: string, html = '') =>
   call<{ html: string; manifest: Manifest }>('/generate', json('POST', { ref, description, html }))
 

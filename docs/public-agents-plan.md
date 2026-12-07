@@ -1100,6 +1100,13 @@ works like a small MCP server that lives on the agent, one per audience.
 
   The zip holds no address or token. The owner uploads the finished file in Apps → HTML
   themselves.
+- An app that comes in any way other than a build (pasted, uploaded, taken from the agent's
+  files, applied from the editor, or a quick draft) gets the same app check a build ends
+  with (`POST /fd/agent-apps/check`, `app_check.check_html`): the file checks, then the
+  app in a browser at phone size against a stubbed `window.captain`. Its findings show
+  under the HTML ("App check", "Check again"), and saving an app the check faulted asks
+  first. A build's own check is reused, not run again. The deck runs at most two browser
+  checks at once, and one that takes over 90 s stops with the file checks kept.
 
 #### 5.16.8 Not in P14
 
