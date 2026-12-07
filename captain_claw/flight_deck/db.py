@@ -906,6 +906,23 @@ class FlightDeckDB:
             );
             CREATE INDEX IF NOT EXISTS idx_public_visitor_notes_guest
                 ON public_visitor_notes(guest_id, created_at);
+            -- A visitor's own account on a connected system (visitor_accounts.py):
+            -- their key or sign-in tokens, sealed with the deck's data key, for
+            -- the server address and kind it was made for. Gone with the guest.
+            CREATE TABLE IF NOT EXISTS public_visitor_accounts (
+                id          TEXT PRIMARY KEY,
+                guest_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                server      TEXT NOT NULL,
+                -- 'key' or 'oauth'
+                kind        TEXT NOT NULL,
+                server_url  TEXT NOT NULL,
+                sealed      TEXT NOT NULL,
+                created_at  TEXT NOT NULL,
+                updated_at  TEXT NOT NULL,
+                UNIQUE (guest_id, server)
+            );
+            CREATE INDEX IF NOT EXISTS idx_public_visitor_accounts_server
+                ON public_visitor_accounts(server);
             -- What a public agent's owner wrote to one visitor (the console's
             -- Owner chat, public_owner.py). The visitor's conversation on the
             -- agent keeps it too (the agent reads it there); this is the
@@ -5303,6 +5320,74 @@ class FlightDeckDB:
         cur = await self._db.execute("DELETE FROM public_visitor_notes WHERE guest_id = ?", (guest_id,))
         await self._db.commit()
         return int(cur.rowcount or 0)
+
+    # ── A visitor's own accounts (visitor_accounts.py) ───────────────────
+
+    _ACCOUNT_COLS = "id, guest_id, server, kind, server_url, sealed, created_at, updated_at"
+
+    async def get_visitor_account(self, guest_id: str, server: str) -> dict | None:
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            f"SELECT {self._ACCOUNT_COLS} FROM public_visitor_accounts WHERE guest_id = ? AND server = ?",
+            (guest_id, server))
+        return dict(rows[0]) if rows else None
+
+    async def list_visitor_accounts(self, guest_id: str) -> list[dict]:
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            f"SELECT {self._ACCOUNT_COLS} FROM public_visitor_accounts WHERE guest_id = ?"
+            " ORDER BY server", (guest_id,))
+        return [dict(r) for r in rows]
+
+    async def put_visitor_account(self, guest_id: str, server: str, *, kind: str, server_url: str,
+                                  sealed: str) -> None:
+        """Keep (or replace) the guest's account on ``server``."""
+        assert self._db is not None
+        now = _utcnow()
+        await self._db.execute(
+            "INSERT INTO public_visitor_accounts (id, guest_id, server, kind, server_url, sealed,"
+            " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT (guest_id, server) DO UPDATE SET kind = excluded.kind,"
+            " server_url = excluded.server_url, sealed = excluded.sealed,"
+            " created_at = CASE WHEN public_visitor_accounts.kind = excluded.kind"
+            " AND public_visitor_accounts.server_url = excluded.server_url"
+            " THEN public_visitor_accounts.created_at ELSE excluded.created_at END,"
+            " updated_at = excluded.updated_at",
+            (_uuid(), guest_id, server, kind, server_url, sealed, now, now))
+        await self._db.commit()
+
+    async def update_visitor_account_sealed(self, guest_id: str, server: str, sealed: str, *,
+                                            was: str) -> bool:
+        """New sealed value (refreshed tokens) only if the row still holds
+        ``was``: a disconnect or a new sign-in meanwhile wins."""
+        assert self._db is not None
+        cur = await self._db.execute(
+            "UPDATE public_visitor_accounts SET sealed = ?, updated_at = ?"
+            " WHERE guest_id = ? AND server = ? AND sealed = ?",
+            (sealed, _utcnow(), guest_id, server, was))
+        await self._db.commit()
+        return (cur.rowcount or 0) > 0
+
+    async def delete_visitor_account(self, guest_id: str, server: str) -> bool:
+        assert self._db is not None
+        cur = await self._db.execute(
+            "DELETE FROM public_visitor_accounts WHERE guest_id = ? AND server = ?", (guest_id, server))
+        await self._db.commit()
+        return (cur.rowcount or 0) > 0
+
+    async def delete_visitor_accounts_of_server(self, server: str) -> int:
+        assert self._db is not None
+        cur = await self._db.execute("DELETE FROM public_visitor_accounts WHERE server = ?", (server,))
+        await self._db.commit()
+        return int(cur.rowcount or 0)
+
+    async def count_visitor_accounts(self, server: str, *, kind: str, server_url: str) -> int:
+        """How many visitors connected an account on ``server`` (as it is now)."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT COUNT(*) FROM public_visitor_accounts WHERE server = ? AND kind = ? AND server_url = ?",
+            (server, kind, server_url))
+        return int(rows[0][0]) if rows else 0
 
     # ── The owner's messages to a visitor (public_owner.py) ──────────────
 

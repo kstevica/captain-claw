@@ -1522,6 +1522,7 @@ def _callback_html(
     email: str = "",
     status_code: int = 200,
     message_type: str = "captain-claw-google-oauth",
+    back_to: str = "/",
 ) -> HTMLResponse:
     """Render a popup-aware confirmation page.
 
@@ -1560,7 +1561,13 @@ def _callback_html(
     # use the deck itself), stay put; the full-tab flow lands back on the deck.
     stays = _fd_desktop_deck() or serving_deck.active()
     h_close = "Close this tab and go back to the app." if stays else "You can close this window."
-    fallback = "" if stays else "setTimeout(function(){ window.location.href = '/'; }, 1500);"
+    # *back_to* (a path of ours: a public page's address) is where the
+    # full-tab flow lands; encoded like the payload.
+    plain = back_to.startswith("/") and not back_to.startswith("//") and all(
+        c.isascii() and (c.isalnum() or c in "/-_.") for c in back_to)
+    back = json.dumps(back_to if plain else "/")
+    back = back.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    fallback = "" if stays else f"setTimeout(function(){{ window.location.href = {back}; }}, 1500);"
 
     page = f"""<!DOCTYPE html>
 <html>

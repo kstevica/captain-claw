@@ -101,6 +101,7 @@ from captain_claw.flight_deck import public_activity as activity
 from captain_claw.flight_deck import public_agents as pa
 from captain_claw.flight_deck import public_schedules as ps
 from captain_claw.flight_deck import shared_workspace_routes as swr
+from captain_claw.flight_deck import visitor_accounts as va
 from captain_claw.flight_deck import visitor_memory as vm
 from captain_claw.flight_deck.auth import (
     create_public_token,
@@ -616,15 +617,21 @@ async def get_connections(ref: str = Query(...), user: dict = Depends(get_curren
     listed = await asyncio.gather(*(
         _server_tools(r["name"]) if r.get("enabled", True) else asyncio.sleep(0, ([], "Turned off"))
         for r in records))
+    db = get_db()
+    # Whose account visitors use (plan §5.15): "" the owner's, else each
+    # visitor's own key or sign-in, with how many connected (never who).
+    counts = await asyncio.gather(*(va.connected_count(db, r) for r in records))
     servers = [{"name": r["name"], "kind": "api" if r.get("transport") == "api" else "mcp",
                 "deck_wide": bool(r.get("deck_wide")), "enabled": bool(r.get("enabled", True)),
-                "tools": tools, "error": error}
-               for r, (tools, error) in zip(records, listed, strict=True)]
+                "tools": tools, "error": error,
+                "visitor": {"mode": va.mode(r), "title": va.title(r), "connected": n}}
+               for r, (tools, error), n in zip(records, listed, counts, strict=True)]
     seen = {s["name"] for s in servers}
     # A pick whose server this agent can't use any more: shown, to untick.
     servers += [{"name": name, "kind": "", "deck_wide": False, "enabled": False,
                  "tools": [{"name": t, "description": ""} for t in tools],
-                 "error": "This agent can't use it any more"}
+                 "error": "This agent can't use it any more",
+                 "visitor": {"mode": "", "title": name, "connected": 0}}
                 for name, tools in chosen.items() if name not in seen]
     return {"process": rec.runtime == "process", "chosen": chosen, "servers": servers,
             "max_tools": pa.MAX_CONNECTED_TOOLS}
@@ -1565,6 +1572,181 @@ async def memory_delete(slug: str, note_id: str, request: Request) -> dict:
 async def memory_clear(slug: str, request: Request) -> dict:
     guest, _row, _rec, _code = await _guest(request, slug)
     return await vm.visitor_clear(get_db(), str(guest["id"]))
+
+
+# A visitor's own accounts on the systems the agent uses (visitor_accounts,
+# plan §5.15): a key typed here, or a sign-in in a popup. Never a key or token
+# back out.
+
+ACCOUNT_COOKIE_PATH = "/fd/public/accounts"
+ACCOUNT_TICKET_COOKIE = "fd_visitor_account_ticket"
+ACCOUNT_STATE_COOKIE = "fd_visitor_account"
+
+
+class AccountKeyBody(BaseModel):
+    key: Any = ""
+    user: Any = ""
+
+
+def _account_record(row: dict, rec: sharing.AgentRecord, server: str) -> dict:
+    try:
+        return va.page_record(row, rec, server)
+    except LookupError:
+        raise HTTPException(404, "This page has no account by that name") from None
+
+
+@visitor_router.get("/{slug}/accounts")
+async def accounts_list(slug: str, request: Request) -> dict:
+    guest, row, rec, _code = await _guest(request, slug)
+    return await va.page_view(get_db(), str(guest["id"]), row, rec)
+
+
+@visitor_router.put("/{slug}/accounts/{server}")
+async def accounts_key(slug: str, server: str, request: Request,
+                       body: AccountKeyBody = Body(...)) -> dict:
+    """The visitor's own key for one account (masked box on the page)."""
+    from captain_claw.flight_deck.mcp_manager import get_manager
+
+    guest, row, rec, _code = await _guest(request, slug)
+    record = _account_record(row, rec, server)
+    db, gid = get_db(), str(guest["id"])
+    try:
+        await va.save_key(db, gid, record, body.key, body.user)
+    except va.VisitorAccountError as exc:
+        raise HTTPException(400, str(exc)) from None
+    await get_manager().forget_visitor(server, gid)
+    return await va.page_view(db, gid, row, rec)
+
+
+@visitor_router.delete("/{slug}/accounts/{server}")
+async def accounts_disconnect(slug: str, server: str, request: Request) -> dict:
+    guest, row, rec, _code = await _guest(request, slug)
+    record = _account_record(row, rec, server)
+    db, gid = get_db(), str(guest["id"])
+    await va.disconnect(db, gid, record)
+    return await va.page_view(db, gid, row, rec)
+
+
+@visitor_router.post("/{slug}/accounts/{server}/connect")
+async def accounts_connect(slug: str, server: str, request: Request) -> Response:
+    """A one-use ticket (also an HttpOnly cookie) that lets this browser's
+    popup start the visitor's sign-in to ``server``."""
+    from fastapi.responses import JSONResponse
+
+    from captain_claw.flight_deck import google_oauth_routes as g
+
+    guest, row, rec, _code = await _guest(request, slug)
+    record = _account_record(row, rec, server)
+    if va.mode(record) != "oauth":
+        raise HTTPException(400, "This account takes a key, not a sign-in")
+    if not va.can_keep():
+        raise HTTPException(400, va.NO_CRYPTO)
+    ticket = va.new_ticket(str(guest["id"]), slug, server)
+    resp = JSONResponse({"url": f"{ACCOUNT_COOKIE_PATH}/login?ticket={ticket}"},
+                        headers={"Cache-Control": "no-store"})
+    resp.set_cookie(key=ACCOUNT_TICKET_COOKIE, value=ticket, max_age=va.TICKET_TTL, httponly=True,
+                    samesite="strict", path=ACCOUNT_COOKIE_PATH, secure=g._state_cookie_secure(request))
+    return resp
+
+
+def _account_page(*, ok: bool, title: str, detail: str = "", slug: str = "", status_code: int = 200):
+    from captain_claw.flight_deck import google_oauth_routes as g
+
+    return g._callback_html(ok=ok, title=title, detail=detail, status_code=status_code,
+                            message_type=va.MESSAGE_TYPE,
+                            back_to=f"/a/{slug}" if pa.SLUG_RE.fullmatch(slug or "") else "/")
+
+
+async def _account_still_offered(db, slug: str, guest_id: str, server: str) -> dict | None:
+    """The account's record when the page is open, still offers it to its
+    visitors and the guest still exists; else None."""
+    try:
+        row, rec = await pa.resolve_public(db, slug)
+        record = va.page_record(row, rec, server)
+    except (pa.GuestRefused, LookupError):
+        return None
+    if va.mode(record) != "oauth" or await db.get_user_by_id(guest_id) is None:
+        return None
+    return record
+
+
+@listing_router.get("/accounts/login")
+async def accounts_login(request: Request) -> Response:
+    """The popup: take the ticket from this browser only, then send it to
+    the system's sign-in."""
+    from fastapi.responses import RedirectResponse
+
+    from captain_claw.flight_deck import google_oauth_routes as g
+    from captain_claw.flight_deck import mcp_client_oauth
+
+    _require_on()
+    ticket = request.query_params.get("ticket", "")
+    entry = va.take_ticket(ticket)
+    if entry is None or not g._same_secret(ticket, request.cookies.get(ACCOUNT_TICKET_COOKIE, "")):
+        return _account_page(ok=False, title="This link has expired",
+                             detail="Go back to the page and click Connect again.", status_code=401)
+    slug = str(entry["slug"])
+    record = await _account_still_offered(get_db(), slug, str(entry["guest"]), str(entry["server"]))
+    if record is None:
+        return _account_page(ok=False, title="This account isn't offered here any more", slug=slug,
+                             status_code=404)
+    try:
+        url, _state, browser = await va.begin_sign_in(record, va.callback_url(request), entry)
+    except mcp_client_oauth.MCPOAuthError as exc:
+        log.warning("A visitor's sign-in couldn't start", server=record["name"], error=str(exc))
+        return _account_page(ok=False, title=f"Can't sign in to {va.title(record)} right now",
+                             detail="Try again later, or tell the page's owner.", slug=slug)
+    resp = RedirectResponse(url, status_code=302)
+    secure = g._state_cookie_secure(request)
+    resp.set_cookie(key=ACCOUNT_STATE_COOKIE, value=browser, max_age=va.PENDING_TTL, httponly=True,
+                    samesite="lax", path=ACCOUNT_COOKIE_PATH, secure=secure)
+    resp.delete_cookie(ACCOUNT_TICKET_COOKIE, path=ACCOUNT_COOKIE_PATH, secure=secure, httponly=True,
+                       samesite="strict")
+    return resp
+
+
+@listing_router.get("/accounts/callback")
+async def accounts_callback(request: Request) -> Response:
+    """The system's redirect back: swap the code for the visitor's tokens."""
+    from captain_claw.flight_deck import google_oauth_routes as g
+
+    resp = await _complete_account_sign_in(request)
+    resp.delete_cookie(ACCOUNT_STATE_COOKIE, path=ACCOUNT_COOKIE_PATH,
+                       secure=g._state_cookie_secure(request), httponly=True, samesite="lax")
+    return resp
+
+
+async def _complete_account_sign_in(request: Request) -> Response:
+    from captain_claw.flight_deck import google_oauth_routes as g
+    from captain_claw.flight_deck import mcp_client_oauth
+
+    _require_on()
+    pending = va.take_pending(request.query_params.get("state", ""))
+    slug = str((pending or {}).get("slug") or "")
+    if request.query_params.get("error"):
+        return _account_page(ok=False, title="The sign-in didn't finish", slug=slug,
+                             detail="Nothing was saved. You can try again from the page.")
+    code = request.query_params.get("code", "")
+    if not code or pending is None:
+        return _account_page(ok=False, title="This sign-in has expired",
+                             detail="Nothing was saved. Go back to the page and click Connect again.")
+    if not g._same_secret(str(pending.get("browser") or ""), request.cookies.get(ACCOUNT_STATE_COOKIE, "")):
+        log.warning("A visitor's sign-in was refused: not started in this browser")
+        return _account_page(ok=False, title="This sign-in wasn't started in this browser", slug=slug,
+                             detail="Nothing was saved. Click Connect again on the page.", status_code=400)
+    db = get_db()
+    record = await _account_still_offered(db, slug, str(pending["guest"]), str(pending["server"]))
+    if record is None or record.get("url") != pending.get("server_url"):
+        return _account_page(ok=False, title="This account changed during the sign-in", slug=slug,
+                             detail="Nothing was saved.")
+    try:
+        await va.complete_sign_in(db, record, pending, code, request.query_params.get("iss", ""))
+    except (mcp_client_oauth.MCPOAuthError, va.VisitorAccountError) as exc:
+        log.warning("A visitor's sign-in failed", server=record["name"], error=type(exc).__name__)
+        return _account_page(ok=False, title="The sign-in didn't finish", slug=slug,
+                             detail="Nothing was saved. You can try again from the page.")
+    return _account_page(ok=True, title="Connected", slug=slug,
+                         detail=f"Your {va.title(record)} account is connected. You can go back to the chat.")
 
 
 # The visitor's scheduled tasks (public_schedules): set up by the agent on

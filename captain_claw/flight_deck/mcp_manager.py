@@ -53,6 +53,11 @@ _TOOLS_TTL_SECONDS = 30.0
 # (The MCP revision we offer is the transport's: ``Transport.protocol_version``.)
 _CLIENT_NAME = "captain-claw-flight-deck"
 
+# A visitor's own account (visitor_accounts): a session per (server, guest),
+# closed after this long unused, and at most this many kept.
+_VISITOR_IDLE_SECONDS = 15 * 60
+_VISITOR_STATES_MAX = 256
+
 
 class MCPServerError(RuntimeError):
     """Raised when an upstream MCP server returns a non-recoverable error."""
@@ -81,6 +86,7 @@ class _ServerState:
         # Tool calls in flight → whom each is for (None: nobody we can ask).
         self.calls: dict[int, mcp_elicitation.Asker | None] = {}
         self.call_ids = itertools.count(1)
+        self.used_at = time.monotonic()
 
     def _on_upstream_notification(self, msg: dict[str, Any]) -> None:
         method = str(msg.get("method") or "")
@@ -131,14 +137,17 @@ class MCPManager:
     def __init__(self) -> None:
         self._states: dict[str, _ServerState] = {}
         self._states_lock = asyncio.Lock()
+        # (server, guest id) -> a visitor's own session; never in a snapshot.
+        self._visitor_states: dict[tuple[str, str], _ServerState] = {}
 
     # ── lifecycle ────────────────────────────────────────────────────
 
     async def close(self) -> None:
         # Close every transport so subprocess children get SIGTERM and
         # HTTP clients release their connection pools.
-        states = list(self._states.values())
+        states = list(self._states.values()) + list(self._visitor_states.values())
         self._states.clear()
+        self._visitor_states.clear()
         for state in states:
             try:
                 await state.transport.close()
@@ -179,12 +188,44 @@ class MCPManager:
         command and a fresh state was built next call.
         """
         state = self._states.pop(name, None)
+        for key in [k for k in self._visitor_states if k[0] == name]:
+            await _close(self._visitor_states.pop(key))
         if state is None:
             return
-        try:
-            await state.transport.close()
-        except Exception:
-            log.debug("transport close failed", server=name, exc_info=True)
+        await _close(state)
+
+    async def forget_visitor(self, name: str, guest_id: str) -> None:
+        """Drop one visitor's session on ``name`` (they connected or left)."""
+        state = self._visitor_states.pop((name, guest_id), None)
+        if state is not None:
+            await _close(state)
+
+    async def _visitor_state(self, record: dict[str, Any], guest_id: str) -> _ServerState:
+        """The visitor's own session for ``record`` (a record carrying their
+        credential, from visitor_accounts.visitor_record), rebuilt when it
+        changes; idle ones are closed."""
+        name = str(record["name"])
+        stale: list[_ServerState] = []
+        async with self._states_lock:
+            now = time.monotonic()
+            for key in [k for k, st in self._visitor_states.items()
+                        if now - st.used_at > _VISITOR_IDLE_SECONDS and not st.calls]:
+                stale.append(self._visitor_states.pop(key))
+            key = (name, guest_id)
+            state = self._visitor_states.pop(key, None)
+            if state is not None and state.record != record:
+                stale.append(state)
+                state = None
+            if state is None:
+                state = _ServerState(record)
+            state.used_at = now
+            self._visitor_states[key] = state  # newest last
+            while len(self._visitor_states) > _VISITOR_STATES_MAX:
+                oldest = next(iter(self._visitor_states))
+                stale.append(self._visitor_states.pop(oldest))
+        for old in stale:
+            await _close(old)
+        return state
 
     # ── high-level operations ────────────────────────────────────────
 
@@ -272,7 +313,38 @@ class MCPManager:
         state = await self._state_for(name)
         if not state.record.get("enabled", True):
             raise MCPServerError(f"MCP server '{name}' is disabled")
+        return await self._call_on(state, tool_name, arguments, on_progress, asker)
+
+    async def call_tool_as_visitor(
+        self,
+        record: dict[str, Any],
+        guest_id: str,
+        tool_name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        token_source: Any = None,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
+        """Call *tool_name* on a visitor's own account: ``record`` carries
+        their key (visitor_accounts.visitor_record), or ``token_source`` gives
+        their sign-in's token. Nobody is asked anything during the call."""
+        if not record.get("enabled", True):
+            raise MCPServerError(f"MCP server '{record['name']}' is disabled")
+        state = await self._visitor_state(record, guest_id)
+        if isinstance(state.transport, HttpTransport):
+            state.transport.token_source = token_source
+        return await self._call_on(state, tool_name, arguments, on_progress, None)
+
+    async def _call_on(
+        self,
+        state: _ServerState,
+        tool_name: str,
+        arguments: dict[str, Any] | None,
+        on_progress: Callable[[dict[str, Any]], None] | None,
+        asker: mcp_elicitation.Asker | None,
+    ) -> dict[str, Any]:
         await self._initialize(state)
+        state.used_at = time.monotonic()
         key = next(state.call_ids)
         state.calls[key] = asker
         try:
@@ -416,6 +488,13 @@ async def _probe_sign_in(record: dict[str, Any]) -> dict[str, Any]:
 
 
 _manager: MCPManager | None = None
+
+
+async def _close(state: _ServerState) -> None:
+    try:
+        await state.transport.close()
+    except Exception:
+        log.debug("transport close failed", server=state.name, exc_info=True)
 
 
 def get_manager() -> MCPManager:

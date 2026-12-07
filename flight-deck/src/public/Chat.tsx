@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import {
   AlertCircle, ArrowDown, ArrowUpRight, BadgeCheck, Bot, Brain, Check, ChevronDown, Clock, Copy, Menu, RotateCcw, Route, SquarePen, Upload, Users, X,
 } from 'lucide-react'
+import { AccountNeededCard } from './accounts'
 import { AgentMenu } from './Agents'
 import { PREVIEW } from './api'
 import { useAskPoll } from './askActions'
@@ -628,6 +629,7 @@ export function Chat() {
 
       <div className="mx-auto w-full max-w-3xl shrink-0 px-3 pb-[max(.75rem,env(safe-area-inset-bottom))] sm:px-6">
         <RememberedNote onOpen={() => setMenu(true)} />
+        <AccountNeededCard />
         <InstallCard />
         <AskDock />
         <Composer />

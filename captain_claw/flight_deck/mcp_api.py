@@ -508,7 +508,12 @@ class ApiTransport(HttpTransport):
         secret = str(self._record.get("client_secret") or "")
         key_name = str(self._record.get("api_key_name") or "")
         auth: tuple[str, str] | None = None
-        if auth_kind == "bearer" and secret:
+        token = ""
+        if self.token_source is not None:
+            # A visitor's own sign-in (visitor_accounts): their token only.
+            token = await self.token_source(False, "")
+            headers["Authorization"] = f"Bearer {token}"
+        elif auth_kind == "bearer" and secret:
             headers["Authorization"] = f"Bearer {secret}"
         elif auth_kind == "header" and secret and key_name:
             headers[key_name] = secret
@@ -521,15 +526,32 @@ class ApiTransport(HttpTransport):
             if token:
                 headers["Authorization"] = f"Bearer {token}"
 
-        client = await self._http()
         kwargs: dict[str, Any] = {"params": query or None, "headers": headers,
                                   "timeout": CALL_TIMEOUT_S, "follow_redirects": False}
         if auth is not None:
             kwargs["auth"] = auth
         if body is not None:
             kwargs["json"] = body
+        status, text, cut = await self._send(op["method"], url, kwargs)
+        if status == 401 and self.token_source is not None:
+            # Revoked or expired early: their token once more, refreshed.
+            headers["Authorization"] = f"Bearer {await self.token_source(True, token)}"
+            status, text, cut = await self._send(op["method"], url, kwargs)
+        if status == 401 and auth_kind == "client_credentials":
+            self._access_token = None  # fetched again on the next call
+        if 300 <= status < 400:
+            return _text_result(REDIRECT_MESSAGE.format(status=status), error=True)
+        if status >= 400:
+            return _text_result(f"HTTP {status}\n{text[:_ERROR_BODY_CHARS]}", error=True)
+        if cut:
+            text += CUT_NOTE.format(kb=MAX_ANSWER_BYTES // 1000)
+        return _text_result(text or f"HTTP {status} (no content)", error=False)
+
+    async def _send(self, method: str, url: str, kwargs: dict[str, Any]) -> tuple[int, str, bool]:
+        """One request: ``(status, text, cut)``, the answer read up to the cap."""
+        client = await self._http()
         try:
-            async with client.stream(op["method"], url, **kwargs) as resp:
+            async with client.stream(method, url, **kwargs) as resp:
                 self.last_status_code = resp.status_code
                 chunks: list[bytes] = []
                 size = 0
@@ -549,13 +571,4 @@ class ApiTransport(HttpTransport):
         except httpx.HTTPError as exc:
             # The request's URL may carry a key in its query: never in the message.
             raise MCPTransportError(f"The API couldn't be reached ({type(exc).__name__})") from None
-        if status == 401 and auth_kind == "client_credentials":
-            self._access_token = None  # fetched again on the next call
-        text = b"".join(chunks).decode(encoding, "replace")
-        if 300 <= status < 400:
-            return _text_result(REDIRECT_MESSAGE.format(status=status), error=True)
-        if status >= 400:
-            return _text_result(f"HTTP {status}\n{text[:_ERROR_BODY_CHARS]}", error=True)
-        if cut:
-            text += CUT_NOTE.format(kb=MAX_ANSWER_BYTES // 1000)
-        return _text_result(text or f"HTTP {status} (no content)", error=False)
+        return status, b"".join(chunks).decode(encoding, "replace"), cut

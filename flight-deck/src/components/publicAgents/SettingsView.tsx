@@ -361,7 +361,7 @@ export function SettingsView({ st, busy, apply }: {
       </Card>
 
       <Card icon={Plug} title="Connected systems"
-        hint="Tools from your MCP servers and APIs that visitors may have the agent use. They run on your connection — the visitor signs in to nothing — so pick what’s safe for anyone with a code: a lookup, a booking request; not “send mail as me”.">
+        hint="Tools from your MCP servers and APIs that visitors may have the agent use. Most run on your connection, so pick what’s safe for anyone with a code: a lookup, a booking request; not “send mail as me”. A server set to visitors’ own accounts (Connections → MCP servers) runs as each visitor, once they connect.">
         <ConnectionsList agentRef={st.agent_ref} value={d.conn} onChange={(conn) => set({ conn })} />
       </Card>
 

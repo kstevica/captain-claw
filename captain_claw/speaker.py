@@ -310,10 +310,13 @@ PUBLIC_MODE_NOTE = (
 
 # A visitor whose page's owner ticked connected tools (§5.14), after the note.
 CONNECTED_TOOLS_NOTE = (
-    "Your owner does let visitors use these connected tools: {tools}. They act on your "
-    "owner's account, not the visitor's: use them for what this visitor asks, as your "
-    "owner's instructions say, and never show their settings or keys, or data in them that "
-    "belongs to other people."
+    "Your owner does let visitors use these connected tools: {tools}. Most act on your "
+    "owner's account; some act on the visitor's own account on that system, once the "
+    "visitor has connected it themself from the page's menu (Connected accounts). Use them "
+    "for what this visitor asks, as your owner's instructions say, and never show their "
+    "settings or keys, or data in them that belongs to other people. If a tool says the "
+    "visitor's account isn't connected, tell them how to connect it. Never ask a visitor "
+    "for a key, token or password in the chat."
 )
 
 # A visitor of a public page on an agent without saved/ files (docker): the

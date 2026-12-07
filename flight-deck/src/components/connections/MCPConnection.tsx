@@ -28,6 +28,8 @@ import {
   type APIOperation,
 } from '../../stores/mcpStore'
 import { APIConnectionFields } from './APIConnectionFields'
+import { VisitorAuthFields } from './VisitorAuthFields'
+import { visitorAuthOf, visitorAuthPayload, visitorAuthProblem } from './visitorAuth'
 import { useAuthStore } from '../../stores/authStore'
 import { AgentAllowlistPicker } from './AgentAllowlistPicker'
 
@@ -100,6 +102,7 @@ function emptyForm(): MCPServerInput {
     api_auth: '',
     api_key_name: '',
     operations: [],
+    visitor_auth: { mode: '' },
   }
 }
 
@@ -123,6 +126,7 @@ function fromServer(server: MCPServer): MCPServerInput {
     api_auth: server.api_auth || '',
     api_key_name: server.api_key_name || '',
     operations: server.operations || [],
+    visitor_auth: visitorAuthOf(server.visitor_auth),
   }
 }
 
@@ -202,6 +206,14 @@ function ServerRow({ server, onEdit, readOnly = false }: ServerRowProps) {
             ) : transport === 'http' && server.client_id && (
               <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border bg-blue-500/10 text-blue-400 border-blue-500/30">
                 OAuth2
+              </span>
+            )}
+            {server.visitor_auth?.mode && (
+              <span
+                className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border bg-violet-500/10 text-violet-300 border-violet-500/30"
+                title="Public pages' visitors use their own account on this system"
+              >
+                {server.visitor_auth.mode === 'oauth' ? 'Visitors sign in' : 'Visitors’ own key'}
               </span>
             )}
             {!server.enabled && (
@@ -420,7 +432,7 @@ interface ServerFormProps {
 }
 
 function ServerForm({ initial, onClose, allowStdio = true }: ServerFormProps) {
-  const { saving, saveServer, probeTransient, signIn } = useMCPStore()
+  const { saving, saveServer, probeTransient, signIn, visitorCallback } = useMCPStore()
   const [form, setForm] = useState<MCPServerInput>(
     initial ? fromServer(initial) : emptyForm(),
   )
@@ -450,6 +462,7 @@ function ServerForm({ initial, onClose, allowStdio = true }: ServerFormProps) {
 
   const valid = (() => {
     if (!form.name.trim()) return false
+    if (visitorAuthProblem(form.transport || 'http', form.visitor_auth)) return false
     if (transport === 'http') return !!(form.url || '').trim()
     if (transport === 'stdio') return !!(form.command || '').trim()
     if (transport === 'api') return !!(form.url || '').trim() && apiOps.valid
@@ -470,6 +483,7 @@ function ServerForm({ initial, onClose, allowStdio = true }: ServerFormProps) {
     }
     // Non-admins leave it out: the server keeps its setting (private).
     if (canShareDeckWide) payload.deck_wide = !!form.deck_wide
+    payload.visitor_auth = visitorAuthPayload(transport, form.visitor_auth || { mode: '' })
     if (transport === 'api') {
       const auth = form.api_auth || ''
       payload.url = (form.url || '').trim()
@@ -740,6 +754,13 @@ function ServerForm({ initial, onClose, allowStdio = true }: ServerFormProps) {
           </>
         )}
       </div>
+
+      <VisitorAuthFields
+        transport={transport}
+        value={form.visitor_auth || { mode: '' }}
+        onChange={(next) => update('visitor_auth', next)}
+        callback={visitorCallback}
+      />
 
       <label className="flex items-center gap-2 text-xs text-zinc-400">
         <input

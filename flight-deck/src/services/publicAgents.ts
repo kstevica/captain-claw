@@ -77,6 +77,8 @@ export interface ConnectedSystem {
   tools: { name: string; description: string }[]
   /** Why its tools aren't listed ('' when they are). */
   error: string
+  /** Whose account visitors use: '' yours; 'key' / 'oauth' their own (and how many connected). */
+  visitor?: { mode: '' | 'key' | 'oauth'; title: string; connected: number }
 }
 
 export interface ConnectedSystems {

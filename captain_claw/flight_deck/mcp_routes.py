@@ -54,7 +54,9 @@ from fastapi.responses import (
 from pydantic import BaseModel, Field
 
 from captain_claw.flight_deck import google_oauth_routes as _g
-from captain_claw.flight_deck import mcp_api, mcp_calls, mcp_client_oauth, mcp_events, mcp_storage
+from captain_claw.flight_deck import (
+    mcp_api, mcp_calls, mcp_client_oauth, mcp_events, mcp_storage, visitor_accounts,
+)
 from captain_claw.flight_deck.agent_identity import AgentCaller, require_agent_caller
 from captain_claw.flight_deck.auth import get_current_user
 from captain_claw.flight_deck.mcp_elicitation import Asker
@@ -185,7 +187,7 @@ def _is_stdio(record: dict | None) -> bool:
 
 
 @router.get("/servers")
-async def list_servers(user: dict = Depends(get_current_user)) -> dict[str, Any]:
+async def list_servers(request: Request, user: dict = Depends(get_current_user)) -> dict[str, Any]:
     """The servers this user may see — their own, the deck-wide ones (and,
     for an admin, ownerless ones to clean up) — with secrets masked, runtime
     status, and what the user may do with each."""
@@ -198,7 +200,8 @@ async def list_servers(user: dict = Depends(get_current_user)) -> dict[str, Any]
             "can_use": mcp_storage.user_may_use(entry, user),
             "can_manage": mcp_storage.user_may_manage(entry, user),
         })
-    return {"servers": out}
+    # The redirect address an owner registers for visitors' own sign-ins (§5.15).
+    return {"servers": out, "visitor_callback": visitor_accounts.callback_url(request)}
 
 
 @router.post("/servers")
@@ -241,6 +244,11 @@ async def add_or_update_server(
         raise HTTPException(
             status_code=400, detail="command is required for stdio transport"
         )
+    try:
+        visitor = visitor_accounts.clean_config(
+            payload.get("visitor_auth"), transport, (existing or {}).get("visitor_auth"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
     incoming_secret = str(payload.get("client_secret") or "")
     # The list view returns a placeholder of "•••..." — preserve the
@@ -268,9 +276,15 @@ async def add_or_update_server(
         "owner_id": owner_id,
         "deck_wide": deck_wide,
         **api,
+        "visitor_auth": visitor,
     }
     existed_before = existing is not None
     saved = await mcp_storage.upsert_server(record)
+    if visitor_accounts.mode(existing) and visitor_accounts.changed(existing, saved):
+        # Visitors' accounts were for another address or way in: gone.
+        from captain_claw.flight_deck.auth import get_db
+
+        await visitor_accounts.forget_server(get_db(), name)
     if existing is not None and (
         not mcp_client_oauth.is_oauth(saved)
         or existing.get("url") != saved.get("url")
@@ -343,13 +357,18 @@ async def remove_server(
     name: str,
     user: dict = Depends(get_current_user),
 ) -> dict[str, Any]:
-    if _is_stdio(_managed_server(name, user)):
+    record = _managed_server(name, user)
+    if _is_stdio(record):
         _require_stdio_admin(user)
     deleted = await mcp_storage.delete_server(name)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"No MCP server named '{name}'")
     await get_manager().forget_server(name)
     await mcp_client_oauth.forget(name)
+    if visitor_accounts.mode(record):  # visitors' accounts exist only while it takes them
+        from captain_claw.flight_deck.auth import get_db
+
+        await visitor_accounts.forget_server(get_db(), name)
     mcp_events.publish_server_removed(name)
     return {"ok": True}
 
@@ -849,19 +868,27 @@ async def agent_call(body: AgentCallBody, request: Request) -> dict[str, Any]:
     # them or is refused, never for the owner).
     member = (await speaker_grants.acting_member(request)
               if speaker_grants.member_request(request) else None)
+    call = get_manager().call_tool
     if member is not None and member.public:
         await _visitor_may_call(member, body.server, body.tool)
-        # On the owner's connection: a server's question can't go to a
-        # visitor (they can't answer for the owner's account), so it's declined.
+        # A server's question can't go to a visitor (on the owner's connection
+        # they can't answer for the owner's account; on their own, nobody can
+        # show them the question yet), so it's declined.
         asker = None
+        own = bool(visitor_accounts.mode(record))
+        if own:
+            # On the visitor's own account (plan §5.15), or a tool error that
+            # says how they connect it.
+            from captain_claw.flight_deck.auth import get_db
+
+            call = await visitor_accounts.call_for(get_db(), member, record)
         log.info("Visitor used a connected tool", agent=member.slug, server=body.server,
-                 tool=body.tool)
+                 tool=body.tool, own_account=own)
     else:
         asker = await _asker_for(request, body, member)
     try:
         run = mcp_calls.start(call_id=body.call_id, caller=(caller.slug, caller.owner), server=body.server,
-                              tool=body.tool, arguments=body.arguments, asker=asker,
-                              call=get_manager().call_tool)
+                              tool=body.tool, arguments=body.arguments, asker=asker, call=call)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     return await _followed(run, body.wait)

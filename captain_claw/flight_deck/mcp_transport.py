@@ -55,6 +55,15 @@ from captain_claw.logging import get_logger
 log = get_logger(__name__)
 
 
+# A visitor's own sign-in: (force_refresh, stale_token) -> their access token.
+TokenSource = Callable[[bool, str], Awaitable[str]]
+
+VISITOR_REFUSED_MESSAGE = (
+    "The system refused the visitor's own sign-in (401). They can connect their "
+    "account again from the page's menu (Connected accounts)."
+)
+
+
 class MCPTransportError(RuntimeError):
     """Raised when transport-level I/O fails (network, subprocess, framing).
 
@@ -219,6 +228,10 @@ class HttpTransport(Transport):
         self._session_id: str | None = None
         self._id_counter = itertools.count(1)
         self.last_status_code: int | None = None
+        # A visitor's own sign-in (visitor_accounts): ``await token_source(
+        # force_refresh, stale_token)`` gives their access token, in place of
+        # the owner's. Raises MCPTransportError when they must sign in again.
+        self.token_source: TokenSource | None = None
 
     @property
     def url(self) -> str:
@@ -254,6 +267,8 @@ class HttpTransport(Transport):
         return base + "/" + ep.lstrip("/")
 
     async def _ensure_token(self) -> str:
+        if self.token_source is not None:
+            return await self.token_source(False, "")
         if mcp_client_oauth.is_oauth(self._record):
             # Not cached here: the grant store refreshes and rotates it.
             try:
@@ -301,6 +316,8 @@ class HttpTransport(Transport):
         return token
 
     def _unauthorized_message(self, resp: httpx.Response) -> str:
+        if self.token_source is not None:
+            return VISITOR_REFUSED_MESSAGE
         if mcp_client_oauth.is_oauth(self._record):
             return (
                 "MCP server rejected the sign-in (401) — sign in to this server "
@@ -400,16 +417,21 @@ class HttpTransport(Transport):
         client = await self._http()
         headers = await self._build_headers()
         resp = await client.post(self.url, json=payload, headers=headers)
-        if resp.status_code == 401 and mcp_client_oauth.is_oauth(self._record):
+        if resp.status_code == 401 and (
+            self.token_source is not None or mcp_client_oauth.is_oauth(self._record)
+        ):
             # Revoked or expired ahead of its stated lifetime: refresh once
             # and retry before giving up on the sign-in.
             stale = headers.get("Authorization", "").removeprefix("Bearer ")
-            try:
-                fresh = await mcp_client_oauth.access_token(
-                    self._record, force_refresh=True, stale_token=stale,
-                )
-            except mcp_client_oauth.MCPOAuthError as exc:
-                raise MCPTransportError(str(exc)) from exc
+            if self.token_source is not None:
+                fresh = await self.token_source(True, stale)
+            else:
+                try:
+                    fresh = await mcp_client_oauth.access_token(
+                        self._record, force_refresh=True, stale_token=stale,
+                    )
+                except mcp_client_oauth.MCPOAuthError as exc:
+                    raise MCPTransportError(str(exc)) from exc
             headers["Authorization"] = f"Bearer {fresh}"
             resp = await client.post(self.url, json=payload, headers=headers)
         self.last_status_code = resp.status_code

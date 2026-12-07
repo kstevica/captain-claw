@@ -515,29 +515,46 @@ def _pkce_pair() -> tuple[str, str]:
     return verifier, base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
+def hand_client(client_id: str, client_secret: str) -> dict[str, Any]:
+    """A client registered by hand (no Dynamic Client Registration)."""
+    return {
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "token_endpoint_auth_method": "client_secret_post" if client_secret else "none",
+    }
+
+
 async def begin_sign_in(
-    record: dict[str, Any], redirect_uri: str, state: str,
+    record: dict[str, Any], redirect_uri: str, state: str, *,
+    registration_key: str = "", client: dict[str, Any] | None = None,
+    discovered: dict[str, Any] | None = None, scope: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Discover, register if needed, and build the authorization URL.
 
     Returns ``(authorization_url, pending)``; the caller keeps ``pending``
     (it holds the PKCE verifier) until the callback hands it to
-    :func:`complete_sign_in`.
+    :func:`complete_sign_in` (the owner's sign-in) or :func:`exchange_code`.
+
+    A visitor's own sign-in (``visitor_accounts``) keeps its client
+    registration under ``registration_key`` instead of the server's grant
+    (its redirect address differs from the owner's), may bring its own
+    ``client``, and for a plain API names the endpoints (``discovered``).
     """
     name = str(record["name"])
     server_url = str(record["url"])
-    discovered = await discover(server_url, headers=record.get("headers") or {})
+    if discovered is None:
+        discovered = await discover(server_url, headers=record.get("headers") or {})
+    key = registration_key or name
 
-    if record.get("client_id"):
+    if client is not None:
+        pass
+    elif record.get("client_id") and not registration_key:
         # A client registered by hand on the server's form.
-        secret = str(record.get("client_secret") or "")
-        client = {
-            "client_id": str(record["client_id"]),
-            "client_secret": secret,
-            "token_endpoint_auth_method": "client_secret_post" if secret else "none",
-        }
+        client = hand_client(str(record["client_id"]), str(record.get("client_secret") or ""))
     else:
-        stored = _grant_for(record) or {}
+        stored = (_load_all().get(key) if registration_key else _grant_for(record)) or {}
+        if stored.get("server_url") != server_url:
+            stored = {}
         reg = stored.get("registration")
         if not _registration_usable(reg, discovered["issuer"], redirect_uri):
             reg = await register_client(discovered, redirect_uri)
@@ -550,14 +567,15 @@ async def begin_sign_in(
 
             # Kept now, not at the callback, so an abandoned sign-in doesn't
             # leave the next one to register yet another client.
-            await _update(name, _keep_registration)
+            await _update(key, _keep_registration)
         client = {
             "client_id": reg["client_id"],
             "client_secret": reg.get("client_secret", ""),
             "token_endpoint_auth_method": reg.get("token_endpoint_auth_method", ""),
         }
 
-    scope = str(record.get("scope") or "").strip() or discovered.get("scope") or ""
+    if scope is None:
+        scope = str(record.get("scope") or "").strip() or discovered.get("scope") or ""
     verifier, challenge = _pkce_pair()
     params = {
         "response_type": "code",
@@ -566,8 +584,9 @@ async def begin_sign_in(
         "state": state,
         "code_challenge": challenge,
         "code_challenge_method": "S256",
-        "resource": discovered["resource"],
     }
+    if discovered.get("resource"):
+        params["resource"] = discovered["resource"]
     if scope:
         params["scope"] = scope
     endpoint = discovered["authorization_endpoint"]
@@ -620,11 +639,9 @@ async def _token_request(
     }
 
 
-async def complete_sign_in(
-    pending: dict[str, Any], code: str, *, connected_by: str, connected_by_id: str = "",
-    issuer: str = "",
-) -> dict[str, Any]:
-    """Swap the callback's code for tokens and store the grant."""
+async def exchange_code(pending: dict[str, Any], code: str, *, issuer: str = "") -> dict[str, Any]:
+    """Swap the callback's code for tokens (``access_token``,
+    ``refresh_token``, ``token_type``, ``expires_at``, ``scope``); stores nothing."""
     discovered = pending["discovered"]
     if issuer and discovered.get("issuer") and issuer != discovered["issuer"]:
         # RFC 9207: the response came from a different authorization server.
@@ -634,11 +651,52 @@ async def complete_sign_in(
         "code": code,
         "redirect_uri": pending["redirect_uri"],
         "code_verifier": pending["verifier"],
-        "resource": discovered["resource"],
     }
+    if discovered.get("resource"):
+        form["resource"] = discovered["resource"]
     headers: dict[str, str] = {}
     _client_auth(form, headers, pending["client"])
-    tokens = await _token_request(discovered["token_endpoint"], form, headers)
+    return await _token_request(discovered["token_endpoint"], form, headers)
+
+
+async def refresh_tokens(grant: dict[str, Any]) -> dict[str, Any]:
+    """New tokens for a grant kept elsewhere (a visitor's account): its
+    ``refresh_token``, ``token_endpoint``, ``client`` and ``resource``.
+    Raises :class:`MCPOAuthRequired` when the refresh token is dead."""
+    form = {"grant_type": "refresh_token", "refresh_token": str(grant["refresh_token"])}
+    if grant.get("resource"):
+        form["resource"] = str(grant["resource"])
+    headers: dict[str, str] = {}
+    _client_auth(form, headers, grant.get("client") or {})
+    return await _token_request(str(grant["token_endpoint"]), form, headers)
+
+
+async def revoke(grant: dict[str, Any]) -> None:
+    """Best-effort RFC 7009 revocation of a grant's refresh (else access) token."""
+    endpoint = str(grant.get("revocation_endpoint") or "")
+    token = str(grant.get("refresh_token") or grant.get("access_token") or "")
+    if not endpoint or not token:
+        return
+    form = {
+        "token": token,
+        "token_type_hint": "refresh_token" if grant.get("refresh_token") else "access_token",
+    }
+    headers: dict[str, str] = {}
+    _client_auth(form, headers, grant.get("client") or {})
+    try:
+        async with _client() as client:
+            await client.post(endpoint, data=form, headers=headers)
+    except httpx.HTTPError as exc:
+        log.debug("OAuth revocation failed (best-effort)", error=type(exc).__name__)
+
+
+async def complete_sign_in(
+    pending: dict[str, Any], code: str, *, connected_by: str, connected_by_id: str = "",
+    issuer: str = "",
+) -> dict[str, Any]:
+    """Swap the callback's code for tokens and store the grant."""
+    discovered = pending["discovered"]
+    tokens = await exchange_code(pending, code, issuer=issuer)
     server_url = pending["server_url"]
 
     def _store(old: dict[str, Any] | None) -> dict[str, Any]:

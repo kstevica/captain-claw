@@ -802,9 +802,82 @@ once (§5.14.4).
 #### 5.14.5 Not in P11
 
 - Each visitor signing in to a system with their own account (OAuth per visitor), or
-  bringing their own key.
+  bringing their own key: §5.15 (P12).
 - Custom (Crew-built) tools for visitors.
 - Limits per tool per day. The code's daily limits bound the turns that make the calls.
+
+### 5.15 Visitors' own accounts (P12)
+
+With §5.14 every visitor call goes out on the owner's connection: the other system only
+ever sees the owner. Some systems must know who they are talking to: a customer's own
+orders, a member's bookings, a person's own workspace. For those, each visitor signs in
+to the system themself, or gives their own key, and their calls go out as them.
+
+#### 5.15.1 Whose account, per server
+
+An MCP server or API record (http or api, not stdio) gets `visitor_auth`:
+
+```json
+{"mode": "key", "title": "Acme Shop", "kind": "header", "name": "X-Customer-Key",
+ "label": "Your customer key", "help": "Under Account → API in the shop"}
+{"mode": "oauth", "title": "Acme Shop", "authorize_url": "https://…", "token_url": "https://…",
+ "client_id": "…", "client_secret": "…", "scope": "orders:read"}
+```
+
+- `mode` `""`: visitors' calls use the owner's connection (§5.14). `key`: each visitor
+  gives their own key (`kind` bearer, header, query (APIs only) or basic, with `name` for
+  a header or query). `oauth`: each visitor signs in. An MCP server's sign-in is found
+  the way the owner's is (`mcp_client_oauth`: discovery, client registration, PKCE);
+  `client_id`/`client_secret` are only for a server without registration. An API names
+  its authorization and token endpoints and the client the owner registered there, with
+  the deck's visitor callback (`/fd/public/accounts/callback`) as the redirect address.
+- `title` is what visitors see; `label` and `help` say what to enter. The record's
+  `client_secret` here is masked like the owner's.
+- For a visitor's call the visitor's credential replaces the owner's sign-in: the owner's
+  token, key or sign-in is never sent with it. The record's fixed headers still are (an
+  app key the system wants from every caller goes there).
+- The owner's own agents keep using the owner's connection. The tool list the owner
+  picks from (§5.14.2) is read on the owner's connection.
+
+#### 5.15.2 What Flight Deck keeps
+
+- Table `public_visitor_accounts`: one row per (guest, server), gone with the guest
+  (a deleted code takes it along). The key or tokens are sealed (`fd_crypto`, the deck's
+  data key); without encryption available a visitor can't connect at all.
+- A row remembers the server address and kind it was made for; one for another address
+  or kind is ignored and dropped. Removing the server drops its rows.
+- One guest is one visitor across the owner's agents their code opens (§5.12), so an
+  account connected on one page serves the others that use the same server.
+- The owner sees how many visitors connected, never whose account or what value.
+
+#### 5.15.3 How a visitor connects
+
+- The page lists the accounts its agent can use: the servers among the page's ticked
+  tools with `mode` set, each with connected or not (Menu → Connected accounts).
+- A key goes into a masked box on the page and to Flight Deck only: never into the chat,
+  the agent or the console. Stored as typed; the first call tells whether it works.
+- A sign-in opens a popup. The page asks for a one-use ticket (also an HttpOnly cookie
+  under `/fd/public/accounts`); the popup's `/login` takes it only from that browser,
+  starts the sign-in and sets a state cookie; `/callback` completes only a state this
+  browser holds, for the same guest, server and address. Tokens are refreshed ahead of
+  expiry; a refused refresh forgets them and the visitor is asked to connect again.
+- Disconnect forgets the key or tokens (and revokes a token where the server offers it).
+
+#### 5.15.4 A visitor's call
+
+- After §5.14.4's check, a server with `mode` set takes the visitor's credential. Without
+  one the call doesn't go out: the agent gets a tool error that says the visitor hasn't
+  connected that account and how they can, and the visitor's open page shows a
+  "Connect" card.
+- Calls on an MCP server keep a session per (server, visitor), closed when idle; an API
+  call is one request.
+- The agent's note says some tools run on the visitor's own account, and that it never
+  asks for a key or password in the chat.
+
+#### 5.15.5 Not in P12
+
+- The deck vouching for a visitor to the owner's own backend (a signed visitor header).
+- Testing a key when it's entered.
 
 ## 6. UI
 
@@ -1120,6 +1193,7 @@ goes to it). Each card wears its page's colour.
 | **P9 Public console** ✓ | the Public side full window with a sidebar (§6.2): Overview of what visitors do, their conversations read whole, Visitors, Page, Settings | an owner sees what visitors ask and reads any visitor's chat without opening the agent |
 | **P10 Other agents (MCP)** | §5.13: the page's switch; `/a/<slug>/mcp` with code sign-in and code keys; `about`, `ask`, `check`, `read`, `files`, `inbox`; agent turns marked on the agent, the page and the console; agent limits; agent codes | a visitor's assistant connects with their code, asks, and the owner sees its messages marked as an agent's |
 | **P11 Connected systems** | §5.14: HTTP APIs as MCP connections (`transport: "api"`, OpenAPI paste); the page's ticked tools; the tools in the visitor's assertion and tool set; Flight Deck's check on every visitor call; the console picker | a visitor asks, and the agent answers from the owner's API through a tool the owner ticked; an unticked tool is refused |
+| **P12 Visitors' own accounts** | §5.15: `visitor_auth` per server (own key or OAuth); sealed per-visitor accounts; the page's Connected accounts; visitor calls on their own credential | a visitor connects their account, asks, and the system answers as them; without it the agent says how to connect |
 
 P1 and P2 can overlap once the P1 API is frozen. Each phase is its own branch and PR.
 
