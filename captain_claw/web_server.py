@@ -4139,10 +4139,12 @@ def main() -> None:
 
     configure_logging()
 
-    # One TLS context per thread for every httpx client (see http_tls).
-    from captain_claw import http_tls
+    # One TLS context per thread for every httpx client (see http_tls), and on
+    # Linux freed memory goes back to the system (see malloc_tune).
+    from captain_claw import http_tls, malloc_tune
 
     http_tls.install()
+    malloc_tune.install()
 
     cfg = Config.load()
     if args.public_run and not serving.active():
