@@ -789,9 +789,24 @@ As built (`components/publicAgents/`):
 - Before publishing: what a public page is, the address (checked as typed), and either
   "Make it public" or, for a team-shared agent, "Stop sharing with N people and make it
   public" after a confirm.
-- Once public: a header with the avatar in the accent colour, the status, the URL (copy,
-  QR, open) and an **Open to visitors** switch (off = paused). Tabs: **Codes · Page ·
-  Settings**.
+- Once public: the **Public console** (P9), the whole window. A sidebar carries the avatar
+  in the accent colour, the status, the URL (copy, QR, open), an **Open to visitors**
+  switch (off = paused) and five sections: **Overview · Conversations · Visitors · Page ·
+  Settings**. On a narrow screen the sections are a row of tabs under the header. Escape
+  and ✕ close it. A new page opens on Visitors (make the first codes), later on Overview.
+- **Overview** (`GET /fd/public-agents/activity?ref=&days=7|30|90&tz=`): totals (questions,
+  visitors who asked of all, new and returning, conversations, files made and sent,
+  scheduled runs), questions per day and by hour and weekday in the owner's time zone,
+  the agent's topics from visitors' conversations, the words they use most, the tools it
+  used for them, the latest questions, who comes most and the files it made. Each chart
+  has a table view; every question, file and visitor opens their conversations.
+- **Conversations** (`GET /fd/public-agents/conversations?ref=&code=&q=`,
+  `GET /fd/public-agents/conversations/{id}?ref=`): every visitor's chats, last active
+  first, filtered by visitor or by words they asked; one opens as their page showed it:
+  their messages and attachments, the agent's steps (tools, each with whether it worked
+  and its first line), its replies and the files it made. Visitors are told on the page
+  that the agent's owner can see their conversations.
+- **Visitors** is the codes list, each row with its visitor's conversations.
 - **Live preview:** the real visitor bundle in an iframe at `/a/_preview` (`_` is never
   valid in an address). In that mode (`public/preview.ts`) the page only listens to its
   same-origin parent, which posts `{type: 'fd-public-preview', page, screen, theme}`; every
@@ -801,6 +816,13 @@ As built (`components/publicAgents/`):
   SVG or PNG. CSV for a fresh batch is built in the browser; the agent's active codes come from
   `GET /fd/public-agents/codes/export?ref=`.
 - Inner dialogs (new codes, edit, QR) sit above the Share dialog and take Escape first.
+- **Where the console's history comes from** (`flight_deck/public_activity.py`): Flight Deck
+  reads the agent's own `sessions.db` (`metadata.speaker_id` = the guest) and its topics
+  store (`topic_messages.speaker`) read-only, as it reads the agent's cron. Nothing is
+  asked of the agent, so an agent asleep or stopped still shows its visitors' history,
+  and no model is called. Only the sessions of the guests whose codes open this agent
+  are read; a session id that isn't theirs is not found. Admins only, the agent's owner
+  only, a public agent only. A session's summary is kept in memory until it changes.
 
 The **Public** tab has:
 - **Link:** the URL, Copy, a QR code (a small generator, about 20 KB) and an on/off and
@@ -888,6 +910,7 @@ goes to it). Each card wears its page's colour.
 | **P6 The line** | one deck-wide line for every public agent's visitors (§5.7a): cap, per-agent ceiling, place in line on the page, Stop, rejoin, the console card | many visitors at once never run more replies than the cap, and each sees their place |
 | **P7 Browser + files** ✓ | Captain for Chrome for visitors (§5.6a); made files as chips under the reply (§5.6) | a visitor sends a web page from Chrome and gets the agent's document as a link in the chat |
 | **P8 One visitor, more agents** | more agents to join from the switcher and the menu; the visitor's memory, shared by the owner's agents they talk to (§5.3c) | a visitor goes from one agent to another without a new code, and the second already knows what they told the first |
+| **P9 Public console** ✓ | the Public side full window with a sidebar (§6.2): Overview of what visitors do, their conversations read whole, Visitors, Page, Settings | an owner sees what visitors ask and reads any visitor's chat without opening the agent |
 
 P1 and P2 can overlap once the P1 API is frozen. Each phase is its own branch and PR.
 

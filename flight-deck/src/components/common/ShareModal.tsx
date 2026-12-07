@@ -140,6 +140,17 @@ export function ShareModal({ resourceType, resourceId, resourceName, allowEdit =
       (!q || u.email.toLowerCase().includes(q) || (u.display_name || '').toLowerCase().includes(q)),
   )
 
+  // A public agent's Public side is its console: the whole window, its own
+  // header and close (Escape still closes it).
+  if (onPublic && isPublic) {
+    return (
+      <div role="dialog" aria-modal="true" aria-label={`${resourceName}: public page`}
+        className="fixed inset-0 z-[60] flex bg-zinc-950">
+        <PublicPanel agentRef={resourceId} onClose={onClose} />
+      </div>
+    )
+  }
+
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
       <div

@@ -244,6 +244,97 @@ export const updateCode = (id: string, change: CodeChange) =>
 export const deleteCode = (id: string) =>
   call<{ ok: boolean }>(`/codes/${encodeURIComponent(id)}`, { method: 'DELETE' })
 
+// ── What visitors do (the Public console's Overview and Conversations) ──
+
+/** A visitor as the owner knows them: their code, and its label or the name they gave. */
+export interface VisitorRef { code_id: string; name: string }
+
+export type ActivityWindow = 7 | 30 | 90
+
+export interface Activity {
+  days: ActivityWindow
+  tz: string
+  since: string
+  /** False when the agent's conversations can't be read from here. */
+  available: boolean
+  totals: {
+    visitors: number
+    active: number
+    new: number
+    returning: number
+    conversations: number
+    questions: number
+    replies: number
+    scheduled_runs: number
+    files: number
+    uploads: number
+    signed_in: number
+  }
+  per_day: { day: string; questions: number; visitors: number }[]
+  /** Questions by hour of day (0–23) and weekday (0 = Monday), in tz. */
+  hours: number[]
+  weekdays: number[]
+  tools: { name: string; count: number; visitors: number }[]
+  topics: { label: string; summary: string; asked: number; visitors: number; last: string }[]
+  terms: { term: string; count: number }[]
+  recent: { text: string; ts: string; session_id: string; visitor: VisitorRef }[]
+  files: { name: string; ts: string; session_id: string; visitor: VisitorRef }[]
+  visitors: (VisitorRef & {
+    questions: number
+    conversations: number
+    files: number
+    days: number
+    last: string
+    tools: string[]
+  })[]
+}
+
+export interface ConversationRow {
+  id: string
+  visitor: VisitorRef
+  lane: string
+  /** Its first question. */
+  title: string
+  questions: number
+  scheduled: number
+  replies: number
+  files: number
+  started: string
+  last: string
+}
+
+export interface ConversationList { available: boolean; conversations: ConversationRow[]; more: number }
+
+export interface TranscriptTool { name: string; summary: string; ok: boolean; files: string[] }
+
+export type TranscriptItem =
+  | { kind: 'user'; ts: string; text: string; files: string[]; scheduled: boolean }
+  | { kind: 'step'; ts: string; text: string; tools: TranscriptTool[] }
+  | { kind: 'reply'; ts: string; text: string; files: string[] }
+
+export interface Transcript {
+  id: string
+  visitor: VisitorRef
+  lane: string
+  title: string
+  started: string
+  last: string
+  items: TranscriptItem[]
+}
+
+export const getActivity = (ref: string, days: ActivityWindow, tz: string) =>
+  call<Activity>(`/activity?ref=${encodeURIComponent(ref)}&days=${days}&tz=${encodeURIComponent(tz)}`)
+
+export const listConversations = (ref: string, opts: { code?: string; q?: string } = {}) => {
+  const p = new URLSearchParams({ ref })
+  if (opts.code) p.set('code', opts.code)
+  if (opts.q) p.set('q', opts.q)
+  return call<ConversationList>(`/conversations?${p.toString()}`)
+}
+
+export const getConversation = (ref: string, id: string) =>
+  call<Transcript>(`/conversations/${encodeURIComponent(id)}?ref=${encodeURIComponent(ref)}`)
+
 /** The agent's active codes as a CSV file (label, code, link, expiry). */
 export async function downloadCodesCsv(ref: string, slug: string): Promise<void> {
   const r = await fdFetch(`${BASE}/codes/export?ref=${encodeURIComponent(ref)}`)
