@@ -4,17 +4,18 @@
 // agent's steps with the tools each used, its replies and the files it made.
 // Visitors are told on their page that the agent's owner can see them.
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
-  ArrowLeft, CalendarClock, Check, ChevronRight, FileText, Loader2, MessagesSquare, Paperclip, RotateCcw, Search,
-  UserRound, Wrench, X,
+  ArrowLeft, CalendarClock, Check, ChevronRight, FileText, Loader2, MessageSquareText, MessagesSquare, Paperclip, RotateCcw,
+  Search, UserRound, Wrench, X,
 } from 'lucide-react'
 import {
   getConversation, listConversations, type ConversationList, type PublicState, type Transcript, type TranscriptItem,
 } from '../../services/publicAgents'
 import { Button } from '../console/parts'
+import { initials } from '../../utils/initials'
 import { seen } from './when'
 
 function when(iso: string): string {
@@ -31,54 +32,111 @@ function codeName(c: PublicState['codes'][number]): string {
   return c.label || c.name || `Visitor ${c.id.slice(0, 6)}`
 }
 
-function FileChips({ files, icon: Icon = FileText }: { files: string[]; icon?: typeof FileText }) {
+function FileChips({ files, icon: Icon = FileText, tone = 'plain' }: {
+  files: string[]
+  icon?: typeof FileText
+  tone?: 'plain' | 'onAccent'
+}) {
   if (!files.length) return null
   return (
     <ul className="mt-2 flex flex-wrap gap-1.5">
       {files.map((f) => (
-        <li key={f} className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950/60 px-2 py-1 text-[11px] text-zinc-300">
-          <Icon className="h-3 w-3 shrink-0 text-zinc-500" /><span className="truncate">{f}</span>
+        <li key={f} className={`inline-flex max-w-full items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs ${tone === 'onAccent'
+          ? 'bg-white/15 text-white' : 'border border-zinc-800 bg-zinc-900/70 text-zinc-200'}`}>
+          <Icon className={`h-3.5 w-3.5 shrink-0 ${tone === 'onAccent' ? 'text-white/80' : 'text-violet-600 dark:text-violet-400'}`} />
+          <span className="truncate font-medium">{f}</span>
         </li>
       ))}
     </ul>
   )
 }
 
-function Step({ item }: { item: Extract<TranscriptItem, { kind: 'step' }> }) {
-  const names = [...new Set(item.tools.map((t) => t.name))]
-  const failed = item.tools.some((t) => !t.ok)
+/** Two letters for a visitor's round picture. */
+function letters(name: string): string {
+  return initials(name.replace(/^Visitor\s+/, '')) || '?'
+}
+
+function hhmm(iso: string): string {
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+}
+
+type Step = Extract<TranscriptItem, { kind: 'step' }>
+type Reply = Extract<TranscriptItem, { kind: 'reply' }>
+type Asked = Extract<TranscriptItem, { kind: 'user' }>
+
+/** One exchange: what the visitor said, then the agent's steps and replies. */
+interface Turn { ask: Asked | null; steps: Step[]; replies: Reply[]; day: string }
+
+function turnsOf(items: TranscriptItem[]): Turn[] {
+  const out: Turn[] = []
+  for (const it of items) {
+    if (it.kind === 'user' || !out.length) {
+      out.push({ ask: it.kind === 'user' ? it : null, steps: [], replies: [], day: '' })
+      if (it.kind === 'user') continue
+    }
+    const t = out[out.length - 1]
+    if (it.kind === 'step') t.steps.push(it)
+    else if (it.kind === 'reply') t.replies.push(it)
+  }
+  // The day above a turn that is the first of its day.
+  let last = ''
+  for (const t of out) {
+    const d = t.ask?.ts ? new Date(t.ask.ts).toDateString() : ''
+    if (d && d !== last) { t.day = t.ask!.ts; last = d }
+  }
+  return out
+}
+
+/** The agent's steps in a turn, folded into one quiet line. */
+function Steps({ steps }: { steps: Step[] }) {
+  const tools = steps.flatMap((s) => s.tools)
+  const names = [...new Set(tools.map((t) => t.name))]
+  const failed = tools.filter((t) => !t.ok).length
   return (
-    <details className="group max-w-[85%] rounded-xl border border-zinc-800 bg-zinc-950/40 text-xs">
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-1.5 text-zinc-400 hover:text-zinc-200 [&::-webkit-details-marker]:hidden">
+    <details className="group mb-2">
+      <summary className="inline-flex max-w-full cursor-pointer list-none items-center gap-1.5 rounded-lg py-0.5 pr-1.5 text-xs text-zinc-500 outline-none hover:text-zinc-300 focus-visible:ring-2 focus-visible:ring-violet-500/40 [&::-webkit-details-marker]:hidden">
         <ChevronRight className="h-3 w-3 shrink-0 transition-transform group-open:rotate-90" />
-        <Wrench className="h-3 w-3 shrink-0 text-zinc-500" />
-        <span className="min-w-0 truncate">
-          {item.text ? <span className="text-zinc-300">{item.text}</span> : null}
-          {item.text ? <span className="text-zinc-600"> · </span> : null}
-          <span className="font-mono">{names.join(', ')}</span>
-        </span>
-        {failed && <span className="ml-auto shrink-0 rounded bg-amber-500/10 px-1.5 text-[10px] text-amber-700 dark:text-amber-300">a step failed</span>}
+        <Wrench className="h-3 w-3 shrink-0" />
+        <span className="shrink-0">{steps.length} {steps.length === 1 ? 'step' : 'steps'}</span>
+        <span aria-hidden="true">·</span>
+        <span className="min-w-0 truncate font-mono">{names.join(', ')}</span>
+        {failed > 0 && (
+          <span className="ml-1 shrink-0 rounded-full bg-amber-500/10 px-1.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+            {failed} failed
+          </span>
+        )}
       </summary>
-      <ul className="space-y-1 border-t border-zinc-800 px-3 py-2">
-        {item.tools.map((t, i) => (
-          <li key={i} className="flex items-start gap-2">
-            {t.ok
-              ? <Check className="mt-0.5 h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" aria-label="Worked" />
-              : <X className="mt-0.5 h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400" aria-label="Failed" />}
-            <span className="min-w-0">
-              <span className="font-mono text-zinc-300">{t.name}</span>
-              {t.summary && <span className="block break-words font-mono text-[11px] text-zinc-500">{t.summary}</span>}
-            </span>
+      <ol className="mt-2 space-y-2.5 border-l-2 border-zinc-800 pl-4">
+        {steps.map((s, i) => (
+          <li key={i} className="text-xs">
+            {s.text && <p className="mb-1 leading-relaxed text-zinc-400">{s.text}</p>}
+            <ul className="space-y-1">
+              {s.tools.map((t, j) => (
+                <li key={j} className="flex items-start gap-2">
+                  {t.ok
+                    ? <Check className="mt-0.5 h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" aria-label="Worked" />
+                    : <X className="mt-0.5 h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400" aria-label="Failed" />}
+                  <span className="min-w-0">
+                    <span className="font-mono font-medium text-zinc-300">{t.name}</span>
+                    {t.summary && <span className="block break-words font-mono text-[11px] text-zinc-500">{t.summary}</span>}
+                  </span>
+                </li>
+              ))}
+            </ul>
           </li>
         ))}
-      </ul>
+      </ol>
     </details>
   )
 }
 
-function TranscriptPane({ agentRef, id, onBack, onVisitor }: {
+export interface AgentLook { name: string; picture: ReactNode }
+
+function TranscriptPane({ agentRef, id, agent, onBack, onVisitor }: {
   agentRef: string
   id: string
+  agent: AgentLook
   onBack: () => void
   onVisitor: (codeId: string) => void
 }) {
@@ -98,7 +156,7 @@ function TranscriptPane({ agentRef, id, onBack, onVisitor }: {
 
   if (!t) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-zinc-500">
+      <div className="flex h-full flex-col items-center justify-center gap-3 bg-zinc-950 text-sm text-zinc-500">
         {error ? (
           <>
             <p className="text-red-600 dark:text-red-400">{error}</p>
@@ -109,74 +167,96 @@ function TranscriptPane({ agentRef, id, onBack, onVisitor }: {
     )
   }
 
-  // A line with the day above a visitor's first message of each day.
-  const days = t.items.map((it) => (it.kind === 'user' && it.ts ? new Date(it.ts).toDateString() : ''))
-  const divides = days.map((d, i) => !!d && !days.slice(0, i).some((p) => p === d))
+  const turns = turnsOf(t.items)
+  const asked = t.items.filter((i) => i.kind === 'user' && !i.scheduled).length
+  const made = new Set(t.items.flatMap((i) => (i.kind === 'reply' ? i.files : []))).size
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-2 border-b border-zinc-800 px-4 py-3">
+    <div className="flex h-full min-h-0 flex-col bg-zinc-950">
+      <div className="flex items-center gap-3 border-b border-zinc-800 px-4 py-3 sm:px-6">
         <button type="button" onClick={onBack} aria-label="Back to the list" title="Back to the list"
-          className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 md:hidden">
+          className="-ml-1 rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 md:hidden">
           <ArrowLeft className="h-4 w-4" />
         </button>
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-violet-500/15 text-xs font-semibold text-violet-700 dark:text-violet-300" aria-hidden="true">
+          {letters(t.visitor.name)}
+        </span>
         <div className="min-w-0 flex-1">
-          <button type="button" onClick={() => onVisitor(t.visitor.code_id)} title="All their conversations"
-            className="inline-flex max-w-full items-center gap-1.5 text-sm font-semibold text-zinc-100 hover:text-violet-600 dark:hover:text-violet-300">
-            <UserRound className="h-3.5 w-3.5 shrink-0" /><span className="truncate">{t.visitor.name}</span>
-          </button>
-          <div className="truncate text-[11px] text-zinc-500">
-            {when(t.started)}{t.last && t.last !== t.started ? ` – ${when(t.last)}` : ''}
+          <div className="truncate text-[15px] font-semibold text-zinc-100">{t.visitor.name}</div>
+          <div className="truncate text-xs text-zinc-500">
+            {asked} {asked === 1 ? 'question' : 'questions'}{made ? ` · ${made} ${made === 1 ? 'file' : 'files'} made` : ''}
+            {' · '}{when(t.started)}{t.last && t.last !== t.started ? ` – ${when(t.last)}` : ''}
           </div>
         </div>
+        <button type="button" onClick={() => onVisitor(t.visitor.code_id)}
+          className="hidden shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-900 hover:text-zinc-100 sm:inline-flex">
+          <UserRound className="h-3.5 w-3.5" />All their chats
+        </button>
       </div>
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4">
-        {t.items.length === 0 && <p className="py-10 text-center text-xs text-zinc-500">Nothing was said here yet.</p>}
-        {t.items.map((it, i) => {
-          const divider = divides[i]
-          return (
-            <div key={i}>
-              {divider && (
-                <div className="my-2 flex items-center gap-3 text-[10px] font-medium uppercase tracking-wide text-zinc-500">
-                  <span className="h-px flex-1 bg-zinc-800" />
-                  {new Date(it.ts).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}
-                  <span className="h-px flex-1 bg-zinc-800" />
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-3xl space-y-7 px-4 py-6 sm:px-8">
+          {turns.length === 0 && <p className="py-10 text-center text-xs text-zinc-500">Nothing was said here yet.</p>}
+          {turns.map((turn, i) => (
+            <section key={i} className="space-y-4">
+              {turn.day && (
+                <div className="flex justify-center">
+                  <span className="rounded-full bg-zinc-900 px-3 py-1 text-[11px] font-medium text-zinc-500">
+                    {new Date(turn.day).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
+                  </span>
                 </div>
               )}
-              {it.kind === 'user' ? (
+              {turn.ask && (
                 <div className="flex flex-col items-end">
-                  <div className="max-w-[85%] rounded-2xl rounded-br-md border border-violet-500/20 bg-violet-500/10 px-3.5 py-2">
-                    {it.scheduled && (
-                      <div className="mb-1 inline-flex items-center gap-1 text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                  <div className="max-w-[85%] rounded-2xl rounded-br-md bg-violet-600 px-4 py-2.5 text-white shadow-sm">
+                    {turn.ask.scheduled && (
+                      <div className="mb-1 inline-flex items-center gap-1 text-[11px] font-medium text-white/80">
                         <CalendarClock className="h-3 w-3" />Scheduled task
                       </div>
                     )}
-                    {it.text && <p className="whitespace-pre-wrap break-words text-sm text-zinc-100">{it.scheduled ? it.text.replace(/^⏰ Scheduled task:\s*/, '') : it.text}</p>}
-                    <FileChips files={it.files} icon={Paperclip} />
+                    {turn.ask.text && (
+                      <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
+                        {turn.ask.scheduled ? turn.ask.text.replace(/^⏰ Scheduled task:\s*/, '') : turn.ask.text}
+                      </p>
+                    )}
+                    <FileChips files={turn.ask.files} icon={Paperclip} tone="onAccent" />
                   </div>
-                  {it.ts && <span className="mt-0.5 text-[10px] text-zinc-500">{new Date(it.ts).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span>}
-                </div>
-              ) : it.kind === 'step' ? (
-                <Step item={it} />
-              ) : (
-                <div className="max-w-[92%] rounded-2xl rounded-bl-md border border-zinc-800 bg-zinc-900/60 px-3.5 py-2.5">
-                  {it.text && (
-                    <div className="fd-markdown break-words text-sm leading-relaxed text-zinc-200 [&_ol]:list-decimal [&_ul]:list-disc">
-                      <Markdown remarkPlugins={[remarkGfm]}>{it.text}</Markdown>
-                    </div>
-                  )}
-                  <FileChips files={it.files} />
+                  {turn.ask.ts && <span className="mr-1 mt-1 text-[11px] text-zinc-500">{hhmm(turn.ask.ts)}</span>}
                 </div>
               )}
-            </div>
-          )
-        })}
+              {(turn.steps.length > 0 || turn.replies.length > 0) && (
+                <div className="flex gap-3">
+                  <span className="mt-0.5 shrink-0">{agent.picture}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="mb-1 flex items-baseline gap-2">
+                      <span className="text-sm font-semibold text-zinc-100">{agent.name}</span>
+                      {turn.replies[0]?.ts && <span className="text-[11px] text-zinc-500">{hhmm(turn.replies[0].ts)}</span>}
+                    </div>
+                    {turn.steps.length > 0 && <Steps steps={turn.steps} />}
+                    {turn.replies.map((r, j) => (
+                      <div key={j} className={j ? 'mt-3' : ''}>
+                        {r.text && (
+                          <div className="fd-markdown break-words text-[14.5px] leading-relaxed text-zinc-200 [&_ol]:list-decimal [&_ul]:list-disc">
+                            <Markdown remarkPlugins={[remarkGfm]}>{r.text}</Markdown>
+                          </div>
+                        )}
+                        <FileChips files={r.files} />
+                      </div>
+                    ))}
+                    {turn.replies.length === 0 && <p className="text-xs italic text-zinc-500">No reply in this turn.</p>}
+                  </div>
+                </div>
+              )}
+            </section>
+          ))}
+        </div>
       </div>
     </div>
   )
 }
 
-export function ConversationsView({ st, tick, code, openId, onCode, onOpen }: {
+export function ConversationsView({ st, agent, tick, code, openId, onCode, onOpen }: {
   st: PublicState
+  /** The agent's name and small picture, beside its replies. */
+  agent: AgentLook
   tick: number
   /** Only this code's visitor's conversations ('' = everyone's). */
   code: string
@@ -211,7 +291,7 @@ export function ConversationsView({ st, tick, code, openId, onCode, onOpen }: {
   const rows = list?.conversations || []
 
   return (
-    <div className="grid h-full min-h-0 md:grid-cols-[minmax(17rem,22rem)_minmax(0,1fr)]">
+    <div className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] md:grid-cols-[minmax(17rem,22rem)_minmax(0,1fr)]">
       <div className={`min-h-0 flex-col border-zinc-800 md:flex md:border-r ${openId ? 'hidden' : 'flex'}`}>
         <div className="space-y-2 border-b border-zinc-800 p-3">
           <select value={code} onChange={(e) => onCode(e.target.value)} aria-label="Whose conversations"
@@ -225,6 +305,11 @@ export function ConversationsView({ st, tick, code, openId, onCode, onOpen }: {
               className="w-full rounded-xl border border-zinc-700 bg-zinc-950 py-1.5 pl-8 pr-2.5 text-xs text-zinc-200 placeholder-zinc-600 focus:border-violet-500/60 focus:outline-none" />
           </div>
         </div>
+        {list?.available && rows.length > 0 && (
+          <div className="px-4 pt-2.5 text-[11px] font-medium uppercase tracking-wide text-zinc-500">
+            {rows.length + list.more} {rows.length + list.more === 1 ? 'conversation' : 'conversations'}
+          </div>
+        )}
         <div className={`min-h-0 flex-1 overflow-y-auto transition-opacity ${loading && list ? 'opacity-60' : ''}`}>
           {!list ? (
             <div className="flex justify-center py-12 text-zinc-500">
@@ -239,23 +324,30 @@ export function ConversationsView({ st, tick, code, openId, onCode, onOpen }: {
               {query ? 'No conversation has those words.' : code ? 'This visitor hasn’t chatted yet.' : 'No visitor has chatted yet.'}
             </p>
           ) : (
-            <ul className="divide-y divide-zinc-800/70">
+            <ul className="space-y-0.5 p-2">
               {rows.map((r) => {
                 const on = r.id === openId
                 return (
                   <li key={r.id}>
                     <button type="button" onClick={() => onOpen(r.id)} aria-current={on ? 'true' : undefined}
-                      className={`block w-full px-4 py-2.5 text-left transition-colors ${on ? 'bg-violet-500/10' : 'hover:bg-zinc-800/40'}`}>
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span className="min-w-0 truncate text-xs font-medium text-zinc-300">{r.visitor.name}</span>
-                        <span className="shrink-0 text-[10px] text-zinc-500">{seen(r.last)}</span>
-                      </div>
-                      <div className="mt-0.5 line-clamp-2 text-sm text-zinc-100">{r.title || 'Untitled'}</div>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 text-[11px] text-zinc-500">
-                        <span>{r.questions} {r.questions === 1 ? 'question' : 'questions'}</span>
-                        {r.scheduled > 0 && <span className="inline-flex items-center gap-1"><CalendarClock className="h-3 w-3" />{r.scheduled}</span>}
-                        {r.files > 0 && <span className="inline-flex items-center gap-1"><FileText className="h-3 w-3" />{r.files}</span>}
-                      </div>
+                      className={`flex w-full gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${on
+                        ? 'bg-zinc-950 shadow-sm ring-1 ring-zinc-800' : 'hover:bg-zinc-800/40'}`}>
+                      <span className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${on
+                        ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-300'}`} aria-hidden="true">
+                        {letters(r.visitor.name)}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-baseline justify-between gap-2">
+                          <span className="min-w-0 truncate text-sm font-semibold text-zinc-100">{r.visitor.name}</span>
+                          <span className="shrink-0 text-[11px] text-zinc-500">{seen(r.last)}</span>
+                        </span>
+                        <span className="mt-0.5 line-clamp-2 text-[13px] leading-snug text-zinc-400">{r.title || 'Untitled'}</span>
+                        <span className="mt-1.5 flex flex-wrap items-center gap-x-3 text-[11px] text-zinc-500">
+                          <span className="inline-flex items-center gap-1"><MessageSquareText className="h-3 w-3" />{r.questions}</span>
+                          {r.files > 0 && <span className="inline-flex items-center gap-1"><FileText className="h-3 w-3" />{r.files}</span>}
+                          {r.scheduled > 0 && <span className="inline-flex items-center gap-1"><CalendarClock className="h-3 w-3" />{r.scheduled}</span>}
+                        </span>
+                      </span>
                     </button>
                   </li>
                 )
@@ -269,10 +361,10 @@ export function ConversationsView({ st, tick, code, openId, onCode, onOpen }: {
       </div>
       <div className={`min-h-0 ${openId ? 'block' : 'hidden md:block'}`}>
         {openId ? (
-          <TranscriptPane key={`${openId}:${tick}`} agentRef={st.agent_ref} id={openId} onBack={() => onOpen('')}
+          <TranscriptPane key={`${openId}:${tick}`} agentRef={st.agent_ref} id={openId} agent={agent} onBack={() => onOpen('')}
             onVisitor={(c) => { onCode(c); onOpen('') }} />
         ) : (
-          <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+          <div className="flex h-full flex-col items-center justify-center gap-2 bg-zinc-950 px-6 text-center">
             <MessagesSquare className="h-6 w-6 text-zinc-600" />
             <p className="text-sm text-zinc-400">Pick a conversation to read it</p>
             <p className="max-w-xs text-xs text-zinc-500">You see what the visitor saw: their messages, the agent’s steps and replies, and the files it made.</p>
