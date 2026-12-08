@@ -100,6 +100,7 @@ from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck import agent_sharing_routes as member_routes
 from captain_claw.flight_deck import (
     creator_pages,
+    creator_terms,
     creators,
     person_asks,
     public_line,
@@ -107,6 +108,7 @@ from captain_claw.flight_deck import (
     speaker_grants,
     usage_quota,
     visitor_push,
+    visitor_retention,
 )
 from captain_claw.flight_deck import public_activity as activity
 from captain_claw.flight_deck import public_agents as pa
@@ -162,6 +164,7 @@ SLUG_TAKEN_DETAIL = "Another public agent has that address"
 TAKEN_DOWN_DETAIL = ("An admin took this page down, so you can't make it public again "
                      "until an admin allows it.")
 NOT_TAKEN_DOWN_DETAIL = "This page isn't taken down"
+TERMS_ADMIN_DETAIL = "Admins set the deck's terms for creators; they don't accept them."
 
 # Redeem: per client network, and per page for everyone together.
 REDEEM_LIMIT = (10, 60.0)
@@ -375,7 +378,16 @@ async def _publishing(db, user: dict) -> dict:
             # Their own page's handle (C5): listed pages are shown there.
             "handle": await db.current_creator_handle(str(user["id"])),
             # An admin suspended them (creators.py): the reason they gave, and when.
-            "suspended": {"reason": suspended["reason"], "at": suspended["at"]} if suspended else None}
+            "suspended": {"reason": suspended["reason"], "at": suspended["at"]} if suspended else None,
+            # The deck's terms for creators (C7): the version now, the one they
+            # accepted and when, and whether publishing waits for them.
+            "terms": await _terms_state(db, fresh)}
+
+
+async def _terms_state(db, user: dict) -> dict:
+    terms = await creator_terms.current(db)
+    return {"version": terms["version"], "accepted": creator_terms.accepted(user),
+            "needed": bool(await creator_terms.needed(db, user, terms))}
 
 
 def _taken_down_view(row: dict | None) -> dict | None:
@@ -618,6 +630,11 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
             await creators.check_cap(db, user, rec.ref)
         except ValueError as exc:
             raise HTTPException(403, str(exc)) from None
+        # The deck's terms for creators, accepted in their current version (C7).
+        version = await creator_terms.needed(db, await creators._fresh(db, user))
+        if version:
+            raise HTTPException(403, {"code": "terms", "message": creator_terms.TERMS_DETAIL,
+                                      "version": version})
         if body.take_from_team:
             from captain_claw.flight_deck import share_routes
 
@@ -1764,6 +1781,79 @@ async def set_me(slug: str, request: Request, body: NameBody = Body(...)) -> dic
     return await _me(db, {**guest, "display_name": name}, rec, code)
 
 
+async def _own_code(request: Request, slug: str) -> tuple[dict, dict | None]:
+    """``(code, page row)`` of the visitor on this request, from their guest
+    token or this page's cookie, whatever the page or the code's state now
+    (paused, revoked, expired): deleting their data is always theirs to do.
+    HTTPException 401 when neither names a code of theirs here."""
+    db = get_db()
+    row = await db.get_public_agent_by_slug(slug) if isinstance(slug, str) else None
+    claims = decode_public_token(_bearer(request))
+    code = None
+    if claims is not None and claims.get("slug") == slug:
+        code = await db.get_public_code(str(claims.get("cid") or ""))
+        if code is not None and (code.get("user_id") != claims.get("sub")
+                                 or claims.get("ref") not in pa.code_refs(code)):
+            code = None
+    if code is None:
+        raw = request.cookies.get(COOKIE) or ""
+        session = await db.get_guest_session(hash_token(raw)) if raw else None
+        if session is not None and not pa.expired(session["expires_at"]):
+            code = await db.get_public_code(session["code_id"])
+            if code is not None and (row is None or row["agent_ref"] not in pa.code_refs(code)):
+                code = None
+    if code is None or (row is not None and code.get("owner_id") != row.get("owner_id")):
+        raise HTTPException(401, {"code": "signed_out", "message": "Enter your code again"})
+    return code, row
+
+
+async def _tell_owner_data_deleted(db, owner_id: str, who: str, title: str, agents: int) -> None:
+    """Tell the owner on their Line that a visitor deleted their data (named
+    by the code's label, the owner's own words, never what they typed).
+    Never raises."""
+    try:
+        from captain_claw.flight_deck import line
+
+        where = f"“{title}”" + (f" and {agents - 1} more of your agents" if agents > 1 else "")
+        await line.post(
+            owner_id, "deck", f"A visitor deleted their data on “{title}”",
+            f"{who} deleted their data: their conversations, files, tables, memory notes and "
+            f"scheduled tasks on {where}, and their code with them. They can't be brought back.",
+            bell_type="info")
+    except Exception as exc:  # noqa: BLE001 — the data is gone; only the notice isn't
+        log.debug("Visitor data notice not put on the Line", error=type(exc).__name__)
+
+
+@visitor_router.delete("/{slug}/me")
+async def delete_my_data(slug: str, request: Request, response: Response) -> dict:
+    """The visitor deletes their data (plan §5.8): their conversations, files,
+    tables, memory notes and scheduled tasks on every agent their code opens,
+    and the code itself, as when the owner deletes it. Their reports keep only
+    the reason. They're signed out; the owner is told."""
+    response.headers["Cache-Control"] = "no-store"
+    code, row = await _own_code(request, slug)
+    db = get_db()
+    gid = str(code["user_id"])
+    owner_id = str(code["owner_id"])
+    refs = pa.code_refs(code)
+    traces = await db.forget_guest_traces(gid)
+    guest = await db.delete_public_code(str(code["id"]), owner_id)
+    _clear_cookie(response, slug)
+    if not guest:  # deleted already, by them or the owner, since the check
+        return {"ok": True}
+    for ref in refs:
+        await member_routes_revoke(ref, guest, "You deleted your data")
+    # No name: an agent that can't be asked now waits in a queue that keeps it.
+    later = await pa.purge_guest(db, refs, guest, "")
+    title = _page_title(row) if row is not None else slug
+    label = pa.one_line(code.get("label") or "", 80)
+    await _tell_owner_data_deleted(db, owner_id, f"A visitor ({label})" if label else "A visitor",
+                                   title, len(refs))
+    log.info("A visitor deleted their data", code=str(code["id"]), agents=len(refs),
+             agents_to_clear_later=len(later), reports=traces.get("reports", 0))
+    return {"ok": True}
+
+
 class SwitchBody(BaseModel):
     to: Any = ""
 
@@ -2886,6 +2976,7 @@ async def _creators_page(db) -> dict:
     pages: dict[str, list[dict]] = {}
     for row in await db.list_public_agents():
         pages.setdefault(str(row["owner_id"]), []).append(row)
+    terms = await creator_terms.current(db)
 
     out = []
     for user in await db.list_users(limit=1_000_000):
@@ -2927,6 +3018,11 @@ async def _creators_page(db) -> dict:
             "spend": spend.get(uid, usage_spend._blank()),
             "reports": reports.get(uid, 0),
             "last_change": _last_change(user, rows),
+            # The terms they accepted (C7): the version and when, and whether
+            # it's the current one (admins don't accept them: None).
+            "terms": ({"accepted": creator_terms.accepted(user),
+                       "current": not await creator_terms.needed(db, user, terms)}
+                      if creator_terms.bound(user) else None),
         })
     out.sort(key=lambda c: (-c["visitors"]["tokens"], -c["pages"]["public"], (c["name"] or c["email"]).lower()))
 
@@ -2939,6 +3035,7 @@ async def _creators_page(db) -> dict:
         "spend_since": since,
         "breaker": {"tokens_per_day": int(cfg.get("creators_visitor_tokens_per_day") or 0),
                     "today": await db.creators_visitor_tokens(day)},
+        "terms_version": terms["version"],
         "totals": {
             "creators": len(out),
             "may_publish": total(lambda c: 1 if c["creator"] else 0),
@@ -3110,24 +3207,61 @@ class ProfileBody(BaseModel):
     handle: str | None = Field(None, max_length=200)  # '' takes it away
     bio: str | None = Field(None, max_length=creator_pages.BIO_MAX * 4)
     picture: dict | None = None  # {"emoji"}, {"image": <data URL>} or {}
+    # Days their visitors' conversations are kept (C7): visitor_retention.CHOICES.
+    retention_days: int | None = None
+
+
+RETENTION_DECK_DETAIL = "This deck keeps visitors' conversations at most {n} days"
+
+
+async def _profile_view(db, user: dict) -> dict:
+    """Studio's account view: the creator's page (C5) and how long their
+    visitors' conversations are kept (C7)."""
+    return {**await creator_pages.profile(db, user),
+            "retention": await visitor_retention.view(db, str(user["id"]))}
 
 
 @studio_router.get("/profile")
 async def studio_profile(user: dict = Depends(get_current_user)) -> dict:
     """The creator's own page (plan §5.5): its handle and address, their name,
     bio and picture, handles still held for them, and when they may change
-    the handle next."""
+    the handle next; and how long their visitors' conversations are kept."""
     fresh, _cfg, _rows = await _studio_user(user)
-    return await creator_pages.profile(get_db(), fresh)
+    return await _profile_view(get_db(), fresh)
+
+
+async def _set_retention(db, user: dict, days: int) -> None:
+    """Their visitors' conversations kept ``days`` (0: as the deck allows);
+    never longer than the deck's maximum."""
+    try:
+        days = visitor_retention.clean_days(days)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    top = await visitor_retention.deck_max(db)
+    if top and days > top:
+        raise HTTPException(400, RETENTION_DECK_DETAIL.format(n=top))
+    uid = str(user["id"])
+    old = int((await db.get_creator_profile(uid)).get("retention_days") or 0)
+    if old == days:
+        return
+    await db.set_creator_profile(uid, retention_days=days)
+    await audit.record(db, user, "retention", owner_id=uid,
+                       changes={"retention_days": [old or None, days or None]})
 
 
 @studio_router.put("/profile")
 async def set_studio_profile(body: ProfileBody, user: dict = Depends(get_current_user)) -> dict:
     """Change the creator's page: its handle (unique, the deck's words kept
     for it; a few changes a month, an old one held for them a while), bio
-    and picture. Only while they may publish."""
+    and picture, only while they may publish; and how long their visitors'
+    conversations are kept, whenever they have Studio (pages paused for
+    the deck still keep visitors' data)."""
     fresh, cfg, _rows = await _studio_user(user)
     db = get_db()
+    if body.retention_days is not None:
+        await _set_retention(db, fresh, body.retention_days)
+    if body.handle is None and body.bio is None and body.picture is None:
+        return await _profile_view(db, fresh)
     if creators.suspension(fresh) is not None:
         raise HTTPException(403, creators.SUSPENDED_DETAIL)
     if not creators.is_creator(fresh, cfg):
@@ -3156,7 +3290,40 @@ async def set_studio_profile(body: ProfileBody, user: dict = Depends(get_current
         await db.set_creator_profile(uid, bio=bio, image=image,
                                      picture=json.dumps(picture) if picture is not None else None)
     _forget_listing()
-    return await creator_pages.profile(db, fresh)
+    return await _profile_view(db, fresh)
+
+
+class TermsBody(BaseModel):
+    version: int
+
+
+@studio_router.get("/terms")
+async def studio_terms(user: dict = Depends(get_current_user)) -> dict:
+    """The deck's terms for creators (plan §5.8): the text and its version,
+    the version they accepted and when, and whether publishing waits for them."""
+    fresh, _cfg, _rows = await _studio_user(user)
+    return await creator_terms.view(get_db(), fresh)
+
+
+@studio_router.post("/terms")
+async def accept_studio_terms(body: TermsBody, user: dict = Depends(get_current_user)) -> dict:
+    """Accept the terms they read (``version``: the one shown, which must
+    still be the current one: 409 else, with the new one to read)."""
+    fresh, _cfg, _rows = await _studio_user(user)
+    db = get_db()
+    if not creator_terms.bound(fresh):
+        raise HTTPException(400, TERMS_ADMIN_DETAIL)
+    before = creator_terms.accepted(fresh)
+    try:
+        stored = await creator_terms.accept(db, fresh, body.version)
+    except ValueError as exc:
+        raise HTTPException(409, {"code": "terms_changed", "message": str(exc),
+                                  **await creator_terms.view(db, fresh)}) from None
+    await audit.record(db, fresh, "terms_accepted", owner_id=str(fresh["id"]),
+                       changes={"version": [before["version"] if before else None,
+                                            stored["version"]]})
+    log.info("Creator accepted the terms", user=str(fresh["id"]), version=stored["version"])
+    return await creator_terms.view(db, await creators._fresh(db, fresh))
 
 
 # ── Audit log (plan §5.6) ─────────────────────────────────────────────────
@@ -3344,6 +3511,8 @@ async def _report_view(db, r: dict, users: dict[str, dict], *, full: bool = Fals
         "visitor": r["visitor"], "reason": r["reason"], "status": r["status"],
         "created_at": r["created_at"], "closed_at": r["closed_at"],
         "conversation": copy is not None,
+        # The visitor deleted their data since (C7): when; the copy went with it.
+        "visitor_deleted": r.get("visitor_deleted") or "",
         "owner": {"id": oid, "name": owner.get("display_name") or "", "email": owner.get("email") or "",
                   "admin": creators.is_admin(owner),
                   "suspended": _suspension_view(creators.suspension(owner))},

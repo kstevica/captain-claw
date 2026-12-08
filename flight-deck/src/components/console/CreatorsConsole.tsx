@@ -96,6 +96,14 @@ function Row({ c, busy, onTrust, onSuspend, onPages, onHistory }: {
             <span className="capitalize">{c.name ? '· ' : ''}{c.plan}</span>
             {c.last_change && <span title={new Date(c.last_change).toLocaleString()}>· changed {whenAgo(c.last_change)}</span>}
             {c.suspended && <span>· suspended {whenAgo(c.suspended.at)}</span>}
+            {c.terms && (
+              <span data-testid="creator-terms" className={c.terms.current ? '' : 'text-amber-700 dark:text-amber-400'}
+                title={c.terms.accepted ? `Accepted on ${new Date(c.terms.accepted.at).toLocaleString()}` : undefined}>
+                · {c.terms.accepted
+                  ? `terms v${c.terms.accepted.version}${c.terms.current ? '' : ' (not the current version)'}`
+                  : 'terms not accepted yet'}
+              </span>
+            )}
           </div>
         </div>
       </div>

@@ -1371,3 +1371,9 @@ async def reconcile_loop(db, stop: asyncio.Event) -> None:
             await public_agents.retry_purges(db)
         except Exception as exc:
             log.warning("Retrying public visitor removals failed", error=type(exc).__name__)
+        try:  # visitors' conversations past their page's retention (a round every few hours)
+            from captain_claw.flight_deck import visitor_retention
+
+            await visitor_retention.maybe_run(db)
+        except Exception as exc:
+            log.warning("Deleting visitors' old conversations failed", error=type(exc).__name__)

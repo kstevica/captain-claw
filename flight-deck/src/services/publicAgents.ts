@@ -172,6 +172,9 @@ export interface Publishing {
   suspended?: { reason: string; at: string } | null
   /** Their own page's handle (/u/<handle>), where their listed pages are shown; '' none. */
   handle?: string
+  /** The deck's terms for creators (C7): the version now, the one they accepted, and
+   *  whether publishing waits for them (never for an admin). */
+  terms?: { version: number; accepted: { version: number; at: string } | null; needed: boolean }
 }
 
 /** An admin's suspension of a creator: their pages are held and they can't publish. */
@@ -350,6 +353,8 @@ export interface PublicReport {
   closed_at: string
   /** They included their conversation (a copy, deleted when the report is closed). */
   conversation: boolean
+  /** The visitor deleted their data since (C7): when. Their name and the copy went with it. */
+  visitor_deleted?: string
   owner: { id: string; name: string; email: string; admin: boolean; suspended: CreatorSuspension | null }
   /** Where the page stands now. */
   page: 'live' | 'paused' | 'held' | 'private' | 'taken_down' | 'gone'
@@ -363,6 +368,19 @@ export interface Console {
   reports?: PublicReport[]
 }
 
+/** A refusal with a code of its own (``detail.code``): ``terms`` — the deck's
+ *  terms for creators wait to be accepted before a page goes public (C7). */
+export class PublicApiError extends Error {
+  readonly code: string
+  constructor(message: string, code: string) {
+    super(message)
+    this.code = code
+  }
+}
+
+/** Publishing waits for the creator to accept the deck's terms. */
+export const needsTerms = (e: unknown): boolean => e instanceof PublicApiError && e.code === 'terms'
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fdFetch(BASE + path, init)
   if (!r.ok) {
@@ -371,7 +389,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     const message = typeof detail === 'string' ? detail
       : typeof detail?.message === 'string' ? detail.message
       : `Something went wrong (${r.status})`
-    throw new Error(message)
+    throw new PublicApiError(message, typeof detail?.code === 'string' ? detail.code : '')
   }
   return r.json() as Promise<T>
 }
@@ -652,6 +670,9 @@ export interface CreatorRow {
   reports: number
   /** When anything about their pages last changed. */
   last_change: string
+  /** The deck's terms (C7): the version they accepted and when, and whether it's the
+   *  current one; null for an admin (admins set them). */
+  terms?: { accepted: { version: number; at: string } | null; current: boolean } | null
 }
 
 export interface CreatorsPage {
@@ -659,6 +680,8 @@ export interface CreatorsPage {
   day: string
   spend_since: string
   breaker: { tokens_per_day: number; today: number }
+  /** The deck's terms for creators now (C7). */
+  terms_version?: number
   totals: {
     creators: number; may_publish: number; suspended: number; live: number; public: number
     visitors: number; messages: number; tokens: number; running: number; waiting: number

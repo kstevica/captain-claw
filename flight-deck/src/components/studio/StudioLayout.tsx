@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { createPortal } from 'react-dom'
 import {
   ArrowLeft, Coins, Globe, IdCard, Inbox, KeyRound, LayoutGrid, Loader2, LogOut, MessageSquare, Moon, Play, Plug, Plus,
-  RotateCcw, Sun, Users, Zap,
+  RotateCcw, ShieldCheck, Sun, Users, Zap,
 } from 'lucide-react'
 import { Button, Dialog, Notice, Segmented } from '../console/parts'
 import { BrandMark } from '../common/BrandMark'
@@ -25,6 +25,7 @@ import { useThemeStore } from '../../stores/themeStore'
 import { initials } from '../../utils/initials'
 import { NewPublicAgentDialog, type NewAgentResult } from './NewPublicAgentDialog'
 import { CreatorPageCard, CreatorPageDialog } from './CreatorPageDialog'
+import { VisitorsDataDialog } from './VisitorsDataDialog'
 
 // ── Studio (creators mode, plan §5.4) ────────────────────────────────
 //
@@ -40,7 +41,7 @@ import { CreatorPageCard, CreatorPageDialog } from './CreatorPageDialog'
 // A phone (and a narrow window) shows the list or one agent, with Back.
 
 type View = 'page' | 'chat'
-type Panel = '' | 'inbox' | 'profile' | 'connections'
+type Panel = '' | 'inbox' | 'profile' | 'connections' | 'data'
 
 const PICKED_KEY = 'fd:studio-agent'
 const POLL_MS = 30_000
@@ -260,6 +261,7 @@ export function StudioLayout() {
         </Dialog>
       )}
       {panel === 'profile' && <ProfileDialog onClose={() => setPanel('')} />}
+      {panel === 'data' && <VisitorsDataDialog onClose={() => setPanel('')} />}
       {panel === 'connections' && (
         <Dialog title="Connections" icon={Plug} large onClose={() => setPanel('')}>
           <ConnectionsPage kiosk />
@@ -429,6 +431,7 @@ function AccountMenu({ fullCaptain, onPanel }: { fullCaptain: boolean; onPanel: 
             {fullCaptain && <div className="sm:hidden">{item('Open full Captain', LayoutGrid, () => useAuthStore.getState().setCaptainView(true))}</div>}
             {item('Profile', IdCard, () => onPanel('profile'))}
             {item('Connections', Plug, () => onPanel('connections'))}
+            {item('Visitors’ data', ShieldCheck, () => onPanel('data'), 'visitors-data-menu')}
             {item('Your keys', KeyRound, () => useByokStore.getState().openDialog())}
             {item(theme === 'dark' ? 'Light theme' : 'Dark theme', theme === 'dark' ? Sun : Moon, toggleTheme)}
             <div className="my-1 border-t border-zinc-800" />

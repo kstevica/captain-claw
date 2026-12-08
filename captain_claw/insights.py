@@ -568,6 +568,21 @@ class InsightsManager:
         await self._db.commit()
         return (cursor.rowcount or 0) > 0
 
+    async def delete_member(self, creator: str) -> int:
+        """Delete every insight shared-agent member *creator* made (a public
+        page's visitor who is gone); the owner's own and other members' stay.
+        Returns how many went."""
+        from captain_claw import learning_scope
+
+        uid = str(creator or "")
+        if not learning_scope.is_member_creator(uid):
+            return 0  # never the owner's, nor the unattributed
+        await self._ensure_db()
+        assert self._db is not None
+        cursor = await self._db.execute("DELETE FROM insights WHERE creator = ?", (uid,))
+        await self._db.commit()
+        return cursor.rowcount or 0
+
     async def clear_all(self) -> int:
         """Delete ALL insights.  Returns the number of rows removed."""
         await self._ensure_db()

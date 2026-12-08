@@ -43,6 +43,44 @@ const CREATORS_HINT: Record<CreatorsMode, string> = {
 // The deck breaker (usage_quota): every non-admin creator's visitors together, a day.
 const BREAKER_MAX = 1_000_000_000_000
 
+// How long public pages keep visitors' conversations (visitor_retention.CHOICES).
+const RETENTION_CHOICES = [0, 30, 90, 365]
+const retentionLabel = (d: number) => (!d ? 'Never' : d === 365 ? '1 year' : `${d} days`)
+const TERMS_MAX = 20_000
+
+function TermsRow({ config, value, onChange, busy, onSave }: {
+  config: SystemConfig; value: string; onChange: (v: string) => void; busy: boolean
+  onSave: (text: string) => void
+}) {
+  const stored = config.creators_terms || ''
+  const changed = value.trim() !== stored.trim()
+  return (
+    <div className="py-4 last:pb-0" data-testid="creators-terms">
+      <div className="text-sm font-medium text-zinc-200">Terms for creators</div>
+      <div className="mt-0.5 text-xs text-zinc-500">
+        Creators who aren’t admins read and accept them before their first page goes public. Saving changed terms makes a new version: each creator accepts it before they next make a page public. Pages already public stay up.
+      </div>
+      <textarea value={value} onChange={(e) => onChange(e.target.value)} rows={10} maxLength={TERMS_MAX} aria-label="Terms for creators"
+        className={`${inputCls} mt-3 min-h-[12rem] resize-y font-sans text-[13px] leading-relaxed`} />
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <span className="mr-auto text-xs text-zinc-500">
+          Version {config.creators_terms_version || 1}
+          {config.creators_terms_custom ? (config.creators_terms_at ? `, saved ${new Date(config.creators_terms_at).toLocaleDateString()}` : '') : ' · the deck’s default'}
+          {value.length > TERMS_MAX * 0.9 ? ` · ${value.length.toLocaleString()} of ${TERMS_MAX.toLocaleString()} characters` : ''}
+        </span>
+        {config.creators_terms_custom && (
+          <Button variant="ghost" disabled={busy} onClick={() => {
+            if (window.confirm('Go back to the deck’s default terms? It’s a new version: creators accept it before they next publish.')) onSave('')
+          }}>Use the default</Button>
+        )}
+        <Button icon={Save} busy={busy} disabled={!changed || !value.trim()} onClick={() => {
+          if (window.confirm('Save the new terms? Every creator accepts them before they next make a page public.')) onSave(value)
+        }}>Save as a new version</Button>
+      </div>
+    </div>
+  )
+}
+
 function BreakerRow({ config, value, onChange, busy, onSave }: {
   config: SystemConfig; value: string; onChange: (v: string) => void; busy: boolean
   onSave: (n: number) => void
@@ -80,6 +118,7 @@ export function SettingsConsole() {
   const [cohort, setCohort] = useState('')
   const [reserved, setReserved] = useState('')
   const [breaker, setBreaker] = useState('')
+  const [terms, setTerms] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
   // What this host offers custom tools (the sandbox), from their status.
@@ -92,6 +131,7 @@ export function SettingsConsole() {
       .then((c) => {
         setConfig(c); setCohort(c.waitlist_cohort); setReserved(c.creators_reserved)
         setBreaker(c.creators_visitor_tokens_per_day ? String(c.creators_visitor_tokens_per_day) : '')
+        setTerms(c.creators_terms || '')
       })
       .catch(() => setError("Couldn't load the deck's settings"))
       .finally(() => setLoaded(true))
@@ -287,6 +327,31 @@ export function SettingsConsole() {
           onSave={async (n) => {
             const next = await save('breaker', { creators_visitor_tokens_per_day: n })
             if (next) setBreaker(next.creators_visitor_tokens_per_day ? String(next.creators_visitor_tokens_per_day) : '')
+          }} />
+        <div className="py-4 last:pb-0" data-testid="creators-retention">
+          <div className="text-sm font-medium text-zinc-200">Delete visitors’ conversations after</div>
+          <div className="mt-0.5 text-xs text-zinc-500">
+            On every public page, yours too. Creators may choose a shorter time in Studio. Only conversations go this way; visitors can delete all their data themselves from their menu.
+          </div>
+          <div role="radiogroup" aria-label="Delete visitors’ conversations after" className="mt-3 flex flex-wrap gap-1.5">
+            {RETENTION_CHOICES.map((d) => {
+              const on = d === (config.creators_retention_days || 0)
+              return (
+                <button key={d} type="button" role="radio" aria-checked={on} disabled={busy === 'retention'}
+                  onClick={() => { if (!on) void save('retention', { creators_retention_days: d }) }}
+                  className={`rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors disabled:opacity-60 ${
+                    on ? 'border-violet-500/50 bg-violet-500/15 text-violet-700 dark:text-violet-200'
+                      : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'}`}>
+                  {retentionLabel(d)}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+        <TermsRow config={config} value={terms} onChange={setTerms} busy={busy === 'terms'}
+          onSave={async (text) => {
+            const next = await save('terms', { creators_terms: text })
+            if (next) setTerms(next.creators_terms || '')
           }} />
       </Card>}
 

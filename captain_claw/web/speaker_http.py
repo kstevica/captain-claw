@@ -76,6 +76,9 @@ NO_FREE_NAME_MESSAGE = "Try again in a second"
 BAD_TABLE_MESSAGE = "Invalid table name"
 PURGE_PATH = "/api/speaker/purge"
 PURGE_VISITORS_ONLY_MESSAGE = "Only a public page's visitor is removed this way"
+# A visitor's conversations past the owner's (or the deck's) retention.
+EXPIRE_PATH = "/api/speaker/expire"
+EXPIRE_BAD_MESSAGE = "Name a time: conversations last written before it go"
 OWNER_MESSAGE_PATH = "/api/speaker/owner_message"
 # The owner's own records in an app (owner token, never X-FD-Speaker).
 OWNER_APP_ROWS = "/api/datastore/app/{name}/rows"
@@ -139,9 +142,9 @@ async def _run_member_handler(
     if server.config.web.public_run:
         return _error(PUBLIC_AGENT_MESSAGE, 403)
     if not p.speaker_id or (speaker.runtime_of(p) != "process"
-                            and request.path not in (PURGE_PATH, OWNER_MESSAGE_PATH)):
-        # (A visitor's conversations are removed, and the owner writes to
-        # them, on every runtime.)
+                            and request.path not in (PURGE_PATH, EXPIRE_PATH, OWNER_MESSAGE_PATH)):
+        # (A visitor's conversations are removed or expire, and the owner
+        # writes to them, on every runtime.)
         return _error(NOT_AVAILABLE_MESSAGE, 403)
     request["fd_speaker"] = p
     tok = speaker.bind(p)
@@ -677,14 +680,42 @@ def _json_dumps(obj: Any) -> str:
 # ── a deleted visitor ────────────────────────────────────────────────
 
 
+async def _forget_learnings(speaker_id: str, session_ids: Any = None) -> int:
+    """What the agent learned from a visitor's chats (learning_scope stamps
+    each as theirs): their insights, playbooks and topic messages — all of
+    them, or only those sessions' topic messages. Best effort; how many went."""
+    n = 0
+    if session_ids is None:
+        try:
+            from captain_claw.insights import get_insights_manager
+
+            n += await get_insights_manager().delete_member(speaker_id)
+        except Exception as exc:
+            log.warning("Couldn't remove a visitor's insights", error=type(exc).__name__)
+        try:
+            from captain_claw.session import get_session_manager
+
+            n += await get_session_manager().delete_member_playbooks(speaker_id)
+        except Exception as exc:
+            log.warning("Couldn't remove a visitor's playbooks", error=type(exc).__name__)
+    try:
+        from captain_claw.conversation_topics import get_topics_manager
+
+        n += await asyncio.to_thread(get_topics_manager().forget_speaker, speaker_id, session_ids)
+    except Exception as exc:
+        log.warning("Couldn't remove a visitor's topic messages", error=type(exc).__name__)
+    return n
+
+
 async def purge_visitor(server: Any, speaker_id: str) -> dict[str, int]:
     """Remove everything a public page's visitor has on this agent: their
     conversations (and the pointers to them), their saved/ files and their
-    tables, and any instance still held for them. Runs as the owner (no
-    principal bound). Each part is best effort; the counts say what went."""
+    tables, what the agent learned from them, and any instance still held for
+    them. Runs as the owner (no principal bound). Each part is best effort;
+    the counts say what went."""
     from captain_claw.session import get_session_manager
 
-    out = {"sessions": 0, "files": 0, "tables": 0, "rows": 0}
+    out = {"sessions": 0, "files": 0, "tables": 0, "rows": 0, "learnings": 0}
     for lane in ("A", "B", "C"):
         try:
             server._drop_speaker_agent((speaker_id, lane))
@@ -732,7 +763,104 @@ async def purge_visitor(server: Any, speaker_id: str) -> dict[str, int]:
         out["rows"] = await get_datastore_manager().purge_member_rows(speaker_id)
     except Exception as exc:
         log.warning("Couldn't remove a visitor's records", error=type(exc).__name__)
+    out["learnings"] = await _forget_learnings(speaker_id)
     return out
+
+
+def _when(value: Any) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(str(value or ""))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+async def expire_visitor(server: Any, speaker_id: str, before: datetime) -> dict[str, int]:
+    """Delete a public page's visitor's conversations last written before
+    *before* (the owner's retention, or the deck's): each such session, the
+    pointers to it, any instance held on it and its topic messages. A lane
+    that's mid-reply or open on a page now is left for the next round.
+    Their files, tables and memory stay. Runs as the owner."""
+    from captain_claw.session import get_session_manager
+
+    out = {"sessions": 0, "topics": 0}
+    sm = get_session_manager()
+    await sm._ensure_db()
+    async with sm._db.execute(
+            "SELECT id, updated_at FROM sessions WHERE (CASE WHEN json_valid(metadata) THEN "
+            "json_extract(metadata, '$.speaker_id') END) = ?", (speaker_id,)) as cur:
+        rows = await cur.fetchall()
+    old = {str(r[0]) for r in rows if (at := _when(r[1])) is not None and at < before}
+    if not old:
+        return out
+    lanes: dict[str, str] = {}  # session id -> the lane that rejoins it
+    for lane in ("A", "B", "C"):
+        sid = await sm.get_app_state(server._speaker_state_key(speaker_id, lane))
+        if sid:
+            lanes[str(sid)] = lane
+    gone: list[str] = []
+    for sid in sorted(old):
+        lane = lanes.get(sid)
+        if lane is None:  # an older session of theirs: nothing rejoins it
+            if await sm.delete_session(sid):
+                gone.append(sid)
+            continue
+        key = (speaker_id, lane)
+        async with server._speaker_locks.setdefault(key, asyncio.Lock()):
+            agent = server._speaker_agents.get(key)
+            if (agent is not None and getattr(agent, "_lane_busy", False)) or any(
+                    not ws.closed for ws in server._speaker_sockets.get(key, ())):
+                continue
+            server._drop_speaker_agent(key)
+            if await sm.delete_session(sid):
+                gone.append(sid)
+            await sm.delete_app_state(server._speaker_state_key(speaker_id, lane))
+    if not gone:
+        return out
+    list_key = server._speaker_sessions_key(speaker_id)
+    async with server._speaker_session_locks.setdefault(speaker_id, asyncio.Lock()):
+        try:
+            listed = json.loads(await sm.get_app_state(list_key) or "[]")
+        except (TypeError, ValueError):
+            listed = []
+        if isinstance(listed, list):
+            kept = [i for i in listed if i not in gone]
+            if kept != listed:
+                if kept:
+                    await sm.set_app_state(list_key, json.dumps(kept))
+                else:
+                    await sm.delete_app_state(list_key)
+    out["sessions"] = len(gone)
+    out["topics"] = await _forget_learnings(speaker_id, gone)
+    return out
+
+
+def make_expire_handler(server: Any):
+    async def expire(request: web.Request) -> web.Response:
+        """``POST /api/speaker/expire`` ``{"before"}``: Flight Deck's retention
+        — this visitor's conversations last written before then go."""
+        p = _principal(request)
+        if p is None:
+            return _error(ONLY_MEMBERS_MESSAGE, 403)
+        if not speaker.is_public_principal(p):
+            return _error(PURGE_VISITORS_ONLY_MESSAGE, 403)
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeDecodeError):
+            body = None
+        before = _when(body.get("before")) if isinstance(body, dict) else None
+        if before is None or before > datetime.now(UTC):
+            return _error(EXPIRE_BAD_MESSAGE, 400)
+        tok = speaker.bind(None)  # the owner's own clean-up, not the visitor's call
+        try:
+            out = await expire_visitor(server, p.speaker_id, before)
+        finally:
+            speaker.reset(tok)
+        if out["sessions"]:
+            log.info("Expired a public page visitor's conversations", **out)
+        return web.json_response({"ok": True, **out})
+
+    return expire
 
 
 def make_purge_handler(server: Any):
@@ -856,4 +984,5 @@ def register_speaker_routes(app: web.Application, server: Any) -> None:
     app.router.add_post(OWNER_APP_ROWS + "/update", owner_app_update_row)
     app.router.add_post(OWNER_APP_ROWS + "/delete", owner_app_delete_row)
     app.router.add_post(PURGE_PATH, make_purge_handler(server))
+    app.router.add_post(EXPIRE_PATH, make_expire_handler(server))
     app.router.add_post(OWNER_MESSAGE_PATH, make_owner_message_handler(server))

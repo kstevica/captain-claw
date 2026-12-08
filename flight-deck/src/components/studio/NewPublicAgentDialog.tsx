@@ -12,8 +12,9 @@ import { slugProblem } from '../publicAgents/address'
 import { listArchetypes } from '../../services/archetypes'
 import { spawnArchetypeProcess } from '../../services/docker'
 import { rememberAvatarImage, squareDataUrl, uploadAvatarImage } from '../../services/agentAvatars'
-import { pageUrl, setPublicAgent } from '../../services/publicAgents'
+import { needsTerms, pageUrl, setPublicAgent } from '../../services/publicAgents'
 import { getStudio, type Studio } from '../../services/studio'
+import { CreatorTermsDialog } from './CreatorTermsDialog'
 import type { Archetype } from '../../services/tierConfig'
 import { useAgentAvatarStore, type AgentAvatar } from '../../stores/agentAvatarStore'
 import { useProcessStore } from '../../stores/processStore'
@@ -92,6 +93,9 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
   const [made, setMade] = useState<Made | null>(null)
   const [result, setResult] = useState<{ path: string; ref: string; slug: string } | null>(null)
   const [qr, setQr] = useState(false)
+  // The deck's terms wait to be accepted before the page goes public (C7).
+  const [terms, setTerms] = useState(false)
+  const termsOk = useRef(false)
 
   useEffect(() => {
     let live = true
@@ -158,6 +162,10 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
   // Make the agent (once), then publish its page.
   const finish = async (publish: boolean) => {
     if (!pick || busy) return
+    if (publish && !termsOk.current && studio.publishing.terms?.needed) {
+      setTerms(true)  // read and accept them first; publishing follows
+      return
+    }
     setErr('')
     let agent = made
     try {
@@ -207,7 +215,8 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
       setResult({ path: st.public.path, ref: agent.ref, slug: agent.slug })
       setStep('done')
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      if (needsTerms(e)) setTerms(true)  // the agent is made; accepting publishes it
+      else setErr(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy('')
     }
@@ -477,6 +486,10 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
           </div>
         )}
       </Dialog>
+      {terms && (
+        <CreatorTermsDialog onClose={() => setTerms(false)}
+          onAccepted={() => { termsOk.current = true; void finish(true) }} />
+      )}
       {qr && result && (
         <QrDialog text={pageUrl(result.path)} title={`${made?.name || 'Your page'} — QR code`}
           hint="Print it or put it on a slide: a phone's camera opens the page."

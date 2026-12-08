@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Bell, Bot, Brain, Check, ChevronRight, Clock, Copy, Download, FileText, Flag, Image as ImageIcon, LogOut, Monitor, Moon, Pause, Pencil, Play,
-  Plus, RotateCw, Sun, Table2, Trash2, Video, X,
+  Plus, RotateCw, Sun, Table2, Trash2, UserX, Video, X,
 } from 'lucide-react'
 import { AccountsSection } from './accounts'
 import { AppsList, useApps } from './apps'
@@ -18,14 +18,14 @@ import { FileShareButton } from './files'
 import { setThemeChoice, themeChoice, useLook } from './look'
 import { compact, level, meters, spentLine } from './quota'
 import {
-  LANES, deleteTask, editNote, flash, forgetAllNotes, forgetDevice, forgetNote, freshToken, loadFiles, loadNotes, loadTables,
+  LANES, deleteMyData, deleteTask, editNote, flash, forgetAllNotes, forgetDevice, forgetNote, freshToken, loadFiles, loadNotes, loadTables,
   loadTasks, newChat, notifyOff, notifyOn, notifyState, pauseTask, rememberNote, renameMe, reportAgent, resumeTask, runTask, switchLane,
   useStore, type Lane,
 } from './store'
 import type { NotifyState } from './notify'
 import { SHARE } from './share'
 import { openTable, tableTitle } from './tableActions'
-import { formatBytes, resetsWhen, toMs, uploadName } from './text'
+import { formatBytes, resetsWhen, toMs, uploadName, watcher } from './text'
 import { Avatar, GhostButton, PrimaryButton, Spinner } from './ui'
 
 function ago(at: number): string {
@@ -777,20 +777,85 @@ function ReportSheet({ onClose }: { onClose: () => void }) {
   )
 }
 
+/** Delete my data (C7): what goes, on which agents, and that it can't be
+ *  undone; then the code screen. */
+function DeleteSheet({ onClose }: { onClose: () => void }) {
+  const title = useStore((s) => s.page?.title || 'this agent')
+  const others = useStore((s) => (s.me?.agents || []).filter((a) => !a.current).length)
+  const madeBy = useStore((s) => s.page?.made_by)
+  const deck = madeBy?.deck || ''
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !busy) { e.preventDefault(); onClose() } }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [busy, onClose])
+
+  const go = async () => {
+    setBusy(true); setError('')
+    try {
+      await deleteMyData()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Something went wrong.')
+      setBusy(false)
+    }
+  }
+
+  const where = others ? `${title} and the ${others === 1 ? 'other agent' : `${others} other agents`} your code opens` : title
+  return (
+    <div className="pub-fade fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-4 backdrop-blur-[2px] sm:items-center"
+      role="alertdialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-what" data-testid="delete-sheet">
+      <div className="pub-rise w-full max-w-sm rounded-[28px] bg-pub-surface p-6 shadow-2xl">
+        <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-pub-danger/15 text-pub-danger">
+          <UserX size={22} aria-hidden="true" />
+        </span>
+        <h2 id="delete-title" className="mt-4 text-lg font-semibold text-pub-ink">Delete your data?</h2>
+        <div id="delete-what" className="mt-1.5 space-y-2 text-[14px] leading-relaxed text-pub-soft">
+          <p>
+            Your conversations, files, tables, memory notes and scheduled tasks with {where} are deleted, and your code
+            stops working. {watcher(madeBy)} won’t see them anymore.
+          </p>
+          <p className="font-medium text-pub-ink">This can’t be undone.</p>
+          <p className="text-[12.5px]">
+            If you reported this agent, {deck ? `the admins of ${deck}` : 'the admins'} keep what you wrote, but not your
+            conversation.
+          </p>
+        </div>
+        {error && <p role="alert" className="mt-3 text-[13px] text-pub-warn">{error}</p>}
+        <div className="mt-5 flex flex-col gap-2">
+          <PrimaryButton busy={busy} onClick={() => void go()} data-testid="delete-confirm"
+            className="!bg-pub-danger !text-pub-danger-ink !shadow-none">
+            Delete my data
+          </PrimaryButton>
+          <GhostButton disabled={busy} onClick={onClose} autoFocus>Cancel</GhostButton>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const title = useStore((s) => s.page?.title || 'Agent')
+  const madeBy = useStore((s) => s.page?.made_by)
   const panel = useRef<HTMLDivElement | null>(null)
   const [reporting, setReporting] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  // A sheet over the menu (report, delete): read by Escape, so opening one
+  // doesn't re-run the effect below and take the focus from the sheet.
+  const sheet = useRef(false)
+  useEffect(() => { sheet.current = reporting || deleting }, [reporting, deleting])
 
   useEffect(() => {
     if (!open) return
     const prev = document.activeElement as HTMLElement | null
     panel.current?.focus()
-    // Escape closes the report form first, not the menu under it.
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !reporting) { e.preventDefault(); onClose() } }
+    // Escape closes the report or delete sheet first, not the menu under it.
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !sheet.current) { e.preventDefault(); onClose() } }
     window.addEventListener('keydown', onKey)
     return () => { window.removeEventListener('keydown', onKey); prev?.focus?.() }
-  }, [open, onClose, reporting])
+  }, [open, onClose])
 
   if (!open) return null
   return (
@@ -830,12 +895,17 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
             className="flex w-full items-center gap-2.5 rounded-2xl px-3 py-2.5 text-sm font-medium text-pub-soft hover:bg-pub-hover hover:text-pub-ink">
             <LogOut size={16} aria-hidden="true" /> Sign out on this device
           </button>
+          <button type="button" onClick={() => (PREVIEW ? flash(PREVIEW_MESSAGE) : setDeleting(true))} data-testid="delete-my-data"
+            className="flex w-full items-center gap-2.5 rounded-2xl px-3 py-2.5 text-sm font-medium text-pub-danger hover:bg-pub-danger/10">
+            <Trash2 size={16} aria-hidden="true" /> Delete my data
+          </button>
           <p className="mt-2 px-3 text-[11px] leading-relaxed text-pub-faint">
-            The agent’s owner can see your conversations.
+            {watcher(madeBy)} can see your conversations.
           </p>
         </div>
       </div>
-      {reporting && <ReportSheet onClose={() => setReporting(false)} />}
+      {reporting && <ReportSheet onClose={() => { setReporting(false); panel.current?.focus() }} />}
+      {deleting && <DeleteSheet onClose={() => { setDeleting(false); panel.current?.focus() }} />}
     </div>
   )
 }

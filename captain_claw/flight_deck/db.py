@@ -1588,6 +1588,11 @@ class FlightDeckDB:
             ("public_agents", "taken_down", "TEXT NOT NULL DEFAULT ''"),
             # A creator's page an admin put on the deck's sign-in page (C5).
             ("public_agents", "featured", "INTEGER NOT NULL DEFAULT 0"),
+            # How many days a creator keeps their visitors' conversations (0:
+            # until the deck's maximum, or for good; visitor_retention.py, C7).
+            ("creator_profiles", "retention_days", "INTEGER NOT NULL DEFAULT 0"),
+            # The visitor deleted their data: when (the copy went with it; C7).
+            ("public_reports", "visitor_deleted", "TEXT NOT NULL DEFAULT ''"),
             ("public_codes", "kind", "TEXT NOT NULL DEFAULT 'person'"),
             # The visitor added this agent themself (join_public_code_agent):
             # it counts toward the agent's door for new visitors.
@@ -5292,25 +5297,40 @@ class FlightDeckDB:
         return await self._transaction(write)
 
     async def get_creator_profile(self, user_id: str) -> dict:
-        """``{"bio", "picture"}`` (picture: JSON text) of ``user_id``'s page."""
+        """``{"bio", "picture", "retention_days"}`` (picture: JSON text) of
+        ``user_id``'s page."""
         assert self._db is not None
         rows = await self._db.execute_fetchall(
-            "SELECT bio, picture FROM creator_profiles WHERE user_id = ?", (user_id,))
-        return dict(rows[0]) if rows else {"bio": "", "picture": "{}"}
+            "SELECT bio, picture, retention_days FROM creator_profiles WHERE user_id = ?",
+            (user_id,))
+        return dict(rows[0]) if rows else {"bio": "", "picture": "{}", "retention_days": 0}
 
     async def set_creator_profile(self, user_id: str, *, bio: str | None = None,
-                                  picture: str | None = None, image: str | None = None) -> None:
-        """Change the bio, the picture (JSON text) and/or the uploaded
-        picture's bytes ("<mime>;<base64>", '' none) of ``user_id``'s page."""
+                                  picture: str | None = None, image: str | None = None,
+                                  retention_days: int | None = None) -> None:
+        """Change the bio, the picture (JSON text), the uploaded picture's
+        bytes ("<mime>;<base64>", '' none) and/or how many days visitors'
+        conversations are kept (0: no limit of their own) of ``user_id``'s page."""
         assert self._db is not None
         now = _utcnow()
         await self._db.execute(
-            "INSERT INTO creator_profiles (user_id, bio, picture, image, updated_at)"
-            " VALUES (?, COALESCE(?, ''), COALESCE(?, '{}'), COALESCE(?, ''), ?)"
+            "INSERT INTO creator_profiles (user_id, bio, picture, image, retention_days,"
+            " updated_at) VALUES (?, COALESCE(?, ''), COALESCE(?, '{}'), COALESCE(?, ''),"
+            " COALESCE(?, 0), ?)"
             " ON CONFLICT(user_id) DO UPDATE SET bio = COALESCE(?, bio),"
-            " picture = COALESCE(?, picture), image = COALESCE(?, image), updated_at = ?",
-            (user_id, bio, picture, image, now, bio, picture, image, now))
+            " picture = COALESCE(?, picture), image = COALESCE(?, image),"
+            " retention_days = COALESCE(?, retention_days), updated_at = ?",
+            (user_id, bio, picture, image, retention_days, now,
+             bio, picture, image, retention_days, now))
         await self._db.commit()
+
+    async def creator_retention_days(self) -> dict[str, int]:
+        """``{user_id: days}`` of every creator who keeps visitors'
+        conversations for a limited time of their own."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT user_id, retention_days FROM creator_profiles WHERE retention_days > 0")
+        return {str(r[0]): int(r[1]) for r in rows}
 
     async def get_creator_image(self, user_id: str) -> str:
         """The uploaded picture of ``user_id``'s page, "<mime>;<base64>", or ''."""
@@ -5695,6 +5715,24 @@ class FlightDeckDB:
             conn.execute("DELETE FROM users WHERE id = ?", (uid,))  # cascades the rest
             conn.execute("DELETE FROM daily_usage WHERE user_id = ?", (uid,))
             return uid
+
+        return await self._transaction(write)
+
+    async def forget_guest_traces(self, guest_id: str) -> dict:
+        """What the deck still keeps of a visitor who deleted their data (C7),
+        beyond what deleting their users row cascades: their reports keep the
+        reason but lose the conversation copy and say so; their usage log,
+        notifications and Line go. Returns the counts."""
+        now = _utcnow()
+
+        def write(conn) -> dict:
+            out = {"reports": conn.execute(
+                "UPDATE public_reports SET conversation = '', visitor = '', visitor_deleted = ?"
+                " WHERE guest_id = ?", (now, guest_id)).rowcount or 0}
+            for table in ("usage_logs", "notifications", "line_items", "line_cursors"):
+                out[table] = conn.execute(
+                    f"DELETE FROM {table} WHERE user_id = ?", (guest_id,)).rowcount or 0
+            return out
 
         return await self._transaction(write)
 

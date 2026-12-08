@@ -84,7 +84,7 @@ import httpx
 import pytest
 
 from captain_claw.flight_deck import agent_apps as apps
-from captain_claw.flight_deck import creators, usage_quota
+from captain_claw.flight_deck import creator_terms, creators, usage_quota
 from captain_claw.flight_deck import public_agent_routes as par
 from captain_claw.flight_deck import public_agents as pa
 from captain_claw.flight_deck import visitor_browsers as vb
@@ -105,6 +105,24 @@ from test_flight_deck.test_public_agents import (  # noqa: F401
 from test_flight_deck.test_public_owner import _store
 
 SLEEPY = "sleepy"
+
+
+@pytest.fixture(autouse=True)
+def _terms_accepted(request, monkeypatch):
+    """Tests from before C7 publish as a creator who accepted the deck's
+    terms; C7's own tests ask for ``terms_gate`` and meet the real one."""
+    if "terms_gate" in request.fixturenames:
+        return
+
+    async def _accepted(db, user, terms=None) -> int:
+        return 0
+
+    monkeypatch.setattr(creator_terms, "needed", _accepted)
+
+
+@pytest.fixture
+def terms_gate():
+    """The deck's terms for creators, as they bind (C7)."""
 
 
 @pytest.fixture(autouse=True)
@@ -218,7 +236,8 @@ class TestPublishing:
             st = await _owner_state(c)
             assert st["public"] is None
             assert st["publishing"] == {"may": False, "admin": False, "trusted": False,
-                                        "cap": 1, "live": 0, "suspended": None, "handle": ""}
+                                        "cap": 1, "live": 0, "suspended": None, "handle": "",
+                                        "terms": {"version": 1, "accepted": None, "needed": False}}
             r = await c.get("/fd/shared-agents", headers=_hdr(OWNER))
             assert r.json()["may_publish"] is False
             r = await c.get("/fd/shared-agents", headers=_hdr(ADMIN))
@@ -2194,3 +2213,397 @@ class TestCreatorPages:
             real_now = cp._now
             monkeypatch.setattr(cp, "_now", lambda: real_now() + cp.HOLD + timedelta(minutes=1))
             assert (await _profile(c, OTHER, handle="olga")).status_code == 200
+
+
+# ── Terms, visitors' data (C7) ───────────────────────────────────────────
+
+
+from datetime import UTC, datetime, timedelta  # noqa: E402
+
+from captain_claw.flight_deck import shared_workspace as sw  # noqa: E402
+from captain_claw.flight_deck import visitor_retention as vr  # noqa: E402
+from test_flight_deck import test_public_agents as tpa  # noqa: E402
+
+NEW_TERMS = "Our terms\n\n1. Be kind to visitors.\n\n\n\n2. Nothing harmful."
+DELETED_TOLD = "A visitor deleted their data on “Ask Ana”"
+
+
+async def _terms(c: httpx.AsyncClient, by: str = OWNER) -> dict:
+    r = await c.get("/fd/studio/terms", headers=_hdr(by))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def _accept(c: httpx.AsyncClient, version: int, by: str = OWNER) -> httpx.Response:
+    return await c.post("/fd/studio/terms", json={"version": version}, headers=_hdr(by))
+
+
+class TestTermsUnit:
+    async def test_versions(self, pdeck):
+        from captain_claw.flight_deck import creator_terms as ct
+
+        db = pdeck.db
+        now = await ct.current(db)
+        assert (now["version"], now["custom"], now["at"]) == (1, False, "")
+        assert now["text"].startswith("Terms for creators")
+        assert await ct.save(db, ct.DEFAULT_TEXT, "admin-1") is None   # the same text: no new version
+        assert await ct.save(db, NEW_TERMS, "admin-1") == (1, 2)
+        assert await ct.save(db, NEW_TERMS + "\n\n", "admin-1") is None
+        now = await ct.current(db)
+        assert now["text"] == "Our terms\n\n1. Be kind to visitors.\n\n2. Nothing harmful."
+        assert now["custom"] and now["version"] == 2 and now["at"]
+        assert await ct.save(db, "   ", "admin-1") == (2, 3)          # back to the default: a new version
+        assert not (await ct.current(db))["custom"]
+        with pytest.raises(ValueError):
+            ct.clean_text("x" * (ct.TEXT_MAX + 1))
+        with pytest.raises(ValueError):
+            ct.clean_text(["terms"])
+
+    async def test_who_accepts(self, pdeck, terms_gate):
+        from captain_claw.flight_deck import creator_terms as ct
+
+        db = pdeck.db
+        admin = await db.get_user_by_id(ADMIN)
+        guest = {"id": "g", "role": "user", "metadata": json.dumps({"public": {"ref": REF}})}
+        assert not ct.bound(admin) and not ct.bound(guest) and not ct.bound(None)
+        assert await ct.needed(db, admin) == 0 and await ct.needed(db, guest) == 0
+        owner = await db.get_user_by_id(OWNER)
+        assert await ct.needed(db, owner) == 1
+        with pytest.raises(ValueError, match="changed"):
+            await ct.accept(db, owner, 2)                               # not the current version
+        stored = await ct.accept(db, owner, 1)
+        assert stored["version"] == 1 and stored["at"]
+        assert await ct.needed(db, await db.get_user_by_id(OWNER)) == 0
+        await ct.save(db, NEW_TERMS, ADMIN)
+        assert await ct.needed(db, await db.get_user_by_id(OWNER)) == 2
+
+
+class TestTerms:
+    async def test_accepted_before_the_first_page_and_again_after_a_change(self, pdeck, terms_gate):
+        db = pdeck.db
+        async with _client() as c:
+            await _mode(c, "all")
+            r = await _owner_publish(c)
+            assert r.status_code == 403, r.text
+            assert r.json()["detail"] == {"code": "terms", "message": creator_terms.TERMS_DETAIL, "version": 1}
+            assert (await db.get_public_agent(SLEEPY_REF)) is None
+            assert (await _owner_state(c))["publishing"]["terms"] == {"version": 1, "accepted": None, "needed": True}
+            shown = await _terms(c)
+            assert shown["needed"] and shown["accepted"] is None and shown["version"] == 1
+            assert shown["text"].startswith("Terms for creators")
+
+            r = await _accept(c, 1)
+            assert r.status_code == 200, r.text
+            assert r.json()["needed"] is False and r.json()["accepted"]["version"] == 1
+            assert (await _owner_publish(c)).status_code == 200
+
+            # An admin changes them: a new version; the live page stays up.
+            r = await c.put("/fd/admin/config", json={"creators_terms": NEW_TERMS}, headers=_hdr(ADMIN))
+            assert r.status_code == 200, r.text
+            cfg = r.json()
+            assert (cfg["creators_terms_version"], cfg["creators_terms_custom"]) == (2, True)
+            assert cfg["creators_terms"].startswith("Our terms")
+            stored = json.loads(await db.get_system_setting("fd:system-config"))
+            assert not any(k.startswith("creators_terms") for k in stored)     # kept apart from the config
+            assert (await db.get_public_agent(SLEEPY_REF))["enabled"]
+            # The next publish waits for them.
+            await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "on": False}, headers=_hdr(OWNER))
+            r = await _owner_publish(c)
+            assert r.status_code == 403 and r.json()["detail"]["version"] == 2
+            # Accepting the version they read before is refused, with the new one to read.
+            r = await _accept(c, 1)
+            assert r.status_code == 409
+            assert r.json()["detail"]["code"] == "terms_changed" and r.json()["detail"]["version"] == 2
+            assert (await _accept(c, 2)).status_code == 200
+            assert (await _owner_publish(c)).status_code == 200
+
+            # The Creators page shows the version they accepted.
+            page = (await _creators(c)).json()
+            (row,) = [x for x in page["creators"] if x["id"] == OWNER]
+            assert page["terms_version"] == 2
+            assert row["terms"]["current"] is True and row["terms"]["accepted"]["version"] == 2
+
+            # The audit log: who accepted which version; the deck's change as versions, not text.
+            entries = await _log(c)
+            acts = _acts(entries)
+            assert acts.count("terms_accepted") == 2 and acts.count("terms") == 1
+            (change,) = [e for e in entries if e["action"] == "terms"]
+            assert change["kind"] == "deck" and change["changes"] == {"version": [1, 2]}
+            assert "Be kind" not in json.dumps(entries)
+            accepted = [e for e in entries if e["action"] == "terms_accepted"]
+            assert accepted[0]["changes"] == {"version": [1, 2]} and accepted[0]["kind"] == "creators"
+
+    async def test_admins_publish_without_them(self, pdeck, terms_gate):
+        async with _client() as c:
+            await _publish(c)                                           # an admin's own page
+            r = await _accept(c, 1, by=ADMIN)
+            assert r.status_code == 400 and r.json()["detail"] == par.TERMS_ADMIN_DETAIL
+            assert (await _terms(c, ADMIN))["needed"] is False
+
+    async def test_blank_terms_are_the_default_again(self, pdeck, terms_gate):
+        async with _client() as c:
+            await c.put("/fd/admin/config", json={"creators_terms": NEW_TERMS}, headers=_hdr(ADMIN))
+            cfg = (await c.put("/fd/admin/config", json={"creators_terms": ""}, headers=_hdr(ADMIN))).json()
+            assert (cfg["creators_terms_version"], cfg["creators_terms_custom"]) == (3, False)
+            assert cfg["creators_terms"].startswith("Terms for creators")
+            r = await c.put("/fd/admin/config", json={"creators_terms": "x" * 20_001}, headers=_hdr(ADMIN))
+            assert r.status_code == 400
+
+
+def _seen_bodies(monkeypatch) -> list:
+    """Every call Flight Deck makes to an agent: ``(slug, guest, path, body)``."""
+    calls: list = []
+
+    async def call_agent(db, user, rec, method, path, *, json_body=None, timeout=0, **kw):
+        calls.append((rec.slug, str(user["id"]), path, json_body))
+        return SimpleNamespace(json=lambda: {"ok": True, "sessions": 1, "topics": 0})
+
+    monkeypatch.setattr(sw, "call_agent", call_agent)
+    return calls
+
+
+async def _guest_rows(db, gid: str) -> dict[str, int]:
+    """How many rows the deck keeps for one guest, table by table."""
+    out = {}
+    for table, col in (("users", "id"), ("public_codes", "user_id"), ("public_visitor_notes", "guest_id"),
+                       ("user_settings", "user_id"), ("daily_usage", "user_id"), ("usage_logs", "user_id"),
+                       ("notifications", "user_id"), ("line_items", "user_id"), ("line_cursors", "user_id")):
+        rows = await db._db.execute_fetchall(f"SELECT COUNT(*) FROM {table} WHERE {col} = ?", (gid,))
+        out[table] = int(rows[0][0])
+    return out
+
+
+class TestDeleteMyData:
+    async def test_nothing_of_theirs_is_left(self, pdeck, monkeypatch):
+        """Their conversations, files, tables, memory notes and scheduled tasks
+        on every agent their code opens, their code and what the deck kept of
+        them; their report keeps only the reason."""
+        from captain_claw.flight_deck import public_schedules
+
+        db = pdeck.db
+        seen: list = []
+        tpa.TestDeletedCodePurge._fake_agent(monkeypatch, seen)
+        schedules: list = []
+        monkeypatch.setattr(public_schedules, "delete_all", lambda gid: schedules.append(gid))
+        async with _client() as c:
+            await tpa._publish_both(c)
+            mine, other = await _codes(c, 2, also=[SLEEPY_REF])
+            r = await _redeem(c, mine["code"], remember=True)           # a token, and this page's cookie
+            token = r.json()["token"]
+            gid = await _guest_id(db, mine["id"])
+            other_gid = await _guest_id(db, other["id"])
+            assert (await c.put(f"/fd/public/a/{SLUG}/me", json={"name": "Mira"}, headers=_bearer(token))).status_code == 200
+            r = await c.post(f"/fd/public/a/{SLUG}/memory", json={"text": "I keep a monthly budget"},
+                             headers=_bearer(token))
+            assert r.status_code == 200, r.text
+            report = await db.add_public_report(agent_ref=REF, owner_id=ADMIN, guest_id=gid, code_id=mine["id"],
+                                                visitor="Mira", slug=SLUG, title="Ask Ana",
+                                                reason="It asked for my card number.",
+                                                conversation=json.dumps({"id": "s-1", "items": []}))
+            now = datetime.now(UTC).isoformat()
+            for sql, args in (
+                ("INSERT INTO user_settings (user_id, key, value, updated_at) VALUES (?, 'fd:visitor-push', '[]', ?)", (gid, now)),
+                ("INSERT INTO daily_usage (user_id, day, messages, tokens, updated_at) VALUES (?, '2026-12-08', 3, 900, ?)", (gid, now)),
+                ("INSERT INTO usage_logs (user_id, event_type, detail, created_at) VALUES (?, 'chat', '{}', ?)", (gid, now)),
+                ("INSERT INTO notifications (id, user_id, title, created_at) VALUES ('n-1', ?, 'Done', ?)", (gid, now)),
+                ("INSERT INTO line_items (id, user_id, title, created_at) VALUES ('l-1', ?, 'Done', ?)", (gid, now)),
+                ("INSERT INTO line_cursors (user_id, agent_slug, updated_at) VALUES (?, 'helper', ?)", (gid, now)),
+            ):
+                await db._db.execute(sql, args)
+            await db._db.commit()
+            kept_before = await _guest_rows(db, other_gid)
+
+            r = await c.delete(f"/fd/public/a/{SLUG}/me", headers=_bearer(token))
+            assert r.status_code == 200, r.text
+            assert r.json() == {"ok": True}
+            assert 'fd_pub=""' in r.headers.get("set-cookie", "") or "Max-Age=0" in r.headers.get("set-cookie", "")
+
+            # Signed out: neither the token nor the cookie opens anything now.
+            assert (await c.get(f"/fd/public/a/{SLUG}/me", headers=_bearer(token))).status_code in (401, 403)
+            assert (await c.post(f"/fd/public/a/{SLUG}/refresh")).status_code == 401
+
+            # On the deck: nothing of theirs is left; the other visitor keeps everything.
+            assert await _guest_rows(db, gid) == dict.fromkeys(kept_before, 0)
+            assert await _guest_rows(db, other_gid) == kept_before
+            assert await db.get_public_code(mine["id"]) is None
+            rows = await db._db.execute_fetchall("SELECT COUNT(*) FROM public_guest_sessions")
+            assert rows[0][0] == 0
+            assert schedules == [gid]                                   # their scheduled tasks
+            # Their report keeps the reason, without their name or their conversation.
+            kept = await db.get_public_report(report["id"])
+            assert kept["reason"] == "It asked for my card number."
+            assert (kept["conversation"], kept["visitor"]) == ("", "") and kept["visitor_deleted"]
+            (rep,) = (await c.get("/fd/public-agents/all", headers=_hdr(ADMIN))).json()["reports"]
+            assert rep["visitor_deleted"] and rep["conversation"] is False
+
+        # Every agent the code opens: the running one now, the sleeping one when it wakes;
+        # never with the name they typed.
+        ((method, port, path, claims),) = seen
+        assert (method, port, path, claims["sub"]) == ("POST", 24987, "/api/speaker/purge", gid)
+        assert claims["name"] != "Mira"
+        pending = json.loads(await db.get_system_setting(pa.PURGE_PENDING_KEY))
+        assert [(p["ref"], p["guest"], p["name"]) for p in pending] == [(SLEEPY_REF, gid, "")]
+        pdeck.running.add("sleepy")
+        assert await pa.retry_purges(db) == 0
+        assert (seen[-1][1], seen[-1][2], seen[-1][3]["sub"]) == (24901, "/api/speaker/purge", gid)
+
+        # The owner is told, by the code's label (theirs), never the visitor's name.
+        (told,) = _told(await db.list_line_items(ADMIN), DELETED_TOLD)
+        assert "A visitor deleted their data" in told["body"] and "1 more of your agents" in told["body"]
+        assert "Mira" not in json.dumps(await db.list_line_items(ADMIN))
+
+    async def test_with_the_cookie_only_and_on_a_paused_page(self, pdeck, monkeypatch):
+        db = pdeck.db
+        tpa.TestDeletedCodePurge._fake_agent(monkeypatch, [])
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            assert (await _redeem(c, code["code"], remember=True)).status_code == 200
+            gid = await _guest_id(db, code["id"])
+            await db.update_public_agent(REF, ADMIN, paused=1)          # the page takes a break
+            r = await c.delete(f"/fd/public/a/{SLUG}/me")               # no token: this page's cookie
+            assert r.status_code == 200, r.text
+            assert await db.get_user_by_id(gid) is None
+
+    async def test_a_revoked_code_still_deletes_its_data(self, pdeck, monkeypatch):
+        db = pdeck.db
+        tpa.TestDeletedCodePurge._fake_agent(monkeypatch, [])
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            token = (await _redeem(c, code["code"], remember=False)).json()["token"]
+            gid = await _guest_id(db, code["id"])
+            await c.patch(f"/fd/public-agents/codes/{code['id']}", json={"active": False}, headers=_hdr(ADMIN))
+            r = await c.delete(f"/fd/public/a/{SLUG}/me", headers=_bearer(token))
+            assert r.status_code == 200, r.text
+            assert await db.get_user_by_id(gid) is None
+
+    async def test_only_their_own_on_this_page(self, pdeck, monkeypatch):
+        db = pdeck.db
+        seen: list = []
+        tpa.TestDeletedCodePurge._fake_agent(monkeypatch, seen)
+        async with _client() as c:
+            await tpa._publish_both(c)
+            (code,) = await _codes(c)                                   # helper only
+            token = (await _redeem(c, code["code"], remember=False)).json()["token"]
+            gid = await _guest_id(db, code["id"])
+            c.cookies.clear()                                           # only the token names them now
+            # Signed out, or the token of another page: nothing goes.
+            assert (await c.delete(f"/fd/public/a/{SLUG}/me")).status_code == 401
+            r = await c.delete(f"/fd/public/a/{tpa.SLEEPY_SLUG}/me", headers=_bearer(token))
+            assert r.status_code == 401
+            assert (await c.delete(f"/fd/public/a/{SLUG}/me", headers=_bearer("not-a-token"))).status_code == 401
+            # A code someone else gave out never deletes on this owner's page.
+            await db._db.execute("UPDATE public_codes SET owner_id = ? WHERE id = ?", (OTHER, code["id"]))
+            await db._db.commit()
+            assert (await c.delete(f"/fd/public/a/{SLUG}/me", headers=_bearer(token))).status_code == 401
+            assert await db.get_user_by_id(gid) is not None and seen == []
+
+
+class TestRetentionUnit:
+    def test_choices_and_what_holds(self):
+        assert [vr.clean_days(d) for d in vr.CHOICES] == [0, 30, 90, 365]
+        for bad in (45, -1, "30", True, None, 30.0):
+            with pytest.raises(ValueError):
+                vr.clean_days(bad)
+        assert vr.effective(0, 0) == 0
+        assert vr.effective(30, 0) == 30 and vr.effective(0, 90) == 90
+        assert vr.effective(365, 90) == 90 and vr.effective(30, 90) == 30
+
+    def test_stale_guests_reads_only_old_conversations(self, pdeck):
+        home = pdeck.data / "helper" / "data" / "home-config-parent" / ".captain-claw"
+        conn = _sessions_db(home / "sessions.db")
+        now = datetime.now(UTC)
+        _add(conn, "s-1", [], {"speaker_id": "g-old"}, updated=(now - timedelta(days=40)).isoformat())
+        _add(conn, "s-2", [], {"speaker_id": "g-new"}, updated=(now - timedelta(days=2)).isoformat())
+        _add(conn, "s-3", [], {"speaker_id": "g-both"}, updated=(now - timedelta(days=2)).isoformat())
+        _add(conn, "s-4", [], {"speaker_id": "g-both"}, updated="2020-01-01T00:00:00")  # no zone: UTC
+        _add(conn, "s-5", [], {"speaker_id": "g-other"}, updated="2020-01-01T00:00:00+00:00")
+        conn.close()
+        before = now - timedelta(days=30)
+        assert vr.stale_guests("helper", ["g-old", "g-new", "g-both"], before) == ["g-both", "g-old"]
+        assert vr.stale_guests("helper", [], before) == []
+        assert vr.stale_guests("no-such-agent", ["g-old"], before) is None
+
+
+class TestRetention:
+    async def test_studio_choice_within_the_deck_maximum(self, pdeck):
+        async with _client() as c:
+            await _mode(c, "all")
+            view = (await c.get("/fd/studio/profile", headers=_hdr(OWNER))).json()["retention"]
+            assert view == {"days": 0, "deck_max": 0, "effective": 0, "choices": [0, 30, 90, 365]}
+            r = await _profile(c, retention_days=90)
+            assert r.status_code == 200, r.text
+            assert r.json()["retention"]["days"] == 90 and r.json()["handle"] == ""
+            assert (await _profile(c, retention_days=45)).status_code == 400
+
+            # The deck's maximum: shorter wins; longer can't be picked.
+            r = await c.put("/fd/admin/config", json={"creators_retention_days": 30}, headers=_hdr(ADMIN))
+            assert r.status_code == 200 and r.json()["creators_retention_days"] == 30
+            assert (await c.put("/fd/admin/config", json={"creators_retention_days": 45},
+                                headers=_hdr(ADMIN))).status_code == 400
+            view = (await c.get("/fd/studio/profile", headers=_hdr(OWNER))).json()["retention"]
+            assert view == {"days": 90, "deck_max": 30, "effective": 30, "choices": [0, 30]}
+            r = await _profile(c, retention_days=90)
+            assert r.status_code == 400 and r.json()["detail"] == par.RETENTION_DECK_DETAIL.format(n=30)
+
+            # Suspended, they still choose how long their visitors' data is kept.
+            await _suspend(c, True, "Spam")
+            assert (await _profile(c, retention_days=30)).status_code == 200
+            assert (await _profile(c, bio="Back soon")).status_code == 403
+
+            entries = await _log(c)
+            changes = [e["changes"] for e in entries if e["action"] == "retention"]
+            assert changes == [{"retention_days": [90, 30]}, {"retention_days": [None, 90]}]
+            deck = [e["changes"] for e in entries if e["action"] == "deck_settings"]
+            assert {"creators_retention_days": [0, 30]} in deck
+
+    async def test_a_round_asks_only_about_old_conversations(self, pdeck, monkeypatch):
+        db = pdeck.db
+        calls = _seen_bodies(monkeypatch)
+        async with _client() as c:
+            await _publish(c)
+            old, new = await _codes(c, 2)
+        old_g, new_g = await _guest_id(db, old["id"]), await _guest_id(db, new["id"])
+        home = pdeck.data / "helper" / "data" / "home-config-parent" / ".captain-claw"
+        conn = _sessions_db(home / "sessions.db")
+        now = datetime.now(UTC)
+        _add(conn, "s-1", [], {"speaker_id": old_g}, updated=(now - timedelta(days=45)).isoformat())
+        _add(conn, "s-2", [], {"speaker_id": new_g}, updated=(now - timedelta(days=3)).isoformat())
+        _add(conn, "s-3", [], {"speaker_id": "not-a-visitor-here"}, updated="2020-01-01T00:00:00+00:00")
+        conn.close()
+
+        assert await vr.run_once(db, now=now) == {"pages": 0, "visitors": 0, "sessions": 0}  # no limit yet
+        assert calls == []
+        cfg = json.loads(await db.get_system_setting("fd:system-config") or "{}")
+        await db.set_system_setting("fd:system-config", json.dumps({**cfg, "creators_retention_days": 30}))
+        assert await vr.run_once(db, now=now) == {"pages": 1, "visitors": 1, "sessions": 1}
+        ((slug, uid, path, body),) = calls
+        assert (slug, uid, path) == ("helper", old_g, vr.EXPIRE_PATH)
+        assert body == {"before": (now - timedelta(days=30)).isoformat()}
+
+        # A creator's shorter choice holds on their pages; a stopped agent waits.
+        await db.set_creator_profile(ADMIN, retention_days=0)
+        pdeck.running.discard("helper")
+        calls.clear()
+        assert (await vr.run_once(db, now=now))["visitors"] == 0 and calls == []
+        pdeck.running.add("helper")
+        cfg = json.loads(await db.get_system_setting("fd:system-config"))
+        await db.set_system_setting("fd:system-config", json.dumps({**cfg, "creators_retention_days": 0}))
+        await db.set_creator_profile(ADMIN, retention_days=30)
+        assert (await vr.run_once(db, now=now + timedelta(days=10)))["visitors"] == 1
+        assert (await vr.run_once(db, now=now + timedelta(days=30)))["visitors"] == 2
+
+    async def test_a_round_every_few_hours(self, pdeck, monkeypatch):
+        db = pdeck.db
+        ran: list = []
+
+        async def run_once(db_, now=None):
+            ran.append(1)
+            return {"pages": 0, "visitors": 0, "sessions": 0}
+
+        monkeypatch.setattr(vr, "run_once", run_once)
+        assert await vr.maybe_run(db) is not None and await vr.maybe_run(db) is None
+        assert len(ran) == 1
+        await db.set_system_setting(vr.LAST_RUN, str(datetime.now(UTC).timestamp() - vr.EVERY.total_seconds() - 1))
+        assert await vr.maybe_run(db) is not None and len(ran) == 2

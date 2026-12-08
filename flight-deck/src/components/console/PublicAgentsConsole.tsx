@@ -318,8 +318,9 @@ function ReportsCard({ reports, onRead }: { reports: PublicReport[]; onRead: (id
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-zinc-500">
                   <span className="font-mono">/a/{r.slug}</span>
                   <span title={r.owner.email}>· {reportOwner(r)}</span>
-                  <span>· from {r.visitor}, {whenAgo(r.created_at)}</span>
+                  <span>· from {r.visitor || 'a visitor'}, {whenAgo(r.created_at)}</span>
                   {r.conversation && <span className="text-sky-700 dark:text-sky-300">· conversation included</span>}
+                  {r.visitor_deleted && <span data-testid="report-visitor-deleted">· the visitor deleted their data</span>}
                 </div>
                 <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-xs text-zinc-400">“{r.reason}”</p>
               </div>
@@ -398,9 +399,14 @@ function ReportDialog({ id, tick, pages, covered, onClose, onTakeDown, onSuspend
             {state && <Pill tone={state.tone}>{state.label}</Pill>}
             <span className="font-mono">/a/{r.slug}</span>
             <span title={r.owner.email}>· {reportOwner(r)}{r.owner.admin ? ' (admin)' : r.owner.suspended ? ' · suspended creator' : ''}</span>
-            <span>· from {r.visitor}, {whenAgo(r.created_at)}</span>
+            <span>· from {r.visitor || 'a visitor'}, {whenAgo(r.created_at)}</span>
             {!open && <span>· closed {whenAgo(r.closed_at)}</span>}
           </div>
+          {r.visitor_deleted && (
+            <p className="rounded-xl border border-zinc-800 bg-zinc-900/60 px-4 py-2.5 text-xs leading-relaxed text-zinc-400" data-testid="report-deleted-note">
+              The visitor deleted their data {whenAgo(r.visitor_deleted)}: their name and any copy of their conversation went with it. What they wrote stays.
+            </p>
+          )}
           <div className="rounded-xl border border-red-500/25 bg-red-500/5 px-4 py-3">
             <p className="mb-1 text-xs font-medium text-red-700 dark:text-red-300">What they wrote</p>
             <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-zinc-200">{r.reason}</p>
@@ -417,7 +423,8 @@ function ReportDialog({ id, tick, pages, covered, onClose, onTakeDown, onSuspend
             </div>
           ) : (
             <p className="text-xs text-zinc-500">
-              {r.conversation ? 'Their conversation couldn’t be read.' : open ? 'They didn’t include their conversation.' : 'Closed: any conversation copy was deleted.'}
+              {r.visitor_deleted ? 'No conversation: the visitor deleted their data.'
+                : r.conversation ? 'Their conversation couldn’t be read.' : open ? 'They didn’t include their conversation.' : 'Closed: any conversation copy was deleted.'}
             </p>
           )}
         </div>

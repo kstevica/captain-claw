@@ -2777,6 +2777,24 @@ class SessionManager:
         await self._db.commit()
         return affected > 0
 
+    async def delete_member_playbooks(self, creator: str) -> int:
+        """Delete every playbook shared-agent member *creator* made (a public
+        page's visitor who is gone); the owner's own and other members' stay.
+        Returns how many went."""
+        from captain_claw import learning_scope
+
+        uid = str(creator or "")
+        if not learning_scope.is_member_creator(uid) or self._playbooks_read_only():
+            return 0
+        await self._ensure_db()
+        try:
+            async with self._db.execute("DELETE FROM playbooks WHERE creator = ?", (uid,)) as cursor:
+                affected = cursor.rowcount
+        except aiosqlite.OperationalError:
+            return 0  # a table from before creators were recorded: none is a member's
+        await self._db.commit()
+        return max(0, affected or 0)
+
     async def increment_playbook_usage(self, playbook_id: str) -> bool:
         if self._playbooks_read_only():
             return False  # the template's counts stay as shipped
