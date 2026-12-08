@@ -74,7 +74,14 @@ export interface JoinableAgent {
   picture?: AgentPicture | null
 }
 
-export interface Me { name: string; quota: Quota | null; agents?: AgentChoice[]; more?: JoinableAgent[] }
+export interface Me {
+  name: string
+  quota: Quota | null
+  agents?: AgentChoice[]
+  more?: JoinableAgent[]
+  /** Their own access code, for the menu; "" when Flight Deck can't read it back. */
+  code?: string
+}
 
 /** One thing the visitor's agents keep in mind about them (visitor memory):
  *  every agent their code opens reads the same notes. */

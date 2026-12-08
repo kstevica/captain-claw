@@ -1484,6 +1484,66 @@ class TestNewVisitors:
 # ── The deck's sign-in page ───────────────────────────────────────────────
 
 
+class TestTheirOwnCode:
+    """The page's menu shows the visitor their own code, to keep."""
+
+    async def test_every_sign_in_and_me_carry_it(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            mine, other = await _codes(c, count=2)
+            # Typed loosely: the canonical code comes back.
+            r = await _redeem(c, " " + mine["code"].lower().replace("-", " ") + " ")
+            assert r.status_code == 200, r.text
+            assert r.json()["me"]["code"] == mine["code"]
+            token = r.json()["token"]
+            r = await c.get(f"/fd/public/a/{SLUG}/me", headers=_bearer(token))
+            assert r.json()["code"] == mine["code"]
+            r = await c.put(f"/fd/public/a/{SLUG}/me", json={"name": "Ana"}, headers=_bearer(token))
+            assert r.json()["code"] == mine["code"]
+            r = await c.post(f"/fd/public/a/{SLUG}/refresh")
+            assert r.status_code == 200 and r.json()["me"]["code"] == mine["code"]
+            # Only ever their own.
+            theirs = await _guest_token(c, other["code"])
+            r = await c.get(f"/fd/public/a/{SLUG}/me", headers=_bearer(theirs))
+            assert r.json()["code"] == other["code"]
+
+    async def test_a_new_visitors_code(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            await _door(c)
+            r = await _start(c)
+            assert r.status_code == 200, r.text
+            assert r.json()["me"]["code"] == r.json()["code"]
+            r = await c.get(f"/fd/public/a/{SLUG}/me", headers=_bearer(r.json()["token"]))
+            assert CODE_RE.fullmatch(r.json()["code"])
+
+    async def test_unsealed_only_the_sign_in_that_saw_it(self, pdeck):
+        """A deck that couldn't seal the code: the redeem that typed it says
+        it; a later /me or refresh can't."""
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            await pdeck.db._db.execute("UPDATE public_codes SET code_enc = ''")
+            await pdeck.db._db.commit()
+            r = await _redeem(c, code["code"].lower())
+            assert r.json()["me"]["code"] == code["code"]
+            r = await c.get(f"/fd/public/a/{SLUG}/me", headers=_bearer(r.json()["token"]))
+            assert r.status_code == 200 and r.json()["code"] == ""
+            r = await c.post(f"/fd/public/a/{SLUG}/refresh")
+            assert r.json()["me"]["code"] == ""
+
+    async def test_unsealed_new_visitor(self, pdeck, monkeypatch):
+        monkeypatch.setattr(fd_crypto, "available", lambda: False)
+        async with _client() as c:
+            await _publish(c)
+            await _door(c)
+            r = await _start(c)
+            assert r.status_code == 200, r.text
+            assert r.json()["me"]["code"] == r.json()["code"] != ""
+            r = await c.get(f"/fd/public/a/{SLUG}/me", headers=_bearer(r.json()["token"]))
+            assert r.json()["code"] == ""
+
+
 class TestSignInList:
     async def _listed(self, c: httpx.AsyncClient) -> list[dict]:
         r = await c.get("/fd/public/agents")

@@ -221,10 +221,16 @@ function writeLocal(what: string, value: unknown): void {
   try { localStorage.setItem(storageKey(what), JSON.stringify(value)) } catch { /* private mode */ }
 }
 
+/** *me*, keeping the code the page already knows when Flight Deck sends none
+ *  (a deck that can't read codes back: only the sign-in that saw it has it). */
+function keepCode(me: Me): Me {
+  return me.code ? me : { ...me, code: get().me?.code || '' }
+}
+
 function adoptSession(s: Session): void {
   token = s.token
   tokenExpAt = Date.now() + Math.max(60, s.expires_in) * 1000
-  set({ me: s.me, quota: s.me.quota })
+  set({ me: keepCode(s.me), quota: s.me.quota })
   scheduleRenew()
   if (!api.PREVIEW) noteVisit(api.SLUG)
 }
@@ -448,7 +454,7 @@ function welcome(ms: number): void {
 }
 
 export async function saveName(name: string): Promise<void> {
-  const me = await api.setName(token, name)
+  const me = keepCode(await api.setName(token, name))
   set({ me, quota: me.quota ?? get().quota, newCode: '' })
   if (otherAgents(me).length) set({ phase: 'pick' })
   else welcome(1300)
@@ -477,7 +483,7 @@ export async function chooseAgent(slug: string): Promise<void> {
 }
 
 export async function renameMe(name: string): Promise<void> {
-  const me = await api.setName(token, name)
+  const me = keepCode(await api.setName(token, name))
   set({ me, quota: me.quota ?? get().quota })
   flash('Saved. New conversations use your new name.')
 }

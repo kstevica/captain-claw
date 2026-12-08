@@ -5,7 +5,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Bell, Bot, Brain, Check, ChevronRight, Clock, Copy, Download, FileText, Flag, Image as ImageIcon, LogOut, Monitor, Moon, Pause, Pencil, Play,
+  Bell, Bot, Brain, Check, ChevronRight, Clock, Copy, Download, FileText, Flag, Image as ImageIcon, KeyRound, LogOut, Monitor, Moon, Pause, Pencil, Play,
   Plus, RotateCw, Sun, Table2, Trash2, UserX, Video, X,
 } from 'lucide-react'
 import { AccountsSection } from './accounts'
@@ -401,8 +401,36 @@ function Apps({ onOpen }: { onOpen: () => void }) {
   )
 }
 
+/** The visitor's own code under their name, to keep: it brings them back on
+ *  another device, or after they sign out. */
+function MyCode({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false)
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(code)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1600)
+    } catch {
+      flash(code)
+    }
+  }
+  return (
+    <div className="flex items-center gap-1.5" title="Your access code: keep it to come back on another device, or after you sign out">
+      <KeyRound size={12} className="shrink-0 text-pub-accent-text" aria-hidden="true" />
+      <span className="sr-only">Your access code</span>
+      <code className="select-all truncate font-mono text-[13px] font-semibold tracking-[0.08em] text-pub-ink" data-testid="my-code">{code}</code>
+      <button type="button" onClick={() => void copy()} aria-label="Copy your access code" title="Copy"
+        className="pub-icon-btn h-7 w-7 shrink-0 text-pub-faint hover:bg-pub-hover hover:text-pub-ink">
+        {copied ? <Check size={13} /> : <Copy size={13} />}
+      </button>
+      <span className="sr-only" aria-live="polite">{copied ? 'Copied' : ''}</span>
+    </div>
+  )
+}
+
 function You() {
   const name = useStore((s) => s.me?.name || '')
+  const code = useStore((s) => s.me?.code || '')
   const [editing, setEditing] = useState(false)
   const [value, setValue] = useState(name)
   const [busy, setBusy] = useState(false)
@@ -437,7 +465,7 @@ function You() {
         <>
           <div className="min-w-0 flex-1">
             <div className="truncate text-[15px] font-semibold text-pub-ink">{name}</div>
-            <div className="text-xs text-pub-faint">Signed in with an access code</div>
+            {code ? <MyCode code={code} /> : <div className="text-xs text-pub-faint">Signed in with an access code</div>}
           </div>
           <button type="button" onClick={() => { setValue(name); setEditing(true) }}
             className="pub-icon-btn h-9 w-9 text-pub-faint hover:bg-pub-hover hover:text-pub-ink" aria-label="Change your name" title="Change your name">
