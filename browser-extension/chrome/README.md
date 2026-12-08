@@ -8,19 +8,25 @@ carry on in Flight Deck.
 
 Works in Chrome, Edge, Brave and Arc (Chromium 116+).
 
-This is version **0.13.0**. New in 0.13: on a
+This is version **0.13.0**, shipped with Captain Claw 0.9.4. New in 0.13: on a
 [public page](#on-an-agents-public-page)'s connection, the visitor can let
 that page's agent use this browser ("Let <agent> use this browser"), so it
 reads sites that block it, in tabs of its own while they watch. 0.12: a
 visitor of an agent's public page connects it to that page and sends pages
 into their conversation there.
 
-New since 0.9: the browser can be connected to
+0.10.0: the browser can be connected to
 [several Flight Decks](#several-flight-decks) at once — agents on each of them
 can use it, and the panel works with the one you pick at its top. 0.11.1:
 **Disconnect** (and dropping or deleting a recording) asks in the panel, where
 it did nothing before, and with two browsers on one deck its agents use the
 one where that deck is in use.
+
+0.11.0: the agent's `browser` tool reads up to 6 pages at once
+(`read`), each in a background tab of its tab group. 0.9.2: playbook number
+fields keep to a range, and scrolling over one no longer changes it. 0.9.1:
+a question can carry a suggested answer, greyed in its field; **Tab** takes
+it.
 
 Before that, 0.9.0 (shipped with Captain Claw 0.9.3) handed a
 [robot check](#a-robot-check-on-the-way-you-answer-it-the-agent-goes-on) on an
@@ -81,9 +87,10 @@ unzip it over the folder you loaded, then press **Reload** (or the reload arrow
 on `chrome://extensions`). If the extension is newer than the deck's copy, it
 says that instead — the deck needs updating.
 
-Coming from 0.7.2 (Captain Claw 0.9.2): update and restart Flight Deck and the
-agents first, then download 0.9.0 from **Connections → Browser**, unzip it over
-the folder Chrome loaded and press **Reload**.
+Coming from 0.9.0 (Captain Claw 0.9.3): update and restart Flight Deck and the
+agents first, then download 0.13.0 from **Connections → Browser**, unzip it over
+the folder Chrome loaded and press **Reload**. Your connection carries over as
+the first of your Flight Decks.
 
 ## Use
 

@@ -12,7 +12,7 @@ A full management dashboard for running teams of AI agents. Spawn, monitor, conf
 flight-deck        # http://0.0.0.0:25080   (alias: captain-claw-fd; add --simple-chat for a kiosk)
 ```
 
-**On this page:** [Seven orchestration modes](#seven-orchestration-modes) · [Code](#code) · [Crew](#crew) · [Forge agents](#forge-agents) · [Archetypes](#archetypes) · [Captain Swarm](#captain-swarm) · [First Mate](#first-mate) · [Plan and Deep mode](#plan-and-deep-mode) · [Orchestrator / DAG mode](#orchestrator--dag-mode) · [Flows and the Observatory](#flows-and-the-observatory) · [Running the fleet](#running-the-fleet) · [The kiosk and simple layout](#the-kiosk-and-simple-layout) · [Drive](#drive) · [Playbooks](#playbooks) · [Onboarding](#onboarding) · [The Taskboard](#the-taskboard) · [The Line](#the-line) · [Custom tools](#custom-tools) · [Agents as colleagues](#agents-as-colleagues) · [Agent families](#agent-families) · [Agent files](#agent-files-export-import-and-backups) · [Course](#course) · [Your own AI keys and Profile](#your-own-ai-keys-and-profile) · [Activity and audit](#activity-and-audit) · [Running a deck for a team](#running-a-deck-for-a-team) · [Updating the deck](#updating-the-deck) · [Idle agents sleep](#idle-agents-sleep)
+**On this page:** [Seven orchestration modes](#seven-orchestration-modes) · [Code](#code) · [Crew](#crew) · [Forge agents](#forge-agents) · [Archetypes](#archetypes) · [Captain Swarm](#captain-swarm) · [First Mate](#first-mate) · [Plan and Deep mode](#plan-and-deep-mode) · [Orchestrator / DAG mode](#orchestrator--dag-mode) · [Flows and the Observatory](#flows-and-the-observatory) · [Running the fleet](#running-the-fleet) · [The kiosk and simple layout](#the-kiosk-and-simple-layout) · [Team up](#team-up) · [Drive](#drive) · [Keep on course](#keep-on-course) · [Playbooks](#playbooks) · [Onboarding](#onboarding) · [The Taskboard](#the-taskboard) · [The Line](#the-line) · [Custom tools](#custom-tools) · [Agents as colleagues](#agents-as-colleagues) · [Agent families](#agent-families) · [Agent files](#agent-files-export-import-and-backups) · [Course](#course) · [Your own AI keys and Profile](#your-own-ai-keys-and-profile) · [Activity and audit](#activity-and-audit) · [Running a deck for a team](#running-a-deck-for-a-team) · [Shared agents](#shared-agents) · [Public agents](#public-agents) · [Serving decks](#serving-decks) · [Updating the deck](#updating-the-deck) · [Idle agents sleep](#idle-agents-sleep)
 
 ## Seven orchestration modes
 
@@ -41,7 +41,8 @@ The fifth mode is **💻 Code** (below) — a plan-gated, independently-reviewed
 - **It keeps going while it makes progress.** A worker step has no fixed step count or time limit any more. Progress extends it, and only a long silence (a hung model call) ends it. A context overflow is trimmed instead of ending the step.
 - **It saves as it goes and resumes.** Each step keeps its results in the run's folder and a short progress note. A step that runs again after a deck restart, a timeout or a failure starts from its note and its files, and an interruption doesn't use up its tries. A First Mate run stopped by its cap or by you goes on with **Continue**.
 - **Plans and checks.** Many items of one kind are split into batch-sized steps (up to 12). Scripts check each finished step against your rules at no token cost, and a short review corrects the run's course. Before the verdict, Captain reads the files it delivered, and a run that stops short plans only for what's missing.
-- **A run with no token cap stops at 20 million tokens** (`CLAW_BAT_TOKEN_CEILING`, 0 for none) and can be continued.
+- **A run with no token cap stops at 20 million tokens** (`CLAW_BAT_TOKEN_CEILING`, 0 for none) and can be continued. Since 0.9.4 a run can set its own: on the Bat page, **Limits…** has **stop at** (the deck's, 10M to 1B tokens, or never), and the run's header shows *Tokens: used / where it stops*. A First Mate factory has the same choice as its **Safety stop**. Each step may use a third of it.
+- **Coding steps start a real Code session** (0.9.4): a coding step starts a [Code](#code) session with the `code` tool, instead of the worker writing the code itself.
 - **Admin console → Settings → Bat**: **Steps at the same time** (3; 1 or 2 on a single local model server), **Step ceiling per worker turn** (5,000), **Quiet minutes before a step stops** (15), **Minutes one model call may take** (20, so thinking models aren't cut off) and **Workers use**: a cheaper tier does the steps while planning, the checks between steps and the reviewers stay on the planning tier. A run going now takes a change up. The `FD_BAT_MAX_PARALLEL`, `FD_BAT_STEP_CEILING`, `FD_BAT_IDLE_MINUTES`, `FD_BAT_CALL_MINUTES` and `FD_BAT_WORKER_TIER` variables only set the defaults.
 
 ## Code
@@ -139,6 +140,7 @@ New in 0.9.2, **off until an admin turns it on**. First Mate runs standing jobs,
 - **What comes back**: a **Results** tab with the result first and a box **Worth a look before you use it**, one thread per factory on [the Line](#the-line), and a weekly report every Monday. While a factory's trust is **Asks first**, mail is rehearsed and waits for **Carry out all, once**.
 - **Agents** get the `first_mate` tool (`list`, `status`, `runs`, `run`, `pause`, `resume`, `report`, `draft`). It never approves anything for you. Since 0.9.3 `runs` gives a factory's newest runs with their result files, and a working run's folder is read-only to your other agents.
 - **Since 0.9.3 the list funnel is a new factory's runner** unless its result isn't a list. Under **How it runs**, **List funnel** comes first and **Agents** second. Factories you already have keep theirs.
+- **Since 0.9.4 you can tell a running run something.** The box under a run on its **Runs** tab (*"Tell this run something…"*) takes text and files: the step working now gets it, and later steps, the planner and the reviewers read it too. It widens no grants. With **Cap per run** on **No cap**, the Charter tab's **Safety stop** sets where a run stops: the deck's, 10M to 1B tokens, or never.
 
 `FD_FIRST_MATE_DISABLED=true` stops it on a deck altogether. Step by step: [First Mate](first-mate.md).
 
@@ -186,6 +188,19 @@ Flows are written as code or in a visual Builder, compiled from plain English, s
 
 The chat-first view your team's non-admins live in is a complete place to work.
 
+**New in 0.9.4:**
+
+- **[Team up](#team-up)**: an agent splits a task among helpers, copies of itself, and the **Team** panel opens beside the chat.
+- **How it runs**: the model, reasoning effort and Drive pickers are one button in the chat box, named after the model plus any pick that isn't Auto (*"Sonnet · High · Ambitious"*). Its menu has **Model**, **Reasoning effort** and **Drive**, each opening its list beside the menu (in its place on a phone, with a **‹ How it runs** link back). On a phone the button is a sliders icon, with a dot when something isn't at its default.
+- **Messages written while the agent is busy go as one.** Several held messages wait as one bubble and go together when the agent is free, in one turn: *"These 3 send as one message when Researcher is free"*. **Send all at next step** hands the lot to the running turn as one note, and **Don't send** stays on each. A held message that starts with "new topic:" goes on its own.
+- **⋯ → Rename**, in the **Who it is** row, for every agent except those Flight Deck runs itself. For your own process agents, **It goes by this name too** (on by default) also changes how the agent introduces itself; for an agent shared with you, the name is your own label for it. The agent's folder keeps its name.
+- **The Chrome extension in the sidebar.** The nav is in groups: **For you** (Today, Inbox, Tasks, People) and **Work** (Agents, Playbooks, Automations, Activity) fold when you click their heading, and **Browser** holds a **Chrome extension** row. Its dot is amber when Captain for Chrome isn't connected, green when it is, and pulses while an agent works there (*"Researcher · Opening example.com"*, or *"Researcher needs you · robot check on example.com"*). Click it for the **Captain for Chrome** dialog: how to set it up, what each browser is lent for, and an **Activity** log of each step agents took there, said in full (*Clicked button "Post"*, *Typed 48 characters into textbox "Comment"*), the last 60, kept in memory only. Typed text, field values and scripts are never shown. Not on phones.
+- **Agentic screenshots apart.** The File library's filters start with **Show**: **Files** or **Agentic screenshots**, each with its count (on a phone, in the Filters sheet). Screenshots the browser tool saves stay out of the file list, search and counts, and scans no longer spend a vision call on them.
+- **CSV and TSV files open as tables** wherever a file opens, with search, sort and column filters; **Edit** switches to the text where the file can be changed.
+- **When your background model stops working**, one **Needs you** item in the bell says so: *"Background work can't use <model>"*, why in plain words, what is waiting on it (library descriptions, skill cards, task triage, profile research, First Mate, email auto-replies…) and where to fix it, **Console → Models**. A refused key, no credit or a missing model raises it at once, other errors after 3 failures in a row. It never goes to phones, never shows the provider's error text, and clears itself when a call works again.
+- **Public links for shared-folder files and whole folders**: **Public link** on a file in the File library or Shared folders, **Public link to the folder** in the Library when it's filtered to a folder, and **Public link to this folder** on a subfolder in Shared folders. A folder becomes one snapshot whose page lists its files beside **Download .zip** (hidden files and links left out; up to 5,000 files and the deck's size cap, `FD_PUBLIC_FILE_LINK_MAX_MB`). Only the folder's owner or someone with edit access can publish, and a link stops working when its publisher loses that access. Linked computer folders and Drive or OneDrive mounts can't be published.
+- **[Shared agents](#shared-agents)** in the kiosk: **⋯ → Share…** and **Shared context…** on your own agents, with **Everyone on this deck**.
+
 **New in 0.9.3:**
 
 - **[Drive](#drive)**: a picker in the chat box for how far the agent pushes, beside the effort picker.
@@ -225,6 +240,26 @@ Admins get an **Admin console**, invitations by email, a waitlist that answers a
 
 The chat-first **simple layout** (Cmd/Ctrl+\) with agents, chat, files and datastore — `flight-deck --simple-chat` turns it into a **kiosk** for non-admins. Before a second person logs in, set `FD_AUTH_ENABLED`, a fixed `FD_JWT_SECRET` and `FD_PUBLIC_URL` / `FD_ALLOWED_HOSTS`; the first account becomes the admin, **Admin → Users** adds the rest, and **Library → Publish to team** gives them models without pasting keys. The full checklist is [docs/team-deployment.md](../team-deployment.md).
 
+## Team up
+
+New in 0.9.4. When a task splits into parts that don't need each other, an agent can hand them to **helpers**: copies of itself, with its model, tools, memory and what was said in the chat so far. They work at the same time, and the agent writes you one reply from their results.
+
+**How it starts.**
+
+- With **Ask me** (the default), the agent offers a team on a card in the chat: the parts it would hand out, one line each. Press **Team up** to start them, or **Do it alone** to let the agent work as before.
+- With **On**, it starts a team by itself when a task splits, and you see it working.
+- Type `/team <task>` to start a team yourself, even when the agent wouldn't have offered one (not when Team up is **Off**).
+
+**Watching it.** The **Team** panel opens beside the chat. **Helpers** has a card per helper with its part, its state and its last words; open one for its **Transcript**, every step it took. **Board** is where helpers leave findings and ask each other or the agent questions while they work. **Timeline** is every step of the team in order. **Tokens so far** counts what the team used; there is no budget cap. **Stop all** ends every helper at once, and the agent still gets their work so far.
+
+**Afterwards.** The agent gets a turn with every helper's result and writes you one reply. While the panel shows a finished team, write more in the chat box and press **To team** (⌥Enter) to send it to the same helpers, who continue where they left off. **Teams**, in the bar above the chat, opens the team runs of this chat (the last 30 are kept), each with its helpers and transcripts; remove one from the history when you no longer need it. While a team works, the same pill shows **Team** and how many helpers are at it.
+
+**What helpers can't do.** They don't send, post, publish, pay, change the calendar or mailbox, schedule anything or change the agent's memory or settings: the agent does such things once, after the team is done. Only one of them uses the browser at a time. A helper can't start a team of its own, and an agent runs one team at a time.
+
+**Set it for an agent.** Open the agent's **⋯ → Settings**, then **Agent settings → Model & thinking → Team up**. Pick **Off**, **Ask me** or **On**, and **Helpers at most**, 2 to 4 (3 by default). It shows for process and Docker agents; in the classic layout it's in the agent's config editor. Set an agent to **Off** to keep it working as it did before 0.9.4.
+
+**Where it works.** In your own web chat with the agent, and on Telegram and WhatsApp, where the agent offers a team in one line and starts it when you say yes (`/team` works there too). It isn't offered to members of a shared agent, to visitors of a public page, on automatic runs, in other channels, or while the agent runs on a model served from the same machine, where helpers would only take turns on it.
+
 ## Drive
 
 New in 0.9.3. **Drive** is how far an agent pushes to finish what you asked. Reasoning effort is how hard the model thinks; Drive is how many steps a turn may take, how often a weak answer is sent back, and whether the answer is checked before you get it. Higher levels take more steps and more tokens.
@@ -238,13 +273,13 @@ New in 0.9.3. **Drive** is how far an agent pushes to finish what you asked. Rea
 
 **Set it for a chat.**
 
-1. In the chat box, open the **Drive** picker (the gauge, beside the effort picker).
+1. In the chat box, open **How it runs** (the button named after the model; a sliders icon on a phone) and choose **Drive**. Before 0.9.4 Drive was a picker of its own, the gauge beside the effort picker.
 2. Pick **Auto**, **Relaxed**, **Diligent**, **Persistent** or **Ambitious**. **Auto** means the agent's own default.
 3. Your pick is remembered per agent and goes with every message you send from that chat box. Members of a shared agent don't see the picker.
 
 **Set an agent's default.**
 
-1. Open the agent's **⋯** menu and its model settings. In **Agent settings**, on the **Model & thinking** tab, find **How far it pushes**.
+1. Open the agent's **⋯ → Settings**. In **Agent settings**, on the **Model & thinking** tab, find **How far it pushes**.
 2. Pick a level, or **Not set**. Not set follows the agent's cognitive mode when the mode suggests a level (Ionian and Phrygian suggest Persistent), and is Diligent otherwise.
 3. The switch **At Ambitious, add the obvious next step** turns the extra work on or off. Off, Ambitious works like Persistent.
 
@@ -263,9 +298,22 @@ The default applies from the agent's next message, with no restart. It is what s
 
 **Cost.** Persistent and Ambitious turns are longer and make one more model call after every turn that used tools. Agents in the Ionian or Phrygian mode with **Not set** now run at Persistent; set **How far it pushes** to **Diligent** to keep one as it was. For the deck-wide settings, see [the team checklist](../team-deployment.md#what-093-changes-for-a-team-deck).
 
+**Better answers at Persistent and Ambitious** (0.9.4). Diligent is unchanged. At the two higher levels a turn also goes back once when the reply hedges between two readings of your request (it settles on one), when the answer rests only on search snippets (it opens the sources), or when a data file the turn wrote doesn't parse (`.ics`, JSON, JSON Lines, XML, YAML, TOML), with the file, the line and why. The check before delivering reads a short request such as *"compare them"* against the exchange before it. On the [Taskboard](#the-taskboard), **What happened** shows what the agent's own checks caught on each turn.
+
+## Keep on course
+
+New in 0.9.4. Weaker models lose the request in a long chain of tool calls. Two things keep it in front of them.
+
+- **The task anchor**, always on. From a turn's second model call on, the agent's live notes start with your request, what you added to it since, your latest message and the requirements.
+- **A course check by Jev**, with a Jev key (**Connections → Jev**). At the start of a turn, every 6 tool steps, after the context is compacted and after 3 failed tool results in a row, Jev rates how far along the work is and whether it still serves your request. Only when it's sure does it add one line telling the agent to refocus, finish or ask you. The status line shows the stage, *"Stage 3 of 5 · producing"*, and each decision is a **Jev** line in the chat's steps, with how sure it was.
+
+**Switch the Jev check** in the agent's **⋯ → Settings**, **Agent settings → Model & thinking → Keep on course → Check progress with Jev**. It is on by default and applies from the agent's next message. Without a Jev key the switch is greyed out: *"Needs a Jev key — Connections → Jev."*
+
+**Basna and Vatra** workers get the run's goal and their own part as their anchor. Their cards show a **Stage n/5** pill, and two off-track checks in a row add **Off track** to it.
+
 ## Playbooks
 
-New in 0.9.3. A **playbook** is a known way to get something done on a website: where to go, what to fill in, what to read, where to stop. Captain ships 439 of them in ten categories. Most **look something up**; some **fill something in**, and those stop before a named last button, which you press yourself.
+New in 0.9.3. A **playbook** is a known way to get something done on a website: where to go, what to fill in, what to read, where to stop. Captain ships 440 of them in ten categories (439 in 0.9.3). Most **look something up**; some **fill something in**, and those stop before a named last button, which you press yourself.
 
 1. Open **Playbooks** in the kiosk's nav.
 2. Type in **What do you want done?**, or pick a category. **Mine** shows the ones you starred.
@@ -277,6 +325,8 @@ New in 0.9.3. A **playbook** is a known way to get something done on a website: 
 - A playbook that needs your own Chrome says so, and offers **Set up Captain for Chrome** when the extension isn't connected or **Agents can use this browser** is off.
 - **Agents** find and run playbooks themselves with the `web_playbook` tool (`find`, `show`, `run`), wherever they have the `browser` tool. Your own [recordings](devices-and-channels.md#recordings-show-it-once-an-agent-does-it-after-that) count as playbooks too.
 - While a fill-in playbook runs, the browser tool refuses a click on its stop button for the rest of the turn. It can't catch a click by coordinates or Enter in a field, so read what an agent is about to submit.
+- **It asks once, up front** (0.9.4). What only you can give comes in one ask dialog before the page opens; if you decline or don't answer, the page doesn't open. Booking playbooks take your name, email and phone, filled from what the agent already knows, so the dialog asks only for what's missing. Answers the agent can guess wait greyed in their fields: **Tab** takes one and moves on.
+- **Every playbook runs in your Chrome** when Captain for Chrome is connected (0.9.4), not only the ones that need it.
 
 ## Onboarding
 
@@ -353,7 +403,7 @@ New in 0.9.0, off by default: **Python tools of your own**, built by [Crew](#cre
 
 Needs `git` on the host (`uv` is optional). Tools live in `<FD data dir>/external_tools/`, so add it to backups. Design and what's still open: [docs/external-tools-plan.md](../external-tools-plan.md).
 
-**Questions in Flight Deck.** The same dialog serves the new `ask_user` tool: an agent asks the person its turn is for one question (text, one choice, several, yes/no) or a short form, in every Flight Deck tab they have open, and waits 10 minutes by default (up to an hour). The bell says *‹agent› asks you something*; **Send** or **Don't answer**, and either way the agent says what it assumed. Automatic turns (schedules, flows, other agents, Autonomous Work, the Taskboard, the API, agent links, exams) have nobody to ask, and turns from Telegram, WhatsApp, glasses, devices or public links ask in their reply instead. The dialog always says never to type a password or key there.
+**Questions in Flight Deck.** The same dialog serves the new `ask_user` tool: an agent asks the person its turn is for one question (text, one choice, several, yes/no) or a short form, in every Flight Deck tab they have open, and waits 10 minutes by default (up to an hour). The bell says *‹agent› asks you something*; **Send** or **Don't answer**, and either way the agent says what it assumed. Automatic turns (schedules, flows, other agents, Autonomous Work, the Taskboard, the API, agent links, exams) have nobody to ask, and turns from Telegram, WhatsApp, glasses, devices or public links ask in their reply instead. The dialog always says never to type a password or key there. Since 0.9.4 a question can carry a suggested answer, greyed in the field with where it came from under it (*Suggested — your profile*): **Tab** takes it and moves to the next question, so a form the agent could fill is Tab, Tab, Enter. A suggestion you don't take is never sent, and a secret field never gets one. Number fields keep to their range, and scrolling over one no longer changes it.
 
 ## Agents as colleagues
 
@@ -382,9 +432,10 @@ New in 0.9.0: any process agent you own fits in one `.captain` file, to restore 
 
 - **What goes in**: **Template** (who it is and what it was taught, for a fresh copy someone else starts from), **Trained** (and what it learned since, without its conversations and files) or **Full backup** (everything: conversations and files too), with an **Includes** list to fine-tune. Before a Template or Trained file leaves, **What it learned — look it over**: insights that are usually about you or your clients (preferences, feedback, projects, deadlines, people) start unticked, and **People it knows** is a separate tick.
 - **Never in the file**: its `.env`, keys and tokens, connections, logs and your own profile. Connections travel by name only, and the import lists the ones to set up again with **Open Connections**. A **Full backup** can carry its keys with **Include its keys, sealed with a passphrase**; Flight Deck doesn't keep the passphrase.
-- **Bringing one in**: the dialog shows what the file holds, who made it and when, and whether it is **Signed by this deck**, by a deck you trust, or unsigned, before anything is made. Make **A new agent** on **Its own model** or **One of your models**, or pour it **Into** an existing agent: **Add to what it has** (what it knows stays; the file only adds what it hasn't got) or **Replace it** (memory, files, conversations and tasks; its model and keys stay). A backup is taken first, kept a week, with **Undo**. Scheduled tasks always arrive switched off.
+- **Bringing one in**: the dialog shows what the file holds, who made it and when, and whether it is **Signed by this deck**, by a deck you trust, or unsigned, before anything is made. Make **A new agent** on **Its own model** or **One of your models**, or pour it **Into** an existing agent: **Add to what it has** (what it knows stays; the file only adds what it hasn't got) or **Replace it** (memory, files, conversations and tasks; its model and keys stay). A backup is taken first, kept a week, with **Undo**. Scheduled tasks always arrive switched off, and since 0.9.4 so do the jobs the agent set up for itself, so a copy doesn't fire its source's jobs; restoring a backup or undoing an import leaves them paused too.
 - **Packages and updates**: name a Template or Trained export under **Updates later** ("Bookkeeper for Acme") and each export becomes its next version. Bringing in a newer one offers **Update to version N**: the old version's items are swapped for the new ones, and what the agent learned since, or what was changed there, stays. A package's onboarding becomes the agent's base, which the person adds to but can't change.
 - **Scheduled backups**: kiosk **Settings → Agent backups** → **Back up my agents automatically**, every day or week from an hour you pick, keeping 1–60 per agent (7 by default), for all agents or chosen ones, with an optional copy into a folder of your files (those copies aren't pruned). **Backups kept** downloads, deletes or **Restore it**s any of them. Scheduled backups are full and never carry keys.
+- **An admin acting for someone** (0.9.4) can't take their data out: an export gives only a **Template**, and the person's backups and the look-over of what their agent learned are refused.
 - **Signed files**: every deck signs its bundles with its own key, and a file changed after signing is refused. **Agent backups** shows this deck's fingerprint to give to whoever imports your agents; admins list **Decks this one trusts** under **Admin console → Settings → Agent files** and can switch on **Only take files signed by this deck or a trusted one**.
 
 Files go up to 2 GB (`FD_AGENT_BUNDLE_MAX_MB`); Docker agents can't be exported yet, and the dialogs are in the kiosk only. Design: [docs/agent-export-plan.md](../agent-export-plan.md).
@@ -427,10 +478,33 @@ New in 0.8.3: the **tool-call register** records every tool call every agent on 
 - **Activity** (0.9.0) — **Console → Activity** (`/console/activity`): who is using the deck, who has gone quiet, who never started, and whether you've written to them. A bar per day for what each person typed on any channel (their agents' own work shows faint and never counts), **Write** from your own Gmail or Outlook (*Message* or *Ask for feedback*), and **Mark as written** for a call, WhatsApp or a chat in person. With Gmail read access it shows your mail with each person too: dates and subjects only, kept 10 minutes in memory.
 - **Users page** (0.8.5) — last login with sorting, tokens used this month and all time, and **Ask for feedback**, an editable email from your own Gmail or Outlook.
 - **Branding** — the deck's name and logo on the sign-in page and, since 0.8.3, in the browser tab.
-- **Admin fixes** (0.9.0) — a deck without sign-in (the desktop app's) applies its console Settings (branding, deck name, Docker); **Make it a company archetype**; Plan limits shows only the limits the deck enforces, and limit messages say to ask the admin; **deleting a user stops and removes their agents, folders and chats**; an empty deck asks for **Create the admin account**; waitlist approvals can go **into kiosk mode**; **Recent activity** reads as sentences with people's names, and **Reset today** is recorded.
+- **Admin fixes** (0.9.0) — a deck without sign-in (the desktop app's) applies its console Settings (branding, deck name, Docker); **Make it a company archetype** (since 0.9.4 it keeps an onboarded agent's documents, lessons, skills and exam); Plan limits shows only the limits the deck enforces, and limit messages say to ask the admin; **deleting a user stops and removes their agents, folders and chats**; an empty deck asks for **Create the admin account**; waitlist approvals can go **into kiosk mode**; **Recent activity** reads as sentences with people's names, and **Reset today** is recorded.
 - **Confinement** (0.8.4) — with sign-in on, agents stay in their own files, non-admins' agents don't run code or drive the host, hosted apps and host folders are admin-only, and team keys are masked for non-admins and go only to the team's endpoints. See the [checklist](../team-deployment.md#what-the-launch-hardening-changed-08x).
 
 The step-by-step checklist is [docs/team-deployment.md](../team-deployment.md).
+
+## Shared agents
+
+One agent, many people on the deck: each chats with it in their own chat, and the agent keeps what each of them does apart. It needs `FD_AGENT_SHARING=1` on the deck.
+
+- **Share it from the kiosk** (0.9.4). On your own agent, **⋯ → Share…** (in the **Who it is** row) opens **Share**: **Add people** (search by name or email), each with **Can chat**, and **Revoke**. Before 0.9.4 sharing lived only in the classic layout. **⋯ → Shared context…** (**Share with this agent’s people**) adds what the agent knows on everyone's turns: **My profile (about me, company)**, **Folders (read-only)** and **My deep memory**.
+- **Everyone on this deck** (0.9.4), one switch in **Share**, gives the agent to every account, and to every account made later. Turning it off removes only the people the switch added; people you added yourself keep it.
+- **Everything a member does stays private** (0.9.4). A member opens only the files saved in their own chats or uploaded by them. Their data tables, context packs, insights, playbooks and topics are theirs and yours, the owner's. They read your tables and what the agent learned from you, but can't change them, and a process agent's `knowledge/` folder is read-only to them. Another member's item reads as "not found", so two members can each keep a table called "contacts". You open everything; the agent's own tools leave members' learnings out of your turns unless asked.
+- **Room for members' tables.** Members' tables are counted apart from yours: 1,000 for all members together, 10 per member at most (`datastore.max_member_tables`).
+- **Not on a member's turn**: [Team up](#team-up), the Drive picker and the obvious next step at Ambitious.
+- **Apps.** You can make small web apps for the people an agent is shared with; see [Apps](public-agents.md#apps).
+
+Account creation and password checks no longer stall the deck when many people sign up or sign in at once, so an agent shared with everyone holds up on a large deck.
+
+## Public agents
+
+New in 0.9.4. An admin can give one of their agents a page of its own, such as `https://deck.example.com/a/front-desk`, for people who have no account on the deck: they open it with a code you give them, or with no code at all, and chat with the agent in a chat of their own. Off until the deck sets `FD_PUBLIC_AGENTS=1` and `FD_AGENT_SHARING=1`, with sign-in on and HTTPS. The **Public console** shows what visitors did; **Console → Public agents** lists every public agent on the deck. Everything about it is in [Public agents](public-agents.md).
+
+## Serving decks
+
+New in 0.9.4. A **serving deck** serves one closed agent to many outside users through another system, such as a portal or a chat app. Each user gets a closed copy of the agent in its own process, made from a read-only template, with a private home for their conversations, memory, files and accounts. On Linux 6.7 or later each process runs in a sandbox.
+
+It's a deployment of its own: `FD_SERVING=1`, with sign-in on. A serving deck has no kiosk and no full Flight Deck, only the Admin console, whose **Served agents** group has **Releases** (signed `.captain` versions: **Install a release**, **Make current**, **Roll back to this**) and **Lessons** (users' corrections, which become lessons for everyone only once the agent's manager approves them), beside **Users** and **Usage & limits**. Schedules, Bat, First Mate, Crew and the other background features are off, and the outside system talks to it through agent links (`/link/users`). Set one up with [docs/serving-closed-agents-plan.md](../serving-closed-agents-plan.md); its §8 is the checklist before real users.
 
 ## Updating the deck
 

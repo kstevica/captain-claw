@@ -211,7 +211,7 @@ memory, tools, connections and model. They work on the parts at the same time, i
 you keep chatting, and the agent writes one reply when they're done (#818–#824, #826).
 
 1. Ask for something with separate parts. The agent shows a card with the parts and **Team up** /
-   **Do it alone**. Or type `/team <task>` to start one at once.
+   **Do it alone**. Or type `/team <task>` to start one at once (unless Team up is **Off**).
 2. The **Team** panel opens beside the chat (its own view on phones): a live card per helper with its
    **Transcript**, a timeline, a **Board** where helpers post findings and ask each other or the lead, and
    **Stop all**.
@@ -228,7 +228,7 @@ you keep chatting, and the agent writes one reply when they're done (#818–#824
   team's work, and **Teams** in the conversation bar lists the last 30 runs.
 - **What helpers can't do**: send, pay, change mailboxes, calendars, contacts or drives, write memory or
   settings, or start other runs. Team up isn't offered to members of a shared agent, to visitors, to
-  automatic runs, or on a local model with one slot.
+  automatic runs, or on a model served from the same machine.
 - The panel shows **Tokens so far**. A team has no budget cap in this release.
 
 ## Shared agents: everything a member does stays private
@@ -280,7 +280,8 @@ Weak models lose the request in long tool chains. Three things keep it in front 
   compaction and after 3 failed tool results in a row, Jev rates the stage and whether the agent is on
   track, and only when it's sure adds one line to refocus, finish or ask you. The status line shows
   *"Stage 3 of 5 · producing"*, and each decision shows in the chat's steps as a **Jev** line with how sure
-  it was. Switch it in **⋯ → Settings → Keep on course** (**Check progress with Jev**, on by default).
+  it was. Switch it in the agent's settings, **Model & thinking → Keep on course → Check progress with
+  Jev** (on by default).
 - **Basna and Vatra workers** each get the run's goal and their own part as their anchor, and a **Stage
   n/5** pill on their cards; two off-track checks in a row bring an **Off track** warning.
 
@@ -303,10 +304,11 @@ whole output, the rest of the turn runs one effort level lower (#809).
 - **Several Flight Decks in one browser** (#793): click the deck's name at the top of the panel → **Your
   Flight Decks** → **Connect another Flight Deck**. Agents on every deck use it; tab groups, Stop, the
   search engine and runs stay separate per deck. Your existing connection carries over.
-- **The sidebar shows Captain for Chrome** (#791, #856): a **Browser** group with a **Captain for Chrome**
-  row, green when connected and pulsing while an agent works (*"Researcher · Opening example.com"*). Click
-  it for setup steps, what each browser is lent for, and each step agents took there, said in full
-  (*clicked button "Post"*, *typed 48 characters into textbox "Comment"*). Typed text is never shown.
+- **The sidebar shows Captain for Chrome** (#791, #856): a **Browser** group with a **Chrome extension**
+  row, amber until it's connected, green when it is, and pulsing while an agent works (*"Researcher ·
+  Opening example.com"*). Click it for setup steps, what each browser is lent for, and each step agents
+  took there, said in full (*Clicked button "Post"*, *Typed 48 characters into textbox "Comment"*). Typed
+  text is never shown.
 - **`browser` does more per call** (#795): `batch` runs up to 10 steps in one call, each checked like a
   single call (anything that needs your approval is refused up front); `read` reads up to 6 pages at once
   in background tabs. The headless browser waits for a page to finish drawing instead of a fixed pause.
@@ -352,8 +354,8 @@ whole output, the rest of the turn runs one effort level lower (#809).
 
 ## First Mate, Bat and usage limits
 
-- **Tell a running run something** (#860): a First Mate run's card has **Tell this run something…**, with
-  files from your computer, pasted text, links or agents' files. The step working now gets it mid-turn, and
+- **Tell a running run something** (#860): a box at the bottom of a First Mate run's card (*Tell this run
+  something…*) takes a message and files from your computer, pasted text, links or agents' files. The step working now gets it mid-turn, and
   later steps, the planner and the reviewers read it too. It widens no grants.
 - **A run sets its own safety ceiling** (#858): a Bat run's **Limits…** and a factory's **Safety stop**
   (when **Cap per run** is **No cap**): the deck's, 10M to 1B tokens, or never.

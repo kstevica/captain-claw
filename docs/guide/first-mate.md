@@ -6,7 +6,7 @@ New in 0.9.2. First Mate runs **factories**: standing jobs under your own accoun
 
 Every run is a [Bat](flight-deck.md#seven-orchestration-modes) run or a **list funnel**. A Bat run plans the work, does it in steps, checks itself and is judged by reviewers before it counts as done. A list funnel is the cheaper way to build a list of rows. Since 0.9.3 the list funnel is a new factory's runner unless its result plainly isn't a list; factories you already have keep theirs.
 
-**On this page:** [What it is](#what-it-is) · [Turn it on (admins)](#turn-it-on-admins) · [Where to find it](#where-to-find-it) · [Your first factory](#your-first-factory) · [Read the charter and approve it](#read-the-charter-and-approve-it) · [Run it](#run-it) · [Budget and cap per run](#budget-and-cap-per-run) · [Watch a run](#watch-a-run) · [Read the result](#read-the-result) · [List funnels](#list-funnels) · [Mail and trust](#mail-and-trust) · [Record and checks](#record-and-checks) · [On your Line](#on-your-line) · [Archive](#archive) · [Asking an agent](#asking-an-agent) · [Limits and good to know](#limits-and-good-to-know)
+**On this page:** [What it is](#what-it-is) · [Turn it on (admins)](#turn-it-on-admins) · [Where to find it](#where-to-find-it) · [Your first factory](#your-first-factory) · [Read the charter and approve it](#read-the-charter-and-approve-it) · [Run it](#run-it) · [Budget and cap per run](#budget-and-cap-per-run) · [Watch a run](#watch-a-run) · [Tell a run something](#tell-a-run-something) · [Read the result](#read-the-result) · [List funnels](#list-funnels) · [Mail and trust](#mail-and-trust) · [Record and checks](#record-and-checks) · [On your Line](#on-your-line) · [Archive](#archive) · [Asking an agent](#asking-an-agent) · [Limits and good to know](#limits-and-good-to-know)
 
 ## What it is
 
@@ -110,7 +110,7 @@ The **⋯** menu on a factory card has **Open**, **Run now**, **Pause**, **Stop*
 - Changing it needs no approval and no new charter version.
 - A run going now follows the change from its next step.
 - A new factory starts with the cap per run you picked last.
-- A run with **No cap** still stops at 20 million tokens, and can be continued.
+- A run with **No cap** still stops at a safety ceiling, and can be continued. Since 0.9.4 you pick it: **Safety stop** on the **Charter** tab, or **With no cap, a run stops at** on **Runs**, shown once the cap is **No cap**. The choices are the deck's (20 million tokens unless the deck owner changed it), 10M to 1B tokens, or **Never**. Each step may use a third of it, and a run going now follows a change at once.
 
 **Continue.** A run stopped by its cap, or by you with **Stop**, shows **Continue**: it goes on where it stopped. Finished steps stay finished, and it gets your cap per run again.
 
@@ -128,6 +128,18 @@ On the **Runs** tab, click the arrow beside a run (a going run opens by itself).
 A run's pills read **Starting**, **Running**, **Done**, **Failed** or **Stopped**, and **Rehearsal** or **Carry-out** for mail runs (see [Mail and trust](#mail-and-trust)). **Stop** stops a going run.
 
 **In the agent column**, a factory's workers show as one line, "<factory> · Working · 3 workers", under the agent picked as **Its agent**, or at the foot of your list when there is none. They don't show as a crowd of separate agents.
+
+## Tell a run something
+
+New in 0.9.4. At the bottom of a run's card, a box takes a message for the run while it goes: a correction, a fact it's missing, a file it should use.
+
+1. Type in **Tell this run something**, up to 4,000 characters.
+2. To add files, press the paper clip: **Files from this computer**, or **Add data…** for pasted text, links, agents' files, Flight Deck files or a conversation. They go into the run's `extra/` folder.
+3. Press Enter, or the send button.
+
+The step working now gets it at once, and every step after it reads it, as do the planner, a fix round and the reviewers. Under your message it says who got it: *"Step 3 got it while working; the steps after read it too"*. It also shows in **Activity**. A stopped run reads it when you press **Continue**.
+
+A message adds information, never permissions: what the run **May act** on stays as you approved it.
 
 ## Read the result
 
@@ -262,7 +274,7 @@ An agent can't approve a charter, carry out what a factory would do or change it
 
 - Up to 8 factories per person and 24 runs per factory a day, unless an admin changes it.
 - Extra data: 200 files and 200 MB per factory, 200 files and 400 MB per run, 50 MB per upload.
-- A run with **No cap** stops at 20 million tokens (`CLAW_BAT_TOKEN_CEILING`; 0 turns it off). **Continue** carries on from there.
+- A run with **No cap** stops at its **Safety stop**: the deck's by default, 20 million tokens (`CLAW_BAT_TOKEN_CEILING`; 0 turns it off), or the factory's own choice, 10M to 1B tokens or **Never** (0.9.4). **Continue** carries on from there.
 - Budgets are tokens, never dollars.
 
 **For the deck owner.** `FD_FIRST_MATE_DISABLED=true` stops First Mate's supervisor altogether, and `FD_FIRST_MATE_TICK_SECONDS` sets how often it looks at schedules, budgets and new events (60 by default). Turning First Mate on or off is the console switch, not an environment variable.

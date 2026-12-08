@@ -4,8 +4,9 @@ An agent is built on a Captain deck, then served through external systems to as 
 people. Each person gets a **closed agent**: their own conversations, memory, files and
 accounts, shared with nobody else. All of them run on shared machines.
 
-Written 2026-12-03. The owner made the decisions in §2 in conversation that day. P1 to P8
-are built on their own branches, none merged yet; each phase in §7 says what was built. P0
+Written 2026-12-03. The owner made the decisions in §2 in conversation that day. P0 to P9
+are built and merged, and shipped in Captain Claw 0.9.4; each phase in §7 says what was built and
+on which branch. P0
 measured on Linux on 2026-12-04 (§4). The deck's screens for P6 and P7 came after, on
 2026-12-04 (§7, "Screens").
 
