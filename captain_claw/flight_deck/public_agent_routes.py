@@ -3211,6 +3211,8 @@ async def _studio_view(db, user: dict, cfg: dict, rows: list[dict]) -> dict:
             "spend_today": {"usd": spent["usd"], "unpriced_tokens": spent["unpriced_tokens"]},
             # Their visitors' part, today and in the last 7 days (C8).
             "visitors_cost": _cost_view(costs),
+            # What teaching their agents may still spend today (Training).
+            "training": await usage_quota.training_status(db, user),
         },
         "keys": source,
         "tiers": tiers,

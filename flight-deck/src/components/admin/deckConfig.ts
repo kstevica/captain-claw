@@ -170,6 +170,10 @@ export interface PlanLimits {
   // visitor pot, apart from their own allowance; admins: no limit). 0 = unlimited.
   visitor_messages_per_day?: number
   visitor_tokens_per_day?: number
+  // What teaching their agents may spend a day — exams, practice, reading their
+  // documents, drafting lessons (usage_quota's training allowance, apart from
+  // their own; admins: no limit). 0 = unlimited.
+  training_tokens_per_day?: number
 }
 
 export async function fetchPlans(): Promise<Record<string, PlanLimits>> {

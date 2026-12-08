@@ -55,7 +55,7 @@ from pathlib import Path
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from captain_claw.flight_deck import agent_lessons
+from captain_claw.flight_deck import agent_lessons, usage_quota
 from captain_claw.flight_deck import agent_preset as ap
 from captain_claw.flight_deck.auth import get_current_user, get_managed_user
 from captain_claw.flight_deck.file_library import reply_json
@@ -480,7 +480,7 @@ async def draft_lesson(slug: str, body: DraftBody, user: dict = Depends(get_mana
     if not said:
         raise HTTPException(400, "Say what it should learn.")
     plain = {"kind": "rule", "text": said[:_TEXT_MAX], "always": False, "drafted": False}
-    if await ap._quota_spent(owner_id):
+    if await ap._training_spent(owner_id):
         return plain
     reader, _ = await ap.choose_reader(owner_id, slug)
     if not reader:
@@ -491,8 +491,9 @@ async def draft_lesson(slug: str, body: DraftBody, user: dict = Depends(get_mana
         body.reply.strip() and f"## What the agent answered\n{body.reply.strip()[:6000]}",
         f"## What the owner said\n{said}") if x)
     try:
-        got = reply_json((await ap._call(reader, _DRAFT_PROMPT.read_text(encoding="utf-8"), prompt, owner_id, job,
-                                         _DRAFT_TOKENS)).text)
+        with usage_quota.training(slug):
+            got = reply_json((await ap._call(reader, _DRAFT_PROMPT.read_text(encoding="utf-8"), prompt, owner_id,
+                                             job, _DRAFT_TOKENS)).text)
     except Exception as exc:
         log.info("agent lessons: no draft", agent=slug, error=str(exc)[:200])
         return plain

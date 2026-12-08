@@ -59,6 +59,7 @@ class UpdateUserRequest(BaseModel):
     replies_at_once: int | None = None
     visitor_messages_per_day: int | None = None
     visitor_tokens_per_day: int | None = None
+    training_tokens_per_day: int | None = None
     password: str | None = None  # admin password reset (min 6 chars)
     sign_out: bool | None = None  # with a reset: end the user's sessions everywhere
     # They pick their own password at their next sign-in (set with a reset).
@@ -506,6 +507,8 @@ class UpdatePlanRequest(BaseModel):
     # What a creator's visitors may spend a day (usage_quota's visitor pot); 0 = unlimited.
     visitor_messages_per_day: int | None = Field(None, ge=0)
     visitor_tokens_per_day: int | None = Field(None, ge=0)
+    # What teaching their agents may spend a day (usage_quota's training allowance); 0 = unlimited.
+    training_tokens_per_day: int | None = Field(None, ge=0)
     max_agents: int | None = Field(None, ge=0)
     max_storage_mb: int | None = Field(None, ge=0)
     requests_per_minute: int | None = Field(None, ge=0)

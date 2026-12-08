@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowLeft, ArrowRight, Check, ExternalLink, Globe, ImagePlus, KeyRound, Link2, Loader2, QrCode, Search, Sparkles, Star,
+  ArrowLeft, ArrowRight, Check, ExternalLink, FileText, Globe, ImagePlus, KeyRound, Link2, Loader2, QrCode, Search, Sparkles,
+  Star, Upload, X,
 } from 'lucide-react'
 import { Button, Dialog, Field, Notice, inputCls } from '../console/parts'
 import { archetypeLook, rememberTeamLooks } from '../layout/archetypeLook'
+import { SETUP_ACCEPT, SETUP_EXTS, extOf, fmtBytes } from '../layout/agentSetup'
 import { featured } from '../store/storeFeatured'
 import { AGENT_EMOJIS } from '../agents/AgentPicture'
 import { CopyButton } from '../publicAgents/bits'
@@ -21,26 +23,35 @@ import { useProcessStore } from '../../stores/processStore'
 
 // ── Studio: New public agent (creators mode, plan §5.4) ──────────────
 //
-// Four steps from nothing to a live page: a template (the store's Featured
+// Five steps from nothing to a live page: a template (the store's Featured
 // row, then every archetype the creator may use), the page (the agent's name,
 // picture, welcome and starter prompts), the model (the deck's tiers this
-// creator's keys reach) and Publish (the address and who can come in). It
+// creator's keys reach), its documents (optional: what it works from — read
+// once it is made, in the kiosk's Way of working, AgentSetupDialog, which
+// Studio opens on them; reading spends the training allowance) and Publish
+// (the address and who can come in). It
 // makes a process agent — through the spawn route, so the deck's limits on
 // agents hold — gives it the picture, publishes its page and ends on the
 // link, its QR code and "Open your page". A page that can't go public (the
 // plan's pages are all in use) leaves the agent made and private; a publish
 // that fails is tried again without making a second agent.
 
-type Step = 'template' | 'page' | 'model' | 'publish' | 'done'
+type Step = 'template' | 'page' | 'model' | 'documents' | 'publish' | 'done'
 
 const STEPS: { id: Exclude<Step, 'done'>; label: string }[] = [
   { id: 'template', label: 'Template' },
   { id: 'page', label: 'Page' },
   { id: 'model', label: 'Model' },
+  { id: 'documents', label: 'Documents' },
   { id: 'publish', label: 'Publish' },
 ]
 
 const MAX_STARTERS = 4
+// Way of working's: up to this many documents, of up to this size each.
+const MAX_DOCS = 12
+const MAX_DOC_BYTES = 25 * 1024 * 1024
+const fmtTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
+  : n >= 1_000 ? `${Math.round(n / 1_000)}k` : String(n))
 
 /** Mirrors the backend `_slug`: a process agent's name is its directory. */
 function agentSlug(name: string): string {
@@ -60,7 +71,11 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 /** What the agent was made as, kept so a failed publish is only tried again. */
 interface Made { slug: string; ref: string; name: string }
 
-export interface NewAgentResult { ref: string; slug: string; public: boolean }
+export interface NewAgentResult {
+  ref: string; slug: string; name: string; public: boolean
+  /** Documents for it to read: Studio opens its Way of working on them. */
+  files: File[]
+}
 
 export function NewPublicAgentDialog({ studio, onClose, onDone }: {
   studio: Studio
@@ -84,6 +99,11 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
   const fileRef = useRef<HTMLInputElement>(null)
 
   const [tier, setTier] = useState('')
+
+  // What it works from, read once it is made (optional).
+  const [files, setFiles] = useState<File[]>([])
+  const [filesNote, setFilesNote] = useState('')
+  const docsRef = useRef<HTMLInputElement>(null)
 
   const [slug, setSlug] = useState('')
   const [open, setOpen] = useState<'link' | 'code'>('link')
@@ -158,6 +178,23 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
     }
   }
 
+  const addDocs = (list: FileList | null) => {
+    const incoming = Array.from(list ?? [])
+    const unreadable = incoming.filter((f) => !SETUP_EXTS.has(extOf(f.name)))
+    const tooBig = incoming.filter((f) => SETUP_EXTS.has(extOf(f.name)) && f.size > MAX_DOC_BYTES)
+    const seen = new Set(files.map((f) => `${f.name}:${f.size}`))
+    const fresh = incoming.filter((f) => SETUP_EXTS.has(extOf(f.name)) && f.size <= MAX_DOC_BYTES && !seen.has(`${f.name}:${f.size}`))
+    const room = MAX_DOCS - files.length
+    setFilesNote([
+      unreadable.length ? `Left out ${unreadable.map((f) => f.name).join(', ')}: not a document it can read.` : '',
+      tooBig.length ? `Left out ${tooBig.length} over 25 MB.` : '',
+      fresh.length > room ? `Up to ${MAX_DOCS} documents.` : '',
+    ].filter(Boolean).join(' '))
+    if (fresh.length && room > 0) setFiles((prev) => [...prev, ...fresh.slice(0, room)])
+    if (docsRef.current) docsRef.current.value = ''
+  }
+  const training = studio.usage.training
+
   const welcome = welcomeText ?? `Hi! I'm ${name.trim() || 'here'}. How can I help you today?`
   const slugErr = slug ? slugProblem(slug) : ''
   const pageOk = !!name.trim() && welcome.length <= 2000
@@ -204,7 +241,7 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
         setMade(agent)
       }
       if (!publish) {
-        onDone({ ref: agent.ref, slug: agent.slug, public: false })
+        onDone({ ref: agent.ref, slug: agent.slug, name: agent.name, public: false, files })
         return
       }
       setBusy('Publishing its page…')
@@ -228,8 +265,8 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
   const close = () => {
     if (busy) return
     // An agent made here is in the list either way: Studio picks it.
-    if (result) onDone({ ref: result.ref, slug: result.slug, public: true })
-    else if (made) onDone({ ref: made.ref, slug: made.slug, public: false })
+    if (result) onDone({ ref: result.ref, slug: result.slug, name: made?.name || name, public: true, files })
+    else if (made) onDone({ ref: made.ref, slug: made.slug, name: made.name, public: false, files })
     else onClose()
   }
 
@@ -238,13 +275,20 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
 
   // The template step needs none: a card picks and moves on.
   const footer = step === 'template' ? undefined : step === 'done' ? (
-    <Button variant="primary" onClick={close}>Done</Button>
+    <Button variant="primary" onClick={close} icon={files.length ? FileText : undefined}>
+      {files.length ? 'Next: its documents' : 'Done'}
+    </Button>
   ) : (
     <>
       {at > 0 && !made && <Button variant="ghost" icon={ArrowLeft} onClick={back} disabled={!!busy}>Back</Button>}
       <span className="flex-1" />
       {step === 'page' && <Button variant="primary" onClick={() => setStep('model')} disabled={!pageOk}>Next<ArrowRight className="h-4 w-4" /></Button>}
-      {step === 'model' && <Button variant="primary" onClick={() => setStep('publish')}>Next<ArrowRight className="h-4 w-4" /></Button>}
+      {step === 'model' && <Button variant="primary" onClick={() => setStep('documents')}>Next<ArrowRight className="h-4 w-4" /></Button>}
+      {step === 'documents' && (
+        <Button variant={files.length ? 'primary' : 'ghost'} onClick={() => setStep('publish')} data-testid="documents-next">
+          {files.length ? 'Next' : 'Skip for now'}<ArrowRight className="h-4 w-4" />
+        </Button>
+      )}
       {step === 'publish' && (
         mayPublish ? (
           <>
@@ -281,7 +325,7 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
 
         {step === 'template' && (
           <div className="space-y-5">
-            <p className="text-sm text-zinc-400">Start from a template: it brings the tools and the way of working. You give it a name, a welcome and a model next.</p>
+            <p className="text-sm text-zinc-400">Start from a template: it brings the tools and the way of working. You give it a name, a welcome, a model and the documents it works from next.</p>
             {loadErr && <Notice tone="red">{loadErr}</Notice>}
             {!archetypes && !loadErr && <div className="flex justify-center py-10"><Loader2 className="h-5 w-5 animate-spin text-zinc-500" /></div>}
             {archetypes && !query && (
@@ -389,6 +433,51 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
           </div>
         )}
 
+        {step === 'documents' && (
+          <div className="space-y-4" data-testid="documents-step">
+            <p className="text-sm text-zinc-400">
+              The documents it works from — policies, price lists, FAQs, procedures. Once it’s made, it reads them for the rules and
+              facts to keep, and you check what it took before it’s taught. It keeps them whole, to search when visitors ask.
+              Optional: you can give it documents later, from its Training.
+            </p>
+            <div
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => { e.preventDefault(); addDocs(e.dataTransfer.files) }}
+              className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-zinc-700 px-4 py-6 text-center">
+              <Upload className="h-5 w-5 text-zinc-500" />
+              <p className="text-sm text-zinc-300">Drop them here, or</p>
+              <Button icon={FileText} onClick={() => docsRef.current?.click()} disabled={files.length >= MAX_DOCS}>Choose documents</Button>
+              <p className="text-[11px] text-zinc-500">PDF, Word, Excel, PowerPoint, text, Markdown, CSV, HTML · up to 25 MB each · up to {MAX_DOCS}</p>
+              <input ref={docsRef} type="file" multiple accept={SETUP_ACCEPT} className="hidden" aria-label="Choose documents"
+                onChange={(e) => addDocs(e.target.files)} />
+            </div>
+            {filesNote && <Notice tone="amber">{filesNote}</Notice>}
+            {files.length > 0 && (
+              <ul className="space-y-1" aria-label="Documents to read">
+                {files.map((f) => (
+                  <li key={`${f.name}:${f.size}`} className="flex items-center gap-2.5 rounded-lg border border-zinc-800 px-3 py-2">
+                    <FileText className="h-4 w-4 shrink-0 text-zinc-500" />
+                    <span className="min-w-0 flex-1 truncate text-sm text-zinc-200">{f.name}</span>
+                    <span className="shrink-0 text-[11px] tabular-nums text-zinc-500">{fmtBytes(f.size)}</span>
+                    <button type="button" aria-label={`Leave out ${f.name}`} title="Leave it out"
+                      onClick={() => setFiles((prev) => prev.filter((x) => x !== f))}
+                      className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {training && !training.exempt && !training.byok && training.tokens.limit > 0 && (
+              <p className="text-xs leading-relaxed text-zinc-500" data-testid="training-note">
+                Reading them spends from your training allowance, not your own: {training.blocked
+                  ? 'it’s used up for today, so they’re kept to read tomorrow — or keep them as knowledge only.'
+                  : `${fmtTokens(Math.max(0, training.tokens.limit - training.tokens.used))} tokens left today.`}
+              </p>
+            )}
+          </div>
+        )}
+
         {step === 'publish' && pick && (
           <div className="space-y-5">
             <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3">
@@ -399,6 +488,7 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
                 <div className="truncate text-sm font-semibold text-zinc-100">{made?.name || name.trim()}</div>
                 <div className="truncate text-xs text-zinc-500">
                   {pick.role || pick.id}{tier ? ` · ${tiers.find((t) => t.id === tier)?.label || tier}` : ''}
+                  {files.length ? ` · ${files.length} ${files.length === 1 ? 'document' : 'documents'} to read` : ''}
                 </div>
               </div>
               {made && <span className="ml-auto inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400"><Check className="h-3.5 w-3.5" />Made</span>}
@@ -466,6 +556,11 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
               <p className="mt-1 text-sm text-zinc-500">
                 {open === 'link' ? 'Share the link: anyone who opens it can start chatting.' : 'Make codes for your visitors in its Visitors section, then share the link.'}
               </p>
+              {files.length > 0 && (
+                <p className="mt-2 text-sm text-zinc-400" data-testid="documents-next-note">
+                  Next, it reads your {files.length === 1 ? 'document' : `${files.length} documents`}: you check what it took before it’s taught.
+                </p>
+              )}
             </div>
             <div className="mx-auto flex max-w-md items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-900/60 py-1 pl-3 pr-1 text-left">
               <span className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-300" data-testid="page-link">{pageUrl(result.path).replace(/^https?:\/\//, '')}</span>

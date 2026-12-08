@@ -51,7 +51,7 @@ import httpx
 import pytest
 
 from captain_claw.datastore import DatastoreManager, import_pending_tables
-from captain_claw.flight_deck import agent_lessons, rate_limiter, server
+from captain_claw.flight_deck import agent_lessons, rate_limiter, server, usage_quota
 from captain_claw.flight_deck import agent_preset as ap
 from captain_claw.flight_deck import agent_preset_docs as pdocs
 from captain_claw.flight_deck import agent_preset_tables as ptables
@@ -164,6 +164,7 @@ async def deck(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         return False
 
     monkeypatch.setattr(ap, "_quota_spent", not_spent)
+    monkeypatch.setattr(ap, "_training_spent", not_spent)
     # The owner's tier reads, unless a test gives the agent a model of its own (_own_model).
     monkeypatch.setattr(ap, "agent_reader", lambda slug, entry: None)
     # Apply asks a running agent to index its knowledge: recorded here, never sent (test_agent_preset_outline).
@@ -604,7 +605,7 @@ async def test_a_step_that_cant_be_read_is_skipped_and_none_readable_fails(deck,
     assert ap.load_docs(BOB, job["id"]) == []
 
 
-async def test_running_out_of_allowance_keeps_what_was_read(deck, monkeypatch):
+async def test_running_out_of_training_allowance_keeps_what_was_read(deck, monkeypatch):
     async def small_tier(_uid, prefer=()):
         return {**_TIER, "input_ctx": 8000 * 2 + 2 * ap._PROMPT_TOKENS}
 
@@ -616,11 +617,30 @@ async def test_running_out_of_allowance_keeps_what_was_read(deck, monkeypatch):
         checks["n"] += 1
         return checks["n"] > 1        # the check before reading is fine, the one before part 2 isn't
 
-    monkeypatch.setattr(ap, "_quota_spent", spent_after_first)
+    monkeypatch.setattr(ap, "_training_spent", spent_after_first)
     job = await _prepare(BOB, [("big.md", _pdf_text(40).encode())])
     assert job["state"] == "done" and len(calls) == 1
-    assert any("allowance ran out after part 1 of 3" in w for w in job["result"]["preset"]["warnings"])
+    assert any("training allowance ran out after part 1 of 3" in w for w in job["result"]["preset"]["warnings"])
     assert job["result"]["preset"]["rules"][0]["text"] == "From part one."
+
+
+async def test_reading_documents_spends_the_training_allowance(deck, monkeypatch):
+    slug = await _spawn(BOB, "Helpdesk", 24376)
+    seen: list[tuple[bool, bool]] = []
+
+    async def fake_call(tier, system, user, owner_id, max_tokens=0, request_timeout=None, images=None):
+        seen.append((usage_quota.in_training(), usage_quota.agent_training(slug)))
+        await usage_quota.record_tokens(deck, owner_id, 100)      # as the owner's model counts its call
+        return ModelReply(json.dumps(_REPLY), 100)
+
+    monkeypatch.setattr(ap, "model_reply", fake_call)
+    job = await _prepare(BOB, [("p.txt", b"Refunds.")], agent=slug)
+    assert job["state"] == "done" and seen and all(seen)
+    day = usage_quota.today()
+    # On the training allowance, not the day's own tokens.
+    assert (await deck.get_training_usage(BOB, day))["tokens"] == 100 * len(seen)
+    assert (await deck.get_daily_usage(BOB, day))["tokens"] == 0
+    assert not usage_quota.in_training()
 
 
 async def test_knowledge_only_documents_cost_nothing(deck, monkeypatch):
@@ -728,7 +748,7 @@ async def test_a_read_that_stopped_with_flight_deck_goes_on_from_where_it_was(de
     second = asyncio.Event()
 
     async def fake_call(tier, system, user, owner_id, max_tokens=0, request_timeout=None, images=None):
-        calls.append({"system": system, "user": user})
+        calls.append({"system": system, "user": user, "training": usage_quota.in_training()})
         if len(calls) == 2 and not second.is_set():
             second.set()
             await asyncio.sleep(30)          # Flight Deck stops during part 2
@@ -765,6 +785,7 @@ async def test_a_read_that_stopped_with_flight_deck_goes_on_from_where_it_was(de
     assert f"This is part 2 of {again.steps}" in reads[0]["user"]
     assert all(len(r["user"].split("## The owner's documents\n", 1)[1]) <= 4000 * 4 + 200 for r in reads)
     assert len(merges) == 1 and "Rule from call 1." in merges[0]["user"]       # but what it found is kept
+    assert all(c["training"] for c in calls)                                   # still teaching it
     assert any("Flight Deck restarted" in w for w in again.result["preset"]["warnings"])
     assert await ap.resume_reads(delay=0) == 0                                 # nothing left to go on with
 
@@ -823,8 +844,9 @@ async def test_prepare_without_a_model_or_allowance(deck, monkeypatch):
     async def spent(_uid):
         return True
 
-    monkeypatch.setattr(ap, "_quota_spent", spent)
-    assert (await _start(BOB, [])).status_code == 429
+    monkeypatch.setattr(ap, "_training_spent", spent)
+    r = await _start(BOB, [])
+    assert r.status_code == 429 and "training allowance" in r.json()["detail"]
 
 
 async def test_prepare_needs_a_session(deck):

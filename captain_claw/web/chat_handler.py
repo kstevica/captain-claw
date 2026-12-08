@@ -1917,10 +1917,14 @@ async def _run_agent(
     _video_policy_slug = None  # set when a video turn restricts script/shell tools
     _speaker_tok = None
     _grant_tok = None
+    _training_tok = None
     _counted = False
     try:
         if exam:
             exam_turn.begin(agent)
+            # Its tokens are the owner's training allowance's (fd_usage_report).
+            from captain_claw import fd_usage_report as _usage_report
+            _training_tok = _usage_report.bind_training()
         if speaker_key:
             from captain_claw import speaker as _speaker
             _speaker_tok = _speaker.bind(getattr(agent, "_speaker_principal", None))
@@ -2375,6 +2379,9 @@ async def _run_agent(
         # own BEFORE the lane is freed (the next turn must find it there).
         if exam:
             exam_turn.end(agent)
+        if _training_tok is not None:
+            from captain_claw import fd_usage_report as _usage_report
+            _usage_report.reset_training(_training_tok)
         if task and task.get("previous") is not None:
             await leave_task_session(agent, task["previous"], discard=exam)
         if is_public:

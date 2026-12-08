@@ -1786,6 +1786,9 @@ class TestStudio:
             assert u["visitors_today"] == 1
             assert u["pot"]["messages"]["used"] == 2 and not u["pot"]["exempt"]
             assert set(u["spend_today"]) == {"usd", "unpriced_tokens"}
+            # What teaching their agents may spend today, apart from their own allowance.
+            assert u["training"]["tokens"] == {"used": 0, "remaining": 2_000_000, "limit": 2_000_000}
+            assert not u["training"]["blocked"] and not u["training"]["exempt"]
             assert out["mode"] == "all" and out["full_captain"] is False
             assert out["publishing"]["may"] and out["publishing"]["live"] == 1
             # Nobody else's visitors on their page's count.

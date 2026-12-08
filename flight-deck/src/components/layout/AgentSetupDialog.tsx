@@ -122,7 +122,7 @@ const STEPS: { id: Step; label: string }[] = [
 export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
   /** The agent just created: its slug, display name and archetype role — and documents it keeps to
    *  read now (the exam's "Read this part"), staged as soon as it opens. */
-  agent: { slug: string; name: string; role?: string; readDocs?: string[] }
+  agent: { slug: string; name: string; role?: string; readDocs?: string[]; files?: File[] }
   /** Admin setting up an agent FOR that user (their model, their library). */
   asUser?: string
   ownerLabel?: string
@@ -164,7 +164,7 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
   }, [agent.slug, asUser])
   // A read started earlier goes on in the background: open on it — still reading, or ready to review.
   // Not when opened to read documents it keeps (the exam's "Read this part"): that's a new read.
-  const toRead = !!agent.readDocs?.length
+  const toRead = !!agent.readDocs?.length || !!agent.files?.length
   useEffect(() => {
     let live = true
     getLatestRead(agent.slug, asUser).then((found) => {
@@ -296,9 +296,11 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
   }
   const askedToRead = useRef(false)
   useEffect(() => {
-    if (askedToRead.current || !agent.readDocs?.length) return
+    if (askedToRead.current) return
     askedToRead.current = true
-    void addKnown(agent.readDocs)
+    if (agent.readDocs?.length) void addKnown(agent.readDocs)
+    // Picked when it was made (Studio's New public agent): staged now, as if dropped here.
+    if (agent.files?.length) addFiles(agent.files)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 

@@ -47,6 +47,10 @@ DEFAULT_PLAN_LIMITS: dict[str, dict] = {
         # visitor pot, apart from their own allowance; admins: no limit). 0 = unlimited.
         "visitor_messages_per_day": 200,
         "visitor_tokens_per_day": 1_000_000,
+        # What teaching their agents may spend a day — exams, practice, reading their
+        # documents, drafting lessons (usage_quota's training allowance, apart from
+        # tokens_per_day). 0 = unlimited.
+        "training_tokens_per_day": 2_000_000,
     },
     "premium": {
         # Raised from 10 → 20 so a single Agent Forge run can stand up a large
@@ -68,6 +72,9 @@ DEFAULT_PLAN_LIMITS: dict[str, dict] = {
         # visitor pot, apart from their own allowance; admins: no limit). 0 = unlimited.
         "visitor_messages_per_day": 2_000,
         "visitor_tokens_per_day": 10_000_000,
+        # What teaching their agents may spend a day (usage_quota's training allowance,
+        # apart from tokens_per_day). 0 = unlimited.
+        "training_tokens_per_day": 10_000_000,
     },
     "enterprise": {
         "max_agents": 100,
@@ -85,6 +92,9 @@ DEFAULT_PLAN_LIMITS: dict[str, dict] = {
         # visitor pot, apart from their own allowance; admins: no limit). 0 = unlimited.
         "visitor_messages_per_day": 0,
         "visitor_tokens_per_day": 0,
+        # What teaching their agents may spend a day (usage_quota's training allowance,
+        # apart from tokens_per_day). 0 = unlimited.
+        "training_tokens_per_day": 0,
     },
 }
 
@@ -97,7 +107,7 @@ PLAN_LIMITS: dict[str, dict] = {k: {**v} for k, v in DEFAULT_PLAN_LIMITS.items()
 
 PLAN_FIELDS = ("max_agents", "max_storage_mb", "requests_per_minute", "spawns_per_hour",
                "messages_per_day", "tokens_per_day", "max_public_agents", "replies_at_once",
-               "visitor_messages_per_day", "visitor_tokens_per_day")
+               "visitor_messages_per_day", "visitor_tokens_per_day", "training_tokens_per_day")
 
 DEFAULT_PLAN = "free"
 

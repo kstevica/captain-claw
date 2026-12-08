@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  ArrowLeft, Coins, Globe, IdCard, Inbox, KeyRound, LayoutGrid, Loader2, LogOut, MessageSquare, Moon, Play, Plug, Plus,
-  RotateCcw, ShieldCheck, Sun, Users, Wallet, Zap,
+  ArrowLeft, BookCheck, BookOpen, Coins, Globe, GraduationCap, IdCard, Inbox, KeyRound, LayoutGrid, Loader2, LogOut,
+  MessageSquare, Moon, MoreHorizontal, Play, Plug, Plus, RotateCcw, ShieldCheck, Sun, Users, Wallet, Zap,
 } from 'lucide-react'
 import { Button, Dialog, Notice, Segmented } from '../console/parts'
 import { BrandMark } from '../common/BrandMark'
@@ -12,13 +12,19 @@ import { ChatPanel } from '../agents/ChatPanel'
 import { PublicPanel } from '../publicAgents/PublicPanel'
 import { LinePanel } from '../line/LinePanel'
 import { KioskByokDialog } from '../layout/KioskByokDialog'
+import { KioskAgentInstructionsDialog } from '../layout/KioskAgentDialogs'
+import { OnboardingDialog } from '../layout/OnboardingDialog'
+import { AgentSetupDialog } from '../layout/AgentSetupDialog'
+import type { SetupRequest } from '../layout/ArchetypeSpawnDialog'
 import ConnectionsPage from '../../pages/ConnectionsPage'
 import { ProfilePage } from '../../pages/ProfilePage'
-import { getStudio, type Studio, type StudioAgent } from '../../services/studio'
+import { getStudio, type Studio, type StudioAgent, type TrainingAllowance } from '../../services/studio'
 import type { VisitorsCost } from '../../services/publicAgents'
 import { useAuthStore, logoutUser } from '../../stores/authStore'
 import { useAgentStore } from '../../stores/agentStore'
 import { useByokStore } from '../../stores/byokStore'
+import { useLessonInbox } from '../../stores/lessonInboxStore'
+import { useIsMobile } from '../../hooks/useMediaQuery'
 import { useChatStore, parseLaneKey } from '../../stores/chatStore'
 import { useLineStore } from '../../stores/lineStore'
 import { useProcessStore } from '../../stores/processStore'
@@ -34,14 +40,18 @@ import { VisitorsDataDialog } from './VisitorsDataDialog'
 // public first, each with its picture, its page's state, visitors today and
 // replies running — with "New public agent" at the top; on the right the
 // picked agent's public console (PublicPanel: a private agent's is the
-// "Make it public" card) or its chat. Along the top, their use against their
-// plan: public pages, replies at once, visitors today with the visitor pot,
-// and today's spend. The deck may let them open the full Captain from here
-// (the kiosk, with a way back); otherwise Studio is all they see.
+// "Make it public" card), its chat, or its Training — the kiosk's Onboarding
+// (OnboardingDialog, inline): its documents, lessons, practice and exams, and
+// passing it on as a template. Its ⋯ has its instructions and insights, and
+// the lessons it noticed, waiting for a yes. Along the top, their use against
+// their plan: public pages, replies at once, visitors today with the visitor
+// pot, today's spend and their training allowance. The deck may let them
+// open the full Captain from here (the kiosk, with a way back); otherwise
+// Studio is all they see.
 //
 // A phone (and a narrow window) shows the list or one agent, with Back.
 
-type View = 'page' | 'chat'
+type View = 'page' | 'chat' | 'training'
 type Panel = '' | 'inbox' | 'profile' | 'connections' | 'data'
 
 const PICKED_KEY = 'fd:studio-agent'
@@ -56,6 +66,9 @@ function writePicked(ref: string): void {
 }
 
 const fmt = (n: number) => n.toLocaleString()
+/** Tokens, short: 1.5M, 350k. */
+const fmtTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
+  : n >= 1_000 ? `${Math.round(n / 1_000)}k` : String(n))
 const usd = (n: number) => (n > 0 && n < 0.01 ? '<$0.01' : `$${n.toFixed(2)}`)
 
 /** What visitors' turns cost (C8), in words: today and this week, at list prices. */
@@ -101,6 +114,11 @@ export function StudioLayout() {
   const [creating, setCreating] = useState(false)
   const [editingPage, setEditingPage] = useState(false)
   const [panel, setPanel] = useState<Panel>('')
+  // Way of working (documents to give it, or ones it keeps to read), from its Training.
+  const [setupFor, setSetupFor] = useState<SetupRequest | null>(null)
+  // Its instructions, insights & skills (the kiosk's dialog).
+  const [instructionsFor, setInstructionsFor] = useState('')
+  const { isMobile: phone } = useIsMobile()
   const wsConnected = useAgentStore((s) => s.wsConnected)
   const fullCaptain = useAuthStore((s) => !!s.user?.studio?.full_captain)
   const byokOpen = useByokStore((s) => s.open)
@@ -142,8 +160,10 @@ export function StudioLayout() {
     setCreating(false)
     setPicked(r.ref)
     writePicked(r.ref)
-    setView(r.public ? 'page' : 'chat')
+    // With documents to read, its Training shows behind their reading.
+    setView(r.files.length ? 'training' : r.public ? 'page' : 'chat')
     setDetail(true)
+    if (r.files.length) setSetupFor({ slug: r.slug, name: r.name, role: '', files: r.files })
     reload()
   }
 
@@ -259,14 +279,25 @@ export function StudioLayout() {
                 <Segmented<View> label="Show" value={view} onChange={setView} options={[
                   { value: 'page', label: <span className="flex items-center gap-1.5"><Globe className="h-3.5 w-3.5" /><span className="hidden sm:inline">Public page</span></span> },
                   { value: 'chat', label: <span className="flex items-center gap-1.5"><MessageSquare className="h-3.5 w-3.5" /><span className="hidden sm:inline">Chat</span></span> },
+                  { value: 'training', label: <span className="flex items-center gap-1.5" data-testid="training-tab"><GraduationCap className="h-3.5 w-3.5" /><span className="hidden sm:inline">Training</span></span> },
                 ]} />
+                {agent.runtime === 'process' && (
+                  <AgentMenu agent={agent} onInstructions={() => setInstructionsFor(agent.slug)}
+                    onTraining={() => setView('training')} />
+                )}
               </div>
               <div className="flex min-h-0 flex-1 flex-col">
                 {view === 'page'
                   ? (agent.ref
                     ? <PublicPanel key={agent.ref} agentRef={agent.ref} onChange={reload} />
                     : <div className="p-5"><Notice>This agent can’t have a page yet: start it once, then try again.</Notice></div>)
-                  : <StudioChat key={agent.slug} agent={agent} />}
+                  : view === 'training'
+                    ? (agent.runtime === 'process'
+                      ? <OnboardingDialog key={agent.slug} inline agent={{ slug: agent.slug, name: agent.name }} phone={phone}
+                          onClose={() => setView('page')}
+                          onSetup={(readDocs) => setSetupFor({ slug: agent.slug, name: agent.name, role: '', readDocs })} />
+                      : <div className="p-5"><Notice>Train this agent in the full Captain.</Notice></div>)
+                    : <StudioChat key={agent.slug} agent={agent} />}
               </div>
             </>
           ) : (
@@ -292,6 +323,8 @@ export function StudioLayout() {
           <ConnectionsPage kiosk />
         </Dialog>
       )}
+      {setupFor && <AgentSetupDialog agent={setupFor} onClose={() => { setSetupFor(null); reload() }} />}
+      {instructionsFor && <StudioInstructions slug={instructionsFor} onClose={() => setInstructionsFor('')} />}
       {byokOpen && <KioskByokDialog onClose={() => useByokStore.getState().close()} />}
     </div>
   )
@@ -324,7 +357,24 @@ function UsageStrip({ studio, className = '' }: { studio: Studio; className?: st
       )}
       <UsageTile icon={Coins} label="Spend today" value={`$${u.spend_today.usd.toFixed(2)}`}
         sub={u.spend_today.unpriced_tokens ? `+ ${fmt(u.spend_today.unpriced_tokens)} tokens unpriced` : studio.keys === 'byok' ? 'Some on your own keys' : 'At list prices'} />
+      {u.training && <TrainingTile t={u.training} />}
     </div>
+  )
+}
+
+/** What teaching their agents may still spend today: exams, practice, reading documents, drafting lessons. */
+function TrainingTile({ t }: { t: TrainingAllowance }) {
+  const { used, limit } = t.tokens
+  const free = t.exempt || t.byok || !limit
+  const sub = t.exempt ? 'No limit'
+    : t.byok ? 'On your own keys'
+      : !limit ? 'No limit'
+        : t.blocked ? 'Used up until midnight UTC'
+          : `${fmtTokens(Math.max(0, limit - used))} tokens left`
+  return (
+    <UsageTile icon={GraduationCap} label="Training today" tone={t.blocked ? 'amber' : 'zinc'}
+      title="Exams, practice, reading your agents’ documents and drafting lessons spend from this, not from your own day’s allowance. It starts over at midnight UTC."
+      value={<>{fmtTokens(used)}{!free && <span className="text-zinc-500"> / {fmtTokens(limit)}</span>}</>} sub={sub} />
   )
 }
 
@@ -383,10 +433,81 @@ function StudioChat({ agent }: { agent: StudioAgent }) {
   return <div className="flex flex-1 items-center justify-center"><Loader2 className="h-5 w-5 animate-spin text-zinc-500" /></div>
 }
 
+// ── The agent's ⋯: what it keeps in mind, and lessons waiting for a yes ──
+
+function AgentMenu({ agent, onInstructions, onTraining }: {
+  agent: StudioAgent; onInstructions: () => void; onTraining: () => void
+}) {
+  const waiting = useLessonInbox((s) => s.data?.agents.find((x) => x.slug === agent.slug)?.waiting.length ?? 0)
+  const showLessons = useLessonInbox((s) => s.show)
+  const refresh = useLessonInbox((s) => s.refresh)
+  const [open, setOpen] = useState(false)
+  const btnRef = useRef<HTMLButtonElement>(null)
+  const [at, setAt] = useState({ top: 0, right: 0 })
+  useEffect(() => { void refresh() }, [refresh, agent.slug])
+
+  const show = () => {
+    const r = btnRef.current?.getBoundingClientRect()
+    if (r) setAt({ top: r.bottom + 6, right: Math.max(8, window.innerWidth - r.right) })
+    setOpen(true)
+  }
+  const item = (label: string, hint: string, Icon: typeof Globe, onClick: () => void, testId: string, badge = 0) => (
+    <button type="button" role="menuitem" data-testid={testId} onClick={() => { setOpen(false); onClick() }}
+      className="flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left hover:bg-zinc-800">
+      <Icon className="mt-0.5 h-4 w-4 shrink-0 text-zinc-500" />
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-2 text-sm text-zinc-200">{label}
+          {badge > 0 && <span className="rounded-full bg-amber-500/15 px-1.5 text-[10px] font-semibold tabular-nums text-amber-700 dark:text-amber-400">{badge}</span>}
+        </span>
+        <span className="block text-[11px] leading-snug text-zinc-500">{hint}</span>
+      </span>
+    </button>
+  )
+
+  return (
+    <>
+      <button ref={btnRef} type="button" onClick={show} aria-haspopup="menu" aria-expanded={open} data-testid="agent-menu"
+        aria-label={waiting ? `More for ${agent.name}, ${waiting} ${waiting === 1 ? 'lesson' : 'lessons'} waiting` : `More for ${agent.name}`} title="More"
+        className="relative rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+        <MoreHorizontal className="h-4 w-4" />
+        {waiting > 0 && <span className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-amber-500" />}
+      </button>
+      {open && createPortal(
+        <div className="fixed inset-0 z-[60]" onClick={() => setOpen(false)}>
+          <div role="menu" aria-label={`More for ${agent.name}`} onClick={(e) => e.stopPropagation()}
+            className="absolute w-72 rounded-xl border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl" style={{ top: at.top, right: at.right }}>
+            {item('Training', 'Its documents, lessons, practice and exams', GraduationCap, onTraining, 'menu-training')}
+            {item('Instructions & insights', 'What it keeps in mind, has learned, and knows how to do', BookOpen, onInstructions,
+              'menu-instructions')}
+            {item('Lessons to approve', waiting ? `${waiting} ${waiting === 1 ? 'lesson waits' : 'lessons wait'} for you — noticed in its chats`
+              : 'What it noticed in its chats, for you to approve', BookCheck,
+            () => showLessons(agent.slug, { name: agent.name }), 'menu-lessons', waiting)}
+          </div>
+        </div>,
+        document.body,
+      )}
+    </>
+  )
+}
+
+/** The kiosk's Instructions, insights & skills, for one of their agents. */
+function StudioInstructions({ slug, onClose }: { slug: string; onClose: () => void }) {
+  const proc = useProcessStore((s) => s.processes.find((p) => p.slug === slug))
+  if (!proc) return null
+  const reachable = (proc.status === 'running' || !!proc.asleep) && !!proc.web_port
+  return (
+    <KioskAgentInstructionsDialog onClose={onClose} agent={{
+      id: `proc-${slug}`, kind: 'process', name: proc.name || slug, state: proc.status, reachable,
+      host: 'localhost', port: proc.web_port ?? 0, auth: proc.web_auth ?? '', startKey: slug,
+    }} />
+  )
+}
+
 // ── No agents yet ──
 
 function FirstAgent({ onNew }: { onNew: () => void }) {
-  const steps = ['Pick a template', 'Name it and write its welcome', 'Choose its model', 'Publish and share the link']
+  const steps = ['Pick a template', 'Name it and write its welcome', 'Choose its model', 'Give it your documents, if you like',
+    'Publish and share the link']
   return (
     <div className="flex flex-1 items-center justify-center overflow-y-auto p-6">
       <div className="w-full max-w-md text-center" data-testid="first-agent">

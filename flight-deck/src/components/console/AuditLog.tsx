@@ -52,6 +52,7 @@ const FIELD: Record<string, string> = {
   'auto_codes.expires_days': 'New codes last (days)', 'connections.tools': 'Connected tools',
   plan: 'Plan', max_public_agents: 'Public pages at once', replies_at_once: 'Replies at once',
   visitor_messages_per_day: 'Visitors’ messages a day', visitor_tokens_per_day: 'Visitors’ tokens a day',
+  training_tokens_per_day: 'Training tokens a day',
   creators_mode: 'Who may publish', creators_new_users: 'New users are creators',
   creators_reserved: 'Addresses kept for the deck', creators_visitor_tokens_per_day: 'All visitors’ tokens a day',
   max_running: 'Replies at once', per_agent: 'Per agent', per_owner: 'Per creator', max_waiting: 'Waiting at most',
