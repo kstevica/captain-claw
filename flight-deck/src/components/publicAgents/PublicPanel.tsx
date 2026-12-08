@@ -16,8 +16,9 @@ import {
   RotateCcw, Settings2, X,
 } from 'lucide-react'
 import {
-  getPublicAgent, pageUrl, setPublicAgent, type PageSettings, type PublicChange, type PublicState,
+  getPublicAgent, needsTerms, pageUrl, setPublicAgent, type PageSettings, type PublicChange, type PublicState,
 } from '../../services/publicAgents'
+import { CreatorTermsDialog } from '../studio/CreatorTermsDialog'
 import { useSharedAgentStore } from '../../stores/sharedAgentStore'
 import { Button, labelCls, Switch } from '../console/parts'
 import { CopyButton } from './bits'
@@ -170,6 +171,12 @@ function GoPublic({ st, busy, onPublish }: {
           Make it public
         </Button>
       )}
+      {!blocked && pubs?.terms?.needed && (
+        <p className="mt-2 text-center text-[11px] text-zinc-500" data-testid="terms-first">
+          {pubs.terms.accepted ? 'The deck’s terms for creators changed: you’ll read and accept them first.'
+            : 'First you’ll read and accept the deck’s terms for creators.'}
+        </p>
+      )}
     </div>
   )
 }
@@ -185,6 +192,8 @@ export function PublicPanel({ agentRef, onClose, onChange }: {
   const [st, setSt] = useState<PublicState | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
+  // Making it public waits for the deck's terms (C7): the change to make once accepted.
+  const [termsFor, setTermsFor] = useState<PublicChange | null>(null)
   const [picked, setPicked] = useState<Section | null>(null)
   const [draft, setDraft] = useState<LookDraft | null>(null)
   const [qr, setQr] = useState(false)
@@ -228,7 +237,8 @@ export function PublicPanel({ agentRef, onClose, onChange }: {
       void useSharedAgentStore.getState().fetch()
       onChange?.()
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Something went wrong')
+      if (needsTerms(e)) setTermsFor(change)
+      else setError(e instanceof Error ? e.message : 'Something went wrong')
     } finally {
       setBusy('')
     }
@@ -314,11 +324,18 @@ export function PublicPanel({ agentRef, onClose, onChange }: {
   )
 
   if (!st.public) {
+    const publish = (change: PublicChange) => {
+      if (st.publishing?.terms?.needed) setTermsFor(change)  // read and accept them first
+      else void apply(change, 'on')
+    }
     return (
       <div className="p-5">
         {banner}
         <GoPublic st={st} busy={busy === 'on'}
-          onPublish={(slug, take) => void apply({ on: true, slug, ...(take ? { take_from_team: true } : {}) }, 'on')} />
+          onPublish={(slug, take) => publish({ on: true, slug, ...(take ? { take_from_team: true } : {}) })} />
+        {termsFor && (
+          <CreatorTermsDialog onClose={() => setTermsFor(null)} onAccepted={() => void apply(termsFor, 'on')} />
+        )}
       </div>
     )
   }

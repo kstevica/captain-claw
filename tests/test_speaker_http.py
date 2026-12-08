@@ -962,7 +962,7 @@ async def test_a_deleted_visitor_takes_their_sessions_files_and_tables(http, dm,
     resp, body, header = await member(http, "POST", sh.PURGE_PATH, p=VISITOR)
     assert resp.status == 200 and acked(resp, header)
     out = json.loads(body)
-    assert out == {"ok": True, "sessions": 2, "files": 2, "tables": 1, "rows": 0}
+    assert out == {"ok": True, "sessions": 2, "files": 2, "tables": 1, "rows": 0, "learnings": 0}
     assert await sm.load_session(theirs.id) is None
     assert await sm.load_session(listed.id) is None
     assert await sm.load_session(anas.id) is not None        # another speaker's, never theirs
@@ -977,6 +977,145 @@ async def test_a_deleted_visitor_takes_their_sessions_files_and_tables(http, dm,
     assert "mira_budget" not in names and {"owners", "anas"} <= names
     assert ("dropped", ("u-guest", "A")) in http.stub.broadcasts
     _no_host_paths(body.decode(), saved)
+
+
+async def _learnings(tmp_path, monkeypatch):
+    """What the agent learned from the visitor (Mira, u-guest), from Ana, and
+    the owner's own: insights, playbooks and topics."""
+    from captain_claw import insights as ins
+    from captain_claw.conversation_topics import get_topics_manager
+    from captain_claw.session import get_session_manager
+
+    mgr = ins.InsightsManager(tmp_path / "insights.db")
+    monkeypatch.setattr(ins, "_manager", mgr)
+    await mgr.add("The visitor budgets for rent", "fact", creator="u-guest")
+    await mgr.add("Ana prefers short answers", "fact", creator="u-ana")
+    await mgr.add("The office opens at nine", "fact", creator="")
+    sm = get_session_manager()
+    await sm.create_playbook("Budget from a chat", "budget", do_pattern="x", creator="u-guest")
+    await sm.create_playbook("Owner's report", "report", do_pattern="y", creator="")
+    topics = get_topics_manager()
+    theirs = topics.upsert_topic("Rent budget", owner="u-guest")
+    topics.add_messages(theirs, [
+        {"role": "user", "excerpt": "my rent is high", "session_id": "s-old", "speaker": "u-guest"},
+        {"role": "user", "excerpt": "and food", "session_id": "s-new", "speaker": "u-guest"}])
+    shared = topics.upsert_topic("Office hours")
+    topics.add_messages(shared, [
+        {"role": "user", "excerpt": "when do you open", "session_id": "s-old", "speaker": "u-guest"},
+        {"role": "user", "excerpt": "owner's note", "session_id": "o-1", "speaker": ""}])
+    return mgr, sm, topics, theirs, shared
+
+
+def _topic_rows(topics) -> list[tuple]:
+    with topics._lock:
+        return sorted(tuple(r) for r in topics._c().execute(
+            "SELECT topic_id, speaker, session_id FROM topic_messages").fetchall())
+
+
+async def test_a_deleted_visitor_takes_what_the_agent_learned_from_them(http, dm, tmp_path, monkeypatch):
+    mgr, sm, topics, theirs, shared = await _learnings(tmp_path, monkeypatch)
+    http.stub._drop_speaker_agent = lambda key: None
+    try:
+        resp, body, header = await member(http, "POST", sh.PURGE_PATH, p=VISITOR)
+        assert resp.status == 200 and acked(resp, header)
+        assert json.loads(body)["learnings"] == 1 + 1 + 3       # an insight, a playbook, 3 excerpts
+        rows = await mgr._db.execute_fetchall("SELECT creator FROM insights")
+        assert sorted(r[0] for r in rows) == ["", "u-ana"]
+        rows = await sm._db.execute_fetchall("SELECT name, creator FROM playbooks")
+        assert [tuple(r) for r in rows] == [("Owner's report", "")]
+        assert _topic_rows(topics) == [(shared, "", "o-1")]
+        with topics._lock:
+            ids = {r[0]: r[1] for r in topics._c().execute("SELECT id, msg_count FROM topics")}
+            fts = {r[0] for r in topics._c().execute("SELECT id FROM topics_fts")}
+        assert ids == {shared: 1} and fts == {shared}             # their own topic went
+    finally:
+        await mgr.close()
+
+
+async def test_learnings_of_the_owner_are_never_a_members(tmp_path, monkeypatch):
+    from captain_claw import insights as ins
+    from captain_claw.session import get_session_manager
+
+    mgr = ins.InsightsManager(tmp_path / "insights.db")
+    try:
+        await mgr.add("The office opens at nine", "fact", creator="")
+        assert await mgr.delete_member("") == 0
+        assert await mgr.delete_member("\x00unattributed") == 0
+        assert await get_session_manager().delete_member_playbooks("") == 0
+        assert len(await mgr._db.execute_fetchall("SELECT 1 FROM insights")) == 1
+    finally:
+        await mgr.close()
+
+
+def _expire_server(stub) -> None:
+    """What expire_visitor needs from the WebServer: instances, locks, sockets."""
+    stub._speaker_agents, stub._speaker_locks, stub._speaker_sockets = {}, {}, {}
+    stub._speaker_session_locks = {}
+    stub._speaker_state_key = lambda sid, lane: f"speaker_session:{sid}|{lane}"
+    stub._speaker_sessions_key = lambda sid: f"speaker_sessions:{sid}"
+    stub._drop_speaker_agent = lambda key: stub.broadcasts.append(("dropped", key))
+
+
+async def _aged(sm, session, days: int) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    when = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+    await sm._db.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (when, session.id))
+    await sm._db.commit()
+
+
+async def test_expired_conversations_go_and_the_rest_stays(http, dm, saved, tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    mgr, sm, topics, theirs, shared = await _learnings(tmp_path, monkeypatch)
+    _expire_server(http.stub)
+    old = await sm.create_session("visitor-old", metadata={"speaker_id": "u-guest"})
+    await sm._db.execute("UPDATE sessions SET id = 's-old' WHERE id = ?", (old.id,))
+    await sm._db.commit()
+    old = await sm.load_session("s-old")
+    new = await sm.create_session("visitor-new", metadata={"speaker_id": "u-guest"})
+    open_now = await sm.create_session("visitor-open", metadata={"speaker_id": "u-guest"})
+    anas = await sm.create_session("ana", metadata={"speaker_id": "u-ana"})
+    owners = await sm.create_session("owner")
+    for s_, days in ((old, 100), (open_now, 100), (anas, 100), (owners, 100), (new, 1)):
+        await _aged(sm, s_, days)
+    await sm.set_app_state("speaker_session:u-guest|A", old.id)
+    await sm.set_app_state("speaker_session:u-guest|B", open_now.id)
+    await sm.set_app_state("speaker_sessions:u-guest", json.dumps([old.id, new.id, open_now.id]))
+    http.stub._speaker_sockets[("u-guest", "B")] = [types.SimpleNamespace(closed=False)]
+    mine = _put(saved / "tmp" / VISITOR_SLUG / "notes.md", "visitor", VISITOR)
+    try:
+        before = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+        resp, body, header = await member(http, "POST", sh.EXPIRE_PATH, p=VISITOR, json={"before": before})
+        assert resp.status == 200 and acked(resp, header)
+        assert json.loads(body) == {"ok": True, "sessions": 1, "topics": 2}
+        assert await sm.load_session(old.id) is None
+        assert await sm.load_session(new.id) is not None          # newer than the cut-off
+        assert await sm.load_session(open_now.id) is not None     # open on a page now: next round
+        assert await sm.load_session(anas.id) is not None and await sm.load_session(owners.id) is not None
+        assert await sm.get_app_state("speaker_session:u-guest|A") is None
+        assert await sm.get_app_state("speaker_session:u-guest|B") == open_now.id
+        assert json.loads(await sm.get_app_state("speaker_sessions:u-guest")) == [new.id, open_now.id]
+        assert ("dropped", ("u-guest", "A")) in http.stub.broadcasts
+        # Only that conversation's topic excerpts; their insights, playbooks and files stay.
+        assert _topic_rows(topics) == sorted([(theirs, "u-guest", "s-new"), (shared, "", "o-1")])
+        assert len(await mgr._db.execute_fetchall("SELECT 1 FROM insights WHERE creator = 'u-guest'")) == 1
+        assert mine.exists()
+    finally:
+        await mgr.close()
+
+
+@pytest.mark.parametrize("before", ["", "yesterday", "2999-01-01T00:00:00+00:00"])
+async def test_expire_needs_a_past_time(http, dm, before):
+    _expire_server(http.stub)
+    resp, body, _ = await member(http, "POST", sh.EXPIRE_PATH, p=VISITOR, json={"before": before})
+    assert resp.status == 400 and json.loads(body)["error"] == sh.EXPIRE_BAD_MESSAGE
+
+
+async def test_only_a_visitors_conversations_expire(http, dm):
+    _expire_server(http.stub)
+    resp, body, _ = await member(http, "POST", sh.EXPIRE_PATH, json={"before": "2020-01-01T00:00:00+00:00"})
+    assert resp.status == 403 and json.loads(body)["error"] == sh.PURGE_VISITORS_ONLY_MESSAGE
 
 
 async def test_only_a_visitor_can_be_purged(http, dm, saved):

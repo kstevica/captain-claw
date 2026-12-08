@@ -330,3 +330,11 @@ export function resetsWhen(iso: string): string {
   const hours = Math.round((t - Date.now()) / 3_600_000)
   return hours >= 1 ? `at ${time} (in ${hours} h)` : `at ${time}`
 }
+
+/** Who can see the visitor's conversations (C7): a creator's page names
+ *  them; an admin's page, its owner. */
+export function watcher(madeBy: { name?: string } | null | undefined): string {
+  if (!madeBy) return 'The agent’s owner'
+  const name = (madeBy.name || '').trim()
+  return !name || name === 'a creator' ? 'Its creator' : name
+}

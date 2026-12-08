@@ -9,8 +9,11 @@ Who changed what about public pages and the people who make them, and when:
   agents, connected tools, the sign-in page, replies at once);
 * **creators**: a person marked a creator or not, trusted or not, given other
   creator limits, suspended or lifted; a page taken down or allowed again; a
-  visitor's report closed; a creator's page address changed;
-* **deck**: the deck's creators settings and the visitor line changed.
+  visitor's report closed; a creator's page address changed; a creator
+  accepted the deck's terms or changed how long their visitors'
+  conversations are kept;
+* **deck**: the deck's creators settings, its terms for creators (the
+  version, not the text) and the visitor line changed.
 
 Each entry keeps the account that acted (only its id: names are read when the
 log is shown, so a removed account isn't kept here by name), the page and the
@@ -51,8 +54,11 @@ ACTIONS: dict[str, str] = {
     "limits": "creators",
     "report_closed": "creators",
     "handle": "creators",
+    "terms_accepted": "creators",
+    "retention": "creators",
     "deck_settings": "deck",
     "line_settings": "deck",
+    "terms": "deck",
 }
 KINDS = ("publishing", "page", "creators", "deck")
 
@@ -71,7 +77,8 @@ CREATOR_LIMITS = ("max_public_agents", "replies_at_once", "visitor_messages_per_
                   "visitor_tokens_per_day")
 # The deck's settings for creators (admin_routes system config).
 DECK_SETTINGS = ("creators_mode", "creators_new_users", "creators_reserved",
-                 "creators_visitor_tokens_per_day", "creators_full_captain")
+                 "creators_visitor_tokens_per_day", "creators_full_captain",
+                 "creators_retention_days")
 
 _writes = 0
 

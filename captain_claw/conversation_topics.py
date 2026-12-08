@@ -830,6 +830,47 @@ class ConversationTopicsManager:
             conn.commit()
         return {"ok": True, "freed": int(n_msgs), "freed_ids": len(msg_ids)}
 
+    def forget_speaker(self, speaker_id: str, session_ids: Any = None) -> int:
+        """Remove a shared-agent member's messages (a public page's visitor who
+        is gone, or whose conversations expired): all of theirs, or only those
+        from ``session_ids``. With all of them, the topics stamped as theirs go
+        too. Topics left with fewer messages are recounted, and one of theirs
+        left with none is dropped. Returns how many messages went."""
+        sid = str(speaker_id or "")
+        if not sid:
+            return 0
+        only = None if session_ids is None else sorted({str(s) for s in session_ids if s})
+        if only is not None and not only:
+            return 0
+        with self._lock:
+            conn = self._c()
+            where, args = "speaker = ?", [sid]
+            if only is not None:
+                where += f" AND session_id IN ({','.join('?' * len(only))})"
+                args += only
+            touched = [r[0] for r in conn.execute(
+                f"SELECT DISTINCT topic_id FROM topic_messages WHERE {where}", args).fetchall()]
+            n = conn.execute(f"DELETE FROM topic_messages WHERE {where}", args).rowcount or 0
+            gone = set()
+            if only is None:
+                gone |= {r[0] for r in conn.execute("SELECT id FROM topics WHERE owner = ?", (sid,))}
+            for tid in touched:
+                left = conn.execute("SELECT COUNT(*) FROM topic_messages WHERE topic_id = ?",
+                                    (tid,)).fetchone()[0]
+                if not left and conn.execute("SELECT 1 FROM topics WHERE id = ? AND owner = ?",
+                                             (tid, sid)).fetchone():
+                    gone.add(tid)
+                else:
+                    conn.execute("UPDATE topics SET msg_count = ? WHERE id = ?", (int(left), tid))
+            for tid in gone:
+                conn.execute("DELETE FROM topic_messages WHERE topic_id = ?", (tid,))
+                conn.execute("DELETE FROM topics WHERE id = ?", (tid,))
+                conn.execute("DELETE FROM topics_fts WHERE id = ?", (tid,))
+                conn.execute("DELETE FROM topic_group_members WHERE topic_id = ?", (tid,))
+                self._vectors.pop(tid, None)
+            conn.commit()
+        return int(n)
+
     def move_message(self, message_row_id: int | str, target_topic_id: str) -> dict[str, Any]:
         """Move a single ``topic_messages`` row to a different topic and keep both
         topics' msg_count + last_seen in sync. Accepts the target as a stored id

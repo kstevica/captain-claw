@@ -525,6 +525,12 @@ class UpdateConfigRequest(BaseModel):
     # Creators who aren't admins work in Studio (creators.studio_state); on, they
     # may also open the full Captain from there.
     creators_full_captain: bool | None = None
+    # The most days any public page keeps its visitors' conversations
+    # (visitor_retention.CHOICES; 0 = no maximum). Creators may choose shorter.
+    creators_retention_days: int | None = None
+    # The deck's terms for creators (creator_terms.py): stored apart from the
+    # config; changed text is a new version creators accept before publishing.
+    creators_terms: str | None = Field(None, max_length=200_000)
     waitlist_enabled: bool | None = None
     waitlist_cohort: str | None = None
     instance_name: str | None = None  # blank = back to the default
@@ -564,6 +570,9 @@ SYSTEM_CONFIG_DEFAULTS = {
     # Creators who aren't admins land in Studio (/studio, only their agents and
     # pages); on, Studio also offers "Open full Captain" (the kiosk).
     "creators_full_captain": False,
+    # Visitors' conversations on every public page go after this many days
+    # (visitor_retention.py); 0 = kept until the visitor or the owner deletes them.
+    "creators_retention_days": 0,
     # While self-registration is closed, the sign-up page takes applications
     # for this cohort instead (each names who recommended them); an admin
     # approves them under Admin → Waitlist. Blank: the instance name
@@ -730,12 +739,19 @@ async def _config_view(db, cfg: dict) -> dict:
         breaker_today = await db.creators_visitor_tokens(today())
     except Exception:  # noqa: BLE001 — the page shows no count rather than failing
         breaker_today = 0
+    from captain_claw.flight_deck import creator_terms
+
+    terms = await creator_terms.current(db)
     return {**cfg, "public_agents_on": public_agents.public_active(),
-            "creators_visitor_tokens_today": breaker_today}
+            "creators_visitor_tokens_today": breaker_today,
+            "creators_terms": terms["text"], "creators_terms_version": terms["version"],
+            "creators_terms_custom": terms["custom"], "creators_terms_at": terms["at"]}
 
 
-# Shown on the Admin page, never stored.
-_VIEW_ONLY = ("kiosk_mode_from_env", "public_agents_on", "creators_visitor_tokens_today")
+# Shown on the Admin page, never stored in the config (the terms have a setting of their own).
+_VIEW_ONLY = ("kiosk_mode_from_env", "public_agents_on", "creators_visitor_tokens_today",
+              "creators_terms", "creators_terms_version", "creators_terms_custom",
+              "creators_terms_at")
 
 
 @router.get("/config")
@@ -753,11 +769,19 @@ async def update_config(body: UpdateConfigRequest, admin: dict = Depends(require
     updates = body.model_dump(exclude_none=True)
     if "kiosk_mode" in updates and updates["kiosk_mode"] not in KIOSK_MODES:
         raise HTTPException(400, f"kiosk_mode must be one of: {', '.join(KIOSK_MODES)}")
+    from captain_claw.flight_deck import creator_terms, visitor_retention
+
+    terms_text = updates.pop("creators_terms", None)
     try:
         if "creators_mode" in updates:
             updates["creators_mode"] = creators.clean_mode(updates["creators_mode"])
         if "creators_reserved" in updates:
             updates["creators_reserved"] = creators.clean_reserved(updates["creators_reserved"])
+        if "creators_retention_days" in updates:
+            updates["creators_retention_days"] = visitor_retention.clean_days(
+                updates["creators_retention_days"])
+        if terms_text is not None:
+            terms_text = creator_terms.clean_text(terms_text)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     if "agent_idle_stop_minutes" in updates:
@@ -820,6 +844,11 @@ async def update_config(body: UpdateConfigRequest, admin: dict = Depends(require
     changes = audit.diff(was, now, audit.DECK_SETTINGS)
     if changes:
         await audit.record(db, admin, "deck_settings", changes=changes)
+    if terms_text is not None:
+        versions = await creator_terms.save(db, terms_text, str(admin.get("id") or ""))
+        if versions is not None:
+            # Not the text: which version it was and is.
+            await audit.record(db, admin, "terms", changes={"version": list(versions)})
     # Who may publish changed: their pages follow (creators.py).
     if "creators_mode" in updates:
         await creators.resync(db)

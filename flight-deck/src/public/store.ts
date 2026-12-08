@@ -495,6 +495,17 @@ export async function forgetDevice(): Promise<void> {
   toGate('Signed out on this device.')
 }
 
+/** "Delete my data" (C7): everything of theirs on every agent their code
+ *  opens, and the code; then the code screen (a page anyone may open offers
+ *  a fresh start there). Throws when the deck refused, keeping them here. */
+export async function deleteMyData(): Promise<void> {
+  try { await notifyOff() } catch { /* the deck forgets this device's notifications anyway */ }
+  let t = ''
+  try { t = await freshToken() } catch { /* the page's cookie says who they are */ }
+  await api.deleteMyData(t)
+  toGate('Your data was deleted.')
+}
+
 /** "Enter another code" from a blocked screen. */
 export async function startOver(): Promise<void> {
   try { await api.signOut() } catch { /* ignore */ }

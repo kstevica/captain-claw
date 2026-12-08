@@ -70,6 +70,20 @@ export interface CreatorProfile {
   /** Changed too often lately: when they may change the address again. */
   next_change: string | null
   changes: { max: number; days: number; hold_days: number }
+  /** How long their visitors' conversations are kept (C7; GET/PUT /fd/studio/profile only). */
+  retention?: Retention
+}
+
+/** Days visitors' conversations are kept (visitor_retention.py); 0 = no limit on that side. */
+export interface Retention {
+  /** Their own choice. */
+  days: number
+  /** The deck's maximum for every public page. */
+  deck_max: number
+  /** What holds: the shorter of the two. */
+  effective: number
+  /** What they may pick (none longer than the deck's maximum). */
+  choices: number[]
 }
 
 export interface ProfileChange {
@@ -77,6 +91,61 @@ export interface ProfileChange {
   bio?: string
   /** A data URL for an uploaded picture; {} for none. */
   picture?: { emoji: string } | { image: string } | Record<string, never>
+  retention_days?: number
+}
+
+export async function getCreatorProfile(): Promise<CreatorProfile> {
+  const r = await fdFetch('/fd/studio/profile')
+  if (!r.ok) {
+    const body = await r.json().catch(() => null)
+    throw new Error(typeof body?.detail === 'string' ? body.detail : `Something went wrong (${r.status})`)
+  }
+  return r.json() as Promise<CreatorProfile>
+}
+
+/** The deck's terms for creators (creator_terms.py, C7). */
+export interface CreatorTerms {
+  version: number
+  text: string
+  /** When an admin last changed them ('' for the deck's default). */
+  updated_at: string
+  /** The version they accepted, and when. */
+  accepted: { version: number; at: string } | null
+  /** Making a page public waits for them to accept this version. */
+  needed: boolean
+}
+
+/** Accepting refused: the terms changed while they read them (``terms`` is the new version). */
+export class TermsChanged extends Error {
+  readonly terms: CreatorTerms
+  constructor(message: string, terms: CreatorTerms) {
+    super(message)
+    this.terms = terms
+  }
+}
+
+export async function getCreatorTerms(): Promise<CreatorTerms> {
+  const r = await fdFetch('/fd/studio/terms')
+  if (!r.ok) {
+    const body = await r.json().catch(() => null)
+    throw new Error(typeof body?.detail === 'string' ? body.detail : `Something went wrong (${r.status})`)
+  }
+  return r.json() as Promise<CreatorTerms>
+}
+
+export async function acceptCreatorTerms(version: number): Promise<CreatorTerms> {
+  const r = await fdFetch('/fd/studio/terms', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version }),
+  })
+  if (!r.ok) {
+    const body = await r.json().catch(() => null)
+    const d = body?.detail
+    if (r.status === 409 && d && typeof d === 'object' && typeof d.text === 'string') {
+      throw new TermsChanged(String(d.message || 'The terms changed.'), d as CreatorTerms)
+    }
+    throw new Error(typeof d === 'string' ? d : typeof d?.message === 'string' ? d.message : `Something went wrong (${r.status})`)
+  }
+  return r.json() as Promise<CreatorTerms>
 }
 
 export async function setCreatorProfile(change: ProfileChange): Promise<CreatorProfile> {

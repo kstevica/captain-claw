@@ -259,7 +259,8 @@ export function CreatorPage({ handle: first }: { handle: string }) {
         )}
 
         <footer className="pb-8 pt-2 text-center text-xs leading-relaxed text-pub-faint">
-          {view.name}’s agents on {view.deck}. Their owner can see your conversations with them.
+          {view.name}’s agents on {view.deck}. {view.name} can see your conversations with them, and you can delete
+          your data from each agent’s menu.
         </footer>
       </div>
     </div>

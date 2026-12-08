@@ -314,6 +314,11 @@ export interface ReportBody { reason: string; conversation: boolean; session_id:
 export const reportAgent = (token: string, body: ReportBody) =>
   call<{ ok: boolean; conversation: boolean }>('/report', { method: 'POST', body: JSON.stringify(body) }, token)
 
+/** Delete the visitor's data (C7): their conversations, files, tables, memory
+ *  notes and scheduled tasks on every agent their code opens, and the code.
+ *  Without a token the page's cookie says who they are. */
+export const deleteMyData = (token: string) => call<{ ok: boolean }>('/me', { method: 'DELETE' }, token)
+
 export const listNotes = (token: string) => call<NoteList>('/memory', {}, token)
 
 export const addNote = (token: string, text: string) =>

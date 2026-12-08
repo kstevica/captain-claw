@@ -5,7 +5,7 @@ import type { AgentPicture } from './api'
 import { accentStyle } from './look'
 import { Loader2, ShieldCheck } from 'lucide-react'
 import { useStore } from './store'
-import { initials } from './text'
+import { initials, watcher } from './text'
 
 export function Avatar({ name, size = 40, className = '', accent, picture }: {
   name: string
@@ -96,7 +96,7 @@ export function PrivacyLine({ className = '' }: { className?: string }) {
             {madeBy.deck ? ` on ${madeBy.deck}` : ''}.{' '}
           </span>
         )}
-        The agent’s owner can see your conversations.
+        <span data-testid="who-sees">{watcher(madeBy)} can see your conversations.</span>
         {disclaimer && <> {disclaimer}</>}
       </span>
     </p>
