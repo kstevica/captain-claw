@@ -36,6 +36,12 @@ passes for the deck or its operator (:func:`refused_slug`): words like
 "admin", "official" or "support" as one of its parts, the deck's own name,
 and whatever an admin adds (``creators_reserved``).
 
+**Studio** (plan §5.4): a creator who isn't an admin works in Studio — their
+agents, their pages and their usage, nothing else of the deck's — while
+creators mode is on. They stay there when suspended or no longer a creator but
+still have pages, to read why and look after them. ``creators_full_captain``
+lets them open the full Captain from there too (:func:`studio_state`).
+
 **Who pays for visitors** (usage_quota.py): a creator's visitors spend from a
 pot of their own (:func:`visitor_caps`), never from the creator's allowance,
 and all non-admin creators' visitors together stop at the deck breaker
@@ -161,6 +167,38 @@ def is_creator(user: dict | None, cfg: dict) -> bool:
     if mode == "selected":
         return _meta(user).get(FLAG) is True
     return False
+
+
+def in_studio(user: dict | None, cfg: dict, *, has_pages: bool = False) -> bool:
+    """Whether ``user`` works in Studio under the deck config ``cfg``: someone
+    who isn't an admin, with creators mode on, who is a creator — or was one:
+    suspended, or with pages of their own (``has_pages``)."""
+    if not user or _guest(user) or is_admin(user):
+        return False
+    if cfg.get("creators_mode") not in ("all", "selected"):
+        return False
+    return is_creator(user, cfg) or suspension(user) is not None or has_pages
+
+
+async def studio_state(db, user: dict) -> dict:
+    """What the frontend needs to know at sign-in: ``on`` — they land in
+    Studio; ``full_captain`` — they may open the full Captain from it."""
+    from captain_claw.flight_deck import public_agents
+
+    off = {"on": False, "full_captain": False}
+    if not public_agents.public_active() or is_admin(user):
+        return off
+    try:
+        fresh = await _fresh(db, user)
+        cfg = await deck_config(db)
+        pages = cfg.get("creators_mode") in ("all", "selected") and bool(
+            await db.list_public_agents(str(fresh.get("id") or "")))
+        if not in_studio(fresh, cfg, has_pages=pages):
+            return off
+        return {"on": True, "full_captain": bool(cfg.get("creators_full_captain"))}
+    except Exception as exc:  # noqa: BLE001 — the usual layout rather than none
+        log.warning("Could not tell whether the user works in Studio", error=type(exc).__name__)
+        return off
 
 
 def is_trusted(user: dict | None) -> bool:

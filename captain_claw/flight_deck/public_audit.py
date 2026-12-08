@@ -67,7 +67,7 @@ CREATOR_LIMITS = ("max_public_agents", "replies_at_once", "visitor_messages_per_
                   "visitor_tokens_per_day")
 # The deck's settings for creators (admin_routes system config).
 DECK_SETTINGS = ("creators_mode", "creators_new_users", "creators_reserved",
-                 "creators_visitor_tokens_per_day")
+                 "creators_visitor_tokens_per_day", "creators_full_captain")
 
 _writes = 0
 

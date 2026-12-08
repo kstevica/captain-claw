@@ -4,6 +4,7 @@ import { TopBar } from './components/layout/TopBar'
 import { MobileNav } from './components/layout/MobileNav'
 import { SimpleLayout } from './components/layout/SimpleLayout'
 import { ConsoleLayout } from './components/console/ConsoleLayout'
+import { StudioLayout } from './components/studio/StudioLayout'
 import { DeckUpdateNotice } from './components/layout/DeckUpdateNotice'
 import BrowserPairDialog from './components/BrowserPairDialog'
 import { LessonInboxHost } from './components/lessons/LessonInbox'
@@ -68,7 +69,7 @@ import { useUIStore, startInConsoleUnlessChosen, beginLayoutHydrate } from './st
 import { useConsoleStore, syncConsoleFromUrl, dropConsoleRequest, selectConsoleAdmin, selectConsoleOpen, openConsole, startDesktop, consoleHome, pageFromPath } from './stores/consoleStore'
 import { isAppShell, isKioskOnly, reportAndroidSession, reportAndroidSignedOut } from './services/desktopShell'
 import { useAgentStore } from './stores/agentStore'
-import { useAuthStore, selectKioskLocked, awaitAuthStatus, refreshAccessToken, reloadAfterSessionEnd, DEFAULT_INSTANCE_NAME, DEFAULT_LOGO } from './stores/authStore'
+import { useAuthStore, selectKioskLocked, selectStudio, awaitAuthStatus, refreshAccessToken, reloadAfterSessionEnd, DEFAULT_INSTANCE_NAME, DEFAULT_LOGO } from './stores/authStore'
 import { useChatStore } from './stores/chatStore'
 import { useContainerStore } from './stores/containerStore'
 import { useLocalAgentStore } from './stores/localAgentStore'
@@ -183,6 +184,9 @@ function AppContent() {
   }, [])
   const layoutMode = useUIStore((s) => s.layoutMode)
   const kioskLocked = useAuthStore(selectKioskLocked)
+  // Studio (creators mode): a creator who isn't an admin works there; it
+  // comes before the kiosk lock (selectStudio).
+  const inStudio = useAuthStore(selectStudio)
   // The Admin console: an admin (the user of a deck without sign-in included)
   // who just signed in, has it as their layout — the default until they pick
   // another — or followed a <deck>/console address. In the apps, and in a
@@ -213,6 +217,13 @@ function AppContent() {
     if (!kioskLocked || isAppShell() || !pageFromPath(window.location.pathname)) return
     window.history.replaceState(null, '', '/' + window.location.search + window.location.hash)
   }, [kioskLocked])
+  // Studio's address is /studio; leaving it (the full Captain) goes back to /.
+  useEffect(() => {
+    if (isAppShell()) return
+    const at = window.location.pathname === '/studio'
+    if (inStudio === at) return
+    window.history.replaceState(null, '', (inStudio ? '/studio' : '/') + window.location.search + window.location.hash)
+  }, [inStudio])
   const chatOpen = useChatStore((s) => s.chatOpen)
   const chatFullscreen = useChatStore((s) => s.chatFullscreen)
   const { fetchInstances, fetchStats, fetchConcerns, setWsConnected, upsertInstance, removeInstance, updateInstanceActivity } = useAgentStore()
@@ -499,6 +510,17 @@ function AppContent() {
   // except an admin who switched to it (the apps, or a browser tab without
   // ?app=classic): the switch (`adminSwitch`) is their one way back to the
   // Admin console.
+  // ── Studio (creators mode, plan §5.4) ── a creator who isn't an admin:
+  // their agents, pages and usage; the full Captain only if the deck lets them.
+  if (inStudio) {
+    return (
+      <>
+        <StudioLayout />
+        {shortcutsOpen && <ShortcutsOverlay onClose={() => setShortcutsOpen(false)} />}
+      </>
+    )
+  }
+
   if (kioskLocked) {
     return (
       <>

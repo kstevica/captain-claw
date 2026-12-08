@@ -522,6 +522,9 @@ class UpdateConfigRequest(BaseModel):
     # The deck breaker (usage_quota): AI tokens every non-admin creator's visitors
     # may spend together a day on the deck's keys. 0 = off.
     creators_visitor_tokens_per_day: int | None = Field(None, ge=0, le=1_000_000_000_000)
+    # Creators who aren't admins work in Studio (creators.studio_state); on, they
+    # may also open the full Captain from there.
+    creators_full_captain: bool | None = None
     waitlist_enabled: bool | None = None
     waitlist_cohort: str | None = None
     instance_name: str | None = None  # blank = back to the default
@@ -558,6 +561,9 @@ SYSTEM_CONFIG_DEFAULTS = {
     "creators_new_users": False,
     "creators_reserved": "",
     "creators_visitor_tokens_per_day": 0,
+    # Creators who aren't admins land in Studio (/studio, only their agents and
+    # pages); on, Studio also offers "Open full Captain" (the kiosk).
+    "creators_full_captain": False,
     # While self-registration is closed, the sign-up page takes applications
     # for this cohort instead (each names who recommended them); an admin
     # approves them under Admin → Waitlist. Blank: the instance name

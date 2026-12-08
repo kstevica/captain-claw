@@ -34,6 +34,8 @@ export interface SystemConfig {
   // (read only, not stored).
   creators_visitor_tokens_per_day: number
   creators_visitor_tokens_today?: number
+  // Creators who aren't admins work in Studio; on, they may also open the full Captain.
+  creators_full_captain: boolean
   // The deck runs public agents (FD_PUBLIC_AGENTS); not stored, read only.
   public_agents_on?: boolean
   // The mode is the `--simple-chat` default — no admin has picked one yet.
@@ -63,6 +65,7 @@ export interface SystemConfig {
 export const CONFIG_DEFAULTS: SystemConfig = {
   docker_spawn_enabled: true, kiosk_mode: 'off', kiosk_new_users: false,
   creators_mode: 'off', creators_new_users: false, creators_reserved: '', creators_visitor_tokens_per_day: 0,
+  creators_full_captain: false,
   waitlist_enabled: true, waitlist_cohort: '',
   instance_name: 'Captain', instance_description: 'Agent Management Console',
   show_powered_by: true, agent_idle_stop_minutes: 0, scheduled_idle_pause_days: 7,

@@ -15,6 +15,9 @@ export interface User {
   // An admin set this password: the user chooses their own before the app
   // opens (cleared by the server once they change it).
   must_change_password?: boolean
+  // A creator who isn't an admin works in Studio (creators.py); `full_captain`:
+  // the deck lets them open the full Captain (the kiosk) from it.
+  studio?: { on: boolean; full_captain: boolean }
 }
 
 // The deck's branding (Admin → Settings → Branding): the name in the panels'
@@ -73,6 +76,10 @@ export interface AuthStore {
   // user. Its wall refuses the kiosk's routes, so everyone signed in gets the
   // console's serving pages instead (selectConsoleOpen, selectKioskLocked).
   serving: boolean
+  // A creator who may open the full Captain from Studio (user.studio.full_captain)
+  // did: they're in the kiosk until they go back to Studio. This tab only — a
+  // reload keeps it, a new sign-in starts in Studio. See selectStudio.
+  captainView: boolean
 
   setAuth: (user: User, token: string) => void
   clearAuth: () => void
@@ -85,13 +92,22 @@ export interface AuthStore {
   setAdminStartPending: (v: boolean) => void
   setKioskView: (v: boolean) => void
   setDesktopDeck: (v: boolean) => void
+  setCaptainView: (v: boolean) => void
   setToken: (token: string) => void
 }
 
 const KIOSK_VIEW_KEY = 'fd:kiosk-view'
+const CAPTAIN_VIEW_KEY = 'fd:captain-view'
 
 function readKioskView(): boolean {
   try { return isAppShell() && sessionStorage.getItem(KIOSK_VIEW_KEY) === '1' } catch { return false }
+}
+
+// Studio's own address always opens Studio, whatever this tab chose before.
+function readCaptainView(): boolean {
+  try {
+    return window.location.pathname !== '/studio' && sessionStorage.getItem(CAPTAIN_VIEW_KEY) === '1'
+  } catch { return false }
 }
 
 export const useAuthStore = create<AuthStore>((set) => ({
@@ -109,6 +125,7 @@ export const useAuthStore = create<AuthStore>((set) => ({
   kioskView: readKioskView(),
   desktopDeck: false,
   serving: false,
+  captainView: readCaptainView(),
 
   setAuth: (user, token) => set({ user, token, isAuthenticated: true }),
   clearAuth: () => set({ user: null, token: '', isAuthenticated: false }),
@@ -127,6 +144,13 @@ export const useAuthStore = create<AuthStore>((set) => ({
     set({ kioskView })
   },
   setDesktopDeck: (desktopDeck) => set({ desktopDeck }),
+  setCaptainView: (captainView) => {
+    try {
+      if (captainView) sessionStorage.setItem(CAPTAIN_VIEW_KEY, '1')
+      else sessionStorage.removeItem(CAPTAIN_VIEW_KEY)
+    } catch { /* storage blocked: this page load only */ }
+    set({ captainView })
+  },
   setToken: (token) => set({ token }),
 }))
 
@@ -165,6 +189,23 @@ export const selectKioskLocked = (s: AuthStore): boolean =>
     // The apps, and a browser tab without ?app=classic, have no full Flight
     // Deck: anyone but an admin gets the kiosk.
     : s.user?.role !== 'admin' && (s.user?.kiosk === true || isKioskOnly())))
+
+/**
+ * Whether the CURRENT viewer works in Studio (creators mode, plan §5.4): a
+ * creator who isn't an admin, on a deck with creators mode on — the server
+ * decides (`user.studio.on`). It comes before the kiosk lock: a creator is
+ * held to Studio, unless the deck lets them open the full Captain
+ * (`full_captain`) and they did (`captainView`) — then they're in the kiosk
+ * with a way back (selectStudioSwitch).
+ */
+export const selectStudio = (s: AuthStore): boolean =>
+  !s.serving && s.authEnabled !== false && s.user?.role !== 'admin' && s.user?.studio?.on === true
+  && !(s.user.studio.full_captain && s.captainView)
+
+/** A creator in the full Captain, by Studio's "Open full Captain": the way back. */
+export const selectStudioSwitch = (s: AuthStore): boolean =>
+  !s.serving && s.authEnabled !== false && s.user?.role !== 'admin' && s.user?.studio?.on === true
+  && s.user.studio.full_captain && s.captainView
 
 // ── Auth API calls ──
 
@@ -253,6 +294,8 @@ export async function loginUser(email: string, password: string): Promise<User> 
 function _signedIn(user: User, token: string): void {
   // A new session picks its own view (startDesktop), not the last person's.
   useAuthStore.getState().setKioskView(false)
+  // A creator starts in Studio.
+  useAuthStore.getState().setCaptainView(false)
   if (user?.role === 'admin') useAuthStore.getState().setAdminStartPending(true)
   useAuthStore.getState().setAuth(user, token)
 }
@@ -483,6 +526,7 @@ function _handOverTab(): void {
   }
   // The desktop admin's kiosk view ends with their session (it outlives a reload).
   useAuthStore.getState().setKioskView(false)
+  useAuthStore.getState().setCaptainView(false)
   useAuthStore.getState().clearAuth()
   window.location.reload()
 }

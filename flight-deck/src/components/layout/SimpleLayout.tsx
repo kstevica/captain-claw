@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type React
 import { createPortal } from 'react-dom'
 import {
   ChevronLeft,
+  Clapperboard,
   ChevronRight,
   EyeOff,
   FolderLock,
@@ -63,7 +64,7 @@ import { openConsole, leaveKioskView, selectConsoleAdmin } from '../../stores/co
 import { isAppShell, hasAndroidAppSettings, openAndroidAppSettings } from '../../services/desktopShell'
 import { useAgentStore } from '../../stores/agentStore'
 import { useLessonInbox } from '../../stores/lessonInboxStore'
-import { useAuthStore, logoutUser } from '../../stores/authStore'
+import { useAuthStore, logoutUser, selectStudioSwitch } from '../../stores/authStore'
 import { useChatStore, parseLaneKey, clearAgentSlices } from '../../stores/chatStore'
 import { useNotificationStore } from '../../stores/notificationStore'
 import { useContainerStore } from '../../stores/containerStore'
@@ -2451,6 +2452,7 @@ function AgentsColumn({
               <ShieldCheck className="h-4 w-4" />
             </button>
           )}
+          <StudioBack className={iconBtn} iconClassName="h-4 w-4" />
           {/* Bell lives at the TOP so its downward dropdown isn't clipped by
               the h-screen overflow-hidden root when the rail is collapsed. */}
           <NotificationBell align="left" />
@@ -2539,6 +2541,7 @@ function AgentsColumn({
       <div className="flex h-16 items-center justify-between pl-4 pr-2">
         <BrandMark connected={wsConnected} caption={adminSwitch ? 'User view' : undefined} />
         <div className="flex items-center gap-0.5">
+          <StudioBack className={iconBtn} iconClassName="h-4 w-4" />
           <NotificationBell align="left" />
           {!locked && (
             <button onClick={() => setLayoutMode('full')} className={iconBtn} title="Full view — all pages and panels">
@@ -2884,6 +2887,19 @@ function AgentsColumn({
         className="absolute right-0 top-0 z-20 h-full w-1.5 cursor-col-resize transition-colors hover:bg-violet-500/30 active:bg-violet-500/40"
       />
     </aside>
+  )
+}
+
+// A creator who opened the full Captain from Studio (creators mode): their
+// way back to it.
+function StudioBack({ className, iconClassName }: { className: string; iconClassName: string }) {
+  const on = useAuthStore(selectStudioSwitch)
+  if (!on) return null
+  return (
+    <button onClick={() => useAuthStore.getState().setCaptainView(false)} className={className}
+      aria-label="Back to Studio" title="Back to Studio — your agents and public pages">
+      <Clapperboard className={iconClassName} />
+    </button>
   )
 }
 
@@ -3258,6 +3274,7 @@ function PhoneLayout({
             <ShieldCheck className="h-5 w-5 text-[var(--fd-accent-text)]" />
           </button>
         )}
+        <StudioBack className={toolBtn} iconClassName="h-5 w-5 text-[var(--fd-accent-text)]" />
         <NotificationBell />
         {onInfo && (
           <button onClick={onInfo} className={toolBtn} aria-label="Info" title="Info">
