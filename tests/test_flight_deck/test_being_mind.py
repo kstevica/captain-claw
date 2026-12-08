@@ -73,8 +73,7 @@ async def _usage(being, since):
 # ── Declare + verify ─────────────────────────────────────────────────────
 
 def test_verified_link_is_stored_dangling_is_refused(store):
-    import asyncio
-    b = asyncio.get_event_loop().run_until_complete(_being(store))
+    b = _run(_being(store))
     _mk(b, "garden/poem-question.md")
     _mk(b, "garden/seed-of-listening.md")
     digest = {"links": [
@@ -95,8 +94,7 @@ def test_verified_link_is_stored_dangling_is_refused(store):
 
 
 def test_link_is_idempotent(store):
-    import asyncio
-    b = asyncio.get_event_loop().run_until_complete(_being(store))
+    b = _run(_being(store))
     _mk(b, "garden/a.md")
     _mk(b, "garden/b.md")
     e = {"links": [{"from": "garden/a.md", "to": "garden/b.md",
@@ -109,8 +107,7 @@ def test_link_is_idempotent(store):
 # ── Graph shape ──────────────────────────────────────────────────────────
 
 def test_graph_nodes_edges_and_density(store):
-    import asyncio
-    b = asyncio.get_event_loop().run_until_complete(_being(store))
+    b = _run(_being(store))
     for f in ("garden/a.md", "garden/b.md", "skills/c.md"):
         _mk(b, f)
     mind.handle_links_digest(store, b, {"links": [
@@ -129,8 +126,7 @@ def test_graph_nodes_edges_and_density(store):
 
 
 def test_graph_hides_edges_to_deleted_files(store):
-    import asyncio
-    b = asyncio.get_event_loop().run_until_complete(_being(store))
+    b = _run(_being(store))
     _mk(b, "garden/a.md")
     _mk(b, "garden/b.md")
     mind.handle_links_digest(store, b, {"links": [
@@ -376,8 +372,7 @@ async def test_tick_offers_field_shows_shape_and_routes_declaration(store):
 
 
 def test_prompt_nudges_when_scattered(store):
-    import asyncio
-    b = asyncio.get_event_loop().run_until_complete(_being(store))
+    b = _run(_being(store))
     for i in range(6):
         _mk(b, f"garden/orphan-{i}.md")
     lines = mind.mind_prompt_lines(store, b)
@@ -397,8 +392,15 @@ async def test_report_card_flags_scattered_work(store):
 # ── Curation §2.3.2: working set, index, consolidation ───────────────────
 
 def _run(coro):
+    """*coro* on a loop of its own: asyncio.get_event_loop() fails in a sync
+    test once an earlier test's asyncio.run() left no current loop."""
     import asyncio
-    return asyncio.get_event_loop().run_until_complete(coro)
+
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
 
 
 def test_working_manifest_small_lists_all_with_antidote(store):

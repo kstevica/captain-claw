@@ -63,9 +63,21 @@ async def _usage(being, since):
             "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
 
 
-def test_empty_and_dead_are_refused(store):
+
+def _run(coro):
+    """*coro* on a loop of its own: asyncio.get_event_loop() fails in a sync
+    test once an earlier test's asyncio.run() left no current loop."""
     import asyncio
-    b = asyncio.get_event_loop().run_until_complete(_being(store))
+
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+def test_empty_and_dead_are_refused(store):
+    b = _run(_being(store))
     with pytest.raises(BeingError, match="empty"):
         store.send_parent_message(OWNER, b["slug"], "   ", now=NOW)
     store.set_state(OWNER, b["slug"], "dead", now=NOW)
