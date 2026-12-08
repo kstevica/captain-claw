@@ -10,6 +10,9 @@
 
 export const FRAME_SANDBOX =
   'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads'
+/** An app of a creator the deck doesn't trust: a window it opens stays sandboxed
+ *  too (the frame's own CSP says the same: agent_apps.CONTAINED_SANDBOX). */
+export const CONTAINED_SANDBOX = FRAME_SANDBOX.replace(' allow-popups-to-escape-sandbox', '')
 
 export interface AppField { name: string; type: string }
 

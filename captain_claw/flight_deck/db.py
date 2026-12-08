@@ -831,7 +831,10 @@ class FlightDeckDB:
                 agents            TEXT NOT NULL DEFAULT '{}',
                 -- The connected systems' tools visitors may use (JSON:
                 -- {"tools": {server: [tool, ...]}}; public_agents.py).
-                connections       TEXT NOT NULL DEFAULT '{}'
+                connections       TEXT NOT NULL DEFAULT '{}',
+                -- Paused by the deck, not its owner (creators.py): why, or ''.
+                -- "not_creator": its owner may no longer publish.
+                held              TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS public_codes (
                 id           TEXT PRIMARY KEY,
@@ -1493,6 +1496,8 @@ class FlightDeckDB:
             ("public_agents", "agents", "TEXT NOT NULL DEFAULT '{}'"),
             # The connected systems' tools its visitors may use (public_agents.py).
             ("public_agents", "connections", "TEXT NOT NULL DEFAULT '{}'"),
+            # Paused by the deck, not its owner (creators.py).
+            ("public_agents", "held", "TEXT NOT NULL DEFAULT ''"),
             ("public_codes", "kind", "TEXT NOT NULL DEFAULT 'person'"),
             # The visitor added this agent themself (join_public_code_agent):
             # it counts toward the agent's door for new visitors.
@@ -4859,8 +4864,8 @@ class FlightDeckDB:
         """The public agents the sign-in page shows: on, not paused, listed."""
         assert self._db is not None
         rows = await self._db.execute_fetchall(
-            "SELECT * FROM public_agents WHERE enabled = 1 AND paused = 0 AND listed = 1"
-            " ORDER BY created_at")
+            "SELECT * FROM public_agents WHERE enabled = 1 AND paused = 0 AND held = ''"
+            " AND listed = 1 ORDER BY created_at")
         return [dict(r) for r in rows]
 
     async def publish_agent(self, agent_ref: str, owner_id: str, slug: str, *,
@@ -4903,6 +4908,15 @@ class FlightDeckDB:
         row = await self.get_public_agent(agent_ref)
         assert row is not None
         return row
+
+    async def set_public_agent_held(self, agent_ref: str, held: str) -> None:
+        """Pause (``held`` a reason) or release ('') a public agent for the
+        deck, whatever its owner's own pause says (creators.py)."""
+        assert self._db is not None
+        await self._db.execute(
+            "UPDATE public_agents SET held = ?, updated_at = ? WHERE agent_ref = ?",
+            (held, _utcnow(), agent_ref))
+        await self._db.commit()
 
     async def update_public_agent(self, agent_ref: str, owner_id: str, **fields) -> dict | None:
         """Change a public agent's ``slug``, ``settings``, ``paused``, daily

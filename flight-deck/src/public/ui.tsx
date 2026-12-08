@@ -83,10 +83,12 @@ export function GhostButton({ children, className = '', ...rest }: ButtonHTMLAtt
 /** The page's promise to its visitor, shown wherever they sign in or type. */
 export function PrivacyLine({ className = '' }: { className?: string }) {
   const disclaimer = useStore((s) => s.page?.disclaimer || '')
+  const madeBy = useStore((s) => s.page?.made_by)
   return (
     <p className={`flex items-start justify-center gap-1.5 text-center text-xs leading-relaxed text-pub-faint ${className}`}>
       <ShieldCheck size={13} className="mt-[2px] shrink-0" aria-hidden="true" />
       <span>
+        {madeBy && <span data-testid="made-by">Made by {madeBy.name}{madeBy.deck ? ` on ${madeBy.deck}` : ''}. </span>}
         The agent’s owner can see your conversations.
         {disclaimer && <> {disclaimer}</>}
       </span>

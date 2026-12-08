@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Settings2, ClipboardList, MessageSquare, Boxes, Save, Wrench, Archive } from 'lucide-react'
+import { Settings2, ClipboardList, MessageSquare, Boxes, Save, Wrench, Archive, Globe } from 'lucide-react'
 import { AgentFilesSigning } from '../layout/AgentBackupsDialog'
 import { useAuthStore } from '../../stores/authStore'
 import { useConsoleStore } from '../../stores/consoleStore'
@@ -19,7 +19,7 @@ import {
 } from '../admin/customTools'
 import { useCustomToolsStore } from '../../stores/customToolsStore'
 import {
-  CONFIG_DEFAULTS, fetchConfig, saveConfig, waitlistName, type KioskMode, type SystemConfig,
+  CONFIG_DEFAULTS, fetchConfig, saveConfig, waitlistName, type CreatorsMode, type KioskMode, type SystemConfig,
 } from '../admin/deckConfig'
 import { Page, PageHeader, Card, SettingRow, Segmented, Notice, Button, inputCls } from './parts'
 
@@ -33,6 +33,12 @@ const KIOSK_HINT: Record<KioskMode, string> = {
   selected: 'Only the users marked on the Users page are locked.',
 }
 
+const CREATORS_HINT: Record<CreatorsMode, string> = {
+  off: 'Only admins make agents public.',
+  all: 'Everyone on the deck can make public agents, up to their plan\'s public pages.',
+  selected: 'Only the people marked as creators on the Users page (or when you approve them from the waitlist).',
+}
+
 export function SettingsConsole() {
   const go = useConsoleStore((s) => s.go)
   const signUpMode = useAuthStore((s) => s.signUp.mode)
@@ -41,6 +47,7 @@ export function SettingsConsole() {
   const [config, setConfig] = useState<SystemConfig>({ ...CONFIG_DEFAULTS })
   const [loaded, setLoaded] = useState(false)
   const [cohort, setCohort] = useState('')
+  const [reserved, setReserved] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
   // What this host offers custom tools (the sandbox), from their status.
@@ -50,7 +57,7 @@ export function SettingsConsole() {
 
   useEffect(() => {
     fetchConfig()
-      .then((c) => { setConfig(c); setCohort(c.waitlist_cohort) })
+      .then((c) => { setConfig(c); setCohort(c.waitlist_cohort); setReserved(c.creators_reserved) })
       .catch(() => setError("Couldn't load the deck's settings"))
       .finally(() => setLoaded(true))
   }, [])
@@ -179,6 +186,57 @@ export function SettingsConsole() {
             onToggle={() => save('kiosk-new', { kiosk_new_users: !config.kiosk_new_users })}
           />
         </SettingRow>
+      </Card>}
+
+      {accounts && config.public_agents_on && <Card
+        icon={Globe}
+        title="Creators"
+        hint="Who besides admins may make agents public. A creator's page names them and this deck, stays off the sign-in page, and can't use a visitor's Chrome or open windows outside its sandbox unless you trust them on the Users page."
+        bodyClassName="divide-y divide-zinc-800/80 px-5 py-4"
+      >
+        <div className="pb-4">
+          <Segmented
+            value={config.creators_mode}
+            label="Creators"
+            onChange={(m) => { if (m !== config.creators_mode) save('creators', { creators_mode: m }) }}
+            options={[
+              { value: 'off', label: 'Admins only' },
+              { value: 'all', label: 'Everyone' },
+              { value: 'selected', label: 'Selected users' },
+            ]}
+          />
+          <p className="mt-2 text-xs text-zinc-500">
+            {CREATORS_HINT[config.creators_mode]} Someone who stops being a creator keeps their pages, paused until they are one again.
+          </p>
+        </div>
+        <SettingRow
+          title="New users are creators"
+          hint={'Marks accounts created from now on (added, invited, signed up or approved) — they count under "Selected users".'}
+        >
+          <Switch
+            on={config.creators_new_users}
+            disabled={busy === 'creators-new'}
+            label="New users are creators"
+            onToggle={() => save('creators-new', { creators_new_users: !config.creators_new_users })}
+          />
+        </SettingRow>
+        <div className="py-4 last:pb-0">
+          <div className="text-sm font-medium text-zinc-200">Addresses kept for the deck</div>
+          <div className="mt-0.5 text-xs text-zinc-500">
+            A creator's page address can't use these words, nor admin, official, support, login, captain and similar, nor the deck's name. Comma separated; admins' pages aren't held to them.
+          </div>
+          <form
+            className="mt-3 flex gap-2"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              const next = await save('reserved', { creators_reserved: reserved })
+              if (next) setReserved(next.creators_reserved)
+            }}
+          >
+            <input value={reserved} onChange={(e) => setReserved(e.target.value)} maxLength={4000} placeholder="acme, acme-bank" className={inputCls} />
+            <Button type="submit" icon={Save} busy={busy === 'reserved'} disabled={reserved.trim() === config.creators_reserved}>Save</Button>
+          </form>
+        </div>
       </Card>}
 
       <Card icon={Boxes} title="Agents" bodyClassName="divide-y divide-zinc-800/80 px-5 py-4">

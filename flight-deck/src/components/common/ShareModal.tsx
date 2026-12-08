@@ -12,7 +12,6 @@ import {
   type ResourceShare,
 } from '../../services/shares'
 import { ownerGoogleBadgeTitle } from '../../utils/sharedAgent'
-import { useAuthStore } from '../../stores/authStore'
 import { useSharedAgentStore } from '../../stores/sharedAgentStore'
 import { PublicPanel } from '../publicAgents/PublicPanel'
 import { AppsView } from '../publicAgents/AppsView'
@@ -49,14 +48,15 @@ export function ShareModal({ resourceType, resourceId, resourceName, allowEdit =
   const [everyone, setEveryone] = useState(false)
   const [everyoneBusy, setEveryoneBusy] = useState(false)
   const [showPeople, setShowPeople] = useState(false)
-  // Agents, on a deck with public agents: an admin's agent can instead have
-  // a page of its own (Public). Team XOR public: while it is public, the
-  // Team side says so and adds nobody.
+  // Agents, on a deck with public agents: an admin's or a creator's agent can
+  // instead have a page of its own (Public). Team XOR public: while it is
+  // public, the Team side says so and adds nobody. Someone who is no longer a
+  // creator still sees a page they have, to take it down.
   const isAgent = resourceType === 'agent'
   const publicOffered = useSharedAgentStore((s) => s.publicAgents)
-  const isAdmin = useAuthStore((s) => s.user?.role === 'admin')
-  const canPublic = isAgent && publicOffered && isAdmin
+  const mayPublish = useSharedAgentStore((s) => s.mayPublish)
   const isPublic = useSharedAgentStore((s) => isAgent && !!s.mine[resourceId]?.public)
+  const canPublic = isAgent && publicOffered && (mayPublish || isPublic)
   const [side, setSide] = useState<'team' | 'public'>(() => (canPublic && isPublic ? 'public' : 'team'))
   const onPublic = canPublic && side === 'public'
   // Apps for the people it is shared with (AppsView): process agents only,

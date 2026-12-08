@@ -89,6 +89,18 @@ FRAME_CSP = (
     "base-uri 'none'; object-src 'none'; frame-ancestors 'self'; sandbox " + FRAME_SANDBOX)
 FRAME_HEADERS = {"Content-Security-Policy": FRAME_CSP, "Cache-Control": "no-store",
                  "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"}
+# The app of a creator an admin hasn't trusted (creators.py): its links open
+# windows that stay sandboxed, so it can't open a page of its own choosing
+# with full rights under the deck's name.
+CONTAINED_SANDBOX = FRAME_SANDBOX.replace("allow-popups-to-escape-sandbox ", "")
+CONTAINED_HEADERS = {**FRAME_HEADERS, "Content-Security-Policy": FRAME_CSP.replace(
+    FRAME_SANDBOX, CONTAINED_SANDBOX)}
+
+
+def frame_headers(trusted: bool) -> dict[str, str]:
+    """The frame's headers: its owner trusted (an admin, or a creator an admin
+    trusts) or not."""
+    return FRAME_HEADERS if trusted else CONTAINED_HEADERS
 
 NOT_PROCESS = ("Apps keep their records in the agent's datastore, which only an agent "
                "running as a process shares. This agent can't have apps.")

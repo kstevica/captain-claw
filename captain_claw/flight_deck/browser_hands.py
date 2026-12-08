@@ -720,6 +720,8 @@ async def _browser_token(raw: str) -> tuple[dict, dict] | None:
             visitor = await vb.visitor_for(raw)
         except HTTPException:
             return None
+        if not await vb.hands_allowed(visitor):
+            return None  # a creator an admin hasn't trusted (creators.py)
         user = {"id": guest_key(visitor.guest["id"]), "display_name": visitor.speaking()["display_name"]}
         return user, {"id": visitor.browser_id, "token_hash": hash_token(raw), "guest_id": str(visitor.guest["id"]),
                       "agent_ref": visitor.ref}
@@ -755,6 +757,8 @@ async def _visitor_now(conn: _Conn) -> Any:
         return None
     if visitor.browser_id != conn.token_id or str(visitor.guest["id"]) != conn.guest_id or visitor.ref != conn.agent_ref:
         return None
+    if not await vb.hands_allowed(visitor):
+        return None  # its owner's trust was taken back (creators.py)
     return visitor
 
 

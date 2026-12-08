@@ -5,7 +5,7 @@ import { UsersAdmin } from '../components/admin/UsersAdmin'
 import { InvitesAdmin } from '../components/admin/InvitesAdmin'
 import { WaitlistAdmin } from '../components/admin/WaitlistAdmin'
 import {
-  CONFIG_DEFAULTS, USERS_TAB_KEY, fetchConfig, kioskModeNote, type SystemConfig, type UsersTab,
+  CONFIG_DEFAULTS, USERS_TAB_KEY, approveAsCreator, creatorsOffered, fetchConfig, kioskModeNote, type SystemConfig, type UsersTab,
 } from '../components/admin/deckConfig'
 
 // Who is on the deck and who is coming: accounts, invitations and the waitlist
@@ -111,6 +111,8 @@ export function UsersPage() {
         <div hidden={tab !== 'waitlist'}>
           <WaitlistAdmin
             refreshTick={refreshTick}
+            creatorOffered={creatorsOffered(config)}
+            creatorDefault={approveAsCreator(config)}
             onPendingCount={setWaitlistPending}
             onApproved={onApproved}
             note={

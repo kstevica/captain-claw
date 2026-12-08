@@ -118,10 +118,12 @@ async def _mine(db, uid: str) -> dict:
         mine.setdefault(ref, {"members": 0, "google": 0})["everyone"] = True
     # Public (public_agents), even before its first code.
     try:
+        from captain_claw.flight_deck import public_agents as pa
+
         for row in await db.list_public_agents(uid):
             if row.get("enabled"):
                 entry = mine.setdefault(row["agent_ref"], {"members": 0, "google": 0})
-                entry["public"] = {"slug": row["slug"], "paused": bool(row.get("paused"))}
+                entry["public"] = {"slug": row["slug"], "paused": pa.closed(row)}
     except Exception as exc:
         log.warning("Could not list the caller's public agents", error=type(exc).__name__)
     return mine
@@ -184,8 +186,23 @@ async def list_shared_agents(user: dict = Depends(get_current_user)):
             # shows the notice paragraphs (absent = an older FD).
             "shared_usage": True,
             # Public agents (FD_PUBLIC_AGENTS): the Share dialog's Public side
-            # and the console page; only an admin may publish.
-            "public_agents": _public_agents_on()}
+            # and the console page.
+            "public_agents": _public_agents_on(),
+            # Whether the caller may make agents public: admins, and the deck's
+            # creators (creators.py); the Share dialog offers Public only then.
+            "may_publish": await _may_publish(db, user)}
+
+
+async def _may_publish(db, user: dict) -> bool:
+    if not _public_agents_on():
+        return False
+    try:
+        from captain_claw.flight_deck import creators
+
+        return await creators.may_publish(db, user)
+    except Exception as exc:
+        log.warning("Could not tell whether the caller may publish", error=type(exc).__name__)
+        return False
 
 
 async def _my_apps(db, uid: str) -> dict[str, int]:

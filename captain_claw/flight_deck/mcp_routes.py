@@ -811,7 +811,7 @@ async def _visitor_may_call(member: Any, server: str, tool: str) -> None:
     from captain_claw.flight_deck.auth import get_db
 
     row = await get_db().get_public_agent(member.agent_ref)
-    if (row is None or not row.get("enabled") or row.get("paused")
+    if (row is None or not row.get("enabled") or pa.closed(row)
             or row.get("owner_id") != member.owner
             or tool not in pa.load_connections(row.get("connections")).get(server, [])):
         raise HTTPException(status_code=403, detail=VISITOR_TOOL_DETAIL)

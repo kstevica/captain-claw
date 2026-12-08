@@ -361,8 +361,10 @@ class TestRoutes:
             await _publish(c)
             for path in ("/fd/public-agents/activity", "/fd/public-agents/conversations",
                          "/fd/public-agents/conversations/s-1"):
+                # Not their agent: as if there were none (creators mode lets
+                # every user reach the owner's routes, for their own agents).
                 r = await c.get(path, params={"ref": REF}, headers=_hdr(OTHER))
-                assert r.status_code == 403, path
+                assert r.status_code == 404, path
                 r = await c.get(path, params={"ref": REF})
                 assert r.status_code == 401, path
 

@@ -1,0 +1,390 @@
+# ruff: noqa: F811 — `pdeck`, `deck` and `agent` are fixtures imported from other tests
+"""Creators mode, C1 (docs/public-agents-creators-plan.md): who may publish.
+
+Pinned here:
+
+* who is a creator: the deck's ``creators_mode`` (off / all / selected), the
+  per-user mark, admins always, a page's guest never; who is trusted;
+* the owner's routes: a person who isn't a creator gets 403 on publishing and
+  on making codes, but can still read their page and take it down; the
+  sharing list says whether they may;
+* a person approved from the waitlist as a creator publishes; "new users are
+  creators" marks accounts made from now on;
+* the plan's ``max_public_agents`` (an admin's override too), never for admins;
+* addresses kept for the deck: its words, its name and an admin's list, for
+  creators who aren't admins;
+* held pages: someone who stops being a creator has their pages paused by
+  the deck (visitors see "paused"; the owner's switch can't open it), and
+  released when they are one again;
+* a creator's page names them and the deck; the sign-in page lists admins'
+  agents only;
+* trust: an untrusted creator's app frame keeps windows it opens sandboxed,
+  and the agent can't work in their visitors' Chrome.
+
+The deck is ``test_public_agents``' (the admin's helper agent, OWNER's sleepy
+agent, both on a real FlightDeckDB).
+"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from captain_claw.flight_deck import agent_apps as apps
+from captain_claw.flight_deck import creators
+from captain_claw.flight_deck import public_agent_routes as par
+from captain_claw.flight_deck import visitor_browsers as vb
+from captain_claw.flight_deck.auth import hash_password
+from test_flight_deck.test_agent_apps import _make, agent, deck  # noqa: F401
+from test_flight_deck.test_agent_sharing import ADMIN, OWNER, REF, _client, _hdr
+from test_flight_deck.test_public_agents import (  # noqa: F401
+    SLEEPY_REF,
+    _codes,
+    _guest_id,
+    _publish,
+    _redeem,
+    pdeck,
+)
+
+SLEEPY = "sleepy"
+
+
+async def _mode(c: httpx.AsyncClient, mode: str, **more) -> dict:
+    r = await c.put("/fd/admin/config", json={"creators_mode": mode, **more}, headers=_hdr(ADMIN))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def _mark(c: httpx.AsyncClient, uid: str = OWNER, **fields) -> None:
+    r = await c.put(f"/fd/admin/users/{uid}", json=fields, headers=_hdr(ADMIN))
+    assert r.status_code == 200, r.text
+
+
+async def _owner_publish(c: httpx.AsyncClient, **kw) -> httpx.Response:
+    return await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "on": True, **kw},
+                       headers=_hdr(OWNER))
+
+
+async def _owner_state(c: httpx.AsyncClient) -> dict:
+    r = await c.get("/fd/public-agents", params={"ref": SLEEPY_REF}, headers=_hdr(OWNER))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+# ── Unit ─────────────────────────────────────────────────────────────────
+
+
+class TestWho:
+    def test_modes(self):
+        plain = {"role": "user", "metadata": "{}"}
+        marked = {"role": "user", "metadata": json.dumps({"creator": True})}
+        admin = {"role": "admin", "metadata": "{}"}
+        assert [creators.is_creator(plain, {"creators_mode": m}) for m in creators.MODES] == [False, True, False]
+        assert [creators.is_creator(marked, {"creators_mode": m}) for m in creators.MODES] == [False, True, True]
+        assert all(creators.is_creator(admin, {"creators_mode": m}) for m in creators.MODES)
+        assert not creators.is_creator(None, {"creators_mode": "all"})
+        assert creators.is_creator(plain, {}) is False  # no mode picked: admins only
+
+    def test_a_guest_never(self):
+        guest = {"role": "user", "metadata": json.dumps(
+            {"public": {"ref": REF}, "creator": True, "creator_trusted": True})}
+        assert not creators.is_creator(guest, {"creators_mode": "all"})
+        assert not creators.is_trusted(guest)
+
+    def test_trusted(self):
+        assert creators.is_trusted({"role": "admin"})
+        assert creators.is_trusted({"role": "user", "metadata": json.dumps({"creator_trusted": True})})
+        assert not creators.is_trusted({"role": "user", "metadata": json.dumps({"creator": True})})
+        assert not creators.is_trusted(None)
+
+    def test_mode_must_be_known(self):
+        assert creators.clean_mode("selected") == "selected"
+        with pytest.raises(ValueError):
+            creators.clean_mode("everyone")
+
+
+class TestAddresses:
+    CFG = {"instance_name": "Acme Deck", "creators_reserved": "bigco, ask-bigco"}
+
+    def test_refused(self):
+        refused = creators.refused_slug
+        for slug in ("support", "support-bot", "my-admin", "official-help", "captain", "help",
+                     "root", "acme-deck", "the-acme-deck-bot", "bigco", "ask-bigco", "x-ask-bigco-y"):
+            assert refused(slug, self.CFG), slug
+        for slug in ("homework-help", "helpdesk", "teams", "acme", "deck-builder", "ask", "", "bigcorp"):
+            assert not refused(slug, self.CFG), slug
+
+    def test_suggested_addresses_drop_the_kept_parts(self):
+        assert creators.creator_slug("support-bot", self.CFG) == "bot"
+        assert creators.creator_slug("captain", self.CFG) == "agent"
+        assert creators.creator_slug("x-captain-y", self.CFG) == "x-y"
+        assert creators.creator_slug("homework-help", self.CFG) == "homework-help"
+
+    def test_an_admins_list(self):
+        assert creators.clean_reserved("BigCo,  Ask BigCo\nbigco;Ünï") == "bigco, ask-bigco, n"
+        assert creators.clean_reserved("") == ""
+        with pytest.raises(ValueError):
+            creators.clean_reserved(["x"])
+        with pytest.raises(ValueError):
+            creators.clean_reserved(",".join(f"w{i}" for i in range(creators.RESERVED_EXTRA_MAX + 1)))
+
+
+def test_contained_frames_keep_popups_sandboxed():
+    open_csp = apps.frame_headers(True)["Content-Security-Policy"]
+    kept_csp = apps.frame_headers(False)["Content-Security-Policy"]
+    assert "allow-popups-to-escape-sandbox" in open_csp
+    assert "allow-popups-to-escape-sandbox" not in kept_csp
+    assert "allow-popups" in kept_csp and "allow-scripts" in kept_csp
+
+
+# ── Who may publish ──────────────────────────────────────────────────────
+
+
+class TestPublishing:
+    async def test_off_admins_only_and_the_owner_still_reads(self, pdeck):
+        async with _client() as c:
+            r = await _owner_publish(c)
+            assert r.status_code == 403 and r.json()["detail"] == creators.NOT_CREATOR_DETAIL
+            st = await _owner_state(c)
+            assert st["public"] is None
+            assert st["publishing"] == {"may": False, "admin": False, "trusted": False,
+                                        "cap": 1, "live": 0}
+            r = await c.get("/fd/shared-agents", headers=_hdr(OWNER))
+            assert r.json()["may_publish"] is False
+            r = await c.get("/fd/shared-agents", headers=_hdr(ADMIN))
+            assert r.json()["may_publish"] is True
+            r = await c.post("/fd/public-agents/codes", json={"ref": SLEEPY_REF, "count": 1},
+                             headers=_hdr(OWNER))
+            assert r.status_code == 403
+
+    async def test_everyone(self, pdeck):
+        async with _client() as c:
+            await _mode(c, "all")
+            r = await _owner_publish(c)
+            assert r.status_code == 200, r.text
+            assert r.json()["public"]["slug"] == SLEEPY
+            assert r.json()["publishing"]["live"] == 1
+            assert (await c.get("/fd/shared-agents", headers=_hdr(OWNER))).json()["may_publish"] is True
+
+    async def test_selected_needs_the_mark(self, pdeck):
+        async with _client() as c:
+            await _mode(c, "selected")
+            assert (await _owner_publish(c)).status_code == 403
+            await _mark(c, creator=True)
+            r = await _owner_publish(c)
+            assert r.status_code == 200, r.text
+            (code,) = (await c.post("/fd/public-agents/codes", json={"ref": SLEEPY_REF, "count": 1},
+                                    headers=_hdr(OWNER))).json()["codes"]
+            assert code["id"]
+
+    async def test_waitlist_approval_makes_a_creator(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            await _mode(c, "selected")
+            for email in ("one@example.com", "two@example.com"):
+                await db.create_waitlist_entry(email=email, password_hash=hash_password("sixchars"),
+                                               display_name=email.split("@")[0], cohort="",
+                                               referrer_name="R", referrer_email="r@example.com")
+            entries = {e["email"]: e for e in
+                       (await c.get("/fd/admin/waitlist", headers=_hdr(ADMIN))).json()["entries"]}
+            r = await c.post(f"/fd/admin/waitlist/{entries['one@example.com']['id']}/approve",
+                             json={"creator": True}, headers=_hdr(ADMIN))
+            assert r.status_code == 200, r.text
+            assert r.json()["user"]["creator"] is True
+            r = await c.post(f"/fd/admin/waitlist/{entries['two@example.com']['id']}/approve",
+                             json={}, headers=_hdr(ADMIN))
+            assert r.json()["user"]["creator"] is False
+        one = await db.get_user_by_email("one@example.com")
+        two = await db.get_user_by_email("two@example.com")
+        assert creators.is_creator(one, {"creators_mode": "selected"})
+        assert not creators.is_creator(two, {"creators_mode": "selected"})
+
+    async def test_new_users_are_creators(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            await _mode(c, "selected", creators_new_users=True)
+            await db.create_waitlist_entry(email="three@example.com", password_hash=hash_password("sixchars"),
+                                           display_name="three", referrer_name="R", cohort="",
+                                           referrer_email="r@example.com")
+            (entry,) = (await c.get("/fd/admin/waitlist", headers=_hdr(ADMIN))).json()["entries"]
+            r = await c.post(f"/fd/admin/waitlist/{entry['id']}/approve", json={}, headers=_hdr(ADMIN))
+            assert r.json()["user"]["creator"] is True
+
+    async def test_the_config_round_trip(self, pdeck):
+        async with _client() as c:
+            cfg = await _mode(c, "selected", creators_reserved="BigCo, Ask BigCo")
+            assert cfg["creators_mode"] == "selected" and cfg["creators_reserved"] == "bigco, ask-bigco"
+            assert cfg["public_agents_on"] is True
+            r = await c.put("/fd/admin/config", json={"creators_mode": "everyone"}, headers=_hdr(ADMIN))
+            assert r.status_code == 400
+            r = await c.get("/fd/admin/config", headers=_hdr(ADMIN))
+            assert r.json()["creators_mode"] == "selected"
+            r = await c.put("/fd/admin/config", json={"creators_mode": "all"}, headers=_hdr(OWNER))
+            assert r.status_code == 403
+
+
+class TestCap:
+    async def test_the_plan_caps_pages_at_once(self, pdeck):
+        async with _client() as c:
+            await _mode(c, "all")
+            await _mark(c, max_public_agents=0)
+            r = await _owner_publish(c)
+            assert r.status_code == 403 and "0 public pages" in r.json()["detail"]
+            await _mark(c, max_public_agents=1)
+            assert (await _owner_publish(c)).status_code == 200
+            # Publishing again (or changing it) is the same page, not another.
+            assert (await _owner_publish(c, settings={"title": "Desk"})).status_code == 200
+            st = await _owner_state(c)
+            assert st["publishing"]["cap"] == 1 and st["publishing"]["live"] == 1
+
+    async def test_never_for_admins(self, pdeck):
+        async with _client() as c:
+            await _mark(c, ADMIN, max_public_agents=0)
+            await _publish(c)
+            r = await c.get("/fd/public-agents", params={"ref": REF}, headers=_hdr(ADMIN))
+            assert r.json()["publishing"]["cap"] is None
+
+
+class TestReserved:
+    async def test_a_creator_cant_pass_for_the_deck(self, pdeck):
+        async with _client() as c:
+            await _mode(c, "all", creators_reserved="bigco")
+            for slug in ("support-desk", "bigco", "official"):
+                r = await _owner_publish(c, slug=slug)
+                assert r.status_code == 400 and r.json()["detail"] == creators.RESERVED_DETAIL, slug
+            assert (await _owner_publish(c, slug="desk-of-sleep")).status_code == 200
+            r = await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "slug": "admin-desk"},
+                            headers=_hdr(OWNER))
+            assert r.status_code == 400
+
+    async def test_an_admin_may(self, pdeck):
+        async with _client() as c:
+            await _mode(c, "all", creators_reserved="bigco")
+            st = await _publish(c, slug="support-desk")
+            assert st["public"]["slug"] == "support-desk"
+
+
+# ── Held pages ───────────────────────────────────────────────────────────
+
+
+class TestHeld:
+    async def test_a_former_creators_pages_pause_and_come_back(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            await _mode(c, "all")
+            assert (await _owner_publish(c)).status_code == 200
+            (code,) = (await c.post("/fd/public-agents/codes", json={"ref": SLEEPY_REF, "count": 1},
+                                    headers=_hdr(OWNER))).json()["codes"]
+
+            await _mode(c, "selected")
+            row = await db.get_public_agent(SLEEPY_REF)
+            assert row["held"] == creators.HELD_NOT_CREATOR and not row["paused"]
+            st = await _owner_state(c)
+            assert st["public"]["held"] == creators.HELD_NOT_CREATOR
+            assert st["public"]["held_text"] and st["page"]["status"] == "paused"
+            assert (await c.get(f"/fd/public/a/{SLEEPY}")).json()["status"] == "paused"
+            assert (await db.list_listed_public_agents()) == []
+            # The owner's switch can't open it; they can still take it down.
+            r = await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "paused": False},
+                            headers=_hdr(OWNER))
+            assert r.status_code == 403
+            # Turning a code off stays theirs; a new one doesn't.
+            r = await c.patch(f"/fd/public-agents/codes/{code['id']}",
+                              json={"ref": SLEEPY_REF, "active": False}, headers=_hdr(OWNER))
+            assert r.status_code == 200, r.text
+            r = await c.patch(f"/fd/public-agents/codes/{code['id']}",
+                              json={"ref": SLEEPY_REF, "active": True}, headers=_hdr(OWNER))
+            assert r.status_code == 403
+
+            # Marked again: released, as it was (the owner's own pause is theirs).
+            await _mark(c, creator=True)
+            row = await db.get_public_agent(SLEEPY_REF)
+            assert row["held"] == "" and not row["paused"]
+            assert (await c.get(f"/fd/public/a/{SLEEPY}")).json()["status"] != "paused"
+
+    async def test_an_admin_made_a_user_again(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            await _mark(c, role="admin")
+            assert (await _owner_publish(c)).status_code == 200
+            await _mark(c, role="user")
+            assert (await db.get_public_agent(SLEEPY_REF))["held"] == creators.HELD_NOT_CREATOR
+            # Taking it down stays theirs.
+            r = await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "on": False}, headers=_hdr(OWNER))
+            assert r.status_code == 200, r.text
+
+    async def test_another_reason_is_left_alone(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            await _mode(c, "all")
+            assert (await _owner_publish(c)).status_code == 200
+            await db.set_public_agent_held(SLEEPY_REF, "someone-else")
+            assert await creators.sync_holds(db) == {"held": [], "released": []}
+            assert (await db.get_public_agent(SLEEPY_REF))["held"] == "someone-else"
+
+    async def test_resync_at_start_holds_what_changed_while_down(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            await _mode(c, "all")
+            assert (await _owner_publish(c)).status_code == 200
+        await db.set_system_setting("fd:system-config", json.dumps({"creators_mode": "off"}))
+        assert (await creators.resync(db))["held"] == [SLEEPY_REF]
+        assert (await creators.resync(db)) == {"held": [], "released": []}
+
+
+# ── What visitors see ────────────────────────────────────────────────────
+
+
+class TestProvenance:
+    async def test_a_creators_page_names_them_and_the_deck(self, pdeck):
+        async with _client() as c:
+            await _mode(c, "all", instance_name="Test Deck")
+            assert (await _owner_publish(c)).status_code == 200
+            page = (await c.get(f"/fd/public/a/{SLEEPY}")).json()
+            assert page["made_by"] == {"name": "Olga Owner", "deck": "Test Deck"}
+            assert page["trusted"] is False
+            st = await _owner_state(c)
+            assert st["page"]["made_by"] == page["made_by"]
+            # An admin's page is the deck's own.
+            await _publish(c)
+            page = (await c.get("/fd/public/a/helper")).json()
+            assert page["made_by"] is None and page["trusted"] is True
+
+    async def test_the_sign_in_page_lists_admins_agents(self, pdeck, monkeypatch):
+        monkeypatch.setattr(par, "LISTING_TTL_S", 0.0)
+        async with _client() as c:
+            await _mode(c, "all")
+            assert (await _owner_publish(c)).status_code == 200
+            assert (await _owner_state(c))["public"]["listed"] is True
+            await _publish(c)
+            listed = (await c.get("/fd/public/agents")).json()["agents"]
+            assert [a["slug"] for a in listed] == ["helper"]
+
+
+# ── Trust ────────────────────────────────────────────────────────────────
+
+
+class TestTrust:
+    async def test_hands_only_for_trusted_owners(self, pdeck):
+        async with _client() as c:
+            await _mode(c, "all")
+            visitor = SimpleNamespace(row={"owner_id": OWNER})
+            assert await vb.hands_allowed(visitor) is False
+            await _mark(c, creator_trusted=True)
+            assert await vb.hands_allowed(visitor) is True
+            assert await vb.hands_allowed(SimpleNamespace(row={"owner_id": ADMIN})) is True
+            assert await vb.hands_allowed(SimpleNamespace(row={"owner_id": "nobody"})) is False
+
+    async def test_an_untrusted_owners_app_frame_is_contained(self, deck, agent):
+        # In this deck the helper is OWNER's, a user the deck doesn't trust.
+        async with _client() as c:
+            app = (await _make(c))["app"]
+            r = await c.get(apps.frame_url(app))
+            assert r.status_code == 200
+            assert "allow-popups-to-escape-sandbox" not in r.headers["content-security-policy"]
+            await deck.db.update_user(OWNER, metadata=json.dumps({"creator_trusted": True}))
+            r = await c.get(apps.frame_url(app))
+            assert "allow-popups-to-escape-sandbox" in r.headers["content-security-policy"]

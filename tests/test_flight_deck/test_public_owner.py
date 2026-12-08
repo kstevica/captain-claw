@@ -272,8 +272,10 @@ class TestRoutes:
                     ("POST", f"/fd/public-agents/messages/{code['id']}", {"ref": REF, "text": "Hi"}),
                     ("POST", "/fd/public-agents/ask", {"ref": REF, "question": "who?"})):
                 kw = {"json": body} if body else {"params": {"ref": REF}}
+                # Not their agent: as if there were none (creators mode lets
+                # every user reach the owner's routes, for their own agents).
                 r = await c.request(method, path, headers=_hdr(OTHER), **kw)
-                assert r.status_code == 403, path
+                assert r.status_code == 404, path
                 r = await c.request(method, path, **kw)
                 assert r.status_code == 401, path
             assert agent_calls.calls == []

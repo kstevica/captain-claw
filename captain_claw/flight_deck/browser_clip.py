@@ -1109,9 +1109,9 @@ async def clip_me(request: Request, v: str = "", user: dict = Depends(get_clip_c
 
     visitor = _visitor(user)
     if visitor is not None:
-        from captain_claw.flight_deck.visitor_browsers import me
+        from captain_claw.flight_deck.visitor_browsers import hands_allowed, me
 
-        return me(visitor, v)
+        return me(visitor, v, hands=await hands_allowed(visitor))
     if v:
         try:   # which browser said so; never a reason for this call to fail
             row = await get_db().get_pat_by_hash(hash_token(_bearer(request)))

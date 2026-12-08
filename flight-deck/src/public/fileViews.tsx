@@ -7,6 +7,7 @@ import { useMemo } from 'react'
 import type { Viewer } from './fileActions'
 import { framedHtml, numeric, parseSheet, sniffSeparator, SHEET_ROWS } from './fileFormats'
 import { PublicMarkdown } from './Markdown'
+import { useStore } from './store'
 
 const PANEL = 'pub-scroll min-h-0 w-full flex-1 overflow-auto rounded-2xl shadow-2xl'
 
@@ -28,10 +29,12 @@ function MarkdownPage({ text }: { text: string }) {
 
 function HtmlPage({ text, name }: { text: string; name: string }) {
   const page = useMemo(() => framedHtml(text), [text])
+  // A creator the deck doesn't trust: a link the page opens stays sandboxed.
+  const trusted = useStore((s) => s.page?.trusted !== false)
   return (
     // No allow-scripts and no allow-same-origin: the page can't run anything
     // or reach this one. Links to the web open in a tab of their own.
-    <iframe title={name} srcDoc={page} sandbox="allow-popups allow-popups-to-escape-sandbox"
+    <iframe title={name} srcDoc={page} sandbox={trusted ? 'allow-popups allow-popups-to-escape-sandbox' : 'allow-popups'}
       referrerPolicy="no-referrer" className={`${PANEL} border-0 bg-white`} />
   )
 }

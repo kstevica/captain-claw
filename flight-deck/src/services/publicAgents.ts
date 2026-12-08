@@ -61,6 +61,9 @@ export interface PublicView {
   line_limit: number
   /** The connected systems' tools its visitors may use: server → tools (plan §5.14). */
   connections: Connections
+  /** Paused by the deck, not its owner (creators.py): why ('' when not), and what to tell them. */
+  held?: string
+  held_text?: string
   created_at: string
 }
 
@@ -151,7 +154,16 @@ export interface PageInfo {
   /** The agent's id among the owner's pictures (fd:agent-avatars; '' unknown). */
   avatar_key: string
   limits: { title: number; tagline: number; welcome: number; starter: number; starters: number }
+  /** A creator's page names them and the deck at its foot (null for an admin's). */
+  made_by?: MadeBy | null
+  /** Its apps and HTML files may open windows outside their sandbox. */
+  trusted?: boolean
 }
+
+export interface MadeBy { name: string; deck: string }
+
+/** What the owner may publish (creators.py). ``cap`` null: no limit (admins). */
+export interface Publishing { may: boolean; admin: boolean; trusted: boolean; cap: number | null; live: number }
 
 export interface PublicState {
   agent_ref: string
@@ -167,6 +179,7 @@ export interface PublicState {
   /** Codes new visitors got from the page today. */
   new_visitors_today: number
   line: AgentLine
+  publishing?: Publishing
   limits: {
     max_codes: number
     max_per_request: number
@@ -232,7 +245,9 @@ export interface ConsoleAgent {
   path: string
   status: PageStatus
   paused: boolean
-  owner: { id: string; name: string; email: string }
+  /** Paused by the deck (creators.py): its owner may no longer publish. */
+  held?: string
+  owner: { id: string; name: string; email: string; admin?: boolean; trusted?: boolean }
   mine: boolean
   codes: { total: number; active: number }
   today: { messages: number; tokens: number }

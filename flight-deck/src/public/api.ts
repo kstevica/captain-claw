@@ -32,7 +32,13 @@ export interface PageView {
   picture?: AgentPicture | null
   /** Where the visitor's own AI assistant connects (MCP), '' when the owner keeps agents out. */
   mcp?: string
+  /** Who made the agent, on which deck: a creator's page says so (null: the deck's admins'). */
+  made_by?: MadeBy | null
+  /** false: the owner isn't a trusted creator, so links from files and apps stay sandboxed. */
+  trusted?: boolean
 }
+
+export interface MadeBy { name: string; deck: string }
 
 export interface Allowance { used: number; limit: number; remaining: number | null }
 

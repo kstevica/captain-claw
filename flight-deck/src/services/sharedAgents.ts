@@ -97,6 +97,8 @@ export interface SharedAgentsResponse {
   /** Public agents (FD_PUBLIC_AGENTS): an admin can give their agent a page
    *  of its own that anyone with an access code can use. */
   public_agents?: boolean
+  /** The caller may make agents public: an admin, or one of the deck's creators. */
+  may_publish?: boolean
 }
 
 /** One of my agents, as others reach it: members of my team, and when it is

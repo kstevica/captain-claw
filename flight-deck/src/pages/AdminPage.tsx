@@ -165,6 +165,7 @@ const PLAN_FIELD_LABELS: Record<string, string> = {
   spawns_per_hour: 'Spawns / hour',
   messages_per_day: 'Messages / day',
   tokens_per_day: 'AI tokens / day',
+  max_public_agents: 'Public pages',
 }
 
 function PlanCard({
