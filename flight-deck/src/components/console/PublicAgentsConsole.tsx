@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Ban, ExternalLink, Flag, Globe, KeyRound, Loader2, MessageSquare, Pause, PauseCircle, Play, RefreshCw, RotateCcw, Save, Sparkles, Undo2, Users } from 'lucide-react'
+import { Ban, ExternalLink, Flag, Globe, KeyRound, Loader2, MessageSquare, Pause, PauseCircle, Play, RefreshCw, RotateCcw, Save, Sparkles, Star, Undo2, Users } from 'lucide-react'
 import {
   adminPublicAgent, closeReport, getLine, getReport, listAllPublicAgents, pageUrl, setCreatorSuspended, setLine,
   type ConsoleAgent, type CreatorSuspension, type LineNow, type LineSettings, type PublicReport, type TakenDownPage,
@@ -426,8 +426,8 @@ function ReportDialog({ id, tick, pages, covered, onClose, onTakeDown, onSuspend
   )
 }
 
-function Row({ a, busy, onPause, onClose, onSuspend }: {
-  a: ConsoleAgent; busy: string; onPause: () => void; onClose: () => void; onSuspend: () => void
+function Row({ a, busy, onPause, onClose, onSuspend, onFeature }: {
+  a: ConsoleAgent; busy: string; onPause: () => void; onClose: () => void; onSuspend: () => void; onFeature: () => void
 }) {
   const status = STATUS[a.status] || STATUS.gone
   const owner = a.mine ? 'You' : a.owner.name || a.owner.email || 'Someone'
@@ -438,10 +438,16 @@ function Row({ a, busy, onPause, onClose, onSuspend }: {
         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[13px] text-xs font-semibold text-white shadow-sm"
           style={{ background: a.accent }} aria-hidden="true">{initials(a.title)}</span>
         <div className="min-w-0">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="truncate text-sm font-semibold text-zinc-100">{a.title}</span>
+          {/* The pills wrap under the title rather than squeeze it. */}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="max-w-full truncate text-sm font-semibold text-zinc-100">{a.title}</span>
             <Pill tone={status.tone} title={status.hint}>{status.label}</Pill>
             {a.held && <Pill tone="amber" title={heldHint(a)}>Held</Pill>}
+            {a.featured && (
+              <Pill tone="violet" title={a.listed ? 'On the deck’s sign-in page' : 'Featured, but its owner keeps it off their page, so the sign-in page doesn’t show it'}>
+                Featured{!a.listed && ' · not listed'}
+              </Pill>
+            )}
             {!!a.reports && <Pill tone="red" title="Visitors’ open reports of this page (Reports, above)">{a.reports} {a.reports === 1 ? 'report' : 'reports'}</Pill>}
           </div>
           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-500">
@@ -478,7 +484,19 @@ function Row({ a, busy, onPause, onClose, onSuspend }: {
         </div>
         <Usage used={a.today.messages} cap={a.daily_message_cap} unit="msgs" />
         <Usage used={a.today.tokens} cap={a.daily_token_cap} unit="tokens" />
-        <div className="flex items-center gap-2 xl:w-[14.5rem] xl:justify-end">
+        <div className="flex items-center gap-2 xl:w-[17rem] xl:justify-end">
+          {a.owner.admin === false && (
+            // A creator's page on the deck's sign-in page, beside admins' agents (C5).
+            <button type="button" onClick={onFeature} disabled={busy === 'feature'} data-testid="feature-page"
+              aria-pressed={!!a.featured} aria-label={a.featured ? 'Unfeature' : 'Feature'}
+              title={a.featured ? 'Featured on the deck’s sign-in page: take it off' : 'Feature it on the deck’s sign-in page, beside admins’ agents'}
+              className={`inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-xl border transition-colors disabled:opacity-50 ${a.featured
+                ? 'border-violet-500/40 bg-violet-500/10 text-violet-600 hover:bg-violet-500/20 dark:text-violet-300'
+                : 'border-zinc-700 text-zinc-500 hover:border-zinc-600 hover:bg-zinc-800 hover:text-zinc-200'}`}>
+              {busy === 'feature' ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                : <Star className="h-3.5 w-3.5" fill={a.featured ? 'currentColor' : 'none'} />}
+            </button>
+          )}
           <Button icon={a.paused ? Play : Pause} busy={busy === 'pause'} onClick={onPause} className="whitespace-nowrap !px-2.5 !py-1 !text-xs">
             {a.paused ? 'Resume' : 'Pause'}
           </Button>
@@ -552,7 +570,7 @@ export function PublicAgentsConsole() {
     }
   }
 
-  const act = async (a: ConsoleAgent, what: 'pause' | 'close') => {
+  const act = async (a: ConsoleAgent, what: 'pause' | 'close' | 'feature') => {
     if (what === 'close') {
       // Someone else's page is taken down, with a reason: the dialog asks for it.
       if (!a.mine) { setTakingDown(a); return }
@@ -560,7 +578,8 @@ export function PublicAgentsConsole() {
     }
     setBusy({ ref: a.ref, what })
     try {
-      show(await adminPublicAgent(a.ref, what === 'close' ? { on: false } : { paused: !a.paused }))
+      show(await adminPublicAgent(a.ref, what === 'close' ? { on: false }
+        : what === 'feature' ? { featured: !a.featured } : { paused: !a.paused }))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Something went wrong')
     } finally {
@@ -612,7 +631,7 @@ export function PublicAgentsConsole() {
             {list.map((a) => (
               <Row key={a.ref} a={a} busy={busy?.ref === a.ref ? busy.what : ''}
                 onPause={() => void act(a, 'pause')} onClose={() => void act(a, 'close')}
-                onSuspend={() => setSuspending(a)} />
+                onSuspend={() => setSuspending(a)} onFeature={() => void act(a, 'feature')} />
             ))}
           </ul>
         </Card>

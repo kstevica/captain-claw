@@ -1,7 +1,7 @@
 # ruff: noqa: F811 — `pdeck`, `deck` and `agent` are fixtures imported from other tests
 """Creators mode, C1 (docs/public-agents-creators-plan.md): who may publish.
 
-Pinned here (C1, then C2, C3, C6 and C4 at the end):
+Pinned here (C1, then C2, C3, C6, C4 and C5 at the end):
 
 * who is a creator: the deck's ``creators_mode`` (off / all / selected), the
   per-user mark, admins always, a page's guest never; who is trusted;
@@ -61,6 +61,15 @@ Pinned here (C1, then C2, C3, C6 and C4 at the end):
   agents, public first, with each page's state, visitors who wrote today and
   replies running, never someone else's agents or a run's workers; their use
   against their plan; the models a new agent may run on, never a key.
+* creator pages (C5): a handle is one creator's, kept for the deck's words
+  (admins aside), changed a few times a month, and held for its creator for
+  30 days once let go (its address leading to the new one); the page shows
+  their name, bio and picture and only their listed agents open now, nothing
+  of their account; no page for a suspended creator or with the mode off;
+  its shell wears their name and picture; each page's "Made by" leads there;
+  the sign-in page shows admins' agents and the creators' an admin featured
+  (while listed; featuring ends with the page; audited; the owner told); a
+  visitor moves between one creator's agents with one code.
 
 The deck is ``test_public_agents``' (the admin's helper agent, OWNER's sleepy
 agent, both on a real FlightDeckDB).
@@ -209,7 +218,7 @@ class TestPublishing:
             st = await _owner_state(c)
             assert st["public"] is None
             assert st["publishing"] == {"may": False, "admin": False, "trusted": False,
-                                        "cap": 1, "live": 0, "suspended": None}
+                                        "cap": 1, "live": 0, "suspended": None, "handle": ""}
             r = await c.get("/fd/shared-agents", headers=_hdr(OWNER))
             assert r.json()["may_publish"] is False
             r = await c.get("/fd/shared-agents", headers=_hdr(ADMIN))
@@ -402,7 +411,7 @@ class TestProvenance:
             await _mode(c, "all", instance_name="Test Deck")
             assert (await _owner_publish(c)).status_code == 200
             page = (await c.get(f"/fd/public/a/{SLEEPY}")).json()
-            assert page["made_by"] == {"name": "Olga Owner", "deck": "Test Deck"}
+            assert page["made_by"] == {"name": "Olga Owner", "deck": "Test Deck", "path": ""}
             assert page["trusted"] is False
             st = await _owner_state(c)
             assert st["page"]["made_by"] == page["made_by"]
@@ -1837,3 +1846,351 @@ class TestStudio:
             assert (await _studio(c)).json()["full_captain"] is True
             changes = [e["changes"] for e in await _log(c, kind="deck")]
             assert {"creators_full_captain": [False, True]} in changes
+
+
+# ── Creator pages (C5) ───────────────────────────────────────────────────
+
+# The smallest PNG there is: the bytes a real picture starts with, and a body.
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+
+
+def _png_url(raw: bytes = PNG) -> str:
+    import base64
+
+    return "data:image/png;base64," + base64.b64encode(raw).decode()
+
+
+async def _profile(c: httpx.AsyncClient, by: str = OWNER, **change) -> httpx.Response:
+    return await c.put("/fd/studio/profile", json=change, headers=_hdr(by))
+
+
+async def _creator_page(c: httpx.AsyncClient, handle: str) -> httpx.Response:
+    return await c.get(f"/fd/public/creators/{handle}")
+
+
+def _legacy_ref() -> str:
+    from captain_claw.flight_deck import agent_sharing as sharing
+    from captain_claw.flight_deck import server as srv
+
+    return sharing.process_ref("legacy", srv._load_process_registry()["legacy"])
+
+
+async def _two_pages(env, c: httpx.AsyncClient) -> str:
+    """OWNER, a creator with room for three pages, publishes sleepy, then
+    legacy (both let anyone in): legacy's ref."""
+    env.running.add("legacy")
+    await _mode(c, "all", instance_name="Test Deck")
+    await _mark(c, plan="premium", max_public_agents=3)
+    auto = {"on": True, "messages_per_day": 20, "tokens_per_day": 0, "per_day": 0, "expires_days": 0}
+    assert (await _owner_publish(c, auto_codes=auto)).status_code == 200
+    legacy = _legacy_ref()
+    r = await c.put("/fd/public-agents", json={"ref": legacy, "on": True, "slug": "legacy-desk",
+                                               "auto_codes": auto, "settings": {"title": "Legacy desk"}},
+                    headers=_hdr(OWNER))
+    assert r.status_code == 200, r.text
+    return legacy
+
+
+class TestCreatorPagesUnit:
+    def test_handles(self):
+        from captain_claw.flight_deck import creator_pages as cp
+
+        cfg = {"instance_name": "Test Deck"}
+        assert cp.clean_handle("Ana-Desk", cfg, admin=False) == "ana-desk"
+        assert cp.clean_handle("", cfg, admin=False) == "" and cp.clean_handle(None, cfg, admin=False) == ""
+        for bad in ("a--b", "-ana", "ana desk", "x" * 49, "api", 7):
+            with pytest.raises(ValueError):
+                cp.clean_handle(bad, cfg, admin=False)
+        # The deck's words and name are kept for it, except for its admins.
+        for kept in ("support", "the-official-desk", "test-deck", "help"):
+            with pytest.raises(ValueError, match="kept for the deck"):
+                cp.clean_handle(kept, cfg, admin=False)
+            assert cp.clean_handle(kept, cfg, admin=True) == kept
+
+    def test_bio_and_picture(self):
+        from captain_claw.flight_deck import creator_pages as cp
+
+        assert cp.clean_bio("  I make\n agents   for shops ") == "I make agents for shops"
+        assert len(cp.clean_bio("x" * 500)) == cp.BIO_MAX
+        with pytest.raises(ValueError):
+            cp.clean_bio(3)
+        assert cp.clean_picture({"emoji": " 🦊 "}) == ({"emoji": "🦊"}, "")
+        assert cp.clean_picture({}) == ({}, "") and cp.clean_picture(None) == ({}, "")
+        picture, image = cp.clean_picture({"image": _png_url()})
+        assert set(picture) == {"image"} and len(picture["image"]) == 32
+        assert image.startswith("image/png;")
+        for bad in ({"image": "data:image/svg+xml;base64,PHN2Zz4="},          # never SVG
+                    {"image": "data:image/png;base64," + "QUJD"},             # not a PNG's bytes
+                    {"image": _png_url(PNG * 20_000)},                        # too large
+                    {"image": "0123456789abcdef0123456789abcdef"},            # someone's picture id
+                    {"emoji": "x" * 40}, "🦊"):
+            with pytest.raises(ValueError):
+                cp.clean_picture(bad)
+        assert cp.load_picture('{"image": "../x"}') == {} and cp.load_picture("nope") == {}
+
+
+class TestCreatorPages:
+    async def test_a_handle_is_one_creators_and_held_when_let_go(self, pdeck, monkeypatch):
+        from datetime import timedelta
+
+        from captain_claw.flight_deck import creator_pages as cp
+
+        monkeypatch.setattr(par, "LISTING_TTL_S", 0.0)
+        async with _client() as c:
+            await _mode(c, "all")
+            r = await _profile(c, handle="olga")
+            assert r.status_code == 200, r.text
+            assert r.json()["handle"] == "olga" and r.json()["path"] == "/u/olga"
+            assert (await _creator_page(c, "olga")).json()["name"] == "Olga Owner"
+            # Someone else can't take it, in any case.
+            r = await _profile(c, OTHER, handle="OLGA")
+            assert r.status_code == 409 and r.json()["detail"] == cp.TAKEN_DETAIL
+            # Let go, it stays hers for a while, and its address leads to the new one.
+            assert (await _profile(c, handle="olga-makes")).json()["handle"] == "olga-makes"
+            assert (await _profile(c, OTHER, handle="olga")).status_code == 409
+            assert (await _creator_page(c, "olga")).json() == {"moved": "olga-makes"}
+            held = (await c.get("/fd/studio/profile", headers=_hdr(OWNER))).json()["held"]
+            assert [h["handle"] for h in held] == ["olga"]
+            # She may take it back.
+            assert (await _profile(c, handle="olga")).json()["handle"] == "olga"
+            assert (await _creator_page(c, "olga-makes")).json() == {"moved": "olga"}
+            assert (await _profile(c, handle="olga-makes")).status_code == 200
+            # Past the hold, it's anyone's: its old address leads nowhere first.
+            real_now = cp._now
+            monkeypatch.setattr(cp, "_now", lambda: real_now() + cp.HOLD + timedelta(minutes=1))
+            assert (await _creator_page(c, "olga")).status_code == 404
+            assert (await _profile(c, OTHER, handle="olga")).status_code == 200
+            assert (await _creator_page(c, "olga")).json()["name"] != "Olga Owner"
+            # Each change is in the audit log, the creator as the one who acted.
+            entries = [e for e in await _log(c, kind="creators") if e["action"] == "handle"]
+            assert entries[-1]["changes"] == {"handle": [None, "olga"]}
+            assert {"handle": ["olga", "olga-makes"]} in [e["changes"] for e in entries]
+            assert all(e["actor"]["id"] == e["owner"]["id"] for e in entries)
+
+    async def test_changes_are_limited(self, pdeck, monkeypatch):
+        from datetime import timedelta
+
+        from captain_claw.flight_deck import creator_pages as cp
+
+        async with _client() as c:
+            await _mode(c, "all")
+            assert (await _profile(c, handle="olga")).status_code == 200      # the first isn't a change
+            for h in ("olga-1", "olga-2", "olga-3"):
+                assert (await _profile(c, handle=h)).status_code == 200
+            p = (await c.get("/fd/studio/profile", headers=_hdr(OWNER))).json()
+            assert p["next_change"] and p["changes"] == {"max": 3, "days": 30, "hold_days": 30}
+            r = await _profile(c, handle="olga-4")
+            assert r.status_code == 429 and "3 times in 30 days" in r.json()["detail"]
+            assert (await _profile(c, handle="")).status_code == 429          # taking it away is a change
+            assert (await _profile(c, bio="Still here")).status_code == 200   # the rest isn't
+            assert (await _profile(c, handle="olga-3")).status_code == 200    # nor keeping it
+            real_now = cp._now
+            monkeypatch.setattr(cp, "_now", lambda: real_now() + cp.WINDOW + timedelta(minutes=1))
+            assert (await _profile(c, handle="olga-4")).status_code == 200
+
+    async def test_who_may_have_one(self, pdeck):
+        async with _client() as c:
+            await _mode(c, "selected")
+            # Not a creator: no Studio, so no page.
+            assert (await c.get("/fd/studio/profile", headers=_hdr(OWNER))).status_code == 403
+            assert (await _profile(c, handle="olga")).status_code == 403
+            await _mark(c, creator=True)
+            r = await _profile(c, handle="support")
+            assert r.status_code == 400 and r.json()["detail"] == creators.RESERVED_DETAIL
+            assert (await _profile(c, handle="olga")).status_code == 200
+            # Suspended: no changes; their page goes until it's lifted.
+            assert (await _suspend(c, True, "Look.")).status_code == 200
+            r = await _profile(c, bio="hi")
+            assert r.status_code == 403 and r.json()["detail"] == creators.SUSPENDED_DETAIL
+            assert (await _creator_page(c, "olga")).status_code == 404
+            assert (await _suspend(c, False)).status_code == 200
+            # No longer a creator but with a page still: Studio, but no changes.
+            assert (await _owner_publish(c)).status_code == 200
+            await _mark(c, creator=False)
+            r = await _profile(c, bio="hi")
+            assert r.status_code == 403 and r.json()["detail"] == creators.NOT_CREATOR_DETAIL
+            await _mark(c, creator=True)
+            # An admin may take the deck's words.
+            assert (await _profile(c, ADMIN, handle="support")).status_code == 200
+            assert (await _creator_page(c, "support")).status_code == 200
+            # A page's guest never.
+            await _mode(c, "all")
+            assert (await _owner_publish(c)).status_code == 200
+            (code,) = await _owner_codes(c)
+            token = (await _redeem(c, code["code"], slug=SLEEPY, remember=False)).json()["token"]
+            r = await c.put("/fd/studio/profile", json={"handle": "guest"}, headers=_bearer(token))
+            assert r.status_code in (401, 403)
+
+    async def test_the_page_shows_only_their_listed_open_agents(self, pdeck, monkeypatch):
+        monkeypatch.setattr(par, "LISTING_TTL_S", 0.0)
+        async with _client() as c:
+            legacy = await _two_pages(pdeck, c)
+            await _publish(c)                                    # the admin's: not on her page
+            r = await _profile(c, handle="olga", bio="Agents for small shops", picture={"emoji": "🦊"})
+            assert r.status_code == 200, r.text
+            r = await _creator_page(c, "olga")
+            assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+            view = r.json()
+            assert {k: view[k] for k in ("handle", "path", "name", "bio", "picture", "deck")} == {
+                "handle": "olga", "path": "/u/olga", "name": "Olga Owner", "bio": "Agents for small shops",
+                "picture": {"emoji": "🦊"}, "deck": "Test Deck"}
+            assert [a["slug"] for a in view["agents"]] == [SLEEPY, "legacy-desk"]
+            assert view["agents"][1]["title"] == "Legacy desk" and view["agents"][1]["auto"] is True
+            assert view["agents"][0]["path"] == f"/a/{SLEEPY}"
+            # Only what anyone may see: no account, email or agent ref.
+            for secret in ("olga@", OWNER, SLEEPY_REF, legacy, "u-"):
+                assert secret not in r.text
+            # Off her page, paused or private: not shown.
+            await c.put("/fd/public-agents", json={"ref": legacy, "listed": False}, headers=_hdr(OWNER))
+            assert [a["slug"] for a in (await _creator_page(c, "olga")).json()["agents"]] == [SLEEPY]
+            await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "paused": True}, headers=_hdr(OWNER))
+            assert (await _creator_page(c, "olga")).json()["agents"] == []
+            # No page there, all the same way: unknown, a bad address, mode off, public agents off.
+            gone = (await _creator_page(c, "nobody")).json()
+            assert gone == {"detail": par.CREATOR_GONE}
+            assert (await _creator_page(c, "Bad Handle")).json() == gone
+            await _mode(c, "off")
+            assert (await _creator_page(c, "olga")).json() == gone
+            await _mode(c, "all")
+            monkeypatch.setattr(pa, "PUBLIC_ENABLED", False)
+            assert (await _creator_page(c, "olga")).status_code == 404
+
+    async def test_the_shell_and_picture(self, pdeck, monkeypatch):
+        monkeypatch.setattr(par, "LISTING_TTL_S", 0.0)
+        static = pdeck.data / "static"
+        static.mkdir(exist_ok=True)
+        (static / par.PUBLIC_PAGE).write_text(
+            '<html><head><title>Agent</title><link rel="icon" href="/icon-96.png" /></head></html>')
+        monkeypatch.setattr(par, "STATIC_DIR", static)
+        async with _client() as c:
+            await _mode(c, "all", instance_name="Test Deck")
+            assert (await _profile(c, handle="olga", picture={"image": _png_url()})).status_code == 200
+            view = (await _creator_page(c, "olga")).json()
+            pic = view["picture"]["image"]
+            assert pic.startswith("/fd/public/creators/olga/picture?v=")
+            r = await c.get(pic)
+            assert r.status_code == 200 and r.content == PNG and r.headers["content-type"] == "image/png"
+            assert "sandbox" in r.headers["content-security-policy"]
+            assert "immutable" in r.headers["cache-control"]
+            # The shell wears her name and picture; an unknown address the plain shell.
+            r = await c.get("/u/olga")
+            assert r.status_code == 200 and "<title>Olga Owner · Test Deck</title>" in r.text
+            assert 'href="/fd/public/creators/olga/picture?v=' in r.text
+            assert "<title>Agent</title>" in (await c.get("/u/nobody")).text
+            # Her agents' pictures are their own: changing one never takes hers away.
+            assert (await _profile(c, picture={"emoji": "🦊"})).status_code == 200
+            assert (await c.get("/fd/public/creators/olga/picture")).status_code == 404
+            assert (await _profile(c, picture={"image": "data:text/html;base64,PGI+"})).status_code == 400
+
+    async def test_a_page_names_its_maker_with_a_link(self, pdeck, monkeypatch):
+        monkeypatch.setattr(par, "LISTING_TTL_S", 0.0)
+        async with _client() as c:
+            await _mode(c, "all", instance_name="Test Deck")
+            assert (await _owner_publish(c)).status_code == 200
+            assert (await _profile(c, handle="olga")).status_code == 200
+            page = (await c.get(f"/fd/public/a/{SLEEPY}")).json()
+            assert page["made_by"] == {"name": "Olga Owner", "deck": "Test Deck", "path": "/u/olga"}
+            assert (await _owner_state(c))["publishing"]["handle"] == "olga"
+            assert (await _studio(c)).json()["page"]["path"] == "/u/olga"
+            assert (await _profile(c, handle="")).status_code == 200
+            assert (await c.get(f"/fd/public/a/{SLEEPY}")).json()["made_by"]["path"] == ""
+
+    async def test_the_sign_in_page_shows_featured_creators_pages(self, pdeck, monkeypatch):
+        monkeypatch.setattr(par, "LISTING_TTL_S", 0.0)
+
+        async def shown() -> list[str]:
+            return [a["slug"] for a in (await c.get("/fd/public/agents")).json()["agents"]]
+
+        async def console_row() -> dict:
+            r = await c.get("/fd/public-agents/all", headers=_hdr(ADMIN))
+            return next(a for a in r.json()["agents"] if a["ref"] == SLEEPY_REF)
+
+        async with _client() as c:
+            await _mode(c, "all")
+            assert (await _owner_publish(c)).status_code == 200
+            await _publish(c)
+            assert await shown() == ["helper"]
+            # Only an admin features, and only a creator's page.
+            assert (await _admin(c, by=OWNER, ref=SLEEPY_REF, featured=True)).status_code == 403
+            r = await _admin(c, ref=REF, featured=True)
+            assert r.status_code == 400 and r.json()["detail"] == par.FEATURE_ADMIN_DETAIL
+            assert (await _admin(c, ref=SLEEPY_REF, featured=True)).status_code == 200
+            assert set(await shown()) == {"helper", SLEEPY}
+            row = await console_row()
+            assert row["featured"] is True and row["listed"] is True
+            assert (await _admin(c, ref=SLEEPY_REF, featured=True)).status_code == 200   # no change, no entry
+            # The creator keeps it off their page: off the sign-in page too.
+            await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "listed": False}, headers=_hdr(OWNER))
+            assert await shown() == ["helper"]
+            await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "listed": True}, headers=_hdr(OWNER))
+            assert set(await shown()) == {"helper", SLEEPY}
+            # Featuring ends with the page.
+            await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "on": False}, headers=_hdr(OWNER))
+            assert (await _owner_publish(c)).status_code == 200
+            assert await shown() == ["helper"] and (await console_row())["featured"] is False
+            assert (await _admin(c, ref=SLEEPY_REF, featured=True)).status_code == 200
+            assert (await _admin(c, ref=SLEEPY_REF, featured=False)).status_code == 200
+            assert await shown() == ["helper"]
+            acts = [e["action"] for e in await _log(c, kind="publishing") if e["action"].endswith("feature")]
+            assert acts == ["unfeature", "feature", "feature"]                  # newest first
+            # The owner hears of it.
+            titles = [n["title"] for n in await pdeck.db.list_notifications(OWNER)]
+            assert sum("on the deck’s sign-in page" in t for t in titles) == 2
+            assert sum("off the deck’s sign-in page" in t for t in titles) == 1
+
+    async def test_one_code_across_a_creators_agents(self, pdeck, monkeypatch):
+        monkeypatch.setattr(par, "LISTING_TTL_S", 0.0)
+        async with _client() as c:
+            legacy = await _two_pages(pdeck, c)
+            assert (await _profile(c, handle="olga")).status_code == 200
+            view = (await _creator_page(c, "olga")).json()
+            first, second = (a["slug"] for a in view["agents"])
+            # A visitor picks the first agent on her page and starts...
+            r = await c.post(f"/fd/public/a/{first}/start", json={"remember": True})
+            assert r.status_code == 200, r.text
+            token, me = r.json()["token"], r.json()["me"]
+            assert [a["slug"] for a in me["more"]] == [second]
+            # ...then goes to the second with the same code.
+            r = await c.post(f"/fd/public/a/{first}/join", json={"to": second}, headers=_bearer(token))
+            assert r.status_code == 200 and r.json()["path"] == f"/a/{second}"
+            r = await c.post(f"/fd/public/a/{second}/refresh")
+            assert r.status_code == 200, r.text
+            assert {a["slug"] for a in r.json()["me"]["agents"]} == {first, second}
+            codes = [cd for cd in (await pdeck.db.list_public_codes(SLEEPY_REF, OWNER, usage_quota.today()))]
+            assert len(codes) == 1 and set(pa.code_refs(codes[0])) == {SLEEPY_REF, legacy}
+            # Never to someone else's agent, listed or not.
+            await _publish(c)
+            r = await c.post(f"/fd/public/a/{second}/join", json={"to": "helper"},
+                             headers=_bearer(r.json()["token"]))
+            assert r.status_code == 404
+
+    async def test_kept_briefly_but_fresh_after_a_change(self, pdeck, monkeypatch):
+        async with _client() as c:
+            await _mode(c, "all")
+            assert (await _owner_publish(c)).status_code == 200
+            assert (await _profile(c, handle="olga", bio="One")).status_code == 200
+            assert (await _creator_page(c, "olga")).json()["bio"] == "One"
+            # Kept a few seconds for everyone, like the sign-in page's list...
+            await pdeck.db.set_creator_profile(OWNER, bio="Behind its back")
+            assert (await _creator_page(c, "olga")).json()["bio"] == "One"
+            # ...but her own changes, and her pages', show at once.
+            assert (await _profile(c, bio="Two")).status_code == 200
+            assert (await _creator_page(c, "olga")).json()["bio"] == "Two"
+            await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "listed": False}, headers=_hdr(OWNER))
+            assert (await _creator_page(c, "olga")).json()["agents"] == []
+
+    async def test_a_removed_accounts_handle_is_held(self, pdeck, monkeypatch):
+        from datetime import timedelta
+
+        from captain_claw.flight_deck import creator_pages as cp
+
+        monkeypatch.setattr(par, "LISTING_TTL_S", 0.0)
+        async with _client() as c:
+            await _mode(c, "all")
+            assert (await _profile(c, handle="olga")).status_code == 200
+            assert await pdeck.db.delete_user(OWNER)
+            assert (await _creator_page(c, "olga")).status_code == 404
+            assert (await _profile(c, OTHER, handle="olga")).status_code == 409
+            real_now = cp._now
+            monkeypatch.setattr(cp, "_now", lambda: real_now() + cp.HOLD + timedelta(minutes=1))
+            assert (await _profile(c, OTHER, handle="olga")).status_code == 200

@@ -38,7 +38,9 @@ export interface PageView {
   trusted?: boolean
 }
 
-export interface MadeBy { name: string; deck: string }
+/** A creator's page (not an admin's): who made it and where; ``path`` leads to
+ *  the creator's own page (/u/<handle>) when they have one. */
+export interface MadeBy { name: string; deck: string; path?: string }
 
 export interface Allowance { used: number; limit: number; remaining: number | null }
 
@@ -210,12 +212,16 @@ export type AskReply = { answers: Record<string, unknown> } | { declined: true }
 
 async function call<T>(path: string, init: RequestInit = {}, token = ''): Promise<T> {
   if (PREVIEW) throw new ApiError(0, 'preview', PREVIEW_MESSAGE)
+  return request<T>(BASE + path, init, token)
+}
+
+async function request<T>(url: string, init: RequestInit = {}, token = ''): Promise<T> {
   const headers = new Headers(init.headers)
   if (token) headers.set('Authorization', `Bearer ${token}`)
   if (typeof init.body === 'string') headers.set('Content-Type', 'application/json')
   let r: Response
   try {
-    r = await fetch(BASE + path, { ...init, headers, credentials: 'same-origin', cache: 'no-store' })
+    r = await fetch(url, { ...init, headers, credentials: 'same-origin', cache: 'no-store' })
   } catch {
     throw new ApiError(0, 'network', NETWORK_MESSAGE)
   }
@@ -251,6 +257,55 @@ export const joinAgent = (token: string, to: string) =>
   call<{ slug: string; path: string }>('/join', { method: 'POST', body: JSON.stringify({ to }) }, token)
 
 export const getMe = (token: string) => call<Me>('/me', {}, token)
+
+// ── A creator's page (/u/<handle>): no code of its own ──
+
+/** One of the creator's agents, as their page (and the deck's sign-in page) shows it. */
+export interface CreatorAgent {
+  slug: string
+  path: string
+  title: string
+  tagline: string
+  accent: string
+  picture: AgentPicture | null
+  status: PageStatus
+  /** A new visitor gets a code by pressing Start. */
+  auto: boolean
+  greeting: string
+  starters: string[]
+}
+
+export interface CreatorView {
+  handle: string
+  path: string
+  name: string
+  bio: string
+  picture: AgentPicture | null
+  deck: string
+  agents: CreatorAgent[]
+}
+
+/** The creator page's address: /u/<handle>. */
+export const CREATOR_HANDLE = (() => {
+  const [, first, second] = window.location.pathname.split('/')
+  if (first !== 'u') return ''
+  try { return decodeURIComponent(second || '') } catch { return second || '' }
+})()
+
+/** The page, or ``{moved}``: the creator's new address for one they let go. */
+export const getCreator = (handle: string) =>
+  request<CreatorView | { moved: string }>(`/fd/public/creators/${encodeURIComponent(handle)}`)
+
+const pageBase = (slug: string) => `/fd/public/a/${encodeURIComponent(slug)}`
+
+/** A token from another page's session cookie (its path carries it). */
+export const refreshAt = (slug: string) => request<Session>(`${pageBase(slug)}/refresh`, { method: 'POST' })
+
+/** From the page ``from`` the visitor is signed in on, go to ``to`` with the
+ *  same code: switch when it opens it already, join when it may add it. */
+export const goFrom = (from: string, token: string, to: string, join: boolean) =>
+  request<{ slug: string; path: string }>(`${pageBase(from)}/${join ? 'join' : 'switch'}`,
+    { method: 'POST', body: JSON.stringify({ to }) }, token)
 
 /** A report of this agent to the deck's admins (C6); a copy of the
  *  conversation goes only when ``conversation`` is true. */

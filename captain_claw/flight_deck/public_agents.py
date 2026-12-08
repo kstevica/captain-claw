@@ -32,7 +32,9 @@ with a different front door:
   new visitors: no one has to make or hand out codes. Rate-limited per
   network, capped per day per agent (:data:`AUTO_DEFAULTS`).
 * **The sign-in page.** A public agent that is ``listed`` (the default), on
-  and not paused is shown on the deck's sign-in page (:func:`listing_view`).
+  and not paused is shown on the deck's sign-in page (:func:`listing_view`)
+  when its owner is an admin or an admin featured it; a creator's listed
+  agents are on their own page, ``/u/<handle>`` (creator_pages.py).
 * **A deleted code takes its visitor's data.** :func:`purge_guest` asks each
   agent the code opened to remove the visitor's conversations, files and
   tables (``POST /api/speaker/purge``); an agent that's stopped or too old
@@ -611,7 +613,8 @@ def page_view(row: dict, rec: sharing.AgentRecord | None, *, disclaimer: str = "
     owner's account, the agent's ref, host, port or token. ``picture``: what
     its owner gave it (:func:`agent_picture`), or None for its initials.
     ``made_by``: a creator's page names its maker and the deck, which the page
-    can't hide (:func:`provenance`; None for an admin's). ``trusted``: its
+    can't hide, and leads to the maker's own page (:func:`provenance`; None
+    for an admin's). ``trusted``: its
     apps and HTML files may open windows outside their sandbox (creators.py)."""
     settings = load_settings(row.get("settings"))
     name = rec.name if rec is not None else ""
@@ -652,10 +655,15 @@ async def provenance(db, row: dict) -> tuple[dict | None, bool]:
         owner = None
     if creators.is_admin(owner):
         return None, True
+    from captain_claw.flight_deck import creator_pages
+
     cfg = await creators.deck_config(db)
     name = one_line((owner or {}).get("display_name") or "", PROVENANCE_NAME_MAX) or "a creator"
     deck = one_line(cfg.get("instance_name") or "Captain", PROVENANCE_NAME_MAX)
-    return {"name": name, "deck": deck}, creators.is_trusted(owner)
+    # Their page of their own (C5), when it can be opened now: the name leads there.
+    handle = await creator_pages.handle_of(db, str((owner or {}).get("id") or "")) if owner else ""
+    return ({"name": name, "deck": deck, "path": creator_pages.PATH.format(handle=handle) if handle else ""},
+            creators.is_trusted(owner))
 
 
 def listing_view(row: dict, rec: sharing.AgentRecord | None, *,

@@ -34,6 +34,7 @@
 import { create } from 'zustand'
 import * as api from './api'
 import * as notify from './notify'
+import { forgetVisit, noteVisit } from './visits'
 import type { AgentChoice, FileList, JoinableAgent, Me, PageView, Quota, Session, VisitorNote } from './api'
 import {
   activityLine, attachmentLines, cleanDraft, cleanReply, isBackgroundStatus, isIdleStatus,
@@ -225,6 +226,7 @@ function adoptSession(s: Session): void {
   tokenExpAt = Date.now() + Math.max(60, s.expires_in) * 1000
   set({ me: s.me, quota: s.me.quota })
   scheduleRenew()
+  if (!api.PREVIEW) noteVisit(api.SLUG)
 }
 
 function scheduleRenew(): void {
@@ -269,6 +271,7 @@ function onRefused(err: api.ApiError): void {
   if (code === 'revoked' || code === 'expired') {
     closeSocket()
     token = ''
+    forgetVisit(api.SLUG)
     return block(code, err.message)
   }
   toGate(code === 'signed_out' ? '' : err.message)
@@ -282,6 +285,7 @@ function block(kind: BlockedKind, message = ''): void {
 function toGate(notice = ''): void {
   closeSocket()
   token = ''
+  forgetVisit(api.SLUG)
   if (renewTimer) clearTimeout(renewTimer)
   set({ phase: 'gate', gateNotice: notice, blocked: null, messages: [], draft: '', busy: false,
     activity: '', steps: [], me: null, quota: null, files: null, tables: null, newCode: '', notes: null, remembered: null,

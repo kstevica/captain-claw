@@ -19,6 +19,8 @@ const SENTENCE: Record<AuditAction, string> = {
   unpublish: 'made {page} private',
   pause: 'paused {page}',
   resume: 'resumed {page}',
+  feature: 'put {page} on the deck’s sign-in page',
+  unfeature: 'took {page} off the deck’s sign-in page',
   edit: 'edited {page}',
   take_down: 'took down {page}',
   allow: 'allowed {page} again',
@@ -30,6 +32,7 @@ const SENTENCE: Record<AuditAction, string> = {
   creator_off: 'took {owner}’s creator mark away',
   limits: 'changed {owner}’s plan or creator limits',
   report_closed: 'closed a visitor’s report on {page}',
+  handle: 'changed their page’s address',
   deck_settings: 'changed the deck’s creators settings',
   line_settings: 'changed the visitor line',
 }
@@ -52,6 +55,7 @@ const FIELD: Record<string, string> = {
   creators_mode: 'Who may publish', creators_new_users: 'New users are creators',
   creators_reserved: 'Addresses kept for the deck', creators_visitor_tokens_per_day: 'All visitors’ tokens a day',
   max_running: 'Replies at once', per_agent: 'Per agent', per_owner: 'Per creator', max_waiting: 'Waiting at most',
+  handle: 'Page address',
 }
 
 function fieldName(key: string): string {
