@@ -1063,7 +1063,9 @@ def _start_registered_process(slug: str, entry: dict) -> bool:
         environment["CLAW_VFS_USER"] = _owner
     _pin_confinement(environment, base_env, agent_dir=agent_dir, owner_id=_owner,
                      workspace=str(entry.get("workspace") or ""))
-    _pin_key_source(environment, entry.get("key_source") == "byok")
+    from captain_claw.flight_deck import byok as _byok
+
+    _pin_key_source(environment, _byok.on_own_keys(entry))
     _withhold_deck_keys(environment, base_env, agent_dir=agent_dir, owner_id=_owner)
 
     log_file = _rotated_process_log(agent_dir)
@@ -2525,11 +2527,12 @@ app.include_router(share_router)
 # Public agents (docs/public-agents-plan.md): the owner's API, the visitor's
 # API and socket under /fd/public/a/, and the visitor's page at /a/<slug>.
 # Before spa_catch_all.
-from captain_claw.flight_deck import public_agent_routes  # noqa: E402
+from captain_claw.flight_deck import public_agent_routes, studio_draft  # noqa: E402
 
 app.include_router(public_agent_routes.owner_router)
 app.include_router(public_agent_routes.creators_router)
 app.include_router(public_agent_routes.studio_router)
+app.include_router(studio_draft.router)  # Describe it, in New public agent
 app.include_router(public_agent_routes.visitor_router)
 app.include_router(public_agent_routes.page_router)
 app.include_router(public_agent_routes.listing_router)
@@ -3530,6 +3533,38 @@ async def agent_on_team_tiers(slug: str) -> bool:
     return await _on_team_tiers(model, _agent_dotenv(slug), provider_keys)
 
 
+async def agent_on_own_key(slug: str) -> bool:
+    """Whether process agent ``slug`` pays with a key of its owner's
+    (`_runs_on_own_key`), as its config and .env say now."""
+    loaded = _agent_config_model(slug)
+    if loaded is None:
+        return False
+    model, provider_keys = loaded
+    return await _runs_on_own_key(model, _agent_dotenv(slug), provider_keys)
+
+
+async def mark_key_source(slug: str) -> None:
+    """Keep agent ``slug``'s ``key_source`` in step with the key it was just
+    given: "own" while it runs on a key of its owner's, none when it's back on
+    the team's or the deck's. One the own-keys switch moved ("byok") stays
+    that switch's. Read where the deck's limits are applied (byok.on_own_keys)
+    and pinned as FD_KEY_SOURCE at the next start."""
+    from captain_claw.flight_deck import byok
+
+    registry = _load_process_registry()
+    entry = registry.get(slug)
+    if not isinstance(entry, dict) or entry.get("key_source") == byok.SWITCHED:
+        return
+    own = await agent_on_own_key(slug)
+    if own == (entry.get("key_source") == byok.OWN):
+        return
+    if own:
+        entry["key_source"] = byok.OWN
+    else:
+        entry.pop("key_source", None)
+    _save_process_registry(registry)
+
+
 async def team_model_limit(slug: str, owner: str) -> list[str] | None:
     """The models agent ``slug`` may switch to: only the one its config names,
     while a non-admin owns it and it runs on the team's tiers. None when it
@@ -3849,6 +3884,8 @@ async def byok_switch_agents(owner_id: str, tiers: dict | None, keys: dict) -> d
         agent_dir = DATA_DIR / slug
         if not agent_dir.is_dir():
             continue
+        if entry.get("key_source") == byok.OWN:
+            continue  # it runs on a key its owner gave it: theirs to change, not the switch's
         env_path = agent_dir / ".env"
         on_own = entry.get("key_source") == "byok"
         if tiers is not None:
@@ -5711,6 +5748,8 @@ async def update_agent_config(
     if env is not None:
         env_file.write_text(env)
         updated.append(".env")
+    if kind == "process" and updated:
+        await mark_key_source(agent_dir.name)
 
     return {"ok": True, "updated": updated, "message": "Restart the agent for changes to take effect."}
 
@@ -5879,6 +5918,8 @@ async def update_agent_model(
     if owner_only and kind == "process" and not own_keys:
         # A model left with no key gets the team's for its endpoint, if it has one.
         await _heal_agent_model_key(identifier)
+    if changes_model and kind == "process":
+        await mark_key_source(identifier)
 
     return {"ok": True, "updated": updated_count, "message": "Restart the agent for changes to take effect."}
 
@@ -7281,7 +7322,7 @@ async def agent_ws_proxy(ws: WebSocket, host: str, port: int, token: str = "", l
             agent_idle.touch(slug)
             # A chat message counts against the speaker's plan allowance for
             # today; over it, the turn is refused and the client told why.
-            ok, reply = await usage_quota.screen_chat_frame(speaker_id, data)
+            ok, reply = await usage_quota.screen_chat_frame(speaker_id, data, slug)
             # The agent first: a message the person wrote goes even when their
             # socket closes right after it (the chat drops its held copy once
             # the replay shows the agent took it).

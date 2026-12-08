@@ -850,7 +850,7 @@ async def glasses_send(request: Request) -> JSONResponse:
     # It counts against the agent owner's plan allowance for today.
     from captain_claw.flight_deck import usage_quota
 
-    allowed, quota = await usage_quota.admit_message(usage_quota.owner_of_port(port), text)
+    allowed, quota = await usage_quota.admit_message(usage_quota.owner_of_port(port), text, agent_port=port)
     if not allowed:
         raise HTTPException(status_code=429, detail=usage_quota.limit_text(quota))
     await _ensure_agent_binding(ch, host, port)

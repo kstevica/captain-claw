@@ -1143,7 +1143,7 @@ async def start(slug: str, body: StartBody, user: dict = Depends(get_managed_use
     owner_id, entry, workspace = _place(slug, user)
     if slug in _RUNNING:
         raise HTTPException(409, "An exam is already under way for this agent.")
-    if await ap._training_spent(owner_id):
+    if await ap._training_spent(owner_id, slug):
         raise HTTPException(429, "Today's training allowance is used up. Try the exam again tomorrow.")
     reader = await _reader(owner_id, slug, entry)
     size = body.size if body.size in SIZES else DEFAULT_SIZE
@@ -1204,7 +1204,7 @@ async def resume(slug: str, exam_id: str, user: dict = Depends(get_managed_user)
     job = _exam(slug, exam_id)
     if job.state == "done" or not job.questions:
         raise HTTPException(409, "There's nothing left to do in that exam. Run it again instead.")
-    if await ap._training_spent(owner_id):
+    if await ap._training_spent(owner_id, slug):
         raise HTTPException(429, "Today's training allowance is used up. Go on with the exam tomorrow.")
     reader = await _reader(owner_id, slug, entry)
     if job.state == "ready":

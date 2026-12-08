@@ -160,6 +160,8 @@ export interface SetupRequest {
   slug: string; name: string; role: string; readDocs?: string[]
   /** Documents picked before the agent was made (Studio's New public agent): added as it opens. */
   files?: File[]
+  /** What its creator said it is for (Studio's Describe it): its instructions, filled in. */
+  instructions?: string
 }
 
 export function ArchetypeSpawnDialog({ takenSlugs, onClose, onSpawned, onForge, onImport, asUser, ownerLabel, onConnect, onBack }: {

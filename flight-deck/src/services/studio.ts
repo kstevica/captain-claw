@@ -1,4 +1,5 @@
 import { fdFetch } from './notifications'
+import { refreshAccessToken, useAuthStore } from '../stores/authStore'
 import type { Publishing, VisitorPot, VisitorsCost } from './publicAgents'
 
 // Studio (creators mode C4, plan §5.4): a creator's own workspace — their
@@ -201,4 +202,38 @@ export async function getStudio(): Promise<Studio> {
     throw new Error(typeof body?.detail === 'string' ? body.detail : `Something went wrong (${r.status})`)
   }
   return r.json() as Promise<Studio>
+}
+
+/** What Describe it drafts (POST /fd/studio/draft): New public agent's steps, filled in. */
+export interface StudioDraft {
+  /** The closest template the creator may use. */
+  template: string
+  name: string
+  welcome: string
+  starters: string[]
+  /** One of their tiers, or '' for the template's own. */
+  tier: string
+}
+
+/** Draft a public agent from what its creator says and the documents they add
+ *  (their names and the start of each are read; spends the training allowance). */
+export async function draftStudioAgent(description: string, files: File[]): Promise<StudioDraft> {
+  // No Content-Type: the browser sets the multipart boundary itself.
+  const send = () => {
+    const form = new FormData()
+    form.append('description', description)
+    for (const f of files) form.append('files', f)
+    const { token, authEnabled } = useAuthStore.getState()
+    return fetch('/fd/studio/draft', {
+      method: 'POST', body: form, credentials: 'include',
+      headers: authEnabled && token ? { Authorization: `Bearer ${token}` } : {},
+    })
+  }
+  let r = await send()
+  if (r.status === 401 && useAuthStore.getState().authEnabled && (await refreshAccessToken())) r = await send()
+  if (!r.ok) {
+    const body = await r.json().catch(() => null)
+    throw new Error(typeof body?.detail === 'string' ? body.detail : `Something went wrong (${r.status})`)
+  }
+  return r.json() as Promise<StudioDraft>
 }

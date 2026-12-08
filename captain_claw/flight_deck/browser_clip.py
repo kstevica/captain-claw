@@ -1216,7 +1216,9 @@ async def _count_lens_tokens(user_id: str, slug: str, tokens: int) -> None:
 
         if not srv.AUTH_ENABLED:
             return
-        byok = (srv._load_process_registry().get(slug) or {}).get("key_source") == "byok"
+        from captain_claw.flight_deck.byok import on_own_keys
+
+        byok = on_own_keys(srv._load_process_registry().get(slug))
         await usage_quota.record_tokens(get_db(), user_id, tokens, byok=byok)
     except Exception:
         log.debug("browser lenses: token report failed", exc_info=True)

@@ -296,7 +296,7 @@ async def _handle_message(psid: str, message: dict[str, Any]) -> None:
     await _broadcast(ch, user_event)
 
     # It counts against the agent owner's plan allowance for today.
-    allowed, quota = await usage_quota.admit_message(usage_quota.owner_of_port(agent_port), text)
+    allowed, quota = await usage_quota.admit_message(usage_quota.owner_of_port(agent_port), text, agent_port=agent_port)
     if not allowed:
         await _send_messenger_text(psid, usage_quota.limit_text(quota))
         return

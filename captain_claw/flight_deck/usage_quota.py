@@ -207,13 +207,15 @@ async def _tokens_used(db, uid: str, day: str, used: dict, meta: dict) -> int:
     return max(int(used.get("tokens") or 0), ledger)
 
 
-async def status(db, user_or_id: dict | str, *, agent_owner: str = "") -> dict:
+async def status(db, user_or_id: dict | str, *, agent_owner: str = "", agent_own: bool = False) -> dict:
     """The person's allowances today: plan, used / limit for messages and
     tokens, when they reset, and whether they are spent (``blocked``:
     ``"messages"`` / ``"tokens"`` / None) or running out (``warning``).
 
     ``agent_owner`` — the turn is on another user's agent (a shared agent's
-    member): whether the turn runs on own keys is that owner's, not theirs."""
+    member): whether the turn runs on own keys is that owner's, not theirs.
+    ``agent_own`` — the agent runs on a key its owner gave it
+    (:func:`agent_on_own_keys`): no deck limits either, as with own keys."""
     from captain_claw.flight_deck import byok
 
     user = await _user(db, user_or_id)
@@ -228,7 +230,7 @@ async def status(db, user_or_id: dict | str, *, agent_owner: str = "") -> dict:
     msg_limit = max(0, int(limits.get("messages_per_day") or 0))
     tok_limit = max(0, int(limits.get("tokens_per_day") or 0))
     may_bring_keys = await byok.allowed(db)
-    own_keys = may_bring_keys and await byok.active(db, agent_owner or uid)
+    own_keys = may_bring_keys and (agent_own or await byok.active(db, agent_owner or uid))
     guest = is_public_guest(user)
     # A public agent's guest is held to its code's limits whoever pays: the
     # owner set them (public_agents).
@@ -504,6 +506,8 @@ async def agent_block(db, owner_id: str, agent_ref: str = "") -> str | None:
                 return "agent"
     if not owner_id:
         return None
+    if agent_ref and await _own_keys_free(db, agent_ref):
+        return None  # on a key its owner gave it: the deck pays nothing for its visitors
     pot = await visitor_pot(db, owner_id)
     if pot["blocked"]:
         await _tell_pot_once(db, owner_id, pot)
@@ -565,14 +569,17 @@ async def _admit_guest(db, user: dict, agent_owner: str,
 
 
 async def admit_message(user_or_id: dict | str, content: Any = "", *,
-                        agent_owner: str = "", agent_ref: str = "") -> tuple[bool, dict | None]:
+                        agent_owner: str = "", agent_ref: str = "",
+                        agent_port: int = 0, agent_slug: str = "") -> tuple[bool, dict | None]:
     """May this human message go to an agent? Counts it when it may.
 
     ``(True, status)`` after counting (status None for an uncounted free
     command); ``(False, status)`` when today's allowance is spent — the caller
     refuses the turn with :func:`limit_text`. ``agent_owner``: see
-    :func:`status`. Never raises: if the counters can't be read the message
-    goes through (an outage of this bookkeeping must not take chat down)."""
+    :func:`status`; ``agent_ref`` / ``agent_port`` / ``agent_slug`` (a process
+    agent's): the agent it goes to — one on a key its owner gave it holds
+    nobody to the deck's day. Never raises: if the counters can't be read the
+    message goes through (an outage of this bookkeeping must not take chat down)."""
     if is_free_command(content):
         return True, None
     try:
@@ -582,17 +589,18 @@ async def admit_message(user_or_id: dict | str, content: Any = "", *,
             return True, None
         if is_public_guest(user):
             return await _admit_guest(db, user, agent_owner, agent_ref)
-        st = await status(db, user, agent_owner=agent_owner)
+        own = await _own_keys_free(db, agent_ref, agent_port, agent_slug)
+        st = await status(db, user, agent_owner=agent_owner, agent_own=own)
         if st["finish"]:
             if await db.use_finish_message(str(user["id"]), st["day"]):
                 await _tell_finished(str(user["id"]), st)
             else:  # another message took it a moment ago
-                st = await status(db, user, agent_owner=agent_owner)
+                st = await status(db, user, agent_owner=agent_owner, agent_own=own)
         if st["blocked"]:
             await _tell_refused_once(str(user["id"]), st)
             return False, st
         await db.add_daily_usage(str(user["id"]), st["day"], messages=1)
-        return True, await status(db, user, agent_owner=agent_owner)
+        return True, await status(db, user, agent_owner=agent_owner, agent_own=own)
     except Exception as exc:
         log.warning("Daily allowance check failed; letting the message through",
                     error=type(exc).__name__)
@@ -630,6 +638,43 @@ async def spent(user_or_id: dict | str) -> dict | None:
     return st if st["blocked"] else None
 
 
+def agent_on_own_keys(agent_ref: str = "", port: int = 0, slug: str = "") -> bool:
+    """Does the process agent behind *agent_ref* (or *slug*, or on *port*) run
+    on its owner's own key (``byok.on_own_keys``)? By Flight Deck's records,
+    never by the agent's claim; False for anything else or anything unknown."""
+    try:
+        from captain_claw.flight_deck.byok import on_own_keys
+        from captain_claw.flight_deck.server import _load_process_registry
+
+        registry = _load_process_registry()
+        if agent_ref:
+            from captain_claw.flight_deck.agent_sharing import parse_ref
+
+            runtime, ref_slug, _instance = parse_ref(agent_ref)
+            return runtime == "process" and on_own_keys(registry.get(ref_slug))
+        if slug:
+            return on_own_keys(registry.get(slug))
+        if port:
+            return any(on_own_keys(e) for e in registry.values()
+                       if isinstance(e, dict) and int(e.get("web_port") or 0) == int(port))
+    except Exception:
+        return False
+    return False
+
+
+async def _own_keys_free(db, agent_ref: str = "", port: int = 0, slug: str = "") -> bool:
+    """Is a turn on this agent free of the deck's limits because it runs on
+    its owner's own key — while the deck allows own keys at all?"""
+    if not (agent_ref or port or slug) or not agent_on_own_keys(agent_ref, port, slug):
+        return False
+    from captain_claw.flight_deck import byok
+
+    try:
+        return await byok.allowed(db)
+    except Exception:
+        return False
+
+
 def owner_of_port(port: int) -> str:
     """The user who owns the agent on *port* ("" when unknown) — whose
     allowance a bridge's turn counts against."""
@@ -658,11 +703,12 @@ def guest_view(st: dict | None) -> dict | None:
     return {k: st[k] for k in GUEST_STATUS_KEYS if k in st}
 
 
-async def screen_chat_frame(user_id: str, text: str) -> tuple[bool, dict | None]:
+async def screen_chat_frame(user_id: str, text: str, agent_slug: str = "") -> tuple[bool, dict | None]:
     """A raw frame a person's chat socket sends their agent: ``(forward it?,
     a frame to send back to them or None)``. Only a human ``chat`` frame is
     counted; a refused one gets :func:`refusal_frame`, a counted one an
-    ``fd_quota`` frame with the new totals (the chat's allowance meter)."""
+    ``fd_quota`` frame with the new totals (the chat's allowance meter).
+    ``agent_slug``: the process agent it goes to (see :func:`admit_message`)."""
     if not user_id:
         return True, None
     try:
@@ -671,7 +717,7 @@ async def screen_chat_frame(user_id: str, text: str) -> tuple[bool, dict | None]
         return True, None
     if not isinstance(frame, dict) or frame.get("type") != "chat" or frame.get("automation"):
         return True, None
-    allowed, st = await admit_message(user_id, frame.get("content"))
+    allowed, st = await admit_message(user_id, frame.get("content"), agent_slug=agent_slug)
     if not allowed:
         return False, refusal_frame(st)
     return True, ({"type": "fd_quota", "quota": st} if st is not None else None)
@@ -908,9 +954,10 @@ def _reporting_agent_on_own_keys(request: Request) -> bool:
     if not slug:
         return False
     try:
+        from captain_claw.flight_deck.byok import on_own_keys
         from captain_claw.flight_deck.server import _load_process_registry
 
-        return (_load_process_registry().get(slug) or {}).get("key_source") == "byok"
+        return on_own_keys(_load_process_registry().get(slug))
     except Exception:
         return False
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { createPortal } from 'react-dom'
 import {
   ArrowLeft, BookCheck, BookOpen, Coins, Globe, GraduationCap, IdCard, Inbox, KeyRound, LayoutGrid, Loader2, LogOut,
-  MessageSquare, Moon, MoreHorizontal, Play, Plug, Plus, RotateCcw, ShieldCheck, Sun, Users, Wallet, Zap,
+  MessageSquare, Moon, MoreHorizontal, Play, Plug, Plus, RotateCcw, ShieldCheck, SlidersHorizontal, Sun, Users, Wallet, Zap,
 } from 'lucide-react'
 import { Button, Dialog, Notice, Segmented } from '../console/parts'
 import { BrandMark } from '../common/BrandMark'
@@ -12,7 +12,7 @@ import { ChatPanel } from '../agents/ChatPanel'
 import { PublicPanel } from '../publicAgents/PublicPanel'
 import { LinePanel } from '../line/LinePanel'
 import { KioskByokDialog } from '../layout/KioskByokDialog'
-import { KioskAgentInstructionsDialog } from '../layout/KioskAgentDialogs'
+import { KioskAgentInstructionsDialog, KioskAgentSettingsDialog } from '../layout/KioskAgentDialogs'
 import { OnboardingDialog } from '../layout/OnboardingDialog'
 import { AgentSetupDialog } from '../layout/AgentSetupDialog'
 import type { SetupRequest } from '../layout/ArchetypeSpawnDialog'
@@ -118,6 +118,8 @@ export function StudioLayout() {
   const [setupFor, setSetupFor] = useState<SetupRequest | null>(null)
   // Its instructions, insights & skills (the kiosk's dialog).
   const [instructionsFor, setInstructionsFor] = useState('')
+  // Its model and key (the kiosk's Settings).
+  const [settingsFor, setSettingsFor] = useState('')
   const { isMobile: phone } = useIsMobile()
   const wsConnected = useAgentStore((s) => s.wsConnected)
   const fullCaptain = useAuthStore((s) => !!s.user?.studio?.full_captain)
@@ -160,10 +162,11 @@ export function StudioLayout() {
     setCreating(false)
     setPicked(r.ref)
     writePicked(r.ref)
-    // With documents to read, its Training shows behind their reading.
-    setView(r.files.length ? 'training' : r.public ? 'page' : 'chat')
+    // With documents (or Describe it's words) to read, its Training shows behind their reading.
+    const toRead = r.files.length > 0 || !!r.instructions
+    setView(toRead ? 'training' : r.public ? 'page' : 'chat')
     setDetail(true)
-    if (r.files.length) setSetupFor({ slug: r.slug, name: r.name, role: '', files: r.files })
+    if (toRead) setSetupFor({ slug: r.slug, name: r.name, role: '', files: r.files, instructions: r.instructions })
     reload()
   }
 
@@ -283,7 +286,7 @@ export function StudioLayout() {
                 ]} />
                 {agent.runtime === 'process' && (
                   <AgentMenu agent={agent} onInstructions={() => setInstructionsFor(agent.slug)}
-                    onTraining={() => setView('training')} />
+                    onTraining={() => setView('training')} onSettings={() => setSettingsFor(agent.slug)} />
                 )}
               </div>
               <div className="flex min-h-0 flex-1 flex-col">
@@ -325,6 +328,7 @@ export function StudioLayout() {
       )}
       {setupFor && <AgentSetupDialog agent={setupFor} onClose={() => { setSetupFor(null); reload() }} />}
       {instructionsFor && <StudioInstructions slug={instructionsFor} onClose={() => setInstructionsFor('')} />}
+      {settingsFor && <StudioSettings slug={settingsFor} onClose={() => { setSettingsFor(''); reload() }} />}
       {byokOpen && <KioskByokDialog onClose={() => useByokStore.getState().close()} />}
     </div>
   )
@@ -433,10 +437,10 @@ function StudioChat({ agent }: { agent: StudioAgent }) {
   return <div className="flex flex-1 items-center justify-center"><Loader2 className="h-5 w-5 animate-spin text-zinc-500" /></div>
 }
 
-// ── The agent's ⋯: what it keeps in mind, and lessons waiting for a yes ──
+// ── The agent's ⋯: what it keeps in mind, lessons waiting for a yes, its model ──
 
-function AgentMenu({ agent, onInstructions, onTraining }: {
-  agent: StudioAgent; onInstructions: () => void; onTraining: () => void
+function AgentMenu({ agent, onInstructions, onTraining, onSettings }: {
+  agent: StudioAgent; onInstructions: () => void; onTraining: () => void; onSettings: () => void
 }) {
   const waiting = useLessonInbox((s) => s.data?.agents.find((x) => x.slug === agent.slug)?.waiting.length ?? 0)
   const showLessons = useLessonInbox((s) => s.show)
@@ -482,6 +486,8 @@ function AgentMenu({ agent, onInstructions, onTraining }: {
             {item('Lessons to approve', waiting ? `${waiting} ${waiting === 1 ? 'lesson waits' : 'lessons wait'} for you — noticed in its chats`
               : 'What it noticed in its chats, for you to approve', BookCheck,
             () => showLessons(agent.slug, { name: agent.name }), 'menu-lessons', waiting)}
+            {item('Model & key', 'The model it thinks with: provider, model, API key and endpoint', SlidersHorizontal, onSettings,
+              'menu-settings')}
           </div>
         </div>,
         document.body,
@@ -503,10 +509,50 @@ function StudioInstructions({ slug, onClose }: { slug: string; onClose: () => vo
   )
 }
 
+/** The kiosk's Settings — its model, API key and endpoint first — for one of their agents. On a
+ *  key of its own its visitors, chats and training aren't held to the creator's allowances. */
+function StudioSettings({ slug, onClose }: { slug: string; onClose: () => void }) {
+  const proc = useProcessStore((s) => s.processes.find((p) => p.slug === slug))
+  const restartProcess = useProcessStore((s) => s.restartProcess)
+  const [restarting, setRestarting] = useState(false)
+  const [err, setErr] = useState('')
+  if (!proc) return null
+  const name = proc.name || slug
+  const reachable = (proc.status === 'running' || !!proc.asleep) && !!proc.web_port
+  // A new model is read when it starts.
+  const restart = async () => {
+    if (!confirm(`Restart ${name}? Anything it is doing will be interrupted.`)) return false
+    setRestarting(true)
+    setErr('')
+    try {
+      await restartProcess(slug)
+      return true
+    } catch (e) {
+      setErr(`Couldn’t restart ${name}: ${e instanceof Error ? e.message : String(e)}`)
+      return false
+    } finally {
+      setRestarting(false)
+    }
+  }
+  return (
+    <>
+      <KioskAgentSettingsDialog onClose={onClose} restarting={restarting} onRestart={restart} agent={{
+        id: `proc-${slug}`, kind: 'process', name, state: proc.status, reachable,
+        host: 'localhost', port: proc.web_port ?? 0, auth: proc.web_auth ?? '', startKey: slug,
+      }} />
+      {err && (
+        <div role="alert" className="fixed inset-x-0 bottom-4 z-[80] mx-auto w-fit max-w-[90vw]">
+          <Notice tone="red">{err}</Notice>
+        </div>
+      )}
+    </>
+  )
+}
+
 // ── No agents yet ──
 
 function FirstAgent({ onNew }: { onNew: () => void }) {
-  const steps = ['Pick a template', 'Name it and write its welcome', 'Choose its model', 'Give it your documents, if you like',
+  const steps = ['Describe it, or pick a template', 'Check its name and welcome', 'Choose its model', 'Give it your documents, if you like',
     'Publish and share the link']
   return (
     <div className="flex flex-1 items-center justify-center overflow-y-auto p-6">

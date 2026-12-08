@@ -369,7 +369,7 @@ async def test_a_spent_training_allowance_holds_exams_practice_reading_and_draft
     from captain_claw.flight_deck import agent_practice as pr
     from captain_claw.flight_deck import agent_preset as ap
 
-    async def spent(_uid):
+    async def spent(_uid, *_a, **_k):
         return True
 
     async def not_the_day(_uid):
@@ -421,7 +421,7 @@ async def test_exams_practice_suggestions_and_drafts_run_as_training(monkeypatch
     def note(what: str) -> None:
         seen.append((what, usage_quota.in_training(), usage_quota.agent_training("helpdesk")))
 
-    async def fine(_uid):
+    async def fine(_uid, *_a, **_k):
         return False
 
     async def reader(*_a):
