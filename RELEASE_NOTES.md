@@ -43,8 +43,8 @@ Public agents are off until an operator turns them on (`FD_PUBLIC_AGENTS=1`, see
 
 ### Who gets in
 
-- **People with a code** (the default). **Visitors → New codes**: how many (up to 100 at a time), a
-  label for you, **Messages a day** and **Tokens a day** for each (50 and 500,000 unless you change them),
+- **People with a code** (the default). **Visitors → New codes**: how many (up to 500 at a time, 2,000 per
+  agent), a label for you, **Messages a day** and **Tokens a day** for each (50 and 500,000 unless you change them),
   and when they expire (never, or up to a year). Copy a code, **Copy link with the code**, show a QR code or
   export them as CSV. **Revoke** signs a visitor out and keeps their data; **Delete…** removes their
   chats, files and tables.
@@ -55,7 +55,7 @@ Public agents are off until an operator turns them on (`FD_PUBLIC_AGENTS=1`, see
   starters and **Start a conversation** or **Enter your access code**. Switch **Show on the sign-in page**
   off to keep a page unlisted.
 - **Visitors sign in once per device**: **Remember me on this device** keeps them in for 30 days. A visitor
-  can add your other listed agents from **More agents** and stays one visitor there: one name, one
+  can add your other listed agents that let anyone in from **More agents**, and stays one visitor there: one name, one
   allowance, one memory.
 
 ### What a visitor gets
@@ -110,11 +110,11 @@ Seven sections:
 |---|---|
 | **Overview** | **Today · Last 7 days · Last 30 days · Last 90 days**: questions, visitors who asked (new, came back), conversations, files made, scheduled runs; charts by day, hour and weekday; **What they ask about**, **How the agent helps them**, **Latest questions**, **Who comes most**, **Files it made**. Every item opens its conversation. |
 | **Conversations** | Every visitor's chats as their page showed them: their messages, the agent's replies and files, its steps folded to one line. Chips **All · Started today · Active today · This week**, a visitor picker and **Words they asked**. |
-| **Owner chat** | **Ask about your visitors**: *"Who seems stuck or unhappy, and why?"* The agent's own model reads the span's conversations, with no tools and no memory, and answers you alone. **Write to a visitor**: up to 4,000 characters into their latest chat, shown as *"Your name · owner of this agent"*; a visitor away from the page gets a notification. The agent reads your note with their next message and doesn't answer it by itself. |
+| **Owner chat** | **Ask about your visitors**: *"Who seems stuck or unhappy, and why?"* The agent's own model reads the span's conversations, with no tools and no memory, and answers you alone. **Write to a visitor**: up to 4,000 characters into their latest chat, shown as *"Your name · owner of this agent"*; a visitor away from the page gets a notification if they turned them on. The agent reads your note with their next message and doesn't answer it by itself. |
 | **Visitors** | The access codes: **New codes** (for **People** or **AI agents**), and **Their conversations** on each row. |
 | **Apps** | Small web apps for visitors; see [Apps](#apps-for-visitors-and-members). |
 | **Page** | Name and tagline, **Welcome message** with a formatting bar, **Starter prompts**, colour and theme, with a live phone preview. |
-| **Settings** | One form, one **Save changes**: **Who can come in**, **Other AI agents**, **Connected systems**, **Daily limits for the whole page**, **Replies at once**, **Address**, **Make private**. An empty number box means no limit; a change that costs money asks once. |
+| **Settings** | One form, one **Save changes**: **Who can come in**, **Other AI agents**, **Connected systems**, **Daily limits for the whole page**, **Replies at once**, **Address**, **Make private**. An empty number box means no limit. Letting anyone in, letting AI agents in, ticking new connected tools or changing the address asks once. |
 
 The console reads the agent's conversation store as it is, so it calls no model (except **Ask about your
 visitors**) and works while the agent sleeps. Each section loads fresh when you open it, and **Refresh**
@@ -143,7 +143,7 @@ agent · Claude"*, the console *"Sent by their AI agent"*, and **Conversations**
 A public agent can answer visitors with tools from your MCP servers and from plain HTTP APIs (#890,
 #891).
 
-1. **Connections → MCP servers → Add an API**: a base address, a **Sign-in** (None, Bearer token, Key in a
+1. **Connections → MCP servers → Add MCP server**, type **API**: a base address, a **Sign-in** (None, Bearer token, Key in a
    header, Key in the query, User + password, Client credentials) and **Operations**, typed in or read from
    **Paste OpenAPI**. Each operation becomes a tool. Your agents can use it too.
 2. In the same form, **Public pages' visitors** says whose account a visitor's call uses: **Your
@@ -187,14 +187,15 @@ Apps**; members from **⋯ → Apps** on the shared agent; you from **⋯ → Ap
 saves to one table in the agent's datastore. Everyone sees and changes only their own records, and you see
 them all under **Entries**, with search, sort, a filter on every column and **CSV**. People can also just
 tell the agent (*"I ran 5 km today"*): the new `apps` tool saves it to their records. Apps run in a
-sandboxed frame that can't reach the network; their only way out is Captain's own bridge.
+sandboxed frame that can't call the network; their only way out is Captain's own bridge.
 
 ### What it takes to run
 
 - `FD_PUBLIC_AGENTS=1`, with `FD_AGENT_SHARING=1` and sign-in on (`FD_AUTH_ENABLED`, on by default).
 - HTTPS: sign-in cookies, notifications, the home-screen app and the phone's share sheet need it. A reverse
-  proxy must pass `/a/…` and `/fd/public/…`; for other AI agents also `/.well-known/oauth-*`, `/authorize`,
-  `/token` and `/register`. Set `FD_PUBLIC_URL` if the proxy doesn't pass the host.
+  proxy must pass `/a/…` and `/fd/public/…`; for visitors' Captain for Chrome also `/fd/clip/…` with its
+  WebSocket; for other AI agents also `/.well-known/oauth-*`, `/authorize`, `/authorize/public`, `/token`
+  and `/register`. Set `FD_PUBLIC_URL` if the proxy doesn't pass the host.
 - **Notifications need no setup.** The deck makes its own signing key at `<FD_DATA_DIR>/web-push-key.pem`
   on first use; keep it with your backups, and let the deck reach the browsers' push services over HTTPS.
 - Visitors' own accounts are sealed with the deck's data key (`cryptography` and `<FD home>/data_key`, or
