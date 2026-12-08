@@ -1,5 +1,6 @@
 """Shared test setup."""
 
+import asyncio
 import os
 import shutil
 import sys
@@ -29,6 +30,15 @@ for _var, _sub in (
         os.environ[_var] = str(_REAL_HOME / _sub)
 _TEST_HOME = tempfile.mkdtemp(prefix="captain-claw-test-home-")
 os.environ["HOME"] = _TEST_HOME
+
+# The deck's data (server.DATA_DIR and everything placed beside it) is
+# FD_DATA_DIR, else ./fd-data under the current directory: a run from a
+# checkout that also runs a deck wrote into that deck's real data (its process
+# registry, beings, task board, VFS …). A throwaway folder too, whatever the
+# shell says; CAPTAIN_CLAW_FD_HOME would win over it, so it goes.
+_TEST_FD_DATA = tempfile.mkdtemp(prefix="captain-claw-test-fd-data-")
+os.environ["FD_DATA_DIR"] = _TEST_FD_DATA
+os.environ.pop("CAPTAIN_CLAW_FD_HOME", None)
 
 # The deck's server calls load_dotenv() when it is imported, and that walks up
 # from the code to the first .env it finds: a checkout's own .env (or, for a
@@ -87,6 +97,7 @@ _aiosqlite_core._connection_worker_thread = _worker_that_outlives_closed_loops
 
 def pytest_unconfigure(config):
     shutil.rmtree(_TEST_HOME, ignore_errors=True)
+    shutil.rmtree(_TEST_FD_DATA, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)
@@ -102,6 +113,28 @@ def _record_of_written_files_in_tmp(tmp_path, monkeypatch):
         for conn in written_by_agent._CONNS.values():
             conn.close()
         written_by_agent._CONNS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_session_store_in_a_gone_tmp_path(tmp_path):
+    """The process-wide session store is made by the first test that builds
+    an agent, under that test's HOME. A passing test's tmp_path is deleted
+    (tmp_path_retention_policy = "failed"), so a store made there failed
+    every later test that saved a session. Such a store goes with its test."""
+    yield
+    from captain_claw import session
+
+    manager = session._manager
+    if manager is None or not Path(manager.db_path).is_relative_to(tmp_path):
+        return
+    session._manager = None
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(manager.close())
+    except Exception:
+        pass
+    finally:
+        loop.close()
 
 
 @pytest.fixture(autouse=True)

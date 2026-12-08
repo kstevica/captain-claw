@@ -139,6 +139,9 @@ class _BrowserSession:
     async def ensure_page(self):
         return _Page()
 
+    def set_extensions(self, dirs, seed=None):
+        pass
+
 
 @pytest.fixture
 def browser(monkeypatch):

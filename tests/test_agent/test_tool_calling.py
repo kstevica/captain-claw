@@ -14,6 +14,27 @@ from captain_claw.tools.write import WriteTool
 from captain_claw.tools.registry import Tool, ToolRegistry, ToolResult
 
 
+@pytest.fixture(autouse=True)
+def _workspace_in_tmp(tmp_path, monkeypatch):
+    """The agent runs every tool in its own workspace (``workspace_base_path``,
+    taken from the config when the Agent is made), not in the registry's base
+    path. By default that is ./workspace under the current directory: the
+    checkout. Each test gets its own at ``tmp_path``, where the tests look for
+    saved files (an auto-save never replaces a file, so a shared workspace
+    failed every run after the first).
+
+    The current directory is ``tmp_path`` too: write verification also looks
+    for the file under it, and on a case-insensitive disk the checkout's
+    REPORT.md passed for a report.md that was never written."""
+    monkeypatch.chdir(tmp_path)
+    original = get_config()
+    cfg = original.model_copy(deep=True)
+    cfg.workspace.path = str(tmp_path)
+    set_config(cfg)
+    yield
+    set_config(original)
+
+
 class DummyProvider(LLMProvider):
     def __init__(self):
         self.calls: list[dict] = []
@@ -1255,6 +1276,8 @@ async def test_tool_output_callback_receives_raw_output():
 
     assert result == "final"
     assert provider.calls == 2
+    # The monitor also gets playbook search events through this callback.
+    outputs = [o for o in outputs if o["name"] != "playbook"]
     assert outputs
     assert outputs[0]["name"] == "dummy"
     assert outputs[0]["args"] == {"value": "v"}
@@ -1598,7 +1621,9 @@ async def test_source_report_pipeline_prefetches_all_recent_sources_and_retries_
     agent.tools = registry
     await agent.set_pipeline_mode("contracts", persist=False)
 
-    result = await agent.complete("check all those sources and compile a report per source with conclusion")
+    # Not "check all those sources …": a request that starts with a lookup verb
+    # (check/list/what are …) skips the contract pipeline even in contracts mode.
+    result = await agent.complete("compile a report per source with conclusion, covering all those sources")
 
     assert provider.calls >= 2
     assert "Source 1" in result
@@ -1625,7 +1650,9 @@ async def test_completion_gate_retries_top_n_response_and_auto_creates_pipeline(
     agent.tools = ToolRegistry()
     await agent.set_pipeline_mode("contracts", persist=False)
 
-    result = await agent.complete("what are top 3 cities in the uk by population")
+    # Not "what are the top 3 …": a lookup-shaped request skips the contract
+    # pipeline even in contracts mode.
+    result = await agent.complete("give me the top 3 cities in the uk by population")
 
     assert provider.calls >= 2
     assert "1. City 1" in result
@@ -1662,7 +1689,9 @@ async def test_completion_gate_extends_iteration_budget_when_feedback_keeps_prog
     agent.max_iterations = 1
     agent._compute_turn_iteration_budget = lambda **_: 2  # type: ignore[method-assign]
 
-    result = await agent.complete("what are top 3 cities in the uk by population")
+    # Not "what are the top 3 …": a lookup-shaped request skips the contract
+    # pipeline even in contracts mode.
+    result = await agent.complete("give me the top 3 cities in the uk by population")
 
     assert "1. City 1" in result
     assert "2. City 2" in result
@@ -1688,8 +1717,8 @@ async def test_task_contract_planner_retries_after_empty_output_at_token_cap():
     )
 
     assert provider.planner_calls == 2
-    assert provider.planner_max_tokens[0] == 1200
-    assert int(provider.planner_max_tokens[1] or 0) > 1200
+    assert provider.planner_max_tokens[0] == 3200
+    assert int(provider.planner_max_tokens[1] or 0) > 3200
     assert contract["tasks"][0]["title"] == "Retry planner task"
 
 

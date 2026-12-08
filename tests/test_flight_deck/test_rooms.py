@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import io
 import zipfile
+from collections.abc import Mapping
 
 import httpx
 import pytest
@@ -86,7 +87,25 @@ def _as(uid: str, role: str = "user") -> dict[str, str]:
     return {"Authorization": f"Bearer {auth.create_access_token(uid, role)}"}
 
 
-ALICE_H = _as(ALICE, "admin")
+class _FreshHeaders(Mapping):
+    """Headers whose token is made when they are read. One made at import was
+    older than the access-token TTL (15 minutes) by the time a full run reached
+    the rooms tests, which then all answered 401 "Token expired"."""
+
+    def __init__(self, uid: str, role: str) -> None:
+        self._uid, self._role = uid, role
+
+    def __getitem__(self, key: str) -> str:
+        return _as(self._uid, self._role)[key]
+
+    def __iter__(self):
+        return iter(("Authorization",))
+
+    def __len__(self) -> int:
+        return 1
+
+
+ALICE_H = _FreshHeaders(ALICE, "admin")
 
 
 def _zip(files: dict[str, bytes | str], *, dos_names: dict[str, bytes] | None = None) -> bytes:

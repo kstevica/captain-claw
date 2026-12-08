@@ -80,7 +80,7 @@ class TestWord:
         assert doc.sections[0].header.paragraphs[0].text == "Pripremio: ⟦PERSON_2⟧"
         assert doc.tables[0].cell(0, 1).text == "⟦IBAN_1⟧"
         assert doc.core_properties.author == "" and doc.core_properties.last_modified_by == ""
-        assert doc.core_properties.title == "Ugovor za ⟦PERSON_1⟧"
+        assert doc.core_properties.title == "Ugovor za ⟦PERSON_1:2⟧"  # the same person, another case form
         everything = _zip_text(out)
         for value in ("Horvat", "Marić", "Marka", "Kovač", "ivan.horvat", "52601815906", "HR1210010051863000160"):
             assert value not in everything, value
@@ -155,14 +155,17 @@ class TestExcel:
         return buf.getvalue()
 
     def test_cells_numbers_sheet_names_and_formulas(self):
-        out, state, _p = _anonymize(self._book(), "xlsx")
+        # Code alone never takes a name word next to another for a person (the
+        # trusted model's call), so the full name is given, as that model would.
+        out, state, _p = _anonymize(self._book(), "xlsx", extra=(("Ivan Horvat", "PERSON"),))
         wb = openpyxl.load_workbook(io.BytesIO(out))
         rows = [[c.value for c in row] for row in wb.worksheets[0].iter_rows()]
         assert rows[0] == ["Ime", "Prezime", "Email", "OIB", "Iznos"]
         assert rows[1][3] == "⟦OIB_1⟧" and rows[1][4] == 100 and rows[2][4] == 250
-        assert all(re.fullmatch(r"⟦[A-Z_]+_\d+⟧", str(v)) for v in rows[1][:3] + rows[2][:3])
+        # "Ivan" and "Horvat" alone are that person's other spellings (⟦PERSON_1:2⟧).
+        assert all(re.fullmatch(r"⟦[A-Z_]+_\d+(:\d+)?⟧", str(v)) for v in rows[1][:3] + rows[2][:3])
         name = wb.sheetnames[0]
-        assert re.fullmatch(r"(⟦PERSON_\d+⟧ ?)+", name)  # "Ivan" and "Horvat" are separate cells
+        assert re.fullmatch(r"⟦PERSON_\d+(:\d+)?⟧", name)
         assert wb["Zbroj"]["A1"].value == f"='{name}'!E2+'{name}'!E3"
         assert not wb.properties.creator
         everything = _zip_text(out)

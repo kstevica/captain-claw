@@ -42,7 +42,7 @@ class _StubOrchestrator:
         self._execute_impl = execute_impl
         self.execute_calls = 0
 
-    async def execute(self) -> str:
+    async def execute(self, skip_synthesize: bool = False) -> str:
         self.execute_calls += 1
         return await self._execute_impl(self._graph)
 

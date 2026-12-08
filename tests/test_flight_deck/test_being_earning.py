@@ -134,17 +134,20 @@ async def test_quest_fee_clamped(store):
 
 async def test_venture_propose_approve_deliver_accept_recurs(store):
     a = await _being(store, "Zvjezdana")
+    # earning_percepts reads the clock, so this venture starts now, not at NOW
+    # (a fixed day in the past: by now it was long due).
+    start = datetime.now(timezone.utc)
     v = store.propose_venture(OWNER, a["slug"], "Weekly star chart",
-                              "A sky map each week.", 500_000, 7, now=NOW)
+                              "A sky map each week.", 500_000, 7, now=start)
     assert v["state"] == "proposed"
     # parent prices+approves (renegotiated up)
-    v = store.approve_venture(OWNER, v["id"], price_tokens=600_000, now=NOW)
+    v = store.approve_venture(OWNER, v["id"], price_tokens=600_000, now=start)
     assert v["state"] == "active" and v["price_tokens"] == 600_000
     assert v["next_due_at"]
     # not due yet → no percept
     assert not earning.earning_percepts(store, store.get(OWNER, a["slug"]))
     # a week later it comes due
-    due_day = NOW + timedelta(days=7, minutes=1)
+    due_day = start + timedelta(days=7, minutes=1)
     duev = store.due_ventures_for(OWNER, a["slug"], now=due_day)
     assert len(duev) == 1
     store.deliver_venture(OWNER, a["slug"], v["id"], "this week's chart",

@@ -45,6 +45,9 @@ def fd(monkeypatch, tmp_path):
     report.write_text("# Report")
     (saved / "downloads" / "sess-1" / ".env").write_text("KEY=1")
     runtime = {"_saved_base_path": str(saved), "_runtime_base_path": str(tmp_path)}
+    # Files are also looked for in the process directory: run from tmp_path, or
+    # (on a case-insensitive disk) the checkout's REPORT.md answers for report.md.
+    monkeypatch.chdir(tmp_path)
     return seen, answer, runtime, report
 
 

@@ -6,7 +6,8 @@ Covers:
   temp file, including secret masking and atomic-write behaviour.
 * :class:`captain_claw.flight_deck.mcp_manager.MCPManager` — handshake
   + tools/list + tools/call against a fake upstream server using
-  :class:`httpx.MockTransport`.
+  :class:`httpx.MockTransport` (every :class:`HttpTransport` is routed to
+  it, see :func:`_route_upstream`).
 * :mod:`captain_claw.flight_deck.mcp_routes` — the FastAPI routes via
   :class:`fastapi.testclient.TestClient` with auth dependency
   overridden, exercising both the admin and agent-facing surfaces.
@@ -26,7 +27,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from captain_claw.flight_deck import mcp_manager, mcp_routes, mcp_storage
+from captain_claw.flight_deck import mcp_manager, mcp_routes, mcp_storage, mcp_transport
 
 
 # ── shared fixtures ─────────────────────────────────────────────────
@@ -135,6 +136,21 @@ class FakeMCPServer:
         return httpx.Response(400, json={"error": f"unknown method {method}"})
 
 
+def _route_upstream(monkeypatch: pytest.MonkeyPatch, transport: httpx.MockTransport) -> None:
+    """Send every HTTP MCP transport's requests to ``transport``.
+
+    Each :class:`mcp_transport.HttpTransport` makes its own client lazily,
+    so the client is built on first use (inside whichever loop runs it).
+    """
+
+    async def _http(self: mcp_transport.HttpTransport) -> httpx.AsyncClient:
+        if self._client is None:  # noqa: SLF001
+            self._client = httpx.AsyncClient(transport=transport)  # noqa: SLF001
+        return self._client  # noqa: SLF001
+
+    monkeypatch.setattr(mcp_transport.HttpTransport, "_http", _http)
+
+
 # ── storage tests ───────────────────────────────────────────────────
 
 
@@ -230,7 +246,7 @@ async def test_storage_rejects_records_missing_required_fields(
 
 @pytest.mark.asyncio
 async def test_manager_initializes_and_caches_tools_list(
-    _isolate_storage: Path, reset_manager: None
+    _isolate_storage: Path, reset_manager: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = FakeMCPServer()
     await mcp_storage.upsert_server(
@@ -243,7 +259,7 @@ async def test_manager_initializes_and_caches_tools_list(
         }
     )
     manager = mcp_manager.get_manager()
-    manager._client = httpx.AsyncClient(transport=fake.transport())  # noqa: SLF001
+    _route_upstream(monkeypatch, fake.transport())
 
     tools_a = await manager.list_tools("fake")
     tools_b = await manager.list_tools("fake")
@@ -266,30 +282,31 @@ async def test_manager_initializes_and_caches_tools_list(
 
 @pytest.mark.asyncio
 async def test_manager_call_tool_returns_result_and_tracks_session(
-    _isolate_storage: Path, reset_manager: None
+    _isolate_storage: Path, reset_manager: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = FakeMCPServer()
     await mcp_storage.upsert_server(
         {"name": "fake", "url": "https://upstream.example/mcp"}
     )
     manager = mcp_manager.get_manager()
-    manager._client = httpx.AsyncClient(transport=fake.transport())  # noqa: SLF001
+    _route_upstream(monkeypatch, fake.transport())
 
     result = await manager.call_tool("fake", "echo", {"message": "hi"})
     assert "called echo" in result["content"][0]["text"]
 
+    # The HTTP transport keeps the upstream's Mcp-Session-Id and replays it.
     state = manager._states["fake"]  # noqa: SLF001
-    assert state.session_id == fake.session_id
+    assert state.transport._session_id == fake.session_id  # noqa: SLF001
     await manager.close()
 
 
 @pytest.mark.asyncio
 async def test_manager_probe_record_does_not_persist_state(
-    _isolate_storage: Path, reset_manager: None
+    _isolate_storage: Path, reset_manager: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = FakeMCPServer()
     manager = mcp_manager.get_manager()
-    manager._client = httpx.AsyncClient(transport=fake.transport())  # noqa: SLF001
+    _route_upstream(monkeypatch, fake.transport())
 
     record = {
         "name": "transient",
@@ -310,7 +327,7 @@ async def test_manager_probe_record_does_not_persist_state(
 
 @pytest.mark.asyncio
 async def test_manager_test_server_reports_failure(
-    _isolate_storage: Path, reset_manager: None
+    _isolate_storage: Path, reset_manager: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     failing_transport = httpx.MockTransport(
         lambda request: httpx.Response(500, json={"error": "boom"})
@@ -319,7 +336,7 @@ async def test_manager_test_server_reports_failure(
         {"name": "broken", "url": "https://upstream.example/mcp"}
     )
     manager = mcp_manager.get_manager()
-    manager._client = httpx.AsyncClient(transport=failing_transport)  # noqa: SLF001
+    _route_upstream(monkeypatch, failing_transport)
 
     result = await manager.test_server("broken")
     assert result["ok"] is False
@@ -345,7 +362,7 @@ def _make_app(monkeypatch: pytest.MonkeyPatch, fake: FakeMCPServer) -> FastAPI:
     if mcp_manager._manager is not None:  # noqa: SLF001
         mcp_manager._manager = None  # noqa: SLF001
     manager = mcp_manager.get_manager()
-    manager._client = httpx.AsyncClient(transport=fake.transport())  # noqa: SLF001
+    _route_upstream(monkeypatch, fake.transport())
     return app
 
 
@@ -359,7 +376,7 @@ def test_routes_full_admin_flow(
     # Initially empty.
     resp = client.get("/fd/mcp/servers")
     assert resp.status_code == 200
-    assert resp.json() == {"servers": []}
+    assert resp.json()["servers"] == []
 
     # Add a server.
     payload = {

@@ -76,9 +76,21 @@ async def _usage(being, since):
 
 # ── Visibility: a private being is not reachable through the public door ──
 
-def test_private_being_hidden_public_flag_reveals(store):
+
+def _run(coro):
+    """*coro* on a loop of its own: asyncio.get_event_loop() fails in a sync
+    test once an earlier test's asyncio.run() left no current loop."""
     import asyncio
-    b = asyncio.get_event_loop().run_until_complete(
+
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+def test_private_being_hidden_public_flag_reveals(store):
+    b = _run(
         _being(store, public=False))
     with pytest.raises(BeingError):
         store.get_public(b["slug"])

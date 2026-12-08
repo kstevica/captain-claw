@@ -79,6 +79,19 @@ async def _usage(being, since):
 
 # ── The calendar (T1.2 + T1.3) ───────────────────────────────────────────
 
+
+def _run(coro):
+    """*coro* on a loop of its own: asyncio.get_event_loop() fails in a sync
+    test once an earlier test's asyncio.run() left no current loop."""
+    import asyncio
+
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
 def test_season_and_daylight_follow_the_real_calendar(monkeypatch):
     monkeypatch.setattr(world, "_tz_name", lambda: "Europe/Zagreb")
     assert world.season(NOW) == "summer"
@@ -103,9 +116,8 @@ def test_seasonal_lean_shifts_explore_and_create(monkeypatch):
 
 
 def test_world_note_speaks_the_morning(monkeypatch, store):
-    import asyncio
     monkeypatch.setattr(world, "_tz_name", lambda: "")
-    b = asyncio.get_event_loop().run_until_complete(_being(store))
+    b = _run(_being(store))
     note = world.world_note(b, NOW)
     assert "THE WORLD TODAY" in note and "Thursday" in note
     assert "summer" in note and "July" in note
@@ -117,8 +129,7 @@ def test_world_note_speaks_the_morning(monkeypatch, store):
 # ── The body (T1.1) ──────────────────────────────────────────────────────
 
 def test_body_note_only_speaks_under_real_strain(monkeypatch, store):
-    import asyncio
-    b = asyncio.get_event_loop().run_until_complete(_being(store))
+    b = _run(_being(store))
     monkeypatch.setattr(world, "_body_readings", lambda: [])
     assert world.body_note(b) is None                     # health is silent
     monkeypatch.setattr(

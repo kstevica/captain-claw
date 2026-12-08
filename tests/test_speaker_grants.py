@@ -666,7 +666,7 @@ def test_a2_constants_are_the_contract():
     assert speaker.SPEAKER_DEEP_MEMORY_TOOLS == {"typesense"}
     assert speaker.SPEAKER_FILE_TOOLS == {"read", "write", "edit", "glob", "grep", "vfs",
                                           "pdf_extract", "docx_extract", "xlsx_extract",
-                                          "pptx_extract"}
+                                          "pptx_extract", "docx", "xlsx", "pptx"}
     # PR C: the datastore is in the max allowlist but NOT a file tool (that
     # set forces roots on every call).
     assert speaker.SPEAKER_DATASTORE_TOOLS == {"datastore"}
@@ -1430,4 +1430,5 @@ def test_member_google_refresh_never_fetches_a_token():
     owner = src.index("GoogleOAuthManager(self.session_manager).is_connected()", status)
     assert gate != -1 and gate > src.rfind("def ", 0, status)
     assert "google_cache_fresh(SPEAKER_GOOGLE_STATUS_REFRESH_S)" in src[gate:status]
-    assert "else:" in src[status:owner]
+    # The owner's refresh is the gate's other branch (an elif: it is throttled).
+    assert "else:" in src[status:owner] or "elif " in src[status:owner]
