@@ -42,6 +42,10 @@ Pinned here (C1, then C2, C3 and C6 at the end):
   copy of their conversation goes only when they ticked the box, and only
   one of their own; each admin gets a Needs-you item that closing the report
   answers; closing deletes the copy; five a day per visitor.
+* the Creators page (C6): each creator (not admins) with their pages against
+  their plan, visitors and their tokens today, replies now, what their
+  agents spent in the last seven days, open reports, trust and suspension;
+  admins mark a creator trusted there.
 
 The deck is ``test_public_agents``' (the admin's helper agent, OWNER's sleepy
 agent, both on a real FlightDeckDB).
@@ -62,7 +66,7 @@ from captain_claw.flight_deck import public_agents as pa
 from captain_claw.flight_deck import visitor_browsers as vb
 from captain_claw.flight_deck.auth import hash_password
 from test_flight_deck.test_agent_apps import _make, agent, deck  # noqa: F401
-from test_flight_deck.test_agent_sharing import ADMIN, OWNER, REF, _client, _hdr
+from test_flight_deck.test_agent_sharing import ADMIN, OTHER, OWNER, REF, _client, _hdr
 from test_flight_deck.test_public_activity import _add, _sessions_db, _u
 from test_flight_deck.test_public_agents import (  # noqa: F401
     SLEEPY_REF,
@@ -1289,3 +1293,136 @@ class TestReport:
             for _ in range(2):
                 r = await c.put(f"/fd/public-agents/reports/{row['id']}", json={"closed": True}, headers=_hdr(ADMIN))
                 assert r.status_code == 200 and r.json()["reports"] == []
+
+
+# ── The Creators page (C6) ───────────────────────────────────────────────
+
+
+def _priced(monkeypatch) -> None:
+    """Model "priced" costs a dollar a million tokens; any other has no price.
+    The ledger isn't read again from agents' folders."""
+    from captain_claw.flight_deck import usage_spend
+
+    def cost(model, usage, override=None):
+        tokens = sum(int(usage.get(k) or 0) for k in ("prompt_tokens", "completion_tokens",
+                                                       "cache_creation_input_tokens"))
+        return {"usd": tokens / 1_000_000 if model == "priced" else None}
+
+    async def no_pass():
+        return None
+
+    monkeypatch.setattr(usage_spend.pricing, "cost_from_usage", cost)
+    monkeypatch.setattr(usage_spend, "_catch_up", no_pass)
+
+
+def _spent(day: str, model: str, tokens: int, byok: int = 0) -> dict:
+    return {"day": day, "model": model, "byok": byok, "input_tokens": tokens, "output_tokens": 0,
+            "cache_write_tokens": 0, "cache_read_tokens": 0, "calls": 1}
+
+
+async def _creators(c: httpx.AsyncClient, by: str = ADMIN) -> httpx.Response:
+    return await c.get("/fd/public-creators/all", headers=_hdr(by))
+
+
+class TestCreatorsPage:
+    async def test_each_creator_at_a_glance(self, pdeck, monkeypatch):
+        from datetime import date, timedelta
+
+        db, day = pdeck.db, usage_quota.today()
+        _priced(monkeypatch)
+        long_ago = (date.fromisoformat(day) - timedelta(days=par.SPEND_DAYS)).isoformat()
+        week_start = (date.fromisoformat(day) - timedelta(days=par.SPEND_DAYS - 1)).isoformat()
+        async with _client() as c:
+            _code, guest = await _creator_guest(pdeck, c)     # OWNER, mode "all"
+            await _publish(c)                                  # the admin's page: not on it
+            await _mark(c, uid=OTHER, creator_trusted=True)    # marked, no page yet
+            for _ in range(2):
+                assert (await _admit(guest))[0]
+            await usage_quota.record_visitor_tokens(db, OWNER, 12_000)
+            # A second visitor who hasn't written today isn't counted.
+            (quiet,) = await _owner_codes(c)
+            await db.add_daily_usage(await _guest_id(db, quiet["id"]), day, messages=0, tokens=10)
+            await db.add_usage_spend("sleepy", OWNER, [
+                _spent(day, "priced", 2_000_000), _spent(week_start, "priced", 1_000_000),
+                _spent(long_ago, "priced", 9_000_000), _spent(day, "local", 500),
+                _spent(day, "priced", 4_000_000, byok=1)], 5)
+            token = (await _redeem(c, _code["code"], slug=SLEEPY, remember=False)).json()["token"]
+            assert (await _report(c, token)).status_code == 200
+
+            r = await _creators(c)
+            assert r.status_code == 200, r.text
+            out = r.json()
+            assert out["mode"] == "all" and out["day"] == day and out["spend_since"] == week_start
+            by_id = {x["id"]: x for x in out["creators"]}
+            assert set(by_id) == {OWNER, OTHER}           # admins aren't creators here; MEMBER has nothing
+            owner, other = by_id[OWNER], by_id[OTHER]
+            assert out["creators"][0]["id"] == OWNER       # the busiest first
+            assert owner["creator"] and not owner["marked"] and not owner["trusted"]
+            assert owner["suspended"] is None and owner["plan"] == "free"
+            assert owner["pages"] == {"live": 1, "public": 1, "paused": 0, "held": 0, "taken_down": 0, "cap": 1}
+            visitors = owner["visitors"]
+            assert (visitors["people"], visitors["messages"], visitors["tokens"]) == (1, 2, 12_000)
+            assert visitors["caps"] == {"messages": 200, "tokens": 1_000_000}
+            assert owner["replies"] == {"running": 0, "waiting": 0, "cap": 2}   # the free plan's number
+            # The last seven days only, on the deck's keys; a model with no price stays tokens.
+            assert owner["spend"]["usd"] == pytest.approx(3.0)
+            assert owner["spend"]["unpriced_tokens"] == 500 and owner["spend"]["tokens"] == 3_000_500
+            assert owner["spend"]["own_usd"] == pytest.approx(4.0)
+            assert owner["reports"] == 1 and owner["last_change"]
+            assert other["trusted"] and other["pages"]["public"] == 0 and other["visitors"]["people"] == 0
+            assert other["spend"]["usd"] == 0 and other["last_change"] == ""
+            totals = out["totals"]
+            assert (totals["creators"], totals["may_publish"], totals["live"], totals["visitors"]) == (2, 2, 1, 1)
+            assert (totals["messages"], totals["tokens"], totals["reports"]) == (2, 12_000, 1)
+            assert totals["usd"] == pytest.approx(3.0) and totals["unpriced_tokens"] == 500
+            assert out["breaker"] == {"tokens_per_day": 0, "today": 12_000}
+
+            # Admins only.
+            assert (await _creators(c, by=OWNER)).status_code == 403
+
+    async def test_suspended_held_and_taken_down(self, pdeck):
+        async with _client() as c:
+            await _mode(c, "selected")
+            await _mark(c, creator=True)
+            assert (await _owner_publish(c)).status_code == 200
+            assert (await _suspend(c, True, "Look at your pages.")).status_code == 200
+            (owner,) = (await _creators(c)).json()["creators"]
+            assert owner["marked"] and not owner["creator"]
+            assert owner["suspended"]["reason"] == "Look at your pages."
+            assert owner["pages"]["held"] == 1 and owner["pages"]["live"] == 0
+            assert (await _creators(c)).json()["totals"]["suspended"] == 1
+
+            assert (await _suspend(c, False)).status_code == 200
+            assert (await _admin(c, ref=SLEEPY_REF, on=False, reason="Shop links.")).status_code == 200
+            (owner,) = (await _creators(c)).json()["creators"]
+            assert owner["pages"]["public"] == 0 and owner["pages"]["taken_down"] == 1
+            # Unmarked, they stay on the page while they have one.
+            await _mark(c, creator=False)
+            (owner,) = (await _creators(c)).json()["creators"]
+            assert not owner["creator"] and not owner["marked"]
+
+    async def test_admins_mark_a_creator_trusted(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            code, guest = await _creator_guest(pdeck, c)
+            r = await c.put(f"/fd/public-creators/{OWNER}", json={"trusted": True}, headers=_hdr(ADMIN))
+            assert r.status_code == 200, r.text
+            assert r.json()["trusted"] is True and r.json()["suspended"] is None
+            assert await creators.owner_trusted(db, OWNER)
+            # Trust and suspension apart: suspending doesn't take trust away.
+            assert (await _suspend(c, True)).status_code == 200
+            assert creators.is_trusted(await db.get_user_by_id(OWNER))
+            r = await c.put(f"/fd/public-creators/{OWNER}", json={"trusted": False}, headers=_hdr(ADMIN))
+            assert r.json()["trusted"] is False and r.json()["suspended"] is not None
+            assert not await creators.owner_trusted(db, OWNER)
+            assert creators.TRUSTED not in creators._meta(await db.get_user_by_id(OWNER))
+            # Admins always are; nothing to change.
+            r = await c.put(f"/fd/public-creators/{ADMIN}", json={"trusted": False}, headers=_hdr(ADMIN))
+            assert r.status_code == 200 and r.json()["trusted"] is True
+            # Something to change, by an admin, of a person.
+            r = await c.put(f"/fd/public-creators/{OWNER}", json={}, headers=_hdr(ADMIN))
+            assert r.status_code == 400 and r.json()["detail"] == par.CREATOR_CHANGE_DETAIL
+            assert (await c.put(f"/fd/public-creators/{OTHER}", json={"trusted": True},
+                                headers=_hdr(OWNER))).status_code == 403
+            assert (await c.put(f"/fd/public-creators/{guest['id']}", json={"trusted": True},
+                                headers=_hdr(ADMIN))).status_code == 404

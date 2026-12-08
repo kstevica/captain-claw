@@ -3095,6 +3095,19 @@ class FlightDeckDB:
             return {r["owner_id"]: {"messages": int(r["messages"]), "tokens": int(r["tokens"]),
                                     "byok_tokens": int(r["byok_tokens"])} for r in await cur.fetchall()}
 
+    async def count_visitors_by_owner(self, day: str) -> dict[str, int]:
+        """How many visitors (public agents' guests) sent a message on *day*,
+        by the owner of the page that made them."""
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT json_extract(u.metadata, '$.public.owner') AS owner, COUNT(*) AS n"
+            " FROM daily_usage d JOIN users u ON u.id = d.user_id"
+            " WHERE d.day = ? AND d.messages > 0 AND json_valid(u.metadata)"
+            " AND json_extract(u.metadata, '$.public.owner') IS NOT NULL"
+            " GROUP BY owner", (day,),
+        ) as cur:
+            return {str(r["owner"]): int(r["n"]) for r in await cur.fetchall()}
+
     async def creators_visitor_tokens(self, day: str) -> int:
         """The tokens every visitor of a public agent whose owner isn't an admin
         spent on *day* on the deck's keys: what the deck breaker counts."""

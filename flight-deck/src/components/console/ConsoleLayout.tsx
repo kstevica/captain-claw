@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   LayoutGrid, Gauge, Library, Plug, Network, UserCog, BarChart3, Settings2, LayoutDashboard, MessagesSquare, ScrollText,
-  RefreshCw, Activity, Sun, Moon, LogOut, Loader2, Menu, X, GraduationCap, PackageCheck, Globe, type LucideIcon,
+  RefreshCw, Activity, Sun, Moon, LogOut, Loader2, Menu, X, GraduationCap, PackageCheck, Globe, Sparkles, type LucideIcon,
 } from 'lucide-react'
 import { useAuthStore, logoutUser, DEFAULT_LOGO } from '../../stores/authStore'
 import { useThemeStore } from '../../stores/themeStore'
@@ -28,6 +28,7 @@ import { SettingsConsole } from './SettingsConsole'
 import { LessonsConsole } from './LessonsConsole'
 import { ReleasesConsole } from './ReleasesConsole'
 import { PublicAgentsConsole } from './PublicAgentsConsole'
+import { CreatorsConsole } from './CreatorsConsole'
 import { useSharedAgentStore } from '../../stores/sharedAgentStore'
 
 // The Admin console's frame: the pages down the left in plain-words groups
@@ -69,6 +70,7 @@ const NAV: NavItem[] = [
   { id: 'activity', icon: Activity, label: 'Activity', hint: 'Who is active, who you wrote to', group: 'people', accounts: true, web: true },
   { id: 'usage', icon: BarChart3, label: 'Usage & limits', hint: 'Today, spend and plans', group: 'people', accounts: true, serving: 'too' },
   { id: 'public', icon: Globe, label: 'Public agents', hint: 'Pages people open with a code', group: 'people', accounts: true, publicAgents: true },
+  { id: 'creators', icon: Sparkles, label: 'Creators', hint: 'People who make public agents', group: 'people', accounts: true, publicAgents: true },
   { id: 'audit', icon: ScrollText, label: 'Audit', hint: 'Every step agents took', group: 'behind' },
   { id: 'updates', icon: RefreshCw, label: 'Updates', hint: 'Pull a new version and restart', group: 'behind' },
   { id: 'settings', icon: Settings2, label: 'Settings', hint: 'Branding, sign-up, kiosk', group: 'behind', soloHint: 'Branding, agents, profile' },
@@ -192,6 +194,7 @@ export function ConsoleLayout() {
           {page === 'lessons' && <LessonsConsole onWaiting={setLessons} />}
           {page === 'releases' && <ReleasesConsole />}
           {page === 'public' && <PublicAgentsConsole />}
+          {page === 'creators' && <CreatorsConsole />}
         </main>
       </div>
 
