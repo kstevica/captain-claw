@@ -55,6 +55,7 @@ class UpdateUserRequest(BaseModel):
     messages_per_day: int | None = None
     tokens_per_day: int | None = None
     max_public_agents: int | None = None
+    replies_at_once: int | None = None
     password: str | None = None  # admin password reset (min 6 chars)
     sign_out: bool | None = None  # with a reset: end the user's sessions everywhere
     # They pick their own password at their next sign-in (set with a reset).
@@ -230,6 +231,11 @@ async def update_user(
     # Their public pages follow whether they may still publish (creators.py).
     if creator_changed or "role" in updates:
         await creators.resync(db, user_id)
+    # Their visitors' replies at once follow their plan and role (public_line.py).
+    if "role" in updates or "metadata" in updates:
+        from captain_claw.flight_deck import public_line
+
+        await public_line.LINE.refresh_owners(db, user_id)
     # Not for the admin's own account: that would sign out the session making
     # the change — they change their own password from their profile.
     if "password_hash" in updates and body.sign_out and user_id != admin["id"]:
@@ -485,6 +491,7 @@ async def get_cost_rollup(
 
 class UpdatePlanRequest(BaseModel):
     max_public_agents: int | None = Field(None, ge=0)  # public pages at once (creators.py)
+    replies_at_once: int | None = Field(None, ge=0)    # visitors' replies at once (public_line.py)
     max_agents: int | None = Field(None, ge=0)
     max_storage_mb: int | None = Field(None, ge=0)
     requests_per_minute: int | None = Field(None, ge=0)
@@ -1290,4 +1297,8 @@ async def update_plan(plan: str, body: UpdatePlanRequest, admin: dict = Depends(
     # Persist to DB as a system setting
     db = get_db()
     await db.set_system_setting("fd:plan-limits", get_plan_limits_json())
+    # Every creator on this plan: their visitors' replies at once (public_line.py).
+    from captain_claw.flight_deck import public_line
+
+    await public_line.LINE.refresh_owners(db)
     return {"ok": True, "plan": plan, "limits": PLAN_LIMITS[plan]}

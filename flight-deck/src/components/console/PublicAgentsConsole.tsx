@@ -46,6 +46,8 @@ const LINE_FIELDS: { key: keyof LineSettings; title: string; hint: string; min: 
     hint: 'All public agents together. More visitors than this wait their turn. 0 turns the line off (no limit).' },
   { key: 'per_agent', title: 'Most for one agent', min: 0, max: 500,
     hint: 'Keeps one busy page from taking every place. An agent’s own “Replies at once” (its Share → Public → Settings) replaces it. 0 = no limit.' },
+  { key: 'per_owner', title: 'Most for one admin’s agents', min: 0, max: 500,
+    hint: 'All public agents of one admin together. Creators get their plan’s “Visitor replies at once” instead (Usage & limits). 0 = no limit.' },
   { key: 'max_waiting', title: 'Line length', min: 1, max: 10000,
     hint: 'How many may wait. Past it, new messages are turned away with “the line is full” and nothing is counted.' },
 ]
@@ -63,9 +65,10 @@ function LineCard({ line, onSaved }: { line: LineNow; onSaved: (l: LineNow) => v
   const values = draft || {
     max_running: String(line.settings.max_running),
     per_agent: String(line.settings.per_agent),
+    per_owner: String(line.settings.per_owner ?? 0),
     max_waiting: String(line.settings.max_waiting),
   }
-  const changed = !!draft && LINE_FIELDS.some((f) => Number(draft[f.key]) !== line.settings[f.key])
+  const changed = !!draft && LINE_FIELDS.some((f) => Number(draft[f.key]) !== (line.settings[f.key] ?? 0))
   const bad = LINE_FIELDS.find((f) => {
     const n = Number(values[f.key])
     return values[f.key].trim() === '' || !Number.isInteger(n) || n < f.min || n > f.max
@@ -75,7 +78,8 @@ function LineCard({ line, onSaved }: { line: LineNow; onSaved: (l: LineNow) => v
     setSaving(true)
     try {
       onSaved(await setLine({
-        max_running: Number(draft.max_running), per_agent: Number(draft.per_agent), max_waiting: Number(draft.max_waiting),
+        max_running: Number(draft.max_running), per_agent: Number(draft.per_agent), per_owner: Number(draft.per_owner),
+        max_waiting: Number(draft.max_waiting),
       }))
       setDraft(null)
       setError('')
@@ -112,6 +116,25 @@ function LineCard({ line, onSaved }: { line: LineNow; onSaved: (l: LineNow) => v
           </SettingRow>
         ))}
       </div>
+      {!!line.owners?.length && (
+        <div className="mt-4 border-t border-zinc-800/80 pt-3" data-testid="line-owners">
+          <div className="mb-1.5 text-xs font-medium text-zinc-400">By owner, now</div>
+          <ul className="space-y-1">
+            {line.owners.map((o) => (
+              <li key={o.owner} className="flex items-center justify-between gap-3 text-xs">
+                <span className="min-w-0 truncate text-zinc-300">{o.name || 'Someone'}<span className="text-zinc-500">{o.admin ? ' · admin' : ' · creator'}</span></span>
+                <span className="flex shrink-0 items-center gap-1.5 tabular-nums">
+                  <Pill tone={o.cap > 0 && o.running >= o.cap ? 'amber' : 'emerald'}
+                    title={o.cap > 0 ? `Their visitors’ replies running now, of ${o.admin ? 'the deck’s number for one admin' : 'their plan’s number'}` : 'Their visitors’ replies running now (no number of their own)'}>
+                    {o.running}{o.cap > 0 ? ` / ${o.cap}` : ''} running
+                  </Pill>
+                  {o.waiting > 0 && <Pill tone="amber">{o.waiting} waiting</Pill>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {(changed || error) && (
         <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
           {error ? <span className="text-xs text-red-600 dark:text-red-400">{error}</span>

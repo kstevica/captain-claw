@@ -27,6 +27,7 @@ const LIMITS: { key: keyof PlanLimits; label: string; hint: string }[] = [
   { key: 'spawns_per_hour', label: 'New agents an hour', hint: '' },
   // Creators (creators.py): shown only on a deck with public agents.
   { key: 'max_public_agents', label: 'Public pages', hint: 'a creator runs at once · 0 = none' },
+  { key: 'replies_at_once', label: 'Visitor replies at once', hint: 'all of a creator’s pages together · 0 = no limit' },
 ]
 
 type Range = '7d' | '30d' | 'all'
@@ -214,7 +215,7 @@ function PlansCard({ plans, onSaved }: { plans: Record<string, PlanLimits>; onSa
   useEffect(() => { setDraft(plans) }, [plans])
 
   const publicOn = useSharedAgentStore((s) => s.publicAgents)
-  const rows = LIMITS.filter((l) => l.key !== 'max_public_agents' || publicOn)
+  const rows = LIMITS.filter((l) => (l.key !== 'max_public_agents' && l.key !== 'replies_at_once') || publicOn)
   const changed = useCallback((p: string) => LIMITS.some((l) => draft[p]?.[l.key] !== plans[p]?.[l.key]), [draft, plans])
   const dirty = names.some(changed)
 

@@ -10,6 +10,13 @@ ONE line for the visitors of every public agent on this deck:
   on its page's settings) replaces it for that agent, and holds even when the
   deck-wide cap is off. Members and owners are never in the line, and neither
   are slash commands (bookkeeping), except ``/compact`` (a model call).
+* **Per creator.** Every public agent of one owner shares that owner's number:
+  their plan's ``replies_at_once`` (creators.py; it holds even with the
+  deck-wide cap off), or for admins the deck's ``per_owner`` (off with the
+  cap). A reply starts only when the deck, its owner, its agent and its
+  visitor all have room, so a creator at their number never holds up anyone
+  else's visitors. Only visitors' replies count: the owner's own chats, their
+  members' turns and their scheduled runs never wait here.
 * **Fair share.** First come, first served, and a visitor holds at most one
   running reply at a time, whatever their lanes or agents (one code is one
   guest). Their next message waits behind everyone already waiting.
@@ -51,10 +58,10 @@ log = get_logger(__name__)
 
 FRAME = "fd_line"
 SETTING_KEY = "fd:public-line"
-DEFAULTS: dict[str, int] = {"max_running": 6, "per_agent": 0, "max_waiting": 200}
+DEFAULTS: dict[str, int] = {"max_running": 6, "per_agent": 0, "per_owner": 0, "max_waiting": 200}
 # Bounds of each setting. max_running 0 turns the line off (no cap).
 LIMITS: dict[str, tuple[int, int]] = {
-    "max_running": (0, 500), "per_agent": (0, 500), "max_waiting": (1, 10_000),
+    "max_running": (0, 500), "per_agent": (0, 500), "per_owner": (0, 500), "max_waiting": (1, 10_000),
 }
 AGENT_LIMIT_MAX = LIMITS["per_agent"][1]  # an agent's own limit: 0 (the deck's) to this
 REJOIN_S = 60.0          # a waiting visitor who dropped off keeps their place this long
@@ -163,6 +170,11 @@ class Line:
         self.settings: dict[str, int] = dict(DEFAULTS)
         # Agents with a limit of their own (``public_agents.line_limit`` > 0).
         self.agent_limits: dict[str, int] = {}
+        # Each public agent's owner, and each owner's number of their own: their
+        # plan's replies at once (0: none), None for the deck's ``per_owner``
+        # (admins). See :meth:`cap_for_owner`.
+        self.owner_of: dict[str, str] = {}
+        self.owner_caps: dict[str, int | None] = {}
         self.loaded = False
         self._seq = itertools.count(1)
         # Both insertion-ordered: ``waiting`` is the line itself.
@@ -180,13 +192,17 @@ class Line:
         try:
             raw = await db.get_system_setting(SETTING_KEY)
             data = json.loads(raw) if raw else {}
-            limits = {str(r["agent_ref"]): int(r.get("line_limit") or 0)
-                      for r in await db.list_public_agents()}
+            rows = await db.list_public_agents()
+            limits = {str(r["agent_ref"]): int(r.get("line_limit") or 0) for r in rows}
+            owners = {str(r["agent_ref"]): str(r.get("owner_id") or "") for r in rows}
+            caps = {o: await _owner_cap(db, o) for o in set(owners.values()) if o}
         except Exception as exc:  # unreadable: run on the defaults, try again next time
             log.warning("Could not read the visitor line settings", error=type(exc).__name__)
             return
         self.settings = clean_settings(data)
         self.agent_limits = {ref: n for ref, n in limits.items() if n > 0}
+        self.owner_of = {ref: o for ref, o in owners.items() if o}
+        self.owner_caps = caps
         self.loaded = True
 
     async def save(self, db: Any, changes: dict) -> dict[str, int]:
@@ -210,6 +226,38 @@ class Line:
             self.agent_limits.pop(ref, None)
         self.dispatch()
 
+    def set_owner(self, ref: str, owner: str, cap: int | None) -> None:
+        """Agent ``ref`` is ``owner``'s, whose own number is ``cap`` (see
+        :meth:`cap_for_owner`); a higher one starts whoever it now has room for."""
+        self.owner_of[ref] = owner
+        self.owner_caps[owner] = cap
+        self.dispatch()
+
+    async def refresh_owners(self, db: Any, owner_id: str | None = None) -> None:
+        """Read the owners' numbers again (every owner's, or ``owner_id``'s):
+        their plan, its numbers or their role changed. Nothing to do before
+        the line was first read: :meth:`load` reads them then."""
+        if not self.loaded:
+            return
+        owners = {owner_id} if owner_id else set(self.owner_of.values())
+        for owner in owners:
+            if owner:
+                self.owner_caps[owner] = await _owner_cap(db, owner)
+        self.dispatch()
+
+    def cap_for_owner(self, owner: str) -> int:
+        """How many of ``owner``'s visitors' replies may run at once, across
+        all their agents (0: no limit). A creator's plan number holds even with
+        the deck-wide cap off; the deck's ``per_owner`` (admins) is off with it."""
+        own = self.owner_caps.get(owner)
+        if own is None:
+            return self.settings["per_owner"] if self.on else 0
+        return own
+
+    def _plan_cap(self, ref: str) -> int:
+        owner = self.owner_of.get(ref)
+        return (self.owner_caps.get(owner) or 0) if owner else 0
+
     def limit_for(self, ref: str) -> int:
         """How many of agent ``ref``'s visitors' replies may run at once (0: no
         limit of its own). The deck's ``per_agent`` is off with its cap."""
@@ -222,8 +270,8 @@ class Line:
 
     def on_for(self, ref: str) -> bool:
         """Agent ``ref``'s visitors wait in the line: the deck-wide cap is on,
-        or the agent has a limit of its own."""
-        return self.on or ref in self.agent_limits
+        the agent has a limit of its own, or its owner's plan has one."""
+        return self.on or ref in self.agent_limits or self._plan_cap(ref) > 0
 
     def full(self) -> bool:
         """A new message is refused: as many visitors are waiting as the line holds."""
@@ -250,22 +298,31 @@ class Line:
         still waiting their place when it changed."""
         cap = self.settings["max_running"] or float("inf")
         by_agent: dict[str, int] = {}
+        by_owner: dict[str, int] = {}
         visitors_running: set[str] = set()
         for e in self.running.values():
             by_agent[e.ref] = by_agent.get(e.ref, 0) + 1
+            owner = self.owner_of.get(e.ref, "")
+            by_owner[owner] = by_owner.get(owner, 0) + 1
             visitors_running.add(e.sub)
         total = len(self.running)
+        owner_caps: dict[str, float] = {}
         for e in list(self.waiting.values()):
             if total >= cap:
                 break
+            owner = self.owner_of.get(e.ref, "")
+            if owner not in owner_caps:
+                owner_caps[owner] = (self.cap_for_owner(owner) if owner else 0) or float("inf")
             if (e.conn is None or e.sub in visitors_running
-                    or by_agent.get(e.ref, 0) >= (self.limit_for(e.ref) or float("inf"))):
+                    or by_agent.get(e.ref, 0) >= (self.limit_for(e.ref) or float("inf"))
+                    or by_owner.get(owner, 0) >= owner_caps[owner]):
                 continue
             del self.waiting[e.tid]
             e.state, e.since = "running", time.monotonic()
             self.running[e.tid] = e
             total += 1
             by_agent[e.ref] = by_agent.get(e.ref, 0) + 1
+            by_owner[owner] = by_owner.get(owner, 0) + 1
             visitors_running.add(e.sub)
             if e.told:
                 post(e.conn, {"type": FRAME, "state": "started"})
@@ -400,13 +457,18 @@ class Line:
     # ── Views ──
 
     def snapshot(self) -> dict:
-        """The line now, for the admin console: no visitor's name or message."""
+        """The line now, for the admin console: no visitor's name or message.
+        ``owners``: each owner with replies running or waiting, and their number."""
         now = time.monotonic()
         agents: dict[str, dict[str, int]] = {}
-        for e in self.running.values():
-            agents.setdefault(e.ref, {"running": 0, "waiting": 0})["running"] += 1
-        for e in self.waiting.values():
-            agents.setdefault(e.ref, {"running": 0, "waiting": 0})["waiting"] += 1
+        owners: dict[str, dict[str, int]] = {}
+        for state, entries in (("running", self.running), ("waiting", self.waiting)):
+            for e in entries.values():
+                agents.setdefault(e.ref, {"running": 0, "waiting": 0})[state] += 1
+                owner = self.owner_of.get(e.ref, "")
+                if owner:
+                    owners.setdefault(owner, {"running": 0, "waiting": 0,
+                                              "cap": self.cap_for_owner(owner)})[state] += 1
         longest = max((now - e.joined for e in self.waiting.values()), default=0.0)
         return {
             "settings": dict(self.settings),
@@ -414,7 +476,25 @@ class Line:
             "waiting": len(self.waiting),
             "longest_wait_s": int(longest),
             "agents": agents,
+            "owners": owners,
         }
+
+    def owner_now(self, owner: str) -> dict[str, int]:
+        """``owner``'s visitors' replies running and waiting now, and their number."""
+        running = sum(1 for e in self.running.values() if self.owner_of.get(e.ref) == owner)
+        waiting = sum(1 for e in self.waiting.values() if self.owner_of.get(e.ref) == owner)
+        return {"running": running, "waiting": waiting, "cap": self.cap_for_owner(owner)}
+
+
+async def _owner_cap(db: Any, owner: str) -> int | None:
+    """An owner's own number from their account (creators.reply_cap); None
+    (the deck's per_owner) when it can't be read."""
+    from captain_claw.flight_deck import creators
+
+    try:
+        return creators.reply_cap(await db.get_user_by_id(owner))
+    except Exception:  # noqa: BLE001 — the deck's number until it can be read
+        return None
 
 
 LINE = Line()

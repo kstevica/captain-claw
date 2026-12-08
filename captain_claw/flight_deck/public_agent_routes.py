@@ -138,6 +138,8 @@ _WS_CLOSE = {"signed_out": 4001, "bad_code": 4001, "revoked": 4403, "expired": 4
              "gone": 4404, "paused": 4423, "off": 4503}
 OFF_DETAIL = "Public agents are off on this Flight Deck"
 ADMIN_DETAIL = "Only an admin can make an agent public"
+REPLIES_PLAN_DETAIL = ("Your plan runs {n} visitors' replies at once across all your agents, "
+                       "so one agent can have at most {n}.")
 LINE_ADMIN_DETAIL = "Only an admin can change the visitor line"
 SHARED_DETAIL = ("This agent is shared with people on this deck. Stop sharing it with them "
                  "before you make it public.")
@@ -392,7 +394,7 @@ async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
         "new_visitors_today": await db.count_auto_codes(rec.ref, pa.day_start())
         if row is not None else 0,
         # The visitor line now (public_line): the deck's limits and this agent's place in it.
-        "line": await _agent_line(db, rec.ref),
+        "line": await _agent_line(db, rec.ref, uid),
         "limits": {"max_codes": pa.MAX_CODES_PER_AGENT, "max_per_request": pa.MAX_CODES_PER_REQUEST,
                    "default_messages_per_day": pa.DEFAULT_MESSAGES_PER_DAY,
                    "default_tokens_per_day": pa.DEFAULT_TOKENS_PER_DAY,
@@ -403,18 +405,23 @@ async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
     }
 
 
-async def _agent_line(db, ref: str) -> dict:
+async def _agent_line(db, ref: str, owner: str) -> dict:
+    """The line as the owner's page sees it: the deck's numbers, this agent's
+    replies now, and ``owner``'s across all their agents with their number
+    (``plan``: it comes from their plan, else from the deck's ``per_owner``)."""
     line = public_line.LINE
     await line.load(db)
     now = line.snapshot()
     return {"max_running": line.settings["max_running"], "per_agent": line.settings["per_agent"],
             "max_limit": public_line.AGENT_LIMIT_MAX,
-            **now["agents"].get(ref, {"running": 0, "waiting": 0})}
+            **now["agents"].get(ref, {"running": 0, "waiting": 0}),
+            "owner": {**line.owner_now(owner), "plan": line.owner_caps.get(owner) is not None}}
 
 
-async def _sync_line_limit(db, rec: sharing.AgentRecord) -> None:
+async def _sync_line(db, rec: sharing.AgentRecord) -> None:
     """The line follows the agent's row: a limit just set, or none on a row
-    made anew (the agent changed hands)."""
+    made anew (the agent changed hands), and whose agent it is, with that
+    owner's number of replies at once."""
     line = public_line.LINE
     await line.load(db)
     row = await db.get_public_agent(rec.ref) or {}
@@ -422,6 +429,26 @@ async def _sync_line_limit(db, rec: sharing.AgentRecord) -> None:
     if line.agent_limits.get(rec.ref, 0) != limit:
         line.set_agent_limit(rec.ref, limit)
         log.info("Public agent's visitor limit changed", agent=rec.slug, limit=limit)
+    owner = str(row.get("owner_id") or "")
+    if owner:
+        line.set_owner(rec.ref, owner, creators.reply_cap(await db.get_user_by_id(owner)))
+
+
+async def _owner_view(db, owners: dict[str, dict]) -> list[dict]:
+    """The line's owners (public_line.Line.snapshot) for the admin, named:
+    the busiest first."""
+    out = []
+    for oid, now in owners.items():
+        user = await db.get_user_by_id(oid) or {}
+        out.append({"owner": oid, "name": user.get("display_name") or user.get("email") or "",
+                    "admin": creators.is_admin(user), **now})
+    out.sort(key=lambda o: (-o["running"], -o["waiting"], o["name"]))
+    return out
+
+
+async def _line_view(db) -> dict:
+    snap = public_line.LINE.snapshot()
+    return {**snap, "owners": await _owner_view(db, snap["owners"])}
 
 
 @owner_router.get("")
@@ -507,6 +534,12 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
                       if body.line_limit is not None else None)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+    if line_limit:
+        # One agent can't run more of its visitors' replies than its creator's
+        # plan runs across all their agents.
+        own = creators.reply_cap(await db.get_user_by_id(uid) or user)
+        if own and line_limit > own:
+            raise HTTPException(400, REPLIES_PLAN_DETAIL.format(n=own))
     # A creator who isn't an admin can't take an address that passes for the deck.
     admin = creators.is_admin(user)
     cfg = await creators.deck_config(db) if not admin else {}
@@ -588,7 +621,7 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
             await db.update_public_agent(rec.ref, uid, **fields)
         except ValueError:
             raise HTTPException(409, SLUG_TAKEN_DETAIL) from None
-    await _sync_line_limit(db, rec)
+    await _sync_line(db, rec)
     if body.paused:
         await _close_guests(rec.ref, 4423, "This agent is taking a break. Try again later.")
     elif slug is not None and slug != current.get("slug"):
@@ -1076,7 +1109,7 @@ async def _console_rows(db, uid: str) -> list[dict]:
 async def _console(db, uid: str) -> dict:
     await public_line.LINE.load(db)
     return {"agents": await _console_rows(db, uid), "day": usage_quota.today(),
-            "line": public_line.LINE.snapshot()}
+            "line": await _line_view(db)}
 
 
 @owner_router.get("/all")
@@ -1134,6 +1167,7 @@ class LineBody(BaseModel):
     """The visitor line's settings (public_line); a field left out keeps its value."""
     max_running: int | None = None
     per_agent: int | None = None
+    per_owner: int | None = None
     max_waiting: int | None = None
 
 
@@ -1141,20 +1175,22 @@ class LineBody(BaseModel):
 async def get_line(user: dict = Depends(get_current_user)) -> dict:
     """The line for every public agent's visitors: its settings, and now."""
     _require_admin(user, LINE_ADMIN_DETAIL)
-    await public_line.LINE.load(get_db())
-    return public_line.LINE.snapshot()
+    db = get_db()
+    await public_line.LINE.load(db)
+    return await _line_view(db)
 
 
 @owner_router.put("/line")
 async def set_line(body: LineBody, user: dict = Depends(get_current_user)) -> dict:
     """Change how many visitors' replies run at once (all public agents
-    together, and per agent) and how long the line may get. Out-of-range
-    numbers are brought inside the limits; a wider line starts waiting
-    visitors at once."""
+    together, per agent, and for each admin's agents) and how long the line
+    may get. Out-of-range numbers are brought inside the limits; a wider line
+    starts waiting visitors at once."""
     _require_admin(user, LINE_ADMIN_DETAIL)
-    settings = await public_line.LINE.save(get_db(), body.model_dump())
+    db = get_db()
+    settings = await public_line.LINE.save(db, body.model_dump())
     log.info("Visitor line changed", **settings)
-    return public_line.LINE.snapshot()
+    return await _line_view(db)
 
 
 def _csv_safe(text: str) -> str:

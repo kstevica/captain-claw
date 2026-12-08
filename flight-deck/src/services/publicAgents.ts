@@ -101,6 +101,9 @@ export interface AgentLine {
   max_limit: number
   running: number
   waiting: number
+  /** The owner's visitors' replies across all their agents, and their number
+   *  (0 = none): from their plan (``plan``), else the deck's per_owner. */
+  owner?: { running: number; waiting: number; cap: number; plan: boolean }
 }
 
 export interface CodeAgent { ref: string; slug: string; title: string }
@@ -267,6 +270,9 @@ export interface LineSettings {
   max_running: number
   /** At most this many for any one agent; 0 = no limit of its own. */
   per_agent: number
+  /** At most this many for all of one admin's agents together; 0 = none.
+   *  Creators get their plan's replies at once instead. */
+  per_owner: number
   /** How many may wait before new messages are turned away. */
   max_waiting: number
 }
@@ -277,7 +283,11 @@ export interface LineNow {
   waiting: number
   longest_wait_s: number
   agents: Record<string, { running: number; waiting: number }>
+  /** Each owner with visitors' replies running or waiting, busiest first. */
+  owners?: LineOwner[]
 }
+
+export interface LineOwner { owner: string; name: string; admin: boolean; running: number; waiting: number; cap: number }
 
 export interface Console { agents: ConsoleAgent[]; day: string; line: LineNow }
 
