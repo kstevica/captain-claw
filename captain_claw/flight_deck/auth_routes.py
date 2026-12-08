@@ -181,6 +181,9 @@ async def register(body: RegisterRequest, response: Response):
     )
     # New users are creators (the deck's setting): the audit log says so.
     await public_audit.new_account(db, None, user["id"], meta, "Signed up")
+    from captain_claw.flight_deck import creator_funnel
+
+    await creator_funnel.joined(db, user["id"])
     user = await db.get_user_by_id(user["id"]) or user
 
     access_token = create_access_token(user["id"], role=role)

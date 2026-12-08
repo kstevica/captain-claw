@@ -546,6 +546,25 @@ class FlightDeckDB:
                 last_rowid INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
             );
+            -- The part of usage_spend that public pages' visitors' turns
+            -- made (creators C8), per owner, agent, UTC day and model: read in
+            -- the same pass, from the calls of sessions a visitor spoke in.
+            -- No visitor is named, so deleting one's data leaves it.
+            CREATE TABLE IF NOT EXISTS visitor_spend (
+                owner_id           TEXT NOT NULL,
+                slug               TEXT NOT NULL,
+                day                TEXT NOT NULL,
+                model              TEXT NOT NULL,
+                byok               INTEGER NOT NULL DEFAULT 0,
+                input_tokens       INTEGER NOT NULL DEFAULT 0,
+                output_tokens      INTEGER NOT NULL DEFAULT 0,
+                cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+                calls              INTEGER NOT NULL DEFAULT 0,
+                updated_at         TEXT NOT NULL,
+                PRIMARY KEY (owner_id, slug, day, model, byok)
+            );
+            CREATE INDEX IF NOT EXISTS idx_visitor_spend_day ON visitor_spend(day);
 
             -- Free resets an admin gave a user (usage_quota): spending one
             -- zeroes the user's daily_usage for today.
@@ -3011,6 +3030,29 @@ class FlightDeckDB:
         await self._db.commit()
         return cur.lastrowid or 0
 
+    async def funnel_steps(self, user_id: str, event_type: str) -> dict[str, str]:
+        """When *user_id* first reached each step of a funnel kept as
+        *event_type* usage events (``detail.step``): ``{step: at}``."""
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT json_extract(detail, '$.step') AS step, MIN(created_at) AS at FROM usage_logs"
+            " WHERE user_id = ? AND event_type = ? AND json_valid(detail) GROUP BY 1",
+            (user_id, event_type),
+        ) as cur:
+            return {str(r["step"]): str(r["at"]) for r in await cur.fetchall() if r["step"]}
+
+    async def funnel_events(self, event_type: str) -> list[dict]:
+        """Every user's first time at each step of a funnel (see
+        :meth:`funnel_steps`): ``[{user_id, step, at}]``."""
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT user_id, json_extract(detail, '$.step') AS step, MIN(created_at) AS at"
+            " FROM usage_logs WHERE event_type = ? AND json_valid(detail) GROUP BY 1, 2",
+            (event_type,),
+        ) as cur:
+            return [{"user_id": str(r["user_id"]), "step": str(r["step"]), "at": str(r["at"])}
+                    for r in await cur.fetchall() if r["step"]]
+
     async def get_usage_logs(
         self, user_id: str | None = None, event_type: str | None = None,
         since: str | None = None, limit: int = 200,
@@ -3136,6 +3178,15 @@ class FlightDeckDB:
         return {"messages": int(row["messages"]), "tokens": int(row["tokens"]),
                 "byok_tokens": int(row["byok_tokens"])} if row \
             else {"messages": 0, "tokens": 0, "byok_tokens": 0}
+
+    async def visitor_messages_total(self, owner_id: str) -> int:
+        """Every visitor message *owner_id*'s public pages ever took."""
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT COALESCE(SUM(messages), 0) FROM visitor_usage WHERE owner_id = ?", (owner_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        return int(row[0]) if row else 0
 
     async def list_visitor_usage(self, day: str) -> dict[str, dict]:
         """Every owner's visitor pot for *day*, by owner id."""
@@ -3344,11 +3395,29 @@ class FlightDeckDB:
 
     async def add_usage_spend(
         self, slug: str, user_id: str, rows: list[dict], last_rowid: int,
+        visitor_rows: list[dict] | None = None,
     ) -> None:
         """Add one agent's new calls (*rows*: a day, model and byok flag with
-        their token sums) to *user_id*'s ledger and note how far it was read."""
+        their token sums) to *user_id*'s ledger and note how far it was read;
+        *visitor_rows*, the same for its public page's visitors' calls (a part
+        of *rows*), to the visitor ledger. One commit: none is taken twice."""
         assert self._db is not None
         now = _utcnow()
+        if visitor_rows:
+            await self._executemany(
+                "INSERT INTO visitor_spend (owner_id, slug, day, model, byok, input_tokens, output_tokens,"
+                " cache_write_tokens, cache_read_tokens, calls, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(owner_id, slug, day, model, byok) DO UPDATE SET"
+                " input_tokens = input_tokens + excluded.input_tokens,"
+                " output_tokens = output_tokens + excluded.output_tokens,"
+                " cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,"
+                " cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,"
+                " calls = calls + excluded.calls,"
+                " updated_at = excluded.updated_at",
+                [(user_id, slug, r["day"], r["model"], int(r["byok"]), r["input_tokens"], r["output_tokens"],
+                  r["cache_write_tokens"], r["cache_read_tokens"], r["calls"], now) for r in visitor_rows],
+            )
         await self._executemany(
             "INSERT INTO usage_spend (user_id, day, model, byok, input_tokens, output_tokens,"
             " cache_write_tokens, cache_read_tokens, calls, updated_at)"
@@ -3370,6 +3439,34 @@ class FlightDeckDB:
             (slug, int(last_rowid), now),
         )
         await self._db.commit()
+
+    async def list_visitor_spend(self, first_day: str, owner_id: str | None = None) -> list[dict]:
+        """The visitor ledger's token sums from the UTC day *first_day* on, per
+        owner, agent, day, model and byok flag (one owner's, or everyone's)."""
+        assert self._db is not None
+        sql = ("SELECT owner_id, slug, day, model, byok, input_tokens, output_tokens,"
+               " cache_write_tokens, cache_read_tokens, calls FROM visitor_spend WHERE day >= ?")
+        args: list = [first_day]
+        if owner_id is not None:
+            sql += " AND owner_id = ?"
+            args.append(owner_id)
+        async with self._db.execute(sql, args) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    async def deck_people(self, ids) -> set[str]:
+        """Of *ids*, the people on the deck: accounts that exist and aren't a
+        public agent's guest (whose metadata holds ``public``)."""
+        assert self._db is not None
+        wanted = sorted({str(i) for i in ids if i})
+        if not wanted:
+            return set()
+        async with self._db.execute(
+            "SELECT id FROM users WHERE id IN (SELECT value FROM json_each(?))"
+            " AND COALESCE(CASE WHEN json_valid(metadata) THEN json_type(metadata, '$.public') END, '')"
+            " != 'object'",
+            (json.dumps(wanted),),
+        ) as cur:
+            return {str(r["id"]) for r in await cur.fetchall()}
 
     async def list_usage_spend(self, month_start: str) -> list[dict]:
         """The ledger's token sums per user, model and byok flag, split by

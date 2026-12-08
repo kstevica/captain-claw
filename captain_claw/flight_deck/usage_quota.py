@@ -540,6 +540,9 @@ async def _admit_guest(db, user: dict, agent_owner: str,
     await db.add_daily_usage(uid, st["day"], messages=1)
     if owner:
         await db.add_visitor_usage(owner, st["day"], messages=1)
+        from captain_claw.flight_deck import creator_funnel
+
+        await creator_funnel.visitor_message(db, owner)  # creators C8
     return True, await status(db, user, agent_owner=agent_owner)
 
 

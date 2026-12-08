@@ -211,7 +211,7 @@ async def test_the_spend_ledger_does_not_count_a_failed_call(tmp_path):
     await sm.record_llm_usage(provider="openai", model="deepseek-flash", error=True,
                               finish_reason="error:TimeoutError")
     await sm.close()
-    calls, newest = _read_calls(tmp_path / "sessions.db", 0)
+    calls, newest, _spoken = _read_calls(tmp_path / "sessions.db", 0)
     assert newest == 2
     assert sum(c["calls"] for c in calls) == 1
     with sqlite3.connect(tmp_path / "sessions.db") as conn:

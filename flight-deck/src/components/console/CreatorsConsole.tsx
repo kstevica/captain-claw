@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
-import { DollarSign, Flag, Globe, History, MessageSquare, RefreshCw, Search, Sparkles, Users, Zap } from 'lucide-react'
+import { DollarSign, Flag, Globe, History, MessageSquare, RefreshCw, Search, Sparkles, Users, Wallet, Zap } from 'lucide-react'
 import { getCreators, setCreatorTrusted, type CreatorRow, type CreatorsPage } from '../../services/publicAgents'
 import { useConsoleStore } from '../../stores/consoleStore'
 import { Button, Card, EmptyState, inputCls, Notice, Page, PageHeader, Pill, Segmented, StatTile, Switch } from './parts'
 import { fmtNumber, whenAgo } from './format'
 import { SuspendDialog, type SuspendTarget } from './PublicAgentsConsole'
 import { HistoryDialog } from './AuditLog'
+import { CreatorsFunnel } from './CreatorsFunnel'
 import { initials } from '../../utils/initials'
 
 // Creators (C6): the people on this deck who make public agents, apart from
@@ -128,6 +129,13 @@ function Row({ c, busy, onTrust, onSuspend, onPages, onHistory }: {
           sub={c.spend.unpriced_tokens > 0 ? <div className="mt-0.5 text-[11px] text-zinc-500">+{fmtNumber(c.spend.unpriced_tokens)} unpriced</div> : undefined}>
           {dollars(c.spend.usd)}
         </Figure>
+        {c.visitors_cost && (
+          <Figure label="Visitors cost" className="w-24"
+            title={`What their visitors’ turns cost on the deck’s keys at list prices: ${dollars(c.visitors_cost.today.usd)} today, ${dollars(c.visitors_cost.week.usd)} in the last 7 days${c.visitors_cost.week.unpriced_tokens ? `; ${fmtNumber(c.visitors_cost.week.unpriced_tokens)} tokens on models with no price` : ''}`}
+            sub={<div className="mt-0.5 text-[11px] text-zinc-500">{dollars(c.visitors_cost.today.usd)} today</div>}>
+            <span data-testid="creator-visitors-cost">{dollars(c.visitors_cost.week.usd)}</span>
+          </Figure>
+        )}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 sm:ml-auto 2xl:ml-0 2xl:w-[22rem] 2xl:flex-nowrap 2xl:justify-end">
           <label className="flex items-center gap-2 text-xs text-zinc-400">
             <Switch on={c.trusted} busy={busy} label={`Trust ${who}`} onChange={onTrust} />
@@ -154,6 +162,7 @@ export function CreatorsConsole() {
   const [history, setHistory] = useState<CreatorRow | null>(null)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
+  const [tick, setTick] = useState(0)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -196,7 +205,7 @@ export function CreatorsConsole() {
         icon={Sparkles}
         title="Creators"
         description="People on this deck who make public agents, apart from admins: their pages against their plan, what their visitors used today, and what their agents spent this week. Trust a creator or suspend one here; plans and creator marks are on Users."
-        actions={<Button icon={RefreshCw} busy={loading} onClick={() => void load()}>Refresh</Button>}
+        actions={<Button icon={RefreshCw} busy={loading} onClick={() => { setTick((n) => n + 1); void load() }}>Refresh</Button>}
       />
       {error && <Notice tone="red">{error}</Notice>}
       {data?.mode === 'off' && (
@@ -205,7 +214,7 @@ export function CreatorsConsole() {
           <button type="button" onClick={() => go('settings')} className="font-medium underline underline-offset-2">Turn it on in Settings</button>
         </Notice>
       )}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 2xl:grid-cols-7">
         <StatTile icon={Users} label="Creators" value={t ? t.creators : 0} tone="violet" loading={waiting}
           sub={t ? `${t.may_publish} may publish${t.suspended ? ` · ${t.suspended} suspended` : ''}` : undefined} />
         <StatTile icon={Globe} label="Live pages" value={t ? t.live : 0} tone="emerald" loading={waiting}
@@ -218,14 +227,17 @@ export function CreatorsConsole() {
           sub={t ? (t.waiting ? `${t.waiting} waiting in the line` : 'none waiting') : undefined} />
         <StatTile icon={DollarSign} label="Spend, 7 days" value={t ? dollars(t.usd) : '—'} tone="zinc" loading={waiting}
           sub={t ? (t.unpriced_tokens ? `+${fmtNumber(t.unpriced_tokens)} tokens with no price` : 'their agents, visitors included') : undefined} />
+        <StatTile icon={Wallet} label="Visitors cost, 7 days" value={t ? dollars(t.visitors_usd || 0) : '—'} tone="zinc" loading={waiting}
+          sub={t ? (t.visitors_unpriced_tokens ? `+${fmtNumber(t.visitors_unpriced_tokens)} tokens with no price` : 'their visitors’ turns, of the spend') : undefined} />
       </div>
+      <CreatorsFunnel tick={tick} />
       {data && all.length === 0 ? (
         <EmptyState icon={Sparkles} title="No creators yet">
           Make someone a creator on Users, or when you approve them from the waitlist.
           {data.mode === 'all' && ' With everyone allowed to publish, people show up here once they make an agent public.'}
         </EmptyState>
       ) : data ? (
-        <Card title="Creators" bodyClassName="p-0" hint={`Who may publish: ${MODE[data.mode]} (Settings → Creators). Today’s numbers start at midnight UTC. Spend is the last seven days of their agents’ model calls at list prices, their visitors’ turns included.`}>
+        <Card title="Creators" bodyClassName="p-0" hint={`Who may publish: ${MODE[data.mode]} (Settings → Creators). Today’s numbers start at midnight UTC. Spend is the last seven days of their agents’ model calls at list prices, their visitors’ turns included; visitors cost is that part of it.`}>
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 px-5 py-3">
             <Segmented value={filter} onChange={setFilter} label="Show" options={[
               { value: 'all', label: 'All', count: all.length },

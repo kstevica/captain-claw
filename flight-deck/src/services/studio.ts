@@ -1,5 +1,5 @@
 import { fdFetch } from './notifications'
-import type { Publishing, VisitorPot } from './publicAgents'
+import type { Publishing, VisitorPot, VisitorsCost } from './publicAgents'
 
 // Studio (creators mode C4, plan §5.4): a creator's own workspace — their
 // agents, their public pages and their use against their plan.
@@ -18,6 +18,8 @@ export interface StudioPage {
   taken_down: { reason: string; at: string } | null
   visitors_today: number
   replies: { running: number; waiting: number }
+  /** What its visitors' turns cost, today and this week (C8). */
+  visitors_cost?: VisitorsCost
 }
 
 export interface StudioAgent {
@@ -45,6 +47,8 @@ export interface Studio {
     pot: VisitorPot
     /** Today on the deck's keys at list prices, their own turns and visitors' together. */
     spend_today: { usd: number; unpriced_tokens: number }
+    /** Their visitors' part, today and this week, all their pages (C8). */
+    visitors_cost?: VisitorsCost
   }
   /** Whose keys pay for their agents: own (their Library set), team, byok, none. */
   keys: string
@@ -92,6 +96,13 @@ export interface ProfileChange {
   /** A data URL for an uploaded picture; {} for none. */
   picture?: { emoji: string } | { image: string } | Record<string, never>
   retention_days?: number
+}
+
+/** Tell the deck a step of the creators' funnel only the page sees (C8). Never throws. */
+export function noteStudioStep(step: 'started_agent'): void {
+  void fdFetch('/fd/studio/funnel', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ step }),
+  }).catch(() => undefined)
 }
 
 export async function getCreatorProfile(): Promise<CreatorProfile> {

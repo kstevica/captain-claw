@@ -13,7 +13,7 @@ import { listArchetypes } from '../../services/archetypes'
 import { spawnArchetypeProcess } from '../../services/docker'
 import { rememberAvatarImage, squareDataUrl, uploadAvatarImage } from '../../services/agentAvatars'
 import { needsTerms, pageUrl, setPublicAgent } from '../../services/publicAgents'
-import { getStudio, type Studio } from '../../services/studio'
+import { getStudio, noteStudioStep, type Studio } from '../../services/studio'
 import { CreatorTermsDialog } from './CreatorTermsDialog'
 import type { Archetype } from '../../services/tierConfig'
 import { useAgentAvatarStore, type AgentAvatar } from '../../stores/agentAvatarStore'
@@ -96,6 +96,9 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
   // The deck's terms wait to be accepted before the page goes public (C7).
   const [terms, setTerms] = useState(false)
   const termsOk = useRef(false)
+
+  // The creators' funnel (C8): they started a new public agent.
+  useEffect(() => { noteStudioStep('started_agent') }, [])
 
   useEffect(() => {
     let live = true
