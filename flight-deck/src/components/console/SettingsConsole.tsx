@@ -241,7 +241,7 @@ export function SettingsConsole() {
             ]}
           />
           <p className="mt-2 text-xs text-zinc-500">
-            {CREATORS_HINT[config.creators_mode]} Someone who stops being a creator keeps their pages, paused until they are one again.
+            {CREATORS_HINT[config.creators_mode]} Creators who aren’t admins work in Studio: their own agents, pages and usage. Someone who stops being a creator keeps their pages, paused until they are one again.
           </p>
         </div>
         <SettingRow
@@ -253,6 +253,17 @@ export function SettingsConsole() {
             disabled={busy === 'creators-new'}
             label="New users are creators"
             onToggle={() => save('creators-new', { creators_new_users: !config.creators_new_users })}
+          />
+        </SettingRow>
+        <SettingRow
+          title="Creators may open the full Captain"
+          hint="Off, creators stay in Studio: their agents, their pages and a chat with each agent. On, Studio also has “Open full Captain”, the deck’s usual layout, with a way back."
+        >
+          <Switch
+            on={config.creators_full_captain}
+            disabled={busy === 'creators-captain'}
+            label="Creators may open the full Captain"
+            onToggle={() => save('creators-captain', { creators_full_captain: !config.creators_full_captain })}
           />
         </SettingRow>
         <div className="py-4 last:pb-0">

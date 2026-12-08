@@ -1,7 +1,7 @@
 # ruff: noqa: F811 — `pdeck`, `deck` and `agent` are fixtures imported from other tests
 """Creators mode, C1 (docs/public-agents-creators-plan.md): who may publish.
 
-Pinned here (C1, then C2, C3 and C6 at the end):
+Pinned here (C1, then C2, C3, C6 and C4 at the end):
 
 * who is a creator: the deck's ``creators_mode`` (off / all / selected), the
   per-user mark, admins always, a page's guest never; who is trusted;
@@ -54,6 +54,13 @@ Pinned here (C1, then C2, C3 and C6 at the end):
   kind, paged; no visitor's report or conversation in it; a log that can't
   be written never stops the change; removed accounts by id only; old
   entries pruned.
+* Studio (C4): who works in it — creators who aren't admins while the mode
+  is on, and those who were (suspended, or with pages still); never admins
+  or a page's guest — said at sign-in with whether the deck lets them open
+  the full Captain (off until an admin turns it on, and audited); their
+  agents, public first, with each page's state, visitors who wrote today and
+  replies running, never someone else's agents or a run's workers; their use
+  against their plan; the models a new agent may run on, never a key.
 
 The deck is ``test_public_agents``' (the admin's helper agent, OWNER's sleepy
 agent, both on a real FlightDeckDB).
@@ -74,7 +81,7 @@ from captain_claw.flight_deck import public_agents as pa
 from captain_claw.flight_deck import visitor_browsers as vb
 from captain_claw.flight_deck.auth import hash_password
 from test_flight_deck.test_agent_apps import _make, agent, deck  # noqa: F401
-from test_flight_deck.test_agent_sharing import ADMIN, OTHER, OWNER, REF, _client, _hdr
+from test_flight_deck.test_agent_sharing import ADMIN, MEMBER, OTHER, OWNER, REF, _client, _hdr
 from test_flight_deck.test_public_activity import _add, _sessions_db, _u
 from test_flight_deck.test_public_agents import (  # noqa: F401
     SLEEPY_REF,
@@ -1640,3 +1647,193 @@ class TestAudit:
             await db._db.commit()
             assert await audit.prune(db) == 1
             assert [e["id"] for e in await _log(c)] == ids[:-1]
+
+
+# ── Studio (C4) ──────────────────────────────────────────────────────────
+
+
+async def _studio(c: httpx.AsyncClient, by: str = OWNER) -> httpx.Response:
+    return await c.get("/fd/studio", headers=_hdr(by))
+
+
+async def _me(c: httpx.AsyncClient, uid: str = OWNER) -> dict:
+    r = await c.get("/fd/auth/me", headers=_hdr(uid))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+class TestStudioUnit:
+    def test_who_works_in_studio(self):
+        plain = {"id": OWNER, "role": "user", "metadata": "{}"}
+        marked = {"id": OWNER, "role": "user", "metadata": json.dumps({"creator": True})}
+        suspended = {"id": OWNER, "role": "user", "metadata": json.dumps(
+            {"creator_suspended": {"reason": "Look.", "at": "2026-01-01T00:00:00Z", "by": ADMIN}})}
+        admin = {"id": ADMIN, "role": "admin", "metadata": "{}"}
+        guest = {"id": "g", "role": "user", "metadata": json.dumps({"public": {"ref": REF}, "creator": True})}
+        assert [creators.in_studio(plain, {"creators_mode": m}) for m in creators.MODES] == [False, True, False]
+        assert [creators.in_studio(marked, {"creators_mode": m}) for m in creators.MODES] == [False, True, True]
+        # Admins keep the console; a page's guest never gets here.
+        assert not any(creators.in_studio(admin, {"creators_mode": m}) for m in creators.MODES)
+        assert not creators.in_studio(guest, {"creators_mode": "all"})
+        assert not creators.in_studio(guest, {"creators_mode": "all"}, has_pages=True)
+        assert not creators.in_studio(None, {"creators_mode": "all"})
+        # Those who were creators keep it while the mode is on: suspended, or with pages still.
+        assert creators.suspension(suspended) is not None
+        assert creators.in_studio(suspended, {"creators_mode": "selected"})
+        assert creators.in_studio(plain, {"creators_mode": "selected"}, has_pages=True)
+        assert not creators.in_studio(plain, {"creators_mode": "off"}, has_pages=True)
+        assert not creators.in_studio(suspended, {"creators_mode": "off"})
+
+
+class TestStudio:
+    async def test_at_sign_in(self, pdeck):
+        async with _client() as c:
+            off = {"on": False, "full_captain": False}
+            assert (await _me(c))["studio"] == off                     # no creators mode
+            await _mode(c, "selected")
+            assert (await _me(c))["studio"] == off                     # not marked
+            await _mark(c, creator=True)
+            assert (await _me(c))["studio"] == {"on": True, "full_captain": False}
+            await _mode(c, "all", creators_full_captain=True)
+            assert (await _me(c))["studio"] == {"on": True, "full_captain": True}
+            assert (await _me(c, ADMIN))["studio"] == off              # admins keep the console
+            # No public agents on the deck: no Studio either.
+            with pytest.MonkeyPatch.context() as m:
+                m.setattr(pa, "PUBLIC_ENABLED", False)
+                assert (await _me(c))["studio"] == off
+
+    async def test_their_agents_public_first(self, pdeck, monkeypatch):
+        from captain_claw.flight_deck import server as srv
+
+        db = pdeck.db
+        reg = srv._load_process_registry()
+        reg["zeta-run-worker"] = {**reg["legacy"], "slug": "zeta-run-worker", "name": "Zeta worker",
+                                  "instance_id": "6666666666666666", "run": "run-1"}
+        reg["notoken"]["asleep"] = True   # stopped for being idle: it wakes when needed
+        srv._save_process_registry(reg)
+        (pdeck.data / "zeta-run-worker").mkdir()
+        pdeck.running.add("legacy")
+        async with _client() as c:
+            _code, guest = await _creator_guest(pdeck, c)   # mode "all"; OWNER publishes sleepy
+            await _publish(c)                                # the admin's page: not theirs
+            for _ in range(2):
+                assert (await _admit(guest))[0]
+            # A visitor who hasn't written today isn't counted.
+            (quiet,) = await _owner_codes(c)
+            await db.add_daily_usage(await _guest_id(db, quiet["id"]), usage_quota.today(), messages=0, tokens=10)
+            r = await _studio(c)
+            assert r.status_code == 200, r.text
+            out = r.json()
+            slugs = [a["slug"] for a in out["agents"]]
+            assert slugs[0] == SLEEPY                        # public first
+            assert "helper" not in slugs and "others" not in slugs   # someone else's
+            assert "zeta-run-worker" not in slugs            # a run's worker
+            assert {"legacy", "notoken"} <= set(slugs)
+            private = [a["name"].lower() for a in out["agents"][1:]]
+            assert private == sorted(private)                # then by name
+            sleepy = out["agents"][0]
+            assert sleepy["ref"] == SLEEPY_REF and sleepy["runtime"] == "process"
+            assert sleepy["avatar_key"] == "proc-sleepy" and sleepy["status"] == "stopped"
+            page = sleepy["public"]
+            assert page["slug"] == SLEEPY and page["path"] == f"/a/{SLEEPY}" and page["on"]
+            assert not page["paused"] and page["held"] == "" and page["taken_down"] is None
+            assert page["visitors_today"] == 1 and page["replies"] == {"running": 0, "waiting": 0}
+            legacy = next(a for a in out["agents"] if a["slug"] == "legacy")
+            assert legacy["public"] is None and legacy["status"] == "running"
+            assert next(a for a in out["agents"] if a["slug"] == "notoken")["status"] == "asleep"
+            # Their use against their plan (the free plan: one page, two replies at once).
+            u = out["usage"]
+            assert u["pages"] == {"public": 1, "cap": 1}
+            assert u["replies"] == {"running": 0, "waiting": 0, "cap": 2}
+            assert u["visitors_today"] == 1
+            assert u["pot"]["messages"]["used"] == 2 and not u["pot"]["exempt"]
+            assert set(u["spend_today"]) == {"usd", "unpriced_tokens"}
+            assert out["mode"] == "all" and out["full_captain"] is False
+            assert out["publishing"]["may"] and out["publishing"]["live"] == 1
+            # Nobody else's visitors on their page's count.
+            assert (await db.count_visitors_by_agent(OTHER, usage_quota.today())) == {}
+
+    async def test_page_states(self, pdeck):
+        async with _client() as c:
+            await _creator_guest(pdeck, c)
+
+            async def page() -> dict:
+                r = await _studio(c)
+                assert r.status_code == 200, r.text
+                return next(a for a in r.json()["agents"] if a["slug"] == SLEEPY)["public"]
+
+            await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "paused": True}, headers=_hdr(OWNER))
+            assert (await page())["paused"]
+            await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "paused": False}, headers=_hdr(OWNER))
+            assert (await _suspend(c, True, "Look at your pages.")).status_code == 200
+            assert (await page())["held"] == "suspended"
+            assert (await _suspend(c, False)).status_code == 200
+            assert (await page())["held"] == ""
+            assert (await _admin(c, ref=SLEEPY_REF, on=False, reason="Shop links.")).status_code == 200
+            down = await page()
+            assert not down["on"] and down["taken_down"]["reason"] == "Shop links."
+
+    async def test_models_never_keys(self, pdeck, monkeypatch):
+        from captain_claw.flight_deck import basna_routes
+
+        async def tier_set(_db, uid):
+            assert uid == OWNER
+            return {"source": "own", "name": "Mine", "tiers": {
+                "balanced": {"model": "maker/model-b", "provider": "maker", "api_key": "sk-secret-b"},
+                "fast": {"model": "", "api_key": "sk-secret-f"},       # no model: not offered
+                "micro": {"model": "maker/tiny", "api_key": "sk-secret-m"},  # housekeeping only
+            }}
+
+        monkeypatch.setattr(basna_routes, "owner_tier_set", tier_set)
+        async with _client() as c:
+            await _mode(c, "all")
+            r = await _studio(c)
+            assert r.status_code == 200, r.text
+            assert "sk-secret" not in r.text
+            out = r.json()
+            assert out["keys"] == "own"
+            assert out["tiers"] == [{"id": "balanced", "label": "Balanced", "use": out["tiers"][0]["use"],
+                                     "model": "maker/model-b"}]
+
+            async def broken(_db, _uid):
+                raise RuntimeError("no settings")
+
+            monkeypatch.setattr(basna_routes, "owner_tier_set", broken)
+            out = (await _studio(c)).json()
+            assert out["tiers"] == [] and out["keys"] == "none"
+
+    async def test_who_may_open_it(self, pdeck):
+        async with _client() as c:
+            assert (await _studio(c)).status_code == 403              # no creators mode
+            assert (await _studio(c, ADMIN)).status_code == 200       # admins may look
+            await _mode(c, "selected")
+            r = await _studio(c, MEMBER)
+            assert r.status_code == 403 and r.json()["detail"] == par.STUDIO_DETAIL
+            await _mark(c, creator=True)
+            assert (await _owner_publish(c)).status_code == 200
+            await _mark(c, creator=False)
+            assert (await _studio(c)).status_code == 200              # their page is still theirs
+            await _mark(c, uid=OTHER, creator=True)
+            assert (await _suspend(c, True, "Look.", uid=OTHER)).status_code == 200
+            await _mark(c, uid=OTHER, creator=False)
+            assert (await _studio(c, OTHER)).status_code == 200       # suspended: still theirs to see
+            await _mode(c, "off")
+            assert (await _studio(c)).status_code == 403
+            # A page's guest never.
+            await _mode(c, "all")
+            await _mark(c, creator=True)
+            (code,) = await _owner_codes(c)
+            token = (await _redeem(c, code["code"], slug=SLEEPY, remember=False)).json()["token"]
+            assert (await c.get("/fd/studio", headers=_bearer(token))).status_code in (401, 403)
+
+    async def test_full_captain_setting(self, pdeck):
+        async with _client() as c:
+            r = await c.put("/fd/admin/config", json={"creators_full_captain": True}, headers=_hdr(OWNER))
+            assert r.status_code == 403
+            assert (await _mode(c, "all"))["creators_full_captain"] is False   # off until an admin turns it on
+            assert (await _mode(c, "all", creators_full_captain=True))["creators_full_captain"] is True
+            r = await c.get("/fd/admin/config", headers=_hdr(ADMIN))
+            assert r.json()["creators_full_captain"] is True
+            assert (await _studio(c)).json()["full_captain"] is True
+            changes = [e["changes"] for e in await _log(c, kind="deck")]
+            assert {"creators_full_captain": [False, True]} in changes

@@ -176,7 +176,12 @@ function GoPublic({ st, busy, onPublish }: {
 
 // ── The panel ──
 
-export function PublicPanel({ agentRef, onClose }: { agentRef: string; onClose?: () => void }) {
+export function PublicPanel({ agentRef, onClose, onChange }: {
+  agentRef: string
+  onClose?: () => void
+  /** After a change the owner made here (Studio's list follows it). */
+  onChange?: () => void
+}) {
   const [st, setSt] = useState<PublicState | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
@@ -221,12 +226,13 @@ export function PublicPanel({ agentRef, onClose }: { agentRef: string; onClose?:
       if (what === 'on') setPicked('visitors')
       setError('')
       void useSharedAgentStore.getState().fetch()
+      onChange?.()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Something went wrong')
     } finally {
       setBusy('')
     }
-  }, [agentRef])
+  }, [agentRef, onChange])
 
   // The page's own numbers (tick) and the codes, the look and the settings (reload).
   const refresh = useCallback(async () => {

@@ -121,6 +121,7 @@ log = get_logger(__name__)
 
 owner_router = APIRouter(prefix="/fd/public-agents", tags=["public-agents"])
 creators_router = APIRouter(prefix="/fd/public-creators", tags=["public-creators"])
+studio_router = APIRouter(prefix="/fd/studio", tags=["studio"])
 visitor_router = APIRouter(prefix="/fd/public/a", tags=["public-agents-visitor"])
 page_router = APIRouter(tags=["public-agents-page"])
 listing_router = APIRouter(prefix="/fd/public", tags=["public-agents-listing"])
@@ -2822,6 +2823,135 @@ async def list_creators(user: dict = Depends(get_current_user)) -> dict:
     agents spent this week, trust, suspension and their last change."""
     _require_admin(user)
     return await _creators_page(get_db())
+
+
+# ── Studio (plan §5.4) ────────────────────────────────────────────────────
+
+STUDIO_DETAIL = "Studio is for the deck's creators."
+
+
+def _studio_status(registry: dict, slug: str) -> str:
+    """running, asleep (stopped for being idle: it wakes when needed) or stopped."""
+    from captain_claw.flight_deck import server as srv
+
+    if srv._process_is_alive(slug):
+        return "running"
+    e = registry.get(slug) or {}
+    return "asleep" if e.get("asleep") and not e.get("stopped") else "stopped"
+
+
+def _studio_page(row: dict, visitors: int, line_now: dict) -> dict:
+    """One page as Studio's list shows it."""
+    settings = pa.load_settings(row.get("settings"))
+    return {
+        "slug": row["slug"], "path": f"/a/{row['slug']}", "title": settings.get("title") or "",
+        "accent": settings.get("accent") or pa.DEFAULT_ACCENT,
+        "on": bool(row.get("enabled")), "paused": bool(row.get("paused")),
+        "held": str(row.get("held") or ""), "taken_down": _taken_down_view(row),
+        "visitors_today": visitors,
+        "replies": {"running": int(line_now.get("running", 0)), "waiting": int(line_now.get("waiting", 0))},
+    }
+
+
+async def _studio_tiers(db, uid: str) -> tuple[list[dict], str]:
+    """The models a new agent of ``uid``'s may run on — the tiers their set
+    has a model for, with the deck's names for them — and whose keys pay
+    (own, team, byok, none). Never a key."""
+    from captain_claw.flight_deck import basna_routes
+
+    try:
+        resolved = await basna_routes.owner_tier_set(db, uid)
+    except Exception as exc:  # noqa: BLE001 — the archetype's own model then
+        log.warning("Could not read the creator's models", error=type(exc).__name__)
+        return [], "none"
+    try:
+        from captain_claw.flight_deck import byok
+
+        names = {k: v for k, v in (byok._registry_tiers() or {}).items() if isinstance(v, dict)}
+    except Exception:  # noqa: BLE001 — the tier ids then
+        names = {}
+    out = []
+    for tid, tcfg in (resolved.get("tiers") or {}).items():
+        if not isinstance(tcfg, dict) or not tcfg.get("model") or tid == "micro":
+            continue
+        out.append({"id": str(tid), "label": str((names.get(tid) or {}).get("label") or tid),
+                    "use": str((names.get(tid) or {}).get("use") or ""), "model": str(tcfg["model"])})
+    return out, str(resolved.get("source") or "none")
+
+
+async def _studio_view(db, user: dict, cfg: dict, rows: list[dict]) -> dict:
+    from captain_claw.flight_deck import agent_family, usage_spend
+    from captain_claw.flight_deck import server as srv
+
+    uid = str(user["id"])
+    day = usage_quota.today()
+    line = public_line.LINE
+    await line.load(db)
+    snap = line.snapshot()["agents"]
+    visitors = await db.count_visitors_by_agent(uid, day)
+    by_ref = {str(r["agent_ref"]): r for r in rows if str(r.get("owner_id")) == uid}
+    registry = srv._load_process_registry()
+    agents: list[dict] = []
+    for slug, entry in registry.items():
+        if str(entry.get("owner") or "") != uid or agent_family.view(registry, slug)["run"]:
+            continue  # someone else's, or a run's worker (First Mate)
+        ref = sharing.process_ref(slug, entry)
+        row = by_ref.pop(ref, None)
+        agents.append({
+            "ref": ref, "slug": slug, "name": str(entry.get("name") or slug), "runtime": "process",
+            "status": _studio_status(registry, slug), "avatar_key": f"proc-{slug}",
+            "public": _studio_page(row, visitors.get(ref, 0), snap.get(ref, {})) if row else None,
+        })
+    for ref, row in by_ref.items():  # a page of an agent not in the list (Docker)
+        agents.append({"ref": ref, "slug": str(row.get("slug") or ""),
+                       "name": pa.load_settings(row.get("settings")).get("title") or row["slug"],
+                       "runtime": ref.split(":", 1)[0], "status": "", "avatar_key": "",
+                       "public": _studio_page(row, visitors.get(ref, 0), snap.get(ref, {}))})
+    # Public first (live before the rest), then by name.
+    agents.sort(key=lambda a: (a["public"] is None, not (a["public"] or {}).get("on"),
+                               a["name"].lower()))
+    try:
+        await usage_spend._catch_up()
+    except Exception as exc:  # noqa: BLE001 — the ledger as it stands
+        log.debug("Spend ledger not read again for Studio", error=type(exc).__name__)
+    spent = (await usage_spend.spend_since(db, day)).get(uid, usage_spend._blank())
+    tiers, source = await _studio_tiers(db, uid)
+    return {
+        "mode": cfg.get("creators_mode") or "off",
+        "full_captain": bool(cfg.get("creators_full_captain")),
+        "publishing": await _publishing(db, user),
+        "usage": {
+            "pages": {"public": sum(1 for r in rows if r.get("enabled")), "cap": creators.page_cap(user)},
+            "replies": line.owner_now(uid),
+            "visitors_today": (await db.count_visitors_by_owner(day)).get(uid, 0),
+            "pot": await _visitor_pot_view(db, uid),
+            # Today on the deck's keys at list prices: their own turns and
+            # their visitors' together (the ledger can't tell them apart yet).
+            "spend_today": {"usd": spent["usd"], "unpriced_tokens": spent["unpriced_tokens"]},
+        },
+        "keys": source,
+        "tiers": tiers,
+        "agents": agents,
+    }
+
+
+@studio_router.get("")
+async def studio(user: dict = Depends(get_current_user)) -> dict:
+    """Studio (plan §5.4), a creator's workspace: their agents — public first,
+    each with its page's state, visitors today and replies running — and their
+    use against their plan (pages, replies at once, the visitor pot, today's
+    spend), the models a new agent may run on and whose keys pay. For the
+    deck's creators, and those who were (suspended, or with pages still)."""
+    _require_owner_side(user)
+    db = get_db()
+    fresh = await creators._fresh(db, user)
+    if is_public_guest(fresh):
+        raise HTTPException(403, STUDIO_DETAIL)
+    cfg = await creators.deck_config(db)
+    rows = await db.list_public_agents(str(fresh["id"]))
+    if not (creators.is_admin(fresh) or creators.in_studio(fresh, cfg, has_pages=bool(rows))):
+        raise HTTPException(403, STUDIO_DETAIL)
+    return await _studio_view(db, fresh, cfg, rows)
 
 
 # ── Audit log (plan §5.6) ─────────────────────────────────────────────────

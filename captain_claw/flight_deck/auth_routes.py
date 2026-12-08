@@ -82,7 +82,9 @@ async def _user_payload(db, user: dict) -> dict:
     """The signed-in user as the frontend sees it. ``kiosk`` = held to the
     simple-chat layout (deck kiosk mode + this user's flag; never an admin).
     ``must_change_password`` = an admin set their password: they choose their
-    own before the app opens. ``crew`` = an admin approved them for Crew."""
+    own before the app opens. ``crew`` = an admin approved them for Crew.
+    ``studio`` = they work in Studio, and may open the full Captain from it."""
+    from captain_claw.flight_deck import creators
     from captain_claw.flight_deck.admin_routes import must_change_password, user_kiosk_locked
     from captain_claw.flight_deck.crew_access import grant_of
 
@@ -92,6 +94,8 @@ async def _user_payload(db, user: dict) -> dict:
         "kiosk": await user_kiosk_locked(db, user),
         "must_change_password": must_change_password(user),
         "crew": grant_of(user).allowed,
+        # A creator who isn't an admin works in Studio (creators.py).
+        "studio": await creators.studio_state(db, user),
     }
 
 

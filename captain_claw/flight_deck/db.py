@@ -3127,6 +3127,19 @@ class FlightDeckDB:
         ) as cur:
             return {str(r["owner"]): int(r["n"]) for r in await cur.fetchall()}
 
+    async def count_visitors_by_agent(self, owner_id: str, day: str) -> dict[str, int]:
+        """How many visitors of each of ``owner_id``'s pages sent a message on
+        *day* (one whose code opens several pages counts on each)."""
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT a.agent_ref AS ref, COUNT(DISTINCT d.user_id) AS n"
+            " FROM daily_usage d JOIN public_codes c ON c.user_id = d.user_id"
+            " JOIN public_code_agents a ON a.code_id = c.id"
+            " WHERE d.day = ? AND d.messages > 0 AND c.owner_id = ? GROUP BY a.agent_ref",
+            (day, owner_id),
+        ) as cur:
+            return {str(r["ref"]): int(r["n"]) for r in await cur.fetchall()}
+
     async def creators_visitor_tokens(self, day: str) -> int:
         """The tokens every visitor of a public agent whose owner isn't an admin
         spent on *day* on the deck's keys: what the deck breaker counts."""
