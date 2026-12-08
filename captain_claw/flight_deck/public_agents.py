@@ -701,6 +701,19 @@ def closed(row: dict) -> bool:
     return bool(row.get("paused")) or bool(row.get("held"))
 
 
+def taken_down(row: dict | None) -> dict | None:
+    """An admin took this page down (C6): ``{reason, at, by}``, else None.
+    Its owner can't make it public again until an admin allows it."""
+    try:
+        value = json.loads((row or {}).get("taken_down") or "null")
+    except ValueError:
+        return None
+    if not isinstance(value, dict):
+        return None
+    return {"reason": str(value.get("reason") or ""), "at": str(value.get("at") or ""),
+            "by": str(value.get("by") or "")}
+
+
 def page_status(row: dict | None, rec: sharing.AgentRecord | None) -> str:
     """``open`` | ``asleep`` (wakes on chat) | ``stopped`` | ``paused`` | ``gone``."""
     if row is None or not row.get("enabled") or rec is None or rec.owner != row.get("owner_id"):

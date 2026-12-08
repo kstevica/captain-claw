@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ExternalLink, Globe, KeyRound, MessageSquare, Pause, PauseCircle, Play, RefreshCw, Save, Sparkles, Undo2, Users } from 'lucide-react'
+import { Ban, ExternalLink, Globe, KeyRound, MessageSquare, Pause, PauseCircle, Play, RefreshCw, RotateCcw, Save, Sparkles, Undo2, Users } from 'lucide-react'
 import {
   adminPublicAgent, getLine, listAllPublicAgents, pageUrl, setCreatorSuspended, setLine,
-  type ConsoleAgent, type LineNow, type LineSettings,
+  type ConsoleAgent, type LineNow, type LineSettings, type TakenDownPage,
 } from '../../services/publicAgents'
 import { Button, Card, Dialog, EmptyState, Field, inputCls, Notice, Page, PageHeader, Pill, SettingRow, StatTile, type Tone } from './parts'
 import { fmtNumber, whenAgo } from './format'
@@ -13,7 +13,9 @@ import { initials } from '../../utils/initials'
 // today's use. Any admin can pause or close one; its owner manages the codes
 // and the look from the agent's Share dialog (Public). An admin can also
 // suspend a creator (creators.py): all their pages pause and they can't
-// publish, with a reason they read, until an admin lifts it.
+// publish, with a reason they read, until an admin lifts it. Someone else's
+// page made private is taken down: its owner reads why and can't make it
+// public again until an admin allows it (the Taken down card).
 
 // Why the deck holds a page (creators.py held): the hover text on its pill.
 function heldHint(a: ConsoleAgent): string {
@@ -206,6 +208,77 @@ function SuspendDialog({ a, onClose, onDone }: { a: ConsoleAgent; onClose: () =>
   )
 }
 
+// Take down someone else's page, with the reason its owner reads.
+function TakeDownDialog({ a, onClose, onDone }: { a: ConsoleAgent; onClose: () => void; onDone: (r: Awaited<ReturnType<typeof adminPublicAgent>>) => void }) {
+  const who = a.owner.name || a.owner.email || 'Its owner'
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const apply = async () => {
+    setBusy(true); setError('')
+    try {
+      onDone(await adminPublicAgent(a.ref, { on: false, reason }))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Something went wrong')
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog title={`Take down “${a.title}”`} icon={Ban} onClose={onClose} keepOpen={!!reason}
+      footer={<>
+        {error && <span className="mr-auto text-xs text-red-600 dark:text-red-400">{error}</span>}
+        <Button variant="secondary" onClick={onClose} className="!px-3 !py-1.5 !text-xs">Cancel</Button>
+        <Button variant="danger" busy={busy} onClick={() => void apply()} className="!px-3 !py-1.5 !text-xs">Take down</Button>
+      </>}>
+      <div className="space-y-4">
+        <p className="text-sm text-zinc-300">
+          The page goes private at once and its codes stop working. {who} can’t make it public again until an admin
+          allows it, from Taken down on this page. Their other pages aren’t touched.
+        </p>
+        <Field label="Reason" hint="They read it in the agent’s Public panel and on their Line. At most 500 characters.">
+          <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3} maxLength={500}
+            placeholder="What’s wrong with the page, and what to change" className={inputCls} />
+        </Field>
+      </div>
+    </Dialog>
+  )
+}
+
+// Pages admins took down: why, when, by whom, and "Allow again".
+function TakenDownCard({ pages, busy, onAllow }: { pages: TakenDownPage[]; busy: string; onAllow: (p: TakenDownPage) => void }) {
+  return (
+    <Card title="Taken down" hint="Pages an admin took down. Their owners can’t make them public again until an admin allows it; allowed, the page stays private until its owner publishes it." bodyClassName="p-0">
+      <ul className="divide-y divide-zinc-800/80" data-testid="taken-down">
+        {pages.map((p) => {
+          const owner = p.mine ? 'You' : p.owner.name || p.owner.email || 'Someone'
+          const by = p.taken_down.by_name
+          return (
+            <li key={p.ref} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center">
+              <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="truncate text-sm font-semibold text-zinc-100">{p.title}</span>
+                  <Pill tone="red">Taken down</Pill>
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-zinc-500">
+                  <span className="font-mono">/a/{p.slug}</span>
+                  <span title={p.owner.email}>· {owner}</span>
+                  <span>· {whenAgo(p.taken_down.at)}{by ? ` by ${by}` : ''}</span>
+                </div>
+                <p className="mt-1 text-xs text-zinc-400">
+                  {p.taken_down.reason ? <>“{p.taken_down.reason}”</> : <span className="text-zinc-500">No reason given.</span>}
+                </p>
+              </div>
+              <Button icon={RotateCcw} busy={busy === p.ref} onClick={() => onAllow(p)} className="whitespace-nowrap !px-2.5 !py-1 !text-xs">
+                Allow again
+              </Button>
+            </li>
+          )
+        })}
+      </ul>
+    </Card>
+  )
+}
+
 function Row({ a, busy, onPause, onClose, onSuspend }: {
   a: ConsoleAgent; busy: string; onPause: () => void; onClose: () => void; onSuspend: () => void
 }) {
@@ -261,8 +334,8 @@ function Row({ a, busy, onPause, onClose, onSuspend }: {
           <Button icon={a.paused ? Play : Pause} busy={busy === 'pause'} onClick={onPause} className="whitespace-nowrap !px-2.5 !py-1 !text-xs">
             {a.paused ? 'Resume' : 'Pause'}
           </Button>
-          <Button variant="danger" icon={Undo2} busy={busy === 'close'} onClick={onClose} className="whitespace-nowrap !px-2.5 !py-1 !text-xs">
-            Make private
+          <Button variant="danger" icon={a.mine ? Undo2 : Ban} busy={busy === 'close'} onClick={onClose} className="whitespace-nowrap !px-2.5 !py-1 !text-xs">
+            {a.mine ? 'Make private' : 'Take down…'}
           </Button>
         </div>
       </div>
@@ -277,6 +350,9 @@ export function PublicAgentsConsole() {
   const [busy, setBusy] = useState<{ ref: string; what: string } | null>(null)
   const [line, setLineNow] = useState<LineNow | null>(null)
   const [suspending, setSuspending] = useState<ConsoleAgent | null>(null)
+  const [takingDown, setTakingDown] = useState<ConsoleAgent | null>(null)
+  const [takenDown, setTakenDown] = useState<TakenDownPage[]>([])
+  const [allowing, setAllowing] = useState('')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -284,6 +360,7 @@ export function PublicAgentsConsole() {
       const r = await listAllPublicAgents()
       setAgents(r.agents)
       setLineNow(r.line)
+      setTakenDown(r.taken_down || [])
       setError('')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Couldn’t load public agents')
@@ -301,21 +378,37 @@ export function PublicAgentsConsole() {
     return () => clearInterval(t)
   }, [])
 
+  const show = (r: Awaited<ReturnType<typeof adminPublicAgent>>) => {
+    setAgents(r.agents)
+    setLineNow(r.line)
+    setTakenDown(r.taken_down || [])
+    setError('')
+  }
+
   const act = async (a: ConsoleAgent, what: 'pause' | 'close') => {
     if (what === 'close') {
-      const who = a.mine ? '' : ` ${a.owner.name || a.owner.email || 'Its owner'} is told.`
-      if (!window.confirm(`Make “${a.title}” private? Its page goes offline and its codes stop working.${who}`)) return
+      // Someone else's page is taken down, with a reason: the dialog asks for it.
+      if (!a.mine) { setTakingDown(a); return }
+      if (!window.confirm(`Make “${a.title}” private? Its page goes offline and its codes stop working.`)) return
     }
     setBusy({ ref: a.ref, what })
     try {
-      const r = await adminPublicAgent(a.ref, what === 'close' ? { on: false } : { paused: !a.paused })
-      setAgents(r.agents)
-      setLineNow(r.line)
-      setError('')
+      show(await adminPublicAgent(a.ref, what === 'close' ? { on: false } : { paused: !a.paused }))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Something went wrong')
     } finally {
       setBusy(null)
+    }
+  }
+
+  const allow = async (p: TakenDownPage) => {
+    setAllowing(p.ref)
+    try {
+      show(await adminPublicAgent(p.ref, { allow: true }))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Something went wrong')
+    } finally {
+      setAllowing('')
     }
   }
 
@@ -330,7 +423,7 @@ export function PublicAgentsConsole() {
       <PageHeader
         icon={Globe}
         title="Public agents"
-        description="Agents with a page of their own that anyone with one of its access codes can use, without an account. Pause or close any of them here; each owner makes codes and sets the page’s look from the agent’s Share dialog."
+        description="Agents with a page of their own that anyone with one of its access codes can use, without an account. Pause any of them here, or take one down with a reason its owner reads; each owner makes codes and sets the page’s look from the agent’s Share dialog."
         actions={<Button icon={RefreshCw} busy={loading} onClick={() => void load()}>Refresh</Button>}
       />
       {error && <Notice tone="red">{error}</Notice>}
@@ -356,9 +449,14 @@ export function PublicAgentsConsole() {
           </ul>
         </Card>
       ) : null}
+      {takenDown.length > 0 && <TakenDownCard pages={takenDown} busy={allowing} onAllow={(p) => void allow(p)} />}
       {suspending && (
         <SuspendDialog a={suspending} onClose={() => setSuspending(null)}
           onDone={() => { setSuspending(null); void load() }} />
+      )}
+      {takingDown && (
+        <TakeDownDialog a={takingDown} onClose={() => setTakingDown(null)}
+          onDone={(r) => { setTakingDown(null); show(r) }} />
       )}
     </Page>
   )

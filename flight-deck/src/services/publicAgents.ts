@@ -208,6 +208,8 @@ export interface PublicState {
   new_visitors_today: number
   line: AgentLine
   publishing?: Publishing
+  /** An admin took this agent's page down (C6): it can't go public again until an admin allows it. */
+  taken_down?: { reason: string; at: string } | null
   limits: {
     max_codes: number
     max_per_request: number
@@ -314,7 +316,19 @@ export interface LineNow {
 
 export interface LineOwner { owner: string; name: string; admin: boolean; running: number; waiting: number; cap: number }
 
-export interface Console { agents: ConsoleAgent[]; day: string; line: LineNow }
+/** A page an admin took down (C6): private, and its owner can't make it
+ *  public again until an admin allows it. */
+export interface TakenDownPage {
+  ref: string
+  name: string
+  title: string
+  slug: string
+  owner: { id: string; name: string; email: string; admin: boolean }
+  mine: boolean
+  taken_down: { reason: string; at: string; by: string; by_name: string }
+}
+
+export interface Console { agents: ConsoleAgent[]; day: string; line: LineNow; taken_down?: TakenDownPage[] }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fdFetch(BASE + path, init)
@@ -528,7 +542,9 @@ export function saveBlob(blob: Blob, filename: string): void {
 
 export const listAllPublicAgents = () => call<Console>('/all')
 
-export const adminPublicAgent = (ref: string, change: { paused?: boolean; on?: false }) =>
+/** Pause, resume or make private any page; someone else's made private is
+ *  taken down with ``reason``; ``allow`` lets a taken-down page go public again. */
+export const adminPublicAgent = (ref: string, change: { paused?: boolean; on?: false; reason?: string; allow?: true }) =>
   call<Console>('/admin', json('PUT', { ref, ...change }))
 
 export const getLine = () => call<LineNow>('/line')
