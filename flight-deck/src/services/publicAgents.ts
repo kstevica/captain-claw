@@ -168,6 +168,22 @@ export interface MadeBy { name: string; deck: string }
 /** What the owner may publish (creators.py). ``cap`` null: no limit (admins). */
 export interface Publishing { may: boolean; admin: boolean; trusted: boolean; cap: number | null; live: number }
 
+/** A creator's visitor pot (usage_quota): all their public agents' visitors
+ * together, apart from their own allowance. Limits: 0 = unlimited. */
+export interface VisitorPot {
+  messages: { used: number; limit: number }
+  tokens: { used: number; limit: number }
+  /** Spent: their visitors wait until midnight UTC. */
+  blocked: 'messages' | 'tokens' | null
+  /** An admin: no visitor pot. */
+  exempt: boolean
+  /** Their agents run on their own keys: the pot doesn't bind. */
+  byok: boolean
+  /** The deck's limit for creators' visitors is reached: their pages are busy today. */
+  busy: boolean
+  resets_at: string
+}
+
 export interface PublicState {
   agent_ref: string
   name: string
@@ -179,6 +195,8 @@ export interface PublicState {
   others: OtherPage[]
   page: PageInfo
   today: { messages: number; tokens: number }
+  /** What all the owner's agents' visitors spent today against their plan's visitor pot. */
+  visitors?: VisitorPot
   /** Codes new visitors got from the page today. */
   new_visitors_today: number
   line: AgentLine

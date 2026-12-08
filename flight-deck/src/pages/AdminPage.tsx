@@ -167,6 +167,8 @@ const PLAN_FIELD_LABELS: Record<string, string> = {
   tokens_per_day: 'AI tokens / day',
   max_public_agents: 'Public pages',
   replies_at_once: 'Visitor replies at once',
+  visitor_messages_per_day: 'Visitor messages / day',
+  visitor_tokens_per_day: 'Visitor AI tokens / day',
 }
 
 function PlanCard({

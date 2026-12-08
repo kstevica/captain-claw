@@ -140,7 +140,7 @@ async function deleteUser(userId: string): Promise<void> {
 // What each user spent today against their plan's daily allowances, the free
 // resets each holds (spending one starts their day over) and the most a user
 // may hold.
-interface DayUsage { messages: number; tokens: number }
+interface DayUsage { messages: number; tokens: number; visitors?: { messages: number; tokens: number } }
 interface UsageToday { usage: Record<string, DayUsage>; resets: Record<string, number>; reset_cap: number }
 
 const NO_USAGE: UsageToday = { usage: {}, resets: {}, reset_cap: 3 }
@@ -844,6 +844,12 @@ function UserRow({
               {publicOn && limits.replies_at_once !== undefined && (
                 <span>Visitor replies at once: {user.role === 'admin' ? 'the deck’s' : limits.replies_at_once || 'no limit'}{mark('replies_at_once')}</span>
               )}
+              {publicOn && limits.visitor_messages_per_day !== undefined && (
+                <span>Visitor messages/day: {user.role === 'admin' ? 'no limit' : perDay(limits.visitor_messages_per_day)}{mark('visitor_messages_per_day')}</span>
+              )}
+              {publicOn && limits.visitor_tokens_per_day !== undefined && (
+                <span>Visitor tokens/day: {user.role === 'admin' ? 'no limit' : perDay(limits.visitor_tokens_per_day, fmtTok)}{mark('visitor_tokens_per_day')}</span>
+              )}
             </div>
           )}
 
@@ -853,6 +859,11 @@ function UserRow({
               {spent && ' — limit reached'}
               {user.role === 'admin' && ' (admins have no daily limits)'}
             </span>
+            {usage?.visitors && (usage.visitors.messages > 0 || usage.visitors.tokens > 0) && (
+              <span className="text-zinc-500" title="Their public agents' visitors, from their visitor allowance — not their own">
+                · Their visitors: {usage.visitors.messages} message{usage.visitors.messages === 1 ? '' : 's'} · {fmtTok(usage.visitors.tokens)} tokens
+              </span>
+            )}
             {usage && (usage.messages > 0 || usage.tokens > 0) && (
               <button
                 onClick={handleResetUsage}

@@ -390,6 +390,9 @@ async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
         "publishing": await _publishing(db, user),
         "today": await db.public_agent_usage(rec.ref, day) if row is not None else
         {"messages": 0, "tokens": 0},
+        # What all the owner's agents' visitors spent today against their plan's
+        # visitor pot, and whether the deck breaker stops their pages (usage_quota).
+        "visitors": await _visitor_pot_view(db, uid),
         # Codes new visitors got from the page today (auto_codes.per_day).
         "new_visitors_today": await db.count_auto_codes(rec.ref, pa.day_start())
         if row is not None else 0,
@@ -403,6 +406,19 @@ async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
                    "max_expiry_days": pa.EXPIRY_MAX_DAYS,
                    "max_agent_messages_per_hour": pa.AGENT_PER_HOUR_MAX},
     }
+
+
+async def _visitor_pot_view(db, owner: str) -> dict:
+    """The owner's visitor pot as their panel shows it: used / limit (0 =
+    unlimited) for messages and tokens, ``exempt`` (an admin: no pot) or
+    ``byok`` (their own keys: it doesn't bind), and ``busy`` when the deck
+    breaker stops their pages for today. Never the deck's numbers."""
+    pot = await usage_quota.visitor_pot(db, owner)
+    busy = False
+    if not (pot["exempt"] or pot["byok"]):
+        busy = (await usage_quota.breaker(db))["tripped"]
+    return {"messages": pot["messages"], "tokens": pot["tokens"], "blocked": pot["blocked"],
+            "exempt": pot["exempt"], "byok": pot["byok"], "busy": busy, "resets_at": pot["resets_at"]}
 
 
 async def _agent_line(db, ref: str, owner: str) -> dict:
@@ -1226,7 +1242,9 @@ def _speaking(guest: dict) -> dict:
 
 
 async def _me(db, guest: dict, rec: sharing.AgentRecord, code: dict) -> dict:
-    st = await usage_quota.status(db, guest, agent_owner=rec.owner)
+    # With the agent's own block on top (its caps, its owner's visitor pot, the
+    # deck breaker), so the page says so before they type.
+    st = await usage_quota.guest_status(db, guest, agent_owner=rec.owner, agent_ref=rec.ref)
     return {"name": str(guest.get("display_name") or ""), "quota": usage_quota.guest_view(st),
             "agents": await pa.code_agents(db, code, rec.ref),
             # More of the owner's agents they can add themself (/join).

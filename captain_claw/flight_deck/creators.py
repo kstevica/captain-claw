@@ -27,6 +27,11 @@ pause, which they can't lift. Becoming a creator again releases them.
 passes for the deck or its operator (:func:`refused_slug`): words like
 "admin", "official" or "support" as one of its parts, the deck's own name,
 and whatever an admin adds (``creators_reserved``).
+
+**Who pays for visitors** (usage_quota.py): a creator's visitors spend from a
+pot of their own (:func:`visitor_caps`), never from the creator's allowance,
+and all non-admin creators' visitors together stop at the deck breaker
+(``creators_visitor_tokens_per_day``) on the deck's keys.
 """
 
 from __future__ import annotations
@@ -188,6 +193,27 @@ def reply_cap(user: dict | None) -> int | None:
         return max(0, int(get_user_limits(user).get("replies_at_once", 0) or 0))
     except (TypeError, ValueError):
         return 0
+
+
+def visitor_caps(user: dict | None) -> tuple[int, int] | None:
+    """What all of ``user``'s public agents' visitors may spend a day together
+    (usage_quota's visitor pot): ``(messages, tokens)`` from their plan's
+    ``visitor_messages_per_day`` / ``visitor_tokens_per_day`` with an admin's
+    override, 0 = unlimited. None for admins and a deck without plans."""
+    if not user or is_admin(user):
+        return None
+    from captain_claw.flight_deck.rate_limiter import STANDALONE_MODE, get_user_limits
+
+    if STANDALONE_MODE:
+        return None
+    limits = get_user_limits(user)
+    out = []
+    for key in ("visitor_messages_per_day", "visitor_tokens_per_day"):
+        try:
+            out.append(max(0, int(limits.get(key, 0) or 0)))
+        except (TypeError, ValueError):
+            out.append(0)
+    return out[0], out[1]
 
 
 def cap_detail(user: dict, cap: int) -> str:

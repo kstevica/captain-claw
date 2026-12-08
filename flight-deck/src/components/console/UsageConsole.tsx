@@ -28,7 +28,12 @@ const LIMITS: { key: keyof PlanLimits; label: string; hint: string }[] = [
   // Creators (creators.py): shown only on a deck with public agents.
   { key: 'max_public_agents', label: 'Public pages', hint: 'a creator runs at once · 0 = none' },
   { key: 'replies_at_once', label: 'Visitor replies at once', hint: 'all of a creator’s pages together · 0 = no limit' },
+  { key: 'visitor_messages_per_day', label: 'Visitor messages a day', hint: 'all of a creator’s visitors, apart from their own · 0 = unlimited' },
+  { key: 'visitor_tokens_per_day', label: 'Visitor AI tokens a day', hint: 'all of a creator’s visitors, apart from their own · 0 = unlimited' },
 ]
+
+// Shown only on a deck with public agents.
+const CREATOR_LIMITS = new Set<keyof PlanLimits>(['max_public_agents', 'replies_at_once', 'visitor_messages_per_day', 'visitor_tokens_per_day'])
 
 type Range = '7d' | '30d' | 'all'
 
@@ -82,6 +87,8 @@ export function UsageConsole() {
     .sort((a, b) => b.tokens - a.tokens || b.messages - a.messages), [today, byId])
   const totals = rows.reduce((t, r) => ({ messages: t.messages + r.messages, tokens: t.tokens + r.tokens }), { messages: 0, tokens: 0 })
   const name = (id: string, u?: AdminUser) => u?.display_name || u?.email || id.slice(0, 8)
+  // Their public agents' visitors (the visitor pot): a column when anyone has some today.
+  const anyVisitors = rows.some((r) => !!r.visitors && (r.visitors.messages > 0 || r.visitors.tokens > 0))
 
   return (
     <Page>
@@ -113,6 +120,7 @@ export function UsageConsole() {
                   <th className="px-3 py-2.5 font-medium">Plan</th>
                   <th className="px-3 py-2.5 text-right font-medium">Messages</th>
                   <th className="px-5 py-2.5 text-right font-medium">Tokens</th>
+                  {anyVisitors && <th className="px-5 py-2.5 text-right font-medium" title="What their public agents’ visitors used, from the visitor allowance of their plan — not their own">Their visitors</th>}
                 </tr>
               </thead>
               <tbody>
@@ -133,6 +141,13 @@ export function UsageConsole() {
                       <td className={`px-5 py-2.5 text-right tabular-nums ${over(r.tokens, limit?.tokens_per_day) ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-300'}`}>
                         {fmtNumber(r.tokens)}{limit?.tokens_per_day ? <span className="text-zinc-600"> / {fmtNumber(limit.tokens_per_day)}</span> : null}
                       </td>
+                      {anyVisitors && (
+                        <td className="whitespace-nowrap px-5 py-2.5 text-right tabular-nums text-zinc-400">
+                          {r.visitors && (r.visitors.messages > 0 || r.visitors.tokens > 0)
+                            ? <>{r.visitors.messages} msg · {fmtNumber(r.visitors.tokens)}{r.user?.role !== 'admin' && limit?.visitor_tokens_per_day ? <span className="text-zinc-600"> / {fmtNumber(limit.visitor_tokens_per_day)}</span> : null}</>
+                            : <span className="text-zinc-600">—</span>}
+                        </td>
+                      )}
                     </tr>
                   )
                 })}
@@ -215,7 +230,7 @@ function PlansCard({ plans, onSaved }: { plans: Record<string, PlanLimits>; onSa
   useEffect(() => { setDraft(plans) }, [plans])
 
   const publicOn = useSharedAgentStore((s) => s.publicAgents)
-  const rows = LIMITS.filter((l) => (l.key !== 'max_public_agents' && l.key !== 'replies_at_once') || publicOn)
+  const rows = LIMITS.filter((l) => !CREATOR_LIMITS.has(l.key) || publicOn)
   const changed = useCallback((p: string) => LIMITS.some((l) => draft[p]?.[l.key] !== plans[p]?.[l.key]), [draft, plans])
   const dirty = names.some(changed)
 

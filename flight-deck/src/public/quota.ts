@@ -48,5 +48,7 @@ export function spentLine(q: Quota | null): string {
   if (!q?.blocked) return ''
   const when = resetsWhen(q.resets_at)
   if (q.blocked === 'agent') return `The agent has reached its limit for today. It’s back ${when}.`
+  // The deck's limit for creators' visitors (usage_quota's breaker).
+  if (q.blocked === 'busy') return `The agent is busy for today. It’s back ${when}.`
   return `You’ve used today’s allowance. It resets ${when}.`
 }

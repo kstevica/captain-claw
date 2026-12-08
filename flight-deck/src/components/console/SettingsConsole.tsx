@@ -22,6 +22,7 @@ import {
   CONFIG_DEFAULTS, fetchConfig, saveConfig, waitlistName, type CreatorsMode, type KioskMode, type SystemConfig,
 } from '../admin/deckConfig'
 import { Page, PageHeader, Card, SettingRow, Segmented, Notice, Button, inputCls } from './parts'
+import { fmtNumber } from './format'
 
 // Settings: how the deck looks and who gets in — branding, sign-up and the
 // waitlist, kiosk mode, how agents run, First Mate, and what every agent knows
@@ -39,6 +40,36 @@ const CREATORS_HINT: Record<CreatorsMode, string> = {
   selected: 'Only the people marked as creators on the Users page (or when you approve them from the waitlist).',
 }
 
+// The deck breaker (usage_quota): every non-admin creator's visitors together, a day.
+const BREAKER_MAX = 1_000_000_000_000
+
+function BreakerRow({ config, value, onChange, busy, onSave }: {
+  config: SystemConfig; value: string; onChange: (v: string) => void; busy: boolean
+  onSave: (n: number) => void
+}) {
+  const n = value.trim() === '' ? 0 : Number(value)
+  const bad = !Number.isInteger(n) || n < 0 || n > BREAKER_MAX
+  const limit = config.creators_visitor_tokens_per_day || 0
+  const today = config.creators_visitor_tokens_today || 0
+  const tripped = limit > 0 && today >= limit
+  return (
+    <div className="py-4 last:pb-0" data-testid="creators-breaker">
+      <div className="text-sm font-medium text-zinc-200">Creators’ visitors, AI tokens a day</div>
+      <div className="mt-0.5 text-xs text-zinc-500">
+        All creators’ visitors together, on the deck’s model. When they reach it, creators’ pages tell visitors they’re busy until midnight UTC and you get a Needs-you item. Your own pages and creators on their own keys keep going. Each creator also has their plan’s visitor allowance (Usage &amp; limits). Empty or 0: no deck limit.
+      </div>
+      <form className="mt-3 flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (!bad) onSave(n) }}>
+        <input value={value} onChange={(e) => onChange(e.target.value.replace(/[^0-9]/g, '').slice(0, 13))} inputMode="numeric"
+          placeholder="No limit" aria-label="Creators’ visitors, AI tokens a day" className={inputCls} />
+        <Button type="submit" icon={Save} busy={busy} disabled={bad || n === limit}>Save</Button>
+      </form>
+      <p className={`mt-2 text-xs ${tripped ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-500'}`}>
+        Today: {fmtNumber(today)}{limit ? ` of ${fmtNumber(limit)}` : ''} tokens{tripped ? ' — creators’ pages are busy until midnight UTC' : ''}
+      </p>
+    </div>
+  )
+}
+
 export function SettingsConsole() {
   const go = useConsoleStore((s) => s.go)
   const signUpMode = useAuthStore((s) => s.signUp.mode)
@@ -48,6 +79,7 @@ export function SettingsConsole() {
   const [loaded, setLoaded] = useState(false)
   const [cohort, setCohort] = useState('')
   const [reserved, setReserved] = useState('')
+  const [breaker, setBreaker] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
   // What this host offers custom tools (the sandbox), from their status.
@@ -57,7 +89,10 @@ export function SettingsConsole() {
 
   useEffect(() => {
     fetchConfig()
-      .then((c) => { setConfig(c); setCohort(c.waitlist_cohort); setReserved(c.creators_reserved) })
+      .then((c) => {
+        setConfig(c); setCohort(c.waitlist_cohort); setReserved(c.creators_reserved)
+        setBreaker(c.creators_visitor_tokens_per_day ? String(c.creators_visitor_tokens_per_day) : '')
+      })
       .catch(() => setError("Couldn't load the deck's settings"))
       .finally(() => setLoaded(true))
   }, [])
@@ -237,6 +272,11 @@ export function SettingsConsole() {
             <Button type="submit" icon={Save} busy={busy === 'reserved'} disabled={reserved.trim() === config.creators_reserved}>Save</Button>
           </form>
         </div>
+        <BreakerRow config={config} value={breaker} onChange={setBreaker} busy={busy === 'breaker'}
+          onSave={async (n) => {
+            const next = await save('breaker', { creators_visitor_tokens_per_day: n })
+            if (next) setBreaker(next.creators_visitor_tokens_per_day ? String(next.creators_visitor_tokens_per_day) : '')
+          }} />
       </Card>}
 
       <Card icon={Boxes} title="Agents" bodyClassName="divide-y divide-zinc-800/80 px-5 py-4">

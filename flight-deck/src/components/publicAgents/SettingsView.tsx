@@ -11,7 +11,7 @@ import {
   Bot, DoorOpen, Gauge, KeyRound, Link2, Plug, ShieldAlert, Sparkles, TriangleAlert, Users,
 } from 'lucide-react'
 import {
-  pageUrl, type AgentAccess, type AutoCodes, type Connections, type PublicChange, type PublicState,
+  pageUrl, type AgentAccess, type AutoCodes, type Connections, type PublicChange, type PublicState, type VisitorPot,
 } from '../../services/publicAgents'
 import { ConnectionsList } from './ConnectionsCard'
 import { MAX_CONNECTED_TOOLS, connectionsKey, countTools } from './connections'
@@ -179,6 +179,26 @@ function Note({ children }: { children: ReactNode }) {
 }
 
 /** Today's use against a daily limit: a line that fills, amber near the end. */
+// The owner's visitor pot: all their agents' visitors together, from their plan.
+function VisitorPotNote({ pot }: { pot?: VisitorPot }) {
+  if (!pot || pot.exempt) return null
+  const part = (a: { used: number; limit: number }, what: string, show: (n: number) => string = String) =>
+    `${show(a.used)}${a.limit ? ` of ${show(a.limit)}` : ''} ${what}`
+  const warn = pot.blocked || pot.busy
+  return (
+    <p data-testid="visitor-pot"
+      className={`mt-4 rounded-xl border px-3 py-2 text-[11px] leading-relaxed ${warn
+        ? 'border-amber-500/30 bg-amber-500/5 text-amber-700 dark:text-amber-300' : 'border-zinc-800 text-zinc-500'}`}>
+      {pot.byok
+        ? 'Your agents run on your own keys, so your visitors have no daily allowance from your plan; the limits here still hold.'
+        : <>Your plan gives all your public agents’ visitors together {pot.messages.limit ? `${pot.messages.limit.toLocaleString()} messages` : 'unlimited messages'} and {pot.tokens.limit ? `${compact(pot.tokens.limit)} AI tokens` : 'unlimited AI tokens'} a day, apart from your own allowance.
+          {' '}Today: {part(pot.messages, 'messages')} · {part(pot.tokens, 'tokens', compact)}.</>}
+      {pot.blocked && ' They’ve used it up: visitors can’t send more until midnight UTC.'}
+      {pot.busy && ' The deck has reached its limit for creators’ visitors today: your pages tell visitors they’re busy until midnight UTC.'}
+    </p>
+  )
+}
+
 function Meter({ used, cap, show = String }: { used: number; cap: number; show?: (n: number) => string }) {
   if (!cap) return <Note>Today: {show(used)}</Note>
   const share = Math.min(1, used / cap)
@@ -388,6 +408,7 @@ export function SettingsView({ st, busy, apply }: {
             Anyone with the link can come in. Set a limit here so strangers can’t spend more than you mean to.
           </p>
         )}
+        <VisitorPotNote pot={st.visitors} />
       </Card>
 
       <Card icon={Users} title="Replies at once"

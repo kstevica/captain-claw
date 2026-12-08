@@ -1815,21 +1815,28 @@ class TestQuota:
         used = await pdeck.db.get_daily_usage(gb["id"], usage_quota.today())
         assert used["messages"] == 0
 
-    async def test_owner_allowance(self, pdeck):
+    async def test_visitors_spend_the_owners_pot_not_their_allowance(self, pdeck):
         async with _client() as c:
             await _publish(c)
             (code,) = await _codes(c)
         guest = await _guest(pdeck.db, code["id"])
-        # The owner is no longer an admin (exempt) and has spent their day.
+        day = usage_quota.today()
+        # The owner is no longer an admin (exempt) and has spent their own day:
+        # their visitors still come in (creators plan C3).
         await pdeck.db._db.execute("UPDATE users SET role = 'user' WHERE id = ?", (ADMIN,))
         await pdeck.db._db.commit()
         st = await usage_quota.status(pdeck.db, ADMIN)
-        await pdeck.db.add_daily_usage(ADMIN, usage_quota.today(),
-                                       messages=st["messages"]["limit"])
+        await pdeck.db.add_daily_usage(ADMIN, day, messages=st["messages"]["limit"])
+        ok, st = await usage_quota.admit_message(guest, "hi", agent_owner=ADMIN)
+        assert ok and not st["blocked"]
+        assert (await pdeck.db.get_visitor_usage(ADMIN, day))["messages"] == 1
+        # Their visitor pot spent, the agent has reached its limit.
+        pot = await usage_quota.visitor_pot(pdeck.db, ADMIN)
+        await pdeck.db.add_visitor_usage(ADMIN, day, messages=pot["messages"]["limit"])
         ok, st = await usage_quota.admit_message(guest, "hi", agent_owner=ADMIN)
         assert not ok and st["blocked"] == "agent"
 
-    async def test_tokens_count_for_guest_and_owner(self, pdeck):
+    async def test_tokens_count_for_guest_and_owners_pot(self, pdeck):
         async with _client() as c:
             await _publish(c)
             (code,) = await _codes(c)
@@ -1844,7 +1851,9 @@ class TestQuota:
             assert r.status_code == 200, r.text
             day = usage_quota.today()
             assert (await pdeck.db.get_daily_usage(guest, day))["tokens"] == 1234
-            assert (await pdeck.db.get_daily_usage(ADMIN, day))["tokens"] == 1234
+            # The owner pays from their visitor pot, not their own allowance.
+            assert (await pdeck.db.get_daily_usage(ADMIN, day))["tokens"] == 0
+            assert (await pdeck.db.get_visitor_usage(ADMIN, day))["tokens"] == 1234
             assert (await pdeck.db.public_agent_usage(REF, day))["tokens"] == 1234
             # Every other grant-aware route refuses a guest's turn.
             r = await c.get("/fd/google/agent_status", headers=h, params=q)
