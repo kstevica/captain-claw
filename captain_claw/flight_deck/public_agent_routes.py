@@ -1185,8 +1185,15 @@ async def _taken_down_rows(db, uid: str) -> list[dict]:
 
 async def _console(db, uid: str) -> dict:
     await public_line.LINE.load(db)
-    return {"agents": await _console_rows(db, uid), "day": usage_quota.today(),
-            "line": await _line_view(db), "taken_down": await _taken_down_rows(db, uid)}
+    reports = await _open_reports(db)
+    by_ref: dict[str, int] = {}
+    for r in reports:
+        by_ref[r["ref"]] = by_ref.get(r["ref"], 0) + 1
+    agents = [{**a, "reports": by_ref.get(a["ref"], 0)} for a in await _console_rows(db, uid)]
+    return {"agents": agents, "day": usage_quota.today(),
+            "line": await _line_view(db), "taken_down": await _taken_down_rows(db, uid),
+            # Visitors' open reports (C6), newest first, without their conversations.
+            "reports": reports}
 
 
 @owner_router.get("/all")
@@ -2625,3 +2632,177 @@ async def _creator_view(db, target: dict) -> dict:
     rows = [r for r in await db.list_public_agents(uid) if r.get("enabled")]
     return {"user_id": uid, "suspended": _suspension_view(creators.suspension(target)),
             "pages": len(rows), "held": sum(1 for r in rows if r.get("held"))}
+
+
+# ── Reports (C6): a visitor tells the deck's admins about an agent ────────
+
+REPORT_REASON_MAX = 2000
+REPORTS_PER_DAY = 5           # one visitor's reports in any 24 hours
+REPORT_ITEMS_MAX = 400        # a conversation copy keeps its last items
+REPORT_TEXT_MAX = 4000        # and each item's text up to this
+REPORT_EMPTY_DETAIL = "Say what's wrong, so the admins know what to look at."
+REPORTS_SPENT_DETAIL = "You've sent today's reports. The admins have them."
+REPORT_NOT_FOUND_DETAIL = "Report not found"
+
+
+class ReportBody(BaseModel):
+    reason: str = Field("", max_length=REPORT_REASON_MAX * 2)
+    # Ticked: a copy of this conversation goes with it (only theirs).
+    conversation: bool = False
+    # Which conversation: the session their page shows, else their newest in ``lane``.
+    session_id: str = Field("", max_length=128)
+    lane: str = Field("", max_length=8)
+
+
+def clean_report_text(value: object) -> str:
+    """A visitor's words as admins read them: trimmed, no runs of blank lines."""
+    lines = [ln.rstrip() for ln in str(value or "").strip().splitlines()]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines))[:REPORT_REASON_MAX]
+
+
+def _report_copy(slug: str, visitor: activity.Visitor, session_id: str, lane: str) -> dict | None:
+    """A copy of one of the visitor's own conversations (blocking: a thread),
+    its last items only; None when there's none to copy."""
+    sid = session_id
+    if not sid and lane:
+        mine = activity.sessions(slug, [visitor.guest_id]) or []
+        sid = next((d.id for d in mine if d.lane == lane), "")
+    if not sid:
+        return None
+    t = activity.transcript(slug, {visitor.guest_id: visitor}, sid)
+    if t is None:
+        return None
+    items = t["items"][-REPORT_ITEMS_MAX:]
+    for it in items:
+        text = it.get("text")
+        if isinstance(text, str) and len(text) > REPORT_TEXT_MAX:
+            it["text"] = text[:REPORT_TEXT_MAX] + "…"
+    return {**t, "items": items, "cut": len(t["items"]) - len(items)}
+
+
+async def _tell_admins_reported(db, report: dict, owner: dict, copied: bool) -> None:
+    """A Needs-you item for every admin, answered by closing the report.
+    Never raises."""
+    try:
+        from captain_claw.flight_deck import line
+
+        whose = owner.get("display_name") or owner.get("email") or "its owner"
+        reason = report["reason"]
+        excerpt = reason if len(reason) <= 300 else reason[:300].rstrip() + "…"
+        body = (f"{report['visitor']} reported {whose}'s public page /a/{report['slug']}: “{excerpt}”"
+                + (" They included their conversation." if copied
+                   else " They didn't include their conversation.")
+                + " Open it in Public agents to read it, take the page down or suspend its creator.")
+        for admin_id in await db.list_admin_ids():
+            await line.post(admin_id, "deck", f"A visitor reported “{report['title']}”", body,
+                            bell_type="warning", needs_you=True, ref_type="public_report",
+                            ref_id=report["id"], trust="untrusted")
+    except Exception as exc:  # noqa: BLE001 — the report is kept; the console lists it
+        log.debug("Report not put on the admins' Line", error=type(exc).__name__)
+
+
+@visitor_router.post("/{slug}/report")
+async def report_agent(slug: str, request: Request, body: ReportBody = Body(...)) -> dict:
+    """A visitor reports this agent to the deck's admins (not its owner),
+    with their reason and, only if they ticked it, a copy of their
+    conversation. Five in any 24 hours."""
+    from datetime import UTC, datetime, timedelta
+
+    guest, row, rec, code = await _guest(request, slug)
+    reason = clean_report_text(body.reason)
+    if not reason:
+        raise HTTPException(400, REPORT_EMPTY_DETAIL)
+    db = get_db()
+    gid = str(guest["id"])
+    since = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    if await db.count_public_reports_since(gid, since) >= REPORTS_PER_DAY:
+        raise HTTPException(429, {"code": "reports_spent", "message": REPORTS_SPENT_DETAIL})
+    visitor = activity.Visitor(code_id=str(code["id"]), guest_id=gid,
+                               label=str(code.get("label") or ""),
+                               name=str(guest.get("display_name") or ""))
+    copy = None
+    if body.conversation:
+        copy = await asyncio.to_thread(_report_copy, rec.slug, visitor, body.session_id[:128],
+                                       body.lane[:8])
+    report = await db.add_public_report(
+        agent_ref=row["agent_ref"], owner_id=str(row["owner_id"]), guest_id=gid,
+        code_id=visitor.code_id, visitor=visitor.shown(), slug=row["slug"], title=_page_title(row),
+        reason=reason, conversation=json.dumps(copy) if copy else "")
+    owner = await db.get_user_by_id(str(row["owner_id"])) or {}
+    await _tell_admins_reported(db, report, owner, copy is not None)
+    log.info("Public agent reported", ref=row["agent_ref"], report=report["id"],
+             conversation=copy is not None)
+    return {"ok": True, "conversation": copy is not None}
+
+
+def _page_state(row: dict | None, owner_id: str) -> str:
+    """Where a reported page stands now."""
+    if row is None or str(row.get("owner_id")) != owner_id:
+        return "gone"
+    if pa.taken_down(row):
+        return "taken_down"
+    if not row.get("enabled"):
+        return "private"
+    return "held" if row.get("held") else "paused" if row.get("paused") else "live"
+
+
+async def _report_view(db, r: dict, users: dict[str, dict], *, full: bool = False) -> dict:
+    oid = r["owner_id"]
+    if oid not in users:
+        users[oid] = await db.get_user_by_id(oid) or {}
+    owner = users[oid]
+    copy = json.loads(r["conversation"]) if r.get("conversation") else None
+    out = {
+        "id": r["id"], "ref": r["agent_ref"], "slug": r["slug"], "title": r["title"],
+        "visitor": r["visitor"], "reason": r["reason"], "status": r["status"],
+        "created_at": r["created_at"], "closed_at": r["closed_at"],
+        "conversation": copy is not None,
+        "owner": {"id": oid, "name": owner.get("display_name") or "", "email": owner.get("email") or "",
+                  "admin": creators.is_admin(owner),
+                  "suspended": _suspension_view(creators.suspension(owner))},
+        "page": _page_state(await db.get_public_agent(r["agent_ref"]), oid),
+    }
+    if full:
+        out["transcript"] = copy
+    return out
+
+
+async def _open_reports(db) -> list[dict]:
+    users: dict[str, dict] = {}
+    return [await _report_view(db, r, users) for r in await db.list_public_reports("open")]
+
+
+@owner_router.get("/reports/{report_id}")
+async def get_report(report_id: str, user: dict = Depends(get_current_user)) -> dict:
+    """One report, with the visitor's conversation when they included it (admin)."""
+    _require_admin(user)
+    db = get_db()
+    r = await db.get_public_report(report_id[:64])
+    if r is None:
+        raise HTTPException(404, REPORT_NOT_FOUND_DETAIL)
+    return await _report_view(db, r, {}, full=True)
+
+
+class ReportChange(BaseModel):
+    closed: bool
+
+
+@owner_router.put("/reports/{report_id}")
+async def close_report(report_id: str, body: ReportChange, user: dict = Depends(get_current_user)) -> dict:
+    """An admin dealt with a report: closed, its conversation copy deleted,
+    and it leaves every admin's Needs you (admin). Returns the console."""
+    _require_admin(user)
+    if not body.closed:
+        raise HTTPException(400, "A closed report stays closed")
+    db = get_db()
+    r = await db.get_public_report(report_id[:64])
+    if r is None:
+        raise HTTPException(404, REPORT_NOT_FOUND_DETAIL)
+    if r["status"] == "open":
+        await db.close_public_report(r["id"], str(user["id"]))
+        from captain_claw.flight_deck import line
+
+        for admin_id in await db.list_admin_ids():
+            await line.settle(admin_id, "public_report", r["id"])
+        log.info("Report closed", report=r["id"], admin=str(user["id"]))
+    return await _console(db, str(user["id"]))

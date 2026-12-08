@@ -1074,6 +1074,15 @@ function onFrame(d: Data): void {
 
 const sessionIds: Partial<Record<Lane, string>> = {}
 
+/** Report this agent to the deck's admins (C6). ``withChat``: a copy of the
+ *  conversation on screen goes with it (the server copies only theirs). */
+export async function reportAgent(reason: string, withChat: boolean): Promise<{ conversation: boolean }> {
+  const lane = get().lane
+  return api.reportAgent(await freshToken(), {
+    reason, conversation: withChat, session_id: withChat ? sessionIds[lane] || '' : '', lane: withChat ? lane : '',
+  })
+}
+
 function onWelcome(d: Data): void {
   welcomed = true
   retries = 0

@@ -695,6 +695,7 @@ function ThreadStart({ item, proposal, onAnswered }: { item: LineItem; proposal?
       <ProposalCard item={item} proposal={proposal} onAnswered={onAnswered} />
       <CourseReviewCard item={item} onAnswered={onAnswered} />
       <FirstMateCard item={item} />
+      <PublicReportCard item={item} />
       {body && (
         <article className={`mt-3 ${PROSE}`}>
           <Markdown remarkPlugins={[remarkGfm]} urlTransform={untrustedUrlTransform} components={LINE_MD}>{keepBreaks(body)}</Markdown>
@@ -761,6 +762,7 @@ function ThreadEntry({ item, proposal, onAnswered }: { item: LineItem; proposal?
       <ProposalCard item={item} proposal={proposal} onAnswered={onAnswered} />
       <CourseReviewCard item={item} onAnswered={onAnswered} />
       <FirstMateCard item={item} />
+      <PublicReportCard item={item} />
       {rest && (
         <article className={`mt-1.5 ${PROSE}`}>
           <Markdown remarkPlugins={[remarkGfm]} urlTransform={untrustedUrlTransform} components={LINE_MD}>{keepBreaks(rest)}</Markdown>
@@ -944,6 +946,25 @@ function FirstMateCard({ item }: { item: LineItem }) {
         className={charter && waiting ? 'rounded-md px-2.5 py-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
           : 'rounded-md bg-violet-600 px-3 py-1 text-xs text-white hover:bg-violet-500'}>
         {charter && waiting ? 'Change it first' : 'Open First Mate'}
+      </button>
+    </div>
+  )
+}
+
+// A visitor reported a public agent (C6): the admin reads it in the console's
+// Public agents page, where closing it answers this item.
+function PublicReportCard({ item }: { item: LineItem }) {
+  if (item.ref_type !== 'public_report' || !item.ref_id) return null
+  const waiting = item.needs_you && !item.resolved
+  return (
+    <div className={`mt-3 flex flex-wrap items-center gap-2 rounded-xl border px-3.5 py-3 ${
+      waiting ? 'border-amber-500/30 bg-amber-500/10' : 'border-[var(--fd-line)]'}`}>
+      <span className={`min-w-[12rem] flex-1 text-xs ${waiting ? 'text-amber-800 dark:text-amber-200' : 'text-zinc-400'}`}>
+        {waiting ? 'Read it, then take the page down, suspend its creator, or close the report.' : 'An admin closed this report.'}
+      </span>
+      <button onClick={() => window.location.assign(`/console/public?report=${encodeURIComponent(item.ref_id)}`)}
+        className="rounded-md bg-violet-600 px-3 py-1 text-xs text-white hover:bg-violet-500">
+        Open the report
       </button>
     </div>
   )

@@ -288,6 +288,8 @@ export interface ConsoleAgent {
   created_at: string
   /** Its visitors' replies running now, and how many wait for a place. */
   line: { running: number; waiting: number }
+  /** Visitors' open reports of it (C6). */
+  reports?: number
 }
 
 /** One line for the visitors of every public agent on the deck
@@ -328,7 +330,32 @@ export interface TakenDownPage {
   taken_down: { reason: string; at: string; by: string; by_name: string }
 }
 
-export interface Console { agents: ConsoleAgent[]; day: string; line: LineNow; taken_down?: TakenDownPage[] }
+/** A visitor's report of a public agent, for admins (C6). */
+export interface PublicReport {
+  id: string
+  ref: string
+  slug: string
+  title: string
+  /** The visitor as the console names them: the code's label, the name they gave, or "Visitor …". */
+  visitor: string
+  reason: string
+  status: 'open' | 'closed'
+  created_at: string
+  closed_at: string
+  /** They included their conversation (a copy, deleted when the report is closed). */
+  conversation: boolean
+  owner: { id: string; name: string; email: string; admin: boolean; suspended: CreatorSuspension | null }
+  /** Where the page stands now. */
+  page: 'live' | 'paused' | 'held' | 'private' | 'taken_down' | 'gone'
+  /** The copy itself (one report read in full). */
+  transcript?: (Transcript & { cut: number }) | null
+}
+
+export interface Console {
+  agents: ConsoleAgent[]; day: string; line: LineNow; taken_down?: TakenDownPage[]
+  /** Visitors' open reports, newest first (C6). */
+  reports?: PublicReport[]
+}
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fdFetch(BASE + path, init)
@@ -548,6 +575,12 @@ export const adminPublicAgent = (ref: string, change: { paused?: boolean; on?: f
   call<Console>('/admin', json('PUT', { ref, ...change }))
 
 export const getLine = () => call<LineNow>('/line')
+
+export const getReport = (id: string) => call<PublicReport>(`/reports/${encodeURIComponent(id)}`)
+
+/** An admin dealt with a report: closed, its conversation copy deleted. */
+export const closeReport = (id: string) =>
+  call<Console>(`/reports/${encodeURIComponent(id)}`, json('PUT', { closed: true }))
 
 /** What suspending or lifting did: the creator's pages and how many are held now. */
 export interface CreatorView { user_id: string; suspended: CreatorSuspension | null; pages: number; held: number }

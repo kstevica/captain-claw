@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Ban, ExternalLink, Globe, KeyRound, MessageSquare, Pause, PauseCircle, Play, RefreshCw, RotateCcw, Save, Sparkles, Undo2, Users } from 'lucide-react'
+import { Ban, ExternalLink, Flag, Globe, KeyRound, Loader2, MessageSquare, Pause, PauseCircle, Play, RefreshCw, RotateCcw, Save, Sparkles, Undo2, Users } from 'lucide-react'
 import {
-  adminPublicAgent, getLine, listAllPublicAgents, pageUrl, setCreatorSuspended, setLine,
-  type ConsoleAgent, type LineNow, type LineSettings, type TakenDownPage,
+  adminPublicAgent, closeReport, getLine, getReport, listAllPublicAgents, pageUrl, setCreatorSuspended, setLine,
+  type ConsoleAgent, type CreatorSuspension, type LineNow, type LineSettings, type PublicReport, type TakenDownPage,
 } from '../../services/publicAgents'
+import { TranscriptTurns } from '../publicAgents/ConversationsView'
 import { Button, Card, Dialog, EmptyState, Field, inputCls, Notice, Page, PageHeader, Pill, SettingRow, StatTile, type Tone } from './parts'
 import { fmtNumber, whenAgo } from './format'
 import { initials } from '../../utils/initials'
@@ -15,7 +16,9 @@ import { initials } from '../../utils/initials'
 // suspend a creator (creators.py): all their pages pause and they can't
 // publish, with a reason they read, until an admin lifts it. Someone else's
 // page made private is taken down: its owner reads why and can't make it
-// public again until an admin allows it (the Taken down card).
+// public again until an admin allows it (the Taken down card). Visitors'
+// reports land here too (Reports): read one, then take its page down,
+// suspend its creator or close it (?report=<id> opens one).
 
 // Why the deck holds a page (creators.py held): the hover text on its pill.
 function heldHint(a: ConsoleAgent): string {
@@ -161,7 +164,9 @@ function LineCard({ line, onSaved }: { line: LineNow; onSaved: (l: LineNow) => v
 }
 
 // Suspend a creator, or lift it: acts on every page of theirs at once.
-function SuspendDialog({ a, onClose, onDone }: { a: ConsoleAgent; onClose: () => void; onDone: () => void }) {
+type SuspendTarget = { title: string; owner: { id: string; name: string; email: string; suspended?: CreatorSuspension | null } }
+
+function SuspendDialog({ a, onClose, onDone }: { a: SuspendTarget; onClose: () => void; onDone: () => void }) {
   const who = a.owner.name || a.owner.email || 'This creator'
   const suspended = a.owner.suspended
   const [reason, setReason] = useState('')
@@ -279,6 +284,146 @@ function TakenDownCard({ pages, busy, onAllow }: { pages: TakenDownPage[]; busy:
   )
 }
 
+const PAGE_STATE: Record<PublicReport['page'], { label: string; tone: Tone }> = {
+  live: { label: 'Live', tone: 'emerald' },
+  paused: { label: 'Paused', tone: 'amber' },
+  held: { label: 'Held', tone: 'amber' },
+  private: { label: 'Private', tone: 'zinc' },
+  taken_down: { label: 'Taken down', tone: 'red' },
+  gone: { label: 'Gone', tone: 'zinc' },
+}
+
+function reportOwner(r: PublicReport): string {
+  return r.owner.name || r.owner.email || 'Someone'
+}
+
+// Visitors' open reports, newest first.
+function ReportsCard({ reports, onRead }: { reports: PublicReport[]; onRead: (id: string) => void }) {
+  return (
+    <Card title="Reports" hint="Visitors told the deck’s admins about these pages. Their owners aren’t told. Read one to take its page down, suspend its creator, or close it." bodyClassName="p-0">
+      <ul className="divide-y divide-zinc-800/80" data-testid="reports">
+        {reports.map((r) => {
+          const state = PAGE_STATE[r.page] || PAGE_STATE.gone
+          return (
+            <li key={r.id} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center">
+              <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Flag className="h-3.5 w-3.5 shrink-0 text-red-600 dark:text-red-400" />
+                  <span className="truncate text-sm font-semibold text-zinc-100">{r.title}</span>
+                  <Pill tone={state.tone}>{state.label}</Pill>
+                  {r.owner.suspended && <Pill tone="amber">Creator suspended</Pill>}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-zinc-500">
+                  <span className="font-mono">/a/{r.slug}</span>
+                  <span title={r.owner.email}>· {reportOwner(r)}</span>
+                  <span>· from {r.visitor}, {whenAgo(r.created_at)}</span>
+                  {r.conversation && <span className="text-sky-700 dark:text-sky-300">· conversation included</span>}
+                </div>
+                <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-xs text-zinc-400">“{r.reason}”</p>
+              </div>
+              <Button icon={Flag} onClick={() => onRead(r.id)} className="whitespace-nowrap !px-2.5 !py-1 !text-xs">Read</Button>
+            </li>
+          )
+        })}
+      </ul>
+    </Card>
+  )
+}
+
+// One report: the visitor's words, their conversation if they included it,
+// and what an admin can do about it.
+function ReportDialog({ id, tick, pages, covered, onClose, onTakeDown, onSuspend, onClosed }: {
+  id: string
+  /** Changes after a take-down or a suspension, to read it again. */
+  tick: number
+  /** The live pages: its own, when it's one of them, can be taken down. */
+  pages: ConsoleAgent[]
+  /** Another dialog is on top: Escape is that one's. */
+  covered: boolean
+  onClose: () => void
+  onTakeDown: (a: ConsoleAgent) => void
+  onSuspend: (t: SuspendTarget) => void
+  onClosed: (c: Awaited<ReturnType<typeof closeReport>>) => void
+}) {
+  const [r, setR] = useState<PublicReport | null>(null)
+  const [error, setError] = useState('')
+  const [closing, setClosing] = useState(false)
+  useEffect(() => {
+    let live = true
+    getReport(id)
+      .then((x) => { if (live) { setR(x); setError('') } })
+      .catch((e) => { if (live) setError(e instanceof Error ? e.message : 'Couldn’t open the report') })
+    return () => { live = false }
+  }, [id, tick])
+  const close = async () => {
+    setClosing(true); setError('')
+    try {
+      onClosed(await closeReport(id))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Something went wrong')
+      setClosing(false)
+    }
+  }
+  const state = r ? PAGE_STATE[r.page] || PAGE_STATE.gone : null
+  const open = r?.status === 'open'
+  const page = (r && pages.find((a) => a.ref === r.ref && a.owner.id === r.owner.id)) || null
+  return (
+    <Dialog title={r ? `Report on “${r.title}”` : 'Report'} icon={Flag} onClose={onClose} large keepOpen={covered}
+      footer={r && <>
+        {error && <span className="mr-auto text-xs text-red-600 dark:text-red-400">{error}</span>}
+        {!r.owner.admin && (
+          <Button icon={PauseCircle} onClick={() => onSuspend({ title: r.title, owner: r.owner })} className="!px-3 !py-1.5 !text-xs">
+            {r.owner.suspended ? 'Lift suspension…' : 'Suspend creator…'}
+          </Button>
+        )}
+        {page && !page.mine && (
+          <Button variant="danger" icon={Ban} onClick={() => onTakeDown(page)} className="!px-3 !py-1.5 !text-xs">Take down…</Button>
+        )}
+        {open && (
+          <Button variant="primary" busy={closing} onClick={() => void close()} className="!px-3 !py-1.5 !text-xs"
+            title={r.conversation ? 'Closing it deletes the copy of their conversation' : undefined}>
+            Close report
+          </Button>
+        )}
+      </>}>
+      {!r ? (
+        <div className="flex flex-1 items-center justify-center text-sm text-zinc-500">
+          {error ? <span className="text-red-600 dark:text-red-400">{error}</span> : <Loader2 className="h-5 w-5 animate-spin" />}
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col gap-4" data-testid="report">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-500">
+            {state && <Pill tone={state.tone}>{state.label}</Pill>}
+            <span className="font-mono">/a/{r.slug}</span>
+            <span title={r.owner.email}>· {reportOwner(r)}{r.owner.admin ? ' (admin)' : r.owner.suspended ? ' · suspended creator' : ''}</span>
+            <span>· from {r.visitor}, {whenAgo(r.created_at)}</span>
+            {!open && <span>· closed {whenAgo(r.closed_at)}</span>}
+          </div>
+          <div className="rounded-xl border border-red-500/25 bg-red-500/5 px-4 py-3">
+            <p className="mb-1 text-xs font-medium text-red-700 dark:text-red-300">What they wrote</p>
+            <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-zinc-200">{r.reason}</p>
+          </div>
+          {r.transcript ? (
+            <div className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-zinc-800">
+              <p className="border-b border-zinc-800 px-4 py-2 text-xs text-zinc-500">
+                Their conversation, as they sent it{r.transcript.cut > 0 ? ` (the last part; ${r.transcript.cut} earlier items left out)` : ''}. Closing the report deletes this copy.
+              </p>
+              <TranscriptTurns items={r.transcript.items} ownerLabel="Its owner wrote to them" agent={{
+                name: r.title,
+                picture: <span className="flex h-7 w-7 items-center justify-center rounded-full bg-violet-500/15 text-[10px] font-semibold text-violet-700 dark:text-violet-300">{initials(r.title)}</span>,
+              }} />
+            </div>
+          ) : (
+            <p className="text-xs text-zinc-500">
+              {r.conversation ? 'Their conversation couldn’t be read.' : open ? 'They didn’t include their conversation.' : 'Closed: any conversation copy was deleted.'}
+            </p>
+          )}
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
 function Row({ a, busy, onPause, onClose, onSuspend }: {
   a: ConsoleAgent; busy: string; onPause: () => void; onClose: () => void; onSuspend: () => void
 }) {
@@ -295,6 +440,7 @@ function Row({ a, busy, onPause, onClose, onSuspend }: {
             <span className="truncate text-sm font-semibold text-zinc-100">{a.title}</span>
             <Pill tone={status.tone} title={status.hint}>{status.label}</Pill>
             {a.held && <Pill tone="amber" title={heldHint(a)}>Held</Pill>}
+            {!!a.reports && <Pill tone="red" title="Visitors’ open reports of this page (Reports, above)">{a.reports} {a.reports === 1 ? 'report' : 'reports'}</Pill>}
           </div>
           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-500">
             <a href={pageUrl(a.path)} target="_blank" rel="noreferrer"
@@ -349,10 +495,14 @@ export function PublicAgentsConsole() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<{ ref: string; what: string } | null>(null)
   const [line, setLineNow] = useState<LineNow | null>(null)
-  const [suspending, setSuspending] = useState<ConsoleAgent | null>(null)
+  const [suspending, setSuspending] = useState<SuspendTarget | null>(null)
   const [takingDown, setTakingDown] = useState<ConsoleAgent | null>(null)
   const [takenDown, setTakenDown] = useState<TakenDownPage[]>([])
   const [allowing, setAllowing] = useState('')
+  const [reports, setReports] = useState<PublicReport[]>([])
+  // The report being read: from Reports, or from an admin's Line (?report=<id>).
+  const [reading, setReading] = useState(() => new URLSearchParams(window.location.search).get('report') || '')
+  const [readTick, setReadTick] = useState(0)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -361,6 +511,7 @@ export function PublicAgentsConsole() {
       setAgents(r.agents)
       setLineNow(r.line)
       setTakenDown(r.taken_down || [])
+      setReports(r.reports || [])
       setError('')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Couldn’t load public agents')
@@ -382,7 +533,17 @@ export function PublicAgentsConsole() {
     setAgents(r.agents)
     setLineNow(r.line)
     setTakenDown(r.taken_down || [])
+    setReports(r.reports || [])
     setError('')
+  }
+
+  const stopReading = () => {
+    setReading('')
+    const url = new URL(window.location.href)
+    if (url.searchParams.has('report')) {
+      url.searchParams.delete('report')
+      window.history.replaceState(window.history.state, '', url.toString())
+    }
   }
 
   const act = async (a: ConsoleAgent, what: 'pause' | 'close') => {
@@ -433,6 +594,7 @@ export function PublicAgentsConsole() {
         <StatTile icon={MessageSquare} label="Messages today" value={fmtNumber(messages)} sub="from visitors" tone="emerald" loading={!agents && loading} />
         <StatTile icon={Sparkles} label="Tokens today" value={fmtNumber(tokens)} sub="apart from owners’ own use" tone="amber" loading={!agents && loading} />
       </div>
+      {reports.length > 0 && <ReportsCard reports={reports} onRead={setReading} />}
       {line && list.length > 0 && <LineCard line={line} onSaved={setLineNow} />}
       {agents && list.length === 0 ? (
         <EmptyState icon={Globe} title="No public agents yet">
@@ -450,13 +612,18 @@ export function PublicAgentsConsole() {
         </Card>
       ) : null}
       {takenDown.length > 0 && <TakenDownCard pages={takenDown} busy={allowing} onAllow={(p) => void allow(p)} />}
+      {reading && (
+        <ReportDialog id={reading} tick={readTick} pages={list} covered={!!suspending || !!takingDown}
+          onClose={stopReading} onTakeDown={setTakingDown} onSuspend={setSuspending}
+          onClosed={(c) => { show(c); stopReading() }} />
+      )}
       {suspending && (
         <SuspendDialog a={suspending} onClose={() => setSuspending(null)}
-          onDone={() => { setSuspending(null); void load() }} />
+          onDone={() => { setSuspending(null); setReadTick((n) => n + 1); void load() }} />
       )}
       {takingDown && (
         <TakeDownDialog a={takingDown} onClose={() => setTakingDown(null)}
-          onDone={(r) => { setTakingDown(null); show(r) }} />
+          onDone={(r) => { setTakingDown(null); setReadTick((n) => n + 1); show(r) }} />
       )}
     </Page>
   )

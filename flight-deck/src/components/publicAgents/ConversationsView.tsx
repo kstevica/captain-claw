@@ -155,6 +155,89 @@ function Steps({ steps }: { steps: Step[] }) {
 
 export interface AgentLook { name: string; picture: ReactNode }
 
+/** One conversation's turns, as its visitor's page showed them: the owner's
+ *  Conversations view, and an admin reading a visitor's report (C6). */
+export function TranscriptTurns({ items, agent, ownerLabel = 'You wrote to them' }: {
+  items: TranscriptItem[]
+  agent: AgentLook
+  ownerLabel?: string
+}) {
+  const turns = turnsOf(items)
+  return (
+    <div className="mx-auto max-w-3xl space-y-7 px-4 py-6 sm:px-8">
+      {turns.length === 0 && <p className="py-10 text-center text-xs text-zinc-500">Nothing was said here yet.</p>}
+      {turns.map((turn, i) => (
+        <section key={i} className="space-y-4">
+          {turn.day && (
+            <div className="flex justify-center">
+              <span className="rounded-full bg-zinc-900 px-3 py-1 text-[11px] font-medium text-zinc-500">
+                {new Date(turn.day).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
+              </span>
+            </div>
+          )}
+          {turn.ask && (
+            <div className="flex flex-col items-end">
+              <div className={`max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-white shadow-sm ${turn.ask.agent
+                ? 'bg-sky-700' : 'bg-violet-600'}`} data-testid={turn.ask.agent ? 'agent-ask' : undefined}>
+                {turn.ask.agent && (
+                  <div className="mb-1 inline-flex items-center gap-1 text-[11px] font-medium text-white/80">
+                    <Bot className="h-3 w-3" />Sent by their AI agent · {turn.ask.agent}
+                  </div>
+                )}
+                {turn.ask.scheduled && (
+                  <div className="mb-1 inline-flex items-center gap-1 text-[11px] font-medium text-white/80">
+                    <CalendarClock className="h-3 w-3" />Scheduled task
+                  </div>
+                )}
+                {turn.ask.text && (
+                  <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
+                    {turn.ask.scheduled ? turn.ask.text.replace(/^⏰ Scheduled task:\s*/, '') : turn.ask.text}
+                  </p>
+                )}
+                <FileChips files={turn.ask.files} icon={Paperclip} tone="onAccent" />
+              </div>
+              {turn.ask.ts && <span className="mr-1 mt-1 text-[11px] text-zinc-500">{hhmm(turn.ask.ts)}</span>}
+            </div>
+          )}
+          {(turn.steps.length > 0 || turn.replies.length > 0) && (
+            <div className="flex gap-3">
+              <span className="mt-0.5 shrink-0">{agent.picture}</span>
+              <div className="min-w-0 flex-1">
+                <div className="mb-1 flex items-baseline gap-2">
+                  <span className="text-sm font-semibold text-zinc-100">{agent.name}</span>
+                  {turn.replies[0]?.ts && <span className="text-[11px] text-zinc-500">{hhmm(turn.replies[0].ts)}</span>}
+                </div>
+                {turn.steps.length > 0 && <Steps steps={turn.steps} />}
+                {turn.replies.map((r, j) => (
+                  <div key={j} className={j ? 'mt-3' : ''}>
+                    {r.text && (
+                      <div className="fd-markdown break-words text-[14.5px] leading-relaxed text-zinc-200 [&_ol]:list-decimal [&_ul]:list-disc">
+                        <Markdown remarkPlugins={[remarkGfm]}>{r.text}</Markdown>
+                      </div>
+                    )}
+                    <FileChips files={r.files} />
+                  </div>
+                ))}
+                {turn.replies.length === 0 && <p className="text-xs italic text-zinc-500">No reply in this turn.</p>}
+              </div>
+            </div>
+          )}
+          {turn.owners.map((o, j) => (
+            <div key={`o${j}`} className="rounded-2xl border border-violet-500/30 bg-violet-500/5 px-4 py-3" data-testid="owner-note">
+              <div className="mb-1 flex items-center gap-1.5 text-xs">
+                <BadgeCheck className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
+                <span className="font-semibold text-violet-700 dark:text-violet-300">{ownerLabel}</span>
+                {o.ts && <span className="text-zinc-500">· {hhmm(o.ts)}</span>}
+              </div>
+              <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-zinc-200">{o.text}</p>
+            </div>
+          ))}
+        </section>
+      ))}
+    </div>
+  )
+}
+
 function TranscriptPane({ agentRef, id, agent, tick, onBack, onVisitor }: {
   agentRef: string
   id: string
@@ -194,7 +277,6 @@ function TranscriptPane({ agentRef, id, agent, tick, onBack, onVisitor }: {
     )
   }
 
-  const turns = turnsOf(t.items)
   const asked = t.items.filter((i) => i.kind === 'user' && !i.scheduled).length
   const made = new Set(t.items.flatMap((i) => (i.kind === 'reply' ? i.files : []))).size
   return (
@@ -221,77 +303,7 @@ function TranscriptPane({ agentRef, id, agent, tick, onBack, onVisitor }: {
       </div>
       {error && <p role="alert" className="border-b border-zinc-800 px-4 py-2 text-xs text-red-600 dark:text-red-400 sm:px-6">{error}</p>}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-3xl space-y-7 px-4 py-6 sm:px-8">
-          {turns.length === 0 && <p className="py-10 text-center text-xs text-zinc-500">Nothing was said here yet.</p>}
-          {turns.map((turn, i) => (
-            <section key={i} className="space-y-4">
-              {turn.day && (
-                <div className="flex justify-center">
-                  <span className="rounded-full bg-zinc-900 px-3 py-1 text-[11px] font-medium text-zinc-500">
-                    {new Date(turn.day).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
-                  </span>
-                </div>
-              )}
-              {turn.ask && (
-                <div className="flex flex-col items-end">
-                  <div className={`max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-white shadow-sm ${turn.ask.agent
-                    ? 'bg-sky-700' : 'bg-violet-600'}`} data-testid={turn.ask.agent ? 'agent-ask' : undefined}>
-                    {turn.ask.agent && (
-                      <div className="mb-1 inline-flex items-center gap-1 text-[11px] font-medium text-white/80">
-                        <Bot className="h-3 w-3" />Sent by their AI agent · {turn.ask.agent}
-                      </div>
-                    )}
-                    {turn.ask.scheduled && (
-                      <div className="mb-1 inline-flex items-center gap-1 text-[11px] font-medium text-white/80">
-                        <CalendarClock className="h-3 w-3" />Scheduled task
-                      </div>
-                    )}
-                    {turn.ask.text && (
-                      <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
-                        {turn.ask.scheduled ? turn.ask.text.replace(/^⏰ Scheduled task:\s*/, '') : turn.ask.text}
-                      </p>
-                    )}
-                    <FileChips files={turn.ask.files} icon={Paperclip} tone="onAccent" />
-                  </div>
-                  {turn.ask.ts && <span className="mr-1 mt-1 text-[11px] text-zinc-500">{hhmm(turn.ask.ts)}</span>}
-                </div>
-              )}
-              {(turn.steps.length > 0 || turn.replies.length > 0) && (
-                <div className="flex gap-3">
-                  <span className="mt-0.5 shrink-0">{agent.picture}</span>
-                  <div className="min-w-0 flex-1">
-                    <div className="mb-1 flex items-baseline gap-2">
-                      <span className="text-sm font-semibold text-zinc-100">{agent.name}</span>
-                      {turn.replies[0]?.ts && <span className="text-[11px] text-zinc-500">{hhmm(turn.replies[0].ts)}</span>}
-                    </div>
-                    {turn.steps.length > 0 && <Steps steps={turn.steps} />}
-                    {turn.replies.map((r, j) => (
-                      <div key={j} className={j ? 'mt-3' : ''}>
-                        {r.text && (
-                          <div className="fd-markdown break-words text-[14.5px] leading-relaxed text-zinc-200 [&_ol]:list-decimal [&_ul]:list-disc">
-                            <Markdown remarkPlugins={[remarkGfm]}>{r.text}</Markdown>
-                          </div>
-                        )}
-                        <FileChips files={r.files} />
-                      </div>
-                    ))}
-                    {turn.replies.length === 0 && <p className="text-xs italic text-zinc-500">No reply in this turn.</p>}
-                  </div>
-                </div>
-              )}
-              {turn.owners.map((o, j) => (
-                <div key={`o${j}`} className="rounded-2xl border border-violet-500/30 bg-violet-500/5 px-4 py-3" data-testid="owner-note">
-                  <div className="mb-1 flex items-center gap-1.5 text-xs">
-                    <BadgeCheck className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
-                    <span className="font-semibold text-violet-700 dark:text-violet-300">You wrote to them</span>
-                    {o.ts && <span className="text-zinc-500">· {hhmm(o.ts)}</span>}
-                  </div>
-                  <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-zinc-200">{o.text}</p>
-                </div>
-              ))}
-            </section>
-          ))}
-        </div>
+        <TranscriptTurns items={t.items} agent={agent} />
       </div>
     </div>
   )

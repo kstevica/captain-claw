@@ -454,6 +454,30 @@ class FlightDeckDB:
             CREATE INDEX IF NOT EXISTS idx_visitor_usage_day
                 ON visitor_usage(day);
 
+            -- A visitor's report of a public agent, for the deck's admins
+            -- (C6). ``conversation``: a copy of their conversation, only when
+            -- they ticked the box; dropped when an admin closes the report.
+            CREATE TABLE IF NOT EXISTS public_reports (
+                id           TEXT PRIMARY KEY,
+                agent_ref    TEXT NOT NULL,
+                owner_id     TEXT NOT NULL,
+                guest_id     TEXT NOT NULL,
+                code_id      TEXT NOT NULL DEFAULT '',
+                visitor      TEXT NOT NULL DEFAULT '',
+                slug         TEXT NOT NULL DEFAULT '',
+                title        TEXT NOT NULL DEFAULT '',
+                reason       TEXT NOT NULL DEFAULT '',
+                conversation TEXT NOT NULL DEFAULT '',
+                status       TEXT NOT NULL DEFAULT 'open',
+                created_at   TEXT NOT NULL,
+                closed_at    TEXT NOT NULL DEFAULT '',
+                closed_by    TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_public_reports_status
+                ON public_reports(status, created_at);
+            CREATE INDEX IF NOT EXISTS idx_public_reports_guest
+                ON public_reports(guest_id, created_at);
+
             -- What each user's agents spent on LLMs (usage_spend), per UTC day
             -- and model, read from the agents' own llm_usage tables. Unlike
             -- daily_usage no reset touches it. input_tokens is fresh input;
@@ -5004,6 +5028,57 @@ class FlightDeckDB:
             "UPDATE public_agents SET held = ?, updated_at = ? WHERE agent_ref = ?",
             (held, _utcnow(), agent_ref))
         await self._db.commit()
+
+    # ── Reports (C6): visitors' reports of public agents ────────────────
+
+    async def add_public_report(self, *, agent_ref: str, owner_id: str, guest_id: str,
+                                code_id: str, visitor: str, slug: str, title: str,
+                                reason: str, conversation: str) -> dict:
+        """Keep a visitor's report; returns it."""
+        assert self._db is not None
+        report_id = str(uuid.uuid4())
+        await self._db.execute(
+            "INSERT INTO public_reports (id, agent_ref, owner_id, guest_id, code_id, visitor,"
+            " slug, title, reason, conversation, status, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)",
+            (report_id, agent_ref, owner_id, guest_id, code_id, visitor, slug, title, reason,
+             conversation, _utcnow()))
+        await self._db.commit()
+        row = await self.get_public_report(report_id)
+        assert row is not None
+        return row
+
+    async def get_public_report(self, report_id: str) -> dict | None:
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT * FROM public_reports WHERE id = ?", (report_id,))
+        return dict(rows[0]) if rows else None
+
+    async def list_public_reports(self, status: str = "open", limit: int = 200) -> list[dict]:
+        """Reports, newest first: ``open`` ones, or every one (``""``)."""
+        assert self._db is not None
+        where, args = ("WHERE status = ?", [status]) if status else ("", [])
+        rows = await self._db.execute_fetchall(
+            f"SELECT * FROM public_reports {where} ORDER BY created_at DESC LIMIT ?",
+            (*args, max(1, int(limit))))
+        return [dict(r) for r in rows]
+
+    async def count_public_reports_since(self, guest_id: str, since: str) -> int:
+        """How many reports one visitor sent since *since* (ISO time)."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT COUNT(*) FROM public_reports WHERE guest_id = ? AND created_at >= ?",
+            (guest_id, since))
+        return int(rows[0][0]) if rows else 0
+
+    async def close_public_report(self, report_id: str, by: str) -> dict | None:
+        """An admin dealt with it: closed, and its conversation copy dropped."""
+        assert self._db is not None
+        await self._db.execute(
+            "UPDATE public_reports SET status = 'closed', conversation = '', closed_at = ?,"
+            " closed_by = ? WHERE id = ? AND status = 'open'", (_utcnow(), by, report_id))
+        await self._db.commit()
+        return await self.get_public_report(report_id)
 
     async def set_public_agent_taken_down(self, agent_ref: str, taken_down: str) -> None:
         """Mark a public agent taken down by an admin (``taken_down`` JSON:
