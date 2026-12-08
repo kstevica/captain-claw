@@ -1515,6 +1515,9 @@ class FlightDeckDB:
             ("public_agents", "connections", "TEXT NOT NULL DEFAULT '{}'"),
             # Paused by the deck, not its owner (creators.py).
             ("public_agents", "held", "TEXT NOT NULL DEFAULT ''"),
+            # Taken down by an admin, with the reason its owner reads: JSON
+            # {reason, at, by}; publishing it again waits for an admin (C6).
+            ("public_agents", "taken_down", "TEXT NOT NULL DEFAULT ''"),
             ("public_codes", "kind", "TEXT NOT NULL DEFAULT 'person'"),
             # The visitor added this agent themself (join_public_code_agent):
             # it counts toward the agent's door for new visitors.
@@ -5000,6 +5003,15 @@ class FlightDeckDB:
         await self._db.execute(
             "UPDATE public_agents SET held = ?, updated_at = ? WHERE agent_ref = ?",
             (held, _utcnow(), agent_ref))
+        await self._db.commit()
+
+    async def set_public_agent_taken_down(self, agent_ref: str, taken_down: str) -> None:
+        """Mark a public agent taken down by an admin (``taken_down`` JSON:
+        reason, when, by whom) or allow it again ('')."""
+        assert self._db is not None
+        await self._db.execute(
+            "UPDATE public_agents SET taken_down = ?, updated_at = ? WHERE agent_ref = ?",
+            (taken_down, _utcnow(), agent_ref))
         await self._db.commit()
 
     async def update_public_agent(self, agent_ref: str, owner_id: str, **fields) -> dict | None:

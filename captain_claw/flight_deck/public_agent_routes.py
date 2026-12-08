@@ -147,6 +147,10 @@ LINE_ADMIN_DETAIL = "Only an admin can change the visitor line"
 SHARED_DETAIL = ("This agent is shared with people on this deck. Stop sharing it with them "
                  "before you make it public.")
 SLUG_TAKEN_DETAIL = "Another public agent has that address"
+# An admin took the page down (C6): the owner waits for an admin to allow it.
+TAKEN_DOWN_DETAIL = ("An admin took this page down, so you can't make it public again "
+                     "until an admin allows it.")
+NOT_TAKEN_DOWN_DETAIL = "This page isn't taken down"
 
 # Redeem: per client network, and per page for everyone together.
 REDEEM_LIMIT = (10, 60.0)
@@ -361,6 +365,12 @@ async def _publishing(db, user: dict) -> dict:
             "suspended": {"reason": suspended["reason"], "at": suspended["at"]} if suspended else None}
 
 
+def _taken_down_view(row: dict | None) -> dict | None:
+    """What the owner reads of an admin's take-down: the reason and when."""
+    down = pa.taken_down(row)
+    return {"reason": down["reason"], "at": down["at"]} if down else None
+
+
 async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
     uid = str(user["id"])
     row = await db.get_public_agent(rec.ref)
@@ -398,6 +408,9 @@ async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
                  # A creator's page names them and the deck (the preview shows it too).
                  "made_by": made_by, "trusted": trusted},
         "publishing": await _publishing(db, user),
+        # An admin took this page down (C6): the reason, and that publishing it
+        # again waits for an admin.
+        "taken_down": _taken_down_view(row),
         "today": await db.public_agent_usage(rec.ref, day) if row is not None else
         {"messages": 0, "tokens": 0},
         # What all the owner's agents' visitors spent today against their plan's
@@ -585,6 +598,8 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
         return await _owner_state(db, user, rec)
 
     if body.on is True and not live:
+        if row is not None and row.get("owner_id") == uid and pa.taken_down(row):
+            raise HTTPException(403, TAKEN_DOWN_DETAIL)
         try:
             await creators.check_cap(db, user, rec.ref)
         except ValueError as exc:
@@ -1137,10 +1152,41 @@ def _suspension_view(s: dict | None) -> dict | None:
     return {"reason": s["reason"], "at": s["at"], "by": s["by"]} if s else None
 
 
+async def _taken_down_rows(db, uid: str) -> list[dict]:
+    """Pages an admin took down (C6), newest first: an admin may allow them again."""
+    users: dict[str, dict] = {}
+
+    async def person(user_id: str) -> dict:
+        if user_id not in users:
+            users[user_id] = await db.get_user_by_id(user_id) or {}
+        return users[user_id]
+
+    out = []
+    for row in await db.list_public_agents():
+        down = pa.taken_down(row)
+        if down is None:
+            continue
+        ref, oid = row["agent_ref"], str(row["owner_id"])
+        owner, admin = await person(oid), await person(down["by"]) if down["by"] else {}
+        try:
+            name = sharing.parse_ref(ref)[1]
+        except ValueError:
+            name = ref
+        out.append({
+            "ref": ref, "name": name, "title": _page_title(row), "slug": row["slug"],
+            "owner": {"id": oid, "name": owner.get("display_name") or "",
+                      "email": owner.get("email") or "", "admin": creators.is_admin(owner)},
+            "mine": oid == uid,
+            "taken_down": {**down, "by_name": admin.get("display_name") or admin.get("email") or ""},
+        })
+    out.sort(key=lambda r: r["taken_down"]["at"], reverse=True)
+    return out
+
+
 async def _console(db, uid: str) -> dict:
     await public_line.LINE.load(db)
     return {"agents": await _console_rows(db, uid), "day": usage_quota.today(),
-            "line": await _line_view(db)}
+            "line": await _line_view(db), "taken_down": await _taken_down_rows(db, uid)}
 
 
 @owner_router.get("/all")
@@ -1154,28 +1200,83 @@ class AdminBody(BaseModel):
     ref: str
     paused: bool | None = None
     # Only False: make it private. Making an agent public is its owner's call.
+    # Someone else's page is taken down: its owner can't make it public again
+    # until an admin allows it (C6).
     on: bool | None = None
+    # A take-down's reason, which its owner reads in their panel and on their Line.
+    reason: str = Field("", max_length=creators.SUSPENSION_REASON_MAX * 2)
+    # True: a taken-down page may be made public again, by its owner.
+    allow: bool | None = None
+
+
+def _page_title(row: dict) -> str:
+    return pa.load_settings(row.get("settings")).get("title") or row["slug"]
+
+
+async def _tell_owner_taken_down(owner: str, title: str, down: dict | None) -> None:
+    """Put a take-down, or that it's allowed again, on the owner's Line.
+    Never raises."""
+    try:
+        from captain_claw.flight_deck import line
+
+        if down:
+            reason = down.get("reason") or ""
+            await line.post(
+                owner, "deck", f"An admin took down your public page “{title}”",
+                "It's private now and its codes stopped working."
+                + (f" The reason they gave: “{reason}”" if reason else "")
+                + " You can't make it public again until an admin allows it. You can still"
+                " read its conversations. Ask an admin if you think it's a mistake.",
+                bell_type="warning")
+        else:
+            await line.post(
+                owner, "deck", f"You can make “{title}” public again",
+                "An admin allowed the page they took down. It stays private until you make it "
+                "public again; its old codes don't come back.",
+                bell_type="info")
+    except Exception as exc:  # noqa: BLE001 — the change stands without its notice
+        log.debug("Take-down notice not put on the Line", error=type(exc).__name__)
 
 
 @owner_router.put("/admin")
 async def admin_public_agent(body: AdminBody, user: dict = Depends(get_current_user)) -> dict:
     """Pause, resume or make private any public agent (the admin console).
-    Its owner gets a bell when it was someone else."""
+    Its owner gets a bell when it was someone else. Someone else's page made
+    private is taken down, with a reason its owner reads, until an admin
+    allows it again (``allow``; C6)."""
+    from datetime import UTC, datetime
+
     _require_admin(user)
     db = get_db()
+    uid = str(user["id"])
     row = await db.get_public_agent(body.ref)
+    if body.allow:
+        if row is None or pa.taken_down(row) is None:
+            raise HTTPException(404, NOT_TAKEN_DOWN_DETAIL)
+        await db.set_public_agent_taken_down(body.ref, "")
+        owner = str(row["owner_id"])
+        log.info("Taken-down public agent allowed again", ref=body.ref, admin=uid)
+        if owner != uid:
+            await _tell_owner_taken_down(owner, _page_title(row), None)
+        return await _console(db, uid)
     if row is None or not row.get("enabled"):
         raise HTTPException(404, "This agent isn't public")
     if body.on is True:
         raise HTTPException(400, "Only its owner can make an agent public")
     _forget_listing()
     owner = str(row["owner_id"])
+    down: dict | None = None
     if body.on is False:
+        if owner != uid:
+            # Marked first, so the owner can't publish it again in between.
+            down = {"reason": creators.clean_reason(body.reason),
+                    "at": datetime.now(UTC).isoformat(timespec="seconds"), "by": uid}
+            await db.set_public_agent_taken_down(body.ref, json.dumps(down))
         gone = await db.unpublish_agent(body.ref, owner)
         await _close_guests(body.ref, 4404, "This page isn't available")
         if gone:
             await _refresh_members(db, body.ref)
-        what = "made private"
+        what = "took down" if down else "made private"
     elif body.paused is not None:
         await db.update_public_agent(body.ref, owner, paused=int(body.paused))
         if body.paused:
@@ -1184,14 +1285,16 @@ async def admin_public_agent(body: AdminBody, user: dict = Depends(get_current_u
     else:
         raise HTTPException(400, "Nothing to change")
     log.info("Public agent changed from the console", ref=body.ref, change=what)
-    if owner != str(user["id"]):
+    if down is not None:
+        await _tell_owner_taken_down(owner, _page_title(row), down)
+    elif owner != uid:
         from captain_claw.flight_deck import agent_share_all
 
-        title = pa.load_settings(row.get("settings")).get("title") or row["slug"]
+        title = _page_title(row)
         await agent_share_all.notify(
             db, [owner], f"{agent_share_all.sharer_name(user)} {what} the public page “{title}”",
             f"/a/{row['slug']}", body.ref)
-    return await _console(db, str(user["id"]))
+    return await _console(db, uid)
 
 
 class LineBody(BaseModel):

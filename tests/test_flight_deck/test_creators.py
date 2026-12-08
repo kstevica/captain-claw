@@ -35,6 +35,9 @@ Pinned here (C1, then C2, C3 and C6 at the end):
   the creator reads the reason in their panel and on their Line; lifting
   opens the pages again, unless they're no longer a creator; admins can't be
   suspended, and only admins suspend.
+* taking a page down (C6): an admin making someone else's page private takes
+  it down with a reason the owner reads; the owner can't publish it again
+  until an admin allows it; an admin's own page made private isn't taken down.
 
 The deck is ``test_public_agents``' (the admin's helper agent, OWNER's sleepy
 agent, both on a real FlightDeckDB).
@@ -51,6 +54,7 @@ import pytest
 from captain_claw.flight_deck import agent_apps as apps
 from captain_claw.flight_deck import creators, usage_quota
 from captain_claw.flight_deck import public_agent_routes as par
+from captain_claw.flight_deck import public_agents as pa
 from captain_claw.flight_deck import visitor_browsers as vb
 from captain_claw.flight_deck.auth import hash_password
 from test_flight_deck.test_agent_apps import _make, agent, deck  # noqa: F401
@@ -1028,3 +1032,107 @@ class TestSuspend:
                             headers=_hdr(ADMIN))
             assert r.status_code == 422
         assert creators.suspension(await pdeck.db.get_user_by_id(OWNER)) is None
+
+
+# ── Taking a page down (C6) ──────────────────────────────────────────────
+
+
+TAKEN_DOWN_TOLD = "An admin took down your public page “sleepy”"
+ALLOWED_TOLD = "You can make “sleepy” public again"
+
+
+async def _admin(c: httpx.AsyncClient, by: str = ADMIN, **change) -> httpx.Response:
+    return await c.put("/fd/public-agents/admin", json=change, headers=_hdr(by))
+
+
+class TestTakeDown:
+    async def test_taken_down_until_an_admin_allows_it(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            await _mode(c, "all")
+            assert (await _owner_publish(c)).status_code == 200
+            (code,) = await _owner_codes(c)
+
+            r = await _admin(c, ref=SLEEPY_REF, on=False, reason="A page\nthat sells things.")
+            assert r.status_code == 200, r.text
+            out = r.json()
+            assert SLEEPY_REF not in [a["ref"] for a in out["agents"]]
+            (down,) = out["taken_down"]
+            assert down["ref"] == SLEEPY_REF and down["slug"] == SLEEPY and down["title"] == SLEEPY
+            assert down["owner"]["id"] == OWNER and down["owner"]["admin"] is False and not down["mine"]
+            assert down["taken_down"]["reason"] == "A page that sells things."
+            assert down["taken_down"]["by"] == ADMIN and down["taken_down"]["at"]
+
+            # Private: its codes stop working.
+            row = await db.get_public_agent(SLEEPY_REF)
+            assert not row["enabled"] and pa.taken_down(row)["reason"] == "A page that sells things."
+            assert (await _redeem(c, code["code"], slug=SLEEPY, remember=False)).status_code == 404
+
+            # The owner reads why, and can't make it public again.
+            st = await _owner_state(c)
+            assert st["public"] is None
+            assert st["taken_down"]["reason"] == "A page that sells things." and st["taken_down"]["at"]
+            r = await _owner_publish(c)
+            assert r.status_code == 403 and r.json()["detail"] == par.TAKEN_DOWN_DETAIL
+            (told,) = _told(await db.list_line_items(OWNER), TAKEN_DOWN_TOLD)
+            assert "“A page that sells things.”" in told["body"]
+            assert "until an admin allows it" in told["body"]
+
+            # An admin allows it: it stays private until the owner publishes it.
+            r = await _admin(c, ref=SLEEPY_REF, allow=True)
+            assert r.status_code == 200, r.text
+            assert r.json()["taken_down"] == []
+            row = await db.get_public_agent(SLEEPY_REF)
+            assert row["taken_down"] == "" and not row["enabled"]
+            assert (await _owner_state(c))["taken_down"] is None
+            assert (await _owner_publish(c)).status_code == 200
+            assert (await c.get(f"/fd/public/a/{SLEEPY}")).json()["status"] != "paused"
+            # Allowing what isn't taken down is refused.
+            r = await _admin(c, ref=SLEEPY_REF, allow=True)
+            assert r.status_code == 404 and r.json()["detail"] == par.NOT_TAKEN_DOWN_DETAIL
+        (allowed,) = _told(await db.list_line_items(OWNER), ALLOWED_TOLD)
+        assert "stays private until you make it public" in allowed["body"]
+
+    async def test_an_admins_own_page_made_private_isnt_taken_down(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            await _publish(c)
+            r = await _admin(c, ref=REF, on=False, reason="ignored")
+            assert r.status_code == 200 and r.json()["taken_down"] == []
+            assert (await db.get_public_agent(REF))["taken_down"] == ""
+            await _publish(c)  # theirs to publish again at once
+
+    async def test_without_a_reason(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            await _mode(c, "all")
+            assert (await _owner_publish(c)).status_code == 200
+            assert (await _admin(c, ref=SLEEPY_REF, on=False)).status_code == 200
+            assert (await _owner_state(c))["taken_down"]["reason"] == ""
+        (told,) = _told(await db.list_line_items(OWNER), TAKEN_DOWN_TOLD)
+        assert "reason" not in told["body"]
+
+    async def test_it_outlasts_a_suspension_and_a_restart(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            await _mode(c, "all")
+            assert (await _owner_publish(c)).status_code == 200
+            assert (await _admin(c, ref=SLEEPY_REF, on=False, reason="No.")).status_code == 200
+            assert (await _suspend(c, True)).status_code == 200
+            assert (await _suspend(c, False)).status_code == 200
+            await creators.resync(db)
+            assert pa.taken_down(await db.get_public_agent(SLEEPY_REF))["reason"] == "No."
+            r = await _owner_publish(c)
+            assert r.status_code == 403 and r.json()["detail"] == par.TAKEN_DOWN_DETAIL
+
+    async def test_admins_only(self, pdeck):
+        async with _client() as c:
+            await _mode(c, "all")
+            assert (await _owner_publish(c)).status_code == 200
+            assert (await _admin(c, by=OWNER, ref=SLEEPY_REF, on=False)).status_code == 403
+            assert (await _admin(c, ref=SLEEPY_REF, on=False, reason="x" * 1001)).status_code == 422
+            assert (await _admin(c, ref=SLEEPY_REF, on=False)).status_code == 200
+            assert (await _admin(c, by=OWNER, ref=SLEEPY_REF, allow=True)).status_code == 403
+            assert (await _admin(c, ref="process:nobody:1", allow=True)).status_code == 404
+            # Only listed for admins.
+            assert (await c.get("/fd/public-agents/all", headers=_hdr(OWNER))).status_code == 403

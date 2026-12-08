@@ -97,11 +97,15 @@ function GoPublic({ st, busy, onPublish }: {
       ? `An admin suspended you as a creator, so you can’t make agents public right now.${pubs.suspended.reason ? ` The reason they gave: “${pubs.suspended.reason}”` : ''} Ask an admin if you think it’s a mistake.`
       : 'You can’t make agents public on this deck. An admin can make you a creator.')
     : ''
+  // An admin took this agent's page down (C6): it waits for an admin.
+  const down = st.taken_down
+    ? `An admin took this page down, so you can’t make it public again until an admin allows it.${st.taken_down.reason ? ` The reason they gave: “${st.taken_down.reason}”` : ''} Ask an admin if you think it’s a mistake.`
+    : ''
   const full = pubs && pubs.cap !== null && pubs.live >= pubs.cap
     ? (pubs.cap === 0 ? 'Your plan doesn’t include public pages.'
       : `Your plan allows ${pubs.cap} public ${pubs.cap === 1 ? 'page' : 'pages'} at once, and ${pubs.live === 1 ? 'one is' : `${pubs.live} are`} live. Take one down first.`)
     : ''
-  const blocked = refused || full
+  const blocked = refused || down || full
   const people = st.team.members
   const shared = st.team.everyone || people > 0
   const whom = st.team.everyone ? 'everyone on this deck' : `${people} ${people === 1 ? 'person' : 'people'} on this deck`
