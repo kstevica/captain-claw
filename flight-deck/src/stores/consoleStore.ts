@@ -18,9 +18,9 @@ export type ConsolePage = 'overview' | 'models' | 'archetypes' | 'connections' |
   // A serving deck's own (serving_lessons.py, serving_releases.py).
   | 'lessons' | 'releases'
   // A deck with public agents (FD_PUBLIC_AGENTS).
-  | 'public'
+  | 'public' | 'creators'
 
-export const CONSOLE_PAGES: ConsolePage[] = ['overview', 'models', 'archetypes', 'connections', 'network', 'users', 'activity', 'usage', 'audit', 'updates', 'settings', 'lessons', 'releases', 'public']
+export const CONSOLE_PAGES: ConsolePage[] = ['overview', 'models', 'archetypes', 'connections', 'network', 'users', 'activity', 'usage', 'audit', 'updates', 'settings', 'lessons', 'releases', 'public', 'creators']
 
 export const CONSOLE_PATH = '/console'
 

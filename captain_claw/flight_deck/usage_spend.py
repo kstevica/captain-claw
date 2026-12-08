@@ -190,6 +190,47 @@ def _blank() -> dict:
     return {"usd": 0.0, "tokens": 0, "unpriced_tokens": 0, "own_usd": 0.0, "own_tokens": 0}
 
 
+def _row_cost(r: dict) -> tuple[int, float | None]:
+    """A ledger sum's tokens (what missed the prompt cache) and its dollars at
+    list price; None for a model with no price."""
+    tokens = r["input_tokens"] + r["output_tokens"] + r["cache_write_tokens"]
+    usd = pricing.cost_from_usage(r["model"], {
+        "prompt_tokens": r["input_tokens"], "completion_tokens": r["output_tokens"],
+        "cache_creation_input_tokens": r["cache_write_tokens"],
+        "cache_read_input_tokens": r["cache_read_tokens"],
+    })["usd"]
+    return tokens, usd
+
+
+def _add(period: dict, r: dict, tokens: int, usd: float | None) -> None:
+    if r["byok"]:
+        period["own_usd"] += usd or 0.0
+        period["own_tokens"] += tokens
+    elif usd is None:
+        period["unpriced_tokens"] += tokens
+    else:
+        period["usd"] += usd
+    if not r["byok"]:
+        period["tokens"] += tokens
+
+
+def _rounded(period: dict) -> dict:
+    period["usd"] = round(period["usd"], 6)
+    period["own_usd"] = round(period["own_usd"], 6)
+    return period
+
+
+async def spend_since(db, first_day: str) -> dict[str, dict]:
+    """Each user's spend from the UTC day ``first_day`` on, priced now, with
+    the fields of a :func:`totals` period. Users who spent nothing are left out."""
+    users: dict[str, dict] = {}
+    for r in await db.list_usage_spend(first_day):
+        if r["in_month"]:
+            tokens, usd = _row_cost(r)
+            _add(users.setdefault(r["user_id"], _blank()), r, tokens, usd)
+    return {uid: _rounded(period) for uid, period in users.items()}
+
+
 async def totals(db) -> dict:
     """Each user's spend this UTC month and all time, priced now. ``usd`` and
     ``tokens`` are on the deck's keys; ``own_*`` on their own; ``tokens`` are
@@ -199,32 +240,18 @@ async def totals(db) -> dict:
     unpriced: dict[str, dict[str, int]] = {}
     first = ""
     for r in await db.list_usage_spend(f"{month}-01"):
-        tokens = r["input_tokens"] + r["output_tokens"] + r["cache_write_tokens"]
-        usd = pricing.cost_from_usage(r["model"], {
-            "prompt_tokens": r["input_tokens"], "completion_tokens": r["output_tokens"],
-            "cache_creation_input_tokens": r["cache_write_tokens"],
-            "cache_read_input_tokens": r["cache_read_tokens"],
-        })["usd"]
+        tokens, usd = _row_cost(r)
         first = min(first or r["first_day"], r["first_day"])
         user = users.setdefault(r["user_id"], {"month": _blank(), "all": _blank()})
         for period in (user["all"], user["month"]) if r["in_month"] else (user["all"],):
-            if r["byok"]:
-                period["own_usd"] += usd or 0.0
-                period["own_tokens"] += tokens
-            elif usd is None:
-                period["unpriced_tokens"] += tokens
-            else:
-                period["usd"] += usd
-            if not r["byok"]:
-                period["tokens"] += tokens
+            _add(period, r, tokens, usd)
         if usd is None and tokens:
             held = unpriced.setdefault(r["user_id"], {})
             name = r["model"] or "unnamed model"
             held[name] = held.get(name, 0) + tokens
     for uid, user in users.items():
         for period in (user["month"], user["all"]):
-            period["usd"] = round(period["usd"], 6)
-            period["own_usd"] = round(period["own_usd"], 6)
+            _rounded(period)
         held = unpriced.get(uid, {})
         user["unpriced_models"] = sorted(held, key=held.__getitem__, reverse=True)[:_UNPRICED_NAMED]
     return {"month": month, "since": first, "users": users}

@@ -582,17 +582,91 @@ export const getReport = (id: string) => call<PublicReport>(`/reports/${encodeUR
 export const closeReport = (id: string) =>
   call<Console>(`/reports/${encodeURIComponent(id)}`, json('PUT', { closed: true }))
 
-/** What suspending or lifting did: the creator's pages and how many are held now. */
-export interface CreatorView { user_id: string; suspended: CreatorSuspension | null; pages: number; held: number }
+/** What suspending, lifting or trusting did: the creator's pages and how many are held now. */
+export interface CreatorView {
+  user_id: string; suspended: CreatorSuspension | null; trusted: boolean; pages: number; held: number
+}
 
-/** Suspend a creator (their pages pause, they can't publish) or lift it. Admins only. */
-export async function setCreatorSuspended(userId: string, suspended: boolean, reason = ''): Promise<CreatorView> {
-  const r = await fdFetch(`/fd/public-creators/${encodeURIComponent(userId)}`, json('PUT', { suspended, reason }))
+async function changeCreator(userId: string, change: { suspended?: boolean; reason?: string; trusted?: boolean }): Promise<CreatorView> {
+  const r = await fdFetch(`/fd/public-creators/${encodeURIComponent(userId)}`, json('PUT', change))
   if (!r.ok) {
     const body = await r.json().catch(() => null)
     throw new Error(typeof body?.detail === 'string' ? body.detail : `Something went wrong (${r.status})`)
   }
   return r.json() as Promise<CreatorView>
+}
+
+/** Suspend a creator (their pages pause, they can't publish) or lift it. Admins only. */
+export const setCreatorSuspended = (userId: string, suspended: boolean, reason = '') =>
+  changeCreator(userId, { suspended, reason })
+
+/** Trust a creator (their pages may reach into a visitor's own things), or stop. Admins only. */
+export const setCreatorTrusted = (userId: string, trusted: boolean) => changeCreator(userId, { trusted })
+
+/** What a creator's agents spent: on the deck's keys (``usd``, ``tokens``),
+ *  with models that have no price as tokens only, and on their own keys. */
+export interface CreatorSpend { usd: number; tokens: number; unpriced_tokens: number; own_usd: number; own_tokens: number }
+
+/** One creator on the Creators page (C6). */
+export interface CreatorRow {
+  id: string
+  name: string
+  email: string
+  plan: string
+  /** May make agents public now (the deck's mode, their mark, not suspended). */
+  creator: boolean
+  /** An admin marked them a creator (the mode "selected" reads it). */
+  marked: boolean
+  trusted: boolean
+  suspended: CreatorSuspension | null
+  pages: {
+    /** Public and open to visitors now. */
+    live: number
+    public: number
+    paused: number
+    held: number
+    taken_down: number
+    /** Their plan's number of public pages; null: no limit. */
+    cap: number | null
+  }
+  visitors: {
+    /** Visitors who wrote today. */
+    people: number
+    messages: number
+    tokens: number
+    byok_tokens: number
+    /** Their visitor pot a day (0 = unlimited); null: no pot. */
+    caps: { messages: number; tokens: number } | null
+  }
+  replies: { running: number; waiting: number; cap: number }
+  /** The last seven days, today included: their agents', visitors' turns included. */
+  spend: CreatorSpend
+  /** Visitors' open reports on their pages. */
+  reports: number
+  /** When anything about their pages last changed. */
+  last_change: string
+}
+
+export interface CreatorsPage {
+  mode: 'off' | 'all' | 'selected'
+  day: string
+  spend_since: string
+  breaker: { tokens_per_day: number; today: number }
+  totals: {
+    creators: number; may_publish: number; suspended: number; live: number; public: number
+    visitors: number; messages: number; tokens: number; running: number; waiting: number
+    usd: number; unpriced_tokens: number; reports: number
+  }
+  creators: CreatorRow[]
+}
+
+export async function getCreators(): Promise<CreatorsPage> {
+  const r = await fdFetch('/fd/public-creators/all')
+  if (!r.ok) {
+    const body = await r.json().catch(() => null)
+    throw new Error(typeof body?.detail === 'string' ? body.detail : `Something went wrong (${r.status})`)
+  }
+  return r.json() as Promise<CreatorsPage>
 }
 
 export const setLine = (change: Partial<LineSettings>) => call<LineNow>('/line', json('PUT', change))

@@ -163,10 +163,11 @@ function LineCard({ line, onSaved }: { line: LineNow; onSaved: (l: LineNow) => v
   )
 }
 
-// Suspend a creator, or lift it: acts on every page of theirs at once.
-type SuspendTarget = { title: string; owner: { id: string; name: string; email: string; suspended?: CreatorSuspension | null } }
+// Suspend a creator, or lift it: acts on every page of theirs at once. From a
+// page, ``title`` names it; from Creators there's none.
+export type SuspendTarget = { title?: string; owner: { id: string; name: string; email: string; suspended?: CreatorSuspension | null } }
 
-function SuspendDialog({ a, onClose, onDone }: { a: SuspendTarget; onClose: () => void; onDone: () => void }) {
+export function SuspendDialog({ a, onClose, onDone }: { a: SuspendTarget; onClose: () => void; onDone: () => void }) {
   const who = a.owner.name || a.owner.email || 'This creator'
   const suspended = a.owner.suspended
   const [reason, setReason] = useState('')
@@ -200,7 +201,7 @@ function SuspendDialog({ a, onClose, onDone }: { a: SuspendTarget; onClose: () =
       ) : (
         <div className="space-y-4">
           <p className="text-sm text-zinc-300">
-            Every public page of {who}’s pauses for visitors at once, not only “{a.title}”, and they can’t make agents public or make new codes until an admin lifts it.
+            Every public page of {who}’s pauses for visitors at once{a.title ? <>, not only “{a.title}”</> : null}, and they can’t make agents public or make new codes until an admin lifts it.
             They can still read their pages and conversations.
           </p>
           <Field label="Reason" hint="They read it in their agent’s Public panel and on their Line. At most 500 characters.">

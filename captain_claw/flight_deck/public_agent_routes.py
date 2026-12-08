@@ -2550,9 +2550,14 @@ async def visitor_page_slash(slug: str) -> Response:
 
 
 class CreatorBody(BaseModel):
-    suspended: bool
+    suspended: bool | None = None
     # What the creator reads in their panel and on their Line.
     reason: str = Field("", max_length=creators.SUSPENSION_REASON_MAX * 2)
+    # Their pages may use what reaches into a visitor's own things (creators.py).
+    trusted: bool | None = None
+
+
+CREATOR_CHANGE_DETAIL = "Say what to change: suspended or trusted."
 
 
 async def _tell_creator(user_id: str, suspended: dict | None, pages: int,
@@ -2596,12 +2601,18 @@ async def set_creator(user_id: str, body: CreatorBody, user: dict = Depends(get_
     from datetime import UTC, datetime
 
     _require_admin(user)
+    if body.suspended is None and body.trusted is None:
+        raise HTTPException(400, CREATOR_CHANGE_DETAIL)
     db = get_db()
     target = await db.get_user_by_id(user_id)
     if target is None or is_public_guest(target):
         raise HTTPException(404, "User not found")
     if body.suspended and creators.is_admin(target):
         raise HTTPException(400, creators.ADMIN_SUSPEND_DETAIL)
+    if body.trusted is not None:
+        target = await _set_trusted(db, target, body.trusted, str(user["id"]))
+    if body.suspended is None:
+        return await _creator_view(db, target)
     meta = dict(creators._meta(target))
     was = creators.suspension(target)
     if body.suspended:
@@ -2627,11 +2638,157 @@ async def set_creator(user_id: str, body: CreatorBody, user: dict = Depends(get_
     return await _creator_view(db, fresh)
 
 
+async def _set_trusted(db, target: dict, on: bool, admin_id: str) -> dict:
+    """Mark (or unmark) a creator as trusted. The features it opens are checked
+    on each use (creators.owner_trusted), so taking it away stops them at once.
+    Admins always are: nothing is stored for them."""
+    if creators.is_admin(target) or creators.is_trusted(target) == on:
+        return target
+    meta = dict(creators._meta(target))
+    if on:
+        meta[creators.TRUSTED] = True
+    else:
+        meta.pop(creators.TRUSTED, None)
+    uid = str(target["id"])
+    await db.update_user(uid, metadata=json.dumps(meta))
+    log.info("Creator trusted" if on else "Creator no longer trusted", user=uid, admin=admin_id)
+    return await db.get_user_by_id(uid) or target
+
+
 async def _creator_view(db, target: dict) -> dict:
     uid = str(target["id"])
     rows = [r for r in await db.list_public_agents(uid) if r.get("enabled")]
     return {"user_id": uid, "suspended": _suspension_view(creators.suspension(target)),
+            "trusted": creators.is_trusted(target),
             "pages": len(rows), "held": sum(1 for r in rows if r.get("held"))}
+
+
+# ── The Creators page (C6): each creator at a glance ─────────────────────
+
+SPEND_DAYS = 7                 # "spend this week": today and the six days before
+
+
+def _creator_listed(user: dict, rows: list[dict]) -> bool:
+    """On the Creators page: a person (not an admin) with a public page, kept
+    or not, or an admin's mark on them (creator, trusted, suspended)."""
+    if creators.is_admin(user):
+        return False
+    meta = creators._meta(user)
+    return bool(rows) or any(meta.get(k) for k in (creators.FLAG, creators.TRUSTED, creators.SUSPENDED))
+
+
+def _last_change(user: dict, rows: list[dict]) -> str:
+    """When anything about their pages last changed: a page made, edited,
+    published or made private, taken down, or their suspension."""
+    stamps = [str(r.get(k) or "") for r in rows for k in ("updated_at", "created_at")]
+    stamps += [(pa.taken_down(r) or {}).get("at") or "" for r in rows]
+    stamps.append((creators.suspension(user) or {}).get("at") or "")
+    return max((st for st in stamps if st), default="")
+
+
+async def _creators_page(db) -> dict:
+    from datetime import date, timedelta
+
+    from captain_claw.flight_deck import usage_spend
+    from captain_claw.flight_deck.rate_limiter import get_user_plan
+
+    cfg = await creators.deck_config(db)
+    day = usage_quota.today()
+    since = (date.fromisoformat(day) - timedelta(days=SPEND_DAYS - 1)).isoformat()
+    try:
+        await usage_spend._catch_up()
+    except Exception as exc:  # noqa: BLE001 — the ledger as it stands
+        log.debug("Spend ledger not read again for the Creators page", error=type(exc).__name__)
+    spend = await usage_spend.spend_since(db, since)
+    pots = await db.list_visitor_usage(day)
+    visitors = await db.count_visitors_by_owner(day)
+    line = public_line.LINE
+    await line.load(db)
+    reports: dict[str, int] = {}
+    for r in await db.list_public_reports("open", limit=10_000):
+        reports[str(r["owner_id"])] = reports.get(str(r["owner_id"]), 0) + 1
+    pages: dict[str, list[dict]] = {}
+    for row in await db.list_public_agents():
+        pages.setdefault(str(row["owner_id"]), []).append(row)
+
+    out = []
+    for user in await db.list_users(limit=1_000_000):
+        uid = str(user["id"])
+        rows = pages.get(uid, [])
+        if not _creator_listed(user, rows):
+            continue
+        on = [r for r in rows if r.get("enabled")]
+        down = [r for r in rows if pa.taken_down(r) is not None]
+        pot = pots.get(uid, {"messages": 0, "tokens": 0, "byok_tokens": 0})
+        caps = creators.visitor_caps(user)
+        meta = creators._meta(user)
+        out.append({
+            "id": uid,
+            "name": user.get("display_name") or "",
+            "email": user.get("email") or "",
+            "plan": get_user_plan(user),
+            "creator": creators.is_creator(user, cfg),
+            "marked": meta.get(creators.FLAG) is True,
+            "trusted": creators.is_trusted(user),
+            "suspended": _suspension_view(creators.suspension(user)),
+            "pages": {
+                # Public and open to visitors now.
+                "live": sum(1 for r in on if not r.get("held") and not r.get("paused")),
+                "public": len(on),
+                "paused": sum(1 for r in on if r.get("paused")),
+                "held": sum(1 for r in on if r.get("held")),
+                "taken_down": len(down),
+                "cap": creators.page_cap(user),
+            },
+            "visitors": {
+                "people": visitors.get(uid, 0),
+                "messages": pot["messages"],
+                "tokens": pot["tokens"],
+                "byok_tokens": pot["byok_tokens"],
+                "caps": {"messages": caps[0], "tokens": caps[1]} if caps else None,
+            },
+            "replies": line.owner_now(uid),
+            "spend": spend.get(uid, usage_spend._blank()),
+            "reports": reports.get(uid, 0),
+            "last_change": _last_change(user, rows),
+        })
+    out.sort(key=lambda c: (-c["visitors"]["tokens"], -c["pages"]["public"], (c["name"] or c["email"]).lower()))
+
+    def total(f) -> int | float:
+        return sum(f(c) for c in out)
+
+    return {
+        "mode": cfg.get("creators_mode") or "off",
+        "day": day,
+        "spend_since": since,
+        "breaker": {"tokens_per_day": int(cfg.get("creators_visitor_tokens_per_day") or 0),
+                    "today": await db.creators_visitor_tokens(day)},
+        "totals": {
+            "creators": len(out),
+            "may_publish": total(lambda c: 1 if c["creator"] else 0),
+            "suspended": total(lambda c: 1 if c["suspended"] else 0),
+            "live": total(lambda c: c["pages"]["live"]),
+            "public": total(lambda c: c["pages"]["public"]),
+            "visitors": total(lambda c: c["visitors"]["people"]),
+            "messages": total(lambda c: c["visitors"]["messages"]),
+            "tokens": total(lambda c: c["visitors"]["tokens"]),
+            "running": total(lambda c: c["replies"]["running"]),
+            "waiting": total(lambda c: c["replies"]["waiting"]),
+            "usd": round(total(lambda c: c["spend"]["usd"]), 6),
+            "unpriced_tokens": total(lambda c: c["spend"]["unpriced_tokens"]),
+            "reports": total(lambda c: c["reports"]),
+        },
+        "creators": out,
+    }
+
+
+@creators_router.get("/all")
+async def list_creators(user: dict = Depends(get_current_user)) -> dict:
+    """The Creators page (admin; plan §5.6): each creator's pages against
+    their plan, visitors and their tokens today, replies running, what their
+    agents spent this week, trust, suspension and their last change."""
+    _require_admin(user)
+    return await _creators_page(get_db())
 
 
 # ── Reports (C6): a visitor tells the deck's admins about an agent ────────
