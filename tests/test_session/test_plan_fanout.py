@@ -35,7 +35,7 @@ class _StubOrchestrator:
         self.execute_calls = 0
         self.decompose_calls: list[str] = []
 
-    async def execute(self) -> str:
+    async def execute(self, skip_synthesize: bool = False) -> str:
         self.execute_calls += 1
         if self._execute_impl is None:
             return ""
