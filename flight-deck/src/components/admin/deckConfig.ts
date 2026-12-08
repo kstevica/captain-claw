@@ -104,6 +104,19 @@ function metaFlag(metadata: string | undefined, key: string): boolean {
 export const userCreatorFlag = (metadata?: string) => metaFlag(metadata, 'creator')
 export const userTrustedFlag = (metadata?: string) => metaFlag(metadata, 'creator_trusted')
 
+/** An admin suspended them as a creator (creators.py SUSPENDED): their public
+ *  pages are paused and they can't publish, whatever the creators mode says. */
+export interface CreatorSuspension { reason: string; at: string; by: string }
+
+export function userSuspension(metadata?: string): CreatorSuspension | null {
+  try {
+    const s = JSON.parse(metadata || '{}').creator_suspended
+    return s && typeof s === 'object'
+      ? { reason: String(s.reason || ''), at: String(s.at || ''), by: String(s.by || '') }
+      : null
+  } catch { return null }
+}
+
 export function creatorEffective(role: string, flag: boolean, mode: CreatorsMode): boolean {
   return role === 'admin' || mode === 'all' || (mode === 'selected' && flag)
 }

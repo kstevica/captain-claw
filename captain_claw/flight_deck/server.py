@@ -2528,6 +2528,7 @@ app.include_router(share_router)
 from captain_claw.flight_deck import public_agent_routes  # noqa: E402
 
 app.include_router(public_agent_routes.owner_router)
+app.include_router(public_agent_routes.creators_router)
 app.include_router(public_agent_routes.visitor_router)
 app.include_router(public_agent_routes.page_router)
 app.include_router(public_agent_routes.listing_router)

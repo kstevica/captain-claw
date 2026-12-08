@@ -78,6 +78,7 @@ import asyncio
 import csv
 import html
 import io
+import json
 import re
 import time
 from pathlib import Path
@@ -110,6 +111,7 @@ from captain_claw.flight_deck.auth import (
     get_current_user,
     get_db,
     hash_token,
+    is_public_guest,
 )
 from captain_claw.flight_deck.db import AgentIsShared, PublicDoorFull
 from captain_claw.logging import get_logger
@@ -117,6 +119,7 @@ from captain_claw.logging import get_logger
 log = get_logger(__name__)
 
 owner_router = APIRouter(prefix="/fd/public-agents", tags=["public-agents"])
+creators_router = APIRouter(prefix="/fd/public-creators", tags=["public-creators"])
 visitor_router = APIRouter(prefix="/fd/public/a", tags=["public-agents-visitor"])
 page_router = APIRouter(tags=["public-agents-page"])
 listing_router = APIRouter(prefix="/fd/public", tags=["public-agents-listing"])
@@ -239,8 +242,10 @@ async def _require_creator(user: dict) -> None:
     """Publishing, or widening a page: the deck's creators (creators.py),
     admins always."""
     _require_owner_side(user)
-    if not await creators.may_publish(get_db(), user):
-        raise HTTPException(403, creators.NOT_CREATOR_DETAIL)
+    db = get_db()
+    if not await creators.may_publish(db, user):
+        fresh = await db.get_user_by_id(str(user["id"])) or user
+        raise HTTPException(403, creators.refusal_detail(fresh))
 
 
 async def _own_agent(user: dict, ref: str) -> sharing.AgentRecord:
@@ -295,7 +300,9 @@ def _code_view(row: dict, slug: str, pages: dict[str, dict] | None = None) -> di
     }
 
 
-def _agent_view(row: dict | None) -> dict | None:
+def _agent_view(row: dict | None, owner: dict | None = None) -> dict | None:
+    """The owner's page as their panel shows it; ``owner``: their user row (a
+    suspended creator's held page says the admin's reason)."""
     if row is None or not row.get("enabled"):
         return None
     return {
@@ -316,7 +323,7 @@ def _agent_view(row: dict | None) -> dict | None:
         "line_limit": int(row.get("line_limit") or 0),
         # Paused by the deck, not its owner (creators.py): why, and what to tell them.
         "held": str(row.get("held") or ""),
-        "held_text": creators.HELD_TEXT.get(str(row.get("held") or ""), "") if row.get("held") else "",
+        "held_text": creators.held_text(str(row.get("held") or ""), owner) if row.get("held") else "",
         "created_at": row.get("created_at") or "",
     }
 
@@ -346,9 +353,12 @@ async def _publishing(db, user: dict) -> dict:
     their plan's pages at once against how many are public (cap None: no limit)."""
     fresh = await db.get_user_by_id(str(user["id"])) or user
     live = sum(1 for r in await db.list_public_agents(str(user["id"])) if r.get("enabled"))
+    suspended = creators.suspension(fresh)
     return {"may": creators.is_creator(fresh, await creators.deck_config(db)),
             "admin": creators.is_admin(fresh), "trusted": creators.is_trusted(fresh),
-            "cap": creators.page_cap(fresh), "live": live}
+            "cap": creators.page_cap(fresh), "live": live,
+            # An admin suspended them (creators.py): the reason they gave, and when.
+            "suspended": {"reason": suspended["reason"], "at": suspended["at"]} if suspended else None}
 
 
 async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
@@ -358,7 +368,7 @@ async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
         row = None  # the agent changed hands: the old owner's page isn't theirs
     made_by, trusted = await pa.provenance(db, {"owner_id": uid})
     members = [r for r in await db.list_agent_members(rec.ref, uid) if not r.get("via_public")]
-    view = _agent_view(row)
+    view = _agent_view(row, await db.get_user_by_id(uid) or user)
     day = usage_quota.today()
     codes = []
     if row is not None:
@@ -1108,7 +1118,8 @@ async def _console_rows(db, uid: str) -> list[dict]:
             "held": str(row.get("held") or ""),
             "owner": {"id": oid, "name": owner.get("display_name") or "",
                       "email": owner.get("email") or "",
-                      "admin": creators.is_admin(owner), "trusted": creators.is_trusted(owner)},
+                      "admin": creators.is_admin(owner), "trusted": creators.is_trusted(owner),
+                      "suspended": _suspension_view(creators.suspension(owner))},
             "mine": oid == uid,
             "codes": await db.count_public_codes(ref),
             "today": await db.public_agent_usage(ref, day),
@@ -1120,6 +1131,10 @@ async def _console_rows(db, uid: str) -> list[dict]:
             "line": line.get(ref, {"running": 0, "waiting": 0}),
         })
     return out
+
+
+def _suspension_view(s: dict | None) -> dict | None:
+    return {"reason": s["reason"], "at": s["at"], "by": s["by"]} if s else None
 
 
 async def _console(db, uid: str) -> dict:
@@ -2419,3 +2434,91 @@ async def visitor_page(slug: str) -> Response:
 @page_router.get("/a/{slug}/")
 async def visitor_page_slash(slug: str) -> Response:
     return await _page(slug)
+
+
+# ── Creators (admin): suspend and lift ───────────────────────────────────
+
+
+class CreatorBody(BaseModel):
+    suspended: bool
+    # What the creator reads in their panel and on their Line.
+    reason: str = Field("", max_length=creators.SUSPENSION_REASON_MAX * 2)
+
+
+async def _tell_creator(user_id: str, suspended: dict | None, pages: int,
+                        may: bool = True) -> None:
+    """Put the suspension, or its end, on the creator's Line. ``may``: lifted,
+    whether they may publish now (not if they're no longer a creator).
+    Never raises."""
+    try:
+        from captain_claw.flight_deck import line
+
+        if suspended:
+            reason = suspended.get("reason") or ""
+            body = ("You can't make agents public or make new codes"
+                    + (f", and your {pages} public page{'' if pages == 1 else 's'} "
+                       f"{'is' if pages == 1 else 'are'} paused for visitors" if pages else "")
+                    + "." + (f" The reason they gave: “{reason}”" if reason else "")
+                    + " You can still read your pages and conversations, and make pages private."
+                    " Ask an admin if you think it's a mistake.")
+            await line.post(user_id, "deck", "An admin suspended you as a creator", body,
+                            bell_type="warning")
+        elif not may:
+            await line.post(user_id, "deck", "An admin lifted your suspension as a creator",
+                            "You still can't make agents public on this deck"
+                            + (", so your public pages stay paused" if pages else "")
+                            + ". An admin can make you a creator.",
+                            bell_type="info")
+        else:
+            await line.post(user_id, "deck", "You can make agents public again",
+                            "An admin lifted your suspension as a creator"
+                            + (": your public pages are open to visitors again." if pages else "."),
+                            bell_type="info")
+    except Exception as exc:  # noqa: BLE001 — the change stands without its notice
+        log.debug("Creator suspension notice not put on the Line", error=type(exc).__name__)
+
+
+@creators_router.put("/{user_id}")
+async def set_creator(user_id: str, body: CreatorBody, user: dict = Depends(get_current_user)) -> dict:
+    """Suspend a creator, with a reason they read, or lift it (admin; plan
+    §5.6). Suspended, they can't publish or make codes and every page of
+    theirs is held for the deck; lifted, the pages open again."""
+    from datetime import UTC, datetime
+
+    _require_admin(user)
+    db = get_db()
+    target = await db.get_user_by_id(user_id)
+    if target is None or is_public_guest(target):
+        raise HTTPException(404, "User not found")
+    if body.suspended and creators.is_admin(target):
+        raise HTTPException(400, creators.ADMIN_SUSPEND_DETAIL)
+    meta = dict(creators._meta(target))
+    was = creators.suspension(target)
+    if body.suspended:
+        meta[creators.SUSPENDED] = {
+            "reason": creators.clean_reason(body.reason),
+            "at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "by": str(user["id"]),
+        }
+    elif was is None:
+        return await _creator_view(db, target)
+    else:
+        meta.pop(creators.SUSPENDED, None)
+    await db.update_user(user_id, metadata=json.dumps(meta))
+    await creators.resync(db, user_id)
+    fresh = await db.get_user_by_id(user_id) or target
+    now = creators.suspension(fresh)
+    pages = sum(1 for r in await db.list_public_agents(user_id) if r.get("enabled"))
+    if now != was:
+        await _tell_creator(user_id, now, pages,
+                            may=bool(now) or await creators.may_publish(db, fresh))
+    log.info("Creator suspended" if now else "Creator suspension lifted",
+             user=user_id, admin=str(user["id"]))
+    return await _creator_view(db, fresh)
+
+
+async def _creator_view(db, target: dict) -> dict:
+    uid = str(target["id"])
+    rows = [r for r in await db.list_public_agents(uid) if r.get("enabled")]
+    return {"user_id": uid, "suspended": _suspension_view(creators.suspension(target)),
+            "pages": len(rows), "held": sum(1 for r in rows if r.get("held"))}

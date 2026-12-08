@@ -166,7 +166,14 @@ export interface PageInfo {
 export interface MadeBy { name: string; deck: string }
 
 /** What the owner may publish (creators.py). ``cap`` null: no limit (admins). */
-export interface Publishing { may: boolean; admin: boolean; trusted: boolean; cap: number | null; live: number }
+export interface Publishing {
+  may: boolean; admin: boolean; trusted: boolean; cap: number | null; live: number
+  /** An admin suspended them as a creator (creators.py), with the reason they gave. */
+  suspended?: { reason: string; at: string } | null
+}
+
+/** An admin's suspension of a creator: their pages are held and they can't publish. */
+export interface CreatorSuspension { reason: string; at: string; by: string }
 
 /** A creator's visitor pot (usage_quota): all their public agents' visitors
  * together, apart from their own allowance. Limits: 0 = unlimited. */
@@ -268,7 +275,7 @@ export interface ConsoleAgent {
   paused: boolean
   /** Paused by the deck (creators.py): its owner may no longer publish. */
   held?: string
-  owner: { id: string; name: string; email: string; admin?: boolean; trusted?: boolean }
+  owner: { id: string; name: string; email: string; admin?: boolean; trusted?: boolean; suspended?: CreatorSuspension | null }
   mine: boolean
   codes: { total: number; active: number }
   today: { messages: number; tokens: number }
@@ -525,6 +532,19 @@ export const adminPublicAgent = (ref: string, change: { paused?: boolean; on?: f
   call<Console>('/admin', json('PUT', { ref, ...change }))
 
 export const getLine = () => call<LineNow>('/line')
+
+/** What suspending or lifting did: the creator's pages and how many are held now. */
+export interface CreatorView { user_id: string; suspended: CreatorSuspension | null; pages: number; held: number }
+
+/** Suspend a creator (their pages pause, they can't publish) or lift it. Admins only. */
+export async function setCreatorSuspended(userId: string, suspended: boolean, reason = ''): Promise<CreatorView> {
+  const r = await fdFetch(`/fd/public-creators/${encodeURIComponent(userId)}`, json('PUT', { suspended, reason }))
+  if (!r.ok) {
+    const body = await r.json().catch(() => null)
+    throw new Error(typeof body?.detail === 'string' ? body.detail : `Something went wrong (${r.status})`)
+  }
+  return r.json() as Promise<CreatorView>
+}
 
 export const setLine = (change: Partial<LineSettings>) => call<LineNow>('/line', json('PUT', change))
 

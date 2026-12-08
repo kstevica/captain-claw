@@ -15,18 +15,20 @@ import {
   RotateCcw,
   Ship,
   AlertTriangle,
+  PauseCircle,
 } from 'lucide-react'
 import { CREW_AGENTS } from '../../services/crewApi'
 import { useAuthStore } from '../../stores/authStore'
 import { useUIStore } from '../../stores/uiStore'
 import { MIN_PASSWORD_LENGTH } from '../profile/ChangePasswordCard'
 import { UserAgentsDialog } from '../agents/UserAgentsDialog'
-import { timeAgo } from '../console/format'
+import { timeAgo, whenAgo } from '../console/format'
 import {
-  adminHeaders, creatorEffective, creatorsModeNote, fetchPlans, kioskModeNote, matchesQuery, userCreatorFlag, userTrustedFlag,
+  adminHeaders, creatorEffective, creatorsModeNote, fetchPlans, kioskModeNote, matchesQuery, userCreatorFlag, userSuspension, userTrustedFlag,
   type CreatorsMode, type KioskMode, type PlanLimits, type SystemConfig,
 } from './deckConfig'
 import { FeedbackRequestPanel } from './FeedbackRequestPanel'
+import { setCreatorSuspended } from '../../services/publicAgents'
 import { FilterSelect, FilterSummary, SearchBox } from './ListFilters'
 
 // Users → Users: every account on the deck — add one, change a plan, role or
@@ -555,6 +557,81 @@ function CreatorBoxes({ creator, trusted, onCreator, onTrusted, mode, isAdmin }:
   )
 }
 
+// Suspended as a creator (creators.py): every public page of theirs pauses
+// and they can't publish until an admin lifts it. Acts at once, not on Save,
+// and the creator reads the reason in their panel and on their Line.
+function CreatorSuspend({ userId, name, metadata, onChanged }: {
+  userId: string
+  name: string
+  metadata?: string
+  onChanged: () => void
+}) {
+  const suspended = userSuspension(metadata)
+  const [open, setOpen] = useState(false)
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const apply = async (on: boolean) => {
+    setBusy(true); setError('')
+    try {
+      await setCreatorSuspended(userId, on, on ? reason : '')
+      setOpen(false); setReason('')
+      onChanged()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to change the suspension')
+    }
+    setBusy(false)
+  }
+  if (suspended) {
+    return (
+      <div data-testid="creator-suspended" className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 space-y-1.5">
+        <p className="flex items-center gap-1.5 text-sm font-medium text-amber-700 dark:text-amber-300">
+          <PauseCircle className="h-3.5 w-3.5" /> Suspended as a creator{suspended.at ? ` ${whenAgo(suspended.at)}` : ''}
+        </p>
+        <p className="text-[11px] text-zinc-500">
+          Their public pages are paused for visitors and they can&apos;t make agents public or make new codes.
+          {suspended.reason ? <> They read your reason: <span className="text-zinc-400">“{suspended.reason}”</span></> : ' You gave no reason.'}
+        </p>
+        <div className="flex items-center gap-2">
+          <button type="button" disabled={busy} onClick={() => apply(false)}
+            className="flex items-center gap-1 rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50">
+            {busy && <Loader2 className="h-3 w-3 animate-spin" />} Lift suspension
+          </button>
+          {error && <span className="text-[11px] text-red-500">{error}</span>}
+        </div>
+      </div>
+    )
+  }
+  if (!open) {
+    return (
+      <button type="button" onClick={() => setOpen(true)}
+        className="flex items-center gap-1 text-xs text-zinc-500 hover:text-amber-600 dark:hover:text-amber-300">
+        <PauseCircle className="h-3 w-3" /> Suspend as a creator…
+      </button>
+    )
+  }
+  return (
+    <div className="rounded-lg border border-zinc-800 px-3 py-2 space-y-1.5">
+      <p className="text-xs text-zinc-400">
+        Suspend {name} as a creator: their public pages pause for visitors at once, and they can&apos;t make
+        agents public or make new codes until you lift it. They keep reading their pages and conversations.
+      </p>
+      <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} maxLength={500}
+        placeholder="The reason — they see it in their panel and on their Line"
+        className="w-full rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-200 placeholder:text-zinc-600" />
+      <div className="flex items-center gap-2">
+        <button type="button" disabled={busy} onClick={() => apply(true)}
+          className="flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-amber-500 disabled:opacity-50">
+          {busy && <Loader2 className="h-3 w-3 animate-spin" />} Suspend
+        </button>
+        <button type="button" disabled={busy} onClick={() => { setOpen(false); setError('') }}
+          className="px-2 py-1 text-xs text-zinc-500 hover:text-zinc-300">Cancel</button>
+        {error && <span className="text-[11px] text-red-500">{error}</span>}
+      </div>
+    </div>
+  )
+}
+
 function MustChangeCheckbox({ checked, onChange, label, note }: {
   checked: boolean
   onChange: (v: boolean) => void
@@ -733,7 +810,17 @@ function UserRow({
               kiosk
             </span>
           )}
-          {publicOn && user.role !== 'admin' && creatorEffective(user.role, userCreatorFlag(user.metadata), creatorsMode) && (
+          {publicOn && user.role !== 'admin' && userSuspension(user.metadata) && (
+            <span
+              data-testid="badge-suspended"
+              title={`Suspended as a creator: their public pages are paused and they can't publish${userSuspension(user.metadata)?.reason ? ` — “${userSuspension(user.metadata)?.reason}”` : ''}`}
+              className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300"
+            >
+              <PauseCircle className="h-3 w-3" />
+              creator · suspended
+            </span>
+          )}
+          {publicOn && user.role !== 'admin' && !userSuspension(user.metadata) && creatorEffective(user.role, userCreatorFlag(user.metadata), creatorsMode) && (
             <span
               title={userTrustedFlag(user.metadata)
                 ? 'A trusted creator: can make public agents, with every visitor feature'
@@ -816,6 +903,10 @@ function UserRow({
               creator={creator} trusted={trusted} onCreator={setCreator} onTrusted={setTrusted}
               mode={creatorsMode} isAdmin={role === 'admin'}
             />
+          )}
+          {publicOn && role !== 'admin' && user.role !== 'admin' && (
+            <CreatorSuspend userId={user.id} name={user.display_name || user.email}
+              metadata={user.metadata} onChanged={onUpdate} />
           )}
 
           <CrewApproval

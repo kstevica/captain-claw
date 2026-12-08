@@ -12,6 +12,12 @@ export function timeAgo(iso: string | null | undefined): string {
   return new Date(iso).toLocaleDateString()
 }
 
+/** timeAgo that reads after a verb: "3 min ago", or "on 12/7/2026". */
+export function whenAgo(iso: string | null | undefined): string {
+  const ago = timeAgo(iso)
+  return !ago || ago === 'just now' || ago.endsWith(' ago') ? ago : `on ${ago}`
+}
+
 export function fmtNumber(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`
   if (n >= 10_000) return `${Math.round(n / 1000)}k`
