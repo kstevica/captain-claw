@@ -45,7 +45,7 @@ def clean_logging(monkeypatch):
     root = logging.getLogger()
     saved = (list(root.handlers), root.level)
     named = {n: (list(logging.getLogger(n).handlers), logging.getLogger(n).level, logging.getLogger(n).propagate)
-             for n in ("httpx", "httpcore", *serving.LITELLM_LOGGERS)}
+             for n in ("httpx", "httpcore", "uvicorn", "uvicorn.access", *serving.LITELLM_LOGGERS)}
     loggers = [root, *(lg for lg in logging.root.manager.loggerDict.values() if isinstance(lg, logging.Logger))]
     filters = {h: list(h.filters) for lg in loggers for h in lg.handlers}
     monkeypatch.setattr(serving, "_litellm_quiet", False)
@@ -288,6 +288,14 @@ def deck_logs(monkeypatch, clean_logging):
     handler.setFormatter(logging.Formatter("%(name)s %(message)s"))
     logging.getLogger().addHandler(handler)
     logging.getLogger().setLevel(logging.INFO)
+    # As the deck's server module sets them: an earlier test that ran uvicorn
+    # with its default logging config gave both their own handler and
+    # turned propagate off, so access lines never reached the root.
+    for name in ("uvicorn", "uvicorn.access"):
+        lg = logging.getLogger(name)
+        lg.handlers[:] = []
+        lg.propagate = True
+    logging.getLogger("uvicorn.access").setLevel(logging.INFO)
     serving_deck.harden_logs()
     return sink
 
