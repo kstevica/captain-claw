@@ -50,6 +50,51 @@ export interface Studio {
   keys: string
   tiers: StudioTier[]
   agents: StudioAgent[]
+  /** Their own page, /u/<handle> (C5). */
+  page: CreatorProfile
+}
+
+/** A creator's own page (creator_pages.py): what it says about them, and its address. */
+export interface CreatorProfile {
+  /** '' while they have none. */
+  handle: string
+  /** /u/<handle>, or ''. */
+  path: string
+  /** Their display name (Profile), shown as the page's title. */
+  name: string
+  bio: string
+  /** An emoji, an uploaded picture's id, or nothing (their initials). */
+  picture: { emoji: string } | { image: string } | Record<string, never>
+  /** Addresses they let go, kept for them (and leading to the new one) until then. */
+  held: { handle: string; until: string }[]
+  /** Changed too often lately: when they may change the address again. */
+  next_change: string | null
+  changes: { max: number; days: number; hold_days: number }
+}
+
+export interface ProfileChange {
+  handle?: string
+  bio?: string
+  /** A data URL for an uploaded picture; {} for none. */
+  picture?: { emoji: string } | { image: string } | Record<string, never>
+}
+
+export async function setCreatorProfile(change: ProfileChange): Promise<CreatorProfile> {
+  const r = await fdFetch('/fd/studio/profile', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
+  })
+  if (!r.ok) {
+    const body = await r.json().catch(() => null)
+    throw new Error(typeof body?.detail === 'string' ? body.detail : `Something went wrong (${r.status})`)
+  }
+  return r.json() as Promise<CreatorProfile>
+}
+
+/** The page's picture as anyone sees it (only once it has an address). */
+export function creatorPictureUrl(p: CreatorProfile): string {
+  return p.handle && 'image' in p.picture
+    ? `/fd/public/creators/${encodeURIComponent(p.handle)}/picture?v=${p.picture.image.slice(0, 12)}`
+    : ''
 }
 
 export async function getStudio(): Promise<Studio> {

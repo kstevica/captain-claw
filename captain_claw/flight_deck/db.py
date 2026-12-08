@@ -497,6 +497,31 @@ class FlightDeckDB:
             CREATE INDEX IF NOT EXISTS idx_public_audit_owner ON public_audit(owner_id, id);
             CREATE INDEX IF NOT EXISTS idx_public_audit_ref ON public_audit(agent_ref, id);
 
+            -- Creator pages (creator_pages.py): each creator's address /u/<handle>.
+            -- released_at '' = their handle now; else when they let it go: held
+            -- for them alone for a while, then anyone's. user_id isn't a foreign
+            -- key, so a removed account's handle is still held (delete_user).
+            CREATE TABLE IF NOT EXISTS creator_handles (
+                handle      TEXT PRIMARY KEY,
+                user_id     TEXT NOT NULL,
+                created_at  TEXT NOT NULL,
+                released_at TEXT NOT NULL DEFAULT ''
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_creator_handles_now
+                ON creator_handles(user_id) WHERE released_at = '';
+            CREATE INDEX IF NOT EXISTS idx_creator_handles_user ON creator_handles(user_id);
+            -- What a creator's page says about them beside their name: a
+            -- one-line bio and a picture (JSON: {"emoji"} or {"image": id});
+            -- image: an uploaded picture's bytes, "<mime>;<base64>", kept
+            -- here, apart from their agents' pictures.
+            CREATE TABLE IF NOT EXISTS creator_profiles (
+                user_id    TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                bio        TEXT NOT NULL DEFAULT '',
+                picture    TEXT NOT NULL DEFAULT '{}',
+                image      TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+
             -- What each user's agents spent on LLMs (usage_spend), per UTC day
             -- and model, read from the agents' own llm_usage tables. Unlike
             -- daily_usage no reset touches it. input_tokens is fresh input;
@@ -1561,6 +1586,8 @@ class FlightDeckDB:
             # Taken down by an admin, with the reason its owner reads: JSON
             # {reason, at, by}; publishing it again waits for an admin (C6).
             ("public_agents", "taken_down", "TEXT NOT NULL DEFAULT ''"),
+            # A creator's page an admin put on the deck's sign-in page (C5).
+            ("public_agents", "featured", "INTEGER NOT NULL DEFAULT 0"),
             ("public_codes", "kind", "TEXT NOT NULL DEFAULT 'person'"),
             # The visitor added this agent themself (join_public_code_agent):
             # it counts toward the agent's door for new visitors.
@@ -3498,6 +3525,11 @@ class FlightDeckDB:
         # swept by public_file_shares once no row names them).
         await self._db.execute("DELETE FROM public_file_shares WHERE owner_id = ?", (user_id,))
         await self._db.execute("DELETE FROM public_link_origins WHERE owner_id = ?", (user_id,))
+        # Their creator page's address is let go: held a while, so nobody takes
+        # it over at once, then anyone's (creator_pages.py).
+        await self._db.execute(
+            "UPDATE creator_handles SET released_at = ? WHERE user_id = ? AND released_at = ''",
+            (_utcnow(), user_id))
         # The guests of a removed user's public agents go with them (their
         # codes and agent rows went by cascade).
         await self._db.execute(
@@ -5181,6 +5213,112 @@ class FlightDeckDB:
             (taken_down, _utcnow(), agent_ref))
         await self._db.commit()
 
+    async def set_public_agent_featured(self, agent_ref: str, featured: bool) -> None:
+        """Put a creator's page on the deck's sign-in page, or take it off (admin; C5)."""
+        assert self._db is not None
+        await self._db.execute(
+            "UPDATE public_agents SET featured = ?, updated_at = ? WHERE agent_ref = ?",
+            (int(featured), _utcnow(), agent_ref))
+        await self._db.commit()
+
+    # ── Creator pages (creator_pages.py) ──────────────────────────────
+
+    async def get_creator_handle(self, handle: str) -> dict | None:
+        """The row for ``handle``: whose it is and whether they let it go."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT * FROM creator_handles WHERE handle = ?", (handle,))
+        return dict(rows[0]) if rows else None
+
+    async def list_creator_handles(self, user_id: str) -> list[dict]:
+        """``user_id``'s handles, theirs now and let go, newest first."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT * FROM creator_handles WHERE user_id = ?"
+            " ORDER BY released_at = '' DESC, released_at DESC", (user_id,))
+        return [dict(r) for r in rows]
+
+    async def current_creator_handle(self, user_id: str) -> str:
+        """``user_id``'s handle now, or ''."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT handle FROM creator_handles WHERE user_id = ? AND released_at = ''", (user_id,))
+        return str(rows[0][0]) if rows else ""
+
+    async def set_creator_handle(self, user_id: str, handle: str, *, held_after: str,
+                                 window_after: str, max_changes: int) -> str:
+        """Give ``user_id`` the handle ``handle`` ('' takes theirs away), in one
+        transaction. Their old one is let go: no one else may take it while
+        it was let go after ``held_after`` (an ISO time). A change counts when
+        they had one; at most ``max_changes`` let go after ``window_after``.
+        Returns the old handle. ValueError("taken") when someone else has it
+        or holds it; OverflowError(<first release in the window>) when they
+        changed it too often."""
+        now = _utcnow()
+
+        def write(conn) -> str:
+            cur = conn.execute("SELECT handle FROM creator_handles WHERE user_id = ?"
+                               " AND released_at = ''", (user_id,)).fetchone()
+            old = str(cur[0]) if cur else ""
+            if handle == old:
+                return old
+            row = None
+            if handle:
+                row = conn.execute("SELECT user_id, released_at FROM creator_handles"
+                                   " WHERE handle = ?", (handle,)).fetchone()
+                if row is not None and str(row[0]) != user_id:
+                    released = str(row[1] or "")
+                    if not released or released > held_after:
+                        raise ValueError("taken")
+                    conn.execute("DELETE FROM creator_handles WHERE handle = ?", (handle,))
+                    row = None
+            if old:
+                recent = [str(r[0]) for r in conn.execute(
+                    "SELECT released_at FROM creator_handles WHERE user_id = ?"
+                    " AND released_at > ? ORDER BY released_at", (user_id, window_after)).fetchall()]
+                if len(recent) >= max_changes:
+                    raise OverflowError(recent[0])
+                conn.execute("UPDATE creator_handles SET released_at = ? WHERE handle = ?",
+                             (now, old))
+            if handle:
+                if row is not None:  # one of their own they let go: theirs again
+                    conn.execute("UPDATE creator_handles SET released_at = '', created_at = ?"
+                                 " WHERE handle = ?", (now, handle))
+                else:
+                    conn.execute("INSERT INTO creator_handles (handle, user_id, created_at)"
+                                 " VALUES (?, ?, ?)", (handle, user_id, now))
+            return old
+
+        return await self._transaction(write)
+
+    async def get_creator_profile(self, user_id: str) -> dict:
+        """``{"bio", "picture"}`` (picture: JSON text) of ``user_id``'s page."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT bio, picture FROM creator_profiles WHERE user_id = ?", (user_id,))
+        return dict(rows[0]) if rows else {"bio": "", "picture": "{}"}
+
+    async def set_creator_profile(self, user_id: str, *, bio: str | None = None,
+                                  picture: str | None = None, image: str | None = None) -> None:
+        """Change the bio, the picture (JSON text) and/or the uploaded
+        picture's bytes ("<mime>;<base64>", '' none) of ``user_id``'s page."""
+        assert self._db is not None
+        now = _utcnow()
+        await self._db.execute(
+            "INSERT INTO creator_profiles (user_id, bio, picture, image, updated_at)"
+            " VALUES (?, COALESCE(?, ''), COALESCE(?, '{}'), COALESCE(?, ''), ?)"
+            " ON CONFLICT(user_id) DO UPDATE SET bio = COALESCE(?, bio),"
+            " picture = COALESCE(?, picture), image = COALESCE(?, image), updated_at = ?",
+            (user_id, bio, picture, image, now, bio, picture, image, now))
+        await self._db.commit()
+
+    async def get_creator_image(self, user_id: str) -> str:
+        """The uploaded picture of ``user_id``'s page, "<mime>;<base64>", or ''."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT image FROM creator_profiles WHERE user_id = ?", (user_id,))
+        return str(rows[0][0] or "") if rows else ""
+
     async def update_public_agent(self, agent_ref: str, owner_id: str, **fields) -> dict | None:
         """Change a public agent's ``slug``, ``settings``, ``paused``, daily
         caps, ``auto_codes``, ``listed``, ``line_limit``, ``agents`` or
@@ -5222,8 +5360,9 @@ class FlightDeckDB:
                 "SELECT grantee_id FROM resource_shares WHERE resource_type = 'agent'"
                 " AND resource_id = ? AND owner_id = ? AND via_public = 1",
                 (agent_ref, owner)).fetchall()]
+            # Featuring on the sign-in page ends with the page (C5).
             conn.execute(
-                "UPDATE public_agents SET enabled = 0, paused = 0, updated_at = ?"
+                "UPDATE public_agents SET enabled = 0, paused = 0, featured = 0, updated_at = ?"
                 " WHERE agent_ref = ?", (_utcnow(), agent_ref))
             # A code that opens other agents too keeps those: it just doesn't
             # open this one any more (republishing doesn't bring it back). A

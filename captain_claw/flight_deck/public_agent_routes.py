@@ -34,8 +34,9 @@ Owner (a deck admin, signed in; only admins may make their agents public):
 Admin console (any admin, whoever owns the agent):
 
 * ``GET /fd/public-agents/all`` — every public agent: owner, codes, today;
-* ``PUT /fd/public-agents/admin`` ``{ref, paused?, on?: false}`` — pause,
-  resume or make private anyone's (its owner is told).
+* ``PUT /fd/public-agents/admin`` ``{ref, paused?, on?: false, featured?}`` —
+  pause, resume or make private anyone's, or put a creator's on the deck's
+  sign-in page (its owner is told).
 
 Visitor (no account; ``/fd/public/a/{slug}``, under ``/fd/`` so the SPA
 catch-all never answers for it):
@@ -63,7 +64,14 @@ catch-all never answers for it):
 
 The deck's sign-in page (no account):
 
-* ``GET  /fd/public/agents`` — the public agents it shows (listed, open).
+* ``GET  /fd/public/agents`` — the public agents it shows (listed, open; an
+  admin's or featured).
+
+A creator's page (no account; creator_pages.py):
+
+* ``GET  /u/{handle}`` — the page's shell; ``GET /fd/public/creators/{handle}``
+  — what it shows: the creator's name, bio, picture and listed agents;
+  ``…/picture`` — their picture.
 
 Guest requests carry ``Authorization: Bearer <guest token>`` (``?token=`` for
 the file view/download links). A refusal's ``detail`` is ``{"code",
@@ -91,6 +99,7 @@ from pydantic import BaseModel, Field
 from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck import agent_sharing_routes as member_routes
 from captain_claw.flight_deck import (
+    creator_pages,
     creators,
     person_asks,
     public_line,
@@ -363,6 +372,8 @@ async def _publishing(db, user: dict) -> dict:
     return {"may": creators.is_creator(fresh, await creators.deck_config(db)),
             "admin": creators.is_admin(fresh), "trusted": creators.is_trusted(fresh),
             "cap": creators.page_cap(fresh), "live": live,
+            # Their own page's handle (C5): listed pages are shown there.
+            "handle": await db.current_creator_handle(str(user["id"])),
             # An admin suspended them (creators.py): the reason they gave, and when.
             "suspended": {"reason": suspended["reason"], "at": suspended["at"]} if suspended else None}
 
@@ -1151,6 +1162,10 @@ async def _console_rows(db, uid: str) -> list[dict]:
             "status": pa.page_status(row, rec),
             "paused": bool(row.get("paused")),
             "held": str(row.get("held") or ""),
+            # On its owner's own page (a creator's) or the sign-in page (an
+            # admin's); featured: an admin put a creator's on the sign-in page.
+            "listed": bool(row.get("listed")),
+            "featured": bool(row.get("featured")),
             "owner": {"id": oid, "name": owner.get("display_name") or "",
                       "email": owner.get("email") or "",
                       "admin": creators.is_admin(owner), "trusted": creators.is_trusted(owner),
@@ -1234,6 +1249,11 @@ class AdminBody(BaseModel):
     reason: str = Field("", max_length=creators.SUSPENSION_REASON_MAX * 2)
     # True: a taken-down page may be made public again, by its owner.
     allow: bool | None = None
+    # A creator's page on the deck's sign-in page (C5): only an admin's call.
+    featured: bool | None = None
+
+
+FEATURE_ADMIN_DETAIL = "An admin's listed pages are on the sign-in page already."
 
 
 def _page_title(row: dict) -> str:
@@ -1270,7 +1290,8 @@ async def admin_public_agent(body: AdminBody, user: dict = Depends(get_current_u
     """Pause, resume or make private any public agent (the admin console).
     Its owner gets a bell when it was someone else. Someone else's page made
     private is taken down, with a reason its owner reads, until an admin
-    allows it again (``allow``; C6)."""
+    allows it again (``allow``; C6). ``featured`` puts a creator's page on the
+    deck's sign-in page or takes it off (C5)."""
     from datetime import UTC, datetime
 
     _require_admin(user)
@@ -1315,6 +1336,15 @@ async def admin_public_agent(body: AdminBody, user: dict = Depends(get_current_u
         if bool(row.get("paused")) != bool(body.paused):
             await audit.record(db, user, "pause" if body.paused else "resume", ref=body.ref,
                                slug=row["slug"], owner_id=owner)
+    elif body.featured is not None:
+        if await creators.owner_admin(db, owner):
+            raise HTTPException(400, FEATURE_ADMIN_DETAIL)
+        if bool(row.get("featured")) == body.featured:
+            return await _console(db, uid)
+        await db.set_public_agent_featured(body.ref, body.featured)
+        what = "featured" if body.featured else "unfeatured"
+        await audit.record(db, user, "feature" if body.featured else "unfeature", ref=body.ref,
+                           slug=row["slug"], owner_id=owner)
     else:
         raise HTTPException(400, "Nothing to change")
     log.info("Public agent changed from the console", ref=body.ref, change=what)
@@ -1324,9 +1354,11 @@ async def admin_public_agent(body: AdminBody, user: dict = Depends(get_current_u
         from captain_claw.flight_deck import agent_share_all
 
         title = _page_title(row)
-        await agent_share_all.notify(
-            db, [owner], f"{agent_share_all.sharer_name(user)} {what} the public page “{title}”",
-            f"/a/{row['slug']}", body.ref)
+        who = agent_share_all.sharer_name(user)
+        text = {"featured": f"{who} put your public page “{title}” on the deck’s sign-in page",
+                "unfeatured": f"{who} took your public page “{title}” off the deck’s sign-in page",
+                }.get(what, f"{who} {what} the public page “{title}”")
+        await agent_share_all.notify(db, [owner], text, f"/a/{row['slug']}", body.ref)
     return await _console(db, uid)
 
 
@@ -2447,19 +2479,25 @@ async def browser_remove(slug: str, browser_id: str, request: Request) -> dict:
 # so a busy sign-in page doesn't look up every agent on every load.
 LISTING_TTL_S = 15.0
 _listing: tuple[float, list[dict]] | None = None
+# Creator pages (C5), each kept as long: handle → (when, its view or None).
+_creator_pages: dict[str, tuple[float, dict | None]] = {}
+CREATOR_PAGES_KEPT = 500
 
 
 def _forget_listing() -> None:
+    """A page changed: the sign-in page and creator pages read it again."""
     global _listing
     _listing = None
+    _creator_pages.clear()
 
 
 @listing_router.get("/agents")
 async def listed_agents(response: Response) -> dict:
     """The public agents the deck's sign-in page shows, for anyone: each
-    listed one that is on, not paused and can chat now — what its page shows
-    anyone anyway (title, tagline, colour, address, whether a new visitor
-    gets a code). Empty when public agents are off."""
+    listed one that is on, not paused and can chat now, of an admin's or
+    featured by one — what its page shows anyone anyway (title, tagline,
+    colour, address, whether a new visitor gets a code). Empty when public
+    agents are off."""
     global _listing
     response.headers["Cache-Control"] = "no-store"
     if not pa.public_active():
@@ -2471,19 +2509,78 @@ async def listed_agents(response: Response) -> dict:
     db = get_db()
     admins: dict[str, bool] = {}
     for row in await db.list_listed_public_agents():
-        # The deck's front page is its admins' (creators.py): a creator's page
-        # is shared by its own link.
+        # The deck's front page is its admins' (creators.py), and creators'
+        # pages an admin featured; a creator's other listed pages are on their
+        # own page, /u/<handle> (creator_pages.py).
         oid = str(row["owner_id"])
-        if oid not in admins:
-            admins[oid] = await creators.owner_admin(db, oid)
-        if not admins[oid]:
-            continue
+        if not row.get("featured"):
+            if oid not in admins:
+                admins[oid] = await creators.owner_admin(db, oid)
+            if not admins[oid]:
+                continue
         rec = await asyncio.to_thread(sharing.resolve_agent_record, row["agent_ref"])
         view = pa.listing_view(row, rec, picture=await pa.agent_picture(db, row, rec))
         if view is not None:
             out.append(view)
     _listing = (now, out)
     return {"agents": out}
+
+
+# ── Creator pages (C5): /u/<handle> ──────────────────────────────────────
+
+CREATOR_GONE = {"code": "gone", "message": "This page isn't available"}
+
+
+async def _creator_page(handle: str) -> dict | None:
+    """The creator page's view (creator_pages.page_view), kept a few seconds
+    like the sign-in page's list; None: no page there."""
+    now = time.monotonic()
+    kept = _creator_pages.get(handle)
+    if kept is not None and now - kept[0] < LISTING_TTL_S:
+        return kept[1]
+    view = await creator_pages.page_view(get_db(), handle)
+    if len(_creator_pages) >= CREATOR_PAGES_KEPT:
+        _creator_pages.clear()
+    _creator_pages[handle] = (now, view)
+    return view
+
+
+@listing_router.get("/creators/{handle}")
+async def creator_page(handle: str, response: Response) -> dict:
+    """A creator's page, for anyone: their name, bio and picture, the deck's
+    name, and their listed agents open now as the sign-in page shows them.
+    ``{"moved": <handle>}`` for an address they let go (still held for them).
+    404 the same way for every address with no page."""
+    response.headers["Cache-Control"] = "no-store"
+    if not pa.public_active() or not pa.SLUG_RE.fullmatch(handle or ""):
+        raise HTTPException(404, CREATOR_GONE)
+    view = await _creator_page(handle)
+    if view is None:
+        raise HTTPException(404, CREATOR_GONE)
+    return view
+
+
+@listing_router.get("/creators/{handle}/picture")
+async def creator_picture(handle: str, v: str = "") -> Response:
+    """The picture a creator uploaded for their page: public, like their name."""
+    if not pa.public_active() or not pa.SLUG_RE.fullmatch(handle or ""):
+        raise HTTPException(404, "No picture")
+    db = get_db()
+    user, now_handle = await creator_pages.owner_of(db, handle)
+    if user is None or now_handle != handle:
+        raise HTTPException(404, "No picture")
+    picture = creator_pages.load_picture((await db.get_creator_profile(str(user["id"]))).get("picture"))
+    image = picture.get("image") or ""
+    found = await creator_pages.read_image(db, str(user["id"])) if image else None
+    if found is None:
+        raise HTTPException(404, "No picture")
+    mime, raw = found
+    fixed = len(v) >= 8 and image.startswith(v)
+    return Response(content=raw, media_type=mime, headers={
+        "Cache-Control": "public, max-age=31536000, immutable" if fixed else "public, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+    })
 
 
 # ── The page ──────────────────────────────────────────────────────────────
@@ -2575,6 +2672,51 @@ async def visitor_page(slug: str) -> Response:
 @page_router.get("/a/{slug}/")
 async def visitor_page_slash(slug: str) -> Response:
     return await _page(slug)
+
+
+async def _dressed_creator(body: bytes, handle: str) -> bytes:
+    """The shell wearing the creator's page: their name and picture in the
+    tab, as GET /fd/public/creators/{handle} gives anyone; else the plain shell."""
+    try:
+        view = await _creator_page(handle) if pa.SLUG_RE.fullmatch(handle or "") else None
+    except Exception:  # noqa: BLE001 — the plain shell rather than no page
+        log.debug("Creator page shell: no details", exc_info=True)
+        return body
+    if not view or view.get("moved"):
+        return body
+    text = body.decode("utf-8")
+    title = html.escape(f"{view['name']} · {view['deck']}")
+    text = _TITLE.sub(lambda _m: f"<title>{title}</title>", text, count=1)
+    pic = view.get("picture") or {}
+    tab = pic.get("image") or (_emoji_svg(pic["emoji"]) if pic.get("emoji") else "")
+    if tab:
+        text = _ICON_LINK.sub(lambda _m: (f'<link rel="icon" href="{html.escape(tab)}" '
+                                          'data-deck="/icon-96.png" />'), text, count=1)
+    return text.encode("utf-8")
+
+
+async def _creator_shell(handle: str) -> Response:
+    if not pa.public_active():
+        return Response("Not found", status_code=404, media_type="text/plain; charset=utf-8")
+    try:
+        body = (STATIC_DIR / PUBLIC_PAGE).read_bytes()
+    except OSError:
+        return Response("This page isn't built yet.", status_code=503,
+                        media_type="text/plain; charset=utf-8", headers=_PAGE_HEADERS)
+    return Response(await _dressed_creator(body, handle), media_type="text/html; charset=utf-8",
+                    headers=_PAGE_HEADERS)
+
+
+@page_router.get("/u/{handle}")
+async def creator_shell(handle: str) -> Response:
+    # The page reads GET /fd/public/creators/{handle} itself; an unknown
+    # address gets the same plain shell as one with no page.
+    return await _creator_shell(handle)
+
+
+@page_router.get("/u/{handle}/")
+async def creator_shell_slash(handle: str) -> Response:
+    return await _creator_shell(handle)
 
 
 # ── Creators (admin): suspend and lift ───────────────────────────────────
@@ -2932,16 +3074,14 @@ async def _studio_view(db, user: dict, cfg: dict, rows: list[dict]) -> dict:
         "keys": source,
         "tiers": tiers,
         "agents": agents,
+        # Their own page, /u/<handle> (C5).
+        "page": await creator_pages.profile(db, user),
     }
 
 
-@studio_router.get("")
-async def studio(user: dict = Depends(get_current_user)) -> dict:
-    """Studio (plan §5.4), a creator's workspace: their agents — public first,
-    each with its page's state, visitors today and replies running — and their
-    use against their plan (pages, replies at once, the visitor pot, today's
-    spend), the models a new agent may run on and whose keys pay. For the
-    deck's creators, and those who were (suspended, or with pages still)."""
+async def _studio_user(user: dict) -> tuple[dict, dict, list[dict]]:
+    """``(the person as stored, the deck's creators settings, their pages)``
+    when they may open Studio; HTTPException else."""
     _require_owner_side(user)
     db = get_db()
     fresh = await creators._fresh(db, user)
@@ -2951,7 +3091,72 @@ async def studio(user: dict = Depends(get_current_user)) -> dict:
     rows = await db.list_public_agents(str(fresh["id"]))
     if not (creators.is_admin(fresh) or creators.in_studio(fresh, cfg, has_pages=bool(rows))):
         raise HTTPException(403, STUDIO_DETAIL)
-    return await _studio_view(db, fresh, cfg, rows)
+    return fresh, cfg, rows
+
+
+@studio_router.get("")
+async def studio(user: dict = Depends(get_current_user)) -> dict:
+    """Studio (plan §5.4), a creator's workspace: their agents — public first,
+    each with its page's state, visitors today and replies running — and their
+    use against their plan (pages, replies at once, the visitor pot, today's
+    spend), the models a new agent may run on and whose keys pay. For the
+    deck's creators, and those who were (suspended, or with pages still)."""
+    fresh, cfg, rows = await _studio_user(user)
+    return await _studio_view(get_db(), fresh, cfg, rows)
+
+
+class ProfileBody(BaseModel):
+    """A creator's page (C5); a field left out keeps its value."""
+    handle: str | None = Field(None, max_length=200)  # '' takes it away
+    bio: str | None = Field(None, max_length=creator_pages.BIO_MAX * 4)
+    picture: dict | None = None  # {"emoji"}, {"image": <data URL>} or {}
+
+
+@studio_router.get("/profile")
+async def studio_profile(user: dict = Depends(get_current_user)) -> dict:
+    """The creator's own page (plan §5.5): its handle and address, their name,
+    bio and picture, handles still held for them, and when they may change
+    the handle next."""
+    fresh, _cfg, _rows = await _studio_user(user)
+    return await creator_pages.profile(get_db(), fresh)
+
+
+@studio_router.put("/profile")
+async def set_studio_profile(body: ProfileBody, user: dict = Depends(get_current_user)) -> dict:
+    """Change the creator's page: its handle (unique, the deck's words kept
+    for it; a few changes a month, an old one held for them a while), bio
+    and picture. Only while they may publish."""
+    fresh, cfg, _rows = await _studio_user(user)
+    db = get_db()
+    if creators.suspension(fresh) is not None:
+        raise HTTPException(403, creators.SUSPENDED_DETAIL)
+    if not creators.is_creator(fresh, cfg):
+        raise HTTPException(403, creators.NOT_CREATOR_DETAIL)
+    admin = creators.is_admin(fresh)
+    try:
+        handle = (creator_pages.clean_handle(body.handle, cfg, admin=admin)
+                  if body.handle is not None else None)
+        bio = creator_pages.clean_bio(body.bio) if body.bio is not None else None
+        picture, image = (creator_pages.clean_picture(body.picture) if body.picture is not None
+                          else (None, None))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    uid = str(fresh["id"])
+    if handle is not None:
+        try:
+            old = await creator_pages.set_handle(db, fresh, handle)
+        except (creator_pages.HandleTaken, creator_pages.TooSoon) as exc:
+            raise HTTPException(409 if isinstance(exc, creator_pages.HandleTaken) else 429,
+                                str(exc)) from None
+        if old != handle:
+            await audit.record(db, fresh, "handle", owner_id=uid,
+                               changes={"handle": [old or None, handle or None]})
+            log.info("Creator page address changed", user=uid)
+    if bio is not None or picture is not None:
+        await db.set_creator_profile(uid, bio=bio, image=image,
+                                     picture=json.dumps(picture) if picture is not None else None)
+    _forget_listing()
+    return await creator_pages.profile(db, fresh)
 
 
 # ── Audit log (plan §5.6) ─────────────────────────────────────────────────

@@ -170,6 +170,8 @@ export interface Publishing {
   may: boolean; admin: boolean; trusted: boolean; cap: number | null; live: number
   /** An admin suspended them as a creator (creators.py), with the reason they gave. */
   suspended?: { reason: string; at: string } | null
+  /** Their own page's handle (/u/<handle>), where their listed pages are shown; '' none. */
+  handle?: string
 }
 
 /** An admin's suspension of a creator: their pages are held and they can't publish. */
@@ -277,6 +279,10 @@ export interface ConsoleAgent {
   paused: boolean
   /** Paused by the deck (creators.py): its owner may no longer publish. */
   held?: string
+  /** On its owner's page (a creator's) or the sign-in page (an admin's). */
+  listed?: boolean
+  /** An admin put this creator's page on the deck's sign-in page (C5). */
+  featured?: boolean
   owner: { id: string; name: string; email: string; admin?: boolean; trusted?: boolean; suspended?: CreatorSuspension | null }
   mine: boolean
   codes: { total: number; active: number }
@@ -570,8 +576,9 @@ export function saveBlob(blob: Blob, filename: string): void {
 export const listAllPublicAgents = () => call<Console>('/all')
 
 /** Pause, resume or make private any page; someone else's made private is
- *  taken down with ``reason``; ``allow`` lets a taken-down page go public again. */
-export const adminPublicAgent = (ref: string, change: { paused?: boolean; on?: false; reason?: string; allow?: true }) =>
+ *  taken down with ``reason``; ``allow`` lets a taken-down page go public again;
+ *  ``featured`` puts a creator's page on the deck's sign-in page. */
+export const adminPublicAgent = (ref: string, change: { paused?: boolean; on?: false; reason?: string; allow?: true; featured?: boolean }) =>
   call<Console>('/admin', json('PUT', { ref, ...change }))
 
 export const getLine = () => call<LineNow>('/line')
@@ -677,7 +684,7 @@ export type AuditKind = 'publishing' | 'page' | 'creators' | 'deck'
 export type AuditAction =
   | 'publish' | 'unpublish' | 'pause' | 'resume' | 'edit' | 'take_down' | 'allow'
   | 'suspend' | 'lift' | 'trust' | 'untrust' | 'creator_on' | 'creator_off' | 'limits'
-  | 'report_closed' | 'deck_settings' | 'line_settings'
+  | 'report_closed' | 'deck_settings' | 'line_settings' | 'feature' | 'unfeature' | 'handle'
 
 /** Someone an entry names, as they are now. ``removed``: the account is gone
  *  (only its id was kept). ``admin``, for the one who acted: when they acted. */

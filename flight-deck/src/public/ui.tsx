@@ -88,7 +88,14 @@ export function PrivacyLine({ className = '' }: { className?: string }) {
     <p className={`flex items-start justify-center gap-1.5 text-center text-xs leading-relaxed text-pub-faint ${className}`}>
       <ShieldCheck size={13} className="mt-[2px] shrink-0" aria-hidden="true" />
       <span>
-        {madeBy && <span data-testid="made-by">Made by {madeBy.name}{madeBy.deck ? ` on ${madeBy.deck}` : ''}. </span>}
+        {madeBy && (
+          <span data-testid="made-by">
+            Made by {madeBy.path && /^\/u\/[a-z0-9-]+$/.test(madeBy.path)
+              ? <a href={madeBy.path} className="underline decoration-pub-line underline-offset-2 hover:text-pub-ink">{madeBy.name}</a>
+              : madeBy.name}
+            {madeBy.deck ? ` on ${madeBy.deck}` : ''}.{' '}
+          </span>
+        )}
         The agent’s owner can see your conversations.
         {disclaimer && <> {disclaimer}</>}
       </span>

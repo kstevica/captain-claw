@@ -24,6 +24,7 @@ import { useProcessStore } from '../../stores/processStore'
 import { useThemeStore } from '../../stores/themeStore'
 import { initials } from '../../utils/initials'
 import { NewPublicAgentDialog, type NewAgentResult } from './NewPublicAgentDialog'
+import { CreatorPageCard, CreatorPageDialog } from './CreatorPageDialog'
 
 // ── Studio (creators mode, plan §5.4) ────────────────────────────────
 //
@@ -85,6 +86,7 @@ export function StudioLayout() {
   // Narrow screens: one agent instead of the list.
   const [detail, setDetail] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [editingPage, setEditingPage] = useState(false)
   const [panel, setPanel] = useState<Panel>('')
   const wsConnected = useAgentStore((s) => s.wsConnected)
   const fullCaptain = useAuthStore((s) => !!s.user?.studio?.full_captain)
@@ -172,10 +174,11 @@ export function StudioLayout() {
 
       <div className="flex min-h-0 flex-1">
         <aside className={`${detail ? 'hidden lg:flex' : 'flex'} w-full shrink-0 flex-col border-r border-zinc-800 lg:w-80`} aria-label="Your agents">
-          <div className="p-3">
+          <div className="space-y-2 p-3">
             <Button variant="primary" icon={Plus} className="w-full" onClick={() => setCreating(true)} data-testid="new-public-agent">
               New public agent
             </Button>
+            {studio.page && <CreatorPageCard page={studio.page} onEdit={() => setEditingPage(true)} />}
           </div>
           <ul className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
             {agents.map((a) => {
@@ -247,6 +250,10 @@ export function StudioLayout() {
       </div>
 
       {creating && <NewPublicAgentDialog studio={studio} onClose={() => setCreating(false)} onDone={made} />}
+      {editingPage && studio.page && (
+        <CreatorPageDialog page={studio.page} onClose={() => setEditingPage(false)}
+          onSaved={(page) => { setStudio({ ...studio, page }); reload() }} />
+      )}
       {panel === 'inbox' && (
         <Dialog title="Inbox" icon={Inbox} large onClose={() => setPanel('')}>
           <LinePanel onClose={() => setPanel('')} />

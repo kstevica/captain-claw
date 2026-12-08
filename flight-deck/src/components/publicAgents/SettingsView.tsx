@@ -337,15 +337,28 @@ export function SettingsView({ st, busy, apply }: {
           </div>
         )}
         <div className="mt-4 border-t border-zinc-800 pt-1">
-          <Row label="Show on the sign-in page"
-            hint={`People who open this deck’s sign-in page see ${title} there and can open its page — ${d.anyone
-              ? 'new visitors start chatting right away' : 'they still need a code to chat'}. Not while the page is paused.`}
-            note={st.publishing && !st.publishing.admin
-              ? <Note>For now, the sign-in page lists admins’ agents only, so {title} isn’t shown there.</Note> : undefined}>
-            <div className="flex sm:justify-end sm:pt-2">
-              <Switch on={d.listed} label="Show on the sign-in page" onChange={(listed) => set({ listed })} />
-            </div>
-          </Row>
+          {st.publishing && !st.publishing.admin ? (
+            // A creator's listed pages are on their own page (C5); the deck's
+            // sign-in page shows them only when an admin features one.
+            <Row label="Show on your page"
+              hint={`Visitors who open your page see ${title} there and can open it — ${d.anyone
+                ? 'new visitors start chatting right away' : 'they still need a code to chat'}. Not while the page is paused. An admin may also feature it on the deck’s sign-in page.`}
+              note={st.publishing.handle
+                ? <Note>Your page: <a href={`/u/${st.publishing.handle}`} target="_blank" rel="noreferrer" className="font-mono underline-offset-2 hover:underline">/u/{st.publishing.handle}</a></Note>
+                : <Note>You have no page yet: make one in Studio, over your agents.</Note>}>
+              <div className="flex sm:justify-end sm:pt-2">
+                <Switch on={d.listed} label="Show on your page" onChange={(listed) => set({ listed })} />
+              </div>
+            </Row>
+          ) : (
+            <Row label="Show on the sign-in page"
+              hint={`People who open this deck’s sign-in page see ${title} there and can open its page — ${d.anyone
+                ? 'new visitors start chatting right away' : 'they still need a code to chat'}. Not while the page is paused.`}>
+              <div className="flex sm:justify-end sm:pt-2">
+                <Switch on={d.listed} label="Show on the sign-in page" onChange={(listed) => set({ listed })} />
+              </div>
+            </Row>
+          )}
         </div>
       </Card>
 

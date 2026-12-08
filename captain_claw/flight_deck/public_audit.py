@@ -3,12 +3,13 @@ docs/public-agents-creators-plan.md §5.6).
 
 Who changed what about public pages and the people who make them, and when:
 
-* **publishing**: a page made public or private, paused or resumed;
+* **publishing**: a page made public or private, paused or resumed, put on
+  the deck's sign-in page by an admin or taken off it;
 * **page**: its settings edited (look, address, limits, auto codes, other
   agents, connected tools, the sign-in page, replies at once);
 * **creators**: a person marked a creator or not, trusted or not, given other
   creator limits, suspended or lifted; a page taken down or allowed again; a
-  visitor's report closed;
+  visitor's report closed; a creator's page address changed;
 * **deck**: the deck's creators settings and the visitor line changed.
 
 Each entry keeps the account that acted (only its id: names are read when the
@@ -36,6 +37,8 @@ ACTIONS: dict[str, str] = {
     "unpublish": "publishing",
     "pause": "publishing",
     "resume": "publishing",
+    "feature": "publishing",
+    "unfeature": "publishing",
     "edit": "page",
     "take_down": "creators",
     "allow": "creators",
@@ -47,6 +50,7 @@ ACTIONS: dict[str, str] = {
     "creator_off": "creators",
     "limits": "creators",
     "report_closed": "creators",
+    "handle": "creators",
     "deck_settings": "deck",
     "line_settings": "deck",
 }
