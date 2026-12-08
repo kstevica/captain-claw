@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { ChevronRight, LayoutGrid, X } from 'lucide-react'
 import {
-  FRAME_SANDBOX, attachBridge, frameSrc, newNonce, type AppHandlers,
+  CONTAINED_SANDBOX, FRAME_SANDBOX, attachBridge, frameSrc, newNonce, type AppHandlers,
 } from '../utils/appBridge'
 import {
   addAppRecords, appRecords, deleteAppRecord, listApps, openApp, updateAppRecord,
@@ -220,6 +220,7 @@ function handlers(run: Running): AppHandlers {
 export function AppRunner() {
   const run = useApps((s) => s.running)
   const title = useStore((s) => s.page?.title || 'the agent')
+  const trusted = useStore((s) => s.page?.trusted !== false)
   const frame = useRef<HTMLIFrameElement | null>(null)
   const panel = useRef<HTMLDivElement | null>(null)
   const [loaded, setLoaded] = useState(false)
@@ -261,7 +262,7 @@ export function AppRunner() {
             <div className="absolute inset-0 flex items-center justify-center bg-pub-surface"><Spinner /></div>
           )}
           <iframe ref={frame} key={run.nonce} title={run.app.name} src={frameSrc(run.url, run.nonce)}
-            sandbox={FRAME_SANDBOX} allow="" referrerPolicy="no-referrer" onLoad={() => setLoaded(true)}
+            sandbox={trusted ? FRAME_SANDBOX : CONTAINED_SANDBOX} allow="" referrerPolicy="no-referrer" onLoad={() => setLoaded(true)}
             className="h-full w-full border-0" data-testid="app-frame" />
         </div>
       </div>

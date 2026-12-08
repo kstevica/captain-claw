@@ -17,10 +17,20 @@ export function adminHeaders(): Record<string, string> {
 // marked on the Users page. Admins are never locked.
 export type KioskMode = 'off' | 'all' | 'selected'
 
+// Creators mode (creators.py): who besides admins may make agents public.
+export type CreatorsMode = 'off' | 'all' | 'selected'
+
 export interface SystemConfig {
   docker_spawn_enabled: boolean
   kiosk_mode: KioskMode
   kiosk_new_users: boolean
+  creators_mode: CreatorsMode
+  // New accounts (added, invited, signed up or approved) start as creators.
+  creators_new_users: boolean
+  // More page addresses kept for the deck, comma separated.
+  creators_reserved: string
+  // The deck runs public agents (FD_PUBLIC_AGENTS); not stored, read only.
+  public_agents_on?: boolean
   // The mode is the `--simple-chat` default — no admin has picked one yet.
   kiosk_mode_from_env?: boolean
   // While self-registration is closed, sign-up takes waitlist applications.
@@ -47,6 +57,7 @@ export interface SystemConfig {
 
 export const CONFIG_DEFAULTS: SystemConfig = {
   docker_spawn_enabled: true, kiosk_mode: 'off', kiosk_new_users: false,
+  creators_mode: 'off', creators_new_users: false, creators_reserved: '',
   waitlist_enabled: true, waitlist_cohort: '',
   instance_name: 'Captain', instance_description: 'Agent Management Console',
   show_powered_by: true, agent_idle_stop_minutes: 0, scheduled_idle_pause_days: 7,
@@ -62,6 +73,34 @@ export function kioskModeNote(mode: KioskMode): string | null {
   if (mode === 'all') return 'Kiosk mode is on for everyone (Admin console → Settings → Kiosk mode), so this user is locked either way.'
   if (mode === 'off') return 'Kiosk mode is off (Admin console → Settings → Kiosk mode); this takes effect under "Selected users".'
   return null
+}
+
+// Creators: who may make public agents besides admins (creators.py).
+export function creatorsOffered(cfg: SystemConfig): boolean {
+  return cfg.public_agents_on === true && cfg.creators_mode !== 'off'
+}
+
+export function creatorsModeNote(mode: CreatorsMode): string | null {
+  if (mode === 'all') return 'Creators mode is on for everyone (Settings → Creators), so they can publish either way.'
+  if (mode === 'off') return 'Creators mode is off (Settings → Creators): only admins publish until you pick a mode.'
+  return null
+}
+
+// The waitlist's "Make them a creator" box starts ticked while only marked
+// people publish, or when new accounts are creators anyway.
+export function approveAsCreator(cfg: SystemConfig): boolean {
+  return cfg.creators_mode === 'selected' || cfg.creators_new_users
+}
+
+function metaFlag(metadata: string | undefined, key: string): boolean {
+  try { return JSON.parse(metadata || '{}')[key] === true } catch { return false }
+}
+
+export const userCreatorFlag = (metadata?: string) => metaFlag(metadata, 'creator')
+export const userTrustedFlag = (metadata?: string) => metaFlag(metadata, 'creator_trusted')
+
+export function creatorEffective(role: string, flag: boolean, mode: CreatorsMode): boolean {
+  return role === 'admin' || mode === 'all' || (mode === 'selected' && flag)
 }
 
 export async function fetchConfig(): Promise<SystemConfig> {
@@ -91,6 +130,8 @@ export interface PlanLimits {
   spawns_per_hour: number
   messages_per_day: number  // 0 = unlimited
   tokens_per_day: number    // 0 = unlimited
+  // Public pages a creator runs at once (creators.py; admins: no limit).
+  max_public_agents?: number
 }
 
 export async function fetchPlans(): Promise<Record<string, PlanLimits>> {

@@ -605,10 +605,14 @@ async def agent_picture(db, row: dict, rec: sharing.AgentRecord | None) -> dict 
 
 
 def page_view(row: dict, rec: sharing.AgentRecord | None, *, disclaimer: str = "",
-              picture: dict | None = None) -> dict:
+              picture: dict | None = None, made_by: dict | None = None,
+              trusted: bool = True) -> dict:
     """What the visitor's page shows before and after the code: never the
-    owner, the agent's ref, host, port or token. ``picture``: what its owner
-    gave it (:func:`agent_picture`), or None for its initials."""
+    owner's account, the agent's ref, host, port or token. ``picture``: what
+    its owner gave it (:func:`agent_picture`), or None for its initials.
+    ``made_by``: a creator's page names its maker and the deck, which the page
+    can't hide (:func:`provenance`; None for an admin's). ``trusted``: its
+    apps and HTML files may open windows outside their sandbox (creators.py)."""
     settings = load_settings(row.get("settings"))
     name = rec.name if rec is not None else ""
     return {
@@ -628,7 +632,30 @@ def page_view(row: dict, rec: sharing.AgentRecord | None, *, disclaimer: str = "
         "auto": bool(load_auto(row.get("auto_codes"))["on"]),
         # Other AI agents may connect at this address (public_agent_mcp).
         "mcp": f"/a/{row['slug']}/mcp" if load_agents(row.get("agents"))["on"] else "",
+        "made_by": made_by,
+        "trusted": trusted,
     }
+
+
+PROVENANCE_NAME_MAX = 60
+
+
+async def provenance(db, row: dict) -> tuple[dict | None, bool]:
+    """``(made_by, trusted)`` for :func:`page_view`: an admin's page shows no
+    maker; a creator's names them (their display name, never their email) and
+    the deck. Trusted: an admin, or a creator an admin trusts."""
+    from captain_claw.flight_deck import creators
+
+    try:
+        owner = await db.get_user_by_id(str(row.get("owner_id") or ""))
+    except Exception:  # noqa: BLE001 — fail closed: shown as a creator's, untrusted
+        owner = None
+    if creators.is_admin(owner):
+        return None, True
+    cfg = await creators.deck_config(db)
+    name = one_line((owner or {}).get("display_name") or "", PROVENANCE_NAME_MAX) or "a creator"
+    deck = one_line(cfg.get("instance_name") or "Captain", PROVENANCE_NAME_MAX)
+    return {"name": name, "deck": deck}, creators.is_trusted(owner)
 
 
 def listing_view(row: dict, rec: sharing.AgentRecord | None, *,
@@ -669,13 +696,18 @@ def greeting_of(welcome: str) -> str:
     return f"{cut}…"
 
 
+def closed(row: dict) -> bool:
+    """Paused: by its owner, or held by the deck (creators.py)."""
+    return bool(row.get("paused")) or bool(row.get("held"))
+
+
 def page_status(row: dict | None, rec: sharing.AgentRecord | None) -> str:
     """``open`` | ``asleep`` (wakes on chat) | ``stopped`` | ``paused`` | ``gone``."""
     if row is None or not row.get("enabled") or rec is None or rec.owner != row.get("owner_id"):
         return "gone"
     if sharing.check_shareable(rec, rec.owner) is not None:
         return "gone"
-    if row.get("paused"):
+    if closed(row):
         return "paused"
     if rec.running:
         return "open"
@@ -723,7 +755,7 @@ async def compose_visitors_file(db, rec: sharing.AgentRecord) -> str:
     codes = (VISITORS_AUTO if load_auto(row.get("auto_codes"))["on"]
              else codes_phrase(await db.count_public_codes(rec.ref)))
     text = VISITORS_HEADING + "\n" + VISITORS_TEXT.format(title=title, slug=row["slug"], codes=codes)
-    if row.get("paused"):
+    if closed(row):
         text += VISITORS_PAUSED
     return text[:VISITORS_FILE_MAX]
 
@@ -821,7 +853,7 @@ async def recheck_guest(db, slug: str, ref: str, code_id: str, guest_id: str) ->
     row = await db.get_public_agent_by_slug(slug)
     if row is None or not row.get("enabled") or row["agent_ref"] != ref:
         raise GuestRefused("gone", 404, "This page isn't available")
-    if row.get("paused"):
+    if closed(row):
         raise GuestRefused("paused", 503, "This agent is taking a break. Try again later.")
     code = await db.get_public_code(code_id)
     if code is None or code["user_id"] != guest_id or ref not in code_refs(code):
@@ -866,7 +898,7 @@ async def joinable_agents(db, code: dict) -> list[dict]:
     have = set(code_refs(code))
     out: list[dict] = []
     for row in await db.list_public_agents(code["owner_id"]):
-        if (row["agent_ref"] in have or not row.get("enabled") or row.get("paused")
+        if (row["agent_ref"] in have or not row.get("enabled") or closed(row)
                 or not row.get("listed") or not load_auto(row.get("auto_codes"))["on"]):
             continue
         rec = await asyncio.to_thread(sharing.resolve_agent_record, row["agent_ref"])

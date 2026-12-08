@@ -9,13 +9,13 @@ import os
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from captain_claw.flight_deck import creators
 from captain_claw.flight_deck.auth import get_current_user, get_db, hash_password_async
 from captain_claw.flight_deck.rate_limiter import (
     PLAN_LIMITS, PLAN_FIELDS, canonical_plan, update_plan_limits, get_plan_limits_json,
 )
 
 router = APIRouter(prefix="/fd/admin", tags=["admin"])
-
 
 # ── Auth guard: admin only ──
 
@@ -33,6 +33,8 @@ class CreateUserRequest(BaseModel):
     display_name: str | None = None
     role: str = "user"
     kiosk: bool | None = None  # None = the deck's "new users start in kiosk"
+    # May make agents public (creators.py); None = the deck's "new users are creators".
+    creator: bool | None = None
     # The admin knows this password: the user picks their own at first sign-in.
     must_change_password: bool = True
 
@@ -41,6 +43,10 @@ class UpdateUserRequest(BaseModel):
     display_name: str | None = None
     role: str | None = None
     kiosk: bool | None = None  # held to the simple-chat layout ("selected" mode)
+    # May make agents public under creators_mode "selected" (creators.py).
+    creator: bool | None = None
+    # Their pages may use what reaches into a visitor's own things (creators.py).
+    creator_trusted: bool | None = None
     plan: str | None = None
     max_agents: int | None = None
     max_storage_mb: int | None = None
@@ -48,6 +54,7 @@ class UpdateUserRequest(BaseModel):
     spawns_per_hour: int | None = None
     messages_per_day: int | None = None
     tokens_per_day: int | None = None
+    max_public_agents: int | None = None
     password: str | None = None  # admin password reset (min 6 chars)
     sign_out: bool | None = None  # with a reset: end the user's sessions everywhere
     # They pick their own password at their next sign-in (set with a reset).
@@ -104,7 +111,7 @@ async def create_user(body: CreateUserRequest, admin: dict = Depends(require_adm
         raise HTTPException(409, "Email already registered")
 
     display = (body.display_name or "").strip() or email.split("@")[0]
-    meta = await new_user_metadata(db, body.role, body.kiosk)
+    meta = await new_user_metadata(db, body.role, body.kiosk, creator=body.creator)
     if body.must_change_password:
         meta[MUST_CHANGE_PASSWORD] = True
     user = await db.create_user(
@@ -174,6 +181,15 @@ async def update_user(
         else:
             meta.pop("kiosk", None)
         changed_meta = True
+    creator_changed = False
+    for key, value in ((creators.FLAG, body.creator), (creators.TRUSTED, body.creator_trusted)):
+        if value is None:
+            continue
+        if value:
+            meta[key] = True
+        else:
+            meta.pop(key, None)
+        changed_meta = creator_changed = True
     crew_changed = False
     if body.crew is not None:
         from captain_claw.flight_deck import crew_access
@@ -211,6 +227,9 @@ async def update_user(
         from captain_claw.flight_deck import crew_runner
 
         await crew_runner.enforce_grant(user_id)
+    # Their public pages follow whether they may still publish (creators.py).
+    if creator_changed or "role" in updates:
+        await creators.resync(db, user_id)
     # Not for the admin's own account: that would sign out the session making
     # the change — they change their own password from their profile.
     if "password_hash" in updates and body.sign_out and user_id != admin["id"]:
@@ -320,6 +339,8 @@ WAITLIST_SEND_VIA = ("google", "microsoft", "none")
 
 class ApproveWaitlistRequest(BaseModel):
     kiosk: bool | None = None  # None = the deck's "new users start in kiosk"
+    # Make them a creator (creators.py); None = the deck's "new users are creators".
+    creator: bool | None = None
     send_via: str = "none"     # google | microsoft | none (no email)
 
 
@@ -380,7 +401,8 @@ async def approve_waitlist(
         raise HTTPException(409, "This application has no password to create the account with")
     if await db.get_user_by_email(entry["email"]):
         raise HTTPException(409, "An account with this email already exists — reject or delete the application")
-    meta = await new_user_metadata(db, "user", body.kiosk if body else None)
+    meta = await new_user_metadata(db, "user", body.kiosk if body else None,
+                                   creator=body.creator if body else None)
     display = (entry.get("display_name") or "").strip() or entry["email"].split("@")[0]
     try:
         user = await db.create_user(
@@ -394,7 +416,8 @@ async def approve_waitlist(
     return {
         "ok": True,
         "user": {"id": user["id"], "email": user["email"], "display_name": display,
-                 "role": "user", "kiosk": meta.get("kiosk") is True},
+                 "role": "user", "kiosk": meta.get("kiosk") is True,
+                 "creator": meta.get(creators.FLAG) is True},
         "email": email,
     }
 
@@ -461,6 +484,7 @@ async def get_cost_rollup(
 
 
 class UpdatePlanRequest(BaseModel):
+    max_public_agents: int | None = Field(None, ge=0)  # public pages at once (creators.py)
     max_agents: int | None = Field(None, ge=0)
     max_storage_mb: int | None = Field(None, ge=0)
     requests_per_minute: int | None = Field(None, ge=0)
@@ -473,6 +497,11 @@ class UpdateConfigRequest(BaseModel):
     docker_spawn_enabled: bool | None = None
     kiosk_mode: str | None = None  # one of KIOSK_MODES
     kiosk_new_users: bool | None = None
+    # Who besides admins may make agents public (creators.py): one of creators.MODES.
+    creators_mode: str | None = None
+    creators_new_users: bool | None = None
+    # More page addresses kept for the deck, comma separated (creators.refused_slug).
+    creators_reserved: str | None = None
     waitlist_enabled: bool | None = None
     waitlist_cohort: str | None = None
     instance_name: str | None = None  # blank = back to the default
@@ -499,6 +528,13 @@ SYSTEM_CONFIG_DEFAULTS = {
     # Kiosk (simple-chat) lock: True = new accounts start locked. Only matters
     # in "selected" mode — with "all" every non-admin is locked anyway.
     "kiosk_new_users": False,
+    # Creators mode (creators.py): who besides admins may make agents public —
+    # "off" (admins only), "all", or "selected" (users marked "creator"; new
+    # accounts are marked when creators_new_users is on). creators_reserved:
+    # more page addresses kept for the deck.
+    "creators_mode": "off",
+    "creators_new_users": False,
+    "creators_reserved": "",
     # While self-registration is closed, the sign-up page takes applications
     # for this cohort instead (each names who recommended them); an admin
     # approves them under Admin → Waitlist. Blank: the instance name
@@ -561,6 +597,8 @@ def _load_system_config(raw: str | None) -> dict:
         cfg["waitlist_cohort"] = ""
     if cfg.get("kiosk_mode") not in KIOSK_MODES:
         cfg["kiosk_mode"] = _env_kiosk_default()
+    if cfg.get("creators_mode") not in creators.MODES:
+        cfg["creators_mode"] = "off"
     # The Admin page says where an unpicked mode came from.
     cfg["kiosk_mode_from_env"] = (
         stored.get("kiosk_mode") not in KIOSK_MODES and cfg["kiosk_mode"] == "all"
@@ -607,15 +645,26 @@ async def user_kiosk_locked(db, user: dict) -> bool:
     return kiosk_locked(user, _load_system_config(raw))
 
 
-async def new_user_metadata(db, role: str, kiosk: bool | None = None) -> dict:
+async def new_user_metadata(db, role: str, kiosk: bool | None = None, *,
+                            creator: bool | None = None) -> dict:
     """Metadata for a new account: the kiosk flag, *kiosk* when an admin chose
-    one, else the deck's "new users start in kiosk" default. Admins get none."""
+    one, else the deck's "new users start in kiosk" default; the creator flag
+    (creators.py) likewise, from *creator* or "new users are creators".
+    Admins get none (they are never locked, and always creators)."""
     if role == "admin":
         return {}
-    if kiosk is None:
-        raw = await db.get_system_setting("fd:system-config")
-        kiosk = bool(_load_system_config(raw).get("kiosk_new_users"))
-    return {"kiosk": True} if kiosk else {}
+    if kiosk is None or creator is None:
+        cfg = _load_system_config(await db.get_system_setting("fd:system-config"))
+        if kiosk is None:
+            kiosk = bool(cfg.get("kiosk_new_users"))
+        if creator is None:
+            creator = bool(cfg.get("creators_new_users"))
+    meta: dict = {}
+    if kiosk:
+        meta["kiosk"] = True
+    if creator:
+        meta[creators.FLAG] = True
+    return meta
 
 
 def waitlist_cohort(cfg: dict) -> str:
@@ -641,12 +690,20 @@ async def list_plans(admin: dict = Depends(require_admin)):
     return {"plans": PLAN_LIMITS}
 
 
+def _config_view(cfg: dict) -> dict:
+    """The config for the Admin page, with what the page needs to know about
+    the deck itself (not stored)."""
+    from captain_claw.flight_deck import public_agents
+
+    return {**cfg, "public_agents_on": public_agents.public_active()}
+
+
 @router.get("/config")
 async def get_config(admin: dict = Depends(require_admin)):
     """Get system configuration (admin only)."""
     db = get_db()
     raw = await db.get_system_setting("fd:system-config")
-    return _load_system_config(raw)
+    return _config_view(_load_system_config(raw))
 
 
 @router.put("/config")
@@ -656,6 +713,13 @@ async def update_config(body: UpdateConfigRequest, admin: dict = Depends(require
     updates = body.model_dump(exclude_none=True)
     if "kiosk_mode" in updates and updates["kiosk_mode"] not in KIOSK_MODES:
         raise HTTPException(400, f"kiosk_mode must be one of: {', '.join(KIOSK_MODES)}")
+    try:
+        if "creators_mode" in updates:
+            updates["creators_mode"] = creators.clean_mode(updates["creators_mode"])
+        if "creators_reserved" in updates:
+            updates["creators_reserved"] = creators.clean_reserved(updates["creators_reserved"])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
     if "agent_idle_stop_minutes" in updates:
         from captain_claw.flight_deck.agent_idle import MAX_IDLE_MINUTES, MIN_IDLE_MINUTES
 
@@ -709,8 +773,12 @@ async def update_config(body: UpdateConfigRequest, admin: dict = Depends(require
     for key in reset:
         stored.pop(key, None)
     stored.pop("kiosk_mode_from_env", None)
+    stored.pop("public_agents_on", None)
     await db.set_system_setting("fd:system-config", json.dumps(stored))
-    return _load_system_config(json.dumps(stored))
+    # Who may publish changed: their pages follow (creators.py).
+    if "creators_mode" in updates:
+        await creators.resync(db)
+    return _config_view(_load_system_config(json.dumps(stored)))
 
 
 PROVIDER_KEYS_SETTING = "fd:provider-keys"

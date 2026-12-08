@@ -1571,6 +1571,10 @@ async def lifespan(app: FastAPI):
         app.state.browser_health_task = asyncio.create_task(browser_health.check_on_boot(_fd_db, DATA_DIR))
         # ── Public links: ones made before every link expired get an end date. ──
         app.state.public_links_cap = asyncio.create_task(public_file_shares.cap_open_links(_fd_db))
+        # ── Public pages of people who may no longer publish pause (creators.py). ──
+        from captain_claw.flight_deck import creators as _creators
+
+        app.state.creators_holds = asyncio.create_task(_creators.resync(_fd_db))
         # ── Taskboard: FD's ledgers read into users' boards every 120 s. ──
         taskboard.start()
         # ── Crew: coding CLIs running for approved users, watched from disk. ──

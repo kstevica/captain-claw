@@ -137,6 +137,7 @@ function Row({ a, busy, onPause, onClose }: { a: ConsoleAgent; busy: string; onP
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-sm font-semibold text-zinc-100">{a.title}</span>
             <Pill tone={status.tone} title={status.hint}>{status.label}</Pill>
+            {a.held && <Pill tone="amber" title="Its owner is no longer a creator: the deck paused the page until they are again">Held</Pill>}
           </div>
           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-500">
             <a href={pageUrl(a.path)} target="_blank" rel="noreferrer"
@@ -144,7 +145,7 @@ function Row({ a, busy, onPause, onClose }: { a: ConsoleAgent; busy: string; onP
               /a/{a.slug}<ExternalLink className="h-3 w-3" />
             </a>
             {a.title !== a.name && <span>· {a.name}</span>}
-            <span title={a.owner.email}>· {owner}</span>
+            <span title={a.owner.email}>· {owner}{!a.mine && a.owner.admin === false && (a.owner.trusted ? ' · trusted creator' : ' · creator')}</span>
             {(a.line_limit > 0 || line.running > 0 || line.waiting > 0) && (
               <span className="tabular-nums" title={a.line_limit > 0
                 ? `Its visitors’ replies running now, of its own limit of ${a.line_limit} at once, and how many wait in the line`

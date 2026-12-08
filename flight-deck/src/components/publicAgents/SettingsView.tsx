@@ -313,7 +313,9 @@ export function SettingsView({ st, busy, apply }: {
         <div className="mt-4 border-t border-zinc-800 pt-1">
           <Row label="Show on the sign-in page"
             hint={`People who open this deck’s sign-in page see ${title} there and can open its page — ${d.anyone
-              ? 'new visitors start chatting right away' : 'they still need a code to chat'}. Not while the page is paused.`}>
+              ? 'new visitors start chatting right away' : 'they still need a code to chat'}. Not while the page is paused.`}
+            note={st.publishing && !st.publishing.admin
+              ? <Note>For now, the sign-in page lists admins’ agents only, so {title} isn’t shown there.</Note> : undefined}>
             <div className="flex sm:justify-end sm:pt-2">
               <Switch on={d.listed} label="Show on the sign-in page" onChange={(listed) => set({ listed })} />
             </div>

@@ -4,7 +4,7 @@ Pinned here:
 
 * codes: format, what a visitor may type, the stored hash, sealing; the
   cleaners for slugs, names, limits, expiry and the page's look;
-* the owner's routes: admins only, team XOR public both ways (and in the DB),
+* the owner's routes: admins only while creators mode is off, team XOR public both ways (and in the DB),
   addresses, the page settings, codes (made, listed again with their code,
   changed, revoked, restored, deleted, exported), pause and unpublish;
 * guests are never people on the deck: hidden from the share roster, the
@@ -44,6 +44,7 @@ from fastapi.testclient import TestClient
 
 from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck import auth as fd_auth
+from captain_claw.flight_deck import creators
 from captain_claw.flight_deck import fd_crypto, server, usage_quota
 from captain_claw.flight_deck import public_agent_routes as par
 from captain_claw.flight_deck import public_agents as pa
@@ -274,10 +275,11 @@ class TestFlag:
 
 class TestPublish:
     async def test_admins_only(self, pdeck):
+        # Creators mode is off by default: only admins publish (test_creators).
         async with _client() as c:
             r = await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "on": True},
                             headers=_hdr(OWNER))
-            assert r.status_code == 403 and r.json()["detail"] == par.ADMIN_DETAIL
+            assert r.status_code == 403 and r.json()["detail"] == creators.NOT_CREATOR_DETAIL
             # An admin can't publish someone else's agent either.
             r = await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "on": True},
                             headers=_hdr(ADMIN))
@@ -354,7 +356,7 @@ class TestPublish:
                             "welcome": "Hi!", "starters": ["What is a truss?"],
                             "accent": "#112233", "picture": None, "theme": "light", "disclaimer": "",
                             "status": "open", "files": True, "auto": False, "schedules": True,
-                            "mcp": ""}
+                            "mcp": "", "made_by": None, "trusted": True}  # an admin's page: the deck's own
             for secret in (HELPER_TOK, REF, ADMIN, "24987"):
                 assert secret not in r.text
             # Only the keys sent change.

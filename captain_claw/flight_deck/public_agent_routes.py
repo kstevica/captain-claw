@@ -90,6 +90,7 @@ from pydantic import BaseModel, Field
 from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck import agent_sharing_routes as member_routes
 from captain_claw.flight_deck import (
+    creators,
     person_asks,
     public_line,
     public_owner,
@@ -224,6 +225,22 @@ def _require_admin(user: dict, detail: str = ADMIN_DETAIL) -> None:
         raise HTTPException(403, detail)
 
 
+def _require_owner_side(user: dict) -> None:
+    """An owner's look at, or tidying of, their own pages: public agents on.
+    Each route still checks the agent or code is the caller's. Someone who
+    is no longer a creator can still read theirs and take them down."""
+    if not pa.public_active():
+        raise HTTPException(400, OFF_DETAIL)
+
+
+async def _require_creator(user: dict) -> None:
+    """Publishing, or widening a page: the deck's creators (creators.py),
+    admins always."""
+    _require_owner_side(user)
+    if not await creators.may_publish(get_db(), user):
+        raise HTTPException(403, creators.NOT_CREATOR_DETAIL)
+
+
 async def _own_agent(user: dict, ref: str) -> sharing.AgentRecord:
     """The caller's agent ``ref``, if it can be public; else the refusal."""
     try:
@@ -295,6 +312,9 @@ def _agent_view(row: dict | None) -> dict | None:
         "listed": bool(row.get("listed", 1)),
         # Its visitors' replies at once (public_line); 0: the deck's limit.
         "line_limit": int(row.get("line_limit") or 0),
+        # Paused by the deck, not its owner (creators.py): why, and what to tell them.
+        "held": str(row.get("held") or ""),
+        "held_text": creators.HELD_TEXT.get(str(row.get("held") or ""), "") if row.get("held") else "",
         "created_at": row.get("created_at") or "",
     }
 
@@ -319,11 +339,22 @@ async def _other_pages(db, uid: str, ref: str) -> list[dict]:
     return out
 
 
+async def _publishing(db, user: dict) -> dict:
+    """What the owner may publish (creators.py): whether they may at all, and
+    their plan's pages at once against how many are public (cap None: no limit)."""
+    fresh = await db.get_user_by_id(str(user["id"])) or user
+    live = sum(1 for r in await db.list_public_agents(str(user["id"])) if r.get("enabled"))
+    return {"may": creators.is_creator(fresh, await creators.deck_config(db)),
+            "admin": creators.is_admin(fresh), "trusted": creators.is_trusted(fresh),
+            "cap": creators.page_cap(fresh), "live": live}
+
+
 async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
     uid = str(user["id"])
     row = await db.get_public_agent(rec.ref)
     if row is not None and row.get("owner_id") != uid:
         row = None  # the agent changed hands: the old owner's page isn't theirs
+    made_by, trusted = await pa.provenance(db, {"owner_id": uid})
     members = [r for r in await db.list_agent_members(rec.ref, uid) if not r.get("via_public")]
     view = _agent_view(row)
     day = usage_quota.today()
@@ -351,7 +382,10 @@ async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
                  # The agent's id among the owner's pictures (fd:agent-avatars):
                  # the preview wears the one they gave it.
                  "avatar_key": await pa.avatar_key_of(rec),
-                 "limits": {**pa.SETTINGS_LIMITS, "starters": pa.MAX_STARTERS}},
+                 "limits": {**pa.SETTINGS_LIMITS, "starters": pa.MAX_STARTERS},
+                 # A creator's page names them and the deck (the preview shows it too).
+                 "made_by": made_by, "trusted": trusted},
+        "publishing": await _publishing(db, user),
         "today": await db.public_agent_usage(rec.ref, day) if row is not None else
         {"messages": 0, "tokens": 0},
         # Codes new visitors got from the page today (auto_codes.per_day).
@@ -392,7 +426,7 @@ async def _sync_line_limit(db, rec: sharing.AgentRecord) -> None:
 
 @owner_router.get("")
 async def get_public_agent(ref: str = Query(...), user: dict = Depends(get_current_user)) -> dict:
-    _require_admin(user)
+    _require_owner_side(user)
     rec = await _own_agent(user, ref)
     return await _owner_state(get_db(), user, rec)
 
@@ -450,7 +484,9 @@ async def _free_slug(db, wanted: str, ref: str) -> str:
 
 @owner_router.put("")
 async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_current_user)) -> dict:
-    _require_admin(user)
+    _require_owner_side(user)
+    if body.on is not False:  # making it private is always the owner's to do
+        await _require_creator(user)
     rec = await _own_agent(user, body.ref)
     db = get_db()
     uid = str(user["id"])
@@ -471,6 +507,11 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
                       if body.line_limit is not None else None)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+    # A creator who isn't an admin can't take an address that passes for the deck.
+    admin = creators.is_admin(user)
+    cfg = await creators.deck_config(db) if not admin else {}
+    if slug is not None and not admin and creators.refused_slug(slug, cfg):
+        raise HTTPException(400, creators.RESERVED_DETAIL)
     _forget_listing()
 
     row = await db.get_public_agent(rec.ref)
@@ -485,6 +526,10 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
         return await _owner_state(db, user, rec)
 
     if body.on is True and not live:
+        try:
+            await creators.check_cap(db, user, rec.ref)
+        except ValueError as exc:
+            raise HTTPException(403, str(exc)) from None
         if body.take_from_team:
             from captain_claw.flight_deck import share_routes
 
@@ -492,8 +537,13 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
             if taken:
                 log.info("Agent taken back from the team to go public", agent=rec.slug,
                          people=taken)
-        wanted = slug or (row["slug"] if row is not None and row.get("owner_id") == uid
-                          else await _free_slug(db, pa.suggest_slug(rec.name), rec.ref))
+        kept = row["slug"] if row is not None and row.get("owner_id") == uid else ""
+        if kept and not admin and creators.refused_slug(kept, cfg):
+            kept = ""  # an address from before it was kept for the deck
+        suggested = pa.suggest_slug(rec.name)
+        if not admin:
+            suggested = creators.creator_slug(suggested, cfg)
+        wanted = slug or kept or await _free_slug(db, suggested, rec.ref)
         try:
             await db.publish_agent(rec.ref, uid, wanted)
         except AgentIsShared:
@@ -606,7 +656,7 @@ async def get_connections(ref: str = Query(...), user: dict = Depends(get_curren
     and the tools its visitors may use (``chosen``)."""
     from captain_claw.flight_deck import mcp_storage
 
-    _require_admin(user)
+    _require_owner_side(user)
     rec = await _own_agent(user, ref)
     row = await get_db().get_public_agent(rec.ref)
     chosen = (pa.load_connections(row.get("connections"))
@@ -667,7 +717,7 @@ async def _own_public_refs(db, user: dict, refs: list[str] | None) -> list[str]:
 
 @owner_router.post("/codes")
 async def create_codes(body: NewCodesBody, user: dict = Depends(get_current_user)) -> dict:
-    _require_admin(user)
+    await _require_creator(user)
     rec = await _own_agent(user, body.ref)
     db = get_db()
     uid = str(user["id"])
@@ -744,7 +794,10 @@ async def _owned_code(db, user: dict, code_id: str) -> dict:
 
 @owner_router.patch("/codes/{code_id}")
 async def update_code(code_id: str, body: CodePatch, user: dict = Depends(get_current_user)) -> dict:
-    _require_admin(user)
+    _require_owner_side(user)
+    if body.active is not False or any(v is not None for k, v in body.model_dump().items()
+                                       if k not in ("active", "ref")):
+        await _require_creator(user)  # anything but turning a code off
     db = get_db()
     uid = str(user["id"])
     code = await _owned_code(db, user, code_id)
@@ -808,7 +861,7 @@ async def member_routes_revoke(ref: str, guest_id: str, reason: str) -> None:
 
 @owner_router.delete("/codes/{code_id}")
 async def delete_code(code_id: str, user: dict = Depends(get_current_user)) -> dict:
-    _require_admin(user)
+    _require_owner_side(user)
     db = get_db()
     code = await _owned_code(db, user, code_id)
     visitor = await db.get_user_by_id(str(code["user_id"])) or {}
@@ -827,7 +880,7 @@ async def delete_code(code_id: str, user: dict = Depends(get_current_user)) -> d
 async def export_codes(request: Request, ref: str = Query(...),
                        user: dict = Depends(get_current_user)) -> Response:
     """The agent's active codes as CSV: label, code, link."""
-    _require_admin(user)
+    _require_owner_side(user)
     rec = await _own_agent(user, ref)
     db = get_db()
     row = await db.get_public_agent(rec.ref)
@@ -854,7 +907,7 @@ async def export_codes(request: Request, ref: str = Query(...),
 async def _visitors_of(user: dict, ref: str) -> tuple[sharing.AgentRecord, dict[str, activity.Visitor]]:
     """The caller's public agent and the codes that open it, by guest id:
     the only visitors whose conversations its owner reads here."""
-    _require_admin(user)
+    _require_owner_side(user)
     rec = await _own_agent(user, ref)
     db = get_db()
     uid = str(user["id"])
@@ -1003,8 +1056,10 @@ async def _console_rows(db, uid: str) -> list[dict]:
             "path": f"/a/{row['slug']}",
             "status": pa.page_status(row, rec),
             "paused": bool(row.get("paused")),
+            "held": str(row.get("held") or ""),
             "owner": {"id": oid, "name": owner.get("display_name") or "",
-                      "email": owner.get("email") or ""},
+                      "email": owner.get("email") or "",
+                      "admin": creators.is_admin(owner), "trusted": creators.is_trusted(owner)},
             "mine": oid == uid,
             "codes": await db.count_public_codes(ref),
             "today": await db.public_agent_usage(ref, day),
@@ -1194,8 +1249,10 @@ async def public_page(slug: str) -> dict:
     _require_on()
     db = get_db()
     row, rec = await _shown(db, slug)
+    made_by, trusted = await pa.provenance(db, row)
     return pa.page_view(row, rec, disclaimer=await _page_disclaimer(rec),
-                        picture=await pa.agent_picture(db, row, rec))
+                        picture=await pa.agent_picture(db, row, rec),
+                        made_by=made_by, trusted=trusted)
 
 
 @visitor_router.get("/{slug}/picture")
@@ -2202,7 +2259,15 @@ async def listed_agents(response: Response) -> dict:
         return {"agents": _listing[1]}
     out = []
     db = get_db()
+    admins: dict[str, bool] = {}
     for row in await db.list_listed_public_agents():
+        # The deck's front page is its admins' (creators.py): a creator's page
+        # is shared by its own link.
+        oid = str(row["owner_id"])
+        if oid not in admins:
+            admins[oid] = await creators.owner_admin(db, oid)
+        if not admins[oid]:
+            continue
         rec = await asyncio.to_thread(sharing.resolve_agent_record, row["agent_ref"])
         view = pa.listing_view(row, rec, picture=await pa.agent_picture(db, row, rec))
         if view is not None:

@@ -20,6 +20,8 @@ export interface PreviewPage {
   auto: boolean
   /** The picture the owner gave the agent (an image as a blob: URL of this deck). */
   picture: { emoji: string } | { image: string } | null
+  /** A creator's page names them and the deck in its footer. */
+  made_by?: { name: string; deck: string } | null
 }
 
 export type PreviewScreen = 'gate' | 'chat'

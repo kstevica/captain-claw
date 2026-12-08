@@ -720,7 +720,11 @@ async def frame(app_id: str, e: str = Query(""), s: str = Query("")) -> Response
     """The app, for a signed address only, sandboxed by its own policy."""
     if not apps.check(app_id, e, s):
         return HTMLResponse(FRAME_GONE, status_code=403, headers=apps.FRAME_HEADERS)
-    app = await get_db().get_agent_app(app_id)
+    db = get_db()
+    app = await db.get_agent_app(app_id)
     if app is None:
         return HTMLResponse(FRAME_GONE, status_code=404, headers=apps.FRAME_HEADERS)
-    return HTMLResponse(apps.frame_html(app), headers=apps.FRAME_HEADERS)
+    from captain_claw.flight_deck import creators
+
+    trusted = await creators.owner_trusted(db, str(app.get("owner_id") or ""))
+    return HTMLResponse(apps.frame_html(app), headers=apps.frame_headers(trusted))

@@ -4,7 +4,7 @@
 // refuses every call while PREVIEW). Only the deck's own window, same origin,
 // is listened to.
 
-import type { AgentPicture, PageStatus, PageView, Theme } from './api'
+import type { AgentPicture, MadeBy, PageStatus, PageView, Theme } from './api'
 import { previewTheme } from './look'
 import { useStore } from './store'
 
@@ -47,7 +47,16 @@ function pageFrom(raw: Record<string, unknown>): PageView {
     files: raw.files === true,
     auto: raw.auto === true,
     picture: pictureFrom(raw.picture),
+    made_by: madeByFrom(raw.made_by),
+    trusted: raw.trusted !== false,
   }
+}
+
+function madeByFrom(raw: unknown): MadeBy | null {
+  if (!raw || typeof raw !== 'object') return null
+  const m = raw as { name?: unknown; deck?: unknown }
+  const name = text(m.name, 80).trim()
+  return name ? { name, deck: text(m.deck, 80).trim() } : null
 }
 
 function show(page: PageView, screen: Screen, theme: Theme | null): void {

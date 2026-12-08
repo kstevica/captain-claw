@@ -253,7 +253,15 @@ async def browsers(guest: dict, ref: str) -> list[dict]:
 # ── The extension's calls, as a visitor ─────────────────────────────────
 
 
-def me(visitor: Visitor, version: str = "") -> dict:
+async def hands_allowed(visitor: Visitor) -> bool:
+    """Whether the page's agent may work in a visitor's browser at all: its
+    owner is an admin or a creator an admin trusts (creators.py)."""
+    from captain_claw.flight_deck import creators
+
+    return await creators.owner_trusted(get_db(), str(visitor.row.get("owner_id") or ""))
+
+
+def me(visitor: Visitor, version: str = "", *, hands: bool = True) -> dict:
     view = pa.page_view(visitor.row, visitor.rec)
     agent = {"name": view["title"], "slug": visitor.rec.slug, "description": view.get("tagline") or "",
              "status": "running" if visitor.rec.running else "asleep", "kind": "visitor"}
@@ -269,7 +277,8 @@ def me(visitor: Visitor, version: str = "") -> dict:
         "fetch": {"mode": ""},
         # The page's agent may work in this browser when the visitor lets it
         # (browser_hands, plan §5.6d): the panel offers the switch only then.
-        "hands": True,
+        # Not on a page whose owner an admin hasn't trusted (creators.py).
+        "hands": hands,
         **catalog(),
     }
 

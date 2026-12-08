@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Crown,
+  Globe,
   Loader2,
   Bot,
   MessageSquare,
@@ -22,7 +23,8 @@ import { MIN_PASSWORD_LENGTH } from '../profile/ChangePasswordCard'
 import { UserAgentsDialog } from '../agents/UserAgentsDialog'
 import { timeAgo } from '../console/format'
 import {
-  adminHeaders, fetchPlans, kioskModeNote, matchesQuery, type KioskMode, type PlanLimits, type SystemConfig,
+  adminHeaders, creatorEffective, creatorsModeNote, fetchPlans, kioskModeNote, matchesQuery, userCreatorFlag, userTrustedFlag,
+  type CreatorsMode, type KioskMode, type PlanLimits, type SystemConfig,
 } from './deckConfig'
 import { FeedbackRequestPanel } from './FeedbackRequestPanel'
 import { FilterSelect, FilterSummary, SearchBox } from './ListFilters'
@@ -518,6 +520,41 @@ function KioskCheckbox({ checked, onChange, note }: {
   )
 }
 
+// Creators (creators.py): may make public agents ("Selected users"), and
+// trusted with what reaches into a visitor's own things.
+function CreatorBoxes({ creator, trusted, onCreator, onTrusted, mode, isAdmin }: {
+  creator: boolean
+  trusted: boolean
+  onCreator: (v: boolean) => void
+  onTrusted: (v: boolean) => void
+  mode: CreatorsMode
+  isAdmin: boolean
+}) {
+  if (isAdmin) {
+    return <p className="text-[11px] text-zinc-500">Admins are always creators, trusted with everything.</p>
+  }
+  const note = creatorsModeNote(mode)
+  return (
+    <div className="space-y-1.5">
+      <div>
+        <label className="flex items-center gap-2 text-sm text-zinc-300 cursor-pointer">
+          <input type="checkbox" checked={creator} onChange={(e) => onCreator(e.target.checked)}
+            className="h-3.5 w-3.5 rounded border-zinc-600 bg-zinc-950 accent-violet-600" />
+          Creator <span className="text-xs text-zinc-500">— can make public agents</span>
+        </label>
+        {note && <p className="mt-1 ml-5 text-[11px] text-zinc-500">{note}</p>}
+      </div>
+      <div>
+        <label className="flex items-center gap-2 text-sm text-zinc-300 cursor-pointer">
+          <input type="checkbox" checked={trusted} onChange={(e) => onTrusted(e.target.checked)}
+            className="h-3.5 w-3.5 rounded border-zinc-600 bg-zinc-950 accent-violet-600" />
+          Trusted creator <span className="text-xs text-zinc-500">— their agents may work in a visitor&apos;s Chrome, and their apps may open windows outside the sandbox</span>
+        </label>
+      </div>
+    </div>
+  )
+}
+
 function MustChangeCheckbox({ checked, onChange, label, note }: {
   checked: boolean
   onChange: (v: boolean) => void
@@ -554,6 +591,7 @@ function TokenLine({ label, totals }: { label: string; totals: TokenTotals }) {
 
 function UserRow({
   user, plans, usage, tokenUse, tokensSince, resets, resetCap, selected, onSelect, onUpdate, onDelete, currentUserId, kioskMode, deckCrew,
+  creatorsMode, publicOn,
 }: {
   user: UserInfo
   plans: Record<string, PlanLimits>
@@ -569,11 +607,15 @@ function UserRow({
   currentUserId: string
   kioskMode: KioskMode
   deckCrew: DeckCrew
+  creatorsMode: CreatorsMode
+  publicOn: boolean  // the deck runs public agents: the creator boxes show
 }) {
   const [expanded, setExpanded] = useState(false)
   const [plan, setPlan] = useState(() => userPlan(user))
   const [role, setRole] = useState(user.role)
   const [kiosk, setKiosk] = useState(() => userKioskFlag(user))
+  const [creator, setCreator] = useState(() => userCreatorFlag(user.metadata))
+  const [trusted, setTrusted] = useState(() => userTrustedFlag(user.metadata))
   const [crew, setCrew] = useState(() => userCrew(user))
   const [crewUnderstood, setCrewUnderstood] = useState(false)
   const [appsUnderstood, setAppsUnderstood] = useState(false)
@@ -617,7 +659,13 @@ function UserRow({
     setSaving(true); setSaveError('')
     try {
       const crewSaved = JSON.stringify(userCrew(user))
-      await updateUser(user.id, { plan, role, kiosk, ...(role !== 'admin' && JSON.stringify(crew) !== crewSaved ? { crew } : {}) })
+      const creators = publicOn && role !== 'admin'
+        && (creator !== userCreatorFlag(user.metadata) || trusted !== userTrustedFlag(user.metadata))
+        ? { creator, creator_trusted: trusted } : {}
+      await updateUser(user.id, {
+        plan, role, kiosk, ...creators,
+        ...(role !== 'admin' && JSON.stringify(crew) !== crewSaved ? { crew } : {}),
+      })
       setCrewUnderstood(false)
       setAppsUnderstood(false)
       onUpdate()
@@ -683,6 +731,17 @@ function UserRow({
             >
               <MessageSquare className="h-3 w-3" />
               kiosk
+            </span>
+          )}
+          {publicOn && user.role !== 'admin' && creatorEffective(user.role, userCreatorFlag(user.metadata), creatorsMode) && (
+            <span
+              title={userTrustedFlag(user.metadata)
+                ? 'A trusted creator: can make public agents, with every visitor feature'
+                : 'A creator: can make public agents'}
+              className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-700 dark:text-sky-300"
+            >
+              <Globe className="h-3 w-3" />
+              {userTrustedFlag(user.metadata) ? 'creator · trusted' : 'creator'}
             </span>
           )}
           {user.role !== 'admin' && userCrew(user).approved && (
@@ -752,6 +811,13 @@ function UserRow({
             <KioskCheckbox checked={kiosk} onChange={setKiosk} note={kioskModeNote(kioskMode)} />
           )}
 
+          {publicOn && (
+            <CreatorBoxes
+              creator={creator} trusted={trusted} onCreator={setCreator} onTrusted={setTrusted}
+              mode={creatorsMode} isAdmin={role === 'admin'}
+            />
+          )}
+
           <CrewApproval
             deck={deckCrew}
             isAdmin={role === 'admin'}
@@ -772,6 +838,9 @@ function UserRow({
               <span>Spawns/hour: {limits.spawns_per_hour}{mark('spawns_per_hour')}</span>
               <span>Messages/day: {perDay(limits.messages_per_day)}{mark('messages_per_day')}</span>
               <span>Tokens/day: {perDay(limits.tokens_per_day, fmtTok)}{mark('tokens_per_day')}</span>
+              {publicOn && limits.max_public_agents !== undefined && (
+                <span>Public pages: {user.role === 'admin' ? 'no limit' : limits.max_public_agents}{mark('max_public_agents')}</span>
+              )}
             </div>
           )}
 
@@ -1383,6 +1452,8 @@ export function UsersAdmin({ refreshTick, config, onTotal }: {
           currentUserId={currentUserId}
           kioskMode={config.kiosk_mode}
           deckCrew={deckCrew}
+          creatorsMode={config.creators_mode}
+          publicOn={config.public_agents_on === true}
         />
       ))}
 

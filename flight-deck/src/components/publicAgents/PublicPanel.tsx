@@ -89,6 +89,15 @@ function GoPublic({ st, busy, onPublish }: {
 }) {
   const [slug, setSlug] = useState(st.suggested_slug)
   const problem = slugProblem(slug)
+  // Creators mode (creators.py): whether this owner may publish, and their
+  // plan's public pages at once (cap null: no limit).
+  const pubs = st.publishing
+  const refused = pubs && !pubs.may ? 'You can’t make agents public on this deck. An admin can make you a creator.' : ''
+  const full = pubs && pubs.cap !== null && pubs.live >= pubs.cap
+    ? (pubs.cap === 0 ? 'Your plan doesn’t include public pages.'
+      : `Your plan allows ${pubs.cap} public ${pubs.cap === 1 ? 'page' : 'pages'} at once, and ${pubs.live === 1 ? 'one is' : `${pubs.live} are`} live. Take one down first.`)
+    : ''
+  const blocked = refused || full
   const people = st.team.members
   const shared = st.team.everyone || people > 0
   const whom = st.team.everyone ? 'everyone on this deck' : `${people} ${people === 1 ? 'person' : 'people'} on this deck`
@@ -126,12 +135,21 @@ function GoPublic({ st, busy, onPublish }: {
           {slug && problem ? problem : 'You can change it later.'}
         </p>
       </div>
+      {blocked ? (
+        <p role="alert" className="mt-5 rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm leading-relaxed text-amber-700 dark:text-amber-300">
+          {blocked}
+        </p>
+      ) : pubs && pubs.cap !== null && (
+        <p className="mt-3 text-[11px] text-zinc-500" data-testid="page-cap">
+          Public pages: {pubs.live} of {pubs.cap} on your plan.
+        </p>
+      )}
       {shared ? (
         <div className="mt-5 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
           <p className="text-sm leading-relaxed text-amber-700 dark:text-amber-300">
             It’s shared with {whom}. An agent is either shared with your team or public, not both — making it public takes it back from them first.
           </p>
-          <Button className="mt-3 w-full" variant="primary" icon={Globe} busy={busy} disabled={!!problem}
+          <Button className="mt-3 w-full" variant="primary" icon={Globe} busy={busy} disabled={!!problem || !!blocked}
             onClick={() => {
               if (window.confirm(`Stop sharing ${st.name} with ${whom} and make it public? They lose it now and are told.`)) onPublish(slug, true)
             }}>
@@ -139,7 +157,7 @@ function GoPublic({ st, busy, onPublish }: {
           </Button>
         </div>
       ) : (
-        <Button className="mt-5 w-full" variant="primary" icon={Globe} busy={busy} disabled={!!problem}
+        <Button className="mt-5 w-full" variant="primary" icon={Globe} busy={busy} disabled={!!problem || !!blocked}
           onClick={() => onPublish(slug, false)}>
           Make it public
         </Button>
@@ -250,6 +268,7 @@ export function PublicPanel({ agentRef, onClose }: { agentRef: string; onClose?:
       files: st.page.files,
       auto: !!st.public?.auto_codes?.on,
       picture: avatar && 'emoji' in avatar ? { emoji: avatar.emoji } : avatarImage ? { image: avatarImage } : null,
+      made_by: st.page.made_by ?? null,
     }
   }, [st, draft, avatar, avatarImage])
 
@@ -266,8 +285,18 @@ export function PublicPanel({ agentRef, onClose }: { agentRef: string; onClose?:
     )
   }
 
-  const banner = error && (
-    <div role="alert" className="mb-4 rounded-xl border border-red-500/30 bg-red-500/5 px-4 py-2.5 text-sm text-red-700 dark:text-red-300">{error}</div>
+  // The deck paused the page (creators.py: its owner is no longer a creator):
+  // the owner's own switch can't open it again.
+  const held = !!st.public?.held
+  const banner = (error || held) && (
+    <>
+      {held && (
+        <div role="status" data-testid="held" className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-2.5 text-sm text-amber-700 dark:text-amber-300">
+          {st.public?.held_text || 'The deck paused this page.'}
+        </div>
+      )}
+      {error && <div role="alert" className="mb-4 rounded-xl border border-red-500/30 bg-red-500/5 px-4 py-2.5 text-sm text-red-700 dark:text-red-300">{error}</div>}
+    </>
   )
 
   if (!st.public) {
@@ -303,7 +332,7 @@ export function PublicPanel({ agentRef, onClose }: { agentRef: string; onClose?:
     </span>
   )
   const openSwitch = (
-    <Switch on={!pub.paused} busy={busy === 'pause'} label="Open to visitors"
+    <Switch on={!pub.paused && !held} busy={busy === 'pause' || held} label="Open to visitors"
       onChange={(on) => void apply({ paused: !on }, 'pause')} />
   )
   const go = open
@@ -341,8 +370,8 @@ export function PublicPanel({ agentRef, onClose }: { agentRef: string; onClose?:
           </div>
           <label className="mt-3 flex items-center justify-between gap-2.5 rounded-xl border border-zinc-800 bg-zinc-900/60 py-1.5 pl-3 pr-2">
             <span className="text-xs">
-              <span className="block font-medium text-zinc-200">{pub.paused ? 'Paused' : 'Open to visitors'}</span>
-              <span className="block text-[11px] text-zinc-500">{pub.paused ? 'Nobody can chat' : pub.auto_codes.on ? 'Anyone with the link' : 'With a code'}</span>
+              <span className="block font-medium text-zinc-200">{held ? 'Paused by the deck' : pub.paused ? 'Paused' : 'Open to visitors'}</span>
+              <span className="block text-[11px] text-zinc-500">{pub.paused || held ? 'Nobody can chat' : pub.auto_codes.on ? 'Anyone with the link' : 'With a code'}</span>
             </span>
             {openSwitch}
           </label>

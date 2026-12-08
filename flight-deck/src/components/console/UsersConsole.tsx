@@ -6,7 +6,7 @@ import { UsersAdmin } from '../admin/UsersAdmin'
 import { InvitesAdmin } from '../admin/InvitesAdmin'
 import { WaitlistAdmin } from '../admin/WaitlistAdmin'
 import {
-  CONFIG_DEFAULTS, fetchConfig, kioskModeNote, type SystemConfig, type UsersTab,
+  CONFIG_DEFAULTS, approveAsCreator, creatorsOffered, fetchConfig, kioskModeNote, type SystemConfig, type UsersTab,
 } from '../admin/deckConfig'
 import { Page, PageHeader, Button, Segmented } from './parts'
 
@@ -78,6 +78,8 @@ export function UsersConsole({ onWaitlistCount }: { onWaitlistCount: (n: number)
       <div hidden={tab !== 'waitlist'}>
         <WaitlistAdmin
           refreshTick={refreshTick}
+          creatorOffered={creatorsOffered(config)}
+          creatorDefault={approveAsCreator(config)}
           kioskDefault={config.kiosk_new_users}
           kioskNote={kioskModeNote(config.kiosk_mode)}
           onPendingCount={onPending}

@@ -38,6 +38,8 @@ DEFAULT_PLAN_LIMITS: dict[str, dict] = {
         "spawns_per_hour": 5,
         "messages_per_day": 30,
         "tokens_per_day": 300_000,
+        # Public pages a creator may run at once (creators.py; admins: no limit).
+        "max_public_agents": 1,
     },
     "premium": {
         # Raised from 10 → 20 so a single Agent Forge run can stand up a large
@@ -50,6 +52,8 @@ DEFAULT_PLAN_LIMITS: dict[str, dict] = {
         "spawns_per_hour": 100,
         "messages_per_day": 300,
         "tokens_per_day": 3_000_000,
+        # Public pages a creator may run at once (creators.py; admins: no limit).
+        "max_public_agents": 5,
     },
     "enterprise": {
         "max_agents": 100,
@@ -58,6 +62,8 @@ DEFAULT_PLAN_LIMITS: dict[str, dict] = {
         "spawns_per_hour": 500,
         "messages_per_day": 0,
         "tokens_per_day": 0,
+        # Public pages a creator may run at once (creators.py; admins: no limit).
+        "max_public_agents": 50,
     },
 }
 
@@ -69,7 +75,7 @@ PLAN_ALIASES: dict[str, str] = {"pro": "premium"}
 PLAN_LIMITS: dict[str, dict] = {k: {**v} for k, v in DEFAULT_PLAN_LIMITS.items()}
 
 PLAN_FIELDS = ("max_agents", "max_storage_mb", "requests_per_minute", "spawns_per_hour",
-               "messages_per_day", "tokens_per_day")
+               "messages_per_day", "tokens_per_day", "max_public_agents")
 
 DEFAULT_PLAN = "free"
 

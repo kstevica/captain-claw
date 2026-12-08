@@ -33,6 +33,8 @@ interface SharedAgentState {
   /** Flight Deck offers public agents (an admin's agent with a page of its
    *  own, opened with access codes). False on an older deck or with it off. */
   publicAgents: boolean
+  // I may make agents public: an admin, or one of the deck's creators (creators.py).
+  mayPublish: boolean
   loaded: boolean
   fetch: () => Promise<void>
   /** A member turns their Google on/off for one agent shared with them.
@@ -54,6 +56,7 @@ export const useSharedAgentStore = create<SharedAgentState>((set, get) => ({
   memberWorkspace: false,
   sharedUsage: false,
   publicAgents: false,
+  mayPublish: false,
   loaded: false,
 
   fetch: async () => {
@@ -79,6 +82,7 @@ export const useSharedAgentStore = create<SharedAgentState>((set, get) => ({
         memberWorkspace: enabled && r.member_workspace === true,
         sharedUsage: enabled && r.shared_usage === true,
         publicAgents: enabled && r.public_agents === true,
+        mayPublish: enabled && r.public_agents === true && r.may_publish === true,
         loaded: true,
       })
     } catch {

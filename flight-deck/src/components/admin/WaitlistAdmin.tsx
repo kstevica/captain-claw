@@ -69,7 +69,10 @@ function firstAvailable(mail: MailOptions | null): Via {
   return PROVIDERS.find((p) => mail?.[p].available) ?? 'none'
 }
 
-export function WaitlistAdmin({ refreshTick, onPendingCount, onApproved, note, kioskDefault = false, kioskNote = null }: {
+export function WaitlistAdmin({
+  refreshTick, onPendingCount, onApproved, note, kioskDefault = false, kioskNote = null,
+  creatorOffered = false, creatorDefault = false,
+}: {
   refreshTick: number
   onPendingCount: (n: number) => void
   onApproved: () => void
@@ -77,6 +80,10 @@ export function WaitlistAdmin({ refreshTick, onPendingCount, onApproved, note, k
   // The deck's "New users start in kiosk mode": what the box below starts at.
   kioskDefault?: boolean
   kioskNote?: string | null
+  // Creators mode is on (creators.py): approving can make them a creator, and
+  // the box starts at the deck's default (approveAsCreator).
+  creatorOffered?: boolean
+  creatorDefault?: boolean
 }) {
   const [filter, setFilter] = useState<StatusFilter>('pending')
   const [entries, setEntries] = useState<WaitlistEntry[] | null>(null)
@@ -91,6 +98,8 @@ export function WaitlistAdmin({ refreshTick, onPendingCount, onApproved, note, k
   const [via, setVia] = useState<Via>('none')
   const [kiosk, setKiosk] = useState(kioskDefault)
   useEffect(() => { setKiosk(kioskDefault) }, [kioskDefault])
+  const [creator, setCreator] = useState(creatorDefault)
+  useEffect(() => { setCreator(creatorDefault) }, [creatorDefault])
   const [result, setResult] = useState<ApproveResult | null>(null)
 
   const load = useCallback(async () => {
@@ -129,7 +138,7 @@ export function WaitlistAdmin({ refreshTick, onPendingCount, onApproved, note, k
     setResult(null)
     act(e, async () => {
       const r = await call<ApproveResult>(`/fd/admin/waitlist/${e.id}/approve`, {
-        method: 'POST', body: JSON.stringify({ send_via: via, kiosk }),
+        method: 'POST', body: JSON.stringify({ send_via: via, kiosk, ...(creatorOffered ? { creator } : {}) }),
       })
       setResult(r)
     }, onApproved)
@@ -228,6 +237,12 @@ export function WaitlistAdmin({ refreshTick, onPendingCount, onApproved, note, k
           Approve them into kiosk mode <span className="text-zinc-500">— simple chat only</span>
         </label>
         {kioskNote && <p className="text-[11px] text-zinc-500">{kioskNote}</p>}
+        {creatorOffered && (
+          <label className="flex items-center gap-2 text-xs text-zinc-400">
+            <input type="checkbox" checked={creator} onChange={(ev) => setCreator(ev.target.checked)} className="accent-violet-500" />
+            Make them a creator <span className="text-zinc-500">— they can make public agents</span>
+          </label>
+        )}
         {mail && !canEmail && (
           <p className="text-[11px] text-zinc-500">
             To email approvals, connect your Google or Microsoft account with permission to send mail

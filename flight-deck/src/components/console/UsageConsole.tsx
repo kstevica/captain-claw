@@ -3,6 +3,7 @@ import {
   BarChart3, MessageSquare, Cpu, Users, DollarSign, Save, RefreshCw, Activity, SlidersHorizontal,
 } from 'lucide-react'
 import { fetchPlans, type PlanLimits } from '../admin/deckConfig'
+import { useSharedAgentStore } from '../../stores/sharedAgentStore'
 import {
   fetchUsageToday, fetchAllUsers, fetchCosts, fetchUsageLogs, updatePlan,
   type UsageToday, type AdminUser, type CostRollup, type UsageLog,
@@ -24,6 +25,8 @@ const LIMITS: { key: keyof PlanLimits; label: string; hint: string }[] = [
   { key: 'tokens_per_day', label: 'AI tokens a day', hint: '0 = unlimited' },
   { key: 'max_agents', label: 'Agents', hint: 'most at once' },
   { key: 'spawns_per_hour', label: 'New agents an hour', hint: '' },
+  // Creators (creators.py): shown only on a deck with public agents.
+  { key: 'max_public_agents', label: 'Public pages', hint: 'a creator runs at once · 0 = none' },
 ]
 
 type Range = '7d' | '30d' | 'all'
@@ -210,6 +213,8 @@ function PlansCard({ plans, onSaved }: { plans: Record<string, PlanLimits>; onSa
   const [error, setError] = useState('')
   useEffect(() => { setDraft(plans) }, [plans])
 
+  const publicOn = useSharedAgentStore((s) => s.publicAgents)
+  const rows = LIMITS.filter((l) => l.key !== 'max_public_agents' || publicOn)
   const changed = useCallback((p: string) => LIMITS.some((l) => draft[p]?.[l.key] !== plans[p]?.[l.key]), [draft, plans])
   const dirty = names.some(changed)
 
@@ -248,7 +253,7 @@ function PlansCard({ plans, onSaved }: { plans: Record<string, PlanLimits>; onSa
               </tr>
             </thead>
             <tbody>
-              {LIMITS.map((l) => (
+              {rows.map((l) => (
                 <tr key={l.key} className="border-t border-zinc-800/70">
                   <td className="px-5 py-2">
                     <div className="text-zinc-200">{l.label}</div>
