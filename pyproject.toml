@@ -179,6 +179,9 @@ testpaths = ["tests"]
 # Drop a passing test's tmp_path right away: runs that end in os._exit keep their
 # lock, so pytest's own cleanup leaves them on disk for days.
 tmp_path_retention_policy = "failed"
+# A test still running after 5 minutes prints every thread's stack (the run
+# goes on): a hang names its own line.
+faulthandler_timeout = 300
 
 [tool.ruff]
 line-length = 100

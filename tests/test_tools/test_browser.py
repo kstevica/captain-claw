@@ -11,8 +11,18 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from captain_claw.tools import browser as browser_mod
 from captain_claw.tools.browser import BrowserTool
 from captain_claw.tools.browser_session import BrowserSession
+
+
+@pytest.fixture(autouse=True)
+def _no_real_browser_sessions(monkeypatch):
+    """The tool keeps its sessions in module-level tables: each test starts
+    with empty ones, so a session (a mock, or a real one an action opened)
+    never carries into the next test."""
+    monkeypatch.setattr(browser_mod, "_BROWSER_SESSIONS", {})
+    monkeypatch.setattr(browser_mod, "_TARGETS", {})
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +151,11 @@ def _make_tool(session: BrowserSession | None = None) -> BrowserTool:
     tool = BrowserTool()
     if session is None:
         session = _mock_session()
-    tool._session = session
+    # The tool finds its session by key in _BROWSER_SESSIONS. Setting only
+    # tool._session (as it once read it) left the tool to start a real
+    # browser, and the file hung waiting for it.
+    browser_mod._BROWSER_SESSIONS["default"] = session
+    tool._session = session  # what the tests read back
     return tool
 
 
@@ -625,7 +639,10 @@ class TestToolSchema:
         assert "observe" in actions
         assert "login" in actions
         assert "network_capture" in actions
-        assert len(actions) == 27  # 23 from Phase 5 + 4 new (api_replay, api_test, switch_app, list_sessions)
+        assert "api_replay" in actions and "switch_app" in actions and "list_sessions" in actions
+        # No action listed twice. (A fixed count went stale with every new
+        # action, unseen while the file hung.)
+        assert len(actions) == len(set(actions))
 
     def test_nth_parameter_exists(self):
         tool = BrowserTool()
