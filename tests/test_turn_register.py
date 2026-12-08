@@ -15,7 +15,7 @@ from captain_claw import tool_audit, turn_register
 from captain_claw.agent import Agent
 from captain_claw.agent_orchestration_mixin import AgentOrchestrationMixin
 from captain_claw.llm import LLMProvider, LLMResponse, ToolCall
-from captain_claw.session import Session
+from captain_claw.session import Session, SessionManager
 from captain_claw.tools.registry import Tool, ToolRegistry, ToolResult
 
 OPEN_KEYS = {"seq", "phase", "turn_id", "at", "session_id", "session_name", "origin", "origin_detail",
@@ -71,9 +71,18 @@ def reg(tmp_path, monkeypatch):
         monkeypatch.setattr(module, "_SPOOL", None)
         monkeypatch.setattr(module, "_SPOOL_FAILED", False)
         monkeypatch.setattr(module, "_ensure_shipper", lambda: None)
+    # The agent's own session store: the process-wide one belongs to
+    # whichever earlier test built an agent first (its HOME, maybe closed).
+    sessions = SessionManager(tmp_path / "sessions.db")
+    monkeypatch.setattr("captain_claw.session._manager", sessions)
     yield turn_register
     _close(tool_audit)
     _close(turn_register)
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(sessions.close())
+    finally:
+        loop.close()
 
 
 def _turns(t=turn_register) -> list[dict]:
