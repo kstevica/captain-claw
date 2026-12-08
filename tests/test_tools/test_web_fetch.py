@@ -40,7 +40,7 @@ async def test_web_fetch_defaults_to_readable_text_extraction():
     tool = WebFetchTool()
     tool.client = _FakeClient(_FakeResponse(html))
 
-    result = await tool.execute(url="https://example.com")
+    result = await tool.execute(url="https://example.com", deep_fetch=False)
 
     assert result.success is True
     assert "[Mode: text]" in result.content
@@ -64,7 +64,7 @@ async def test_web_fetch_text_mode_preserves_links():
     tool = WebFetchTool()
     tool.client = _FakeClient(_FakeResponse(html))
 
-    result = await tool.execute(url="https://example.com/start")
+    result = await tool.execute(url="https://example.com/start", deep_fetch=False)
 
     assert result.success is True
     assert "the guide (https://example.com/guide)" in result.content
@@ -78,7 +78,7 @@ async def test_web_fetch_ignores_legacy_extract_mode():
     tool = WebFetchTool()
     tool.client = _FakeClient(_FakeResponse(html))
 
-    result = await tool.execute(url="https://example.com", extract_mode="html")
+    result = await tool.execute(url="https://example.com", extract_mode="html", deep_fetch=False)
 
     assert result.success is True
     assert "[Mode: text]" in result.content
@@ -98,7 +98,7 @@ async def test_web_fetch_uses_configurable_default_max_chars():
         tool = WebFetchTool()
         tool.client = _FakeClient(_FakeResponse(html))
 
-        result = await tool.execute(url="https://example.com")
+        result = await tool.execute(url="https://example.com", deep_fetch=False)
 
         assert result.success is True
         assert "... [truncated]" in result.content
