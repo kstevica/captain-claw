@@ -53,7 +53,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from captain_claw.flight_deck import agent_idle, agent_lessons
+from captain_claw.flight_deck import agent_idle, agent_lessons, usage_quota
 from captain_claw.flight_deck import agent_knowledge as ak
 from captain_claw.flight_deck import agent_preset as ap
 from captain_claw.flight_deck import agent_preset_docs as pdocs
@@ -1143,8 +1143,8 @@ async def start(slug: str, body: StartBody, user: dict = Depends(get_managed_use
     owner_id, entry, workspace = _place(slug, user)
     if slug in _RUNNING:
         raise HTTPException(409, "An exam is already under way for this agent.")
-    if await ap._quota_spent(owner_id):
-        raise HTTPException(429, "Today's allowance is used up. Try the exam again tomorrow.")
+    if await ap._training_spent(owner_id):
+        raise HTTPException(429, "Today's training allowance is used up. Try the exam again tomorrow.")
     reader = await _reader(owner_id, slug, entry)
     size = body.size if body.size in SIZES else DEFAULT_SIZE
     picked: list[str] = []
@@ -1172,7 +1172,7 @@ async def start(slug: str, body: StartBody, user: dict = Depends(get_managed_use
                          for q in earlier.questions]
     _RUNNING[slug] = job
     save(job)
-    job.task = asyncio.get_running_loop().create_task(run_exam(job, reader, workspace))
+    job.task = asyncio.get_running_loop().create_task(usage_quota.as_training(slug, run_exam(job, reader, workspace)))
     return job.view()
 
 
@@ -1204,6 +1204,8 @@ async def resume(slug: str, exam_id: str, user: dict = Depends(get_managed_user)
     job = _exam(slug, exam_id)
     if job.state == "done" or not job.questions:
         raise HTTPException(409, "There's nothing left to do in that exam. Run it again instead.")
+    if await ap._training_spent(owner_id):
+        raise HTTPException(429, "Today's training allowance is used up. Go on with the exam tomorrow.")
     reader = await _reader(owner_id, slug, entry)
     if job.state == "ready":
         # Passed on with its archetype (agent_package): asked for the first time now, by its own model.
@@ -1212,7 +1214,7 @@ async def resume(slug: str, exam_id: str, user: dict = Depends(get_managed_user)
     job.owner = ap.owner_key(owner_id)
     _RUNNING[slug] = job
     save(job)
-    job.task = asyncio.get_running_loop().create_task(run_exam(job, reader, workspace))
+    job.task = asyncio.get_running_loop().create_task(usage_quota.as_training(slug, run_exam(job, reader, workspace)))
     return job.view()
 
 

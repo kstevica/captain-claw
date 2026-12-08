@@ -252,13 +252,18 @@ async def test_an_exam_question_keeps_nothing_and_its_session_goes(monkeypatch):
         monkeypatch.setattr(target, _record)
     monkeypatch.setattr(get_config().ui, "next_steps", False)
 
+    from captain_claw import fd_usage_report
+
     class ExamAgent(TaskAgent):
         seen_content = ""
         active = False
+        training = False
 
         async def complete(self, content):
             self.seen_content = content
             self.active = exam_turn.active(self)
+            # Its tokens are reported as training (the owner's training allowance).
+            self.training = fd_usage_report._TRAINING.get()
             exam_turn.note_call(self, "knowledge", {"action": "search", "query": "refund", "_agent": self},
                                 True, "[1] Handbook › Refunds\n" + "x" * 9000)
             self.last_usage = {"prompt_tokens": 900, "completion_tokens": 100, "total_tokens": 1000}
@@ -281,6 +286,7 @@ async def test_an_exam_question_keeps_nothing_and_its_session_goes(monkeypatch):
 
     assert agent.seen_content == "What is our refund window?"    # as a user would ask it: no automated-turn line
     assert agent.active and not exam_turn.active(agent)           # an exam turn while it ran, not after
+    assert agent.training and not fd_usage_report._TRAINING.get()  # training while it ran, not after
     assert agent.seen_session == "new-1" and agent.session.id == "lane-AUTO"
     assert sm.deleted == ["new-1"] and "new-1" not in sm.saved and "new-1" not in sm.rows
     (reply,) = [f for f in caller.frames() if f.get("role") == "assistant"]

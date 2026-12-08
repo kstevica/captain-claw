@@ -38,14 +38,30 @@ pages on the deck's keys for the rest of the day once their visitors together
 spent that many tokens; admins are told on their Line. Over the pot or the
 breaker the visitor is told the agent reached its limit or is busy, and the
 owner (once a day) or the admins (once a day) are told why.
+
+**Teaching an agent** — its exams and practice, reading the documents it
+works from, drafting lessons — spends from the person's **training
+allowance** (``training_usage``: the plan's ``training_tokens_per_day``), not
+their own day's tokens: a creator teaching their public agent isn't locked
+out of their chat, and a long exam doesn't stop their scheduled tasks. The
+work Flight Deck does runs inside :func:`training` (or :func:`as_training`
+for a job), so :func:`record_tokens` counts it there; the agent's own exam
+turns are reported with ``training`` (``fd_usage_report``), which counts only
+while Flight Deck has that agent's training going (:func:`agent_training`).
+Over it, training waits for tomorrow (:func:`training_blocked`); admins and
+an owner on their own keys aren't held to it.
 """
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import os
+import time
+from collections.abc import Awaitable, Iterator
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -177,12 +193,14 @@ async def _tokens_used(db, uid: str, day: str, used: dict, meta: dict) -> int:
     agent's member turns to its owner, so an owner may count them too.
 
     A public agent's visitors' tokens are in the ledger too (it can't tell
-    whose turn a call was), but they're the visitor pot's: they come off.
-    After a free reset that can take off what spend_base already did, which
-    only lowers the floor; the reports still count in full."""
+    whose turn a call was), but they're the visitor pot's: they come off, and
+    so do the training allowance's (an agent's exam turns). After a free reset
+    that can take off what spend_base already did, which only lowers the
+    floor; the reports still count in full."""
     try:
         ledger = await db.get_spend_tokens(uid, day) - int(meta.get("spend_base") or 0)
         ledger -= int((await db.get_visitor_usage(uid, day))["tokens"])
+        ledger -= int((await db.get_training_usage(uid, day))["tokens"])
     except Exception as exc:
         log.debug("Spend ledger not read for the meter", error=type(exc).__name__)
         ledger = 0
@@ -673,11 +691,19 @@ async def automation_blocked(owner_id: str) -> dict | None:
     return {**st, "blocked": "tokens"}
 
 
-async def record_tokens(db, user_id: str, tokens: int, *, byok: bool = False) -> None:
+async def record_tokens(db, user_id: str, tokens: int, *, byok: bool = False,
+                        training: bool | None = None) -> None:
     """Count *tokens* for *user_id* today — apart, when they were spent on the
-    user's own key (``byok``): those never count against the plan."""
+    user's own key (``byok``): those never count against the plan. On the
+    training allowance when ``training`` — by default, when called inside
+    :func:`training`."""
     tokens = max(0, min(int(tokens or 0), _MAX_TOKENS_PER_REPORT))
     if not user_id or not tokens:
+        return
+    if training is None:
+        training = in_training()
+    if training:
+        await db.add_training_usage(str(user_id), today(), **{"byok_tokens" if byok else "tokens": tokens})
         return
     if byok:
         await db.add_daily_usage(str(user_id), today(), byok_tokens=tokens)
@@ -703,15 +729,118 @@ async def record_visitor_tokens(db, owner_id: str, tokens: int, *, byok: bool = 
         log.debug("Deck breaker not checked", error=type(exc).__name__)
 
 
+# ── Training allowance ───────────────────────────────────────────────
+
+# Inside training work: the agent's slug ("" when it isn't known).
+_TRAINING: contextvars.ContextVar[str | None] = contextvars.ContextVar("fd_training", default=None)
+_TRAINING_RUNS: dict[str, int] = {}       # agent slug → training jobs going now
+_TRAINING_UNTIL: dict[str, float] = {}    # agent slug → monotonic time its last one ended
+# An agent's exam turn may report its tokens a moment after Flight Deck's job
+# ended (a stopped exam, a slow report): they still count as training.
+TRAINING_GRACE_S = 120.0
+
+T = TypeVar("T")
+
+
+def in_training() -> bool:
+    """Is the work running now teaching an agent (:func:`training`)?"""
+    return _TRAINING.get() is not None
+
+
+@contextlib.contextmanager
+def training(slug: str = "") -> Iterator[None]:
+    """Run the block as training *slug*'s agent: the model calls Flight Deck
+    makes in it count on the training allowance (:func:`record_tokens`), and
+    the agent's own reports marked ``training`` count there while it lasts."""
+    slug = str(slug or "")
+    token = _TRAINING.set(slug)
+    if slug:
+        _TRAINING_RUNS[slug] = _TRAINING_RUNS.get(slug, 0) + 1
+    try:
+        yield
+    finally:
+        _TRAINING.reset(token)
+        if slug:
+            left = _TRAINING_RUNS.get(slug, 1) - 1
+            if left > 0:
+                _TRAINING_RUNS[slug] = left
+            else:
+                _TRAINING_RUNS.pop(slug, None)
+            _TRAINING_UNTIL[slug] = time.monotonic()
+
+
+async def as_training(slug: str, work: Awaitable[T]) -> T:
+    """Await *work* (a job's coroutine, for ``create_task``) inside :func:`training`."""
+    with training(slug):
+        return await work
+
+
+def agent_training(slug: str) -> bool:
+    """Is Flight Deck training *slug*'s agent now, or did it a moment ago?"""
+    slug = str(slug or "")
+    if not slug:
+        return False
+    if _TRAINING_RUNS.get(slug):
+        return True
+    ended = _TRAINING_UNTIL.get(slug)
+    return ended is not None and time.monotonic() - ended <= TRAINING_GRACE_S
+
+
+async def training_status(db, user_or_id: dict | str) -> dict:
+    """The person's training allowance today: used / limit (0 = unlimited),
+    and whether it's spent (``blocked``). ``exempt``: an admin or a deck
+    without sign-in; ``byok``: their agents run on their own keys — neither
+    is held to it."""
+    from captain_claw.flight_deck import byok
+
+    user = await _user(db, user_or_id)
+    uid = str(user["id"]) if user else str(user_or_id or "")
+    limits = get_user_limits(user) if user else {}
+    day = today()
+    used = await db.get_training_usage(uid, day)
+    try:
+        limit = max(0, int(limits.get("training_tokens_per_day") or 0))
+    except (TypeError, ValueError):
+        limit = 0
+    is_exempt = exempt(user)
+    own_keys = not is_exempt and await byok.allowed(db) and await byok.active(db, uid)
+    blocked = not (is_exempt or own_keys) and bool(limit) and used["tokens"] >= limit
+    return {
+        "day": day,
+        "resets_at": resets_at().isoformat(),
+        "exempt": is_exempt,
+        "byok": bool(own_keys),
+        "tokens": _allowance(used["tokens"], limit),
+        "byok_tokens": used["byok_tokens"],
+        "blocked": blocked,
+    }
+
+
+TRAINING_SPENT_TEXT = "Today's training allowance is used up"
+
+
+async def training_blocked(owner_id: str) -> dict | None:
+    """The training status when *owner_id*'s training allowance is spent —
+    training waits for tomorrow — else None. Never raises."""
+    try:
+        st = await training_status(get_db(), owner_id)
+    except Exception:
+        return None
+    return st if st["blocked"] else None
+
+
 # ── Routes ───────────────────────────────────────────────────────────
 
 
 @router.get("/quota")
 async def my_quota(user: dict = Depends(get_current_user)) -> dict:
-    """The caller's allowances today."""
+    """The caller's allowances today, their training allowance too."""
     db = get_db()
     row = (await db.get_user_by_id(str(user["id"]))) or user
-    return await status(db, row)
+    st = await status(db, row)
+    if not is_public_guest(row):
+        st["training"] = await training_status(db, row)
+    return st
 
 
 @router.post("/quota/reset")
@@ -738,6 +867,9 @@ async def use_reset(user: dict = Depends(get_current_user)) -> dict:
 
 class AgentUsage(BaseModel):
     tokens: int = Field(ge=0)
+    # Spent on an exam or practice turn (fd_usage_report): the training
+    # allowance's, if Flight Deck is training that agent (agent_training).
+    training: bool = False
 
 
 async def _reporting_user(request: Request) -> str:
@@ -754,21 +886,46 @@ async def _reporting_user(request: Request) -> str:
     return _agent_owner(request)
 
 
+def _reporting_agent(request: Request) -> str:
+    """The reporting agent's slug, by FD's records of it (its ``web_auth``),
+    never by its claim; "" when unknown."""
+    token = request.headers.get("X-Agent-Auth", "")
+    if not token:
+        return ""
+    try:
+        from captain_claw.flight_deck.server import _find_agent_by_auth
+
+        matched, _owner, slug = _find_agent_by_auth(token)
+        return str(slug or "") if matched else ""
+    except Exception:
+        return ""
+
+
 def _reporting_agent_on_own_keys(request: Request) -> bool:
     """Does the reporting agent run on its owner's own keys? By FD's records
     of the agent (its ``web_auth``), never by its claim."""
-    token = request.headers.get("X-Agent-Auth", "")
-    if not token:
+    slug = _reporting_agent(request)
+    if not slug:
         return False
     try:
-        from captain_claw.flight_deck.server import _find_agent_by_auth, _load_process_registry
+        from captain_claw.flight_deck.server import _load_process_registry
 
-        matched, _owner, slug = _find_agent_by_auth(token)
-        if not (matched and slug):
-            return False
         return (_load_process_registry().get(slug) or {}).get("key_source") == "byok"
     except Exception:
         return False
+
+
+async def _reported_training(request: Request, body: AgentUsage, uid: str, guest: dict | None) -> bool:
+    """Does a report marked ``training`` go on the training allowance? Only
+    the owner's own turn (no member's grant, no visitor) of an agent Flight
+    Deck is training now (:func:`agent_training`)."""
+    if not body.training or not uid or is_public_guest(guest):
+        return False
+    from captain_claw.flight_deck import speaker_grants
+
+    if await speaker_grants.acting_member(request) is not None:
+        return False
+    return agent_training(_reporting_agent(request))
 
 
 @router.post("/quota/agent/usage")
@@ -777,10 +934,11 @@ async def agent_usage(body: AgentUsage, request: Request) -> dict:
     uid = await _reporting_user(request)
     db = get_db()
     on_own_keys = _reporting_agent_on_own_keys(request)
-    await record_tokens(db, uid, body.tokens, byok=on_own_keys)
+    guest = await db.get_user_by_id(uid) if uid else None
+    await record_tokens(db, uid, body.tokens, byok=on_own_keys,
+                        training=await _reported_training(request, body, uid, guest))
     # A public agent's guest turn: the owner pays, from their visitor pot,
     # not their own allowance.
-    guest = await db.get_user_by_id(uid) if uid else None
     if is_public_guest(guest):
         from captain_claw.flight_deck import public_agents
 
@@ -798,16 +956,22 @@ async def usage_today(_admin: dict = Depends(require_admin)) -> dict:
     day = today()
     usage = await db.list_daily_usage(day)
     visitors = await db.list_visitor_usage(day)
+    trained = await db.list_training_usage(day)
     for uid, tokens in (await db.list_spend_tokens(day)).items():
         row = usage.setdefault(uid, {"messages": 0, "tokens": 0, "byok_tokens": 0, "spend_base": 0})
-        # The ledger has their visitors' tokens too: those are the pot's (_tokens_used).
-        own = tokens - row.get("spend_base", 0) - (visitors.get(uid) or {}).get("tokens", 0)
+        # The ledger has their visitors' and training tokens too: those are the
+        # pot's and the training allowance's (_tokens_used).
+        own = (tokens - row.get("spend_base", 0) - (visitors.get(uid) or {}).get("tokens", 0)
+               - (trained.get(uid) or {}).get("tokens", 0))
         row["tokens"] = max(row["tokens"], own)
     for row in usage.values():
         row.pop("spend_base", None)  # bookkeeping, not usage
     # What each owner's public agents' visitors spent: their visitor pot.
     for uid, pot in visitors.items():
         usage.setdefault(uid, {"messages": 0, "tokens": 0, "byok_tokens": 0})["visitors"] = pot
+    # What teaching their agents spent: their training allowance.
+    for uid, spent_training in trained.items():
+        usage.setdefault(uid, {"messages": 0, "tokens": 0, "byok_tokens": 0})["training"] = spent_training
     return {"day": day, "resets_at": resets_at().isoformat(),
             "usage": usage,
             "resets": await db.list_usage_resets(),

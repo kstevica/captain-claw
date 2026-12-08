@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field
 
 from captain_claw.flight_deck import agent_exam as ex
 from captain_claw.flight_deck import agent_preset as ap
+from captain_claw.flight_deck import usage_quota
 from captain_claw.flight_deck.auth import get_managed_user
 from captain_claw.logging import get_logger
 
@@ -131,7 +132,8 @@ def _start(slug: str, name: str, t: dict) -> dict:
     attempt = {"id": secrets.token_hex(4), "state": "answering", "started": time.time(), "verdict": ""}
     t["attempts"] = [*(t.get("attempts") or []), attempt][-_ATTEMPTS:]
     key = f"{slug}/{t['id']}/{attempt['id']}"
-    _RUNNING[key] = asyncio.get_running_loop().create_task(_answer(slug, name, t["id"], attempt["id"], t["task"]))
+    _RUNNING[key] = asyncio.get_running_loop().create_task(
+        usage_quota.as_training(slug, _answer(slug, name, t["id"], attempt["id"], t["task"])))
     return attempt
 
 
@@ -145,8 +147,8 @@ def _place(slug: str, user: dict) -> tuple[str, dict, Path]:
 
 
 async def _can_ask(owner_id: str, slug: str) -> None:
-    if await ap._quota_spent(owner_id):
-        raise HTTPException(429, "Today's allowance is used up. Practise again tomorrow.")
+    if await ap._training_spent(owner_id):
+        raise HTTPException(429, "Today's training allowance is used up. Practise again tomorrow.")
     reader, _ = await ap.choose_reader(owner_id, slug)
     if not reader or not reader.get("agent"):
         raise HTTPException(409, "Switch it on first: it answers the task itself.")
@@ -238,8 +240,8 @@ async def suggest(slug: str, body: SuggestBody, user: dict = Depends(get_managed
     """A few tasks to try, written from its documents as an exam's
     situations are (agent_exam), each with the answer its documents give."""
     owner_id, _, workspace = _place(slug, user)
-    if await ap._quota_spent(owner_id):
-        raise HTTPException(429, "Today's allowance is used up. Try again tomorrow.")
+    if await ap._training_spent(owner_id):
+        raise HTTPException(429, "Today's training allowance is used up. Try again tomorrow.")
     reader, why = await ap.choose_reader(owner_id, slug)
     if not reader:
         raise HTTPException(409, why or "No model is set up to write tasks with.")
@@ -253,8 +255,9 @@ async def suggest(slug: str, body: SuggestBody, user: dict = Depends(get_managed
     job = ex.ExamJob(id="suggest", agent=slug, owner_id=owner_id, owner=ap.owner_key(owner_id))
     text_of = {s.file: s.text for s in srcs}
     try:
-        reply = await ap._call(reader, ex._QUESTIONS_PROMPT.read_text(encoding="utf-8"),
-                               ex.writing_prompt(picks, text_of), owner_id, job, ex._MAX_TOKENS)
+        with usage_quota.training(slug):
+            reply = await ap._call(reader, ex._QUESTIONS_PROMPT.read_text(encoding="utf-8"),
+                                   ex.writing_prompt(picks, text_of), owner_id, job, ex._MAX_TOKENS)
     except Exception as exc:
         log.info("agent practice: no suggestions", agent=slug, error=str(exc)[:200])
         raise HTTPException(502, f"{reader.get('model') or 'Its model'} couldn't write tasks just now.") from exc

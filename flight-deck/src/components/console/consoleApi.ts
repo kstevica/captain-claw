@@ -91,6 +91,8 @@ export interface DayUsage {
   tokens: number
   // What their public agents' visitors spent (their visitor pot, usage_quota).
   visitors?: { messages: number; tokens: number; byok_tokens: number }
+  // What teaching their agents spent (their training allowance, usage_quota).
+  training?: { tokens: number; byok_tokens: number }
 }
 
 export interface UsageToday {

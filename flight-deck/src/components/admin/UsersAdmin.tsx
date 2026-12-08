@@ -929,6 +929,11 @@ function UserRow({
               <span>Spawns/hour: {limits.spawns_per_hour}{mark('spawns_per_hour')}</span>
               <span>Messages/day: {perDay(limits.messages_per_day)}{mark('messages_per_day')}</span>
               <span>Tokens/day: {perDay(limits.tokens_per_day, fmtTok)}{mark('tokens_per_day')}</span>
+              {limits.training_tokens_per_day !== undefined && (
+                <span title="Exams, practice, reading documents, drafting lessons — apart from their own tokens">
+                  Training tokens/day: {user.role === 'admin' ? 'no limit' : perDay(limits.training_tokens_per_day, fmtTok)}{mark('training_tokens_per_day')}
+                </span>
+              )}
               {publicOn && limits.max_public_agents !== undefined && (
                 <span>Public pages: {user.role === 'admin' ? 'no limit' : limits.max_public_agents}{mark('max_public_agents')}</span>
               )}

@@ -6,7 +6,7 @@ import {
   Trash2, X,
 } from 'lucide-react'
 import { ShareModal } from '../common/ShareModal'
-import { useAuthStore } from '../../stores/authStore'
+import { selectStudio, useAuthStore } from '../../stores/authStore'
 import { agentExamApi, type ExamOverview } from '../../services/agentExam'
 import { agentKnowledgeApi, type KnowledgeOverview } from '../../services/agentKnowledge'
 import {
@@ -46,6 +46,9 @@ import { PracticePanel } from './PracticePanel'
 // Users → Agents (asUser): what they teach is that agent's base. Members of a
 // shared agent suggest lessons; they wait in the Lessons tab for its owner.
 // "Pass it on" saves the whole onboarding with a new archetype.
+//
+// Studio shows it as an agent's Training view (inline: no dialog around it),
+// and in Studio's words: "training", and a "template" for an archetype.
 
 export type OnboardingTab = 'overview' | 'lessons' | 'practice' | 'materials' | 'exams'
 
@@ -69,6 +72,12 @@ const TAUGHT: Record<string, string> = {
   served: 'taught by its served users',
 }
 
+/** What it's called where it shows: Studio says "training" and "template". */
+function useWords(): { onboarding: string; archetype: string } {
+  const studio = useAuthStore(selectStudio)
+  return studio ? { onboarding: 'training', archetype: 'template' } : { onboarding: 'onboarding', archetype: 'archetype' }
+}
+
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`
 const ago = (epoch: number) => {
@@ -78,10 +87,13 @@ const ago = (epoch: number) => {
   return `${Math.round(s / 86400)} days ago`
 }
 
-export function OnboardingDialog({ agent, initialTab = 'overview', phone = false, asUser, ownerLabel, onClose, onSetup }: {
+export function OnboardingDialog({ agent, initialTab = 'overview', phone = false, inline = false, asUser, ownerLabel, onClose,
+  onSetup }: {
   agent: { slug: string; name: string }
   initialTab?: OnboardingTab
   phone?: boolean
+  /** In a page of its own (Studio's Training view), not a dialog: no header, nothing to close. */
+  inline?: boolean
   /** An admin onboarding a user's agent for them (Users → Agents), and who that is. */
   asUser?: string
   ownerLabel?: string
@@ -99,6 +111,7 @@ export function OnboardingDialog({ agent, initialTab = 'overview', phone = false
   const [practice, setPractice] = useState<PracticeTask[] | null>(null)
   const [loadErr, setLoadErr] = useState('')
   const [tick, setTick] = useState(0)
+  const words = useWords()
 
   // What the overview and the header say — again each time the overview is opened.
   useEffect(() => {
@@ -118,11 +131,85 @@ export function OnboardingDialog({ agent, initialTab = 'overview', phone = false
       plural(lessons.lessons.length, 'lesson'),
       last?.summary?.pct != null ? `last exam ${last.summary.pct}%` : 'no exam yet'].join(' · ')
 
+  const tabBar = (
+    <div role="tablist" aria-label={words.onboarding === 'training' ? 'Training' : 'Onboarding'} className="flex shrink-0 gap-1 overflow-x-auto border-b border-zinc-800 px-3 pt-2 wide:px-4">
+      {TABS.map((t) => {
+        const on = tab === t.id
+        const count = t.id === 'lessons' ? lessons?.lessons.length : t.id === 'materials' ? knowledge?.totals.documents
+          : t.id === 'exams' ? exams?.exams.length : t.id === 'practice' ? practice?.length : undefined
+        return (
+          <button key={t.id} role="tab" aria-selected={on} onClick={() => setTab(t.id)}
+            className={`-mb-px flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-sm transition-colors ${on
+              ? 'border-violet-500 font-medium text-zinc-100' : 'border-transparent text-zinc-500 hover:text-zinc-300'}`}>
+            <t.icon className="h-4 w-4" />{t.label}
+            {count ? <span className="rounded-full bg-zinc-800 px-1.5 text-[10px] tabular-nums text-zinc-400">{count}</span> : null}
+          </button>
+        )
+      })}
+      {inline && <span className="ml-auto hidden min-w-0 self-center truncate pl-3 text-xs text-zinc-500 lg:block">{subtitle}</span>}
+    </div>
+  )
+  const panels = (
+    <div className="min-h-0 flex-1 overflow-hidden">
+      {tab === 'overview' && (
+        <div className="h-full overflow-y-auto">
+          {loadErr ? (
+            <Centered>
+              <AlertTriangle className="h-6 w-6 text-amber-500" />
+              <p className="max-w-sm text-sm text-zinc-400">{loadErr}</p>
+              <button onClick={() => setTick((n) => n + 1)}
+                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800">Try again</button>
+            </Centered>
+          ) : !knowledge || !lessons || !exams ? (
+            <Centered><Loader2 className="h-6 w-6 animate-spin text-zinc-500" /></Centered>
+          ) : (
+            <Overview slug={agent.slug} name={agent.name} knowledge={knowledge} lessons={lessons} exams={exams}
+              practice={practice ?? []} onTab={setTab} onSetup={onSetup} />
+          )}
+        </div>
+      )}
+      {tab === 'lessons' && (
+        <div className="h-full overflow-y-auto">
+          <LessonsPanel slug={agent.slug} name={agent.name} initial={lessons} onChanged={setLessons} />
+        </div>
+      )}
+      {tab === 'practice' && (
+        <div className="h-full overflow-y-auto"><PracticePanel slug={agent.slug} name={agent.name} /></div>
+      )}
+      {tab === 'materials' && (
+        <div className="flex h-full flex-col">
+          <div className="flex shrink-0 items-center gap-3 border-b border-zinc-800 px-4 py-2 wide:px-5">
+            <p className="min-w-0 flex-1 truncate text-xs text-zinc-500">
+              The documents it keeps, whole: it searches them when it answers. Reading one takes rules and facts from it.
+            </p>
+            <button onClick={() => onSetup()}
+              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800">
+              <FilePlus2 className="h-3.5 w-3.5" /> Add documents
+            </button>
+          </div>
+          <div className="min-h-0 flex-1">
+            <KnowledgeBrowser agent={agent} phone={phone} embedded onClose={inline ? () => {} : onClose} onSetup={() => onSetup()} />
+          </div>
+        </div>
+      )}
+      {tab === 'exams' && <AgentExamPanel agent={agent} onReadDocs={onSetup} />}
+    </div>
+  )
+
+  if (inline) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col" data-testid="training-view">
+        {tabBar}
+        {panels}
+      </div>
+    )
+  }
+
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 wide:items-center wide:p-4" onClick={onClose}>
       <div
         role="dialog"
-        aria-label={`${agent.name}'s onboarding`}
+        aria-label={`${agent.name}'s ${words.onboarding}`}
         className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-zinc-900 shadow-2xl wide:h-[min(92vh,60rem)] wide:max-w-6xl wide:rounded-2xl wide:border wide:border-zinc-800"
         onClick={(e) => e.stopPropagation()}
       >
@@ -131,7 +218,7 @@ export function OnboardingDialog({ agent, initialTab = 'overview', phone = false
             <GraduationCap className="h-[18px] w-[18px]" />
           </span>
           <div className="min-w-0 flex-1">
-            <h3 className="truncate text-base font-semibold text-zinc-100">{agent.name}'s onboarding</h3>
+            <h3 className="truncate text-base font-semibold text-zinc-100">{agent.name}'s {words.onboarding}</h3>
             <p className="truncate text-xs text-zinc-500">
               {asUser ? <span className="text-amber-600 dark:text-amber-400">For {ownerLabel || 'its user'} — what you teach is its base · </span> : null}
               {subtitle}
@@ -141,66 +228,8 @@ export function OnboardingDialog({ agent, initialTab = 'overview', phone = false
             <X className="h-5 w-5" />
           </button>
         </div>
-        <div role="tablist" aria-label="Onboarding" className="flex shrink-0 gap-1 overflow-x-auto border-b border-zinc-800 px-3 pt-2 wide:px-4">
-          {TABS.map((t) => {
-            const on = tab === t.id
-            const count = t.id === 'lessons' ? lessons?.lessons.length : t.id === 'materials' ? knowledge?.totals.documents
-              : t.id === 'exams' ? exams?.exams.length : t.id === 'practice' ? practice?.length : undefined
-            return (
-              <button key={t.id} role="tab" aria-selected={on} onClick={() => setTab(t.id)}
-                className={`-mb-px flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-sm transition-colors ${on
-                  ? 'border-violet-500 font-medium text-zinc-100' : 'border-transparent text-zinc-500 hover:text-zinc-300'}`}>
-                <t.icon className="h-4 w-4" />{t.label}
-                {count ? <span className="rounded-full bg-zinc-800 px-1.5 text-[10px] tabular-nums text-zinc-400">{count}</span> : null}
-              </button>
-            )
-          })}
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-hidden">
-          {tab === 'overview' && (
-            <div className="h-full overflow-y-auto">
-              {loadErr ? (
-                <Centered>
-                  <AlertTriangle className="h-6 w-6 text-amber-500" />
-                  <p className="max-w-sm text-sm text-zinc-400">{loadErr}</p>
-                  <button onClick={() => setTick((n) => n + 1)}
-                    className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800">Try again</button>
-                </Centered>
-              ) : !knowledge || !lessons || !exams ? (
-                <Centered><Loader2 className="h-6 w-6 animate-spin text-zinc-500" /></Centered>
-              ) : (
-                <Overview slug={agent.slug} name={agent.name} knowledge={knowledge} lessons={lessons} exams={exams}
-                  practice={practice ?? []} onTab={setTab} onSetup={onSetup} />
-              )}
-            </div>
-          )}
-          {tab === 'lessons' && (
-            <div className="h-full overflow-y-auto">
-              <LessonsPanel slug={agent.slug} name={agent.name} initial={lessons} onChanged={setLessons} />
-            </div>
-          )}
-          {tab === 'practice' && (
-            <div className="h-full overflow-y-auto"><PracticePanel slug={agent.slug} name={agent.name} /></div>
-          )}
-          {tab === 'materials' && (
-            <div className="flex h-full flex-col">
-              <div className="flex shrink-0 items-center gap-3 border-b border-zinc-800 px-4 py-2 wide:px-5">
-                <p className="min-w-0 flex-1 truncate text-xs text-zinc-500">
-                  The documents it keeps, whole: it searches them when it answers. Reading one takes rules and facts from it.
-                </p>
-                <button onClick={() => onSetup()}
-                  className="flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800">
-                  <FilePlus2 className="h-3.5 w-3.5" /> Add documents
-                </button>
-              </div>
-              <div className="min-h-0 flex-1">
-                <KnowledgeBrowser agent={agent} phone={phone} embedded onClose={onClose} onSetup={() => onSetup()} />
-              </div>
-            </div>
-          )}
-          {tab === 'exams' && <AgentExamPanel agent={agent} onReadDocs={onSetup} />}
-        </div>
+        {tabBar}
+        {panels}
       </div>
     </div>,
     document.body,
@@ -238,6 +267,7 @@ function Overview({ slug, name, knowledge, lessons, exams, practice, onTab, onSe
   const ready = exams.exams.find((e) => e.state === 'ready')
   const waiting = lessons.suggestions?.length ?? 0
   const [passing, setPassing] = useState(false)
+  const words = useWords()
 
   const steps: Step[] = []
   if (waiting) {
@@ -246,7 +276,7 @@ function Overview({ slug, name, knowledge, lessons, exams, practice, onTab, onSe
   }
   if (ready && !running) {
     steps.push({ key: 'ready', icon: GraduationCap, action: 'Ask them', go: () => onTab('exams'),
-      text: `${plural(ready.steps, 'exam question')} came with the archetype it was made from: ask them, to see how well it knows what it was given.` })
+      text: `${plural(ready.steps, 'exam question')} came with the ${words.archetype} it was made from: ask them, to see how well it knows what it was given.` })
   }
   if (!docs.length) {
     steps.push({ key: 'docs', icon: FilePlus2, text: `Give ${name} the documents it works from — policies, price lists, procedures.`,
@@ -302,7 +332,7 @@ function Overview({ slug, name, knowledge, lessons, exams, practice, onTab, onSe
             </div>
           ) : ready ? (
             <p className="text-sm text-zinc-300">
-              {plural(ready.steps, 'question')} came with the archetype it was made from, ready to ask.
+              {plural(ready.steps, 'question')} came with the {words.archetype} it was made from, ready to ask.
             </p>
           ) : (
             <p className="text-sm text-zinc-500">No exam yet. One asks it questions from its documents, as your users would.</p>
@@ -364,14 +394,14 @@ function Overview({ slug, name, knowledge, lessons, exams, practice, onTab, onSe
           <div className="min-w-0 flex-1">
             <p className="text-sm font-medium text-zinc-200">Pass it on</p>
             <p className="text-xs text-zinc-500">
-              Save {name}'s onboarding as an archetype: an agent made from it starts with these documents, lessons and skills,
+              Save {name}'s {words.onboarding} as {words.archetype === 'template' ? 'a template' : 'an archetype'}: an agent made from it starts with these documents, lessons and skills,
               and this exam's questions to ask it. Shared with others, it is the base their agents start from — they add to it,
               but can't change it.
             </p>
           </div>
           <button onClick={() => setPassing(true)}
             className="shrink-0 self-start rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 sm:self-auto">
-            Save as an archetype
+            {words.archetype === 'template' ? 'Save as a template' : 'Save as an archetype'}
           </button>
         </div>
       )}
@@ -388,6 +418,8 @@ function PassOnDialog({ slug, name, hasExam, onClose }: { slug: string; name: st
   const [err, setErr] = useState('')
   const [done, setDone] = useState<PassedOn | null>(null)
   const [sharing, setSharing] = useState(false)
+  const words = useWords()
+  const studio = words.archetype === 'template'
   // Sharing is between people, so it needs sign-in. An admin saving it for someone (Users → Agents)
   // made that person's archetype: theirs to share, not the admin's.
   const signIn = useAuthStore((s) => s.authEnabled === true)
@@ -419,8 +451,8 @@ function PassOnDialog({ slug, name, hasExam, onClose }: { slug: string; name: st
             <Gift className="h-4 w-4" />
           </span>
           <div className="min-w-0 flex-1">
-            <h3 className="text-sm font-semibold text-zinc-100">Pass {name}'s onboarding on</h3>
-            <p className="truncate text-xs text-zinc-500">As a new archetype: agents made from it start where {name} is</p>
+            <h3 className="text-sm font-semibold text-zinc-100">Pass {name}'s {words.onboarding} on</h3>
+            <p className="truncate text-xs text-zinc-500">As a new {words.archetype}: agents made from it start where {name} is</p>
           </div>
           <button onClick={onClose} aria-label="Close" className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
             <X className="h-4 w-4" />
@@ -430,12 +462,13 @@ function PassOnDialog({ slug, name, hasExam, onClose }: { slug: string; name: st
           <div className="flex flex-col gap-3">
             <p className="flex items-start gap-1.5 text-sm text-emerald-600 dark:text-emerald-400">
               <Check className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>Saved as the archetype “{done.archetype.role}” —{' '}
+              <span>Saved as the {words.archetype} “{done.archetype.role}” —{' '}
                 {[plural(done.counts.docs, 'document'), plural(done.counts.lessons, 'lesson'), plural(done.counts.skills, 'skill'),
                   done.counts.questions ? plural(done.counts.questions, 'exam question') : ''].filter(Boolean).join(', ')}.</span>
             </p>
             <p className="text-xs text-zinc-500">
-              Pick it when you make a new agent.{canShare ? ' To let others make one too, share it with them.' : ''}
+              {studio ? 'Pick it among the templates when you make a new public agent.' : 'Pick it when you make a new agent.'}
+              {canShare ? ' To let others make one too, share it with them.' : ''}
             </p>
             <div className="flex justify-end gap-2">
               {canShare && (
@@ -478,7 +511,8 @@ function PassOnDialog({ slug, name, hasExam, onClose }: { slug: string; name: st
               <button onClick={onClose} className="rounded-lg px-3 py-1.5 text-xs text-zinc-400 hover:bg-zinc-800">Cancel</button>
               <button onClick={() => void save()} disabled={busy || !role.trim() || !(what.docs || what.lessons || what.skills)}
                 className="flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50">
-                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Gift className="h-3.5 w-3.5" />} Save as an archetype
+                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Gift className="h-3.5 w-3.5" />}
+                {studio ? ' Save as a template' : ' Save as an archetype'}
               </button>
             </div>
           </div>
@@ -519,6 +553,7 @@ function LessonsPanel({ slug, name, initial, onChanged }: {
 }) {
   const [data, setData] = useState<LessonsView | null>(initial)
   const [err, setErr] = useState('')
+  const words = useWords()
   const [filter, setFilter] = useState<Filter>('all')
   const [query, setQuery] = useState('')
   const [adding, setAdding] = useState(false)
@@ -585,7 +620,7 @@ function LessonsPanel({ slug, name, initial, onChanged }: {
         message says and what it means. A change counts from its next message.
         {anyBase && (data.base_locked ? (
           <span className="mt-1.5 block"><Lock className="inline h-3.5 w-3.5 text-zinc-500" /> Those with a lock are its base — taught
-            by an admin, or with the archetype it was made from. They stay as they were set; add lessons of your own on top.</span>
+            by an admin, or with the {words.archetype} it was made from. They stay as they were set; add lessons of your own on top.</span>
         ) : (
           <span className="mt-1.5 block"><ShieldCheck className="inline h-3.5 w-3.5 text-zinc-500" /> <b className="font-medium">Base</b>{' '}
             lessons were taught by an admin: its user adds to them, but can't change them. You can.</span>
@@ -641,7 +676,9 @@ function LessonsPanel({ slug, name, initial, onChanged }: {
 
       {data.lessons.length === 0 ? (
         <p className="rounded-xl border border-zinc-800 p-6 text-center text-sm text-zinc-500">
-          No lessons yet. Way of working reads your instructions and documents into them; you can also add one here.
+          {words.onboarding === 'training'
+            ? 'No lessons yet. Reading its documents makes them; you can also add one here.'
+            : 'No lessons yet. Way of working reads your instructions and documents into them; you can also add one here.'}
         </p>
       ) : shown.length === 0 ? (
         <p className="rounded-xl border border-zinc-800 p-6 text-center text-sm text-zinc-500">Nothing here.</p>

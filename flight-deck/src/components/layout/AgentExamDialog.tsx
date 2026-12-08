@@ -11,6 +11,7 @@ import {
   agentExamApi, type Cause, type Exam, type ExamOverview, type ExamQuestion, type ExamSize, type Lookup, type Score,
   type Verdict,
 } from '../../services/agentExam'
+import { selectStudio, useAuthStore } from '../../stores/authStore'
 
 // ── An agent's onboarding exam ───────────────────────────────────────
 //
@@ -301,6 +302,7 @@ function StartPanel({ overview, size, setSize, focus, setFocus, picked, setPicke
   onOpen: (id: string) => void
   onForget: (id: string) => void
 }) {
+  const studio = useAuthStore(selectStudio)
   const nothing = overview.docs === 0 || overview.sections === 0
   const materials = overview.materials ?? []
   const chosen = picked === null ? materials : materials.filter((m) => picked.includes(m.file))
@@ -326,7 +328,7 @@ function StartPanel({ overview, size, setSize, focus, setFocus, picked, setPicke
         <div className="flex items-start gap-3 rounded-xl border border-zinc-800 p-4">
           <BookOpen className="mt-0.5 h-5 w-5 shrink-0 text-zinc-500" />
           <p className="text-sm text-zinc-400">
-            {overview.name} has no documents to be examined on yet. Give it some in Way of working first.
+            {overview.name} has no documents to be examined on yet. {studio ? 'Add some under Materials first.' : 'Give it some in Way of working first.'}
           </p>
         </div>
       ) : (
@@ -1049,6 +1051,7 @@ function QuestionDetail({ q, where, onTeach, onRead }: {
 }) {
   const [teaching, setTeaching] = useState(false)
   const [teachErr, setTeachErr] = useState('')
+  const studio = useAuthStore(selectStudio)
   const missing = new Set(q.missing ?? [])
   const teach = async () => {
     setTeaching(true)
@@ -1132,7 +1135,7 @@ function QuestionDetail({ q, where, onTeach, onRead }: {
                 )}
                 {onRead && (
                   <button onClick={onRead}
-                    title="Read this document's unread parts for rules and facts, in Way of working"
+                    title={`Read this document's unread parts for rules and facts${studio ? '' : ', in Way of working'}`}
                     className="flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800">
                     <BookOpen className="h-3.5 w-3.5" /> Read this part
                   </button>

@@ -33,6 +33,21 @@ export interface StudioAgent {
   public: StudioPage | null
 }
 
+/** Their training allowance today (usage_quota.training_status): what teaching their agents —
+ *  exams, practice, reading their documents, drafting lessons — may spend, apart from their own day's. */
+export interface TrainingAllowance {
+  day: string
+  resets_at: string
+  /** No limit: an admin, or a deck without sign-in. */
+  exempt: boolean
+  /** On their own keys: no limit either. */
+  byok: boolean
+  /** limit 0 = unlimited. */
+  tokens: { used: number; limit: number; remaining: number | null }
+  byok_tokens: number
+  blocked: boolean
+}
+
 /** A model a new agent may run on (the creator's tier set). */
 export interface StudioTier { id: string; label: string; use: string; model: string }
 
@@ -49,6 +64,8 @@ export interface Studio {
     spend_today: { usd: number; unpriced_tokens: number }
     /** Their visitors' part, today and this week, all their pages (C8). */
     visitors_cost?: VisitorsCost
+    /** What teaching their agents may still spend today (an older deck: none). */
+    training?: TrainingAllowance
   }
   /** Whose keys pay for their agents: own (their Library set), team, byok, none. */
   keys: string

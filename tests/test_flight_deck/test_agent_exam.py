@@ -138,7 +138,7 @@ async def test_the_pick_is_kept_with_the_exam_and_asked_again(monkeypatch):
         return None
 
     monkeypatch.setattr(ex, "_place", lambda slug, user: ("u1", {"name": "Helpdesk"}, Path("/nowhere")))
-    monkeypatch.setattr(ex.ap, "_quota_spent", no)
+    monkeypatch.setattr(ex.ap, "_training_spent", no)
     monkeypatch.setattr(ex, "_reader", reader)
     monkeypatch.setattr(ex.ak, "_docs", docs)
     saved: list[ex.ExamJob] = []

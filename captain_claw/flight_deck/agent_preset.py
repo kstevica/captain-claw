@@ -47,8 +47,9 @@ a day, so Apply doesn't upload them again. The agent being set up reads them
 with its own model (its ``/api/llm/complete``: its provider, key and context
 window), woken first if it is asleep; only when it is off or stops answering
 does the owner's model read them (balanced tier first). A model server that
-says "not now" (a rate limit, overloaded) is waited out. The tokens count
-toward the owner's daily allowance.
+says "not now" (a rate limit, overloaded) is waited out. Reading them is
+teaching the agent: the tokens count toward the owner's training allowance
+(``usage_quota.training``), not their day's tokens.
 """
 
 from __future__ import annotations
@@ -70,7 +71,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from pydantic import BaseModel, Field
 
 from captain_claw.exceptions import is_busy, retry_after
-from captain_claw.flight_deck import agent_idle, agent_lessons, file_library
+from captain_claw.flight_deck import agent_idle, agent_lessons, file_library, usage_quota
 from captain_claw.flight_deck import agent_preset_docs as pdocs
 from captain_claw.flight_deck import agent_preset_outline as poutline
 from captain_claw.flight_deck import agent_preset_select as psel
@@ -79,7 +80,7 @@ from captain_claw.flight_deck.auth import get_managed_user
 from captain_claw.flight_deck.file_library import (
     ModelReply,
     _auth_enabled,
-    _quota_spent,
+    _quota_spent,  # noqa: F401 (captain_swarm_routes checks ap._quota_spent: Swarm isn't training)
     _resolve_tier,
     cut_off,
     model_reply,
@@ -1130,8 +1131,9 @@ def _fall_back(reader: dict, job: ReadJob, note: str) -> bool:
 
 
 async def _count(owner_id: str, tokens: int, byok: bool) -> None:
-    """Tokens the agent's model spent for the setup, toward the owner's day
-    (the agent doesn't count calls to its /api/llm/complete)."""
+    """Tokens the agent's model spent for the setup, toward the owner's day —
+    or their training allowance, inside ``usage_quota.training`` (the agent
+    doesn't count calls to its /api/llm/complete)."""
     if not (owner_id and _auth_enabled() and tokens):
         return
     try:
@@ -1140,6 +1142,17 @@ async def _count(owner_id: str, tokens: int, byok: bool) -> None:
         await usage_quota.record_tokens(get_db(), owner_id, tokens, byok=byok)
     except Exception:
         log.debug("agent preset: token report failed", exc_info=True)
+
+
+async def _training_spent(owner_id: str) -> bool:
+    """Is the owner's training allowance spent for today (usage_quota)?
+    Teaching an agent — reading its documents, its exams and practice,
+    drafting lessons — spends from it, not from their day's tokens."""
+    if not (owner_id and _auth_enabled()):
+        return False
+    from captain_claw.flight_deck import usage_quota
+
+    return await usage_quota.training_blocked(owner_id) is not None
 
 
 def read_effort() -> str | None:
@@ -1574,7 +1587,7 @@ async def run_read(job: ReadJob, reader: dict | None, arch: dict | None, instruc
     what each step found, and leave the result on *job* for the dialog to
     fetch, and on disk for the review later; with the dialog closed, the
     bell says it's ready. A step whose answer can't be read is reported and
-    skipped; the person's allowance running out, or the model's server
+    skipped; the person's training allowance running out, or the model's server
     staying busy, stops the reading but keeps what was found. A read that
     Flight Deck stopped mid-way (``resume_reads``) plans nothing again and
     reads no step twice. Steps are cut to the material's tokens as
@@ -1624,8 +1637,8 @@ async def run_read(job: ReadJob, reader: dict | None, arch: dict | None, instruc
                     parts.append(done[n])
                     read.add(n)
                 continue
-            if n > 1 and await _quota_spent(owner_id):
-                warnings.append(f"Today's allowance ran out after part {n - 1} of {len(steps)}, so the "
+            if n > 1 and await _training_spent(owner_id):
+                warnings.append(f"Today's training allowance ran out after part {n - 1} of {len(steps)}, so the "
                                 "rest wasn't read. The documents are still kept whole for the agent.")
                 stopped = True
                 break
@@ -1745,9 +1758,9 @@ async def resume_reads(delay: float = 0.0) -> int:
                 if why:
                     job.notes.append(why)
                 arch = await _archetype(job.owner_id, str(spec.get("archetype") or ""))
-                job.task = asyncio.get_running_loop().create_task(run_read(
+                job.task = asyncio.get_running_loop().create_task(usage_quota.as_training(job.agent, run_read(
                     job, who, arch, str(spec.get("instructions") or ""), docs,
-                    [str(w) for w in spec.get("warnings") or []], job.owner_id))
+                    [str(w) for w in spec.get("warnings") or []], job.owner_id)))
                 resumed += 1
                 log.info("agent preset: a read goes on after the restart", preset=job.id, agent=job.agent,
                          step=job.step, steps=job.steps)
@@ -1880,8 +1893,8 @@ async def prepare(body: PrepareBody, user: dict = Depends(get_managed_user)) -> 
 
     who = None
     if instructions or any(d["read"] for d in docs):
-        if await _quota_spent(owner_id):
-            raise HTTPException(429, "Today's allowance is used up, so the documents can't be read now. "
+        if await _training_spent(owner_id):
+            raise HTTPException(429, "Today's training allowance is used up, so the documents can't be read now. "
                                      "Keep them as knowledge only, or try again tomorrow.")
         who, why = await choose_reader(owner_id, body.agent)
         if not who:
@@ -1911,7 +1924,7 @@ async def prepare(body: PrepareBody, user: dict = Depends(get_managed_user)) -> 
     _JOBS[preset_id] = job
     save_job(job)
     job.task = asyncio.get_running_loop().create_task(
-        run_read(job, who, arch, instructions, docs, warnings, owner_id))
+        usage_quota.as_training(body.agent, run_read(job, who, arch, instructions, docs, warnings, owner_id)))
     return job.view()
 
 

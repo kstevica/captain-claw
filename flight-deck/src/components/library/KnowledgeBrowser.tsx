@@ -10,6 +10,7 @@ import {
   type KnowledgeSection, type KnowledgeSectionText,
 } from '../../services/agentKnowledge'
 import type { ReadState } from '../../services/agentPreset'
+import { selectStudio, useAuthStore } from '../../stores/authStore'
 import { SearchBox } from '../admin/ListFilters'
 import { fmtBytes } from '../layout/agentSetup'
 import { FullscreenButton, Highlight, libraryIconBtn as iconBtn } from './libraryParts'
@@ -103,6 +104,8 @@ export function KnowledgeBrowser({ agent, phone = false, embedded = false, onClo
   const [overview, setOverview] = useState<KnowledgeOverview | null>(null)
   const [error, setError] = useState('')
   const [tries, setTries] = useState(0)
+  // Studio has no Way of working: its documents come in from Training's Materials.
+  const studio = useAuthStore(selectStudio)
   const [picked, setPicked] = useState<Picked | null>(null)
   const [sectionI, setSectionI] = useState<number | null>(null)
   const [page, setPage] = useState(1)
@@ -407,7 +410,7 @@ export function KnowledgeBrowser({ agent, phone = false, embedded = false, onClo
             className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-300 transition-colors hover:border-violet-500/50 hover:text-zinc-100">
             <Wand2 className="h-3.5 w-3.5" /> Read more of them…
           </button>
-          <p className="mt-1.5 text-center text-[10px] text-zinc-600">In Way of working: pick what isn't read yet.</p>
+          <p className="mt-1.5 text-center text-[10px] text-zinc-600">{studio ? 'Pick what isn’t read yet.' : 'In Way of working: pick what isn\'t read yet.'}</p>
         </div>
       )}
     </div>
@@ -557,8 +560,8 @@ export function KnowledgeBrowser({ agent, phone = false, embedded = false, onClo
   } else if (!hasDocs) {
     body = (
       <Empty icon={<Layers className="h-6 w-6" />} title={`${agent.name} has no documents yet`}
-        text="Give it your policies, manuals and price lists in Way of working: they become knowledge it can search — and read for rules and skills."
-        action={onSetup ? { label: 'Open Way of working', onClick: onSetup } : undefined} />
+        text={`Give it your policies, manuals and price lists${studio ? '' : ' in Way of working'}: they become knowledge it can search — and read for rules and skills.`}
+        action={onSetup ? { label: studio ? 'Add documents' : 'Open Way of working', onClick: onSetup } : undefined} />
     )
   } else if (phone) {
     body = pane === 'docs' && !searchOn ? docsList
@@ -606,6 +609,7 @@ function DocRow({ doc, active, onOpen }: { doc: KnowledgeDoc; active: boolean; o
 
 /** A document opened: what it is, how much the model read, and its chapters. */
 function DocLanding({ doc, onStart }: { doc: KnowledgeDocDetail; onStart: (i: number) => void }) {
+  const studio = useAuthStore(selectStudio)
   const first = doc.sections.find((s) => s.chars > 40) ?? doc.sections[0]
   const top = doc.sections.filter((s) => s.level === 1)
   const chapters = top.length > 1 ? top : doc.sections.filter((s) => s.level === 2)
@@ -642,7 +646,7 @@ function DocLanding({ doc, onStart }: { doc: KnowledgeDocDetail; onStart: (i: nu
         <p className="mt-2 text-xs leading-relaxed text-zinc-500">
           {doc.read.state === 'full'
             ? 'Its rules, procedures and facts went into the setup; all of it is searchable too.'
-            : 'All of it is searchable: the agent finds any part when it needs it. Sections the model read gave rules, skills and facts — the rest can be read later, in Way of working.'}
+            : `All of it is searchable: the agent finds any part when it needs it. Sections the model read gave rules, skills and facts — the rest can be read later${studio ? '' : ', in Way of working'}.`}
         </p>
       </div>
       {first && (

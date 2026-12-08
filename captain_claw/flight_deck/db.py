@@ -454,6 +454,20 @@ class FlightDeckDB:
             CREATE INDEX IF NOT EXISTS idx_visitor_usage_day
                 ON visitor_usage(day);
 
+            -- What teaching a person's agents spent a day — exams, practice,
+            -- reading their documents, drafting lessons: their training
+            -- allowance, apart from their own day's tokens (usage_quota).
+            CREATE TABLE IF NOT EXISTS training_usage (
+                user_id     TEXT NOT NULL,
+                day         TEXT NOT NULL,
+                tokens      INTEGER NOT NULL DEFAULT 0,
+                byok_tokens INTEGER NOT NULL DEFAULT 0,
+                updated_at  TEXT NOT NULL,
+                PRIMARY KEY (user_id, day)
+            );
+            CREATE INDEX IF NOT EXISTS idx_training_usage_day
+                ON training_usage(day);
+
             -- A visitor's report of a public agent, for the deck's admins
             -- (C6). ``conversation``: a copy of their conversation, only when
             -- they ticked the box; dropped when an admin closes the report.
@@ -3196,6 +3210,40 @@ class FlightDeckDB:
         ) as cur:
             return {r["owner_id"]: {"messages": int(r["messages"]), "tokens": int(r["tokens"]),
                                     "byok_tokens": int(r["byok_tokens"])} for r in await cur.fetchall()}
+
+    async def add_training_usage(self, user_id: str, day: str, *, tokens: int = 0, byok_tokens: int = 0) -> dict:
+        """Add to *user_id*'s training allowance for *day* (usage_quota);
+        returns the new totals."""
+        assert self._db is not None
+        await self._db.execute(
+            "INSERT INTO training_usage (user_id, day, tokens, byok_tokens, updated_at) VALUES (?, ?, ?, ?, ?)"
+            " ON CONFLICT(user_id, day) DO UPDATE SET"
+            " tokens = tokens + excluded.tokens,"
+            " byok_tokens = byok_tokens + excluded.byok_tokens,"
+            " updated_at = excluded.updated_at",
+            (user_id, day, max(0, int(tokens)), max(0, int(byok_tokens)), _utcnow()),
+        )
+        await self._db.commit()
+        return await self.get_training_usage(user_id, day)
+
+    async def get_training_usage(self, user_id: str, day: str) -> dict:
+        """*user_id*'s training allowance used on *day* (zeros when none)."""
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT tokens, byok_tokens FROM training_usage WHERE user_id = ? AND day = ?", (user_id, day),
+        ) as cur:
+            row = await cur.fetchone()
+        return {"tokens": int(row["tokens"]), "byok_tokens": int(row["byok_tokens"])} if row \
+            else {"tokens": 0, "byok_tokens": 0}
+
+    async def list_training_usage(self, day: str) -> dict[str, dict]:
+        """Everyone's training allowance used on *day*, by user id."""
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT user_id, tokens, byok_tokens FROM training_usage WHERE day = ?", (day,),
+        ) as cur:
+            return {r["user_id"]: {"tokens": int(r["tokens"]), "byok_tokens": int(r["byok_tokens"])}
+                    for r in await cur.fetchall()}
 
     async def count_visitors_by_owner(self, day: str) -> dict[str, int]:
         """How many visitors (public agents' guests) sent a message on *day*,

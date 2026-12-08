@@ -23,6 +23,7 @@ import { activityText } from './activityText'
 const LIMITS: { key: keyof PlanLimits; label: string; hint: string }[] = [
   { key: 'messages_per_day', label: 'Messages a day', hint: '0 = unlimited' },
   { key: 'tokens_per_day', label: 'AI tokens a day', hint: '0 = unlimited' },
+  { key: 'training_tokens_per_day', label: 'Training AI tokens a day', hint: 'exams, practice, reading documents, drafting lessons — apart from their own · 0 = unlimited' },
   { key: 'max_agents', label: 'Agents', hint: 'most at once' },
   { key: 'spawns_per_hour', label: 'New agents an hour', hint: '' },
   // Creators (creators.py): shown only on a deck with public agents.
@@ -89,6 +90,8 @@ export function UsageConsole() {
   const name = (id: string, u?: AdminUser) => u?.display_name || u?.email || id.slice(0, 8)
   // Their public agents' visitors (the visitor pot): a column when anyone has some today.
   const anyVisitors = rows.some((r) => !!r.visitors && (r.visitors.messages > 0 || r.visitors.tokens > 0))
+  // Teaching their agents (the training allowance): a column when anyone has some today.
+  const anyTraining = rows.some((r) => !!r.training && (r.training.tokens > 0 || r.training.byok_tokens > 0))
 
   return (
     <Page>
@@ -120,6 +123,7 @@ export function UsageConsole() {
                   <th className="px-3 py-2.5 font-medium">Plan</th>
                   <th className="px-3 py-2.5 text-right font-medium">Messages</th>
                   <th className="px-5 py-2.5 text-right font-medium">Tokens</th>
+                  {anyTraining && <th className="px-5 py-2.5 text-right font-medium" title="What teaching their agents used — exams, practice, reading documents, drafting lessons — from the training allowance of their plan, not their own">Training</th>}
                   {anyVisitors && <th className="px-5 py-2.5 text-right font-medium" title="What their public agents’ visitors used, from the visitor allowance of their plan — not their own">Their visitors</th>}
                 </tr>
               </thead>
@@ -141,6 +145,13 @@ export function UsageConsole() {
                       <td className={`px-5 py-2.5 text-right tabular-nums ${over(r.tokens, limit?.tokens_per_day) ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-300'}`}>
                         {fmtNumber(r.tokens)}{limit?.tokens_per_day ? <span className="text-zinc-600"> / {fmtNumber(limit.tokens_per_day)}</span> : null}
                       </td>
+                      {anyTraining && (
+                        <td className={`whitespace-nowrap px-5 py-2.5 text-right tabular-nums ${r.user?.role !== 'admin' && over(r.training?.tokens ?? 0, limit?.training_tokens_per_day) ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-400'}`}>
+                          {r.training && r.training.tokens > 0
+                            ? <>{fmtNumber(r.training.tokens)}{r.user?.role !== 'admin' && limit?.training_tokens_per_day ? <span className="text-zinc-600"> / {fmtNumber(limit.training_tokens_per_day)}</span> : null}</>
+                            : <span className="text-zinc-600">{r.training?.byok_tokens ? 'own keys' : '—'}</span>}
+                        </td>
+                      )}
                       {anyVisitors && (
                         <td className="whitespace-nowrap px-5 py-2.5 text-right tabular-nums text-zinc-400">
                           {r.visitors && (r.visitors.messages > 0 || r.visitors.tokens > 0)

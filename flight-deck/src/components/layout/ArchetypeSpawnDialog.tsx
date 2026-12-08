@@ -156,7 +156,11 @@ function matchesQuery(a: Archetype, q: string): boolean {
 // ── Component ────────────────────────────────────────────────────────
 
 /** What a caller needs to open AgentSetupDialog on the new agent. */
-export interface SetupRequest { slug: string; name: string; role: string; readDocs?: string[] }
+export interface SetupRequest {
+  slug: string; name: string; role: string; readDocs?: string[]
+  /** Documents picked before the agent was made (Studio's New public agent): added as it opens. */
+  files?: File[]
+}
 
 export function ArchetypeSpawnDialog({ takenSlugs, onClose, onSpawned, onForge, onImport, asUser, ownerLabel, onConnect, onBack }: {
   /** Slugs of the agents this user can see — the default name avoids them. */
