@@ -478,6 +478,25 @@ class FlightDeckDB:
             CREATE INDEX IF NOT EXISTS idx_public_reports_guest
                 ON public_reports(guest_id, created_at);
 
+            -- The public agents' audit log (public_audit.py): who changed what
+            -- about public pages and creators. actor_id '' = the deck itself;
+            -- owner_id: whose page, or the person it's about; changes: JSON
+            -- {field: [before, after]}; note: an admin's reason.
+            CREATE TABLE IF NOT EXISTS public_audit (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                at          TEXT NOT NULL,
+                actor_id    TEXT NOT NULL DEFAULT '',
+                actor_admin INTEGER NOT NULL DEFAULT 0,
+                action      TEXT NOT NULL,
+                agent_ref   TEXT NOT NULL DEFAULT '',
+                slug        TEXT NOT NULL DEFAULT '',
+                owner_id    TEXT NOT NULL DEFAULT '',
+                changes     TEXT NOT NULL DEFAULT '{}',
+                note        TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_public_audit_owner ON public_audit(owner_id, id);
+            CREATE INDEX IF NOT EXISTS idx_public_audit_ref ON public_audit(agent_ref, id);
+
             -- What each user's agents spent on LLMs (usage_spend), per UTC day
             -- and model, read from the agents' own llm_usage tables. Unlike
             -- daily_usage no reset touches it. input_tokens is fresh input;
@@ -5043,6 +5062,53 @@ class FlightDeckDB:
         await self._db.commit()
 
     # ── Reports (C6): visitors' reports of public agents ────────────────
+
+    # ── Public agents' audit log (public_audit.py) ────────────────────
+
+    async def add_public_audit(
+        self, *, actor_id: str, actor_admin: bool, action: str, agent_ref: str = "",
+        slug: str = "", owner_id: str = "", changes: str = "{}", note: str = "",
+    ) -> int:
+        assert self._db is not None
+        cur = await self._db.execute(
+            "INSERT INTO public_audit (at, actor_id, actor_admin, action, agent_ref, slug, owner_id,"
+            " changes, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (_utcnow(), actor_id, int(actor_admin), action, agent_ref, slug, owner_id, changes, note))
+        await self._db.commit()
+        return int(cur.lastrowid or 0)
+
+    async def list_public_audit(
+        self, *, owner_id: str = "", agent_ref: str = "", actions: list[str] | None = None,
+        before: int = 0, limit: int = 50,
+    ) -> list[dict]:
+        """Entries, newest first: about one person (their pages and the
+        changes made to them), one page, some actions; older than id ``before``."""
+        assert self._db is not None
+        where: list[str] = []
+        args: list = []
+        if owner_id:
+            where.append("owner_id = ?")
+            args.append(owner_id)
+        if agent_ref:
+            where.append("agent_ref = ?")
+            args.append(agent_ref)
+        if actions is not None:
+            if not actions:
+                return []
+            where.append(f"action IN ({','.join('?' * len(actions))})")
+            args += actions
+        if before > 0:
+            where.append("id < ?")
+            args.append(before)
+        sql = "SELECT * FROM public_audit" + (" WHERE " + " AND ".join(where) if where else "")
+        async with self._db.execute(sql + " ORDER BY id DESC LIMIT ?", (*args, limit)) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    async def prune_public_audit(self, older_than: str) -> int:
+        assert self._db is not None
+        cur = await self._db.execute("DELETE FROM public_audit WHERE at < ?", (older_than,))
+        await self._db.commit()
+        return int(cur.rowcount or 0)
 
     async def add_public_report(self, *, agent_ref: str, owner_id: str, guest_id: str,
                                 code_id: str, visitor: str, slug: str, title: str,

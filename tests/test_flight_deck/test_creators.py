@@ -46,6 +46,14 @@ Pinned here (C1, then C2, C3 and C6 at the end):
   their plan, visitors and their tokens today, replies now, what their
   agents spent in the last seven days, open reports, trust and suspension;
   admins mark a creator trusted there.
+* the audit log (C6): publishing, unpublishing, pausing and page edits (each
+  field before and after; nothing for a change that changes nothing), take
+  downs and suspensions with their reasons, trust, creator marks and limits
+  from Users, accounts that start as creators and how they came, the deck's
+  creators settings and the visitor line; admins only, by person, page and
+  kind, paged; no visitor's report or conversation in it; a log that can't
+  be written never stops the change; removed accounts by id only; old
+  entries pruned.
 
 The deck is ``test_public_agents``' (the admin's helper agent, OWNER's sleepy
 agent, both on a real FlightDeckDB).
@@ -1426,3 +1434,209 @@ class TestCreatorsPage:
                                 headers=_hdr(OWNER))).status_code == 403
             assert (await c.put(f"/fd/public-creators/{guest['id']}", json={"trusted": True},
                                 headers=_hdr(ADMIN))).status_code == 404
+
+
+# ── Audit log (C6) ───────────────────────────────────────────────────────
+
+
+async def _audit(c: httpx.AsyncClient, by: str = ADMIN, **q) -> httpx.Response:
+    return await c.get("/fd/public-agents/audit", params=q, headers=_hdr(by))
+
+
+async def _log(c: httpx.AsyncClient, **q) -> list[dict]:
+    r = await _audit(c, **q)
+    assert r.status_code == 200, r.text
+    return r.json()["entries"]
+
+
+def _acts(entries: list[dict]) -> list[str]:
+    """Oldest first, as they happened."""
+    return [e["action"] for e in reversed(entries)]
+
+
+class TestAudit:
+    async def test_publishing_and_page_edits(self, pdeck):
+        async with _client() as c:
+            await _creator_guest(pdeck, c)  # mode "all"; OWNER publishes sleepy
+            put = {"ref": SLEEPY_REF}
+            r = await c.put("/fd/public-agents", json={**put, "settings": {"title": "Sleepy helps"},
+                                                       "daily_message_cap": 50}, headers=_hdr(OWNER))
+            assert r.status_code == 200, r.text
+            # The same again changes nothing: no entry.
+            await c.put("/fd/public-agents", json={**put, "settings": {"title": "Sleepy helps"}},
+                        headers=_hdr(OWNER))
+            for paused in (True, False):
+                await c.put("/fd/public-agents", json={**put, "paused": paused}, headers=_hdr(OWNER))
+            await c.put("/fd/public-agents", json={**put, "on": False}, headers=_hdr(OWNER))
+
+            entries = await _log(c)
+            assert _acts(entries) == ["deck_settings", "publish", "edit", "pause", "resume", "unpublish"]
+            deck, publish, edit, pause, _resume, unpublish = reversed(entries)
+            assert deck["actor"]["id"] == ADMIN and deck["actor"]["admin"] and deck["owner"] is None
+            assert deck["changes"] == {"creators_mode": ["off", "all"]} and deck["kind"] == "deck"
+            assert publish["actor"] == {"id": OWNER, "name": publish["actor"]["name"],
+                                        "email": publish["actor"]["email"], "admin": False, "removed": False}
+            assert publish["owner"]["id"] == OWNER and publish["ref"] == SLEEPY_REF
+            assert publish["slug"] == SLEEPY and publish["changes"] == {"slug": [None, SLEEPY]}
+            assert publish["kind"] == "publishing" and edit["kind"] == "page"
+            assert edit["changes"]["title"][1] == "Sleepy helps"
+            assert edit["changes"]["daily_message_cap"][1] == 50
+            assert set(edit["changes"]) == {"title", "daily_message_cap"}  # pausing is its own entry
+            assert pause["changes"] == {} and unpublish["actor"]["id"] == OWNER
+
+            # Admins only; a kind it knows.
+            assert (await _audit(c, by=OWNER)).status_code == 403
+            assert (await _audit(c, kind="secrets")).status_code == 400
+
+    async def test_admins_changes_with_their_reasons(self, pdeck):
+        async with _client() as c:
+            await _creator_guest(pdeck, c)
+            assert (await _admin(c, ref=SLEEPY_REF, paused=True)).status_code == 200
+            assert (await _admin(c, ref=SLEEPY_REF, paused=True)).status_code == 200  # no change
+            assert (await _admin(c, ref=SLEEPY_REF, on=False, reason="Shop links.")).status_code == 200
+            assert (await _admin(c, ref=SLEEPY_REF, allow=True)).status_code == 200
+            assert (await _suspend(c, True, "Look at your pages.")).status_code == 200
+            assert (await _suspend(c, True, "Again.")).status_code == 200  # a new reason: told again
+            assert (await _suspend(c, False)).status_code == 200
+            for on in (True, True, False):
+                await c.put(f"/fd/public-creators/{OWNER}", json={"trusted": on}, headers=_hdr(ADMIN))
+            await _publish(c)  # the admin's own page
+            assert (await _admin(c, ref=REF, on=False)).status_code == 200
+
+            about = await _log(c, owner=OWNER)
+            assert _acts(about) == ["publish", "pause", "take_down", "allow", "suspend", "suspend",
+                                    "lift", "trust", "untrust"]
+            by = {e["action"]: e for e in about}
+            assert by["take_down"]["note"] == "Shop links." and by["take_down"]["actor"]["id"] == ADMIN
+            assert by["take_down"]["slug"] == SLEEPY and by["take_down"]["owner"]["id"] == OWNER
+            assert [e["note"] for e in reversed(about) if e["action"] == "suspend"] == [
+                "Look at your pages.", "Again."]
+            assert by["lift"]["note"] == ""
+            assert by["pause"]["actor"]["id"] == ADMIN
+            # One page; one kind.
+            assert _acts(await _log(c, ref=REF)) == ["publish", "unpublish"]
+            own = (await _log(c, ref=REF))[0]
+            assert own["note"] == "" and own["owner"]["id"] == ADMIN  # an admin's own page isn't taken down
+            assert _acts(await _log(c, kind="creators")) == ["take_down", "allow", "suspend", "suspend",
+                                                              "lift", "trust", "untrust"]
+
+    async def test_users_waitlist_deck_and_line(self, pdeck, monkeypatch):
+        from captain_claw.flight_deck import auth_routes
+
+        db = pdeck.db
+        async with _client() as c:
+            await _mark(c, creator=True)
+            await _mark(c, creator_trusted=True)
+            await _mark(c, plan="premium", max_public_agents=3)
+            await _mark(c, display_name="Someone else")  # not about publishing: no entry
+            await _mark(c, creator=False)
+            about = await _log(c, owner=OWNER)
+            assert _acts(about) == ["creator_on", "trust", "limits", "creator_off"]
+            limits = about[1]
+            assert limits["changes"] == {"plan": [None, "premium"], "max_public_agents": [None, 3]}
+            assert all(e["actor"]["id"] == ADMIN for e in about)
+
+            await _mode(c, "selected", creators_reserved="Shop", creators_new_users=True)
+            await _mode(c, "selected", creators_reserved="Shop")  # the same: no entry
+            r = await c.put("/fd/public-agents/line", json={"max_running": 9}, headers=_hdr(ADMIN))
+            assert r.status_code == 200, r.text
+            deck = await _log(c, kind="deck")
+            assert _acts(deck) == ["deck_settings", "line_settings"]
+            assert deck[1]["changes"] == {"creators_mode": ["off", "selected"],
+                                          "creators_new_users": [False, True],
+                                          "creators_reserved": ["", "shop"]}
+            assert deck[0]["changes"] == {"max_running": [6, 9]}
+
+            # New accounts that start as creators, and how they came.
+            r = await c.post("/fd/admin/users", json={"email": "made@example.com", "password": "sixchars",
+                                                      "role": "user"}, headers=_hdr(ADMIN))
+            assert r.status_code == 201, r.text
+            made = r.json()["user"]["id"]
+            r = await c.post("/fd/admin/users", json={"email": "plain@example.com", "password": "sixchars",
+                                                      "role": "user", "creator": False}, headers=_hdr(ADMIN))
+            plain = r.json()["user"]["id"]
+            await db.create_waitlist_entry(email="wait@example.com", password_hash=hash_password("sixchars"),
+                                           display_name="wait", cohort="", referrer_name="R",
+                                           referrer_email="r@example.com")
+            (entry,) = (await c.get("/fd/admin/waitlist", headers=_hdr(ADMIN))).json()["entries"]
+            r = await c.post(f"/fd/admin/waitlist/{entry['id']}/approve", json={}, headers=_hdr(ADMIN))
+            waited = r.json()["user"]["id"]
+            monkeypatch.setenv("FD_REGISTRATION_OPEN", "1")
+            monkeypatch.setattr(auth_routes, "_fd_auth_enabled", lambda: True)
+            r = await c.post("/fd/auth/register", json={"email": "self@example.com", "password": "sixchars"})
+            assert r.status_code == 200, r.text
+            signed = r.json()["user"]["id"]
+            new = {e["owner"]["id"]: e for e in await _log(c, kind="creators") if e["action"] == "creator_on"}
+            assert new[made]["note"] == "New account" and new[made]["actor"]["id"] == ADMIN
+            assert new[waited]["note"] == "Approved from the waitlist"
+            assert new[signed]["note"] == "Signed up" and new[signed]["actor"] is None  # the deck's setting
+            assert plain not in new  # not a creator: nothing to say
+
+    async def test_no_visitor_data_and_never_in_the_way(self, pdeck, monkeypatch):
+        from captain_claw.flight_deck import public_audit as audit
+
+        db = pdeck.db
+        async with _client() as c:
+            token, _guest = await _sleepy_visitor(pdeck, c)
+            r = await _report(c, token, conversation=True)
+            assert r.status_code == 200, r.text
+            (report,) = await db.list_public_reports("open")
+            r = await c.put(f"/fd/public-agents/reports/{report['id']}", json={"closed": True},
+                            headers=_hdr(ADMIN))
+            assert r.status_code == 200, r.text
+            (closed,) = [e for e in await _log(c) if e["action"] == "report_closed"]
+            assert closed["owner"]["id"] == OWNER and closed["slug"] == SLEEPY
+            assert closed["note"] == "" and closed["changes"] == {}
+            raw = json.dumps(await db.list_public_audit(limit=200))
+            assert "card number" not in raw and "code" not in json.dumps(
+                [e["changes"] for e in await _log(c)])
+
+            # Long text is cut short.
+            long = "word " * 200
+            await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "settings": {"welcome": long}},
+                        headers=_hdr(OWNER))
+            edit = (await _log(c))[0]
+            assert edit["action"] == "edit"
+            assert len(edit["changes"]["welcome"][1]) <= audit.TEXT_MAX + 1
+            assert edit["changes"]["welcome"][1].endswith("…")
+
+            # A log that can't be written doesn't stop the change.
+            async def broken(**_kw):
+                raise RuntimeError("disk full")
+
+            with monkeypatch.context() as m:
+                m.setattr(db, "add_public_audit", broken)
+                r = await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "paused": True},
+                                headers=_hdr(OWNER))
+            assert r.status_code == 200 and (await db.get_public_agent(SLEEPY_REF))["paused"]
+            assert (await _log(c))[0]["action"] == "edit"
+            await audit.record(db, None, "not_an_action")  # refused quietly
+            assert (await _log(c))[0]["action"] == "edit"
+
+            # A removed account: only its id was kept.
+            await _mark(c, uid=OTHER, creator=True)
+            assert await db.delete_user(OTHER)
+            (gone,) = [e for e in await _log(c) if e["owner"] and e["owner"]["id"] == OTHER]
+            assert gone["owner"] == {"id": OTHER, "name": "", "email": "", "admin": False, "removed": True}
+
+    async def test_paging_and_prune(self, pdeck):
+        from captain_claw.flight_deck import public_audit as audit
+
+        db = pdeck.db
+        admin = await db.get_user_by_id(ADMIN)
+        for n in range(5):
+            await audit.record(db, admin, "trust" if n % 2 else "untrust", owner_id=OWNER)
+        async with _client() as c:
+            first = (await _audit(c, limit=2)).json()
+            assert len(first["entries"]) == 2 and first["next"] == first["entries"][-1]["id"]
+            second = (await _audit(c, limit=2, before=first["next"])).json()
+            third = (await _audit(c, limit=2, before=second["next"])).json()
+            ids = [e["id"] for p in (first, second, third) for e in p["entries"]]
+            assert len(ids) == 5 and ids == sorted(ids, reverse=True) and third["next"] is None
+            assert len((await _audit(c, limit=0)).json()["entries"]) == 1   # at least one
+            # Old entries go.
+            await db._db.execute("UPDATE public_audit SET at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+                                 (ids[-1],))
+            await db._db.commit()
+            assert await audit.prune(db) == 1
+            assert [e["id"] for e in await _log(c)] == ids[:-1]

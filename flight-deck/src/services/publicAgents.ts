@@ -671,6 +671,44 @@ export async function getCreators(): Promise<CreatorsPage> {
 
 export const setLine = (change: Partial<LineSettings>) => call<LineNow>('/line', json('PUT', change))
 
+// ── Audit log (admin; creators mode C6) ──────────────────────────────────
+
+export type AuditKind = 'publishing' | 'page' | 'creators' | 'deck'
+export type AuditAction =
+  | 'publish' | 'unpublish' | 'pause' | 'resume' | 'edit' | 'take_down' | 'allow'
+  | 'suspend' | 'lift' | 'trust' | 'untrust' | 'creator_on' | 'creator_off' | 'limits'
+  | 'report_closed' | 'deck_settings' | 'line_settings'
+
+/** Someone an entry names, as they are now. ``removed``: the account is gone
+ *  (only its id was kept). ``admin``, for the one who acted: when they acted. */
+export interface AuditPerson { id: string; name: string; email: string; admin: boolean; removed: boolean }
+
+export interface AuditEntry {
+  id: number
+  at: string
+  action: AuditAction
+  kind: AuditKind | ''
+  /** Who did it; null: the deck itself (new users are creators). */
+  actor: AuditPerson | null
+  ref: string
+  slug: string
+  /** Whose page it was, or the person it's about. */
+  owner: AuditPerson | null
+  /** Each field that changed: [before, after]; long text cut short. */
+  changes: Record<string, [unknown, unknown]>
+  /** The reason an admin gave, or how a new account came. */
+  note: string
+}
+
+export interface AuditLog { entries: AuditEntry[]; next: number | null }
+
+export function getAudit(q: { owner?: string; ref?: string; kind?: AuditKind | ''; before?: number; limit?: number } = {}): Promise<AuditLog> {
+  const params = new URLSearchParams()
+  for (const [k, v] of Object.entries(q)) if (v) params.set(k, String(v))
+  const qs = params.toString()
+  return call<AuditLog>(`/audit${qs ? `?${qs}` : ''}`)
+}
+
 /** The page's full address on this deck. */
 export function pageUrl(path: string): string {
   return `${window.location.origin}${path}`

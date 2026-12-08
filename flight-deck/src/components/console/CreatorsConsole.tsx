@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
-import { DollarSign, Flag, Globe, MessageSquare, RefreshCw, Search, Sparkles, Users, Zap } from 'lucide-react'
+import { DollarSign, Flag, Globe, History, MessageSquare, RefreshCw, Search, Sparkles, Users, Zap } from 'lucide-react'
 import { getCreators, setCreatorTrusted, type CreatorRow, type CreatorsPage } from '../../services/publicAgents'
 import { useConsoleStore } from '../../stores/consoleStore'
 import { Button, Card, EmptyState, inputCls, Notice, Page, PageHeader, Pill, Segmented, StatTile, Switch } from './parts'
 import { fmtNumber, whenAgo } from './format'
 import { SuspendDialog, type SuspendTarget } from './PublicAgentsConsole'
+import { HistoryDialog } from './AuditLog'
 import { initials } from '../../utils/initials'
 
 // Creators (C6): the people on this deck who make public agents, apart from
@@ -64,8 +65,8 @@ function pagesLine(c: CreatorRow): string {
   return bits.join(' · ')
 }
 
-function Row({ c, busy, onTrust, onSuspend, onPages }: {
-  c: CreatorRow; busy: boolean; onTrust: (on: boolean) => void; onSuspend: () => void; onPages: () => void
+function Row({ c, busy, onTrust, onSuspend, onPages, onHistory }: {
+  c: CreatorRow; busy: boolean; onTrust: (on: boolean) => void; onSuspend: () => void; onPages: () => void; onHistory: () => void
 }) {
   const who = c.name || c.email
   const p = c.pages
@@ -119,7 +120,7 @@ function Row({ c, busy, onTrust, onSuspend, onPages }: {
           sub={c.spend.unpriced_tokens > 0 ? <div className="mt-0.5 text-[11px] text-zinc-500">+{fmtNumber(c.spend.unpriced_tokens)} unpriced</div> : undefined}>
           {dollars(c.spend.usd)}
         </Figure>
-        <div className="flex items-center gap-3 sm:ml-auto 2xl:ml-0 2xl:w-[17rem] 2xl:justify-end">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 sm:ml-auto 2xl:ml-0 2xl:w-[22rem] 2xl:flex-nowrap 2xl:justify-end">
           <label className="flex items-center gap-2 text-xs text-zinc-400">
             <Switch on={c.trusted} busy={busy} label={`Trust ${who}`} onChange={onTrust} />
             Trusted
@@ -128,6 +129,7 @@ function Row({ c, busy, onTrust, onSuspend, onPages }: {
             {c.suspended ? 'Lift suspension…' : 'Suspend…'}
           </Button>
           <Button variant="ghost" icon={Globe} onClick={onPages} className="whitespace-nowrap !px-2 !py-1 !text-xs" title="Their pages, on Public agents">Pages</Button>
+          <Button variant="ghost" icon={History} onClick={onHistory} className="whitespace-nowrap !px-2 !py-1 !text-xs" title="What they and admins changed about their pages and them" data-testid="creator-history">History</Button>
         </div>
       </div>
     </li>
@@ -141,6 +143,7 @@ export function CreatorsConsole() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState('')
   const [suspending, setSuspending] = useState<SuspendTarget | null>(null)
+  const [history, setHistory] = useState<CreatorRow | null>(null)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
 
@@ -237,7 +240,7 @@ export function CreatorsConsole() {
               {shown.map((c) => (
                 <Row key={c.id} c={c} busy={busy === c.id} onTrust={(on) => void trust(c, on)}
                   onSuspend={() => setSuspending({ owner: { id: c.id, name: c.name, email: c.email, suspended: c.suspended } })}
-                  onPages={() => go('public')} />
+                  onPages={() => go('public')} onHistory={() => setHistory(c)} />
               ))}
             </ul>
           )}
@@ -247,6 +250,7 @@ export function CreatorsConsole() {
         <SuspendDialog a={suspending} onClose={() => setSuspending(null)}
           onDone={() => { setSuspending(null); void load() }} />
       )}
+      {history && <HistoryDialog who={history} onClose={() => setHistory(null)} />}
     </Page>
   )
 }
