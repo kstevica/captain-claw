@@ -1314,7 +1314,9 @@ class TestOwnerBell:
 class TestNoSecretsInLogs:
     async def test_list_and_upload(self, wdeck, agent, caplog, capsys):
         jwt = _hdr(MEMBER)["Authorization"].split(" ", 1)[1]
-        with caplog.at_level(logging.DEBUG):
+        # httpx's own level too: importing litellm sets it to WARNING, so after
+        # any test that did, httpx logged nothing here.
+        with caplog.at_level(logging.DEBUG), caplog.at_level(logging.DEBUG, logger="httpx"):
             async with _client() as c:
                 assert (await _hit(c, "list")).status_code == 200
                 assert (await _hit(c, "upload")).status_code == 200

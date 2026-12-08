@@ -91,13 +91,16 @@ def test_cert_env_change_builds_a_new_context(monkeypatch):
 async def test_client_per_request_keeps_one_live_context(local_url):
     """The leak itself: closed per-call clients must not leave a context each."""
     gc.collect()
+    # Contexts other tests left alive are not this loop's: count only new ones.
+    before = {id(o) for o in gc.get_objects() if isinstance(o, ssl.SSLContext)}
     gc.disable()
     try:
         for _ in range(30):
             async with httpx.AsyncClient(timeout=5.0) as client:
                 r = await client.get(local_url)
                 assert r.status_code == 200
-        live = [o for o in gc.get_objects() if isinstance(o, ssl.SSLContext)]
+        live = [o for o in gc.get_objects()
+                if isinstance(o, ssl.SSLContext) and id(o) not in before]
         # Without sharing this was 30+ (one per closed client, kept by the
         # Response <-> stream cycle until the collector runs).
         assert len(live) <= 3
