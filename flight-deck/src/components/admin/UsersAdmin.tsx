@@ -841,6 +841,9 @@ function UserRow({
               {publicOn && limits.max_public_agents !== undefined && (
                 <span>Public pages: {user.role === 'admin' ? 'no limit' : limits.max_public_agents}{mark('max_public_agents')}</span>
               )}
+              {publicOn && limits.replies_at_once !== undefined && (
+                <span>Visitor replies at once: {user.role === 'admin' ? 'the deck’s' : limits.replies_at_once || 'no limit'}{mark('replies_at_once')}</span>
+              )}
             </div>
           )}
 

@@ -239,12 +239,15 @@ export function SettingsView({ st, busy, apply }: {
   const slugBad = slugProblem(d.slug)
   const daysBad = num(d.days) > lim.max_expiry_days
   const perDayBad = num(d.perDay) > lim.max_new_visitors_per_day
-  const lineBad = num(d.line) > line.max_limit
+  // The owner's plan runs this many across all their agents: one agent can't have more.
+  const ownCap = line.owner?.plan && line.owner.cap > 0 ? line.owner.cap : 0
+  const lineMax = ownCap ? Math.min(line.max_limit, ownCap) : line.max_limit
+  const lineBad = num(d.line) > lineMax
   const hourBad = num(d.agentHour) > lim.max_agent_messages_per_hour
   const problem = slugBad ? `The address: ${slugBad.toLowerCase()}`
     : d.anyone && daysBad ? `A new visitor’s code lasts at most ${lim.max_expiry_days} days`
       : d.anyone && perDayBad ? `At most ${lim.max_new_visitors_per_day.toLocaleString()} new visitors a day`
-        : lineBad ? `At most ${line.max_limit} replies at once`
+        : lineBad ? (ownCap ? `Your plan runs ${ownCap} replies at once across all your agents` : `At most ${line.max_limit} replies at once`)
           : d.agentsOn && hourBad ? `At most ${lim.max_agent_messages_per_hour.toLocaleString()} agent messages an hour`
             : countTools(d.conn) > MAX_CONNECTED_TOOLS ? `Visitors may use at most ${MAX_CONNECTED_TOOLS} connected tools` : ''
   const mcpUrl = pageUrl(pub.mcp_path)
@@ -252,7 +255,10 @@ export function SettingsView({ st, busy, apply }: {
   const autoLeft = st.codes.filter((c) => c.origin === 'auto' && c.status === 'active').length
   const activeCodes = st.codes.filter((c) => c.status === 'active').length
   const title = pub.settings.title || st.page.defaults.title
-  const lineZero = line.max_running > 0 && line.per_agent > 0 ? `Deck’s: ${line.per_agent}` : 'No limit'
+  const lineZero = ownCap ? `Up to ${ownCap}` : line.max_running > 0 && line.per_agent > 0 ? `Deck’s: ${line.per_agent}` : 'No limit'
+  const ownNote = line.owner && line.owner.cap > 0
+    ? (line.owner.plan ? ` Your plan runs ${line.owner.cap} at once across all your agents.` : ` All your public agents together get at most ${line.owner.cap}.`)
+    : ''
 
   const save = () => {
     const asks: string[] = []
@@ -385,11 +391,12 @@ export function SettingsView({ st, busy, apply }: {
       </Card>
 
       <Card icon={Users} title="Replies at once"
-        hint={<>How many visitors get a reply at the same time; the others wait their turn and see their place in line.{line.max_running > 0 && ` All public agents together get at most ${line.max_running}.`}</>}>
+        hint={<>How many visitors get a reply at the same time; the others wait their turn and see their place in line.{line.max_running > 0 && ` All public agents together get at most ${line.max_running}.`}{ownNote}</>}>
         <div className="-my-3">
           <Row id="pub-line-limit" label="At most"
-            note={lineBad ? <Problem>At most {line.max_limit}</Problem>
-              : <Note>Now: {line.running} running{line.waiting ? `, ${line.waiting} waiting` : ''}</Note>}>
+            note={lineBad ? <Problem>At most {lineMax}</Problem>
+              : <Note>Now: {line.running} running{line.waiting ? `, ${line.waiting} waiting` : ''}{line.owner && line.owner.cap > 0
+                ? ` · all your agents: ${line.owner.running} of ${line.owner.cap}` : ''}</Note>}>
             <NumberBox id="pub-line-limit" value={d.line} onChange={(v) => set({ line: v.slice(0, 4) })} unit="at once" empty={lineZero} bad={lineBad} />
           </Row>
         </div>

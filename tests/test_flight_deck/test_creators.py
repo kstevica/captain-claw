@@ -1,7 +1,7 @@
 # ruff: noqa: F811 — `pdeck`, `deck` and `agent` are fixtures imported from other tests
 """Creators mode, C1 (docs/public-agents-creators-plan.md): who may publish.
 
-Pinned here:
+Pinned here (C1, and C2 at the end):
 
 * who is a creator: the deck's ``creators_mode`` (off / all / selected), the
   per-user mark, admins always, a page's guest never; who is trusted;
@@ -20,6 +20,10 @@ Pinned here:
   agents only;
 * trust: an untrusted creator's app frame keeps windows it opens sandboxed,
   and the agent can't work in their visitors' Chrome.
+* replies at once per creator (C2): publishing tells the visitor line whose
+  agent it is and their plan's number; one agent's own limit can't pass it;
+  plan, override and role changes reach the line; the admin sees each
+  creator's replies in the line.
 
 The deck is ``test_public_agents``' (the admin's helper agent, OWNER's sleepy
 agent, both on a real FlightDeckDB).
@@ -50,6 +54,16 @@ from test_flight_deck.test_public_agents import (  # noqa: F401
 )
 
 SLEEPY = "sleepy"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_line():
+    """The visitor line is one per process: each test starts with a new one."""
+    from captain_claw.flight_deck import public_line as pl
+
+    pl.reset()
+    yield
+    pl.reset()
 
 
 async def _mode(c: httpx.AsyncClient, mode: str, **more) -> dict:
@@ -388,3 +402,193 @@ class TestTrust:
             await deck.db.update_user(OWNER, metadata=json.dumps({"creator_trusted": True}))
             r = await c.get(apps.frame_url(app))
             assert "allow-popups-to-escape-sandbox" in r.headers["content-security-policy"]
+
+
+# ── Replies at once per creator (C2) ─────────────────────────────────────
+
+
+class _Sock:
+    """A visitor's socket as the line sees it (test_public_line.Conn)."""
+
+    def __init__(self, sub: str, ref: str):
+        self.sub, self.ref, self.lane, self.closed = sub, ref, "A", False
+
+    async def send(self, frame: dict) -> None:
+        pass
+
+
+class TestRepliesAtOnce:
+    async def test_publishing_tells_the_line_whose_agent_it_is(self, pdeck):
+        from captain_claw.flight_deck import public_line as pl
+
+        async with _client() as c:
+            await _mode(c, "all")
+            st = (await _owner_publish(c)).json()
+            assert pl.LINE.owner_of[SLEEPY_REF] == OWNER
+            assert pl.LINE.owner_caps[OWNER] == 2  # the free plan's
+            assert st["line"]["owner"] == {"running": 0, "waiting": 0, "cap": 2, "plan": True}
+            # The admin's agent: the deck's per_owner.
+            await _publish(c)
+            assert pl.LINE.owner_caps[ADMIN] is None
+
+    async def test_one_agent_cant_have_more_than_the_plan(self, pdeck):
+        async with _client() as c:
+            await _mode(c, "all")
+            await _owner_publish(c)
+            r = await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "line_limit": 3},
+                            headers=_hdr(OWNER))
+            assert r.status_code == 400 and r.json()["detail"] == par.REPLIES_PLAN_DETAIL.format(n=2)
+            r = await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "line_limit": 2},
+                            headers=_hdr(OWNER))
+            assert r.status_code == 200 and r.json()["public"]["line_limit"] == 2
+            # An admin isn't held to a plan.
+            await _publish(c)
+            r = await c.put("/fd/public-agents", json={"ref": REF, "line_limit": 40}, headers=_hdr(ADMIN))
+            assert r.status_code == 200, r.text
+
+    async def test_the_plan_its_override_and_the_role_reach_the_line(self, pdeck):
+        from captain_claw.flight_deck import public_line as pl
+        from captain_claw.flight_deck import rate_limiter
+
+        before = dict(rate_limiter.PLAN_LIMITS["free"])
+        try:
+            async with _client() as c:
+                await _mode(c, "all")
+                await _owner_publish(c)
+                r = await c.put("/fd/admin/plans/free", json={"replies_at_once": 3}, headers=_hdr(ADMIN))
+                assert r.status_code == 200, r.text
+                assert pl.LINE.owner_caps[OWNER] == 3
+                await _mark(c, replies_at_once=7)
+                assert pl.LINE.owner_caps[OWNER] == 7
+                await _mark(c, role="admin")
+                assert pl.LINE.owner_caps[OWNER] is None
+        finally:
+            rate_limiter.PLAN_LIMITS["free"] = before
+
+    async def test_the_admin_sees_each_creator_in_the_line(self, pdeck):
+        from captain_claw.flight_deck import public_line as pl
+
+        async with _client() as c:
+            await _mode(c, "all")
+            await _owner_publish(c)
+            r = await c.put("/fd/public-agents/line", json={"per_owner": 4}, headers=_hdr(ADMIN))
+            assert r.status_code == 200 and r.json()["settings"]["per_owner"] == 4
+            for i in range(3):
+                pl.LINE.enter(_Sock(f"guest-{i}", SLEEPY_REF), ref=SLEEPY_REF, sub=f"guest-{i}",
+                              lane="A", tid=f"t-{i}", text="hello")
+            line = (await c.get("/fd/public-agents/line", headers=_hdr(ADMIN))).json()
+            assert line["running"] == 2 and line["waiting"] == 1
+            assert line["owners"] == [{"owner": OWNER, "name": "Olga Owner", "admin": False,
+                                       "running": 2, "waiting": 1, "cap": 2}]
+            console = (await c.get("/fd/public-agents/all", headers=_hdr(ADMIN))).json()
+            assert console["line"]["owners"] == line["owners"]
+            st = await _owner_state(c)
+            assert st["line"]["owner"] == {"running": 2, "waiting": 1, "cap": 2, "plan": True}
+            assert "guest-" not in json.dumps(line)
+
+
+@pytest.fixture
+def two_creators(tmp_path, monkeypatch):
+    """Two creators' public agents on real sockets: OWNER's sleepy agent (their
+    plan runs 1 reply at once) and OTHER's helper, both answered by one fake
+    agent. One event loop (a portal) runs Flight Deck, the fake agent its own."""
+    import anyio
+    from fastapi.testclient import TestClient
+
+    from captain_claw.flight_deck import auth as fd_auth
+    from captain_claw.flight_deck import server
+    from captain_claw.flight_deck import speaker_grants as sg
+    from captain_claw.flight_deck.auth import set_auth_db
+    from captain_claw.flight_deck.db import FlightDeckDB
+    from test_flight_deck.test_agent_sharing import (
+        HELPER_TOK,
+        HTTP_FD,
+        OTHER,
+        FakeAgent,
+        _add_users,
+        _patch_deck,
+    )
+    from test_flight_deck.test_public_agents import _public_env
+
+    agent = FakeAgent(HELPER_TOK)
+    prev = fd_auth._db
+    try:
+        with anyio.from_thread.start_blocking_portal() as portal:
+            db = FlightDeckDB(tmp_path / "fd.db")
+            portal.call(db.init)
+            set_auth_db(db)
+            portal.call(_add_users, db)
+            env = _patch_deck(tmp_path, monkeypatch, agent.port)
+            _public_env(tmp_path, monkeypatch)
+            reg = server._load_process_registry()
+            reg["helper"]["owner"] = OTHER
+            reg["sleepy"].update(owner=OWNER, web_port=agent.port, web_auth=HELPER_TOK)
+            server._save_process_registry(reg)
+            env.running.add("sleepy")
+            portal.call(db.set_system_setting, "fd:system-config", json.dumps({"creators_mode": "all"}))
+            client = TestClient(server.app)
+            env.db, env.portal, env.client, env.agent = db, portal, client, agent
+
+            def ok(r):
+                assert r.status_code == 200, r.text
+                return r.json()
+
+            ok(client.put(f"{HTTP_FD}/fd/public-agents", json={"ref": SLEEPY_REF, "on": True, "slug": "sleepy"},
+                          headers=_hdr(OWNER)))
+            ok(client.put(f"{HTTP_FD}/fd/public-agents", json={"ref": REF, "on": True, "slug": "helper"},
+                          headers=_hdr(OTHER)))
+            ok(client.put(f"{HTTP_FD}/fd/admin/users/{OWNER}", json={"replies_at_once": 1}, headers=_hdr(ADMIN)))
+            ok(client.put(f"{HTTP_FD}/fd/public-agents/line", json={"max_running": 10}, headers=_hdr(ADMIN)))
+            mine = ok(client.post(f"{HTTP_FD}/fd/public-agents/codes", json={"ref": SLEEPY_REF, "count": 2},
+                                  headers=_hdr(OWNER)))["codes"]
+            theirs = ok(client.post(f"{HTTP_FD}/fd/public-agents/codes", json={"ref": REF, "count": 1},
+                                    headers=_hdr(OTHER)))["codes"]
+
+            def token(code: dict, slug: str) -> str:
+                return ok(client.post(f"{HTTP_FD}/fd/public/a/{slug}/redeem",
+                                      json={"code": code["code"], "remember": False}))["token"]
+
+            env.tokens = {"a1": token(mine[0], "sleepy"), "a2": token(mine[1], "sleepy"),
+                          "b1": token(theirs[0], "helper")}
+            try:
+                yield env
+            finally:
+                sg._reset_for_tests()
+                portal.call(db.close)
+    finally:
+        fd_auth._db = prev
+        agent.stop()
+
+
+class TestTwoCreatorsOnSockets:
+    def test_a_creator_at_their_number_doesnt_hold_up_another(self, two_creators):
+        from test_flight_deck.test_agent_sharing import HTTP_FD, OTHER, _recv_json
+        from test_flight_deck.test_public_agents import _open_visitor
+        from test_flight_deck.test_public_line import _agent_chats, _agent_frames_now, _turn_end
+
+        env = two_creators
+        a1 = _open_visitor(env, env.tokens["a1"], slug="sleepy")
+        a2 = _open_visitor(env, env.tokens["a2"], slug="sleepy")
+        b1 = _open_visitor(env, env.tokens["b1"], slug="helper")
+        try:
+            a1[1].send_json({"type": "chat", "content": "a-one"})
+            (idx, first), = _agent_chats(env.agent, 1)
+            # OWNER's plan runs 1: their second visitor waits...
+            a2[1].send_json({"type": "chat", "content": "a-two"})
+            assert _recv_json(a2[1]) == {"type": "fd_line", "state": "waiting", "place": 1}
+            # ...and OTHER's visitor, behind them in the line, starts at once.
+            b1[1].send_json({"type": "chat", "content": "b-one"})
+            chats = _agent_chats(env.agent, 2)
+            assert [f["content"] for _, f in chats] == ["a-one", "b-one"]
+            line = env.client.get(f"{HTTP_FD}/fd/public-agents/line", headers=_hdr(ADMIN)).json()
+            owners = {o["owner"]: (o["running"], o["waiting"], o["cap"]) for o in line["owners"]}
+            assert owners == {OWNER: (1, 1, 1), OTHER: (1, 0, 2)}
+            # OWNER's first reply ends: their second visitor's goes.
+            _turn_end(env, idx, first["_fd_turn"])
+            assert _recv_json(a2[1]) == {"type": "fd_line", "state": "started"}
+            chats = _agent_chats(env.agent, 3)
+            assert [f["content"] for _, f in chats] == ["a-one", "b-one", "a-two"]
+            assert [f["content"] for f in _agent_frames_now(env.agent) if f["type"] == "chat"].count("a-two") == 1
+        finally:
+            for v in (b1, a2, a1):
+                v[0].__exit__(None, None, None)

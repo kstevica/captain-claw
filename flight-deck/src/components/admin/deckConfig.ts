@@ -132,6 +132,9 @@ export interface PlanLimits {
   tokens_per_day: number    // 0 = unlimited
   // Public pages a creator runs at once (creators.py; admins: no limit).
   max_public_agents?: number
+  // Their visitors' replies at once, all their pages together (public_line.py;
+  // admins: the line's per_owner). 0 = no limit of their own.
+  replies_at_once?: number
 }
 
 export async function fetchPlans(): Promise<Record<string, PlanLimits>> {

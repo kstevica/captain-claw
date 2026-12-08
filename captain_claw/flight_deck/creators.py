@@ -173,6 +173,23 @@ def page_cap(user: dict) -> int | None:
         return 0
 
 
+def reply_cap(user: dict | None) -> int | None:
+    """Visitors' replies at once across all of ``user``'s public agents: their
+    plan's ``replies_at_once`` with an admin's override (0: no limit of their
+    own). None for admins and a deck without plans: the visitor line's
+    ``per_owner`` applies instead (public_line.py)."""
+    if not user or is_admin(user):
+        return None
+    from captain_claw.flight_deck.rate_limiter import STANDALONE_MODE, get_user_limits
+
+    if STANDALONE_MODE:
+        return None
+    try:
+        return max(0, int(get_user_limits(user).get("replies_at_once", 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def cap_detail(user: dict, cap: int) -> str:
     from captain_claw.flight_deck.rate_limiter import get_user_plan
 

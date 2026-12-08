@@ -373,8 +373,9 @@ class TestSettings:
         assert pl.clean_settings(None) == pl.DEFAULTS
         assert pl.clean_settings({"max_running": "3", "per_agent": True, "junk": 1}) == {
             **pl.DEFAULTS, "max_running": 3}
-        assert pl.clean_settings({"max_running": -4, "max_waiting": 0, "per_agent": 10**9}) == {
-            "max_running": 0, "max_waiting": 1, "per_agent": pl.LIMITS["per_agent"][1]}
+        assert pl.clean_settings({"max_running": -4, "max_waiting": 0, "per_agent": 10**9,
+                                  "per_owner": -1}) == {
+            "max_running": 0, "max_waiting": 1, "per_agent": pl.LIMITS["per_agent"][1], "per_owner": 0}
         assert pl.clean_settings({"max_running": "lots"})["max_running"] == pl.DEFAULTS["max_running"]
 
     def test_what_waits(self):
@@ -423,6 +424,164 @@ class TestSettings:
         assert snap["agents"] == {"x": {"running": 1, "waiting": 1}}
         text = json.dumps(snap)
         assert "visitor-" not in text and "question" not in text
+
+
+class TestOwners:
+    """Per creator (creators plan C2): every public agent of one owner shares
+    that owner's number."""
+
+    def _owned(self, **settings) -> pl.Line:
+        line = _line(**settings)
+        line.owner_of = {"a1": "A", "a2": "A", "b1": "B", "c1": "C"}
+        line.owner_caps = {"A": 2, "B": 3, "C": None}   # C: an admin
+        return line
+
+    async def test_one_creator_at_their_number_never_holds_up_another(self):
+        line = self._owned(max_running=10)
+        mine = [_enter(line, Conn(f"x{i}", ref=("a1", "a2")[i % 2])) for i in range(5)]
+        theirs = _enter(line, Conn("late", ref="b1"))  # joins behind A's queue
+        assert [e.state for e in mine] == ["running", "running", "waiting", "waiting", "waiting"]
+        assert theirs.state == "running"
+        line.finished(mine[0].tid)
+        assert mine[2].state == "running" and mine[3].state == "waiting"
+
+    async def test_the_deck_is_still_the_outer_bound(self):
+        line = self._owned(max_running=3)
+        es = [_enter(line, Conn(f"b{i}", ref="b1")) for i in range(3)]
+        es.append(_enter(line, Conn("a", ref="a1")))
+        assert [e.state for e in es] == ["running", "running", "running", "waiting"]
+
+    async def test_with_the_agents_own_limit_the_lower_holds(self):
+        line = self._owned(max_running=10)
+        line.agent_limits = {"b1": 1}
+        a, b = _enter(line, Conn("p", ref="b1")), _enter(line, Conn("q", ref="b1"))
+        assert (a.state, b.state) == ("running", "waiting")  # B's 3, the agent's 1
+
+    async def test_a_plan_number_holds_with_the_deck_cap_off(self):
+        line = self._owned(max_running=0, per_owner=1)
+        assert line.on_for("a1") and not line.on_for("c1") and not line.on_for("zz")
+        es = [_enter(line, Conn(f"v{i}", ref="a1")) for i in range(3)]
+        assert [e.state for e in es] == ["running", "running", "waiting"]
+        cs = [_enter(line, Conn(f"c{i}", ref="c1")) for i in range(3)]
+        assert all(e.state == "running" for e in cs)  # per_owner is off with the cap
+
+    async def test_admins_get_the_decks_per_owner(self):
+        line = self._owned(max_running=10, per_owner=2)
+        cs = [_enter(line, Conn(f"c{i}", ref="c1")) for i in range(3)]
+        assert [e.state for e in cs] == ["running", "running", "waiting"]
+        line.settings["per_owner"] = 0  # none: as before creators
+        line.dispatch()
+        assert cs[2].state == "running"
+
+    async def test_an_unknown_owner_runs_as_before(self):
+        line = _line(max_running=10)
+        es = [_enter(line, Conn(f"v{i}", ref="loose")) for i in range(4)]
+        assert all(e.state == "running" for e in es)
+
+    async def test_a_higher_number_starts_who_it_has_room_for(self):
+        line = self._owned(max_running=10)
+        es = [_enter(line, Conn(f"v{i}", ref="a1")) for i in range(3)]
+        assert es[2].state == "waiting"
+        line.set_owner("a1", "A", 3)
+        assert es[2].state == "running"
+        line.set_owner("a1", "A", 0)  # 0: no number of their own
+        assert line.cap_for_owner("A") == 0
+
+    async def test_load_and_refresh_read_the_owners(self):
+        users = {"A": {"id": "A", "role": "user", "metadata": json.dumps({"replies_at_once": 4})},
+                 "C": {"id": "C", "role": "admin", "metadata": "{}"}}
+
+        class DB:
+            async def get_system_setting(self, key):
+                return None
+
+            async def list_public_agents(self):
+                return [{"agent_ref": "a1", "owner_id": "A", "line_limit": 0},
+                        {"agent_ref": "c1", "owner_id": "C", "line_limit": 0}]
+
+            async def get_user_by_id(self, uid):
+                return users.get(uid)
+
+        line = pl.Line()
+        await line.refresh_owners(DB())  # before the first read: nothing
+        assert line.owner_caps == {}
+        await line.load(DB())
+        assert line.owner_of == {"a1": "A", "c1": "C"}
+        assert line.owner_caps == {"A": 4, "C": None}
+        users["A"]["metadata"] = json.dumps({"replies_at_once": 1})
+        await line.refresh_owners(DB(), "A")
+        assert line.owner_caps["A"] == 1
+
+    async def test_the_snapshot_counts_owners_and_names_nobody(self):
+        line = self._owned(max_running=10)
+        for i in range(3):
+            _enter(line, Conn(f"visitor-{i}", ref="a1"), text="a private question")
+        snap = line.snapshot()
+        assert snap["owners"] == {"A": {"running": 2, "waiting": 1, "cap": 2}}
+        assert line.owner_now("A") == {"running": 2, "waiting": 1, "cap": 2}
+        assert line.owner_now("B") == {"running": 0, "waiting": 0, "cap": 3}
+        assert "visitor-" not in json.dumps(snap)
+
+    async def test_load(self):
+        """Many visitors, three owners, random arrivals, ends and Stops: no cap
+        is ever passed, and nobody waits while every number they're under
+        has room (so one owner at their number never delays another's)."""
+        import random
+
+        rng = random.Random(20261208)
+        line = _line(max_running=8, per_agent=0, per_owner=2)
+        line.owner_of = {"a1": "A", "a2": "A", "b1": "B", "b2": "B", "b3": "B", "c1": "C"}
+        line.owner_caps = {"A": 2, "B": 4, "C": None}
+        line.agent_limits = {"b1": 1, "c1": 3}
+        conns = {}
+        refs = list(line.owner_of)
+
+        def check() -> None:
+            running = list(line.running.values())
+            assert len(running) <= line.settings["max_running"]
+            subs = [e.sub for e in running]
+            assert len(subs) == len(set(subs))
+            for owner in line.owner_caps:
+                n = sum(1 for e in running if line.owner_of[e.ref] == owner)
+                cap = line.cap_for_owner(owner)
+                assert not cap or n <= cap, (owner, n, cap)
+            for ref in refs:
+                n = sum(1 for e in running if e.ref == ref)
+                lim = line.limit_for(ref)
+                assert not lim or n <= lim, (ref, n, lim)
+            full = len(running) >= line.settings["max_running"]
+            for e in line.waiting.values():
+                owner = line.owner_of[e.ref]
+                blocked = (full or e.conn is None or e.sub in subs
+                           or (line.limit_for(e.ref) and sum(1 for r in running if r.ref == e.ref)
+                               >= line.limit_for(e.ref))
+                           or (line.cap_for_owner(owner) and sum(
+                               1 for r in running if line.owner_of[r.ref] == owner)
+                               >= line.cap_for_owner(owner)))
+                assert blocked, f"{e.ref} waits with room"
+
+        peak = 0
+        started_at_once = {"A": 0, "B": 0, "C": 0}
+        joined = {"A": 0, "B": 0, "C": 0}
+        for _ in range(4000):
+            op = rng.random()
+            if op < 0.5 or not line.running:
+                ref = rng.choice(refs)
+                sub = f"v{rng.randrange(60)}"
+                conn = conns.setdefault((sub, ref), Conn(sub, ref=ref))
+                e = _enter(line, conn)
+                joined[line.owner_of[ref]] += 1
+                started_at_once[line.owner_of[ref]] += e.state == "running"
+            elif op < 0.9:
+                line.finished(rng.choice(list(line.running)))
+            elif line.waiting:
+                line.leave(rng.choice(list(line.waiting.values())).conn)
+            check()
+            peak = max(peak, len(line.waiting))
+        await _settle()
+        assert peak >= 10  # the line was busy: people waited
+        # Everyone got turns: no owner was starved by another's queue.
+        assert all(n > 0 for n in started_at_once.values()), started_at_once
 
 
 # ── The socket ────────────────────────────────────────────────────────────
@@ -626,7 +785,9 @@ class TestLineRoutes:
             assert state["public"]["line_limit"] == 0
             assert state["line"] == {"max_running": pl.DEFAULTS["max_running"],
                                      "per_agent": pl.DEFAULTS["per_agent"],
-                                     "max_limit": pl.AGENT_LIMIT_MAX, "running": 0, "waiting": 0}
+                                     "max_limit": pl.AGENT_LIMIT_MAX, "running": 0, "waiting": 0,
+                                     # An admin's agents: the deck's per_owner (0, none).
+                                     "owner": {"running": 0, "waiting": 0, "cap": 0, "plan": False}}
             for bad in ("3", -1, pl.AGENT_LIMIT_MAX + 1, True, 1.5):
                 r = await c.put("/fd/public-agents", json={"ref": REF, "line_limit": bad},
                                 headers=_hdr(ADMIN))
