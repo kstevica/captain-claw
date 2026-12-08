@@ -167,13 +167,16 @@ async def register(body: RegisterRequest, response: Response):
 
     role = "admin" if user_count == 0 else "user"
 
+    from captain_claw.flight_deck import public_audit
     from captain_claw.flight_deck.admin_routes import new_user_metadata
 
+    meta = await new_user_metadata(db, role)
     user = await db.create_user(
         email=body.email, password_hash=pw_hash,
-        display_name=display, role=role,
-        metadata=await new_user_metadata(db, role),
+        display_name=display, role=role, metadata=meta,
     )
+    # New users are creators (the deck's setting): the audit log says so.
+    await public_audit.new_account(db, None, user["id"], meta, "Signed up")
     user = await db.get_user_by_id(user["id"]) or user
 
     access_token = create_access_token(user["id"], role=role)

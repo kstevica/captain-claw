@@ -661,6 +661,9 @@ async def accept_invite(body: AcceptInviteRequest, request: Request, response: R
             pass
         raise HTTPException(409, "This email already has an account — sign in instead.")
     await db.finish_invite(invite["id"], created["id"])
+    from captain_claw.flight_deck import public_audit
+
+    await public_audit.new_account(db, None, created["id"], meta, "Joined by invitation")
 
     # Their waitlist application, if any, is settled by the invitation.
     entry = await db.get_pending_waitlist_entry(email)

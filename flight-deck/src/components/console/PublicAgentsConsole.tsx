@@ -8,6 +8,7 @@ import { TranscriptTurns } from '../publicAgents/ConversationsView'
 import { Button, Card, Dialog, EmptyState, Field, inputCls, Notice, Page, PageHeader, Pill, SettingRow, StatTile, type Tone } from './parts'
 import { fmtNumber, whenAgo } from './format'
 import { initials } from '../../utils/initials'
+import { AuditCard } from './AuditLog'
 
 // Public agents: every agent on this deck with a page of its own (/a/<address>)
 // that anyone with one of its access codes can use — whose it is, its codes,
@@ -504,6 +505,9 @@ export function PublicAgentsConsole() {
   // The report being read: from Reports, or from an admin's Line (?report=<id>).
   const [reading, setReading] = useState(() => new URLSearchParams(window.location.search).get('report') || '')
   const [readTick, setReadTick] = useState(0)
+  // Bumped by each change made here (and Refresh): the audit log reads again.
+  const [auditTick, setAuditTick] = useState(0)
+  const changed = () => setAuditTick((n) => n + 1)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -536,6 +540,7 @@ export function PublicAgentsConsole() {
     setTakenDown(r.taken_down || [])
     setReports(r.reports || [])
     setError('')
+    changed()
   }
 
   const stopReading = () => {
@@ -586,7 +591,7 @@ export function PublicAgentsConsole() {
         icon={Globe}
         title="Public agents"
         description="Agents with a page of their own that anyone with one of its access codes can use, without an account. Pause any of them here, or take one down with a reason its owner reads; each owner makes codes and sets the page’s look from the agent’s Share dialog."
-        actions={<Button icon={RefreshCw} busy={loading} onClick={() => void load()}>Refresh</Button>}
+        actions={<Button icon={RefreshCw} busy={loading} onClick={() => { changed(); void load() }}>Refresh</Button>}
       />
       {error && <Notice tone="red">{error}</Notice>}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -596,7 +601,7 @@ export function PublicAgentsConsole() {
         <StatTile icon={Sparkles} label="Tokens today" value={fmtNumber(tokens)} sub="apart from owners’ own use" tone="amber" loading={!agents && loading} />
       </div>
       {reports.length > 0 && <ReportsCard reports={reports} onRead={setReading} />}
-      {line && list.length > 0 && <LineCard line={line} onSaved={setLineNow} />}
+      {line && list.length > 0 && <LineCard line={line} onSaved={(l) => { setLineNow(l); changed() }} />}
       {agents && list.length === 0 ? (
         <EmptyState icon={Globe} title="No public agents yet">
           An admin gives one of their agents a page from its Share dialog: Public, then “Make it public”.
@@ -613,6 +618,7 @@ export function PublicAgentsConsole() {
         </Card>
       ) : null}
       {takenDown.length > 0 && <TakenDownCard pages={takenDown} busy={allowing} onAllow={(p) => void allow(p)} />}
+      <AuditCard tick={auditTick} />
       {reading && (
         <ReportDialog id={reading} tick={readTick} pages={list} covered={!!suspending || !!takingDown}
           onClose={stopReading} onTakeDown={setTakingDown} onSuspend={setSuspending}
@@ -620,7 +626,7 @@ export function PublicAgentsConsole() {
       )}
       {suspending && (
         <SuspendDialog a={suspending} onClose={() => setSuspending(null)}
-          onDone={() => { setSuspending(null); setReadTick((n) => n + 1); void load() }} />
+          onDone={() => { setSuspending(null); setReadTick((n) => n + 1); changed(); void load() }} />
       )}
       {takingDown && (
         <TakeDownDialog a={takingDown} onClose={() => setTakingDown(null)}

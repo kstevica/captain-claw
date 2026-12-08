@@ -101,6 +101,7 @@ from captain_claw.flight_deck import (
 )
 from captain_claw.flight_deck import public_activity as activity
 from captain_claw.flight_deck import public_agents as pa
+from captain_claw.flight_deck import public_audit as audit
 from captain_claw.flight_deck import public_schedules as ps
 from captain_claw.flight_deck import shared_workspace_routes as swr
 from captain_claw.flight_deck import visitor_accounts as va
@@ -595,6 +596,7 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
             await _close_guests(rec.ref, 4404, "This page isn't available")
             await _refresh_members(db, rec.ref)  # its visitors' note goes too
             log.info("Agent made private", agent=rec.slug, guests=len(gone))
+            await audit.record(db, user, "unpublish", ref=rec.ref, slug=row["slug"], owner_id=uid)
         return await _owner_state(db, user, rec)
 
     if body.on is True and not live:
@@ -625,6 +627,8 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
         except ValueError:
             raise HTTPException(409, SLUG_TAKEN_DETAIL) from None
         log.info("Agent made public", agent=rec.slug)
+        await audit.record(db, user, "publish", ref=rec.ref, slug=wanted, owner_id=uid,
+                           changes=audit.diff({"slug": kept or None}, {"slug": wanted}))
         live = True
         slug = None  # set just now
     elif not live:
@@ -662,6 +666,7 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
             await db.update_public_agent(rec.ref, uid, **fields)
         except ValueError:
             raise HTTPException(409, SLUG_TAKEN_DETAIL) from None
+        await _audit_edit(db, user, rec.ref, current, await db.get_public_agent(rec.ref))
     await _sync_line(db, rec)
     if body.paused:
         await _close_guests(rec.ref, 4423, "This agent is taking a break. Try again later.")
@@ -670,6 +675,20 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
         await _close_guests(rec.ref, 4001, "This page moved. Open the new link.")
     await _refresh_members(db, rec.ref)  # the owner's agent's note on its page
     return await _owner_state(db, user, rec)
+
+
+async def _audit_edit(db, actor: dict, ref: str, before: dict, after: dict | None) -> None:
+    """The audit log's entries for one change of a page: paused or resumed,
+    and what else changed on it."""
+    if after is None:
+        return
+    owner, slug = str(after["owner_id"]), after["slug"]
+    if bool(before.get("paused")) != bool(after.get("paused")):
+        await audit.record(db, actor, "pause" if after.get("paused") else "resume",
+                           ref=ref, slug=slug, owner_id=owner)
+    changes = audit.page_changes(before, after)
+    if changes:
+        await audit.record(db, actor, "edit", ref=ref, slug=slug, owner_id=owner, changes=changes)
 
 
 # ── Connected systems (plan §5.14) ────────────────────────────────────────
@@ -1263,6 +1282,7 @@ async def admin_public_agent(body: AdminBody, user: dict = Depends(get_current_u
         await db.set_public_agent_taken_down(body.ref, "")
         owner = str(row["owner_id"])
         log.info("Taken-down public agent allowed again", ref=body.ref, admin=uid)
+        await audit.record(db, user, "allow", ref=body.ref, slug=row["slug"], owner_id=owner)
         if owner != uid:
             await _tell_owner_taken_down(owner, _page_title(row), None)
         return await _console(db, uid)
@@ -1284,11 +1304,16 @@ async def admin_public_agent(body: AdminBody, user: dict = Depends(get_current_u
         if gone:
             await _refresh_members(db, body.ref)
         what = "took down" if down else "made private"
+        await audit.record(db, user, "take_down" if down else "unpublish", ref=body.ref,
+                           slug=row["slug"], owner_id=owner, note=(down or {}).get("reason", ""))
     elif body.paused is not None:
         await db.update_public_agent(body.ref, owner, paused=int(body.paused))
         if body.paused:
             await _close_guests(body.ref, 4423, "This agent is taking a break. Try again later.")
         what = "paused" if body.paused else "resumed"
+        if bool(row.get("paused")) != bool(body.paused):
+            await audit.record(db, user, "pause" if body.paused else "resume", ref=body.ref,
+                               slug=row["slug"], owner_id=owner)
     else:
         raise HTTPException(400, "Nothing to change")
     log.info("Public agent changed from the console", ref=body.ref, change=what)
@@ -1329,8 +1354,13 @@ async def set_line(body: LineBody, user: dict = Depends(get_current_user)) -> di
     starts waiting visitors at once."""
     _require_admin(user, LINE_ADMIN_DETAIL)
     db = get_db()
+    await public_line.LINE.load(db)
+    was = dict(public_line.LINE.settings)
     settings = await public_line.LINE.save(db, body.model_dump())
     log.info("Visitor line changed", **settings)
+    changes = audit.diff(was, dict(settings), tuple(public_line.DEFAULTS))
+    if changes:
+        await audit.record(db, user, "line_settings", changes=changes)
     return await _line_view(db)
 
 
@@ -2610,7 +2640,7 @@ async def set_creator(user_id: str, body: CreatorBody, user: dict = Depends(get_
     if body.suspended and creators.is_admin(target):
         raise HTTPException(400, creators.ADMIN_SUSPEND_DETAIL)
     if body.trusted is not None:
-        target = await _set_trusted(db, target, body.trusted, str(user["id"]))
+        target = await _set_trusted(db, target, body.trusted, user)
     if body.suspended is None:
         return await _creator_view(db, target)
     meta = dict(creators._meta(target))
@@ -2633,12 +2663,14 @@ async def set_creator(user_id: str, body: CreatorBody, user: dict = Depends(get_
     if now != was:
         await _tell_creator(user_id, now, pages,
                             may=bool(now) or await creators.may_publish(db, fresh))
+        await audit.record(db, user, "suspend" if now else "lift", owner_id=user_id,
+                           note=(now or {}).get("reason", ""))
     log.info("Creator suspended" if now else "Creator suspension lifted",
              user=user_id, admin=str(user["id"]))
     return await _creator_view(db, fresh)
 
 
-async def _set_trusted(db, target: dict, on: bool, admin_id: str) -> dict:
+async def _set_trusted(db, target: dict, on: bool, admin: dict) -> dict:
     """Mark (or unmark) a creator as trusted. The features it opens are checked
     on each use (creators.owner_trusted), so taking it away stops them at once.
     Admins always are: nothing is stored for them."""
@@ -2651,7 +2683,8 @@ async def _set_trusted(db, target: dict, on: bool, admin_id: str) -> dict:
         meta.pop(creators.TRUSTED, None)
     uid = str(target["id"])
     await db.update_user(uid, metadata=json.dumps(meta))
-    log.info("Creator trusted" if on else "Creator no longer trusted", user=uid, admin=admin_id)
+    log.info("Creator trusted" if on else "Creator no longer trusted", user=uid, admin=admin["id"])
+    await audit.record(db, admin, "trust" if on else "untrust", owner_id=uid)
     return await db.get_user_by_id(uid) or target
 
 
@@ -2789,6 +2822,68 @@ async def list_creators(user: dict = Depends(get_current_user)) -> dict:
     agents spent this week, trust, suspension and their last change."""
     _require_admin(user)
     return await _creators_page(get_db())
+
+
+# ── Audit log (plan §5.6) ─────────────────────────────────────────────────
+
+AUDIT_LIMIT = 50
+AUDIT_LIMIT_MAX = 200
+AUDIT_KIND_DETAIL = "Show one of: publishing, page, creators, deck"
+
+
+def _audit_person(people: dict[str, dict | None], uid: str) -> dict | None:
+    """Who an entry names, as they are now: None for no one (the deck itself);
+    ``removed`` when the account is gone (only its id was kept)."""
+    if not uid:
+        return None
+    u = people.get(uid)
+    if u is None:
+        return {"id": uid, "name": "", "email": "", "admin": False, "removed": True}
+    return {"id": uid, "name": u.get("display_name") or "", "email": u.get("email") or "",
+            "admin": creators.is_admin(u), "removed": False}
+
+
+async def _audit_page(db, *, owner: str = "", ref: str = "", kind: str = "", before: int = 0,
+                      limit: int = AUDIT_LIMIT) -> dict:
+    actions = [a for a, k in audit.ACTIONS.items() if k == kind] if kind else None
+    rows = await db.list_public_audit(owner_id=owner, agent_ref=ref, actions=actions,
+                                      before=before, limit=limit + 1)
+    more = len(rows) > limit
+    rows = rows[:limit]
+    people: dict[str, dict | None] = {}
+    for uid in {str(r[k]) for r in rows for k in ("actor_id", "owner_id") if r[k]}:
+        people[uid] = await db.get_user_by_id(uid)
+    entries = []
+    for r in rows:
+        actor = _audit_person(people, str(r["actor_id"]))
+        if actor is not None:
+            actor["admin"] = bool(r["actor_admin"])  # as they were when they acted
+        entries.append({
+            "id": r["id"], "at": r["at"], "action": r["action"],
+            "kind": audit.ACTIONS.get(r["action"], ""),
+            "actor": actor, "ref": r["agent_ref"], "slug": r["slug"],
+            "owner": _audit_person(people, str(r["owner_id"])),
+            "changes": audit._loads(r["changes"]), "note": r["note"],
+        })
+    return {"entries": entries, "next": rows[-1]["id"] if more and rows else None}
+
+
+@owner_router.get("/audit")
+async def public_audit_log(
+    owner: str = "", ref: str = "", kind: str = "", before: int = 0, limit: int = AUDIT_LIMIT,
+    user: dict = Depends(get_current_user),
+) -> dict:
+    """The audit log (admin; plan §5.6), newest first: who published, made
+    private, paused, edited or took down a page, who marked, trusted, limited
+    or suspended a creator, who changed the deck's creators settings — when,
+    and each field before and after. ``owner``: about one person; ``ref``: one
+    page; ``kind``: publishing, page, creators or deck; ``before``: an entry id,
+    for the page after ``next``."""
+    _require_admin(user)
+    if kind and kind not in audit.KINDS:
+        raise HTTPException(400, AUDIT_KIND_DETAIL)
+    return await _audit_page(get_db(), owner=owner[:64], ref=ref[:200], kind=kind,
+                             before=max(0, before), limit=max(1, min(limit, AUDIT_LIMIT_MAX)))
 
 
 # ── Reports (C6): a visitor tells the deck's admins about an agent ────────
@@ -2962,4 +3057,7 @@ async def close_report(report_id: str, body: ReportChange, user: dict = Depends(
         for admin_id in await db.list_admin_ids():
             await line.settle(admin_id, "public_report", r["id"])
         log.info("Report closed", report=r["id"], admin=str(user["id"]))
+        # Not the visitor's reason or conversation: only that it was dealt with.
+        await audit.record(db, user, "report_closed", ref=r["agent_ref"], slug=r["slug"],
+                           owner_id=r["owner_id"])
     return await _console(db, str(user["id"]))

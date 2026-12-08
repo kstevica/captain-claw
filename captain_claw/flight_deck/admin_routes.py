@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from captain_claw.flight_deck import creators
+from captain_claw.flight_deck import public_audit as audit
 from captain_claw.flight_deck.auth import get_current_user, get_db, hash_password_async
 from captain_claw.flight_deck.rate_limiter import (
     PLAN_LIMITS, PLAN_FIELDS, canonical_plan, update_plan_limits, get_plan_limits_json,
@@ -121,6 +122,7 @@ async def create_user(body: CreateUserRequest, admin: dict = Depends(require_adm
         email=email, password_hash=await hash_password_async(body.password),
         display_name=display, role=body.role, metadata=meta,
     )
+    await audit.new_account(db, admin, user["id"], meta, "New account")
     return {
         "ok": True,
         "user": {"id": user["id"], "email": user["email"],
@@ -169,6 +171,7 @@ async def update_user(
         meta = json.loads(user.get("metadata", "{}"))
     except (json.JSONDecodeError, TypeError):
         pass
+    was = audit.creator_state(meta)  # for the public agents' audit log
 
     changed_meta = False
     # Not for the admin's own account: they change their password on Profile.
@@ -224,6 +227,7 @@ async def update_user(
         return {"ok": True, "message": "No changes"}
 
     await db.update_user(user_id, **updates)
+    await audit.user_changes(db, admin, user_id, was, audit.creator_state(meta))
     # What an approval no longer covers (it was withdrawn, or they stopped being
     # an admin) stops now, not at the watcher's next look.
     if crew_changed or "role" in updates:
@@ -420,6 +424,7 @@ async def approve_waitlist(
     except sqlite3.IntegrityError:  # another admin approved it a moment ago
         raise HTTPException(409, "An account with this email already exists")
     await db.decide_waitlist_entry(entry_id, "approved", admin["id"], user_id=user["id"])
+    await audit.new_account(db, admin, user["id"], meta, "Approved from the waitlist")
     email = await deliver_waitlist_approval(db, admin, entry, display, request, via)
     return {
         "ok": True,
@@ -798,16 +803,21 @@ async def update_config(body: UpdateConfigRequest, admin: dict = Depends(require
         stored = {}
     if not isinstance(stored, dict):
         stored = {}
+    was = _load_system_config(raw)
     stored.update(updates)
     for key in reset:
         stored.pop(key, None)
     for key in _VIEW_ONLY:
         stored.pop(key, None)
     await db.set_system_setting("fd:system-config", json.dumps(stored))
+    now = _load_system_config(json.dumps(stored))
+    changes = audit.diff(was, now, audit.DECK_SETTINGS)
+    if changes:
+        await audit.record(db, admin, "deck_settings", changes=changes)
     # Who may publish changed: their pages follow (creators.py).
     if "creators_mode" in updates:
         await creators.resync(db)
-    return await _config_view(db, _load_system_config(json.dumps(stored)))
+    return await _config_view(db, now)
 
 
 PROVIDER_KEYS_SETTING = "fd:provider-keys"
