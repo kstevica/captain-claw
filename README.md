@@ -50,6 +50,10 @@ First run starts onboarding. For a single agent in the terminal or the browser, 
 
 **Public agents.** Your agents can have visitors: people with no account on your deck, such as your customers, your clients or a class. Make an agent public and it gets a page of its own, at `https://deck.example.com/a/front-desk`.
 
+<p align="center">
+  <a href="docs/guide/public-agents.md"><img src="docs/screenshots/public-agents-0.9.4.webp" width="100%" alt="A public agent with made-up data: on the right, a visitor's chat on a phone, asking why a shipment is late and getting the reason, two steps and a checklist file; on the left, the owner's Public console with every visitor's conversation, that chat open and a note the owner wrote to the visitor"></a>
+</p>
+
 1. *(Operator)* Set `FD_PUBLIC_AGENTS=1` with agent sharing and sign-in on, and serve the deck over HTTPS.
 2. Open your agent's **⋯ → Share…**, switch to **Public**, choose **Its address** and press **Make it public**.
 3. Hand out access codes (**Visitors → New codes**), or let **Anyone with the link** in: each new visitor gets a code of their own, with limits you set.

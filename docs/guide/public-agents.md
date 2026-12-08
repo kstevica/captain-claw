@@ -7,6 +7,10 @@ New in 0.9.4. Make an agent public and it gets a page of its own on your deck, a
 there. They never get a Flight Deck account. You decide who gets in, how much each one may spend, and you
 can read what they ask.
 
+<p align="center">
+  <img src="../screenshots/public-agents-0.9.4.webp" width="100%" alt="A public agent with made-up data: on the right, a visitor's chat on a phone, asking why a shipment is late and getting the reason, two steps and a checklist file; on the left, the owner's Public console with every visitor's conversation, that chat open and a note the owner wrote to the visitor">
+</p>
+
 **On this page:** [What a public agent is](#what-a-public-agent-is) · [Before you start (operator)](#before-you-start-operator) · [Make an agent public](#make-an-agent-public) · [Who gets in](#who-gets-in) · [What a visitor sees](#what-a-visitor-sees) · [What visitors can't reach](#what-visitors-cant-reach) · [Limits and the visitor line](#limits-and-the-visitor-line) · [The Public console](#the-public-console) · [Other AI agents over MCP](#other-ai-agents-over-mcp) · [Connected systems for visitors](#connected-systems-for-visitors) · [The visitor's own Chrome](#the-visitors-own-chrome) · [Apps](#apps) · [Troubleshooting](#troubleshooting) · [Agent tools](#agent-tools)
 
 ## What a public agent is
