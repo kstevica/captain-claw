@@ -67,6 +67,8 @@ One firmware tree: `cd firmware/device && pio run -e stopwatch -t upload` (or `-
 - **Slack, Discord, Twitter/X** — message and thread handling, channels and DMs, and an OAuth 2.0 `twitter` tool.
 - **WhatsApp Web** (0.8.3, experimental) — your own WhatsApp as a linked device; see [below](#whatsapp-web--your-own-whatsapp).
 
+**[Team up](flight-deck.md#team-up) on Telegram and WhatsApp** (0.9.4). In your own Telegram or WhatsApp chat with an agent, it proposes a team of helpers in one line instead of a card, and starts it when you say yes; `/team <task>` starts one at once. Helpers' questions come to you through the agent, and the one finished reply comes back to that chat. The web chat shows the same team live in its **Team** panel, marked Telegram or WhatsApp. On WhatsApp, files from the finished reply are sent to you; on Telegram they aren't sent yet, and the reply names them.
+
 A refused WhatsApp Cloud API send logs Meta's error code (0.8.3), and a de-registered number is an error that names the fix (`POST /<phone-number-id>/register`); the Connections test button says so too.
 
 ## WhatsApp Web — your own WhatsApp
@@ -79,6 +81,7 @@ New in 0.8.3, **experimental and opt-in**.
 - **Your agents read it** with the `whatsapp_web` tool (`status`, `chats`, `read`, `recent`, `search`, `contact`, `attachment`, `send`): chats, messages, contacts and attachments, with voice notes transcribed when Soniox is set up. Each turn starts with a line on what came in since the agent's last turn. Only the owner's agents read it; shared-agent members never do.
 - **Sending is off by default.** When on, an agent sends only to existing chats you whitelisted (it never starts a conversation), within a daily limit (30, up to 200), 6 a minute per chat, and never the same text to the same chat twice in 24 hours. Every message carries your signature. It never reacts, marks messages read or changes your presence. The fabrication guard catches a claimed WhatsApp send that didn't happen.
 - **Auto-replies in chats you choose.** Tick *auto-reply* on a whitelisted chat, pick one of your agents and its trigger words. The agent answers when it's named, called by a trigger word or `@word`, or replied to, and may keep talking for 15 minutes after its last message. It sees only that chat's last 30 messages and may run one web search; never your mail, files, calendar, memory or other chats. At most 10 answers an hour per chat; messages older than 10 minutes and other assistants are ignored; nobody in the chat can change its rules.
+- **It sees the photos** (0.9.4). An auto-reply gets up to 3 photos from the chat's recent messages: the one a message refers to first, then the newest. A model that sees images looks at them; otherwise the agent's vision fallback describes them. **Auto-reply activity** says which happened. Restart the agent after the update, or it can't see them, and the card says so.
 - **Auto-reply activity** shows each decision: a one-line reason, the reply or the reason for silence, the model's reasoning, the search, tokens and time.
 - **Whether a message arrived** (0.9.3). **Sent by your agents** and **Auto-reply activity** show each message as **not delivered yet**, **delivered**, **read**, **phone asked for it again**, **WhatsApp turned it away** or, when no phone has confirmed it after 10 minutes, **not delivered**. WhatsApp taking a message isn't delivery: it can hold back what a linked device sends. Messages sent before the update show no state, and an admin turns WhatsApp Web off and on once after the update so delivery is tracked.
 - **A ban doesn't take your history.** **Disconnect** and **Switch number** ask whether to keep it; if WhatsApp bans the number or the device is removed on the phone, it's kept. Agents go on reading it, nothing is sent from it, and you delete it on the card when you want to.
@@ -99,6 +102,8 @@ Nothing rings twice. In quiet hours only nudges reach phones, and devices get th
 ## Captain for Chrome
 
 *New in 0.8.8.* A browser extension (Chrome, Edge, Brave, Arc; Chromium 116+) that sends the page you're on to one of your agents. It reads the page **in your browser**, signed in and as you see it: a portal, an intranet, a paywalled article, a dashboard drawn by JavaScript. It also downloads the files the page links to with your session. An agent's own web tools, fetching from the server, would get a sign-in page or a bot wall instead, unless you let them search and read pages in your Chrome too (0.9.2, [below](#web-searches-and-web-pages-in-your-chrome)).
+
+**New in 0.9.4, Captain for Chrome 0.13.0:** one browser stays connected to [several Flight Decks](web-in-your-chrome.md#several-flight-decks-in-one-browser); **Disconnect** asks in the panel and works again; a site that blocks the deck's own browser [goes on in your Chrome](web-in-your-chrome.md#a-blocked-site-goes-on-in-your-chrome); the `browser` tool does more per call (`batch`, `read`, [below](#agents-in-this-browser)); playbooks ask for what they need up front, with suggested answers you take with **Tab**; and Flight Deck's sidebar has a [**Chrome extension** row](web-in-your-chrome.md#watching-from-flight-deck) with what agents do here. Visitors of a [public agent](public-agents.md#the-visitors-own-chrome) can connect it too.
 
 **New in 0.9.3, Captain for Chrome 0.9.0:** a [robot check](#web-searches-and-web-pages-in-your-chrome) on an agent's search or page read is handed to you, and the panel has [playbooks](#playbooks-ready-made-ways-through-a-site) for the site you're on.
 
@@ -133,6 +138,8 @@ The clip goes into the agent's main chat as your own words, counted against your
 
 The extension keeps a token of its own, `Browser · <browser>`, never a password. Connections → Browser lists it with **Disconnect**. It isn't in the Chrome Web Store yet. [The extension's README](../../browser-extension/chrome/README.md) · [design](../captain-for-chrome.md)
 
+**Several decks** (0.9.4, Captain for Chrome 0.10.0). Click the deck's name at the top of the panel, then **Your Flight Decks** → **Connect another Flight Deck**. Agents on every deck can use the browser; tab groups, **Stop**, runs and each deck's search and page-read choices stay apart. With two of your browsers on one deck, agents use the one where that deck is in use (0.11.1).
+
 ### Web searches and web pages in your Chrome
 
 *New in 0.9.2, Captain for Chrome 0.7.2.* Your agents' `web_search` and `web_fetch` can run in this browser too, in a background tab that never comes to the front, signed in as you.
@@ -150,15 +157,19 @@ Step by step, with example asks, safety and limits: [Web searches and pages in y
 
 With **Agents can use this browser** on (panel **Settings**), your agents' `browser` tool works in this Chrome (`target="chrome"`), in tabs of their own, while you watch. Since 0.9.2 it waits for a page to finish drawing, not just loading, before it reads, and the first `page_text` scrolls through the page for sections drawn as you scroll. It also keeps working on a page where another extension put a frame, which keeps Chrome's debugger away: most actions run without it, and the few that need it (keys, hovering, dragging, clicks at a point, scripts) name the extension in the way. Setting that extension's **Site access** to **On click** in `chrome://extensions` and reloading the page clears it.
 
+Since 0.9.4 the tool does more per call. `batch` runs up to 10 steps in order, each checked as if it were a call of its own; a step that would need your approval is refused up front, and the batch stops at the first step that fails. `read` reads up to 6 pages at once, each in a background tab of the agent's tab group, and leaves the page it was on as it was (Captain for Chrome 0.11.0; an older one reads them one by one). When a site blocks the deck's own browser, the page reopens here and the agent carries on, never on a member's turn and not after **Stop**; see [A blocked site goes on in your Chrome](web-in-your-chrome.md#a-blocked-site-goes-on-in-your-chrome).
+
 ### Playbooks: ready-made ways through a site
 
-*New in 0.9.3, Captain for Chrome 0.9.0.* A playbook is a known way to get something done on a website: where to go, what to fill in, what to read, where to stop. Captain ships 439.
+*New in 0.9.3, Captain for Chrome 0.9.0.* A playbook is a known way to get something done on a website: where to go, what to fill in, what to read, where to stop. Captain ships 440.
 
 1. **Do it here**, under the page card, shows chips for the site in front of you: its playbooks and your own recordings made there. Past eight, **All N** opens the rest.
 2. **⚡** in the header opens the store, with **On this site**, **My playbooks** and **Popular**, then the categories and a search. Rows say **Looks it up** or **Fills it in**; **＋** keeps one in **My playbooks**.
 3. Open one, fill in its form and press **Run with ‹agent›**. The panel follows the run like a clip.
 
 A playbook that fills something in stops before its last button, and you press it. The same store is in Flight Deck under [Playbooks](flight-deck.md#playbooks), with the same **My playbooks**.
+
+Since 0.9.4 a playbook an agent runs asks for what only you can give in one dialog before the page opens, and every playbook runs in your Chrome when it's connected. A question can carry a suggested answer, greyed in its box: **Tab** takes it (Captain for Chrome 0.9.1). Number fields keep to their range (0.9.2).
 
 ### Recordings: show it once, an agent does it after that
 
@@ -175,7 +186,7 @@ In Flight Deck, **Connections → Browser → Recordings** shows each recording'
 
 *New in 0.9.2.* The panel tells you when your Flight Deck has a newer Captain for Chrome: "Captain for Chrome <new> is ready — this one is <yours>." **Download** fetches it; unzip it over the folder you loaded the extension from and press **Reload**. **Later** hides the note for that version; the panel's **Settings** always shows it, with the panel's own version at the bottom. If the extension is newer than the deck's copy, the panel says the deck needs updating instead.
 
-**Connections → Browser** shows each connected browser's extension version, with the same note when it's behind or ahead. You can always download the deck's copy there with **Download the extension**. Extensions older than 0.5.1 can't show the note themselves. 0.9.2 shipped Captain for Chrome 0.7.2; 0.9.3 ships 0.9.0.
+**Connections → Browser** shows each connected browser's extension version, with the same note when it's behind or ahead. You can always download the deck's copy there with **Download the extension**. Extensions older than 0.5.1 can't show the note themselves. 0.9.2 shipped Captain for Chrome 0.7.2, 0.9.3 shipped 0.9.0, and 0.9.4 ships 0.13.0.
 
 ## Captain for Mac
 

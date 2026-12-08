@@ -20,7 +20,7 @@ comes from the host's environment (ANTHROPIC_API_KEY …) or ``--ae``; web
 search keys (BRAVE_API_KEY …) are passed along when set.
 
 Options (``--ak name=value``):
-  source           what to pip-install: ``captain-claw==0.9.3`` (default:
+  source           what to pip-install: ``captain-claw==0.9.4`` (default:
                    the latest release), a git URL, or a path to a wheel on
                    this machine (uploaded into the container)
   constraints      pip constraints file on this machine pinning Captain's
@@ -163,7 +163,7 @@ def split_model(model_name: str) -> tuple[str, str]:
 
 
 def with_extras(spec: str, extras: str) -> str:
-    """The pip spec with Captain's extras: ``captain-claw[pdf]==0.9.3``, or
+    """The pip spec with Captain's extras: ``captain-claw[pdf]==0.9.4``, or
     ``captain-claw[pdf] @ file:///tmp/x.whl`` for a wheel, path or URL."""
     names = [e.strip() for e in (extras or "").split(",") if e.strip() and e.strip().lower() != "none"]
     if not names:

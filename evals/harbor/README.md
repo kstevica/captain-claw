@@ -136,7 +136,7 @@ differently:
 uv build --wheel -o dist/
 uv export --frozen --no-hashes --no-dev --no-emit-project --format requirements-txt -o dist/constraints.txt
 PYTHONPATH=evals/harbor harbor run ... \
-  --ak source=$PWD/dist/captain_claw-0.9.3-py3-none-any.whl \
+  --ak source=$PWD/dist/captain_claw-0.9.4-py3-none-any.whl \
   --ak constraints=$PWD/dist/constraints.txt
 ```
 

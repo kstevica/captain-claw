@@ -5,9 +5,31 @@ Code: `browser-extension/chrome/` (the extension), `captain_claw/flight_deck/bro
 (the deck side; `browser_recordings.py` for recordings), `flight-deck/src/components/BrowserPairDialog.tsx` and
 `components/connections/BrowserConnection.tsx` (pairing and Connections → Browser).
 
-The extension is at **0.9.0** (`manifest.json`), shipped with Captain Claw 0.9.3. Since 0.7.2 (Captain Claw
-0.9.2) it gained the [robot-check hand-over](#a-robot-check-handed-to-the-person) and the
-[playbook chips and store](#in-the-panel-chips-the-store-the-shelf); recordings count as playbooks.
+The extension is at **0.13.0** (`manifest.json`), shipped with Captain Claw 0.9.4. Since 0.9.0 (Captain Claw
+0.9.3), which brought the [robot-check hand-over](#a-robot-check-handed-to-the-person) and the
+[playbook chips and store](#in-the-panel-chips-the-store-the-shelf):
+
+- **0.9.1**: the panel's ask dialog shows a suggested answer greyed in its field; **Tab** takes it and moves
+  on. Never on a secret field.
+- **0.9.2**: playbook number fields keep to a range (`min`, `max`), and scrolling over a focused one no longer
+  changes it.
+- **0.10.0**: one browser stays connected to several decks (**Your Flight Decks** → **Connect another Flight
+  Deck**). Tab groups, Stop, the search engine and page-read choices, and runs stay apart per deck, and no
+  deck's agents may open any connected deck's own pages. The old connection carries over as the first deck.
+- **0.11.0**: the `browser` tool's `read` opens up to 6 pages at once in background tabs of the agent's tab
+  group (older extensions read them one by one). `batch`, up to 10 steps in one call, needs no extension
+  change.
+- **0.11.1**: **Disconnect** and the recording prompts ask in the panel's own box (Chrome's side panel
+  ignores `confirm()`), and with two of a person's browsers on one deck, agents use the one where that deck
+  is in use.
+- **0.12.0**: a visitor of an agent's public page connects the extension to that page and sends pages into
+  their conversation there.
+- **0.13.0**: on a public page's connection, the visitor can turn on **Let <agent> use this browser**, so the
+  page's agent reads sites that block it, in tabs of its own while they watch.
+
+On the deck side (no extension change): a site that blocks the headless browser goes on in the person's
+Chrome, and Flight Deck's kiosk sidebar has a **Chrome extension** row with a status dot and an **Activity**
+log of the last 60 steps agents took there (typed text, field values and scripts never shown).
 
 ## Why the browser does the reading
 

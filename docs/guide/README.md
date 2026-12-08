@@ -7,6 +7,7 @@ Video guides: **[the complete Captain guide](https://www.youtube.com/watch?v=Veh
 | Guide | What's inside |
 |---|---|
 | **[Getting started](getting-started.md)** | Install and the launchers, a deck for a team, a voice device on your desk, Docker, configuration |
+| **[Public agents](public-agents.md)** | New in 0.9.4: a page of its own for an agent, for people with no deck account. Access codes or anyone with the link, limits and the visitor line, what visitors get, the Public console and Owner chat, other AI agents over MCP, your systems on visitors' own accounts, the visitor's Chrome, apps |
 | **[Flight Deck](flight-deck.md)** | The command center: seven orchestration modes, Code, Crew, Forge agents, Plan and Deep mode, Flows, the kiosk, Onboarding, the Taskboard, agent families, activity and audit, running and updating a deck for a team |
 | **[BotPort, MCP and agent links](botport-and-mcp.md)** | Flight Decks that work together, Flight Deck as an MCP server for Claude, MCP servers for your agents, connecting your own systems |
 | **[Devices and channels](devices-and-channels.md)** | StopWatch, PaperColor, StickS3 and Waveshare, the smart-glasses HUD, WhatsApp (and your own WhatsApp), Telegram, notifications, Captain for Chrome and Captain for Mac, agents in your inbox |
@@ -16,7 +17,7 @@ Video guides: **[the complete Captain guide](https://www.youtube.com/watch?v=Veh
 | **[Vatra, Basna and Council](vatra-basna-council.md)** | Your agents as a team, step by step: which one to pick, starting a run in the kiosk or the full layout, reading the result, continuing and stopping |
 | **[First Mate](first-mate.md)** | Standing jobs that run for you: turning it on, drafting and approving a charter, goals, runs, budget, results, list funnels, trust and the Line |
 | **[Web searches and pages in your Chrome](web-in-your-chrome.md)** | Your agents' searches on Google or Bing in your Chrome, and pages read signed in as you: LinkedIn, X and sites that turn a server away |
-| **[Inside an agent](agents.md)** | Every supported model, the 85 built-in tools, safety guards, the agent web UI |
+| **[Inside an agent](agents.md)** | Every supported model, the 89 built-in tools, safety guards, the agent web UI |
 | **[Architecture](architecture.md)** | Where each component lives in the code |
 | **[What's new](whats-new.md)** | Every release, newest first |
 

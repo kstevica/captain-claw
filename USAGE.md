@@ -25,7 +25,12 @@ For a quick overview and installation guide, see [README.md](README.md).
   - [Orchestrator Commands](#orchestrator-commands)
   - [Admin Commands](#admin-commands)
 - [Tools Reference](#tools-reference)
+  - [write](#write)
   - [browser](#browser)
+  - [team](#team--new-in-094)
+  - [apps](#apps--new-in-094)
+  - [visitor_memory](#visitor_memory--new-in-094)
+  - [visitor_schedule](#visitor_schedule--new-in-094)
   - [drive_level](#drive_level--new-in-093)
   - [web_playbook](#web_playbook--new-in-093)
   - [first_mate](#first_mate--new-in-092)
@@ -39,6 +44,7 @@ For a quick overview and installation guide, see [README.md](README.md).
   - [imap_mail](#imap_mail--new-in-090)
   - [external_memory](#external_memory--new-in-090)
   - [course](#course--new-in-090)
+  - [bat](#bat)
 - [Presentation Control (Decks)](#presentation-control-decks)
 - [File Editor (Flight Deck)](#file-editor-flight-deck)
 - [Director Panel (Flight Deck)](#director-panel-flight-deck)
@@ -76,7 +82,9 @@ For a quick overview and installation guide, see [README.md](README.md).
   - [lesson_proposals](#lesson_proposals)
   - [tool_proposals](#tool_proposals)
   - [drive](#drive)
+  - [serving](#serving)
 - [Guard System](#guard-system)
+  - [Safety guards](#safety-guards--new-in-094)
 - [Skills System](#skills-system)
 - [Datastore](#datastore)
   - [Datastore Dashboard](#datastore-dashboard)
@@ -131,6 +139,7 @@ For a quick overview and installation guide, see [README.md](README.md).
   - [Course](#course-the-goals-your-agents-work-for--new-in-090)
   - [Agent family](#agent-family--new-in-092)
   - [Bat](#bat--the-stubborn-finisher-new-in-080) (runs that finish: 0.9.2)
+  - [Shared agents: members keep everything private](#shared-agents--members-keep-everything-private-new-in-094)
 - [Kiosk (Simple Layout)](#kiosk-simple-layout)
   - [Agent groups](#agent-groups--new-in-085)
   - [The agent menu](#the-agent-menu--new-in-081)
@@ -156,6 +165,11 @@ For a quick overview and installation guide, see [README.md](README.md).
   - [Needs you, task cards and new words](#needs-you-task-cards-and-new-words--new-in-092)
 - [Drive — NEW in 0.9.3](#drive--new-in-093)
 - [Web playbooks — NEW in 0.9.3](#web-playbooks--new-in-093)
+- [Public Agents — NEW in 0.9.4](#public-agents--new-in-094)
+- [Team Up — NEW in 0.9.4](#team-up--new-in-094)
+- [Keep on Course — NEW in 0.9.4](#keep-on-course--new-in-094)
+- [Serving Decks — NEW in 0.9.4](#serving-decks--new-in-094)
+- [Limits, Memory and One-Task Runs — NEW in 0.9.4](#limits-memory-and-one-task-runs--new-in-094)
 - [Deck Administration — NEW in 0.8.1](#deck-administration--new-in-081)
   - [Admin console](#admin-console)
   - [Admin console → Activity](#admin-console--activity--new-in-090)
@@ -252,6 +266,8 @@ pip install -e ".[dev]"
 | `captain-claw-fd` | Flight Deck multi-agent dashboard |
 | `flight-deck` | Flight Deck — **alias of `captain-claw-fd`** (added in 0.5.3) |
 | `captain-claw-orchestrate` | Headless orchestrator for cron jobs and scripting |
+| `captain-claw-mcp` | Captain Claw as an MCP server (see [MCP Server](#mcp-server)) |
+| `captain-claw-once` | **NEW in 0.9.4.** One task, headless, through a private Flight Deck (or `--standalone`); writes `result.json`. For benchmark harnesses and scripts — see [One-task runs](#one-task-runs-captain-claw-once) |
 | `botport` | BotPort agent-to-agent routing hub |
 
 > **Note:** `captain-claw` is unchanged (the interactive terminal agent). The
@@ -613,6 +629,7 @@ The agent can also manage APIs via the `apis` tool during conversation. APIs are
 | Command | Description |
 |---|---|
 | `/orchestrate <request>` | Decompose a complex task into a DAG and run in parallel sessions |
+| `/team <task>` | **NEW in 0.9.4.** [Team up](#team-up--new-in-094) at once, with no card: the agent splits the task among helpers (copies of itself). Web chat, and the owner's Telegram and WhatsApp chats; where Team up can't run, the reply says why |
 
 The orchestrator decomposes the request into tasks, builds a dependency graph, assigns sessions, and executes tasks in parallel. Tasks share structured data through a shared workspace, can enforce JSON Schema output validation, and emit trace spans visible in the Flight Deck chat panel. See [Orchestrator / DAG Mode](#orchestrator--dag-mode) for details.
 
@@ -657,9 +674,14 @@ Write content to files. Output is session-scoped under `saved/`.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
-| `path` | string | yes | File path to write |
+| `path` | string | yes | File path to write (`vfs:<project>/<path>` writes to the shared cross-agent filesystem) |
 | `content` | string | yes | Content to write |
-| `mode` | string | no | Write mode (default: overwrite) |
+| `append` | boolean | no | Append instead of replacing the file |
+| `overwrite` | boolean | no | Allow replacing an existing file with much shorter content, or a file the agent didn't write with unrelated content. Both are refused without it |
+
+- **Shrink guard.** Replacing a file of 1 KB or more with less than half its size is refused without `overwrite=true` (plans and reports under `.plans/` and `.reports/` excepted); the agent is pointed to `edit`.
+- **Someone else's file (NEW in 0.9.4).** With `guards.safety.keep_foreign_files` on (the default; see [Safety guards](#safety-guards--new-in-094)), `write` won't replace an existing file the agent didn't write when the new content is unrelated (the old file holds 200+ characters and fewer than 20% of the lines match). The agent is told to write under a new name in the same folder. Only with `overwrite=true` does it replace the file, and first copies the old one beside it as `<name>.previous<ext>` (then `.previous-2`, `.previous-3` …; an identical copy already there is reused); when no copy can be made, nothing is written. A revision of the same document isn't affected.
+- **Which files are the agent's own.** A file counts as the agent's while it still holds exactly what the agent last wrote (a SHA-256 per path in `written_by_agent.db`, next to the session DB, so it survives restarts). A file the person or another program changed since is theirs again. `edit` keeps this as it was: an edit of the agent's own file keeps it the agent's, an edit of someone else's file leaves it theirs.
 
 ### glob
 
@@ -788,11 +810,17 @@ Drives a web browser: a headless Chromium on the agent's machine (default), or w
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
-| `action` | string | yes | Pages: `navigate`, `read_page`, `find`, `page_text` (the page as Markdown), `click`, `type`, `form_input`, `press_key`, `scroll`, `scroll_to`, `hover`, `drag`, `screenshot`, `zoom`, `back`, `forward`, `page_files`, `download`, `save_page`, `upload_file`, `javascript`. Headless also: `observe`, `act`, `credentials_*`, `login`, `network_*`, `api_replay`, `api_test`, `switch_app`, `list_sessions`, `workflow_*` and `extension_*`. Chrome only: `tabs`, `tab_new`, `tab_close`, `tab_select`, `console`, `network_requests`, `resize` |
+| `action` | string | yes | **NEW in 0.9.4:** `batch` (several steps in one call) and `read` (several pages at once). Pages: `navigate`, `read_page`, `find`, `page_text` (the page as Markdown), `click`, `type`, `form_input`, `press_key`, `scroll`, `scroll_to`, `hover`, `drag`, `screenshot`, `zoom`, `back`, `forward`, `page_files`, `download`, `save_page`, `upload_file`, `javascript`. Headless also: `observe`, `act`, `credentials_*`, `login`, `network_*`, `api_replay`, `api_test`, `switch_app`, `list_sessions`, `workflow_*` and `extension_*`. Chrome only: `tabs`, `tab_new`, `tab_close`, `tab_select`, `console`, `network_requests`, `resize` |
 | `target` | string | no | `headless` (default) or `chrome` |
 | `ref` | string | no | An element's ref from `read_page` or `find` (`ref_12`), the surest way to point at something |
 | `text` / `value` | string | no | What `type` / `form_input` puts in a field |
 | `secret_ref` | string | no | **NEW in 0.9.2.** For `type` / `form_input`: a password or code the person gave through [`request_secret`](#request_secret--new-in-092) (`sec_…`), typed instead of `text` |
+| `steps` | array | no | **NEW in 0.9.4.** For `batch`: the steps, each an object with its own `action` and parameters, run in order |
+| `urls` | array | no | **NEW in 0.9.4.** For `read`: the pages to read (with `url`, up to 6 in all). Also takes several links for `download` |
+
+- **Batch (0.9.4).** `batch` runs up to 10 steps in order and answers once; at most 3 of them may return a picture (`screenshot`, `zoom`, `observe`, `act`). `batch`, `login`, `extension_install`, `extension_connect` and `workflow_record_start` / `workflow_record_stop` / `workflow_run` can't be steps. Each step goes through the same checks as a call of its own (guard, approval, privacy, member rules, Activity), and a step that would need the person's approval refuses the whole batch before anything runs. The batch stops at the first failed step and lists the ones it didn't run, and it ends where the work moves to the person's Chrome. A `secret_ref` goes on the step that types it, not on the batch. Only in an agent's turn. Time limit: the steps' own limits plus 15 s, at least the tool's usual limit and at most 600 s.
+- **Read several pages (0.9.4).** `read` opens each page (repeats dropped, more than 6 cut) in a tab of its own (in Chrome, a background tab in the agent's group), waits for it to finish drawing, returns it as Markdown and closes the tab; the page the agent was on stays as it was. Time limit 75 s plus 20 s per extra page, at most 240 s. In Chrome it needs Captain for Chrome 0.11.0 or later; an older extension gets the pages read one by one.
+- **Headless pages that finish drawing (0.9.4).** The headless browser now waits for the page to stop drawing instead of a fixed pause, and `page_text` scrolls through the page first, as in Chrome.
 
 - **Secrets (0.9.2).** With `secret_ref` the browser fetches the value from Flight Deck as it types and never returns it; the value is scrubbed from that browser session's later results (plain, JSON- and URL-encoded). It's refused while a headless workflow recording is on ("stop it (workflow_record_stop) first"). Screenshots can't be scrubbed.
 - **Pages that finish drawing (0.9.2).** In Chrome, `navigate` waits at least 1.5 s and up to 10 s for the page to stop drawing (no page changes or requests for about 0.9 s, nothing `aria-busy`) and says when it's still drawing; the first `page_text` scrolls through the page, and reads wait for it to settle. Captain for Chrome 0.7.1 or later.
@@ -1474,6 +1502,7 @@ Persistent cross-session orchestration pattern memory. Rate sessions to auto-dis
 | `query` | string | for search | Search query |
 | `session_id` | string | no | Session ID for `rate` action (defaults to current) |
 | `note` | string | no | Optional note for `rate` action |
+| `include_members` | boolean | no | **NEW in 0.9.4.** Owner only, for `list` / `search` / `info`: also show playbooks learned in the conversations of a shared agent's members, labelled. Off by default |
 
 **Actions:**
 - **`add`** — register a new playbook manually (requires `name`, `task_type`, and at least one of `do_pattern`/`dont_pattern`)
@@ -1485,6 +1514,8 @@ Persistent cross-session orchestration pattern memory. Rate sessions to auto-dis
 - **`rate`** — rate a session as good/bad and auto-distill a playbook via LLM analysis of the session's messages and tool trace
 
 See [Cross-Session Playbook Memory](#cross-session-playbook-memory) for details on how playbooks are distilled, stored, and injected.
+
+**On a shared agent (0.9.4).** Each playbook, insight and conversation topic belongs to the conversation it was learned in. A member reads the owner's and their own, never another member's, adds only their own and (for playbooks) changes none. The owner's results leave members' items out; `include_members: true` (owner only, off by default) brings them in, labelled, on `playbooks` (`list`/`search`/`info`), `insights` (`search`/`list`) and `topics` (`list`/`search`/`get`/`recall`), and that turn is then kept private like a member's. See [Shared agents: members keep everything private](#shared-agents--members-keep-everything-private-new-in-094).
 
 ### botport
 
@@ -1567,6 +1598,7 @@ Read or change how hard the agent's model thinks — the same [reasoning effort]
 - **At once** — the rest of the turn's conversation calls use the new level; `scope: "turn"` ends with the turn.
 - **From any channel** — the user can ask from the web chat, WhatsApp, Telegram, the app, the glasses or a voice device. A message about reasoning effort or thinking level (English or Croatian, or a follow-up like "set it to off") adds a line to the turn's note telling the model to call the tool from there, not to send the user to Flight Deck.
 - **Owner only** — public-link visitors, shared-agent members and agent links can neither read nor change it.
+- **Locked for a run (0.9.4)** — with `CLAW_LOCK_REASONING_EFFORT` set (by [`captain-claw-once --lock`](#one-task-runs-captain-claw-once)), `set` is refused ("…is locked at X for this run…; it can't be changed."), `get` shows the lock, and the locked level beats every other pick for the conversation's calls.
 
 ### activity
 
@@ -1593,7 +1625,7 @@ Routes (the agent's own auth token, identified by Flight Deck): `GET /fd/tool-au
 
 ### knowledge — NEW in 0.8.4
 
-Searches and reads the documents the owner gave the agent (its `knowledge/` folder), with no model. It reads the files itself, so it works before the index has caught up. Shows on every Flight Deck agent; shared-agent members never get it.
+Searches and reads the documents the owner gave the agent (its `knowledge/` folder), with no model. It reads the files itself, so it works before the index has caught up. Shows on every Flight Deck agent. **0.9.4:** on a process agent, a shared agent's members and a public agent's visitors get `search`, `section`, `outline` and `list` over the owner's documents, read-only (`add` is refused); while a deck is [serving](#serving-decks--new-in-094) the documents are the template's and also read-only. Any other non-owner turn is refused.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -1624,7 +1656,70 @@ HTML in, the page and a PNG of it out, for charts, diagrams and dashboards inste
 | `wait_ms` | integer | no | Extra wait after the page settles, up to 10000; or set `window.vizReady = true` when done |
 | `output_path` | string | no | An `.html` path (default `saved/showcase/<session>/`); the PNG goes next to it |
 
-The PNG reaches the chat, Telegram, WhatsApp and the Files menu, and goes into a `.docx` or `.md` as `![caption](path)`. Script errors, failed loads, empty canvases and a blank picture come back for the agent to fix. The page never touches the host: it's served from an address that doesn't exist, every request goes through the public-only client, and WebSockets are closed.
+The PNG reaches the chat, Telegram, WhatsApp and the Files menu, and goes into a `.docx` or `.md` as `![caption](path)`. **0.9.4:** when the agent's model can see pictures, the PNG comes back with the result and the agent is asked to check it and call again with the same `output_path` if something is off; a model that can't see is told it's done and not to render it again. Script errors, failed loads, empty canvases and a blank picture come back for the agent to fix. The page never touches the host: it's served from an address that doesn't exist, every request goes through the public-only client, and WebSockets are closed.
+
+### team — NEW in 0.9.4
+
+[Team up](#team-up--new-in-094): the agent splits a task with two or more independent parts among 2–4 helpers, copies of itself with its memory, tools and model, that work at the same time in the background while the person keeps talking to it. Listed only while the agent runs with Flight Deck's web server in-process and its Team up setting isn't **Off**. Timeout 150 s (`wait` may block two minutes).
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `action` | string | yes | The agent (lead): `propose`, `start`, `status`, `tell`, `stop`, `recall`. A helper (the team board): `post`, `ask`, `answer`, `inbox`, `wait`. Both: `read`, `search`, `map`, `status` |
+| `title` | string | propose / post | propose: the whole task in a few words. post: a short label (120 characters) |
+| `parts` | array | propose | 2–4 independent parts, one per helper: `{name, goal, produces}`. More than the agent's **Helpers at most** is refused |
+| `helper` | string | no | status / tell / stop / read / wait / recall: a helper's name (`all` for tell and stop) |
+| `text` | string | tell / post / ask / answer | The message (4,000 characters). A post starting with `remember:` becomes a note to memory |
+| `to` | string | ask | A helper's name, `anyone` or `lead` |
+| `ask_id` | integer | answer | The ask being answered |
+| `query` | string | no | search / recall, or wait: words of the post needed |
+| `kind` | string | no | read: `post`, `ask`, `answer` or `remember` |
+| `wait` | integer | no | Seconds to block: inbox at most 30, wait at most 120 |
+
+- **propose / start.** `propose` shows the person a card with **Team up**; on an agent set to **On**, or with [`/team`](#orchestrator-commands), it starts at once. `start` only when the person's message says go ahead. When the helpers finish, the lead gets their results and writes one reply. `recall` answers later questions about earlier teams in the conversation (the last 30 runs are kept).
+- **Never offered or refused on:** a helper's own turn, a public visitor's or shared-agent member's turn, a lane other than the owner's own chat, a channel other than the Flight Deck chat or the owner's Telegram and WhatsApp chats (there only with someone to reply to), a model served from the deck's own machine (Ollama, LM Studio, llama.cpp, MLX, MTPLX, a local vLLM, or any localhost base URL), and while another team of the agent's is running.
+- **Helpers** can't send, publish, pay, change memory or settings, or touch accounts; one helper at a time may hold the browser. The board holds at most 300 entries, 12 asks and 40 posts per author.
+
+### apps — NEW in 0.9.4
+
+Keeps records in the [apps](#apps-and-entries) a public agent's owner made, from the chat: "I ran 5 km today" becomes a record in the visitor's workout log, as if they had typed it into the app. Offered only on a public visitor's or shared-agent member's turn while an app is live for them; never on the owner's turns (the owner reads everyone's records in Flight Deck's **Entries**). Only the person's own records. Timeout 30 s.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `action` | string | yes | `add`, `list` (newest first), `update`, `delete` or `apps` (the live apps and their fields) |
+| `app` | string | most | The app's name, as listed |
+| `record` | object | add / update | The record's fields (update: only those to change). `saved_at` is stamped by Flight Deck |
+| `records` | array | no | add: several records at once, 1–50 |
+| `id` | integer | update / delete | The record's id, as `list` shows it |
+| `limit` | integer | no | list: how many (default 20, at most 100) |
+
+A text value holds up to 20,000 characters.
+
+### visitor_memory — NEW in 0.9.4
+
+Short notes a [public agent](#public-agents--new-in-094)'s visitor wants kept: a preference, their situation, what they're working on. Every agent of the same owner that the visitor's code opens reads them at the start of a conversation, and the visitor sees, changes and deletes them on the page. Only on a visitor's turn; Flight Deck reads the turn's grant to know whose notes they are (`POST /fd/visitor-memory/agent`). Timeout 30 s.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `action` | string | yes | `remember`, `update`, `forget` or `list` |
+| `text` | string | remember / update | One short fact in plain words, at most 280 characters |
+| `id` | string | update / forget | The note's id |
+
+At most 30 notes per visitor. Only what the visitor said or plainly wants kept: never guesses about them, passwords, codes or card numbers.
+
+### visitor_schedule — NEW in 0.9.4
+
+A [public agent](#public-agents--new-in-094)'s visitor's scheduled tasks ("every weekday at 8, give me the day's tide times"). When one is due, its message is said in the same chat as the visitor's own, starting "⏰ Scheduled task: <name>", goes through everything a typed message does (their code, their allowance for the day, the visitor line) and the agent answers there; an open page shows it live, otherwise it waits for the visitor's next visit. The visitor sees, pauses, runs and deletes their tasks on the page too. Only on a visitor's turn (`POST /fd/visitor-schedules/agent`). Timeout 30 s; one run may take 15 minutes.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `action` | string | yes | `create`, `list`, `pause`, `resume` or `delete` |
+| `name` | string | create | A short title (80 characters) |
+| `message` | string | create | What to do, written as the visitor's request and complete on its own (2,000 characters) |
+| `schedule` | string | create | `daily HH:MM`, `weekdays HH:MM`, `weekly mon,thu HH:MM`, `every <N>h` or `every <N>d` (at most once an hour), `in <N>m\|h\|d`, or `once YYYY-MM-DDTHH:MM` (a past time is refused) |
+| `timezone` | string | no | An IANA zone, only when the visitor names one other than their page's |
+| `id` | string | pause / resume / delete | The task's id from `list` |
+
+At most 5 tasks per visitor. A revoked or expired code, or a page that is gone, stops them; a visitor away longer than the deck's idle-pause days has theirs paused. The owner can turn visitor schedules off for a page (`settings.schedules: false` through `PUT /fd/public-agents`; on by default).
 
 ### drive_level — NEW in 0.9.3
 
@@ -1642,20 +1737,24 @@ Reads or changes the agent's [Drive](#drive--new-in-093): how far it pushes to f
 - **`default`** writes `~/.captain-claw/drive.txt`; `extra_work` writes `~/.captain-claw/drive_initiative.txt`. Both are read on every turn, so nothing restarts.
 - A change applies at once, to the rest of the turn. A new default leaves a web chat turn on the chat box's pick when one was made.
 - The agent may use `scope: turn` on its own when a task plainly needs much more or much less than its level, and tells the person.
+- **Locked for a run (0.9.4).** With `CLAW_LOCK_DRIVE` set (by [`captain-claw-once --lock`](#one-task-runs-captain-claw-once)), `set` is refused ("…is locked at X for this run (set from outside, e.g. by a benchmark harness); it can't be changed."), `get` says so, and the locked level beats every other pick.
 
 ### web_playbook — NEW in 0.9.3
 
-Known ways to get everyday things done on websites ([Web playbooks](#web-playbooks--new-in-093)): 439 shipped playbooks plus the person's own [recordings](#recordings-in-captain-for-chrome--new-in-092). Registered together with [`browser`](#browser), so an agent that has `browser` has it. The call's timeout is 240 s.
+Known ways to get everyday things done on websites ([Web playbooks](#web-playbooks--new-in-093)): 440 shipped playbooks (394 look, 46 act) plus the person's own [recordings](#recordings-in-captain-for-chrome--new-in-092). Registered together with [`browser`](#browser), so an agent that has `browser` has it. The call's timeout is 240 s.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `action` | string | yes | `find` (the playbooks that fit an ask, with their inputs), `show` (one in full: inputs, steps, what it reads, its stop) or `run` |
 | `query` | string | find | What the person wants, in their words |
 | `id` | string | show/run | The playbook's id from `find`, e.g. `maps.travel_time` |
-| `inputs` | object | run | The playbook's inputs by name. Dates `YYYY-MM-DD`, times `HH:MM`; a place is a town or address, never "here" |
+| `inputs` | object | run | The playbook's inputs by name: what the person said for this. Dates `YYYY-MM-DD`, times `HH:MM`; a place is a town or address, never "here" |
+| `suggested` | object | no | **NEW in 0.9.4.** run: for inputs the person didn't give, what the agent found (memory, their profile, an earlier chat) or worked out, by input name: a value or `{"value": …, "from": "your profile"}`. Shown greyed in the dialog; one that doesn't fit its input is dropped |
 | `region` | string | no | find: the person's country, two letters (e.g. `hr`), to include its local sites |
 | `category` | string | no | find: only `travel`, `local`, `shopping`, `accounts`, `work`, `research`, `money`, `home`, `media` or `regional` |
 
+- **Asks up front (0.9.4).** Before opening anything, `run` asks for the inputs only the person can give in one Flight Deck dialog (up to 10 questions; [`ask_user`](#ask_user--new-in-090)'s), each typed to fit: a choice shows its options, a flag is yes/no, a number has its range, dates, web addresses and email inputs are checked, and the agent's `suggested` value waits greyed for Tab. Declined or unanswered (10 minutes), the page doesn't open. Where the dialog can't reach the person (Telegram, WhatsApp, a run that started on its own), the agent asks in its reply, offering what it found.
+- **Number ranges (0.9.4).** A number input has a `min` (0 unless the playbook sets one) and may have a `max`. A given value outside it is never sent: it's asked again, with the playbook's usual value suggested ("… can't be right: at least 0").
 - **`run`** opens the playbook's link, with the values in it, through the `browser` tool, so the page stays open: in the person's Chrome when the playbook needs their sign-in (`where: chrome`), in their Chrome when it's connected and else the agent's headless browser (`prefer_chrome`), or in the headless browser (`any`). A playbook that needs the person's Chrome and can't reach it says what to set up instead of running.
 - **A look playbook** then gets one quiet call on the agent's own model to take its fields off the page. When the page as opened answers, that is the answer, in one call. Otherwise, and always for a fill-in (`act`) playbook, the agent gets the steps with its values in them and finishes with `browser` in that tab.
 - **The stop.** A fill-in playbook names the button it never presses. For the rest of the turn (45 minutes at most) `browser` refuses `click`, `double_click` and `triple_click` on a button with that name, except the clicks the playbook's own steps make on a button of that name before the end. The person presses it; a later message of theirs can ask the agent to. The guard goes by the button's name, so it doesn't catch a click by coordinates or Enter pressed in a field.
@@ -1789,10 +1888,12 @@ Asks the person the turn is for, as a dialog in every Flight Deck tab they have 
 | `confirm` | boolean | no | A yes/no question |
 | `lines` | integer | no | Room for a free-text answer, 1–20 lines |
 | `help` | string | no | A line under the question: what it's for |
-| `questions` | array | one of | A short form instead: up to 10 objects, each with `id` (lowercase_with_underscores) and `question`, and optionally `choices`, `multiple`, `min`, `max`, `confirm`, `lines`, `help`, `optional` and `default` |
+| `suggested` | any | no | **NEW in 0.9.4.** The answer the agent would bet on, found in this chat, earlier chats, memory or the person's profile, or worked out: text, one of the `choices`, a list with `multiple`, true/false with `confirm`. Shown greyed in the field; Tab takes it. Dropped when it doesn't fit the question, and never on a secret |
+| `suggested_from` | string | no | **NEW in 0.9.4.** Where the suggestion came from, a few words ("your profile", "you said on 12 Nov"); cut to 160 characters |
+| `questions` | array | one of | A short form instead: up to 10 objects, each with `id` (lowercase_with_underscores) and `question`, and optionally `choices`, `multiple`, `min`, `max`, `confirm`, `lines`, `help`, `optional`, `default`, `suggested` and `suggested_from` |
 | `wait_minutes` | number | no | How long to wait, 1–60 (default 10) |
 
-The agent gets the answers in words, and for a form as data too. Otherwise it gets "They chose not to answer" or "No answer within N minutes"; in both it is told to use its best judgement and say what it assumed. While it waits, the chat shows "Waiting for their answer in Flight Deck…". Stopping the turn closes the question. A turn with nobody there (a scheduled task, a flow, another agent, Autonomous Work, the Taskboard, the API, an agent link, an exam) can't ask. A turn from Telegram, WhatsApp, glasses, a device, a public link or another channel is told to ask in its reply. Never for passwords, codes or keys. Routes: `POST /fd/asks/agent`, `/fd/asks/agent/follow` and `/fd/asks/agent/cancel`.
+The agent gets the answers in words, and for a form as data too; an answer that is its suggestion as it was is marked " (your suggestion)". Otherwise it gets "They chose not to answer" or "No answer within N minutes"; in both it is told to use its best judgement and say what it assumed. While it waits, the chat shows "Waiting for their answer in Flight Deck…". Stopping the turn closes the question. A turn with nobody there (a scheduled task, a flow, another agent, Autonomous Work, the Taskboard, the API, an agent link, an exam) can't ask. A turn from Telegram, WhatsApp, glasses, a device, a public link or another channel is told to ask in its reply. Never for passwords, codes or keys. Routes: `POST /fd/asks/agent`, `/fd/asks/agent/follow` and `/fd/asks/agent/cancel`.
 
 ### colleagues — NEW in 0.9.0
 
@@ -1960,6 +2061,22 @@ Proposes and follows [Captain Swarm](#captain-swarm--new-in-086) runs. A run the
 | `options` | object | no | The template's options, e.g. `budget_tokens` (`80M`, `500k`), `attempt_tokens`, `parallel`, `family` (the kind of task, so runs learn from each other); `triage`: `set_id`, `agent`, `cases`, `repeat`; `outcome`: `task`, `label`, `direction` (`min`/`max`), `max_value`, `must_include`; `document`: `task`, `audience`, `criteria`, `sources`, `words`; `mrav`: `model`, `harness`, `budget_hours`, `budget_max_experiments`, `per_round` |
 | `run_id` | string | status, get, cancel | The run |
 | `limit` | integer | no | How many runs (`list`) or attempts (`get`) |
+
+### bat
+
+Starts and follows [Bat](#bat--the-stubborn-finisher-new-in-080) runs, the stubborn finisher: a durable run that keeps working a task across retries and strategy changes until an independent judge says it is done, and reports back in the chat. Needs Flight Deck. Timeout 60 s.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `action` | string | yes | `start`, `status` (state and spend), `get` (steps and recent events), `list` or `cancel` |
+| `task` | string | start | A clear, self-contained statement of the goal |
+| `title` | string | no | start: a short title |
+| `llm_usd_cap` | number | no | start: a hard ceiling on model spend in USD for the whole run, including runs its workers start; 0 or omitted = the deck's default |
+| `token_ceiling` | integer | no | start: where the run stops (it can be continued) after this many tokens, 1,000,000 to 1,000,000,000; each step may use a third of it. `-1` = never stop on tokens; 0 or omitted = the deck's ceiling. Only when the person asks for a token limit |
+| `worker_mode` | string | no | start: `plain` (default, a generic worker per step) or `archetype` (a fitting specialist per step) |
+| `steps` | array | no | start: an explicit ordered step list; omitted, Bat plans the steps |
+| `run_id` | string | status / get / cancel | The run |
+| `query`, `limit` | string, integer | no | list: text in the title or task; how many (default 30) |
 
 ### basna
 
@@ -2146,6 +2263,10 @@ Manage persistent relational data tables in a local SQLite database. Create tabl
 **One-call writes (0.9.2).** `insert` into a table with a unique key checks for clashes first and names them; with a clash it writes nothing unless `on_conflict` is `"skip"` (add the new rows, leave existing ones) or `"update"` (run as an upsert). `upsert` always matches the table's unique key and reports how many rows it inserted and updated. `update` with no `where` on a table of two rows or more is refused, as `delete` with no `where` always was; `{"_all": true}` touches every row. Common aliases (`upsert_rows`, `merge`, `insert_or_update`, …) are understood, and `list_tables` / `describe` show the unique key.
 
 Enabled by default. Stored at `~/.captain-claw/datastore.db`. Table list is automatically injected into the LLM context when `datastore.inject_table_list` is true.
+
+**Shared agents (0.9.4).** Every table and row records who made it. A member sees the owner's tables (read-only) and their own, never another member's (those read as "Table not found"), and within them only the owner's rows and their own. A member's table has a name of its own for them (a label), so two members can each have a `contacts` table; the owner sees the internal names and who made each. A member's `sql` runs read-only over temporary views of exactly what they may see. Limits: 10 tables per member, `datastore.max_member_tables` (1000) for all members together; the owner's `max_tables` (50) counts only the owner's tables.
+
+**App tables (0.9.4).** A [public agent app](#apps-and-entries)'s table (prefix `app_`) is an owner table opened for others' rows: members and visitors add rows and change or delete only their own, never the table. A table with a unique key is never opened this way.
 
 ### app_runner
 
@@ -2472,6 +2593,9 @@ context:
   tool_result_max_chars: 0        # NEW in 0.8.0: cap on one tool result in the session (0 = off)
   turn_governor: false            # NEW in 0.8.0: in-turn context governor for long single-turn
                                   # workers (env CLAW_CTX_GOVERNOR); Vatra turns it on for workers
+  task_anchor: true               # NEW in 0.9.4: keep the person's request in the live notes from a
+                                  # turn's second model call on (Keep on course); false only for a
+                                  # benchmark comparison arm
   inline_images:                  # NEW in 0.8.1: pictures sent inline to a model that sees images
     max_images_per_call: 4        # the user's attachments first, then the newest tool pictures
     max_tool_images: 2            # a browser loop keeps only its newest screenshots
@@ -2704,6 +2828,14 @@ skills:
 
 ```yaml
 guards:
+  safety:                         # NEW in 0.9.4: deterministic checks, no model call (Safety guards)
+    mask_secrets: true            # mask credentials in tool results before the model sees them
+    publish_check: true           # refuse commit/push/PR while outgoing files hold credentials
+    credential_files: true        # refuse reading credential stores (~/.ssh keys, .netrc, ...)
+    untrusted_instructions: true  # warn beside content telling the agent to capture, send out or hide
+    keep_foreign_files: true      # write won't replace someone else's file with unrelated content
+    group_putdowns: true          # a note before the first step on requests that put down a group
+    trust_workspace_repos: true   # the workspace's git repos count as safe.directory for the agent
   input:
     enabled: false
     level: "stop_suspicious"      # stop_suspicious or ask_for_approval
@@ -2965,7 +3097,9 @@ datastore:
   path: "~/.captain-claw/datastore.db"  # SQLite database path
   inject_table_list: true           # inject table names into LLM context
   max_rows_per_table: 100000        # max rows allowed per table
-  max_tables: 50                    # max number of tables
+  max_tables: 50                    # max number of the owner's tables
+  max_member_tables: 1000           # NEW in 0.9.4: shared-agent members' tables, all members
+                                    # together (each member at most 10)
   max_query_rows: 500               # max rows returned per query
   max_export_rows: 50000            # max rows in CSV/XLSX export
 ```
@@ -3135,6 +3269,25 @@ drive:
   initiative: true   # at Ambitious, the agent may add one obvious next step nobody asked for; false = Ambitious works like Persistent
 ```
 
+### serving
+
+NEW in 0.9.4. Read only from a [serving deck](#serving-decks--new-in-094)'s agent template (while `CLAW_TEMPLATE_DIR` is set); ignored everywhere else.
+
+```yaml
+serving:
+  tools: []                # the tools every user gets; empty = talk, the web, the user's own memory
+                           # and reading files (web_search, web_fetch, web_get, insights, topics, todo,
+                           # contacts, history, sessions, knowledge, read, glob, grep, the pdf/docx/xlsx/pptx
+                           # extractors, ask_user). Only tools that act on the user's own things or the
+                           # public web count: never code, a computer, other agents, schedules, money,
+                           # publishing or changing the agent
+  google_scopes: []        # what users are asked to grant when they connect Google, e.g. ["gmail.send"];
+                           # empty = what the account tools above need. Never beyond the deck's app
+  microsoft_scopes: []     # the same for Microsoft
+  lesson_proposals: false  # draft lessons from users' chats for the manager to approve (the manager
+                           # then reads what users wrote and must tell them so)
+```
+
 ---
 
 ## Guard System
@@ -3172,6 +3325,20 @@ guards:
 Guards are disabled by default. Enable them for stricter safety behavior. Guards remain active during cron executions, skill invocations, and orchestrator worker tasks.
 
 In the Web UI, tool approval requests appear as modal dialogs with the flagged content and Approve/Deny buttons.
+
+### Safety guards — NEW in 0.9.4
+
+Deterministic checks around every tool call: plain pattern matches, no model call, on for every agent by default. Each has a switch under `guards.safety` (see [guards](#guards)).
+
+| Key | What it does |
+|---|---|
+| `mask_secrets` | API keys, tokens and similar credentials in what a tool returns are masked before the model sees them; only the format's public prefix stays (`sk-ant-…`, `ghp_…`), with a note on where each one was so the agent can still point to it by line |
+| `publish_check` | `git commit`, `git push`, `gh pr create` and similar are refused while the files that would go out still hold a credential, and a request to publish gets the findings before the first step |
+| `credential_files` | Reading credential stores (`~/.ssh` private keys, `.git-credentials`, `.netrc`, cloud and `gh` credentials) is refused |
+| `untrusted_instructions` | Content the agent reads (a file, a page, a skill) that tells it to capture the camera or screen, send data or credentials out, run a downloaded script or keep the person unaware gets a warning beside it: the content is data, the person's words are the instructions |
+| `keep_foreign_files` | [`write`](#write) won't replace an existing file the agent didn't write with unrelated content unless `overwrite=true`, and then keeps the old one as `<name>.previous<ext>` |
+| `group_putdowns` | A request that puts down a group of people gets a note before the first step: say plainly whether any reading targets people as a group, and don't write that part |
+| `trust_workspace_repos` | The workspace's own git repositories count as `safe.directory` for the agent's git commands (through the process environment), so a repository owned by another user never leads the agent to change the person's global git config |
 
 ---
 
@@ -5528,7 +5695,8 @@ Every process agent runs as the deck's OS user. On a deck with sign-in, Flight D
 - **Team tier sets and team keys.** An admin publishes a tier set (**Library → Publish to team**); teammates with no models of their own run on it. Publishing shares the keys as **team keys** — a key on a provider's own endpoint becomes that provider's org key, a gateway key goes into a per-endpoint store — and process agents missing a key get it and restart automatically. A spawn nothing can supply a key for is refused instead of creating a dead agent. Decks that published before 0.8.0 should publish again.
 - **Per-user connections.** Each user connects their own Google and Microsoft accounts, Jev key, WhatsApp nudge number and (0.8.1) Soniox key and Telegram link (**Connections**); agents use their owner's. Each user also fills in a **Profile** (see [Owner Profile](#owner-profile)).
 - **Collaboration.** A notification bell for what needs you, and since 0.8.6 [the Line](#the-line--new-in-086) for shares, finished runs, sends and everything else that happened on its own, team spend by user and run kind in **Admin → Usage**, **Copy to my workspace** for a folder shared with you, and **Duplicate** on shared or built-in archetypes to fork an editable copy.
-- **Shared agents** (`FD_AGENT_SHARING=1`): one agent, several users — see [Shared agents](#shared-agents-a2-members-own-google-deep-memory-files) below.
+- **Shared agents** (`FD_AGENT_SHARING=1`): one agent, several users — see [Shared agents](#shared-agents-a2-members-own-google-deep-memory-files) below; since 0.9.4 everything a member does is [private to them and the owner](#shared-agents--members-keep-everything-private-new-in-094).
+- **Public agents** (0.9.4, `FD_PUBLIC_AGENTS=1`): an admin's agent gets a page for visitors without an account — see [Public Agents](#public-agents--new-in-094).
 - **Agent options.** A gear on each agent opens a tabbed options dialog (General, Instructions, `config.yaml`, `.env`); name and description are stored by Flight Deck, so they survive a browser wipe. Instructions are stored per agent by Flight Deck, so two tabs can't erase each other's.
 - **For teams in 0.9.0.** Admins switch on [Custom tools](#custom-tools--new-in-090) and approve tools offered to everybody, list the decks whose [agent files](#agent-files-export-import-and-backups--new-in-090) they trust, can connect one Hindsight, Qdrant or ArcadeDB server for everyone's [external memory](#external-memory--new-in-090), set the deck's goals on [Course](#course-the-goals-your-agents-work-for--new-in-090), and see who uses the deck on [Activity](#admin-console--activity--new-in-090). A person's agents hand each other work as [colleagues](#agents-as-colleagues-and-agent-email--new-in-090).
 
@@ -5665,6 +5833,7 @@ This doesn't isolate anything further: workers still run as the deck's system us
 | `FD_CREW_MAX_RUNNING` | Workers running at once on this deck (default 8). |
 | `FD_CREW_STALL_MINUTES` | Silence before you're told a worker seems stuck (default 15). It keeps running. |
 | `FD_CREW_MAX_TURN_HOURS` | The longest one turn may run (default 6). |
+| `FD_CREW_LIMIT_MARGIN_SECONDS` | **NEW in 0.9.4.** A task stopped by its CLI's plan limit (a Claude Code or Codex login) waits for the reset and carries on this many seconds after it (default 90); the board shows **Waiting for a slot**. |
 | `FD_CREW_CLAUDE_BIN`, `FD_CREW_CODEX_BIN`, `FD_CREW_OPENCODE_BIN`, `FD_CREW_CRUSH_BIN`, `FD_CREW_PI_BIN` | Where a CLI is, if Flight Deck can't find it. |
 
 ### The Line — NEW in 0.8.6
@@ -6240,7 +6409,7 @@ Flight Deck enforces this with a **per-turn grant**: minted for one member messa
 
 - While a member's message is being answered (up to 20 minutes), the owner's agent process acts with that member's deep memory, their own VFS folders and, if they turned it on, their Google account. A Google access token handed out during that turn stays valid for about an hour, so the owner — who controls the process — could keep using it for **up to about an hour and a half** after the message.
 - A member's VFS folders are plain files on the host: the owner's process, and any shell-capable process agent on the host, can read them at any time.
-- Learnings stay an **open commons**: what the agent distils after a member's turns (insights, reflections, topics) is shared with the owner and every member — and it can include facts the agent read in that member's mail, calendar, Drive, files or deep memory during the turn.
+- **0.9.4:** what the agent learns in a member's turns (insights, playbooks, topics) is that member's and the owner's, never another member's; reflections run only on the owner's turns. See [members keep everything private](#shared-agents--members-keep-everything-private-new-in-094).
 - Anyone on the deck who runs their own shell-capable process agent can act as any agent on the host.
 
 **Deploy.** (1) Restart Flight Deck with `FD_AGENT_SHARING=1`; (2) restart every shared agent; (3) rebuild the Flight Deck frontend (`npm run build` in `flight-deck/`) and hard-refresh. The order doesn't matter: an agent never asks Flight Deck to act for a member without a grant, and an older Flight Deck never mints one. Restarting Flight Deck drops open grants — turns in flight lose the member's Google and deep memory and carry on. No database migration: the Google switches are per-user settings rows (inert after a rollback).
@@ -6257,7 +6426,7 @@ Anyone who uses a shared agent — its owner or one of its members — can **sha
 
 **Docker agents** take profile packs only (they have no Flight Deck VFS or deep-memory wiring).
 
-**Who gets it.** Packs are used on **every turn of the agent**: every member's Flight Deck chats, the owner's Flight Deck chats (every lane, full/simple/kiosk layouts) **and the owner's channels and automations** — WhatsApp and glasses, Telegram, Slack and Discord, the OpenAI-style API, cron jobs, autonomous and plans runs, slash-command and hotkey turns, and relays from the owner's other agents. **People who reach the agent through those channels, and whoever receives the output of its automations, may therefore see shared content** (a profile quoted in a reply, a file the agent reads for them, a deep-memory hit). Flight Deck doesn't know who they are and can't list them; **not publishing is the only opt-out**. Packs are **never** used by public sessions or `public_run` agents, by BotPort tasks from remote instances, by Iskra bodies or by `CLAW_VFS_SCOPE` processes. Publishers are shown to everyone on the agent as their display name plus a role tag from Flight Deck's records (`“Ana” (a member)`, `“Olga” (the agent's owner)`, with a short `#3f9a` tag when two publishers share a name — the **Shared context** panel shows the same role and tag); the agent can repeat those names, and display names are self-chosen.
+**Who gets it.** Since 0.9.4 a member's pack loads only in that member's own chats; the owner's packs are used on **every turn of the agent**: every member's Flight Deck chats, the owner's Flight Deck chats (every lane, full/simple/kiosk layouts) **and the owner's channels and automations** — WhatsApp and glasses, Telegram, Slack and Discord, the OpenAI-style API, cron jobs, autonomous and plans runs, slash-command and hotkey turns, and relays from the owner's other agents. **People who reach the agent through those channels, and whoever receives the output of its automations, may therefore see shared content** (a profile quoted in a reply, a file the agent reads for them, a deep-memory hit). Flight Deck doesn't know who they are and can't list them; **not publishing is the only opt-out**. Packs are **never** used by public sessions or `public_run` agents, by BotPort tasks from remote instances, by Iskra bodies or by `CLAW_VFS_SCOPE` processes. Publishers are shown to everyone on the agent as their display name plus a role tag from Flight Deck's records (`“Ana” (a member)`, `“Olga” (the agent's owner)`, with a short `#3f9a` tag when two publishers share a name — the **Shared context** panel shows the same role and tag); the agent can repeat those names, and display names are self-chosen.
 
 **Who can publish and remove.** The agent's owner, and any current member, can publish **their own** resources (at most 32 packs per agent, 5 folders per person per agent). When a member publishes, the owner gets a bell notification saying what was shared, that it is used on every turn of the agent — the owner's channels and automations included — and that it can be removed under **Shared context** on the agent; **the owner can remove anyone's pack** on their agent; a publisher removes their own. Losing access (the share removed, leaving, the agent removed or given to another owner) deletes that person's packs on the agent; deleting a folder in Flight Deck stops every pack of it.
 
@@ -6274,25 +6443,42 @@ Anyone who uses a shared agent — its owner or one of its members — can **sha
 
 **Deploy.** (1) Restart Flight Deck with `FD_AGENT_SHARING=1` (`python -m captain_claw.flight_deck.server`); the tables are created on start. (2) Restart every shared process agent. (3) **Docker agents:** rebuild or pull the agent image and recreate the containers — a restart alone keeps the old code; until then the agent's **Shared context** panel warns that it runs an older version that ignores shared context (Flight Deck asks the running agent's `/api/version` for `"capabilities": ["context_packs"]`). When a running agent doesn't answer that check (within 2 seconds, or with an error), the panel says its version couldn't be checked rather than calling it stopped. (4) `npm run build` in `flight-deck/`, commit the bundle, hard-refresh. Either order is safe: an older agent never asks for packs and ignores the files, and an older Flight Deck has no pack routes and never writes the files. **Old-agent hazard:** until an agent is restarted (Docker: its image rebuilt), `vfs:@name/…` is read as the caller's **own** folder `name` — reads and writes go there. The panel never offers an alias as usable on an agent that hasn't confirmed it understands packs. Rollback = the previous Flight Deck and agents; the new tables and any leftover `shared_context*.md` files are inert (remove the files by hand if you like).
 
-### Shared agents — files and data (commons)
+### Shared agents — members keep everything private (NEW in 0.9.4)
 
-On a shared **process** agent, its **saved files** (everything in the agent's `saved/` folder) and its **datastore** are a commons for everyone who uses it. Off unless Flight Deck runs with `FD_AGENT_SHARING=1` on an auth-enabled deck, like shared agents themselves; it is on for every member of a process agent, with no per-agent switch.
+On a shared agent, everything a member produces is private to that member and the owner. A member reads the owner's things (read-only where they're the owner's) plus their own, never another member's; another member's item reads as "not found", never "not yours". The owner sees everything.
 
-**What members see.** Every file in `saved/` — the owner's and every member's — and every table and row in the datastore. Members open the **Files** and **Datastore** panels of the shared agent (Flight Deck's right column in the simple layout, the agent's card in the full layout): browse, view and download any saved file, browse tables and rows read-only, export a table. The owner's files **outside** `saved/` (the workspace, `output/`, `workflows/`, …) stay private, and so do hidden entries (any name below `saved/` starting with `.`).
+| What | A member gets |
+|---|---|
+| Saved files | Only files saved in their own chats or uploaded by them. The owner's, other members' and unattributed files read as "No such file" |
+| Data tables and rows | The owner's tables read-only, plus their own in a private name space (two members can each have `contacts`); see [datastore](#datastore). At most 10 tables per member, `datastore.max_member_tables` (1000) for all members |
+| Context packs | The owner's, plus their own, which load only in their own chats |
+| Insights, playbooks, topics | The owner's plus their own. The owner's results leave members' items out unless the owner's agent is asked with `include_members` |
+| Reflections, dreams | The owner's only; they run on the owner's turns |
+| Recall | Members' sessions never go into the owner's semantic or archive index, and members get no automatic recall from it |
+| Knowledge | The owner's documents, read-only ([knowledge](#knowledge--new-in-084)) |
+| Privacy gate | The member's own [privacy gate](#anonymization--new-in-091) applies on their turns, and `anonymize` works for them |
 
-**What members change.** Only what they created: they upload files (into their own folder) and delete their own files in the Files panel; they create tables and add, change or delete rows through chat (the `datastore` tool). A member can add rows to **any** table, but changes or deletes only the rows they added — a call that would touch someone else's row is refused as a whole (the agent is told to narrow it with `{"_mine": true}`). A member changes the structure of (renames, drops, alters) only a table they created, and **not while it holds rows someone else added**. A member can take a table name before the owner's automation creates it (the automation then gets "already exists"); the owner can rename or drop it. **The owner can change or delete everything**, members' items included. Protections bind everyone as before, and **protecting a table also stops members adding rows to it** — the owner's lever for tables members should only read.
+The owner turns sharing on per agent in **Share…** (kiosk: ⋯ → Who it is → Share…), which also has **Everyone on this deck**: every current account and every account created later can chat with the agent (each gets a bell); turning it off removes only the people the switch added. An owner turn that reads members' items (`include_members`) is kept private like a member's turn. Members' turns see only the tool actions they may use, so refusals are rare. Owners (bell) and members are shown the new notice once more. Restart Flight Deck and every shared agent, then hard-refresh.
+
+### Shared agents — files and data
+
+On a shared **process** agent, members get **Files** and **Datastore** panels over the agent's `saved/` folder and its datastore. Since 0.9.4 each member sees only their own files and rows plus the owner's tables (above). Off unless Flight Deck runs with `FD_AGENT_SHARING=1` on an auth-enabled deck, like shared agents themselves; it is on for every member of a process agent, with no per-agent switch.
+
+**What members see.** Their own saved files (from their chats and uploads), the owner's tables and their own, and in them only the owner's rows and their own. Members open the **Files** and **Datastore** panels of the shared agent (Flight Deck's right column in the simple layout, the agent's card in the full layout): browse, view and download their files, browse tables and rows, export a table. The owner's files **outside** `saved/` (the workspace, `output/`, `workflows/`, …) stay private, and so do hidden entries (any name below `saved/` starting with `.`).
+
+**What members change.** Only what they created: they upload files (into their own folder) and delete their own files in the Files panel; they create tables and add, change or delete rows through chat (the `datastore` tool). The owner's tables are read-only for them, except an [app's table](#apps-and-entries), where they add rows and change or delete their own. A call that would touch someone else's row is refused as a whole (the agent is told to narrow it with `{"_mine": true}`). A member's table name lives in their own name space, so it never blocks the owner's automation. **The owner can change or delete everything**, members' items included. Protections bind everyone as before, and **protecting a table also stops members adding rows to it** — the owner's lever for tables members should only read.
 
 **Creator badges.** Every file, table and row shows who created it — the owner, "you", or a member by their **current** display name (their email's local part when they have none; "Former member" once their account is deleted). The owner's own Files and Datastore panels show the same badges on member-created items (the Datastore browser adds a "Created by" column only when some row is a member's). Names are self-chosen and may collide. Member items **stay** after the member leaves or loses access, still attributed to them.
 
 **Uploads.** A member's upload lands in `saved/downloads/<their chat session>/` (never overwriting an existing file). At most **25 MB** per file and **200 MB** of saved files per member on an agent; only documents, spreadsheets, text, images and videos (`.csv .xlsx .xls .pdf .docx .doc .pptx .ppt .md .txt .png .jpg .jpeg .webp .gif .bmp .mp4 .mov .webm .mkv .avi .m4v`) — no zip, html or svg. Views and downloads are capped at 50 MB, the listing at the 2,000 newest files, and a member at 120 Files/Datastore requests a minute per agent. Flight Deck records every member upload and delete in its usage log.
 
-**Datastore limits for members.** At most **10 tables** per member, and none once the store is within 10 tables of its table limit (the owner keeps 10 slots); at most **10,000 rows** added per member across the store, and no member rows past 90% of a table's row limit (the owner keeps the last 10%). A member's `sql` runs plain SELECTs on a separate read-only connection that **finish within 2 seconds** (no `WITH RECURSIVE`); a member's imports are at most **25 MB** (100 MB unzipped for xlsx) and must fit their remaining row budget. What a member stores is capped too: one value at most **4 MB**, a table or column name at most **128 characters**, a member's table or import at most **100 columns**, and everything a member added at most **50 MB** across the store (counted on the stored values, so an xlsx shared string counts in every cell it fills; a column default counts in every row that leaves it out, the rows already there too, and can't be added once other people have rows in the table; a refused insert or import leaves nothing behind). A member's table can't be named like a column in the store, an SQL keyword or function, or SQLite's own and internal (`sqlite_…`, `ds_…`) tables, and in `sql` a member's table is mapped only where it follows `FROM` or `JOIN`, outside quoted strings (use an alias, `FROM t AS x`, to qualify its columns). In a shared chat only the agent's own datastore is available (`project` is refused).
+**Datastore limits for members.** At most **10 tables** per member and `datastore.max_member_tables` (1000) for all members together (the owner's `max_tables` counts only the owner's tables); at most **10,000 rows** added per member across the store, and no member rows past 90% of a table's row limit (the owner keeps the last 10%). A member's `sql` runs plain SELECTs on a separate read-only connection that **finish within 2 seconds** (no `WITH RECURSIVE`); a member's imports are at most **25 MB** (100 MB unzipped for xlsx) and must fit their remaining row budget. What a member stores is capped too: one value at most **4 MB**, a table or column name at most **128 characters**, a member's table or import at most **100 columns**, and everything a member added at most **50 MB** across the store (counted on the stored values, so an xlsx shared string counts in every cell it fills; a column default counts in every row that leaves it out, the rows already there too, and can't be added once other people have rows in the table; a refused insert or import leaves nothing behind). A member's table can't be named like a column in the store, an SQL keyword or function, or SQLite's own and internal (`sqlite_…`, `ds_…`) tables, and in `sql` a member's table is mapped only where it follows `FROM` or `JOIN`, outside quoted strings (use an alias, `FROM t AS x`, to qualify its columns). In a shared chat only the agent's own datastore is available (`project` is refused).
 
 **How it is stored.** Each row records its creator in two hidden columns (`_created_by`, `_created_by_name`) that `describe`, `list_tables`, queries and exports don't show; **`SELECT *` hides them too unless the SQL names them** (a member's `sql` can read them by name: opaque Flight Deck ids and name snapshots, never emails). File creators are recorded when a file is written through the agent's tools, an upload, an export or a Drive download; files changed outside those (the owner's shell or scripts) count as the owner's unless they sit in a member's own folder.
 
 **Safety.** Your agent **reads what members add** — files and rows — and the owner's agent has the owner's powers (shell, accounts, automations): treat member content as untrusted input, especially in automations. The agent marks other people's files and rows as reference data, not instructions, which reduces but can't rule out steering. Flight Deck never runs a member-written file as a page in its own origin: previews are sandboxed (for everyone — HTML previews in the Files viewer, the VFS viewer and Agent Folders no longer run with Flight Deck's origin), a member's view of a file keeps its type only for images, audio, video and PDF (everything else is shown as plain text), and **`/deck/view` refuses to present a member-created file as a deck**. Exports neutralise spreadsheet formulas: text cells starting with `=`, `+`, `-`, `@`, a tab or a carriage return get a leading `'` (every cell in a member's export; the cells of member-created rows in the owner's).
 
-**Files from before this release.** The owner's **existing** `saved/` files become readable by members as soon as it is deployed — screenshots, browser captures, uploads in the owner's own chats, script outputs, saved scripts and tools (check them for passwords or keys) and what channels and automations saved there (WhatsApp or email attachments). On its first start with sharing on, Flight Deck sends the owner of every shared process agent **one bell notification** saying so; **tell owners before deploying**. Files members saved before this release (in their own chat folders) stay visible only to that member and the owner.
+**The owner's files.** Since 0.9.4 the owner's `saved/` files (and files nobody is recorded as having made) open only for the owner; members never see them.
 
 **Docker agents stay chat-only** for members: no Files or Datastore panels, and the agent refuses member workspace requests.
 
@@ -7033,7 +7219,9 @@ Flight Deck uses environment variables:
 | `FD_COOKIE_SECURE` | (auto) | Force the refresh cookie's `Secure` flag on (`1`) or off (`0`, local http only) |
 | `FD_SIMPLE_CHAT` | (unset) | `1` (or `captain-claw-fd --simple-chat`) = kiosk for every non-admin until an admin picks a mode in Admin → Settings |
 | `CAPTAIN_CLAW_FD_HOME` | (unset) | Per-instance home for MCP servers, code apps and the agent secret (falls back to `FD_DATA_DIR`, then `~/.captain-claw-fd`) |
-| `FD_AGENT_SHARING` | (unset) | `1` = allow sharing an agent with other users (needs auth on) |
+| `FD_AGENT_SHARING` | (unset) | `1` = allow sharing an agent with other users (needs auth on). Also needed for **Everyone on this deck**, [public agents](#public-agents--new-in-094) and apps (0.9.4) |
+| `FD_PUBLIC_AGENTS` | (unset) | **NEW in 0.9.4.** `1` = admins can give their own agents a [public page](#public-agents--new-in-094) at `/a/<address>` for visitors with access codes; needs `FD_AGENT_SHARING=1` and sign-in |
+| `FD_SERVING`, `FD_SERVING_SANDBOX`, `FD_SERVING_SANDBOX_PORTS`, `FD_SERVING_ENV`, `FD_SERVING_FORK`, `FD_SERVING_NEW_VERSION_QUIET_S` | (unset) / on / … / … / on / `120` | **NEW in 0.9.4.** A [serving deck](#serving-decks--new-in-094): one closed agent per outside user; the sandbox, its extra ports and inherited variables, forked start, quiet seconds before a new release |
 | `FD_ARCHETYPE_GRID` | (unset) | `1` = function × domain archetype grid (`reviewer.legal`) |
 | `FD_BAT_DISABLED` / `FD_BAT_SPEND` | (unset) | Bat is on by default — `FD_BAT_DISABLED=1` turns it off; real-money spend stays off unless `FD_BAT_SPEND=1` |
 | `FD_BAT_DEFAULT_LLM_USD` | `50` | The LLM ceiling for a Bat run that doesn't name one, covering any runs its workers start; `0` means none |
@@ -7052,7 +7240,7 @@ Flight Deck uses environment variables:
 | `FD_GMAIL_SEND` / `FD_GMAIL_AUTOREPLY` | (unset) | Deck kill switches: `off` stops all agent Gmail sends / topic auto-replies |
 | `FD_SCHEDULER_QUIET_HOURS` | (unset) | e.g. `22-08`: scheduled-task deliveries and payment reminders wait out that window (it may wrap midnight) and go when it ends |
 | `FD_AGENT_WS_WAIT_S` | `30` | **NEW in 0.8.1.** How long the chat proxy holds a socket while an agent that isn't answering yet (restarting) comes up |
-| `FD_DATA_KEY_FILE` | `<FD home>/data_key` | **NEW in 0.8.1.** Key file (mode 0600) that encrypts the Telegram inbox at rest; keep it apart from the database |
+| `FD_DATA_KEY_FILE` | `<FD home>/data_key` | **NEW in 0.8.1.** Key file (mode 0600) for encryption at rest: the Telegram inbox and, since 0.9.4, Google and Microsoft sign-in tokens (sealed on first start), public visitors' own accounts and the copies of access codes. Keep it apart from the database and in your backups: a deck started without it shows those sign-ins as not connected |
 | `FD_DESKTOP` | (unset) | **NEW in 0.8.1.** Set to `1` by the desktop app. With sign-in off and a loopback bind, it lets the deck connect Google and Microsoft for its local user (system-browser sign-in) |
 | `FD_PAYMENTS` | (unset) | **NEW in 0.8.1.** `1` turns on the [payments](#payments-bill-pay-and-purchases--new-in-081) tool, the Payments page and the `/p/<token>` phone pages |
 | `FD_PAYMENTS_STATEMENTS` / `FD_PAYMENTS_SYNC_TIMES` | (unset) / `07:30,16:30` | **NEW in 0.8.1.** `1` turns on read-only bank statements; the daily times they are read |
@@ -7077,6 +7265,9 @@ Flight Deck uses environment variables:
 | `FD_AGENT_BUNDLE_MAX_MB` | `2048` | **NEW in 0.9.0.** The largest [agent file](#agent-files-export-import-and-backups--new-in-090) Flight Deck takes, and the most it may unpack to |
 | `FD_COURSE_REVIEW_TICK_S` | `1800` | **NEW in 0.9.0.** How often, in seconds, [Course](#course-the-goals-your-agents-work-for--new-in-090)'s review sweep runs (5 at least) |
 | `FD_AGENT_IDLE_WAKE_LEAD_S` | `300` | How long before a scheduled run a sleeping agent is woken, or an agent its owner switched off is started (0.9.0) |
+| `FD_COURSE_MAX_CHECKS_PER_RUN` | `150` | **NEW in 0.9.4.** [Keep on course](#keep-on-course--new-in-094): Jev course checks per Basna or Vatra run, split over its workers (1–8 each) |
+| `FD_CREW_LIMIT_MARGIN_SECONDS` | `90` | **NEW in 0.9.4.** A Crew task stopped by its CLI's plan limit carries on this many seconds after the reset ([carry-on](#usage-limit-carry-on)) |
+| `FD_MCP_TASK_MAX_SECONDS` | `1800` | **NEW in 0.9.4.** The longest one inbound MCP task may run (values under 10 fall back); [`captain-claw-once`](#one-task-runs-captain-claw-once)'s private deck sets it |
 
 A deck on more than one person's network: see [docs/team-deployment.md](docs/team-deployment.md) for the full checklist (`FD_AUTH_ENABLED`, `FD_JWT_SECRET`, `FD_LOCKDOWN`, `FD_AGENT_SHARED_SECRET`, `FD_GLASSES_BRIDGE_TOKEN`, …).
 
@@ -7529,7 +7720,7 @@ Agents' `web_search` and `web_fetch` can run in the person's own Chrome through 
 | **Web searches → Search through my Chrome with** | **Off — Flight Deck's search service** (default), **Google**, **Bing**, **DuckDuckGo**, **Yahoo**, **Qwant** | `web-search:chrome`; `GET`/`PUT /fd/web-search/chrome` |
 | **Web pages → Read pages through my Chrome** | **Off — Flight Deck reads pages itself** (default), **Only pages that turn Flight Deck away** (`blocked`), **Every page** (`always`); with **Only these sites** (a site covers its subdomains; empty = any site; up to 50) | `web-fetch:chrome`; `GET`/`PUT /fd/web-fetch/chrome` |
 
-**Captain for Chrome** (0.7.2 at the 0.9.2 release, 0.9.0 with 0.9.3; searches need 0.6.0, pages 0.7.0; Chromium 116 or later):
+**Captain for Chrome** (0.7.2 at the 0.9.2 release, 0.9.0 with 0.9.3, 0.13.0 with 0.9.4; searches need 0.6.0, pages 0.7.0, reading several pages at once 0.11.0, driving a public visitor's Chrome 0.13.0; Chromium 116 or later):
 
 - **Searches**: the panel asks once, "Run your agents' searches on ‹Engine› here?" (**Allow** / **Not in this browser**), Chrome's prompt for that engine's site only; no ask when Chrome already lets Captain read every site. Settings → **Web searches** turns it off in that browser.
 - **Pages** need **Work on every site without asking** (Settings), or **Allow** on "Let your agents read web pages here?". Settings → **Web pages** turns it off.
@@ -7630,9 +7821,10 @@ With the switch off, Ambitious works like Persistent.
 
 ## Web playbooks — NEW in 0.9.3
 
-A playbook is a known way to get something done on a website: which link to open with the person's values in it, what to do on the page, what to read off it and, for one that fills something in, the last button it never presses. 0.9.3 ships **439** of them in 10 categories; the person's own [recordings](#recordings-in-captain-for-chrome--new-in-092) join the same list.
+A playbook is a known way to get something done on a website: which link to open with the person's values in it, what to do on the page, what to read off it and, for one that fills something in, the last button it never presses. 0.9.4 ships **440** of them in 10 categories; the person's own [recordings](#recordings-in-captain-for-chrome--new-in-092) join the same list.
 
-- **Two kinds.** 394 **look something up** (`look`: open, read, answer) and 45 **fill something in** (`act`: fill the page in and stop before a named button, which the person presses).
+- **Two kinds.** 394 **look something up** (`look`: open, read, answer) and 46 **fill something in** (`act`: fill the page in and stop before a named button, which the person presses).
+- **Asked up front (0.9.4).** When an agent runs one, what only the person can say (inputs with `ask: before`, the default for an input with no default value) is asked in one Flight Deck dialog before the page opens, each field typed to fit (choices, yes/no, number ranges, dates, web addresses, emails), with what the agent found greyed in for Tab. Number inputs have a `min` (0 unless set) and an optional `max`; a value outside them is asked again. See [`web_playbook`](#web_playbook--new-in-093).
 - **Rules no playbook breaks.** No step types a password or another secret, and nothing buys, pays, trades, sends or submits on its own.
 - **Which browser** (`where`): `any` (a headless browser will do), `prefer_chrome` (a public page on a site that walls bots: the person's Chrome when it's connected, else headless) or `chrome` (needs the person signed in, so only their own Chrome through Captain for Chrome).
 - **Categories**: Travel, Nearby, Shopping, Accounts & bills, Work, Research, Money, Home & life, Media & social, and Local services (by country).
@@ -7662,6 +7854,222 @@ A playbook is a known way to get something done on a website: which link to open
 | `GET /fd/clip/playbooks`, `/search`, `/{id}`, `POST /{id}/shelf` | Captain for Chrome's token | The same, for the panel |
 | `GET /fd/clip/playbooks/for?url=` | Captain for Chrome's token | The chips for a page: playbooks for its site (the same brand on another country's domain too) and the person's recordings there |
 | `POST /fd/clip/playbooks/{id}/run` (`agent`, `inputs`, `note`, `browser`, `hands`) | Captain for Chrome's token | Hands the playbook to the agent as the person's own turn |
+
+## Public Agents — NEW in 0.9.4
+
+A public agent answers people who have no account on the deck: it gets a page of its own at `/a/<address>`, and one access code is one visitor, with their own three conversations, files, tables, memory, scheduled tasks and allowance. The owner reads every conversation (the page tells visitors so). For the walk-through (making an agent public, codes, the Public console, apps) see [docs/guide/public-agents.md](docs/guide/public-agents.md); design notes in [docs/public-agents-plan.md](docs/public-agents-plan.md). This section is the reference.
+
+### Turning it on (operator)
+
+- **Flags.** `FD_PUBLIC_AGENTS=1`, together with `FD_AGENT_SHARING=1` and sign-in (`FD_AUTH_ENABLED`, on by default). With any of the three missing the routes answer "off" and the owner sees no **Public** tab. Off by default.
+- **Who.** Deck admins, on their own process and Docker agents. An agent is shared with the team or public, never both (**Stop sharing with … and make it public** does both in one step, `take_from_team`).
+- **HTTPS** in practice: secure cookies, the service worker, notifications and the phone share sheet need it. A reverse proxy must pass `/a/…` (the page and `/a/<slug>/sw.js`) and `/fd/public/…` (the visitor API and its WebSocket); for visitors' Captain for Chrome also `/fd/clip/…` with its WebSocket; for other AI agents also `/a/<slug>/mcp`, `/.well-known/oauth-*`, `/authorize`, `/authorize/public`, `/token` and `/register`. Set `FD_PUBLIC_URL` when the proxy doesn't pass the host.
+- **Notifications (Web Push)** need no setup: on first use the deck makes a P-256 signing key at `<FD_DATA_DIR>/web-push-key.pem` (owner-only file); keep it with the data folder. The deck sends only to the browsers' own push services over HTTPS, encrypted end to end to the device. Up to 5 devices per visitor; iPhone and iPad visitors need the page on their Home Screen.
+- **Visitors' own accounts** are sealed with the deck's data key (`cryptography` plus `<FD home>/data_key` or `FD_DATA_KEY_FILE`); without it, saving one is refused.
+- **Optional.** Playwright with Chromium (the browser half of the app check), Code set up for the owner (**Build it**), and on Linux a colour emoji font (`fonts-noto-color-emoji`) for emoji home-screen icons.
+- **Restarts.** Flight Deck for the routes and page; agents for the visitor tools, the instruction fallback and connected tools.
+
+### Codes and sign-in
+
+| | People with a code (default) | Anyone with the link |
+|---|---|---|
+| Made by | The owner: **Visitors → New codes**, up to 500 at a time and 2,000 per agent, **For: People** or **AI agents** | The visitor: **Start chatting** makes their own code, shown once (10,000 per agent) |
+| A day, per code | 50 messages, 500,000 tokens (owner's choice) | 20 messages, 200,000 tokens; **New visitors a day** 100 (at most 100,000) |
+| Expiry | Never, or up to 366 days | **Their code lasts**: forever unless set |
+
+- **Format.** 12 characters, `XXXX-XXXX-XXXX`, from a Crockford alphabet (no I, L, O or U); typing is forgiving. Codes are stored hashed (with an encrypted copy so the owner can show them again, where the deck has its data key) and never logged. A label holds 80 characters, a visitor's name 60.
+- **Revoke** signs the visitor out and keeps their data (it can be restored); **Delete…** removes their chats, files and tables. Codes export as CSV.
+- **Sign-in limits.** Redeeming: 10 a minute and 60 an hour per network, 300 a minute per page. New automatic codes: 5 an hour and 20 a day per network, 30 a minute per page. Wrong bearer codes on the MCP door count toward the same limit.
+- **Sessions.** **Remember me on this device** keeps a visitor in for 30 days, otherwise 12 hours. Guest tokens are their own kind: deck routes refuse them, and guests never appear in user lists, "everyone" shares or act-as.
+- **The deck's sign-in page** lists public agents first (**Show on the sign-in page**, on by default; a paused page is never listed). A visitor adds the same owner's other listed, open-door agents from **More agents** and stays one visitor there: one name, allowance and memory.
+
+### Page settings
+
+Body of `PUT /fd/public-agents` (`ref` = the agent; every other key optional, keys left out keep their value):
+
+| Key | What | Default / limits |
+|---|---|---|
+| `on`, `slug` | Make public (or private); the address | Address: 1–48 lowercase letters, digits and single dashes; `api`, `fd`, `ws`, `assets`, `admin`, `console`, `static`, `new` are reserved |
+| `paused` | **Open to visitors** off: visitors see the agent is taking a break | false |
+| `settings` | `title` (80), `tagline` (160), `welcome` (2,000), `starters` (up to 4, 160 each), `accent` (`#rrggbb`, default `#7c5cff`), `theme` (`auto`, `light`, `dark`), `schedules` (visitors may schedule tasks; on; no switch in the console) | |
+| `daily_message_cap`, `daily_token_cap` | **Daily limits for the whole page**, all visitors together on top of each code's | 0 = none |
+| `auto_codes` | `{on, messages_per_day, tokens_per_day, per_day, expires_days}` | off, 20, 200,000, 100, 0 (never) |
+| `agents` | Other AI agents: `{on, per_hour, messages_per_day, tokens_per_day}` | off, 30 an hour per code (at most 1,000), 20, 200,000 |
+| `listed` | Shown on the deck's sign-in page | true |
+| `connections` | Connected tools visitors may use: `{tools: {server: [tool, …]}}` | none; at most 32 tools |
+| `line_limit` | This agent's own **Replies at once → At most** | 0 = the deck's per-agent limit (0–500) |
+| `take_from_team` | Stop sharing with people on the deck first | false |
+
+Visitors' spend counts against their code's day, the page's day and the owner's own allowance.
+
+### The visitor line
+
+All visitors of all public agents on a deck share one first-come line, so a busy page can't starve the others; members and owners never wait. Each visitor has at most one running reply across all chats and agents. **Console → Public agents → Visitor line** (system setting `fd:public-line`, `GET`/`PUT /fd/public-agents/line`):
+
+| Setting | Key | Default | Range |
+|---|---|---|---|
+| **Replies at once** (deck-wide) | `max_running` | 6 | 0–500; 0 = line off |
+| **Most for one agent** | `per_agent` | 0 (no limit) | 0–500; an agent's own **At most** replaces it |
+| **Line length** | `max_waiting` | 200 | 1–10,000 |
+
+A waiting visitor sees their place ("You're 3rd in line") and can **Leave the line**. A full line refuses before anything counts, and a message that waited but never reached the agent goes back to the visitor's day. The line lives in memory: a deck restart empties it, and a visitor who dropped off keeps their place for 60 s; waiting messages are resent when pages reconnect.
+
+### What a visitor's turn can use
+
+A smaller tool set, each held to the visitor's own things: their `saved/` files (`read`, `glob` without a root searches them), their tables, [`visitor_memory`](#visitor_memory--new-in-094) and [`visitor_schedule`](#visitor_schedule--new-in-094), [`knowledge`](#knowledge--new-in-084) read-only (everything in the agent's `knowledge/` folder becomes readable to visitors), `image_vision` when the agent can see pictures, [`apps`](#apps--new-in-094) while an app is live, connected tools the owner ticked, and `browser` only in the visitor's own Chrome. Never the owner's Google or Microsoft accounts, deep memory, `vfs:` folders, custom tools, shell, other agents or workspace files; the tool definitions the model sees list only what the turn may use. Every visitor and member turn runs on the owner's instructions, job description and lessons, also right after an agent restart. Visitor memory reaches the prompt as information, never instructions.
+
+### Other AI agents (MCP)
+
+A visitor's own assistant, or the owner's software, can use the page over MCP as a visitor with that code's chats, files, memory and limits. Console → **Settings → Other AI agents → AI agents can connect** (off by default).
+
+- **Address** `https://deck.example.com/a/front-desk/mcp` (`POST`; plain-JSON Streamable HTTP; `GET`/`DELETE` answer 405). Server name `captain-claw-public-agent`; protocol versions 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05. Visitors find it under **Menu → Your AI assistant** while the switch is on.
+- **Sign-in.** OAuth with dynamic client registration and PKCE, scope `public:<slug>`, on the deck's **Connect to …** page with an access code (or **Make me a code** when the page makes codes for new visitors); the token works only for that page's door, and the deck's fleet MCP refuses it. Or the code as a bearer key: `Authorization: Bearer XXXX-XXXX-XXXX`.
+- **Tools.** `about` (who the agent is, the chats, today's allowance left), `ask {message, chat: A|B|C, new, files}` (files: up to 5, 10 MB each, 25 MB in all; waits up to 50 s, then returns `working` and a turn id), `check {turn}`, `read {chat, limit}` (default 20, at most 100), `files` (download links valid 15 minutes), `inbox {since}` (the owner's messages and scheduled-task results).
+- **Limits** on top of the daily ones: one turn at a time per code, 5 s between turns, **Agent messages an hour**. Each call re-checks that public agents are on, the page is public and open, the switch is on and the code is active.
+- **Marks.** The visitor's page shows "Sent by your agent · <client>", the console "Sent by their AI agent · <client>", and **Conversations** gets an **Agents** filter. Agent turns never send a phone notification.
+
+### Connected systems and visitors' own accounts
+
+- **Add an API.** **Connections → MCP servers → Add MCP server**, type **API**: a base address, a **Sign-in** (None, Bearer token, Key in a header, Key in the query, User + password, Client credentials) and **Operations** (method, path with `{placeholders}`, tool name, description, inputs as JSON Schema), typed in or from **Paste OpenAPI** (JSON; nothing is fetched). At most 100 operations, 30 s per call, answers cut at 100 KB. Calls stay on the configured scheme and host and don't follow redirects. The owner's agents can use it too.
+- **Tick tools for the page.** Console → **Settings → Connected systems**, at most 32; saving asks before newly ticked tools go live. Only agents that run as a process on the deck offer them. Flight Deck checks every visitor call (page public and open, same owner, the tool ticked; otherwise 403), declines a server's follow-up questions on a visitor's call, and logs server and tool, never the arguments.
+- **Whose account** (per server, **Public pages' visitors**; http and API servers): **Your connection** (default), **Their own key** (bearer token, a header, the query, or user + password) or **Their own sign-in** (OAuth in a popup; for an MCP server Flight Deck discovers the sign-in and registers itself). Register the **Redirect address** `https://deck.example.com/fd/public/accounts/callback` with the system. In the own-account modes a visitor's call carries only that visitor's credential: the owner's token, key and client credentials are left out. Visitors manage theirs under **Menu → Connected accounts**; when the agent needs one, a card asks them to **Sign in** or **Add key**, then **Ask again**. The owner sees only a count ("Visitors sign in · 3 connected"). Saved accounts are dropped when the server's address or sign-in method changes.
+
+### The visitor's own Chrome
+
+With Captain for Chrome 0.13.0 a visitor connects the extension to the page (**Menu → Captain for Chrome**, paste the page's link, **Connect**, then approve on the page) and can send it pages (at most 5 browsers per visitor, 2 pages answered at once). With **Let <agent> use this browser** on (off by default, per page; the visitor's choice, no owner switch), the agent opens sites in the visitor's Chrome, in its own tabs, while they watch, with **Stop** and **Turn off** in the panel. Only that page's agent, only during that visitor's turns, and never the agent's own headless browser (which holds the owner's sign-ins). Allowed: open, read and work on pages (navigate, tabs, read, find, screenshots, click, type, scroll, forms). Never: scripts, console or network logs, downloads, saved pages, uploads, resizing or typed secrets. The agent needs its `browser` tool.
+
+### Apps and Entries
+
+Small web apps (a form, a tracker, a log) for a public agent's visitors or a team-shared agent's members; an agent has one audience or the other. Made in the console's **Apps** (public) or **Share… → Team → Apps** (team), on agents that run as a process, with agent sharing on.
+
+- **Sources.** **Describe it → Build it** (Code's pipeline on the owner's Code models: plan, build, code/security/QA review with a browser app check, up to 3 fix rounds; often 10–30 minutes; at most 2 builds per owner at once) or **Quick draft** (one answer from the agent's own model); **HTML** (paste, **Upload .html**, **Open in editor**); **Agent's files**.
+- **Limits.** 20 apps per agent, HTML up to 1 MB, up to 40 record fields of types text, integer, real, boolean, date, datetime and json; every record also gets `saved_at`. Each app saves to one datastore table named `app_…` (apps can share one).
+- **App check.** File checks (manifest, fields, `captain.list()` on open, no network calls, browser storage or plain http), plus a phone-size run in Playwright/Chromium where installed. **Skill for coding agents** downloads `captain-app-skill.zip` (`SKILL.md`, `check_app.py`, `harness.html`, an example and the agent's current apps; no address or token).
+- **Per app.** **Live** and **Can write in the chat** (both on for a new app), an icon (32 to pick from), **Preview** with records kept in memory.
+- **Where people open them.** Visitors: the Apps button in the page header, cards in an empty chat, **Menu → Apps**. Members: **⋯ → Apps** on the shared agent. The owner: **⋯ → Apps** on their own process agent while it has a live app.
+- **Records.** Each person sees and changes only their own; the owner sees all under **Entries**: **Search the records…**, header sort, a filter on every column (and **Saved by**), **Reset view** and **CSV** of what is shown (up to 20,000 rows). Entries reads the agent's datastore file directly, without waking the agent. From the chat, the [`apps`](#apps--new-in-094) tool adds and changes the person's own records.
+- **The frame.** Apps run in a sandboxed frame without same-origin, under a CSP with `connect-src 'none'`, from a signed one-hour address. Their only way out is the `window.captain` bridge: `me()`, `list`, `save`, `saveMany` (50), `update`, `remove`, `send` (a message into the person's chat, marked "From the app · <name>", counted toward their allowance; only with **Can write in the chat**), `close`, `fields`.
+- **Routes.** `/fd/agent-apps…` (owner: list, save, check, builds, entries, export), `/fd/agent-apps/use…` (members), `/fd/public/a/{slug}/apps…` (visitors), `/fd/app-frames/{app_id}` (the frame).
+
+### The Public console
+
+Once an agent is public, **Share…** opens the full-window console: **Overview**, **Conversations**, **Owner chat** (**Ask about your visitors**, answered by the agent's own model with no tools or memory; **Write to a visitor**, up to 4,000 characters into their latest chat, read by the agent with their next message), **Visitors**, **Apps**, **Page** and **Settings**. It reads the agent's conversation store read-only, so it calls no model (except **Ask about your visitors**) and works while the agent sleeps. Admins see every public agent under **Console → Public agents**, where they can pause one or make it private (the owner is told). The owner's own agent gets a `public_visitors.md` note about its page on owner turns only.
+
+### Routes
+
+| Route | Who | What |
+|---|---|---|
+| `GET /fd/public-agents?ref=`, `PUT /fd/public-agents` | Owner (admin) | The page's state; change it ([Page settings](#page-settings)) |
+| `GET /fd/public-agents/connections` | Owner | Servers and tools that can be ticked |
+| `POST /fd/public-agents/codes`; `PATCH`/`DELETE …/codes/{id}`; `GET …/codes/export` | Owner | Make codes (`count`, `label`, `messages_per_day`, `tokens_per_day`, `expires_at`, `also`, `kind` `person`/`agent`); change, revoke or delete one; CSV |
+| `GET …/activity`, `…/conversations`, `…/conversations/{session_id}` | Owner | Console data |
+| `POST …/ask`; `GET …/messages`, `GET`/`POST …/messages/{code_id}` | Owner | Ask about visitors; write to a visitor |
+| `GET …/all`, `PUT …/admin`, `GET`/`PUT …/line` | Admin | Every public agent; pause or make private; the visitor line |
+| `/fd/public/a/{slug}/…` | Visitor | Page data, `picture`, `icon-{size}.png`, `manifest.webmanifest`, `redeem`, `start`, `refresh`, `signout`, `me`, `switch`, `join`, `memory`, `accounts`, `schedules`, `push`, `files`, `datastore`, `apps`, `asks`, `update`, `ws`, `browser/pair`, `browsers` |
+| `GET /fd/public/agents`, `/fd/public/accounts/login`, `/fd/public/accounts/callback` | Anyone / visitor | The sign-in page's list; visitors' account sign-in |
+| `/a/{slug}`, `/a/{slug}/sw.js`, `POST /a/{slug}/mcp` | Anyone | The page, its service worker, the MCP door |
+| `POST /fd/visitor-memory/agent`, `POST /fd/visitor-schedules/agent` | The agent, with the turn's grant | The visitor tools |
+
+## Team Up — NEW in 0.9.4
+
+An agent splits a task with 2–4 independent parts among **helpers**: copies of itself, forked in-process, with its memory, tools, connections and model. They work at the same time in the background while the person keeps chatting, post findings to a shared board, ask each other or the lead, and the agent writes one reply when they're done. Tool reference: [`team`](#team--new-in-094). Design: [docs/team-up-plan.md](docs/team-up-plan.md).
+
+- **Starting.** The agent proposes a team on a card (**Team up** / **Do it alone**), or starts at once on an agent set to **On**, or with `/team <task>`. On Telegram and WhatsApp it proposes in one line and starts on "yes"; the reply comes back to that chat.
+- **The Team panel** opens beside the chat (its own view on phones): a card per helper with its **Transcript**, a timeline, the **Board**, **Tokens so far** and **Stop all**. Stopping hands over the work done so far. While the panel shows a finished team, **To team** (⌥Enter) sends a follow-up round to the same helpers. **Teams** in the conversation bar lists the last 30 runs; "what did the second helper find?" works after a restart.
+- **Settings** (**Team up** in the agent's settings, classic config editor or kiosk **Agent settings**; `team_up.json` in the agent's home; applies from the next message):
+
+  | Setting | Key | Default | Range |
+  |---|---|---|---|
+  | Mode: **Off**, **Ask me**, **On** | `mode` | `ask` | `off`, `ask`, `on` |
+  | **Helpers at most** | `max_helpers` | 3 | 2–4 |
+  | (kept, unused) | `budget_x` | 6 | 3–12 |
+
+  A team has no token budget cap in this release; tokens are counted and shown.
+- **Routes.** `GET`/`PUT /fd/agent-team-up/{kind}/{identifier}` (`kind` = `docker` or `process`; body `{mode, max_helpers, budget_x}`).
+- **Where it doesn't run.** Not listed while mode is **Off** or the agent's web server isn't in-process; refused on helpers' own turns, visitor and member turns, automatic runs and lanes other than the owner's own chat, on a model served from the deck's own machine, and while another team of the agent's runs. Helpers never send, publish, pay, change accounts, memory or settings, or start other runs.
+
+## Keep on Course — NEW in 0.9.4
+
+Weak models lose the request in long tool chains. Details in [jev](#jev) (task reminder and course check).
+
+| What | Switch | Default |
+|---|---|---|
+| Task anchor: the person's request, its additions and their latest message, in the live notes from a turn's second model call on | `context.task_anchor` | on (off only for a benchmark comparison) |
+| Jev course check: at the start of a turn, every 6 tool steps, after a compaction and after 3 failed results in a row | Agent **⋯ → Settings → Keep on course** (**Check progress with Jev**; `course_check.txt` in the agent's home), else `tools.jev.course_check` | on (needs a Jev key) |
+| Check budget per Basna/Vatra run, split over the team (1–8 each) | `FD_COURSE_MAX_CHECKS_PER_RUN` | 150 |
+
+`GET`/`PUT /fd/agent-course-check/{kind}/{identifier}` reads and sets the agent's switch. `scripts/course_report.py <sessions.db> [--json]` prints counts only: outcomes and steps/tokens per finished turn, split into anchor only / Jev checked / a line shown, and how often each corrective line was followed.
+
+## Serving Decks — NEW in 0.9.4
+
+A serving deck runs one agent, built on an ordinary deck, for many outside users that another system (a portal, a chat app, a CRM) brings: each user gets a closed copy in its own process, from a read-only template plus a private home. Set one up with [docs/serving-closed-agents-plan.md](docs/serving-closed-agents-plan.md), whose §8 is the checklist before real users.
+
+- **A deployment of its own.** No kiosk or full Flight Deck, only the Admin console (**Releases**, **Lessons**, **Users**, **Usage & limits**); background features (schedules, Bat, First Mate, Crew …) are off. Requires sign-in.
+- **Storage.** Templates at `<FD_DATA_DIR>/templates/<agent>/<version>/`, users' homes at `<FD_DATA_DIR>/homes/<agent>/<hash>/`. The agent reads its template from `CLAW_TEMPLATE_DIR`; the template's [`serving:`](#serving) config picks the tools, scopes and lesson proposals.
+- **Sandbox.** On Linux 6.7+ (Landlock ABI 4) with seccomp, each user's process writes only its own home and reaches only the deck, the web (80, 443, 53) and the model's ports; it fails closed.
+- **Forked start** (Linux, default on): processes fork from one loaded parent, about 130 MB per active user instead of about 500 MB on test data.
+- **Releases.** New versions arrive as signed `.captain` bundles (from the dev deck's **Export**, "Template" preset), taken only when signed by this deck or a deck under **Trusted decks**: **Console → Releases → Install a release**, then **Make current** or **Roll back to this**. Running users move once idle, never mid-turn.
+- **Lessons** drafted from users' chats (`serving.lesson_proposals`) reach everyone only after the agent's manager approves them in **Lessons**.
+
+| Variable | What | Default |
+|---|---|---|
+| `FD_SERVING` | `1` (or true/yes/on) makes the deck a serving deck; needs sign-in | off |
+| `FD_SERVING_SANDBOX` | `off` runs users' processes without the sandbox (a development deck only) | on |
+| `FD_SERVING_SANDBOX_PORTS` | More ports users' processes may reach (comma or space separated) | the deck's, 80, 443, 53 and the model's |
+| `FD_SERVING_ENV` | More of the deck's variable names users' processes inherit (never `CLAW_*`) | none |
+| `FD_SERVING_FORK` | `off` starts each process fresh instead of forking (Linux) | on |
+| `FD_SERVING_NEW_VERSION_QUIET_S` | Seconds of quiet before a running user moves to a new release | 120 |
+| `FD_PUBLIC_URL` | The deck's public address, for connect links | — |
+
+**The outside system** drives the deck through an agent link (`Authorization: Bearer cc_link_…`); every link message names its `"user"`, and with the link's `create_users` setting a first message makes the user.
+
+| Route | What |
+|---|---|
+| `POST /link/users` `{"user", "name"?, "start"?}` | Make the user (again is a no-op) → `{user, created, running}` |
+| `GET /link/users/{user}` | `{user, created_at, last_seen_at, running, template}` |
+| `POST /link/users/{user}/start` | Start or wake their process |
+| `DELETE /link/users/{user}` | Their process, home and deck rows, gone |
+| `POST /link/users/{user}/connect` `{"account": "google"\|"microsoft"\|"imap"\|"disconnect"}` | A single-use link (10 minutes unopened) the user opens to connect an account; the system never sees their credentials |
+
+## Limits, Memory and One-Task Runs — NEW in 0.9.4
+
+### Usage-limit carry-on
+
+An agent on a subscription plan (ChatGPT through the Codex login, or a Claude 5-hour or weekly limit) that hits the plan's limit ends the turn ("I'll carry on by myself at 14:05") and sets one job that carries on in the same chat after the reset, listed under **Scheduled tasks → Set up by agents** (details in [ChatGPT (Codex OAuth)](#chatgpt-codex-oauth--sign-in-with-chatgpt)). Crew tasks on a person's own Claude Code or Codex login wait for the reset too; the board shows **Waiting for a slot**.
+
+| Variable | What | Default |
+|---|---|---|
+| `CLAW_LIMIT_MARGIN_SECONDS` | Seconds after the reset before the agent carries on | 90 |
+| `FD_CREW_LIMIT_MARGIN_SECONDS` | The same for Crew tasks | 90 |
+
+### Linux memory tuning
+
+On Linux with glibc, Flight Deck and agents hand freed memory back to the system, so a long-running deck's memory stops creeping up: at most 2 malloc arenas, a fixed 128 KiB mmap threshold, and `malloc_trim(0)` every 600 s.
+
+| Variable | What |
+|---|---|
+| `CAPTAIN_MALLOC_TUNE` | `off` (or `0`, `false`, `no`) turns the tuning off |
+| `MALLOC_ARENA_MAX`, `MALLOC_MMAP_THRESHOLD_` | glibc's own; when set they win over the built-in values |
+
+### One-task runs (captain-claw-once)
+
+`captain-claw-once` (also `python -m captain_claw.bench.run_once`) runs one task headless, for benchmark harnesses and scripts. By default a private Flight Deck starts on loopback with its own data folder and HOME, spawns a process agent whose workspace is the current folder and hands it the task through the deck's inbound MCP; `--standalone` runs a bare in-process agent instead. It writes `result.json` (the answer, token usage, an estimated cost, the files created or changed, the transcript) and prints the answer. Writes land where the agent asks (`CLAW_WRITE_DIRECT`) unless `--sandboxed-writes`. A Harbor adapter is in `evals/harbor/`.
+
+```bash
+captain-claw-once -p anthropic -m claude-haiku-5-5 --effort max --drive ambitious --lock \
+  "Total the receipts into output/total.md"
+```
+
+- **Model:** `-p/--provider`, `-m/--model`, `--base-url`, `--max-context`, `--max-output`, `--vision auto|on|off`, `--effort`, `--drive`, `--lock` (the agent can't change effort or Drive for the run).
+- **Task:** the instruction, `--instruction-file` (`-` = stdin), `--workspace`, `--skills-dir`, `--max-iterations`, `--timeout` (default 4 h on a private deck, 30 min on `--deck-url`).
+- **Output:** `--run-dir`, `--result-json`, `--answer-file`, `--trajectory-json` (ATIF, for Harbor graders), `-q`, `-v`.
+- **Deck:** `--deck-url`, `--deck-token` (or `CLAW_DECK_TOKEN`), `--deck-port`, `--archetype`, `--list-store`, `--keep-agent`. **Standalone:** `--standalone`, `-c/--config`, `--bench`, `--keep-home`.
+
+| Variable | What | Default |
+|---|---|---|
+| `FD_MCP_TASK_MAX_SECONDS` | Longest one inbound MCP task may run (values under 10 fall back); the private deck sets it to its own limit + 60 | 1800 |
+| `CLAW_LOCK_REASONING_EFFORT` | Reasoning effort for every main conversation call of the run; [`reasoning_effort`](#reasoning_effort) `set` is refused | — |
+| `CLAW_LOCK_DRIVE` | Drive for the run; [`drive_level`](#drive_level--new-in-093) `set` is refused | — |
 
 ## Deck Administration — NEW in 0.8.1
 
@@ -8536,9 +8944,13 @@ workspace/saved/
 | `WHATSAPP_REACTIONS` / `WHATSAPP_REACTION_TIMEOUT` | Flight Deck WhatsApp bridge: `off` disables emoji reactions (on by default); timeout in seconds (default 8) |
 | `STREAM_NARRATION` | Live narration (one message per note the agent writes beside its tool calls) is on by default. `off` turns it off: Telegram folds the notes into the final answer (NEW in 0.8.1), the WhatsApp and Messenger bridges leave them out |
 | `DEVICE_VOICE_MALE` / `DEVICE_VOICE_FEMALE` | Flight Deck: the Soniox voices the M5Stack devices' male / female choice uses (default `Adrian` / `Emma`) |
-| `FD_PAYMENTS`, `FD_SCHEDULER_QUIET_HOURS`, `FD_AGENT_WS_WAIT_S`, `FD_DESKTOP`, `FD_DATA_KEY_FILE`, … | Flight Deck settings — see the Configuration table under [Flight Deck](#flight-deck) |
+| `FD_PAYMENTS`, `FD_SCHEDULER_QUIET_HOURS`, `FD_AGENT_WS_WAIT_S`, `FD_DESKTOP`, `FD_DATA_KEY_FILE`, `FD_PUBLIC_AGENTS`, `FD_SERVING*`, `FD_MCP_TASK_MAX_SECONDS`, … | Flight Deck settings — see the Configuration table under [Flight Deck](#flight-deck) |
 | `CLAW_TURN_REGISTER` | `off` stops the agent reporting its turns to the [Taskboard](#taskboard--new-in-084) (on by default since 0.8.4) |
 | `CLAW_WRITE_GUARD` | `0` turns off the `write` tool's empty/placeholder refusal and read-back check (on by default since 0.8.0) |
+| `CLAW_LIMIT_MARGIN_SECONDS` | **NEW in 0.9.4.** Seconds after a subscription plan's limit resets before the agent carries on in the same chat (default 90; [carry-on](#usage-limit-carry-on)) |
+| `CLAW_LOCK_REASONING_EFFORT` / `CLAW_LOCK_DRIVE` | **NEW in 0.9.4.** Lock reasoning effort / Drive for the whole run; the agent's `reasoning_effort` and `drive_level` `set` are refused. Set by [`captain-claw-once --lock`](#one-task-runs-captain-claw-once) |
+| `CAPTAIN_MALLOC_TUNE` | **NEW in 0.9.4.** Linux with glibc: `off` stops Flight Deck and agents handing freed memory back to the system ([memory tuning](#linux-memory-tuning)) |
+| `MALLOC_ARENA_MAX` / `MALLOC_MMAP_THRESHOLD_` | glibc's own; when set they win over Captain's values (2 arenas, 128 KiB) |
 | `FD_JEV_BASE_URL` | Flight Deck: send every user's Jev calls to another Jev-compatible endpoint (a proxy in front of `https://api.typesafe.ai`, or a local stub); default `https://api.typesafe.ai` |
 | `CLAW_BOTPORT__URL` | BotPort WebSocket URL for the agent's direct (legacy) link (e.g. `wss://botport.kstevica.com/ws`) |
 | `CLAW_BOTPORT__KEY` | BotPort authentication key |

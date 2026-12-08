@@ -47,6 +47,8 @@ The first account becomes the admin. The full checklist (sharing, team keys, Gma
 
 With sign-in on, agents stay in their own files and non-admins' agents don't run code (0.8.4); see the [checklist](../team-deployment.md#what-the-launch-hardening-changed-08x).
 
+**Public agents** (0.9.4) give one of your agents a page of its own, `https://deck.example.com/a/front-desk`, for people with no account on the deck. They're off until you add `FD_PUBLIC_AGENTS=1` and `FD_AGENT_SHARING=1` to the line above, and they need HTTPS. See [Public agents](public-agents.md) and [what 0.9.4 changes for a team deck](../team-deployment.md#what-094-changes-for-a-team-deck).
+
 Once it's running from a git checkout, **Console → Updates** updates the deck itself, with a test start, a warning to everyone and a way back (0.8.5). See [Updating the deck](flight-deck.md#updating-the-deck).
 
 ## Coding agents as your crew
@@ -114,4 +116,4 @@ Full reference: [USAGE.md](../../USAGE.md#configuration-reference) (23 config se
 
 - [Flight Deck](flight-deck.md) — what to do once the dashboard is open
 - [BotPort and MCP](botport-and-mcp.md) — connect your decks to each other and to Claude
-- [Inside an agent](agents.md) — every supported model and the 85 built-in tools
+- [Inside an agent](agents.md) — every supported model and the 89 built-in tools

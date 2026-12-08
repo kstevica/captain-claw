@@ -4,11 +4,13 @@
 
 Where each part of Captain Claw lives in the code.
 
+A Flight Deck runs each process agent as a process of its own. Two kinds of deck add to that in 0.9.4: an ordinary deck can give an agent a **public page** (`FD_PUBLIC_AGENTS=1`), where visitors with no account chat with the same agent process, each kept to their own conversations, files and memory; a **serving deck** (`FD_SERVING=1`) is a separate deployment that starts one closed process per outside user from a read-only template, sandboxed on Linux, and shows only the Admin console. See [Public agents](public-agents.md) and [docs/serving-closed-agents-plan.md](../serving-closed-agents-plan.md).
+
 | Component | Path |
 |---|---|
 | Agent (14-mixin composition) | `captain_claw/agent.py` |
 | LLM providers | `captain_claw/llm/` |
-| 85 tools + registry (tool search: `captain_claw/tool_search.py`) | `captain_claw/tools/` |
+| 89 tools + registry (tool search: `captain_claw/tool_search.py`) | `captain_claw/tools/` |
 | Flight Deck (FastAPI + React) | `captain_claw/flight_deck/` |
 | Device bridge (StickS3 / StopWatch / PaperColor / Waveshare, `/device/ws`) + OTA store + backgrounds | `captain_claw/flight_deck/device_bridge.py`, `device_firmware.py`, `device_backgrounds.py` |
 | Device firmware (PlatformIO, every device) | `firmware/device/` |
@@ -51,6 +53,14 @@ Where each part of Captain Claw lives in the code.
 | Data rooms (store, intake, job, sweep and leak check, "Same party?", file descriptions, inbox, tasks, export, the `/fd/mcp-rooms` MCP endpoint) | `captain_claw/flight_deck/rooms_*.py`, `flight-deck/src/components/rooms/` |
 | Bat (plan, loop, judge, store) | `captain_claw/flight_deck/bat_*.py` |
 | Fabrication guard | `captain_claw/fabrication_guard.py` |
+| Safety guards (secrets masked, publish check, credential stores, warnings beside untrusted instructions, foreign files kept) | `captain_claw/safety_guard.py` |
+| Team up (helpers that are copies of the agent, the board, run history; the `team` tool; the Team panel) | `captain_claw/team_up.py`, `captain_claw/tools/team.py`, `flight-deck/src/components/agents/team/` |
+| Keep on course (task anchor, Jev's course check; for Basna and Vatra workers) | `captain_claw/task_course.py`, `jev_course.py`; `captain_claw/flight_deck/run_course.py` |
+| Shared agents (shares, Everyone on this deck, members' privacy) | `captain_claw/flight_deck/agent_sharing.py`, `agent_sharing_routes.py` |
+| Public agents (codes, the visitor line, the Public console, Owner chat, MCP for other AI agents, visitors' own accounts and Chrome, notifications, scheduled tasks; agent-side visitor tools) | `captain_claw/flight_deck/public_*.py`, `visitor_*.py`, `flight-deck/src/public/` (the visitor's page, `/a/<address>`), `flight-deck/src/components/publicAgents/`; `captain_claw/tools/visitor_memory.py`, `visitor_schedule.py` |
+| Apps for visitors and members (store, builds by Code's pipeline, app check, Entries, the coding-agent skill; the `apps` tool) | `captain_claw/flight_deck/agent_apps.py`, `agent_apps_routes.py`, `agent_app_builds.py`, `app_check.py`, `app_entries.py`, `app_skill.py`; `captain_claw/tools/apps.py` |
+| Serving decks (a separate deployment: one process per outside user from a read-only template, sandboxed launcher, forking parent, connect links, lessons, signed releases; agent side) | `captain_claw/flight_deck/serving_*.py`, `xtool_launch.py`; `captain_claw/serving.py` |
+| Memory handed back to the system on Linux (`CAPTAIN_MALLOC_TUNE`) | `captain_claw/malloc_tune.py` |
 | Lupa research desk (on the Flight Deck API) | `lupa/` |
 | DAG orchestrator | `captain_claw/session_orchestrator.py` |
 | Semantic memory (vector + BM25) | `captain_claw/semantic_memory.py` |

@@ -343,6 +343,108 @@ Connections panel).
 - Flight Deck writes a rotating log at `<FD_DATA_DIR>/logs/flight_deck.log` (`FD_LOG_FILE` moves it or turns
   it off). Back up `first_mate.db` and `browser-recordings/` with the rest of the data folder.
 
+## What 0.9.4 changes for a team deck
+
+- **Back up the deck's data key before you update.** It's `<FD home>/data_key` (mode 0600, made on first
+  use), or the file `FD_DATA_KEY_FILE` names. On its first start 0.9.4 seals every Google and Microsoft
+  sign-in with it, on every deck. A deck that later starts without that key shows
+  those accounts as not connected, and people have to connect again. Keep the key with the deck's backups.
+- **Update in this order**: the code (`git pull` + `pip install -e .`, or **Console → Updates**), then
+  **restart Flight Deck, then every agent**, then hard-refresh every browser tab. New tables and columns are
+  added on start; there are no migrations to run. The only dependency change is `cryptography` and
+  `bcrypt`, which stay on older versions on Intel Macs.
+- **Public agents are off until you turn them on.** An admin can give one of their own agents a page,
+  `https://deck.example.com/a/front-desk`, for people without an account. To allow it:
+  - set `FD_PUBLIC_AGENTS=1` together with `FD_AGENT_SHARING=1`, with sign-in on (`FD_AUTH_ENABLED`, on by
+    default);
+  - serve the deck over **HTTPS**: sign-in cookies, notifications, the home-screen app and the phone's share
+    sheet need it;
+  - let the reverse proxy pass `/a/…` and `/fd/public/…`; for visitors' Captain for Chrome also `/fd/clip/…`
+    with its WebSocket; for other AI agents over MCP also `/.well-known/oauth-*`, `/authorize`,
+    `/authorize/public`, `/token` and `/register`. Set `FD_PUBLIC_URL` if the proxy doesn't pass the host;
+  - back up `<FD_DATA_DIR>/web-push-key.pem`. The deck makes this notification signing key on first use, and
+    needs to reach the browsers' push services over HTTPS. Visitors' own accounts are sealed with the data
+    key above;
+  - optional: Playwright with Chromium for the browser half of the app check, Code set up for **Build it**,
+    and on Linux a colour emoji font (`fonts-noto-color-emoji`) for emoji home-screen icons.
+
+  **Everything in a process agent's `knowledge/` folder is readable to its visitors and members**
+  (read-only), so look through it before you make an agent public or share it. The owner's guide is
+  [Public agents](guide/public-agents.md).
+- **Shared agents** (`FD_AGENT_SHARING=1`) grew up:
+  - owners share from the kiosk too: **⋯ → Share…** and **⋯ → Shared context…** on their own agents;
+  - **Everyone on this deck**, one switch in **Share**, gives the agent to every account, and to every
+    account made later. Turning it off removes only the people the switch added;
+  - **everything a member does stays private**: the files they saved or uploaded, their data tables, context
+    packs, insights, playbooks and topics are theirs and the owner's. Members read the owner's tables and
+    learnings, read-only. The owner's own tools leave members' learnings out unless asked
+    (`include_members`);
+  - members' tables are counted apart from the owner's: `datastore.max_member_tables`, 1,000 for all members
+    together, at most 10 per member;
+  - account creation is one transaction and password hashing runs off the event loop, so a burst of sign-ups
+    or sign-ins no longer stalls the deck.
+- **Agents will offer teams.** **Team up** starts at **Ask me** on every agent, in the web chat, Telegram
+  and WhatsApp. Helpers are copies of the agent working at the same time, so a team spends more tokens at
+  once than the agent alone. There is no budget cap on a team in this release; the panel shows **Tokens so
+  far**. To keep an agent as it was, set **Team up** to **Off** (kiosk **⋯ → Settings → Agent settings →
+  Model & thinking**, or the classic config editor). It's never offered to a shared agent's members, to
+  visitors, on automatic runs or on a model served from the same machine.
+- **Safety guards are on for every agent**, with no model call. Each one switches off under
+  `guards.safety` in the agent's config (`mask_secrets`, `publish_check`, `credential_files`,
+  `untrusted_instructions`, `group_putdowns`, `trust_workspace_repos`, `keep_foreign_files`). The one people
+  notice: **`write` won't replace a file the agent didn't write** unless it passes `overwrite=true`, and
+  then it keeps the old one as `<name>.previous<ext>`.
+- **Imported agents' own scheduled jobs arrive paused**, and so do they after a restore or an undo, so a
+  copy doesn't fire its source's jobs. People resume the ones they want under **Scheduled tasks**.
+- **An admin acting for someone can't take their data out**: an export gives only a Template, and that
+  person's backups and the review of what their agent learned are refused.
+- **Deep memory and mail connections, from the serving work.** On a deck with sign-in, only admins set up
+  or test the deck's deep memory (Typesense) connection, or claim documents nobody owns. On every deck,
+  IMAP and SMTP connect only to the address that was checked, with TLS verified against the host name, and never to link-local or cloud-metadata
+  addresses; local mail bridges and servers on your network still work.
+- **Memory on Linux.** The deck and agents share one TLS context per thread instead of one per request, and
+  hand freed memory back to the system. `CAPTAIN_MALLOC_TUNE=off` turns the second part off;
+  `MALLOC_ARENA_MAX` and `MALLOC_MMAP_THRESHOLD_`, if you set them, win.
+- **Captain for Chrome is 0.13.0** (from 0.9.0). Each person downloads it from **Connections → Browser**,
+  unzips it over the folder Chrome loaded and presses **Reload** in `chrome://extensions`. Their connection
+  carries over as the first deck. Restart Flight Deck and the agents first.
+- **A Bat run or a First Mate factory with no cap picks its own safety stop**: the deck's
+  (`CLAW_BAT_TOKEN_CEILING`, 20 million tokens by default), 10M to 1B tokens, or **Never**.
+- **Agents on a subscription plan carry on after a usage limit.** One that hits the plan's limit sets one
+  job that carries on in the same chat after the reset (under **Scheduled tasks → Set up by agents**), and
+  Crew tasks on a person's own Claude Code or Codex login wait for the reset (**Waiting for a slot**).
+- **Company archetypes** that lost an onboarded agent's documents and lessons: promote the agent again with
+  **Make it a company archetype**.
+- **Serving decks are a separate deployment.** For serving one closed agent to many outside users through
+  another system, run a deck of its own with `FD_SERVING=1` and sign-in on, not your team deck. It has only
+  the Admin console (**Releases**, **Lessons**, **Users**, **Usage & limits**), with schedules, Bat, First
+  Mate, Crew and the other background features off. On Linux 6.7 or later each user's process runs in a
+  sandbox (Landlock and seccomp) and fails closed. Set it up with
+  [serving-closed-agents-plan.md](serving-closed-agents-plan.md); its §8 is the checklist before real users.
+
+  | Variable | Default | What it does |
+  | --- | --- | --- |
+  | `FD_SERVING` | off | `1` makes this a serving deck. Needs sign-in. |
+  | `FD_SERVING_SANDBOX` | on | `off` runs users' processes without the sandbox, for a development deck (on a Mac, for one). |
+  | `FD_SERVING_SANDBOX_PORTS` | none | More ports users' processes may reach, besides the web (80, 443), DNS over TCP (53) and the deck. |
+  | `FD_SERVING_ENV` | none | More of the deck's environment variables users' processes inherit. |
+  | `FD_SERVING_FORK` | on | `off` starts every user's process on its own instead of forking it from one loaded parent. |
+  | `FD_SERVING_NEW_VERSION_QUIET_S` | `120` | Seconds a user's process on an older release may sit quiet before it goes down, to come back on the current one. Never mid-turn. |
+- **Other new environment variables**, all optional:
+
+  | Variable | Default | What it does |
+  | --- | --- | --- |
+  | `CAPTAIN_MALLOC_TUNE` | on (Linux) | `off` stops the deck and agents handing freed memory back to the system. |
+  | `CLAW_LIMIT_MARGIN_SECONDS` | `90` | Seconds after a plan's usage limit resets before an agent carries on. |
+  | `FD_CREW_LIMIT_MARGIN_SECONDS` | `90` | The same for Crew tasks on a person's own CLI login. |
+  | `FD_COURSE_MAX_CHECKS_PER_RUN` | `150` | Jev course checks one Basna or Vatra run may make. |
+  | `FD_MCP_TASK_MAX_SECONDS` | `1800` | The longest one task sent through the deck's MCP server may run. |
+  | `CLAW_LOCK_REASONING_EFFORT`, `CLAW_LOCK_DRIVE` | unset | Lock an agent's reasoning effort or Drive, for benchmark runs. |
+- **New in the agent config**: `guards.safety.*`, `context.task_anchor` (always on), `tools.jev.course_check`
+  (on; the agent's **Keep on course** switch overrides it), `datastore.max_member_tables`.
+- **89 built-in tools** per agent (88 in the desktop app): `team`, `apps`, `visitor_memory` and
+  `visitor_schedule` are new. No migrations to run.
+
 ## What 0.9.3 changes for a team deck
 
 - **Update now: a path-traversal hole is closed.** Up to 0.9.2, Flight Deck's page handler served any path
