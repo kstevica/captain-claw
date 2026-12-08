@@ -30,6 +30,15 @@ for _var, _sub in (
 _TEST_HOME = tempfile.mkdtemp(prefix="captain-claw-test-home-")
 os.environ["HOME"] = _TEST_HOME
 
+# The deck's data (server.DATA_DIR and everything placed beside it) is
+# FD_DATA_DIR, else ./fd-data under the current directory: a run from a
+# checkout that also runs a deck wrote into that deck's real data (its process
+# registry, beings, task board, VFS …). A throwaway folder too, whatever the
+# shell says; CAPTAIN_CLAW_FD_HOME would win over it, so it goes.
+_TEST_FD_DATA = tempfile.mkdtemp(prefix="captain-claw-test-fd-data-")
+os.environ["FD_DATA_DIR"] = _TEST_FD_DATA
+os.environ.pop("CAPTAIN_CLAW_FD_HOME", None)
+
 # The deck's server calls load_dotenv() when it is imported, and that walks up
 # from the code to the first .env it finds: a checkout's own .env (or, for a
 # worktree, the main checkout's) leaked its values into every later test.
@@ -87,6 +96,7 @@ _aiosqlite_core._connection_worker_thread = _worker_that_outlives_closed_loops
 
 def pytest_unconfigure(config):
     shutil.rmtree(_TEST_HOME, ignore_errors=True)
+    shutil.rmtree(_TEST_FD_DATA, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)
