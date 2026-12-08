@@ -38,6 +38,10 @@ Pinned here (C1, then C2, C3 and C6 at the end):
 * taking a page down (C6): an admin making someone else's page private takes
   it down with a reason the owner reads; the owner can't publish it again
   until an admin allows it; an admin's own page made private isn't taken down.
+* reports (C6): a visitor reports a page to the admins (not its owner); a
+  copy of their conversation goes only when they ticked the box, and only
+  one of their own; each admin gets a Needs-you item that closing the report
+  answers; closing deletes the copy; five a day per visitor.
 
 The deck is ``test_public_agents``' (the admin's helper agent, OWNER's sleepy
 agent, both on a real FlightDeckDB).
@@ -59,8 +63,10 @@ from captain_claw.flight_deck import visitor_browsers as vb
 from captain_claw.flight_deck.auth import hash_password
 from test_flight_deck.test_agent_apps import _make, agent, deck  # noqa: F401
 from test_flight_deck.test_agent_sharing import ADMIN, OWNER, REF, _client, _hdr
+from test_flight_deck.test_public_activity import _add, _sessions_db, _u
 from test_flight_deck.test_public_agents import (  # noqa: F401
     SLEEPY_REF,
+    SLUG,
     _bearer,
     _codes,
     _guest_id,
@@ -68,6 +74,7 @@ from test_flight_deck.test_public_agents import (  # noqa: F401
     _redeem,
     pdeck,
 )
+from test_flight_deck.test_public_owner import _store
 
 SLEEPY = "sleepy"
 
@@ -1136,3 +1143,149 @@ class TestTakeDown:
             assert (await _admin(c, ref="process:nobody:1", allow=True)).status_code == 404
             # Only listed for admins.
             assert (await c.get("/fd/public-agents/all", headers=_hdr(OWNER))).status_code == 403
+
+
+# ── Reports (C6) ─────────────────────────────────────────────────────────
+
+
+REPORTED_TOLD = "A visitor reported “sleepy”"
+
+
+async def _report(c: httpx.AsyncClient, token: str, slug: str = SLEEPY, **body) -> httpx.Response:
+    return await c.post(f"/fd/public/a/{slug}/report", json={"reason": "It asked for my card number.", **body},
+                        headers=_bearer(token))
+
+
+async def _sleepy_visitor(env, c: httpx.AsyncClient) -> tuple[str, dict]:
+    """A visitor on OWNER's (a creator's) page: ``(token, guest)``."""
+    code, guest = await _creator_guest(env, c)
+    token = (await _redeem(c, code["code"], slug=SLEEPY, remember=False)).json()["token"]
+    return token, guest
+
+
+class TestReport:
+    async def test_a_report_without_the_box_carries_no_conversation(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            token, guest = await _sleepy_visitor(pdeck, c)
+            r = await _report(c, token, reason="  It asked for\n\n\n\nmy card number.  ", session_id="s-any")
+            assert r.status_code == 200, r.text
+            assert r.json() == {"ok": True, "conversation": False}
+            (row,) = await db.list_public_reports()
+            assert row["reason"] == "It asked for\n\nmy card number."
+            assert row["conversation"] == "" and row["guest_id"] == str(guest["id"])
+            assert row["owner_id"] == OWNER and row["slug"] == SLEEPY and row["status"] == "open"
+
+            # Each admin has it as Needs you; the visitor's words are marked as theirs.
+            (item,) = _told(await db.list_line_items(ADMIN), REPORTED_TOLD)
+            assert item["needs_you"] and not item["resolved_at"]
+            assert (item["ref_type"], item["ref_id"]) == ("public_report", row["id"])
+            assert item["trust"] == "untrusted" and "didn't include their conversation" in item["body"]
+            # The page's owner isn't told.
+            assert not [i for i in await db.list_line_items(OWNER) if i["ref_type"] == "public_report"]
+
+            # The console lists it, and counts it on the page's row.
+            out = (await c.get("/fd/public-agents/all", headers=_hdr(ADMIN))).json()
+            (rep,) = out["reports"]
+            assert rep["id"] == row["id"] and rep["page"] == "live" and rep["conversation"] is False
+            assert rep["owner"] == {"id": OWNER, "name": rep["owner"]["name"], "email": rep["owner"]["email"],
+                                    "admin": False, "suspended": None}
+            assert "transcript" not in rep
+            (page,) = [a for a in out["agents"] if a["ref"] == SLEEPY_REF]
+            assert page["reports"] == 1
+            full = (await c.get(f"/fd/public-agents/reports/{row['id']}", headers=_hdr(ADMIN))).json()
+            assert full["transcript"] is None
+
+    async def test_the_box_copies_only_their_own_conversation(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            await _publish(c)
+            mine, other = await _codes(c, 2)
+            token = (await _redeem(c, mine["code"])).json()["token"]
+            guest = await _guest_id(db, mine["id"])
+            other_guest = await _guest_id(db, other["id"])
+            _store(pdeck, guest)                       # s-old in lane A, s-new in lane B
+            home = pdeck.data / "helper" / "data" / "home-config-parent" / ".captain-claw"
+            conn = _sessions_db(home / "sessions.db")
+            _add(conn, "s-theirs", [_u("Someone else's words", "2026-12-07T10:00:00+00:00")],
+                 {"speaker_id": other_guest, "speaker_lane": "A"})
+            conn.close()
+
+            # Box not ticked: nothing is copied, even with a conversation open.
+            r = await _report(c, token, slug=SLUG, session_id="s-old", lane="A")
+            assert r.status_code == 200 and r.json()["conversation"] is False
+            # The session their page shows.
+            r = await _report(c, token, slug=SLUG, conversation=True, session_id="s-new")
+            assert r.json()["conversation"] is True
+            # No session id: their newest in that lane (s-new is newer, but in B).
+            r = await _report(c, token, slug=SLUG, conversation=True, lane="A")
+            assert r.json()["conversation"] is True
+            # Someone else's session isn't theirs to send.
+            r = await _report(c, token, slug=SLUG, conversation=True, session_id="s-theirs")
+            assert r.status_code == 200 and r.json()["conversation"] is False
+
+            newest_first = await db.list_public_reports()
+            theirs, by_lane, by_id, unticked = newest_first
+            assert theirs["conversation"] == "" and unticked["conversation"] == ""
+            got = json.loads(by_id["conversation"])
+            assert got["id"] == "s-new" and got["cut"] == 0
+            assert got["items"][0]["kind"] == "user"
+            assert got["items"][0]["text"] == "Do you have a vegan menu?"
+            lane_a = json.loads(by_lane["conversation"])
+            assert lane_a["id"] == "s-old"
+            assert lane_a["items"][0]["text"] == "Make a tasting menu page from this menu"
+            assert "Someone else's words" not in json.dumps(newest_first)
+            (item, *_rest) = _told(await db.list_line_items(ADMIN), "A visitor reported “helper”")
+
+            # An admin reads it in full, then closes it: the copy is deleted and
+            # it leaves every admin's Needs you.
+            full = (await c.get(f"/fd/public-agents/reports/{by_id['id']}", headers=_hdr(ADMIN))).json()
+            assert full["transcript"]["items"] == got["items"] and full["conversation"] is True
+            r = await c.put(f"/fd/public-agents/reports/{by_id['id']}", json={"closed": True},
+                            headers=_hdr(ADMIN))
+            assert r.status_code == 200, r.text
+            assert by_id["id"] not in [x["id"] for x in r.json()["reports"]]
+            closed = await db.get_public_report(by_id["id"])
+            assert closed["status"] == "closed" and closed["conversation"] == "" and closed["closed_by"] == ADMIN
+            full = (await c.get(f"/fd/public-agents/reports/{by_id['id']}", headers=_hdr(ADMIN))).json()
+            assert full["transcript"] is None and full["status"] == "closed"
+            items = {i["ref_id"]: i for i in await db.list_line_items(ADMIN) if i["ref_type"] == "public_report"}
+            assert items[by_id["id"]]["resolved_at"] and not items[by_lane["id"]]["resolved_at"]
+
+    async def test_a_reason_and_five_a_day(self, pdeck):
+        async with _client() as c:
+            token, _guest = await _sleepy_visitor(pdeck, c)
+            r = await _report(c, token, reason="   \n  ")
+            assert r.status_code == 400 and r.json()["detail"] == par.REPORT_EMPTY_DETAIL
+            for _ in range(par.REPORTS_PER_DAY):
+                assert (await _report(c, token)).status_code == 200
+            r = await _report(c, token)
+            assert r.status_code == 429
+            assert r.json()["detail"] == {"code": "reports_spent", "message": par.REPORTS_SPENT_DETAIL}
+            assert (await c.post(f"/fd/public/a/{SLEEPY}/report", json={"reason": "x"})).status_code == 401
+            r = await _report(c, token, reason="x" * (par.REPORT_REASON_MAX * 2 + 1))
+            assert r.status_code == 422
+
+    async def test_admins_only_and_the_page_as_it_stands(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            token, _guest = await _sleepy_visitor(pdeck, c)
+            assert (await _report(c, token)).status_code == 200
+            (row,) = await db.list_public_reports()
+            for who in (OWNER,):
+                assert (await c.get(f"/fd/public-agents/reports/{row['id']}", headers=_hdr(who))).status_code == 403
+                r = await c.put(f"/fd/public-agents/reports/{row['id']}", json={"closed": True}, headers=_hdr(who))
+                assert r.status_code == 403
+            assert (await c.get("/fd/public-agents/reports/nope", headers=_hdr(ADMIN))).status_code == 404
+            r = await c.put(f"/fd/public-agents/reports/{row['id']}", json={"closed": False}, headers=_hdr(ADMIN))
+            assert r.status_code == 400
+            # After a take-down and a suspension, the report says where things stand.
+            assert (await _admin(c, ref=SLEEPY_REF, on=False, reason="Reported.")).status_code == 200
+            assert (await _suspend(c, True, "Reported twice.")).status_code == 200
+            full = (await c.get(f"/fd/public-agents/reports/{row['id']}", headers=_hdr(ADMIN))).json()
+            assert full["page"] == "taken_down"
+            assert full["owner"]["suspended"]["reason"] == "Reported twice."
+            # Closing twice is fine.
+            for _ in range(2):
+                r = await c.put(f"/fd/public-agents/reports/{row['id']}", json={"closed": True}, headers=_hdr(ADMIN))
+                assert r.status_code == 200 and r.json()["reports"] == []

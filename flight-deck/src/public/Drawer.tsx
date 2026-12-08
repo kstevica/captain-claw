@@ -5,28 +5,28 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Bell, Bot, Brain, Check, ChevronRight, Clock, Copy, Download, FileText, Image as ImageIcon, LogOut, Monitor, Moon, Pause, Pencil, Play,
+  Bell, Bot, Brain, Check, ChevronRight, Clock, Copy, Download, FileText, Flag, Image as ImageIcon, LogOut, Monitor, Moon, Pause, Pencil, Play,
   Plus, RotateCw, Sun, Table2, Trash2, Video, X,
 } from 'lucide-react'
 import { AccountsSection } from './accounts'
 import { AppsList, useApps } from './apps'
 import { AgentList } from './Agents'
 import { BrowserSection } from './browsers'
-import { deleteFile, timeZone, type Theme, type VisitorFile, type VisitorNote, type VisitorTask } from './api'
+import { deleteFile, PREVIEW, PREVIEW_MESSAGE, timeZone, type Theme, type VisitorFile, type VisitorNote, type VisitorTask } from './api'
 import { downloadFile, fileKind, openFile } from './fileActions'
 import { FileShareButton } from './files'
 import { setThemeChoice, themeChoice, useLook } from './look'
 import { compact, level, meters, spentLine } from './quota'
 import {
   LANES, deleteTask, editNote, flash, forgetAllNotes, forgetDevice, forgetNote, freshToken, loadFiles, loadNotes, loadTables,
-  loadTasks, newChat, notifyOff, notifyOn, notifyState, pauseTask, rememberNote, renameMe, resumeTask, runTask, switchLane,
+  loadTasks, newChat, notifyOff, notifyOn, notifyState, pauseTask, rememberNote, renameMe, reportAgent, resumeTask, runTask, switchLane,
   useStore, type Lane,
 } from './store'
 import type { NotifyState } from './notify'
 import { SHARE } from './share'
 import { openTable, tableTitle } from './tableActions'
 import { formatBytes, resetsWhen, toMs, uploadName } from './text'
-import { Avatar, Spinner } from './ui'
+import { Avatar, GhostButton, PrimaryButton, Spinner } from './ui'
 
 function ago(at: number): string {
   if (!at) return ''
@@ -697,18 +697,100 @@ function Assistant() {
   )
 }
 
+/** Report this agent to the deck's admins (C6): what's wrong, and a copy of
+ *  this conversation only if they tick the box. */
+function ReportSheet({ onClose }: { onClose: () => void }) {
+  const title = useStore((s) => s.page?.title || 'this agent')
+  const deck = useStore((s) => s.page?.made_by?.deck || '')
+  const hasChat = useStore((s) => s.messages.length > 0)
+  const [reason, setReason] = useState('')
+  const [withChat, setWithChat] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [sent, setSent] = useState<{ conversation: boolean } | null>(null)
+  const admins = deck ? `the admins of ${deck}` : 'this site’s admins'
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !busy) { e.preventDefault(); onClose() } }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [busy, onClose])
+
+  const send = async () => {
+    setBusy(true); setError('')
+    try {
+      setSent(await reportAgent(reason, withChat && hasChat))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Something went wrong.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="pub-fade fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-4 backdrop-blur-[2px] sm:items-center"
+      role="dialog" aria-modal="true" aria-labelledby="report-title" data-testid="report-sheet">
+      <div className="pub-rise w-full max-w-sm rounded-[28px] bg-pub-surface p-6 shadow-2xl">
+        <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-pub-accent-soft text-pub-accent-text">
+          {sent ? <Check size={22} aria-hidden="true" /> : <Flag size={22} aria-hidden="true" />}
+        </span>
+        {sent ? (
+          <>
+            <h2 id="report-title" className="mt-4 text-lg font-semibold text-pub-ink">Thanks, your report was sent</h2>
+            <p className="mt-1.5 text-[14px] leading-relaxed text-pub-soft">
+              {admins[0].toUpperCase() + admins.slice(1)} will look at it.
+              {sent.conversation ? ' Your conversation went with it.' : ''}
+            </p>
+            <div className="mt-5 flex flex-col gap-2">
+              <PrimaryButton onClick={onClose} autoFocus>Done</PrimaryButton>
+            </div>
+          </>
+        ) : (
+          <>
+            <h2 id="report-title" className="mt-4 text-lg font-semibold text-pub-ink">Report {title}</h2>
+            <p className="mt-1.5 text-[14px] leading-relaxed text-pub-soft">
+              Tell {admins} what’s wrong. Your report goes to them, not to the agent’s owner.
+            </p>
+            <label htmlFor="report-reason" className="mt-4 block text-[13px] font-medium text-pub-ink">What’s wrong?</label>
+            <textarea id="report-reason" value={reason} onChange={(e) => setReason(e.target.value)} rows={4} maxLength={2000} autoFocus
+              placeholder="For example: it gave harmful advice, or it asked for my card number."
+              className="mt-1.5 w-full resize-none rounded-2xl bg-pub-raised px-3.5 py-2.5 text-[14px] text-pub-ink outline-none ring-1 ring-pub-line placeholder:text-pub-faint focus:ring-pub-accent" />
+            {hasChat && (
+              <label className="mt-3 flex cursor-pointer items-start gap-2.5 text-[13px] leading-snug text-pub-ink">
+                <input type="checkbox" checked={withChat} onChange={(e) => setWithChat(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--pub-accent)]" />
+                <span>
+                  Include this conversation
+                  <span className="block text-[12px] text-pub-soft">So they can see what happened. Without it, they get only what you write.</span>
+                </span>
+              </label>
+            )}
+            {error && <p role="alert" className="mt-3 text-[13px] text-pub-warn">{error}</p>}
+            <div className="mt-5 flex flex-col gap-2">
+              <PrimaryButton busy={busy} disabled={!reason.trim()} onClick={() => void send()}>Send report</PrimaryButton>
+              <GhostButton disabled={busy} onClick={onClose}>Cancel</GhostButton>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const title = useStore((s) => s.page?.title || 'Agent')
   const panel = useRef<HTMLDivElement | null>(null)
+  const [reporting, setReporting] = useState(false)
 
   useEffect(() => {
     if (!open) return
     const prev = document.activeElement as HTMLElement | null
     panel.current?.focus()
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); onClose() } }
+    // Escape closes the report form first, not the menu under it.
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !reporting) { e.preventDefault(); onClose() } }
     window.addEventListener('keydown', onKey)
     return () => { window.removeEventListener('keydown', onKey); prev?.focus?.() }
-  }, [open, onClose])
+  }, [open, onClose, reporting])
 
   if (!open) return null
   return (
@@ -740,6 +822,10 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
           <Appearance />
         </div>
         <div className="mt-auto border-t border-pub-line px-5 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          <button type="button" onClick={() => (PREVIEW ? flash(PREVIEW_MESSAGE) : setReporting(true))}
+            className="flex w-full items-center gap-2.5 rounded-2xl px-3 py-2.5 text-sm font-medium text-pub-soft hover:bg-pub-hover hover:text-pub-ink">
+            <Flag size={16} aria-hidden="true" /> Report this agent
+          </button>
           <button type="button" onClick={() => void forgetDevice()}
             className="flex w-full items-center gap-2.5 rounded-2xl px-3 py-2.5 text-sm font-medium text-pub-soft hover:bg-pub-hover hover:text-pub-ink">
             <LogOut size={16} aria-hidden="true" /> Sign out on this device
@@ -749,6 +835,7 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
           </p>
         </div>
       </div>
+      {reporting && <ReportSheet onClose={() => setReporting(false)} />}
     </div>
   )
 }

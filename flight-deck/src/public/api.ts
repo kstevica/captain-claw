@@ -252,6 +252,13 @@ export const joinAgent = (token: string, to: string) =>
 
 export const getMe = (token: string) => call<Me>('/me', {}, token)
 
+/** A report of this agent to the deck's admins (C6); a copy of the
+ *  conversation goes only when ``conversation`` is true. */
+export interface ReportBody { reason: string; conversation: boolean; session_id: string; lane: string }
+
+export const reportAgent = (token: string, body: ReportBody) =>
+  call<{ ok: boolean; conversation: boolean }>('/report', { method: 'POST', body: JSON.stringify(body) }, token)
+
 export const listNotes = (token: string) => call<NoteList>('/memory', {}, token)
 
 export const addNote = (token: string, text: string) =>
