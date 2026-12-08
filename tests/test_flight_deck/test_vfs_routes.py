@@ -17,10 +17,23 @@ from fastapi.testclient import TestClient
 from captain_claw.flight_deck import vfs_routes
 
 
+class _NothingShared:
+    """The deck DB as these routes use it here: no folder is shared with anyone
+    (the project list also shows folders other users shared with you)."""
+
+    async def list_shares_for_grantee(self, grantee_id: str, kind: str) -> list:
+        return []
+
+    async def get_share_for_grantee(self, *args, **kwargs):
+        return None
+
+
 def _make_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FastAPI:
+    import captain_claw.flight_deck.auth as auth_mod
     import captain_claw.flight_deck.server as server
 
     monkeypatch.setattr(server, "DATA_DIR", tmp_path, raising=False)
+    monkeypatch.setattr(auth_mod, "_db", _NothingShared())
     app = FastAPI()
     app.include_router(vfs_routes.router)
     from captain_claw.flight_deck.auth import get_current_user

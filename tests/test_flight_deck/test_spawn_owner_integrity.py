@@ -1075,7 +1075,7 @@ class TestNonAgentSubprocessEnv:
         monkeypatch.setattr(vh, "app_is_alive", lambda name: False)
         monkeypatch.setattr(vh, "_procs", {})
         monkeypatch.setattr(vh.subprocess, "Popen", _Popen)
-        monkeypatch.setattr(server, "_find_available_port", lambda start: 26123)
+        monkeypatch.setattr(vh, "_free_port", lambda reg, name: 26123)
         ok, _msg = vh.start_app("site")
         assert ok
         self._assert_scrubbed(seen["env"])
