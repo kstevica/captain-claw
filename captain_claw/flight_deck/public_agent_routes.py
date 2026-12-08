@@ -1448,20 +1448,24 @@ def _speaking(guest: dict) -> dict:
     return {**guest, "display_name": pa.guest_display_name(guest)}
 
 
-async def _me(db, guest: dict, rec: sharing.AgentRecord, code: dict) -> dict:
+async def _me(db, guest: dict, rec: sharing.AgentRecord, code: dict, known: str = "") -> dict:
     # With the agent's own block on top (its caps, its owner's visitor pot, the
     # deck breaker), so the page says so before they type.
     st = await usage_quota.guest_status(db, guest, agent_owner=rec.owner, agent_ref=rec.ref)
     return {"name": str(guest.get("display_name") or ""), "quota": usage_quota.guest_view(st),
+            # Their own code, for the page's menu: from its sealed copy, else the
+            # one this request just saw (typed, or made at Start); "" when
+            # neither (a deck without encryption, after a reload).
+            "code": pa.open_code(code.get("code_enc") or "") or known,
             "agents": await pa.code_agents(db, code, rec.ref),
             # More of the owner's agents they can add themself (/join).
             "more": await pa.joinable_agents(db, code)}
 
 
 async def _session_payload(db, guest: dict, row: dict, rec: sharing.AgentRecord,
-                           code: dict) -> dict:
+                           code: dict, known: str = "") -> dict:
     token = create_public_token(str(guest["id"]), row["agent_ref"], code["id"], row["slug"])
-    return {"token": token, "expires_in": 15 * 60, "me": await _me(db, guest, rec, code)}
+    return {"token": token, "expires_in": 15 * 60, "me": await _me(db, guest, rec, code, known)}
 
 
 def _set_cookie(response: Response, slug: str, value: str, *, remember: bool) -> None:
@@ -1637,7 +1641,7 @@ async def redeem(slug: str, body: RedeemBody, request: Request, response: Respon
     _set_cookie(response, row["slug"], token, remember=body.remember)
     await db.touch_public_code(code["id"])
     response.headers["Cache-Control"] = "no-store"
-    return await _session_payload(db, guest, row, rec, code)
+    return await _session_payload(db, guest, row, rec, code, pa.normalize_code(body.code) or "")
 
 
 class StartBody(BaseModel):
@@ -1676,7 +1680,7 @@ async def start(slug: str, request: Request, response: Response,
     await db.touch_public_code(stored["id"])
     response.headers["Cache-Control"] = "no-store"
     log.info("A new visitor got a code", agent=rec.slug)
-    return {**await _session_payload(db, guest, row, rec, stored), "code": code}
+    return {**await _session_payload(db, guest, row, rec, stored, code), "code": code}
 
 
 async def _new_auto_code(db, row: dict, auto: dict, *, kind: str, messages: int,
