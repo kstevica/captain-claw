@@ -26,6 +26,18 @@ limits (their usage is still counted, so an admin can see it). Neither is a
 user running on their own API keys (``byok.py``) — on a shared agent, it is
 the agent's owner's keys that count, since they pay for the turn. Tokens spent
 on someone's own keys are kept apart (``byok_tokens``) and never count.
+
+**A public agent's visitors** spend from their code's limits, then the agent's
+daily caps, then their owner's **visitor pot** (``visitor_usage``: the plan's
+``visitor_messages_per_day`` / ``visitor_tokens_per_day``, all the owner's
+pages together), never the owner's own allowance: a busy page doesn't lock its
+creator out of their own Captain. The pot doesn't bind admins or an owner on
+their own keys. On top, the **deck breaker** (system config
+``creators_visitor_tokens_per_day``, 0 = off) stops every non-admin creator's
+pages on the deck's keys for the rest of the day once their visitors together
+spent that many tokens; admins are told on their Line. Over the pot or the
+breaker the visitor is told the agent reached its limit or is busy, and the
+owner (once a day) or the admins (once a day) are told why.
 """
 
 from __future__ import annotations
@@ -162,9 +174,15 @@ async def _tokens_used(db, uid: str, day: str, used: dict, meta: dict) -> int:
     never got through (cohort001: one user's meter showed 4,298 tokens against
     about 320,000 spent) can't hide the spend; the ledger lags by up to a pass
     (usage_spend.SYNC_EVERY_S), the reports don't. The ledger bills a shared
-    agent's member turns to its owner, so an owner may count them too."""
+    agent's member turns to its owner, so an owner may count them too.
+
+    A public agent's visitors' tokens are in the ledger too (it can't tell
+    whose turn a call was), but they're the visitor pot's: they come off.
+    After a free reset that can take off what spend_base already did, which
+    only lowers the floor; the reports still count in full."""
     try:
         ledger = await db.get_spend_tokens(uid, day) - int(meta.get("spend_base") or 0)
+        ledger -= int((await db.get_visitor_usage(uid, day))["tokens"])
     except Exception as exc:
         log.debug("Spend ledger not read for the meter", error=type(exc).__name__)
         ledger = 0
@@ -327,6 +345,9 @@ async def _tell_refused_once(user_id: str, st: dict) -> None:
 
 GUEST_AGENT_LIMIT_TEXT = ("This agent has reached its limit for today. "
                           "Try again after midnight UTC{when}.")
+GUEST_BUSY_TEXT = ("This agent is busy: the deck it runs on has reached its limit "
+                   "for visitors today. Try again after midnight UTC{when}.")
+BREAKER_KEY = "creators_visitor_tokens_per_day"   # system config (admin_routes)
 
 
 def guest_limit_text(st: dict) -> str:
@@ -336,6 +357,8 @@ def guest_limit_text(st: dict) -> str:
     when = f" (in {until})" if until else ""
     if st.get("blocked") == "agent":
         return GUEST_AGENT_LIMIT_TEXT.format(when=when)
+    if st.get("blocked") == "busy":
+        return GUEST_BUSY_TEXT.format(when=when)
     if st.get("blocked") == "tokens":
         what = f"today's {_fmt_tokens(st['tokens']['limit'])} AI tokens"
     else:
@@ -343,12 +366,162 @@ def guest_limit_text(st: dict) -> str:
     return f"You've used {what} for this code. It resets at midnight UTC{when}."
 
 
+async def visitor_pot(db, owner_or_id: dict | str) -> dict:
+    """What all of an owner's public agents' visitors spent today against
+    their plan's visitor pot: used / limit for messages and tokens (0 =
+    unlimited), and whether it's spent (``blocked``). ``exempt``: an admin or
+    a deck without plans (no pot, no breaker); ``byok``: their agents run on
+    their own keys (the pot doesn't bind, the breaker doesn't stop them)."""
+    from captain_claw.flight_deck import byok, creators
+
+    owner = await _user(db, owner_or_id)
+    oid = str(owner["id"]) if owner else str(owner_or_id or "")
+    day = today()
+    used = await db.get_visitor_usage(oid, day)
+    caps = creators.visitor_caps(owner)
+    is_exempt = exempt(owner) or caps is None
+    own_keys = not is_exempt and await byok.allowed(db) and await byok.active(db, oid)
+    msg_limit, tok_limit = caps or (0, 0)
+    blocked = None
+    if not (is_exempt or own_keys):
+        if msg_limit and used["messages"] >= msg_limit:
+            blocked = "messages"
+        elif tok_limit and used["tokens"] >= tok_limit:
+            blocked = "tokens"
+    return {
+        "day": day,
+        "resets_at": resets_at().isoformat(),
+        "exempt": is_exempt,
+        "byok": bool(own_keys),
+        "messages": _allowance(used["messages"], msg_limit),
+        "tokens": _allowance(used["tokens"], tok_limit),
+        "byok_tokens": used["byok_tokens"],
+        "blocked": blocked,
+    }
+
+
+async def breaker(db) -> dict:
+    """The deck breaker today: the tokens every non-admin creator's visitors
+    spent together on the deck's keys, against the admin's limit (0 = off)."""
+    from captain_claw.flight_deck import creators
+
+    cfg = await creators.deck_config(db)
+    try:
+        limit = max(0, int(cfg.get(BREAKER_KEY) or 0))
+    except (TypeError, ValueError):
+        limit = 0
+    used = await db.creators_visitor_tokens(today())
+    return {"limit": limit, "used": used, "tripped": bool(limit and used >= limit),
+            "resets_at": resets_at().isoformat()}
+
+
+_POT_TOLD: dict[str, str] = {}     # owner id → the day they were told
+_BREAKER_TOLD = {"day": ""}        # the day admins were told
+
+
+async def _tell_pot_once(db, owner_id: str, pot: dict) -> None:
+    """Tell an owner on their Line, once a day, that their visitors spent the
+    day's visitor pot. Never raises."""
+    from captain_claw.flight_deck import byok
+
+    day = str(pot.get("day") or today())
+    if _POT_TOLD.get(owner_id) == day:
+        return
+    _POT_TOLD[owner_id] = day
+    try:
+        from captain_claw.flight_deck import line
+
+        owner = await _user(db, owner_id)
+        plan = plan_label(get_user_plan(owner)) if owner else "your"
+        what = (f"{_fmt_tokens(pot['tokens']['limit'])} AI tokens" if pot.get("blocked") == "tokens"
+                else _messages(pot["messages"]["limit"]))
+        until = _until(pot.get("resets_at") or "")
+        keys = " switch your agents to your own API keys, or" if await byok.allowed(db) else ""
+        await line.post_once(
+            owner_id, "deck", "Your public agents' visitors reached today's limit",
+            f"The visitors of all your public agents together used today's {what} on the {plan} "
+            "plan, so they can't send more until midnight UTC" + (f" (in {until})" if until else "")
+            + f". Your own allowance isn't touched. To lift it,{keys} ask an admin for a bigger plan.",
+            ref_type="visitor_pot", ref_id=day, bell_type="warning")
+    except Exception as exc:
+        log.debug("Visitor pot notice not put on the Line", error=type(exc).__name__)
+
+
+async def _tell_breaker_once(db, br: dict) -> None:
+    """Tell every admin, once a day, that the deck breaker stopped creators'
+    pages (a Needs-you item). Never raises."""
+    day = today()
+    if _BREAKER_TOLD["day"] == day:
+        return
+    _BREAKER_TOLD["day"] = day
+    try:
+        from captain_claw.flight_deck import line
+
+        until = _until(br.get("resets_at") or "")
+        body = (f"Visitors of creators' public agents used the deck's {_fmt_tokens(br['limit'])} AI "
+                "tokens for today (Settings → Creators). Their pages tell visitors they're busy "
+                "until midnight UTC" + (f" (in {until})" if until else "")
+                + ". Admins' pages, and creators on their own keys, keep going. Raise the limit "
+                "to let them go on today.")
+        for admin_id in await db.list_admin_ids():
+            await line.post_once(admin_id, "deck", "Creators' public pages are busy for today", body,
+                                 ref_type="creators_breaker", ref_id=day, bell_type="warning",
+                                 needs_you=True)
+    except Exception as exc:
+        log.debug("Deck breaker notice not put on the Line", error=type(exc).__name__)
+
+
+async def agent_block(db, owner_id: str, agent_ref: str = "") -> str | None:
+    """Why a public agent takes no more visitor messages today, for all its
+    visitors: ``"agent"`` (its daily caps, or its owner's visitor pot is
+    spent) or ``"busy"`` (the deck breaker), else None. Tells the owner or the
+    admins once a day."""
+    row = await db.get_public_agent(agent_ref) if agent_ref else None
+    if row is not None:
+        msg_cap = max(0, int(row.get("daily_message_cap") or 0))
+        tok_cap = max(0, int(row.get("daily_token_cap") or 0))
+        if msg_cap or tok_cap:
+            used = await db.public_agent_usage(agent_ref, today())
+            if (msg_cap and used["messages"] >= msg_cap) or (tok_cap and used["tokens"] >= tok_cap):
+                return "agent"
+    if not owner_id:
+        return None
+    pot = await visitor_pot(db, owner_id)
+    if pot["blocked"]:
+        await _tell_pot_once(db, owner_id, pot)
+        return "agent"
+    if not (pot["exempt"] or pot["byok"]):
+        br = await breaker(db)
+        if br["tripped"]:
+            await _tell_breaker_once(db, br)
+            return "busy"
+    return None
+
+
+async def guest_status(db, user: dict, agent_owner: str = "", agent_ref: str = "") -> dict:
+    """A guest's :func:`status`, with the agent's block on top (its caps, its
+    owner's visitor pot, the deck breaker): what the page shows before they
+    type. Counts nothing."""
+    from captain_claw.flight_deck import public_agents
+
+    st = await status(db, user, agent_owner=agent_owner)
+    if st["blocked"]:
+        return st
+    info = public_agents.guest_info(user)
+    ref = str(agent_ref or info.get("ref") or "")
+    block = await agent_block(db, str(info.get("owner") or agent_owner or ""), ref)
+    if block:
+        st = {**st, "blocked": block, "warning": None}
+    return st
+
+
 async def _admit_guest(db, user: dict, agent_owner: str,
                        agent_ref: str = "") -> tuple[bool, dict | None]:
     """:func:`admit_message` for a public agent's guest: their code's limits,
-    then the caps of the agent they're talking to (``agent_ref``; a code may
-    open several) for all its guests together, then the owner's own
-    allowance (they pay). Counts the message on the guest when it may go."""
+    then what holds for all of the agent's visitors (:func:`agent_block`: the
+    caps of the agent they're talking to — ``agent_ref``; a code may open
+    several — its owner's visitor pot, the deck breaker). Counts the message
+    on the guest and on the owner's pot when it may go."""
     from captain_claw.flight_deck import public_agents
 
     uid = str(user["id"])
@@ -359,23 +532,14 @@ async def _admit_guest(db, user: dict, agent_owner: str,
     info = public_agents.guest_info(user)
     ref = str(agent_ref or info.get("ref") or "")
     owner = str(info.get("owner") or agent_owner or "")
-    row = await db.get_public_agent(ref) if ref else None
-    if row is not None:
-        msg_cap = max(0, int(row.get("daily_message_cap") or 0))
-        tok_cap = max(0, int(row.get("daily_token_cap") or 0))
-        if msg_cap or tok_cap:
-            used = await db.public_agent_usage(ref, st["day"])
-            if (msg_cap and used["messages"] >= msg_cap) or (tok_cap and used["tokens"] >= tok_cap):
-                st = {**st, "blocked": "agent", "warning": None}
-                st["message"] = guest_limit_text(st)
-                return False, st
-    if owner:
-        owner_st = await status(db, owner, agent_owner=owner)
-        if owner_st["blocked"]:
-            st = {**st, "blocked": "agent", "warning": None}
-            st["message"] = guest_limit_text(st)
-            return False, st
+    block = await agent_block(db, owner, ref)
+    if block:
+        st = {**st, "blocked": block, "warning": None}
+        st["message"] = guest_limit_text(st)
+        return False, st
     await db.add_daily_usage(uid, st["day"], messages=1)
+    if owner:
+        await db.add_visitor_usage(owner, st["day"], messages=1)
     return True, await status(db, user, agent_owner=agent_owner)
 
 
@@ -420,7 +584,15 @@ async def give_back_message(user_id: str, day: str) -> None:
     if not user_id or not day:
         return
     try:
-        await get_db().give_back_daily_message(str(user_id), day)
+        db = get_db()
+        await db.give_back_daily_message(str(user_id), day)
+        user = await db.get_user_by_id(str(user_id))
+        if is_public_guest(user):  # and on the owner's visitor pot
+            from captain_claw.flight_deck import public_agents
+
+            owner = str(public_agents.guest_info(user).get("owner") or "")
+            if owner:
+                await db.give_back_visitor_message(owner, day)
     except Exception as exc:
         log.warning("Could not give a message back to the daily allowance",
                     error=type(exc).__name__)
@@ -510,6 +682,24 @@ async def record_tokens(db, user_id: str, tokens: int, *, byok: bool = False) ->
         await db.add_daily_usage(str(user_id), today(), tokens=tokens)
 
 
+async def record_visitor_tokens(db, owner_id: str, tokens: int, *, byok: bool = False) -> None:
+    """Count a visitor turn's *tokens* on its owner's visitor pot (apart, on
+    their own keys), and tell the admins when that trips the deck breaker."""
+    tokens = max(0, min(int(tokens or 0), _MAX_TOKENS_PER_REPORT))
+    if not owner_id or not tokens:
+        return
+    if byok:
+        await db.add_visitor_usage(str(owner_id), today(), byok_tokens=tokens)
+        return
+    await db.add_visitor_usage(str(owner_id), today(), tokens=tokens)
+    try:
+        br = await breaker(db)
+        if br["tripped"] and not exempt(await _user(db, owner_id)):
+            await _tell_breaker_once(db, br)
+    except Exception as exc:
+        log.debug("Deck breaker not checked", error=type(exc).__name__)
+
+
 # ── Routes ───────────────────────────────────────────────────────────
 
 
@@ -585,14 +775,15 @@ async def agent_usage(body: AgentUsage, request: Request) -> dict:
     db = get_db()
     on_own_keys = _reporting_agent_on_own_keys(request)
     await record_tokens(db, uid, body.tokens, byok=on_own_keys)
-    # A public agent's guest turn: the owner pays, so it counts for them too.
+    # A public agent's guest turn: the owner pays, from their visitor pot,
+    # not their own allowance.
     guest = await db.get_user_by_id(uid) if uid else None
     if is_public_guest(guest):
         from captain_claw.flight_deck import public_agents
 
         owner = str(public_agents.guest_info(guest).get("owner") or "")
         if owner:
-            await record_tokens(db, owner, body.tokens, byok=on_own_keys)
+            await record_visitor_tokens(db, owner, body.tokens, byok=on_own_keys)
     return {"ok": True}
 
 
@@ -603,11 +794,17 @@ async def usage_today(_admin: dict = Depends(require_admin)) -> dict:
     db = get_db()
     day = today()
     usage = await db.list_daily_usage(day)
+    visitors = await db.list_visitor_usage(day)
     for uid, tokens in (await db.list_spend_tokens(day)).items():
         row = usage.setdefault(uid, {"messages": 0, "tokens": 0, "byok_tokens": 0, "spend_base": 0})
-        row["tokens"] = max(row["tokens"], tokens - row.get("spend_base", 0))
+        # The ledger has their visitors' tokens too: those are the pot's (_tokens_used).
+        own = tokens - row.get("spend_base", 0) - (visitors.get(uid) or {}).get("tokens", 0)
+        row["tokens"] = max(row["tokens"], own)
     for row in usage.values():
         row.pop("spend_base", None)  # bookkeeping, not usage
+    # What each owner's public agents' visitors spent: their visitor pot.
+    for uid, pot in visitors.items():
+        usage.setdefault(uid, {"messages": 0, "tokens": 0, "byok_tokens": 0})["visitors"] = pot
     return {"day": day, "resets_at": resets_at().isoformat(),
             "usage": usage,
             "resets": await db.list_usage_resets(),

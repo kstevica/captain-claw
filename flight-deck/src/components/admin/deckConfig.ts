@@ -29,6 +29,11 @@ export interface SystemConfig {
   creators_new_users: boolean
   // More page addresses kept for the deck, comma separated.
   creators_reserved: string
+  // The deck breaker: AI tokens every non-admin creator's visitors may spend
+  // together a day on the deck's keys (0 = off), and what they spent today
+  // (read only, not stored).
+  creators_visitor_tokens_per_day: number
+  creators_visitor_tokens_today?: number
   // The deck runs public agents (FD_PUBLIC_AGENTS); not stored, read only.
   public_agents_on?: boolean
   // The mode is the `--simple-chat` default — no admin has picked one yet.
@@ -57,7 +62,7 @@ export interface SystemConfig {
 
 export const CONFIG_DEFAULTS: SystemConfig = {
   docker_spawn_enabled: true, kiosk_mode: 'off', kiosk_new_users: false,
-  creators_mode: 'off', creators_new_users: false, creators_reserved: '',
+  creators_mode: 'off', creators_new_users: false, creators_reserved: '', creators_visitor_tokens_per_day: 0,
   waitlist_enabled: true, waitlist_cohort: '',
   instance_name: 'Captain', instance_description: 'Agent Management Console',
   show_powered_by: true, agent_idle_stop_minutes: 0, scheduled_idle_pause_days: 7,
@@ -135,6 +140,10 @@ export interface PlanLimits {
   // Their visitors' replies at once, all their pages together (public_line.py;
   // admins: the line's per_owner). 0 = no limit of their own.
   replies_at_once?: number
+  // What their visitors may spend a day, all their pages together (usage_quota's
+  // visitor pot, apart from their own allowance; admins: no limit). 0 = unlimited.
+  visitor_messages_per_day?: number
+  visitor_tokens_per_day?: number
 }
 
 export async function fetchPlans(): Promise<Record<string, PlanLimits>> {

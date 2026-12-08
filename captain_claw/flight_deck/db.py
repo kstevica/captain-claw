@@ -437,6 +437,23 @@ class FlightDeckDB:
             CREATE INDEX IF NOT EXISTS idx_daily_usage_day
                 ON daily_usage(day);
 
+            -- What a creator's public agents' visitors spent per UTC day, all
+            -- their pages together (usage_quota's visitor pot): apart from the
+            -- creator's own daily_usage, so a busy page never uses up their own
+            -- allowance. byok_tokens ran on the creator's own keys and never
+            -- count. Nothing deletes or resets it during the day.
+            CREATE TABLE IF NOT EXISTS visitor_usage (
+                owner_id    TEXT NOT NULL,
+                day         TEXT NOT NULL,
+                messages    INTEGER NOT NULL DEFAULT 0,
+                tokens      INTEGER NOT NULL DEFAULT 0,
+                byok_tokens INTEGER NOT NULL DEFAULT 0,
+                updated_at  TEXT NOT NULL,
+                PRIMARY KEY (owner_id, day)
+            );
+            CREATE INDEX IF NOT EXISTS idx_visitor_usage_day
+                ON visitor_usage(day);
+
             -- What each user's agents spent on LLMs (usage_spend), per UTC day
             -- and model, read from the agents' own llm_usage tables. Unlike
             -- daily_usage no reset touches it. input_tokens is fresh input;
@@ -2995,6 +3012,73 @@ class FlightDeckDB:
         return {"spend_base": int(row["spend_base"]), "finish_used": bool(row["finish_used"]),
                 "updated_at": row["updated_at"]} if row \
             else {"spend_base": 0, "finish_used": False, "updated_at": ""}
+
+    # ── Visitor pot (usage_quota): a creator's visitors, per day ──────────
+
+    async def add_visitor_usage(
+        self, owner_id: str, day: str, *, messages: int = 0, tokens: int = 0,
+        byok_tokens: int = 0,
+    ) -> dict:
+        """Add to the visitor pot of *owner_id* (a public agent's owner) for
+        *day*; returns the new totals."""
+        assert self._db is not None
+        await self._db.execute(
+            "INSERT INTO visitor_usage (owner_id, day, messages, tokens, byok_tokens, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(owner_id, day) DO UPDATE SET"
+            " messages = messages + excluded.messages,"
+            " tokens = tokens + excluded.tokens,"
+            " byok_tokens = byok_tokens + excluded.byok_tokens,"
+            " updated_at = excluded.updated_at",
+            (owner_id, day, max(0, int(messages)), max(0, int(tokens)),
+             max(0, int(byok_tokens)), _utcnow()),
+        )
+        await self._db.commit()
+        return await self.get_visitor_usage(owner_id, day)
+
+    async def give_back_visitor_message(self, owner_id: str, day: str) -> None:
+        """Uncount one visitor message from *owner_id*'s pot (it never reached
+        the agent). Never below 0."""
+        assert self._db is not None
+        await self._db.execute(
+            "UPDATE visitor_usage SET messages = messages - 1, updated_at = ?"
+            " WHERE owner_id = ? AND day = ? AND messages > 0",
+            (_utcnow(), owner_id, day),
+        )
+        await self._db.commit()
+
+    async def get_visitor_usage(self, owner_id: str, day: str) -> dict:
+        """*owner_id*'s visitor pot for *day* (zeros when nothing was spent)."""
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT messages, tokens, byok_tokens FROM visitor_usage WHERE owner_id = ? AND day = ?",
+            (owner_id, day),
+        ) as cur:
+            row = await cur.fetchone()
+        return {"messages": int(row["messages"]), "tokens": int(row["tokens"]),
+                "byok_tokens": int(row["byok_tokens"])} if row \
+            else {"messages": 0, "tokens": 0, "byok_tokens": 0}
+
+    async def list_visitor_usage(self, day: str) -> dict[str, dict]:
+        """Every owner's visitor pot for *day*, by owner id."""
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT owner_id, messages, tokens, byok_tokens FROM visitor_usage WHERE day = ?", (day,),
+        ) as cur:
+            return {r["owner_id"]: {"messages": int(r["messages"]), "tokens": int(r["tokens"]),
+                                    "byok_tokens": int(r["byok_tokens"])} for r in await cur.fetchall()}
+
+    async def creators_visitor_tokens(self, day: str) -> int:
+        """The tokens every visitor of a public agent whose owner isn't an admin
+        spent on *day* on the deck's keys: what the deck breaker counts."""
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT COALESCE(SUM(v.tokens), 0) AS t FROM visitor_usage v"
+            " JOIN users u ON u.id = v.owner_id"
+            " WHERE v.day = ? AND COALESCE(u.role, 'user') != 'admin'", (day,),
+        ) as cur:
+            row = await cur.fetchone()
+        return int(row["t"] or 0) if row else 0
 
     async def use_finish_message(self, user_id: str, day: str) -> bool:
         """Spend *user_id*'s one message past the day's allowance; False when

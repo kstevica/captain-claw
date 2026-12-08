@@ -56,6 +56,8 @@ class UpdateUserRequest(BaseModel):
     tokens_per_day: int | None = None
     max_public_agents: int | None = None
     replies_at_once: int | None = None
+    visitor_messages_per_day: int | None = None
+    visitor_tokens_per_day: int | None = None
     password: str | None = None  # admin password reset (min 6 chars)
     sign_out: bool | None = None  # with a reset: end the user's sessions everywhere
     # They pick their own password at their next sign-in (set with a reset).
@@ -492,6 +494,9 @@ async def get_cost_rollup(
 class UpdatePlanRequest(BaseModel):
     max_public_agents: int | None = Field(None, ge=0)  # public pages at once (creators.py)
     replies_at_once: int | None = Field(None, ge=0)    # visitors' replies at once (public_line.py)
+    # What a creator's visitors may spend a day (usage_quota's visitor pot); 0 = unlimited.
+    visitor_messages_per_day: int | None = Field(None, ge=0)
+    visitor_tokens_per_day: int | None = Field(None, ge=0)
     max_agents: int | None = Field(None, ge=0)
     max_storage_mb: int | None = Field(None, ge=0)
     requests_per_minute: int | None = Field(None, ge=0)
@@ -509,6 +514,9 @@ class UpdateConfigRequest(BaseModel):
     creators_new_users: bool | None = None
     # More page addresses kept for the deck, comma separated (creators.refused_slug).
     creators_reserved: str | None = None
+    # The deck breaker (usage_quota): AI tokens every non-admin creator's visitors
+    # may spend together a day on the deck's keys. 0 = off.
+    creators_visitor_tokens_per_day: int | None = Field(None, ge=0, le=1_000_000_000_000)
     waitlist_enabled: bool | None = None
     waitlist_cohort: str | None = None
     instance_name: str | None = None  # blank = back to the default
@@ -538,10 +546,13 @@ SYSTEM_CONFIG_DEFAULTS = {
     # Creators mode (creators.py): who besides admins may make agents public —
     # "off" (admins only), "all", or "selected" (users marked "creator"; new
     # accounts are marked when creators_new_users is on). creators_reserved:
-    # more page addresses kept for the deck.
+    # more page addresses kept for the deck. creators_visitor_tokens_per_day:
+    # the deck breaker (usage_quota) — all non-admin creators' visitors
+    # together on the deck's keys, a day; 0 = off.
     "creators_mode": "off",
     "creators_new_users": False,
     "creators_reserved": "",
+    "creators_visitor_tokens_per_day": 0,
     # While self-registration is closed, the sign-up page takes applications
     # for this cohort instead (each names who recommended them); an admin
     # approves them under Admin → Waitlist. Blank: the instance name
@@ -697,12 +708,23 @@ async def list_plans(admin: dict = Depends(require_admin)):
     return {"plans": PLAN_LIMITS}
 
 
-def _config_view(cfg: dict) -> dict:
+async def _config_view(db, cfg: dict) -> dict:
     """The config for the Admin page, with what the page needs to know about
-    the deck itself (not stored)."""
+    the deck itself (not stored): whether public agents are on, and what the
+    deck breaker counted today."""
     from captain_claw.flight_deck import public_agents
+    from captain_claw.flight_deck.usage_quota import today
 
-    return {**cfg, "public_agents_on": public_agents.public_active()}
+    try:
+        breaker_today = await db.creators_visitor_tokens(today())
+    except Exception:  # noqa: BLE001 — the page shows no count rather than failing
+        breaker_today = 0
+    return {**cfg, "public_agents_on": public_agents.public_active(),
+            "creators_visitor_tokens_today": breaker_today}
+
+
+# Shown on the Admin page, never stored.
+_VIEW_ONLY = ("kiosk_mode_from_env", "public_agents_on", "creators_visitor_tokens_today")
 
 
 @router.get("/config")
@@ -710,7 +732,7 @@ async def get_config(admin: dict = Depends(require_admin)):
     """Get system configuration (admin only)."""
     db = get_db()
     raw = await db.get_system_setting("fd:system-config")
-    return _config_view(_load_system_config(raw))
+    return await _config_view(db, _load_system_config(raw))
 
 
 @router.put("/config")
@@ -779,13 +801,13 @@ async def update_config(body: UpdateConfigRequest, admin: dict = Depends(require
     stored.update(updates)
     for key in reset:
         stored.pop(key, None)
-    stored.pop("kiosk_mode_from_env", None)
-    stored.pop("public_agents_on", None)
+    for key in _VIEW_ONLY:
+        stored.pop(key, None)
     await db.set_system_setting("fd:system-config", json.dumps(stored))
     # Who may publish changed: their pages follow (creators.py).
     if "creators_mode" in updates:
         await creators.resync(db)
-    return _config_view(_load_system_config(json.dumps(stored)))
+    return await _config_view(db, _load_system_config(json.dumps(stored)))
 
 
 PROVIDER_KEYS_SETTING = "fd:provider-keys"

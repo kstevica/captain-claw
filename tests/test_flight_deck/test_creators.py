@@ -24,6 +24,12 @@ Pinned here (C1, and C2 at the end):
   agent it is and their plan's number; one agent's own limit can't pass it;
   plan, override and role changes reach the line; the admin sees each
   creator's replies in the line.
+* who pays for visitors (C3): a creator's visitors spend from their plan's
+  visitor pot, never the creator's own allowance (the spend ledger's floor
+  leaves them out too); a spent pot stops their visitors and tells the
+  creator once; it doesn't bind admins or a creator on their own keys; the
+  deck breaker stops every non-admin creator's pages on the deck's keys,
+  tells the admins once, and clears at midnight UTC.
 
 The deck is ``test_public_agents``' (the admin's helper agent, OWNER's sleepy
 agent, both on a real FlightDeckDB).
@@ -38,7 +44,7 @@ import httpx
 import pytest
 
 from captain_claw.flight_deck import agent_apps as apps
-from captain_claw.flight_deck import creators
+from captain_claw.flight_deck import creators, usage_quota
 from captain_claw.flight_deck import public_agent_routes as par
 from captain_claw.flight_deck import visitor_browsers as vb
 from captain_claw.flight_deck.auth import hash_password
@@ -46,6 +52,7 @@ from test_flight_deck.test_agent_apps import _make, agent, deck  # noqa: F401
 from test_flight_deck.test_agent_sharing import ADMIN, OWNER, REF, _client, _hdr
 from test_flight_deck.test_public_agents import (  # noqa: F401
     SLEEPY_REF,
+    _bearer,
     _codes,
     _guest_id,
     _publish,
@@ -62,6 +69,8 @@ def _fresh_line():
     from captain_claw.flight_deck import public_line as pl
 
     pl.reset()
+    usage_quota._POT_TOLD.clear()
+    usage_quota._BREAKER_TOLD["day"] = ""
     yield
     pl.reset()
 
@@ -592,3 +601,237 @@ class TestTwoCreatorsOnSockets:
         finally:
             for v in (b1, a2, a1):
                 v[0].__exit__(None, None, None)
+
+
+# ── Who pays for visitors (C3) ───────────────────────────────────────────
+
+
+async def _owner_codes(c: httpx.AsyncClient, count: int = 1) -> list[dict]:
+    r = await c.post("/fd/public-agents/codes", json={"ref": SLEEPY_REF, "count": count},
+                     headers=_hdr(OWNER))
+    assert r.status_code == 200, r.text
+    return r.json()["codes"]
+
+
+async def _creator_guest(env, c: httpx.AsyncClient) -> tuple[dict, dict]:
+    """OWNER, a creator on the free plan, publishes their agent and makes a
+    code: ``(code, its guest)``."""
+    await _mode(c, "all")
+    assert (await _owner_publish(c)).status_code == 200
+    (code,) = await _owner_codes(c)
+    return code, await env.db.get_user_by_id(await _guest_id(env.db, code["id"]))
+
+
+async def _admin_guest(env, c: httpx.AsyncClient) -> dict:
+    await _publish(c)
+    (code,) = await _codes(c)
+    return await env.db.get_user_by_id(await _guest_id(env.db, code["id"]))
+
+
+async def _admit(guest: dict, owner: str = OWNER, ref: str = SLEEPY_REF) -> tuple[bool, dict]:
+    return await usage_quota.admit_message(guest, "hello", agent_owner=owner, agent_ref=ref)
+
+
+def _told(items: list[dict], title: str) -> list[dict]:
+    return [i for i in items if i["title"] == title]
+
+
+POT_TOLD = "Your public agents' visitors reached today's limit"
+BREAKER_TOLD = "Creators' public pages are busy for today"
+
+
+class TestVisitorCaps:
+    def test_from_the_plan_never_for_admins(self, monkeypatch):
+        from captain_claw.flight_deck import rate_limiter
+
+        assert creators.visitor_caps({"role": "user", "plan": "free", "metadata": "{}"}) == (200, 1_000_000)
+        assert creators.visitor_caps({"role": "user", "metadata": json.dumps(
+            {"plan": "premium", "visitor_tokens_per_day": 5})}) == (2_000, 5)
+        assert creators.visitor_caps({"role": "user", "metadata": json.dumps({"plan": "enterprise"})}) == (0, 0)
+        assert creators.visitor_caps({"role": "admin", "metadata": "{}"}) is None
+        assert creators.visitor_caps(None) is None
+        monkeypatch.setattr(rate_limiter, "STANDALONE_MODE", True)
+        assert creators.visitor_caps({"role": "user", "metadata": "{}"}) is None
+
+
+class TestVisitorPot:
+    async def test_visitors_never_touch_the_creators_own_allowance(self, pdeck):
+        db, day = pdeck.db, usage_quota.today()
+        async with _client() as c:
+            _code, guest = await _creator_guest(pdeck, c)
+        for _ in range(3):
+            assert (await _admit(guest))[0]
+        await usage_quota.record_visitor_tokens(db, OWNER, 5_000)
+        own = await usage_quota.status(db, OWNER)
+        assert own["messages"]["used"] == 0 and own["tokens"]["used"] == 0
+        assert await db.get_visitor_usage(OWNER, day) == {"messages": 3, "tokens": 5_000, "byok_tokens": 0}
+        # The creator spent their own day: their visitors still come in.
+        await db.add_daily_usage(OWNER, day, messages=own["messages"]["limit"],
+                                 tokens=own["tokens"]["limit"])
+        assert (await usage_quota.status(db, OWNER))["blocked"]
+        ok, st = await _admit(guest)
+        assert ok and not st["blocked"]
+
+    async def test_the_ledger_floor_leaves_their_visitors_out(self, pdeck):
+        db, day = pdeck.db, usage_quota.today()
+        # The agent spent 7,000 tokens; 5,000 of them were its visitors'.
+        await db.add_usage_spend("sleepy", OWNER, [{
+            "day": day, "model": "m", "byok": 0, "input_tokens": 7_000, "output_tokens": 0,
+            "cache_write_tokens": 0, "cache_read_tokens": 0, "calls": 3}], 3)
+        await db.add_visitor_usage(OWNER, day, tokens=5_000)
+        assert (await usage_quota.status(db, OWNER))["tokens"]["used"] == 2_000
+        async with _client() as c:
+            r = await c.get("/fd/admin/usage/today", headers=_hdr(ADMIN))
+        row = r.json()["usage"][OWNER]
+        assert row["tokens"] == 2_000
+        assert row["visitors"] == {"messages": 0, "tokens": 5_000, "byok_tokens": 0}
+
+    async def test_a_spent_pot_stops_their_visitors_and_tells_the_creator_once(self, pdeck):
+        db, day = pdeck.db, usage_quota.today()
+        async with _client() as c:
+            code, guest = await _creator_guest(pdeck, c)
+        pot = await usage_quota.visitor_pot(db, OWNER)
+        assert (pot["messages"]["limit"], pot["tokens"]["limit"]) == (200, 1_000_000)  # the free plan's
+        assert not pot["exempt"] and not pot["byok"] and pot["blocked"] is None
+        await db.add_visitor_usage(OWNER, day, tokens=1_000_000)
+        for _ in range(2):
+            ok, st = await _admit(guest)
+            assert not ok and st["blocked"] == "agent"
+            assert st["message"].startswith("This agent has reached its limit for today.")
+        assert (await db.get_visitor_usage(OWNER, day))["messages"] == 0  # refused: nothing counted
+        assert (await db.get_daily_usage(guest["id"], day))["messages"] == 0
+        (told,) = _told(await db.list_line_items(OWNER), POT_TOLD)
+        assert "1M AI tokens on the Free plan" in told["body"]
+        assert "Your own allowance isn't touched" in told["body"]
+        assert not told["needs_you"]
+        # The page says so before they type; the owner's panel shows the pot.
+        async with _client() as c:
+            token = (await _redeem(c, code["code"], slug=SLEEPY, remember=False)).json()["token"]
+            me = (await c.get(f"/fd/public/a/{SLEEPY}/me", headers=_bearer(token))).json()
+            assert me["quota"]["blocked"] == "agent"
+            st = await _owner_state(c)
+        assert st["visitors"]["blocked"] == "tokens"
+        assert st["visitors"]["tokens"] == {"used": 1_000_000, "limit": 1_000_000, "remaining": 0}
+        assert not st["visitors"]["busy"] and not st["visitors"]["exempt"]
+
+    async def test_the_plan_and_an_override_set_it(self, pdeck):
+        from captain_claw.flight_deck import rate_limiter
+
+        before = dict(rate_limiter.PLAN_LIMITS["free"])
+        try:
+            async with _client() as c:
+                await _mode(c, "all")
+                r = await c.put("/fd/admin/plans/free", json={"visitor_messages_per_day": 3},
+                                headers=_hdr(ADMIN))
+                assert r.status_code == 200, r.text
+                await _mark(c, visitor_tokens_per_day=50)
+            pot = await usage_quota.visitor_pot(pdeck.db, OWNER)
+            assert (pot["messages"]["limit"], pot["tokens"]["limit"]) == (3, 50)
+        finally:
+            rate_limiter.PLAN_LIMITS["free"] = before
+
+    async def test_on_their_own_keys_neither_the_pot_nor_the_breaker_holds(self, pdeck, monkeypatch):
+        from captain_claw.flight_deck import byok
+
+        async def yes(*_a, **_k):
+            return True
+
+        db, day = pdeck.db, usage_quota.today()
+        async with _client() as c:
+            _code, guest = await _creator_guest(pdeck, c)
+            await _mode(c, "all", creators_visitor_tokens_per_day=10)
+        monkeypatch.setattr(byok, "allowed", yes)
+        monkeypatch.setattr(byok, "active", yes)
+        await db.add_visitor_usage(OWNER, day, messages=200, tokens=10)
+        assert (await usage_quota.breaker(db))["tripped"]
+        ok, st = await _admit(guest)
+        assert ok, st
+        assert (await usage_quota.visitor_pot(db, OWNER))["byok"]
+        # Their own keys' tokens are kept apart and count for nothing.
+        await usage_quota.record_visitor_tokens(db, OWNER, 70, byok=True)
+        assert await db.get_visitor_usage(OWNER, day) == {"messages": 201, "tokens": 10, "byok_tokens": 70}
+
+    async def test_an_admins_visitors_have_no_pot(self, pdeck):
+        db, day = pdeck.db, usage_quota.today()
+        async with _client() as c:
+            guest = await _admin_guest(pdeck, c)
+        await db.add_visitor_usage(ADMIN, day, messages=10_000, tokens=10**9)
+        ok, _st = await _admit(guest, ADMIN, REF)
+        assert ok
+        pot = await usage_quota.visitor_pot(db, ADMIN)
+        assert pot["exempt"] and pot["blocked"] is None and pot["messages"]["used"] == 10_001
+
+    async def test_a_message_given_back_comes_off_the_pot_too(self, pdeck):
+        db, day = pdeck.db, usage_quota.today()
+        async with _client() as c:
+            _code, guest = await _creator_guest(pdeck, c)
+        assert (await _admit(guest))[0]
+        assert (await db.get_visitor_usage(OWNER, day))["messages"] == 1
+        await usage_quota.give_back_message(guest["id"], day)
+        assert (await db.get_visitor_usage(OWNER, day))["messages"] == 0
+        assert (await db.get_daily_usage(guest["id"], day))["messages"] == 0
+
+
+class TestDeckBreaker:
+    async def test_it_stops_creators_pages_only_and_tells_the_admins_once(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            _code, guest = await _creator_guest(pdeck, c)
+            admins_guest = await _admin_guest(pdeck, c)
+            cfg = await _mode(c, "all", creators_visitor_tokens_per_day=1_000)
+            assert cfg["creators_visitor_tokens_per_day"] == 1_000
+            assert cfg["creators_visitor_tokens_today"] == 0
+            # An admin's visitors don't count toward it.
+            await usage_quota.record_visitor_tokens(db, ADMIN, 10**6)
+            assert not (await usage_quota.breaker(db))["tripped"]
+            assert (await _admit(guest))[0]
+            # The creator's visitors reach it: the admins are told at once.
+            await usage_quota.record_visitor_tokens(db, OWNER, 1_000)
+            (told,) = _told(await db.list_line_items(ADMIN), BREAKER_TOLD)
+            assert told["needs_you"] and "1k AI tokens" in told["body"]
+            for _ in range(2):
+                ok, st = await _admit(guest)
+                assert not ok and st["blocked"] == "busy"
+                assert st["message"].startswith("This agent is busy")
+            assert len(_told(await db.list_line_items(ADMIN), BREAKER_TOLD)) == 1
+            # The admin's own page goes on.
+            assert (await _admit(admins_guest, ADMIN, REF))[0]
+            cfg = (await c.get("/fd/admin/config", headers=_hdr(ADMIN))).json()
+            assert cfg["creators_visitor_tokens_today"] == 1_000
+            st = await _owner_state(c)
+            assert st["visitors"]["busy"] and st["visitors"]["blocked"] is None
+        # The creator wasn't sent the pot's notice: it's the deck's limit, not theirs.
+        assert not _told(await db.list_line_items(OWNER), POT_TOLD)
+
+    async def test_it_clears_at_midnight(self, pdeck, monkeypatch):
+        from datetime import date, timedelta
+
+        db = pdeck.db
+        async with _client() as c:
+            _code, guest = await _creator_guest(pdeck, c)
+            await _mode(c, "all", creators_visitor_tokens_per_day=1_000)
+        await usage_quota.record_visitor_tokens(db, OWNER, 5_000)
+        assert (await _admit(guest))[1]["blocked"] == "busy"
+        tomorrow = (date.fromisoformat(usage_quota.today()) + timedelta(days=1)).isoformat()
+        monkeypatch.setattr(usage_quota, "today", lambda: tomorrow)
+        ok, st = await _admit(guest)
+        assert ok, st
+
+    async def test_off_until_an_admin_sets_it(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            _code, guest = await _creator_guest(pdeck, c)
+            await usage_quota.record_visitor_tokens(db, OWNER, 999_999)
+            assert (await _admit(guest))[0]
+            assert (await usage_quota.breaker(db)) == {
+                "limit": 0, "used": 999_999, "tripped": False, "resets_at": usage_quota.resets_at().isoformat()}
+            r = await c.put("/fd/admin/config", json={"creators_visitor_tokens_per_day": -1},
+                            headers=_hdr(ADMIN))
+            assert r.status_code == 422
+            r = await c.put("/fd/admin/config", json={"creators_visitor_tokens_per_day": 5},
+                            headers=_hdr(OWNER))
+            assert r.status_code == 403
+            await _mode(c, "all", creators_visitor_tokens_per_day=5)
+        stored = json.loads(await db.get_system_setting("fd:system-config"))
+        assert stored["creators_visitor_tokens_per_day"] == 5
+        assert "creators_visitor_tokens_today" not in stored and "public_agents_on" not in stored

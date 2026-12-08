@@ -696,7 +696,8 @@ async def _chats(caller: Caller) -> list[dict]:
 async def tool_about(caller: Caller, args: dict, base: str) -> dict:
     db = get_db()
     view = pa.page_view(caller.row, caller.rec)
-    st = await usage_quota.status(db, caller.guest, agent_owner=caller.rec.owner)
+    st = await usage_quota.guest_status(db, caller.guest, agent_owner=caller.rec.owner,
+                                        agent_ref=caller.rec.ref)
     return {
         "agent": {"name": view["title"], "tagline": view["tagline"], "welcome": view["welcome"],
                   "starters": view["starters"], "page": f"{base}/a/{caller.slug}",
