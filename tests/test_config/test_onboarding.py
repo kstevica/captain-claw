@@ -89,7 +89,7 @@ def test_runtime_cli_parser_supports_onboarding_flag():
 def test_provider_default_models_are_current():
     assert _PROVIDER_DEFAULT_MODELS["openai"] == "gpt-4.1-mini"
     assert _PROVIDER_DEFAULT_MODELS["anthropic"] == "claude-sonnet-4-20250514"
-    assert _PROVIDER_DEFAULT_MODELS["gemini"] == "gemini-2.5-flash-preview-05-20"
+    assert _PROVIDER_DEFAULT_MODELS["gemini"] == "gemini-3-flash-preview"
     assert _PROVIDER_DEFAULT_MODELS["ollama"] == "llama3.2"
 
 

@@ -1379,7 +1379,9 @@ async def test_member_turn_skips_owner_cache_refresh_and_google(monkeypatch):
     member = src.rfind(member_gate, 0, google)
     assert member > src.rfind("def ", 0, google)
     status = src.index("GoogleOAuthManager(self.session_manager).speaker_status()", member)
-    assert member < status < google and "else:" in src[status:google]
+    # The owner's refresh is the gate's other branch (an elif: it is throttled).
+    assert member < status < google
+    assert "else:" in src[status:google] or "elif " in src[status:google]
 
 
 # ── a member session can never become the owner's lane / default session ──

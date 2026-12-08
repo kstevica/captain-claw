@@ -432,7 +432,7 @@ async def test_off_until_an_admin_turns_it_on(deck):
         assert {k: status[k] for k in ("enabled", "everybody_needs_approval", "can_build", "require_sandbox")} == {
             "enabled": False, "everybody_needs_approval": True, "can_build": False, "require_sandbox": False}
         resp = await c.get("/fd/external-tools")
-        assert resp.status_code == 403 and "Admin → Settings" in resp.json()["detail"]
+        assert resp.status_code == 403 and "Settings → Custom tools" in resp.json()["detail"]
         config = (await c.get("/fd/admin/config")).json()
         assert config["external_tools_enabled"] is False and config["external_tools_everybody_approval"] is True
     async with _client(deck.user) as c:

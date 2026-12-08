@@ -200,7 +200,8 @@ async def test_the_users_list_says_whether_crew_is_offered(db, monkeypatch):
     async with _client(app) as c:
         monkeypatch.setenv("FD_CREW", "off")
         crew = (await c.get("/fd/admin/users")).json()["crew"]
-        assert crew == {"offered": False, "terminal": False}
+        # (It also says whether Apps are offered, and their limits.)
+        assert (crew["offered"], crew["terminal"]) == (False, False)
         monkeypatch.setenv("FD_CREW", "on")
         monkeypatch.setenv("FD_CREW_TERMINAL", "off")
         crew = (await c.get("/fd/admin/users")).json()["crew"]

@@ -244,9 +244,12 @@ WS_FD = "ws://localhost:25080"
 
 
 def _ws_code(client: TestClient, url: str, headers: dict) -> int:
+    """The code a socket is closed with: refused at the handshake (the guard),
+    or closed right after it is accepted (the agent proxy accepts before its
+    4001, so the browser sees the code and refreshes its token)."""
     with pytest.raises(WebSocketDisconnect) as exc:
-        with client.websocket_connect(url, headers=headers):
-            pass
+        with client.websocket_connect(url, headers=headers) as ws:
+            ws.receive_text()
     return exc.value.code
 
 
