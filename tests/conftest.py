@@ -1,5 +1,6 @@
 """Shared test setup."""
 
+import asyncio
 import os
 import shutil
 import sys
@@ -112,6 +113,28 @@ def _record_of_written_files_in_tmp(tmp_path, monkeypatch):
         for conn in written_by_agent._CONNS.values():
             conn.close()
         written_by_agent._CONNS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_session_store_in_a_gone_tmp_path(tmp_path):
+    """The process-wide session store is made by the first test that builds
+    an agent, under that test's HOME. A passing test's tmp_path is deleted
+    (tmp_path_retention_policy = "failed"), so a store made there failed
+    every later test that saved a session. Such a store goes with its test."""
+    yield
+    from captain_claw import session
+
+    manager = session._manager
+    if manager is None or not Path(manager.db_path).is_relative_to(tmp_path):
+        return
+    session._manager = None
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(manager.close())
+    except Exception:
+        pass
+    finally:
+        loop.close()
 
 
 @pytest.fixture(autouse=True)
