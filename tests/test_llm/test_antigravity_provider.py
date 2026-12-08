@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -120,15 +122,28 @@ async def test_timeout_and_cancellation_stop_process(safe_settings, monkeypatch,
     stop.assert_awaited_once_with(proc)
 
 
+class _WindowsOS:
+    """The os module as the provider sees it on Windows. Only the provider's
+    reference is swapped: setting the real os.name to "nt" made pytest itself
+    build Windows paths, and the run died with an INTERNALERROR."""
+
+    name = "nt"
+
+    def __getattr__(self, attr):
+        return getattr(os, attr)
+
+
 async def test_windows_cancellation_terminates_child_tree(monkeypatch):
-    monkeypatch.setattr(agy.os, "name", "nt")
+    monkeypatch.setattr(agy, "os", _WindowsOS())
+    # CREATE_NO_WINDOW exists only in Windows' subprocess module.
+    monkeypatch.setattr(agy, "subprocess", SimpleNamespace(CREATE_NO_WINDOW=0x08000000))
     proc = Mock(pid=4321, returncode=None, wait=AsyncMock())
     killer = Mock(wait=AsyncMock(return_value=0))
     spawn = AsyncMock(return_value=killer)
     monkeypatch.setattr(agy.asyncio, "create_subprocess_exec", spawn)
     await agy.stop_cli(proc)
     assert spawn.call_args.args == ("taskkill", "/PID", "4321", "/T", "/F")
-    assert spawn.call_args.kwargs["creationflags"] == agy.subprocess.CREATE_NO_WINDOW
+    assert spawn.call_args.kwargs["creationflags"] == 0x08000000
     proc.wait.assert_awaited_once()
 
 

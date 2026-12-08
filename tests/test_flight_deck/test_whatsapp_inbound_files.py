@@ -46,8 +46,11 @@ def bridge(monkeypatch, tmp_path):
     monkeypatch.setattr(wb, "_SEEN_MESSAGES", wi.SeenIds())
     monkeypatch.setattr(wb, "_INBOX_IDLE_EXIT", 0.05)
     # The fake agent never answers frames unless a test says so: an unanswered
-    # turn stops holding the next one after this (the real wait is 10 s).
+    # turn stops holding the next one after this (the real waits are 10 s, and
+    # 60 s once the agent has echoed a frame's id, as _refuse/_accept do; left
+    # at 60 s, those tests sat a minute each and the file never finished).
     monkeypatch.setattr(wb, "_VERDICT_WAIT", 0.2)
+    monkeypatch.setattr(wb, "_ECHO_VERDICT_WAIT", 0.2)
     monkeypatch.setenv("WHATSAPP_REACTIONS", "off")
     monkeypatch.setenv("WHATSAPP_MEDIA_BURST_SECONDS", "0.2")
     monkeypatch.delenv("WHATSAPP_DEFAULT_CHANNEL", raising=False)
@@ -499,6 +502,7 @@ async def test_a_message_waits_for_the_previous_ones_answer(bridge, monkeypatch)
     """Relay lag: the refusal of B may reach the bridge late. D must not be
     written until B has its answer, or D would overtake it."""
     monkeypatch.setattr(wb, "_VERDICT_WAIT", 10.0)
+    monkeypatch.setattr(wb, "_ECHO_VERDICT_WAIT", 10.0)  # the refusal below echoes B's id
     st = wb._agent_state(bridge.ch)
     await wb._handle_message(WAID, _text("wamid.W1", "B: check my calendar"))
     await wb._handle_message(WAID, _text("wamid.W2", "D: and email Marko"))
