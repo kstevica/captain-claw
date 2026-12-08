@@ -643,6 +643,21 @@ def page_view(row: dict, rec: sharing.AgentRecord | None, *, disclaimer: str = "
 PROVENANCE_NAME_MAX = 60
 
 
+def shows_powered_by(cfg: dict) -> bool:
+    """The deck's visitor pages say "Powered by Captain", as its sign-in page
+    does, unless an admin turned that off (Admin → Settings → Branding)."""
+    return cfg.get("show_powered_by") is not False
+
+
+async def powered_by(db) -> bool:
+    from captain_claw.flight_deck import creators
+
+    try:
+        return shows_powered_by(await creators.deck_config(db))
+    except Exception:  # noqa: BLE001 — the default, as the sign-in page's
+        return True
+
+
 async def provenance(db, row: dict) -> tuple[dict | None, bool]:
     """``(made_by, trusted)`` for :func:`page_view`: an admin's page shows no
     maker; a creator's names them (their display name, never their email) and

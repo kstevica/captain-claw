@@ -270,6 +270,7 @@ async def page_view(db, handle: str) -> dict | None:
         "picture": picture_view(handle, load_picture(stored.get("picture"))),
         "deck": pa.one_line(cfg.get("instance_name") or "Captain", pa.PROVENANCE_NAME_MAX),
         "agents": await page_agents(db, uid),
+        "powered_by": pa.shows_powered_by(cfg),
     }
 
 

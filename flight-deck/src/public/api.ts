@@ -36,6 +36,8 @@ export interface PageView {
   made_by?: MadeBy | null
   /** false: the owner isn't a trusted creator, so links from files and apps stay sandboxed. */
   trusted?: boolean
+  /** false: the deck's admin hid "Powered by Captain" (Branding). */
+  powered_by?: boolean
 }
 
 /** A creator's page (not an admin's): who made it and where; ``path`` leads to
@@ -290,6 +292,8 @@ export interface CreatorView {
   picture: AgentPicture | null
   deck: string
   agents: CreatorAgent[]
+  /** false: the deck's admin hid "Powered by Captain" (Branding). */
+  powered_by?: boolean
 }
 
 /** The creator page's address: /u/<handle>. */
