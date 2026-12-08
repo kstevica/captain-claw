@@ -404,7 +404,7 @@ class TestLifecycle:
         assert _context("plain") == {}  # Carol has no profile
 
     async def test_a_spawn_replaces_what_an_earlier_agent_of_the_slug_left(self, deck):
-        _stale("plain", "process")
+        _stale("plain", "process", CAROL)
         async with _client() as c:
             r = await c.post("/fd/spawn-process", headers=_hdr(CAROL), json={
                 "name": "Plain", "web_port": 24301})
@@ -412,13 +412,13 @@ class TestLifecycle:
         assert _context("plain") == {} and _context("plain", compact=True) == {}
 
     async def test_a_process_clone_gets_its_owners_profile(self, deck):
-        _stale("bob-two", "process")
+        _stale("bob-two", "process", BOB)
         async with _client() as c:
             await c.put("/fd/profile", headers=_hdr(BOB), json={"instructions": "Answer in Croatian."})
             r = await c.post("/fd/processes/bob-agent/clone", headers=_hdr(BOB),
                              json={"new_name": "Bob two"})
             await c.put("/fd/profile", headers=_hdr(CAROL), json={"about_me": "Carol."})
-            _stale("carol-two", "process", text="Somebody else's profile.")
+            _stale("carol-two", "process", CAROL, text="An older profile of Carol's.")
             await c.put("/fd/profile", headers=_hdr(CAROL), json={"about_me": ""})
             plain = await c.post("/fd/processes/carol-agent/clone", headers=_hdr(CAROL),
                                  json={"new_name": "Carol two"})
@@ -426,13 +426,13 @@ class TestLifecycle:
         assert plain.status_code == 200, plain.text
         clone = _context("bob-two")
         assert set(clone) == {"process"}
-        assert "Answer in Croatian." in clone["process"] and "Carol" not in clone["process"]
+        assert "Answer in Croatian." in clone["process"] and "earlier agent" not in clone["process"]
         assert "You work for Bob Builder" in _context("bob-two", compact=True)["process"]
         assert _context("carol-two") == {}  # no profile: the stale one is gone too
 
     async def test_a_docker_spawn_and_clone_write_where_the_container_reads(self, deck, monkeypatch):
         boxes = _docker(monkeypatch, deck)
-        _stale("boxed-two", "docker")
+        _stale("boxed-two", "docker", BOB)
         async with _client() as c:
             await c.put("/fd/profile", headers=_hdr(BOB), json={"instructions": "Answer in Croatian."})
             r = await c.post("/fd/spawn", headers=_hdr(BOB), json={"name": "Boxed", "web_port": 24310})
@@ -444,13 +444,18 @@ class TestLifecycle:
         for slug in ("boxed", "boxed-two"):
             files = _context(slug)
             assert set(files) == {"docker"}  # home-config: the container's ~/.captain-claw
-            assert "Answer in Croatian." in files["docker"] and "Carol" not in files["docker"]
+            assert "Answer in Croatian." in files["docker"] and "earlier agent" not in files["docker"]
             assert "Answer in Croatian." in _context(slug, compact=True)["docker"]
 
 
-def _stale(slug: str, runtime: str, text: str = "Carol's profile.") -> None:
-    """Files an earlier agent of ``slug`` (another owner's) left behind."""
-    tp.write_for_agent_dir(server.DATA_DIR / slug, runtime, text, text)
+def _stale(slug: str, runtime: str, owner: str,
+           text: str = "The profile of an earlier agent.") -> None:
+    """Files an earlier agent of ``slug`` left behind: ``owner``'s, removed with
+    its folder kept. (Another owner's folder is refused outright: 409, see
+    test_agent_purge_and_mode.)"""
+    folder = server.DATA_DIR / slug
+    tp.write_for_agent_dir(folder, runtime, text, text)
+    (folder / server.FOLDER_OWNER_FILE).write_text(owner)
 
 
 class _Box:
