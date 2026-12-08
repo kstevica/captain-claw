@@ -80,10 +80,24 @@ export function GhostButton({ children, className = '', ...rest }: ButtonHTMLAtt
   )
 }
 
+const CAPTAIN_SITE_URL = 'https://captain-claw.com'
+
+/** "Powered by Captain", as on the deck's sign-in page; Captain's site opens in a new tab. */
+export function PoweredBy() {
+  return (
+    <span data-testid="powered-by">
+      Powered by{' '}
+      <a href={CAPTAIN_SITE_URL} target="_blank" rel="noopener noreferrer"
+        className="underline decoration-pub-line underline-offset-2 hover:text-pub-ink">Captain</a>
+    </span>
+  )
+}
+
 /** The page's promise to its visitor, shown wherever they sign in or type. */
 export function PrivacyLine({ className = '' }: { className?: string }) {
   const disclaimer = useStore((s) => s.page?.disclaimer || '')
   const madeBy = useStore((s) => s.page?.made_by)
+  const poweredBy = useStore((s) => !!s.page && s.page.powered_by !== false)
   return (
     <p className={`flex items-start justify-center gap-1.5 text-center text-xs leading-relaxed text-pub-faint ${className}`}>
       <ShieldCheck size={13} className="mt-[2px] shrink-0" aria-hidden="true" />
@@ -98,6 +112,7 @@ export function PrivacyLine({ className = '' }: { className?: string }) {
         )}
         <span data-testid="who-sees">{watcher(madeBy)} can see your conversations.</span>
         {disclaimer && <> {disclaimer}</>}
+        {poweredBy && <> <span aria-hidden="true">·</span> <PoweredBy /></>}
       </span>
     </p>
   )

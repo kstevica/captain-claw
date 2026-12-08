@@ -2127,6 +2127,22 @@ class TestCreatorPages:
             assert (await _profile(c, handle="")).status_code == 200
             assert (await c.get(f"/fd/public/a/{SLEEPY}")).json()["made_by"]["path"] == ""
 
+    async def test_powered_by_follows_the_decks_branding(self, pdeck, monkeypatch):
+        """"Powered by Captain" on the agent and creator pages, as on the
+        sign-in page, until an admin turns it off there."""
+        monkeypatch.setattr(par, "LISTING_TTL_S", 0.0)
+        async with _client() as c:
+            await _mode(c, "all", instance_name="Test Deck")
+            assert (await _owner_publish(c)).status_code == 200
+            assert (await _profile(c, handle="olga")).status_code == 200
+            await _publish(c)
+            pages = (f"/fd/public/a/{SLEEPY}", "/fd/public/a/helper", "/fd/public/creators/olga")
+            for path in pages:
+                assert (await c.get(path)).json()["powered_by"] is True, path
+            await _mode(c, "all", show_powered_by=False)
+            for path in pages:
+                assert (await c.get(path)).json()["powered_by"] is False, path
+
     async def test_the_sign_in_page_shows_featured_creators_pages(self, pdeck, monkeypatch):
         monkeypatch.setattr(par, "LISTING_TTL_S", 0.0)
 

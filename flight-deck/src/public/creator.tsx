@@ -10,7 +10,7 @@ import {
   ApiError, getCreator, goFrom, refreshAt, type CreatorAgent, type CreatorView, type Session,
 } from './api'
 import { accentStyle } from './look'
-import { Avatar, GhostButton, Spinner } from './ui'
+import { Avatar, GhostButton, PoweredBy, Spinner } from './ui'
 import { forgetVisit, recentVisits } from './visits'
 
 /** Signed in on one of the creator's agents already. */
@@ -261,6 +261,7 @@ export function CreatorPage({ handle: first }: { handle: string }) {
         <footer className="pb-8 pt-2 text-center text-xs leading-relaxed text-pub-faint">
           {view.name}’s agents on {view.deck}. {view.name} can see your conversations with them, and you can delete
           your data from each agent’s menu.
+          {view.powered_by !== false && <p className="mt-1.5"><PoweredBy /></p>}
         </footer>
       </div>
     </div>

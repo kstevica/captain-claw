@@ -356,7 +356,8 @@ class TestPublish:
                             "welcome": "Hi!", "starters": ["What is a truss?"],
                             "accent": "#112233", "picture": None, "theme": "light", "disclaimer": "",
                             "status": "open", "files": True, "auto": False, "schedules": True,
-                            "mcp": "", "made_by": None, "trusted": True}  # an admin's page: the deck's own
+                            "mcp": "", "made_by": None, "trusted": True,  # an admin's page: the deck's own
+                            "powered_by": True}
             for secret in (HELPER_TOK, REF, ADMIN, "24987"):
                 assert secret not in r.text
             # Only the keys sent change.

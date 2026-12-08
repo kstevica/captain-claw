@@ -1515,9 +1515,11 @@ async def public_page(slug: str) -> dict:
     db = get_db()
     row, rec = await _shown(db, slug)
     made_by, trusted = await pa.provenance(db, row)
-    return pa.page_view(row, rec, disclaimer=await _page_disclaimer(rec),
-                        picture=await pa.agent_picture(db, row, rec),
-                        made_by=made_by, trusted=trusted)
+    return {**pa.page_view(row, rec, disclaimer=await _page_disclaimer(rec),
+                           picture=await pa.agent_picture(db, row, rec),
+                           made_by=made_by, trusted=trusted),
+            # "Powered by Captain" under the chat, as on the deck's sign-in page.
+            "powered_by": await pa.powered_by(db)}
 
 
 @visitor_router.get("/{slug}/picture")
