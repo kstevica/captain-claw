@@ -940,6 +940,7 @@ def _disk_model(slug: str, entry: dict) -> dict | None:
     known or runs on a ChatGPT sign-in (no key to call it with from here)."""
     from captain_claw.flight_deck import file_library
     from captain_claw.flight_deck import server as srv
+    from captain_claw.flight_deck.byok import on_own_keys
     loaded = srv._agent_config_model(slug)
     if loaded is None:
         return None
@@ -952,7 +953,7 @@ def _disk_model(slug: str, entry: dict) -> dict | None:
         return None
     return {"provider": provider, "model": name, "base_url": str(model.get("base_url") or "").strip(),
             "api_key": file_library._agent_model_key(slug, provider, model, provider_keys),
-            "byok": entry.get("key_source") == "byok", "name": str(entry.get("name") or slug)}
+            "byok": on_own_keys(entry), "name": str(entry.get("name") or slug)}
 
 
 async def reader_for(task: dict, user_id: str) -> dict | None:

@@ -71,6 +71,19 @@ PROVIDERS: dict[str, str] = {
 # Models that cost the deck nothing: they run on its own hardware.
 LOCAL_PROVIDERS = frozenset({"ollama", "litert"})
 
+# An agent's ``key_source`` in the process registry: "byok" — moved onto its
+# owner's keys by this module's switch (and back when it's turned off);
+# "own" — its owner gave it a key of their own in its model settings
+# (``server.mark_key_source``), which this switch leaves alone.
+SWITCHED, OWN = "byok", "own"
+
+
+def on_own_keys(entry: dict | None) -> bool:
+    """Does a process agent (its registry entry) run on its owner's own key —
+    either way? Then the deck pays nothing for its model: its tokens count
+    as the owner's money and the deck's daily limits don't hold it."""
+    return bool(entry) and entry.get("key_source") in (SWITCHED, OWN)
+
 # What a tier is for, by name — a tier the registry doesn't know runs like
 # "balanced".
 _TIER_KIND = {"reason": "reason", "balanced": "balanced", "fast": "fast",

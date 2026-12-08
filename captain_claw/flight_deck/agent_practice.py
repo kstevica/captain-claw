@@ -147,7 +147,7 @@ def _place(slug: str, user: dict) -> tuple[str, dict, Path]:
 
 
 async def _can_ask(owner_id: str, slug: str) -> None:
-    if await ap._training_spent(owner_id):
+    if await ap._training_spent(owner_id, slug):
         raise HTTPException(429, "Today's training allowance is used up. Practise again tomorrow.")
     reader, _ = await ap.choose_reader(owner_id, slug)
     if not reader or not reader.get("agent"):
@@ -240,7 +240,7 @@ async def suggest(slug: str, body: SuggestBody, user: dict = Depends(get_managed
     """A few tasks to try, written from its documents as an exam's
     situations are (agent_exam), each with the answer its documents give."""
     owner_id, _, workspace = _place(slug, user)
-    if await ap._training_spent(owner_id):
+    if await ap._training_spent(owner_id, slug):
         raise HTTPException(429, "Today's training allowance is used up. Try again tomorrow.")
     reader, why = await ap.choose_reader(owner_id, slug)
     if not reader:

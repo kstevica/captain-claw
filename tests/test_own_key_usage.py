@@ -68,3 +68,8 @@ def test_an_agent_on_own_keys_starts_with_the_flag(started):
 def test_an_agent_on_the_decks_keys_starts_without_it(started):
     assert server._start_registered_process("ana", {"web_port": 24990, "owner": "u1"})
     assert "FD_KEY_SOURCE" not in started[-1]
+
+
+def test_an_agent_given_a_key_of_its_own_starts_with_the_flag_too(started):
+    assert server._start_registered_process("ana", {"web_port": 24990, "owner": "u1", "key_source": "own"})
+    assert started[-1]["FD_KEY_SOURCE"] == "byok"

@@ -246,7 +246,13 @@ async def _agent_upstream(uid: str, grant: Grant, slug: str) -> Upstream:
     if not key and not base and grant.trusted:
         key = next((os.environ[n] for n in names if os.environ.get(n)), "")
     return _upstream(provider, str(model["model"]), base, key, context=_agent_context(slug), output=_whole(model.get("max_tokens")),
-                     own_keys=entry.get("key_source") == "byok" and not the_teams)
+                     own_keys=_on_own_keys(entry) and not the_teams)
+
+
+def _on_own_keys(entry: dict) -> bool:
+    from captain_claw.flight_deck.byok import on_own_keys
+
+    return on_own_keys(entry)
 
 
 async def choices(db, user: dict, grant: Grant) -> dict[str, Any]:

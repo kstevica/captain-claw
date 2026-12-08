@@ -394,3 +394,177 @@ class TestSpawn:
     def test_the_caller_cant_claim_own_keys(self):
         config = server.AgentConfig.model_validate({"name": "w", "_byok": True, "_model_tier": "x"})
         assert config._byok is False and config._model_tier == ""
+
+
+# ── An agent's own key (the owner gave it one in its model settings) ─
+
+
+OWN_ENV = "ANTHROPIC_API_KEY=sk-ant-own-0001\n"
+TEAM_ENV = "ANTHROPIC_API_KEY=team-anthropic\n"
+REF = "0123456789abcdef"
+
+
+def _write_env(slug: str, env: str) -> None:
+    (server.DATA_DIR / slug / ".env").write_text(env)
+
+
+class TestAnAgentsOwnKey:
+    def test_either_kind_of_own_key_counts(self):
+        assert byok.on_own_keys({"key_source": byok.SWITCHED}) and byok.on_own_keys({"key_source": byok.OWN})
+        for entry in (None, {}, {"key_source": ""}, {"key_source": "team"}):
+            assert not byok.on_own_keys(entry)
+
+    async def test_its_mark_follows_the_key_it_was_given(self, db):
+        user = await _user(db)
+        _agent("helper", user["id"], env=TEAM_ENV)
+        await server.mark_key_source("helper")
+        assert "key_source" not in server._load_process_registry()["helper"]
+        _write_env("helper", OWN_ENV)
+        await server.mark_key_source("helper")
+        assert server._load_process_registry()["helper"]["key_source"] == byok.OWN
+        _write_env("helper", TEAM_ENV)
+        await server.mark_key_source("helper")
+        assert "key_source" not in server._load_process_registry()["helper"]
+        # One the switch moved stays the switch's, whatever key it holds now.
+        _agent("moved", user["id"], env=OWN_ENV, key_source=byok.SWITCHED)
+        await server.mark_key_source("moved")
+        assert server._load_process_registry()["moved"]["key_source"] == byok.SWITCHED
+        await server.mark_key_source("nobody")  # unknown: nothing to do, no error
+
+    async def test_the_switch_leaves_it_alone(self, db, provider_ok):
+        user = await _user(db)
+        _agent("mine", user["id"], env=OWN_ENV, key_source=byok.OWN)
+        _agent("writer", user["id"], env=TEAM_ENV)
+        await _turn_on(db, user)
+        reg = server._load_process_registry()
+        assert reg["writer"]["key_source"] == byok.SWITCHED
+        assert reg["mine"]["key_source"] == byok.OWN and "byok_prev" not in reg["mine"]
+        assert _dotenv("mine") == OWN_ENV
+        async with _client(_app(user)) as c:
+            assert (await c.put("/fd/byok/enabled", json={"enabled": False})).status_code == 200
+        reg = server._load_process_registry()
+        assert "key_source" not in reg["writer"]
+        assert reg["mine"]["key_source"] == byok.OWN and _dotenv("mine") == OWN_ENV
+
+    async def test_giving_it_a_key_in_its_settings_marks_it(self, db):
+        user = await _user(db)
+        _agent("helper", user["id"], env=TEAM_ENV)
+        req = types.SimpleNamespace(state=types.SimpleNamespace(user_id=user["id"]))
+        await server.update_agent_model("process", "helper", server.AgentModelUpdate(
+            provider="anthropic", model="claude-sonnet-4-6", api_key="sk-ant-own-0002"), req, user)
+        assert server._load_process_registry()["helper"]["key_source"] == byok.OWN
+        # Onto a model with no key of its own: not on its own key any more.
+        await server.update_agent_model("process", "helper",
+                                        server.AgentModelUpdate(provider="ollama", model="qwen3.5:4b"), req, user)
+        assert "key_source" not in server._load_process_registry()["helper"]
+
+    async def test_a_key_written_in_its_files_marks_it_too(self, db):
+        user = await _user(db)
+        _agent("helper", user["id"], env=TEAM_ENV)
+        req = types.SimpleNamespace(state=types.SimpleNamespace(user_id=user["id"]))
+        await server.update_agent_config("process", "helper", server.AgentConfigUpdate(env=OWN_ENV), req, user)
+        assert server._load_process_registry()["helper"]["key_source"] == byok.OWN
+
+    async def test_it_is_read_as_on_its_owners_keys(self, db):
+        user = await _user(db)
+        _agent("mine", user["id"], env=OWN_ENV, key_source=byok.OWN)
+        entry = server._load_process_registry()["mine"]
+        from captain_claw.flight_deck import agent_preset
+        assert agent_preset.agent_reader("mine", entry)["byok"]
+
+    async def test_its_chats_are_not_held_to_its_owners_day(self, db):
+        user = await _user(db)
+        _agent("mine", user["id"], env=OWN_ENV, key_source=byok.OWN, web_port=24123)
+        _agent("team", user["id"], env=TEAM_ENV, web_port=24124)
+        await db.add_daily_usage(user["id"], usage_quota.today(), messages=30)
+        chat = '{"type":"chat","content":"hi"}'
+        assert (await usage_quota.admit_message(user["id"], "hi", agent_slug="mine"))[0]
+        assert (await usage_quota.admit_message(user["id"], "hi", agent_port=24123))[0]
+        assert (await usage_quota.admit_message(user["id"], "hi", agent_ref=f"process:mine:{REF}"))[0]
+        assert (await usage_quota.screen_chat_frame(user["id"], chat, "mine"))[0]
+        _ok, st = await usage_quota.admit_message(user["id"], "hi", agent_slug="mine")
+        assert st["byok"] and not st["blocked"]
+        # Its owner's other agents, and anything not a process of theirs, are held.
+        assert not (await usage_quota.admit_message(user["id"], "hi", agent_slug="team"))[0]
+        assert not (await usage_quota.admit_message(user["id"], "hi", agent_port=24124))[0]
+        assert not (await usage_quota.admit_message(user["id"], "hi", agent_ref=f"docker:mine:{REF}"))[0]
+        assert not (await usage_quota.admit_message(user["id"], "hi"))[0]
+        assert not (await usage_quota.screen_chat_frame(user["id"], chat, ""))[0]
+        # Only while the deck lets people use their own keys at all.
+        await db.set_system_setting(byok.ALLOWED_SETTING, "0")
+        assert not (await usage_quota.admit_message(user["id"], "hi", agent_slug="mine"))[0]
+
+    async def test_its_members_are_not_held_either(self, db):
+        owner, member = await _user(db), await _user(db)
+        _agent("mine", owner["id"], env=OWN_ENV, key_source=byok.OWN)
+        _agent("team", owner["id"], env=TEAM_ENV)
+        await db.add_daily_usage(member["id"], usage_quota.today(), messages=30)
+        assert (await usage_quota.admit_message(member["id"], "hi", agent_owner=owner["id"],
+                                                agent_ref=f"process:mine:{REF}"))[0]
+        assert not (await usage_quota.admit_message(member["id"], "hi", agent_owner=owner["id"],
+                                                    agent_ref=f"process:team:{REF}"))[0]
+
+    async def test_its_visitors_skip_the_pot_and_the_breaker_but_not_their_code(self, db, monkeypatch):
+        owner = await _user(db)
+        _agent("mine", owner["id"], env=OWN_ENV, key_source=byok.OWN)
+        _agent("team", owner["id"], env=TEAM_ENV)
+        spent = {"blocked": "messages", "exempt": False, "byok": False}
+
+        async def pot(_db, _owner):
+            return spent
+
+        async def quiet(*_a, **_k):
+            return None
+        monkeypatch.setattr(usage_quota, "visitor_pot", pot)
+        monkeypatch.setattr(usage_quota, "_tell_pot_once", quiet)
+        assert await usage_quota.agent_block(db, owner["id"], f"process:mine:{REF}") is None
+        assert await usage_quota.agent_block(db, owner["id"], f"process:team:{REF}") == "agent"
+        # Only while the deck lets people use their own keys at all.
+        await db.set_system_setting(byok.ALLOWED_SETTING, "0")
+        assert await usage_quota.agent_block(db, owner["id"], f"process:mine:{REF}") == "agent"
+        await db.set_system_setting(byok.ALLOWED_SETTING, "1")
+        # A guest's code limits are the owner's choice: they hold on any key.
+        guest = await db.create_user(f"guest-{uuid.uuid4().hex[:8]}@example.com", "x", role="user", metadata={
+            "plan": "free", "public": {"ref": f"process:mine:{REF}", "owner": owner["id"], "code": "c1"}})
+        await db.add_daily_usage(guest["id"], usage_quota.today(), messages=10_000)
+        allowed, st = await usage_quota.admit_message(guest["id"], "hi", agent_owner=owner["id"],
+                                                      agent_ref=f"process:mine:{REF}")
+        assert not allowed and st["blocked"]
+
+    async def test_its_training_is_not_held_to_the_owners_allowance(self, db, monkeypatch):
+        from captain_claw.flight_deck import agent_idle, agent_preset
+        user = await _user(db)
+        _agent("mine", user["id"], env=OWN_ENV, key_source=byok.OWN)
+        _agent("team", user["id"], env=TEAM_ENV)
+        up = {"mine": True}
+
+        async def blocked(_owner):
+            return {"blocked": True}
+        monkeypatch.setattr(usage_quota, "training_blocked", blocked)
+        monkeypatch.setattr(agent_idle, "is_available", lambda slug: up.get(slug, True))
+        uid = user["id"]
+        assert not await agent_preset._training_spent(uid, "mine")
+        assert await agent_preset._training_spent(uid, "team")
+        assert await agent_preset._training_spent(uid)
+        # Not when it's off: then the owner's model would do the work.
+        up["mine"] = False
+        assert await agent_preset._training_spent(uid, "mine")
+        # The model doing it says so once one is chosen.
+        assert not await agent_preset._training_spent(uid, reader={"agent": "mine", "byok": True})
+        assert await agent_preset._training_spent(uid, reader={"agent": "", "byok": True})
+        assert await agent_preset._training_spent(uid, reader={"agent": "team", "byok": False})
+        assert await agent_preset._training_spent(uid, reader={})
+        # An agent on its own key falls back to the owner's model only while there's allowance left.
+        assert not await agent_preset._may_fall_back({"agent": "mine", "byok": True}, uid)
+        assert await agent_preset._may_fall_back({"agent": "team", "byok": False}, uid)
+
+        async def fine(_owner):
+            return None
+        monkeypatch.setattr(usage_quota, "training_blocked", fine)
+        assert await agent_preset._may_fall_back({"agent": "mine", "byok": True}, uid)
+        # Only while the deck lets people use their own keys at all.
+        monkeypatch.setattr(usage_quota, "training_blocked", blocked)
+        await db.set_system_setting(byok.ALLOWED_SETTING, "0")
+        up["mine"] = True
+        assert await agent_preset._training_spent(uid, "mine")
+        assert await agent_preset._training_spent(uid, reader={"agent": "mine", "byok": True})

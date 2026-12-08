@@ -160,7 +160,7 @@ async def deck(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(ap, "_resolve_tier", fake_tier)
 
-    async def not_spent(_uid):
+    async def not_spent(_uid, *_a, **_k):
         return False
 
     monkeypatch.setattr(ap, "_quota_spent", not_spent)
@@ -613,7 +613,7 @@ async def test_running_out_of_training_allowance_keeps_what_was_read(deck, monke
     calls = _model(monkeypatch, json.dumps({"rules": [{"text": "From part one."}]}))
     checks = {"n": 0}
 
-    async def spent_after_first(_uid):
+    async def spent_after_first(_uid, *_a, **_k):
         checks["n"] += 1
         return checks["n"] > 1        # the check before reading is fine, the one before part 2 isn't
 
@@ -841,7 +841,7 @@ async def test_prepare_without_a_model_or_allowance(deck, monkeypatch):
     monkeypatch.setattr(ap, "_resolve_tier", no_tier)
     assert (await _start(BOB, [])).status_code == 409
 
-    async def spent(_uid):
+    async def spent(_uid, *_a, **_k):
         return True
 
     monkeypatch.setattr(ap, "_training_spent", spent)

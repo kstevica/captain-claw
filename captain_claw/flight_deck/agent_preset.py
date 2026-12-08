@@ -1024,6 +1024,8 @@ def agent_reader(slug: str, entry: dict) -> dict | None:
     """The agent's own model as the reader: what it runs on (its config,
     else its registry entry), its context window, and whether that is on
     its owner's own keys. None when its model isn't known."""
+    from captain_claw.flight_deck.byok import on_own_keys
+
     cfg = _agent_config(slug)
     model_cfg = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
     ctx_cfg = cfg.get("context") if isinstance(cfg.get("context"), dict) else {}
@@ -1039,7 +1041,7 @@ def agent_reader(slug: str, entry: dict) -> dict | None:
         ctx = min(ctx or 32768, 32768)  # where the agent's local Ollama window is clamped
     return {"agent": slug, "name": str(entry.get("name") or slug), "provider": provider, "model": model,
             "base_url": str(model_cfg.get("base_url") or ""), "input_ctx": ctx,
-            "byok": entry.get("key_source") == "byok"}
+            "byok": on_own_keys(entry)}
 
 
 def pace_tpm(reader: dict) -> int:
@@ -1144,15 +1146,49 @@ async def _count(owner_id: str, tokens: int, byok: bool) -> None:
         log.debug("agent preset: token report failed", exc_info=True)
 
 
-async def _training_spent(owner_id: str) -> bool:
+async def _training_spent(owner_id: str, slug: str = "", reader: dict | None = None) -> bool:
     """Is the owner's training allowance spent for today (usage_quota)?
     Teaching an agent — reading its documents, its exams and practice,
-    drafting lessons — spends from it, not from their day's tokens."""
+    drafting lessons — spends from it, not from their day's tokens.
+
+    Work done on the agent's own model with a key its owner gave it costs
+    the deck nothing, so the allowance doesn't hold it (while the deck allows
+    own keys): *reader*, the model doing it, says so; or, before one is
+    chosen, agent *slug* on its own key and up, so `choose_reader` picks it."""
     if not (owner_id and _auth_enabled()):
         return False
     from captain_claw.flight_deck import usage_quota
 
+    if await _on_own_model_and_key(slug, reader):
+        return False
     return await usage_quota.training_blocked(owner_id) is not None
+
+
+async def _on_own_model_and_key(slug: str, reader: dict | None) -> bool:
+    if reader is not None:
+        own = bool(reader.get("agent") and reader.get("byok"))
+    elif slug:
+        from captain_claw.flight_deck import server as srv
+        from captain_claw.flight_deck.byok import on_own_keys
+
+        own = on_own_keys(srv._load_process_registry().get(slug)) and agent_idle.is_available(slug)
+    else:
+        return False
+    if not own:
+        return False
+    from captain_claw.flight_deck import byok
+    from captain_claw.flight_deck.auth import get_db
+
+    try:
+        return await byok.allowed(get_db())
+    except Exception:
+        return False
+
+
+async def _may_fall_back(reader: dict, owner_id: str) -> bool:
+    """May work on the agent's own key go on with the owner's model — the
+    deck's? Not once that would spend a training allowance that's used up."""
+    return not reader.get("byok") or not await _training_spent(owner_id)
 
 
 def read_effort() -> str | None:
@@ -1234,7 +1270,8 @@ async def _call(reader: dict, system: str, prompt: str, owner_id: str, job: Read
         except asyncio.CancelledError:
             raise
         except _AgentGoneError as exc:
-            if not _fall_back(reader, job, "{name} stopped answering, so {model} read the rest."):
+            if not (await _may_fall_back(reader, owner_id)
+                    and _fall_back(reader, job, "{name} stopped answering, so {model} read the rest.")):
                 raise _UnreadableError(f"{reader.get('name') or 'The agent'} stopped answering ({exc}).") from exc
         except Exception as exc:
             if not is_busy(exc):
@@ -1596,8 +1633,9 @@ async def run_read(job: ReadJob, reader: dict | None, arch: dict | None, instruc
     count."""
     try:
         if reader and reader.get("agent") and not await _agent_up(reader, job):
-            if not _fall_back(reader, job, "{name} didn't answer, so {model} read your material "
-                                           "instead of its own model."):
+            if not (await _may_fall_back(reader, owner_id)
+                    and _fall_back(reader, job, "{name} didn't answer, so {model} read your material "
+                                                "instead of its own model.")):
                 raise _UnreadableError(f"{reader['name']} isn't answering, and no other model is set up "
                                        "to read with. Switch it on and try again.")
         step_tok = step_tokens(reader) if reader else _STEP_MAX
@@ -1637,7 +1675,7 @@ async def run_read(job: ReadJob, reader: dict | None, arch: dict | None, instruc
                     parts.append(done[n])
                     read.add(n)
                 continue
-            if n > 1 and await _training_spent(owner_id):
+            if n > 1 and await _training_spent(owner_id, reader=reader or {}):
                 warnings.append(f"Today's training allowance ran out after part {n - 1} of {len(steps)}, so the "
                                 "rest wasn't read. The documents are still kept whole for the agent.")
                 stopped = True
@@ -1893,7 +1931,7 @@ async def prepare(body: PrepareBody, user: dict = Depends(get_managed_user)) -> 
 
     who = None
     if instructions or any(d["read"] for d in docs):
-        if await _training_spent(owner_id):
+        if await _training_spent(owner_id, body.agent):
             raise HTTPException(429, "Today's training allowance is used up, so the documents can't be read now. "
                                      "Keep them as knowledge only, or try again tomorrow.")
         who, why = await choose_reader(owner_id, body.agent)

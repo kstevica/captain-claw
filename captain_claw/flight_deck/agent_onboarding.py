@@ -480,7 +480,7 @@ async def draft_lesson(slug: str, body: DraftBody, user: dict = Depends(get_mana
     if not said:
         raise HTTPException(400, "Say what it should learn.")
     plain = {"kind": "rule", "text": said[:_TEXT_MAX], "always": False, "drafted": False}
-    if await ap._training_spent(owner_id):
+    if await ap._training_spent(owner_id, slug):
         return plain
     reader, _ = await ap.choose_reader(owner_id, slug)
     if not reader:

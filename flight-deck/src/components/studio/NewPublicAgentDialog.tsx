@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowLeft, ArrowRight, Check, ExternalLink, FileText, Globe, ImagePlus, KeyRound, Link2, Loader2, QrCode, Search, Sparkles,
-  Star, Upload, X,
+  ArrowLeft, ArrowRight, Check, ExternalLink, FileText, Globe, ImagePlus, KeyRound, Link2, Loader2, PenLine, QrCode, Search,
+  Sparkles, Star, Upload, X,
 } from 'lucide-react'
 import { Button, Dialog, Field, Notice, inputCls } from '../console/parts'
 import { archetypeLook, rememberTeamLooks } from '../layout/archetypeLook'
@@ -12,13 +12,15 @@ import { CopyButton } from '../publicAgents/bits'
 import { QrDialog } from '../publicAgents/QrCode'
 import { slugProblem } from '../publicAgents/address'
 import { listArchetypes } from '../../services/archetypes'
-import { spawnArchetypeProcess } from '../../services/docker'
+import { setAgentModel, spawnArchetypeProcess } from '../../services/docker'
+import { getByok } from '../../services/byok'
 import { rememberAvatarImage, squareDataUrl, uploadAvatarImage } from '../../services/agentAvatars'
 import { needsTerms, pageUrl, setPublicAgent } from '../../services/publicAgents'
-import { getStudio, noteStudioStep, type Studio } from '../../services/studio'
+import { draftStudioAgent, getStudio, noteStudioStep, type Studio } from '../../services/studio'
 import { CreatorTermsDialog } from './CreatorTermsDialog'
-import type { Archetype } from '../../services/tierConfig'
+import { LLM_PROVIDERS, type Archetype } from '../../services/tierConfig'
 import { useAgentAvatarStore, type AgentAvatar } from '../../stores/agentAvatarStore'
+import { useNotificationStore } from '../../stores/notificationStore'
 import { useProcessStore } from '../../stores/processStore'
 
 // ── Studio: New public agent (creators mode, plan §5.4) ──────────────
@@ -35,8 +37,16 @@ import { useProcessStore } from '../../stores/processStore'
 // link, its QR code and "Open your page". A page that can't go public (the
 // plan's pages are all in use) leaves the agent made and private; a publish
 // that fails is tried again without making a second agent.
+//
+// Describe it, beside the templates: the creator says what it is for and adds
+// their documents; the deck drafts the name, welcome, starter prompts, model
+// and closest template (studio_draft.py, on the training allowance) and the
+// steps open filled in. Their words go to its Way of working with the
+// documents. On the Model step it may instead get a model and API key of its
+// own (any provider and endpoint, as the kiosk's Settings): set on it once it
+// is made, through the same route, and it restarts to read them.
 
-type Step = 'template' | 'page' | 'model' | 'documents' | 'publish' | 'done'
+type Step = 'template' | 'describe' | 'page' | 'model' | 'documents' | 'publish' | 'done'
 
 const STEPS: { id: Exclude<Step, 'done'>; label: string }[] = [
   { id: 'template', label: 'Template' },
@@ -47,6 +57,10 @@ const STEPS: { id: Exclude<Step, 'done'>; label: string }[] = [
 ]
 
 const MAX_STARTERS = 4
+const MAX_DESCRIPTION = 8000
+// The kiosk's providers that take an API key (not the sign-in or in-browser ones).
+const KEY_PROVIDERS = LLM_PROVIDERS.filter((p) => !['antigravity-cli', 'litert', 'browser'].includes(p.value))
+const NO_KEY_PROVIDERS = new Set(['ollama'])
 // Way of working's: up to this many documents, of up to this size each.
 const MAX_DOCS = 12
 const MAX_DOC_BYTES = 25 * 1024 * 1024
@@ -75,6 +89,8 @@ export interface NewAgentResult {
   ref: string; slug: string; name: string; public: boolean
   /** Documents for it to read: Studio opens its Way of working on them. */
   files: File[]
+  /** What its creator said it is for (Describe it): read with them. */
+  instructions?: string
 }
 
 export function NewPublicAgentDialog({ studio, onClose, onDone }: {
@@ -99,6 +115,16 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
   const fileRef = useRef<HTMLInputElement>(null)
 
   const [tier, setTier] = useState('')
+  // A model and key of its own instead of the creator's tiers (optional).
+  const [ownModel, setOwnModel] = useState(false)
+  const [own, setOwn] = useState({ provider: 'anthropic', model: '', apiKey: '', baseUrl: '' })
+  // Does the deck let an agent on its own key off the creator's allowances (byok.allowed)?
+  const [ownKeysFree, setOwnKeysFree] = useState(false)
+
+  // Describe it: what the creator says it is for, and whether the steps were drafted from it.
+  const [describe, setDescribe] = useState('')
+  const [drafting, setDrafting] = useState(false)
+  const [drafted, setDrafted] = useState(false)
 
   // What it works from, read once it is made (optional).
   const [files, setFiles] = useState<File[]>([])
@@ -119,6 +145,12 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
 
   // The creators' funnel (C8): they started a new public agent.
   useEffect(() => { noteStudioStep('started_agent') }, [])
+
+  useEffect(() => {
+    let live = true
+    getByok().then((b) => { if (live) setOwnKeysFree(!!b.allowed) }).catch(() => undefined)
+    return () => { live = false }
+  }, [])
 
   useEffect(() => {
     let live = true
@@ -149,15 +181,44 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
   const mayPublish = pub.may && !pub.suspended && !atCap
   const tiers = studio.tiers
 
+  const tierFor = (wanted: string, a: Archetype) => {
+    const ids = tiers.map((t) => t.id)
+    return ids.includes(wanted) ? wanted : ids.includes(a.tier) ? a.tier : ids.includes('balanced') ? 'balanced' : ids[0] || ''
+  }
+
   const choose = (a: Archetype) => {
     setPick(a)
-    const n = uniqueName(a.role || a.id, taken)
-    setName(n)
-    setWelcome(null)
-    setStarters(['What can you help me with?', '', '', ''])
-    const ids = tiers.map((t) => t.id)
-    setTier(ids.includes(a.tier) ? a.tier : ids.includes('balanced') ? 'balanced' : ids[0] || '')
+    // Another template for a drafted agent keeps what was drafted.
+    if (!drafted) {
+      setName(uniqueName(a.role || a.id, taken))
+      setWelcome(null)
+      setStarters(['What can you help me with?', '', '', ''])
+      setTier(tierFor('', a))
+    }
     setStep('page')
+  }
+
+  // Describe it: one model call drafts the steps, which open filled in.
+  const runDraft = async () => {
+    if (drafting || !describe.trim() || !archetypes?.length) return
+    setDrafting(true)
+    setErr('')
+    try {
+      const d = await draftStudioAgent(describe.trim(), files)
+      const a = archetypes.find((x) => x.id === d.template) || top[0] || archetypes[0]
+      setPick(a)
+      setName(uniqueName(d.name || a.role || a.id, taken))
+      setWelcome(d.welcome || null)
+      const drafts = d.starters.map((x) => x.trim()).filter(Boolean).slice(0, MAX_STARTERS)
+      setStarters([...(drafts.length ? drafts : ['What can you help me with?']), '', '', ''].slice(0, MAX_STARTERS))
+      setTier(tierFor(d.tier, a))
+      setDrafted(true)
+      setStep('page')
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setDrafting(false)
+    }
   }
 
   const upload = async (file: File | undefined) => {
@@ -194,8 +255,14 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
     if (docsRef.current) docsRef.current.value = ''
   }
   const training = studio.usage.training
+  const trainingSpent = !!training?.blocked
+  const ownProvider = own.provider.trim()
+  const ownOk = !ownModel || (!!ownProvider && !!own.model.trim() && (NO_KEY_PROVIDERS.has(ownProvider) || !!own.apiKey.trim()))
 
   const welcome = welcomeText ?? `Hi! I'm ${name.trim() || 'here'}. How can I help you today?`
+  // Describe it's words: read into its way of working with its documents.
+  const instructions = drafted ? describe.trim() : ''
+  const toRead = files.length > 0 || !!instructions
   const slugErr = slug ? slugProblem(slug) : ''
   const pageOk = !!name.trim() && welcome.length <= 2000
 
@@ -239,9 +306,10 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
         if (!ref) throw new Error('The agent was made, but the deck hasn’t listed it yet. Close this and find it in your list.')
         agent = { slug: madeSlug, ref, name: finalName }
         setMade(agent)
+        if (ownModel && ownOk) await giveOwnModel(madeSlug, finalName)
       }
       if (!publish) {
-        onDone({ ref: agent.ref, slug: agent.slug, name: agent.name, public: false, files })
+        onDone({ ref: agent.ref, slug: agent.slug, name: agent.name, public: false, files, instructions })
         return
       }
       setBusy('Publishing its page…')
@@ -262,28 +330,64 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
     }
   }
 
+  // Its own model and key, through the kiosk Settings' route (which marks it as on its own key);
+  // read at start-up, so it restarts. Not setting it leaves the agent made, on the tier.
+  const giveOwnModel = async (madeSlug: string, madeName: string) => {
+    setBusy('Giving it its own model…')
+    const provider = ownProvider
+    const model = own.model.trim()
+    try {
+      await setAgentModel('process', madeSlug, {
+        provider, model, base_url: own.baseUrl.trim(), ...(own.apiKey.trim() ? { api_key: own.apiKey.trim() } : {}),
+      })
+      const procs = useProcessStore.getState()
+      procs.setModelOverride(madeSlug, provider, model)
+      await procs.restartProcess(madeSlug)
+      setOwn((o) => ({ ...o, apiKey: '' }))
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e)
+      const tierLabel = tiers.find((t) => t.id === tier)?.label
+      useNotificationStore.getState().add('error', 'Its own model wasn’t set',
+        `${madeName} is made${tierLabel ? ` on ${tierLabel}` : ''}: ${why}. Set it from its ⋯ → Model & key.`)
+    }
+  }
+
   const close = () => {
     if (busy) return
     // An agent made here is in the list either way: Studio picks it.
-    if (result) onDone({ ref: result.ref, slug: result.slug, name: made?.name || name, public: true, files })
-    else if (made) onDone({ ref: made.ref, slug: made.slug, name: made.name, public: false, files })
+    if (result) onDone({ ref: result.ref, slug: result.slug, name: made?.name || name, public: true, files, instructions })
+    else if (made) onDone({ ref: made.ref, slug: made.slug, name: made.name, public: false, files, instructions })
     else onClose()
   }
 
-  const at = STEPS.findIndex((s) => s.id === step)
-  const back = () => setStep(STEPS[Math.max(0, at - 1)].id)
+  // Describe it is the Template step's other way in.
+  const at = STEPS.findIndex((s) => s.id === (step === 'describe' ? 'template' : step))
+  const back = () => {
+    setErr('')
+    if (step === 'describe') setStep('template')
+    else if (step === 'page' && drafted) setStep('describe')
+    else setStep(STEPS[Math.max(0, at - 1)].id)
+  }
 
   // The template step needs none: a card picks and moves on.
   const footer = step === 'template' ? undefined : step === 'done' ? (
-    <Button variant="primary" onClick={close} icon={files.length ? FileText : undefined}>
-      {files.length ? 'Next: its documents' : 'Done'}
+    <Button variant="primary" onClick={close} icon={toRead ? FileText : undefined}>
+      {files.length ? 'Next: its documents' : instructions ? 'Next: its way of working' : 'Done'}
     </Button>
   ) : (
     <>
-      {at > 0 && !made && <Button variant="ghost" icon={ArrowLeft} onClick={back} disabled={!!busy}>Back</Button>}
+      {(at > 0 || step === 'describe') && !made && (
+        <Button variant="ghost" icon={ArrowLeft} onClick={back} disabled={!!busy || drafting}>Back</Button>
+      )}
       <span className="flex-1" />
+      {step === 'describe' && (
+        <Button variant="primary" icon={Sparkles} busy={drafting} onClick={() => void runDraft()} data-testid="draft-it"
+          disabled={!describe.trim() || !archetypes?.length || trainingSpent}>
+          Draft it
+        </Button>
+      )}
       {step === 'page' && <Button variant="primary" onClick={() => setStep('model')} disabled={!pageOk}>Next<ArrowRight className="h-4 w-4" /></Button>}
-      {step === 'model' && <Button variant="primary" onClick={() => setStep('documents')}>Next<ArrowRight className="h-4 w-4" /></Button>}
+      {step === 'model' && <Button variant="primary" onClick={() => setStep('documents')} disabled={!ownOk}>Next<ArrowRight className="h-4 w-4" /></Button>}
       {step === 'documents' && (
         <Button variant={files.length ? 'primary' : 'ghost'} onClick={() => setStep('publish')} data-testid="documents-next">
           {files.length ? 'Next' : 'Skip for now'}<ArrowRight className="h-4 w-4" />
@@ -304,10 +408,44 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
     </>
   )
 
+  // What it works from: the Documents step's, and Describe it's.
+  const docsPicker = (
+    <>
+      <div
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => { e.preventDefault(); addDocs(e.dataTransfer.files) }}
+        className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-zinc-700 px-4 py-6 text-center">
+        <Upload className="h-5 w-5 text-zinc-500" />
+        <p className="text-sm text-zinc-300">Drop them here, or</p>
+        <Button icon={FileText} onClick={() => docsRef.current?.click()} disabled={files.length >= MAX_DOCS}>Choose documents</Button>
+        <p className="text-[11px] text-zinc-500">PDF, Word, Excel, PowerPoint, text, Markdown, CSV, HTML · up to 25 MB each · up to {MAX_DOCS}</p>
+        <input ref={docsRef} type="file" multiple accept={SETUP_ACCEPT} className="hidden" aria-label="Choose documents"
+          onChange={(e) => addDocs(e.target.files)} />
+      </div>
+      {filesNote && <Notice tone="amber">{filesNote}</Notice>}
+      {files.length > 0 && (
+        <ul className="space-y-1" aria-label="Documents to read">
+          {files.map((f) => (
+            <li key={`${f.name}:${f.size}`} className="flex items-center gap-2.5 rounded-lg border border-zinc-800 px-3 py-2">
+              <FileText className="h-4 w-4 shrink-0 text-zinc-500" />
+              <span className="min-w-0 flex-1 truncate text-sm text-zinc-200">{f.name}</span>
+              <span className="shrink-0 text-[11px] tabular-nums text-zinc-500">{fmtBytes(f.size)}</span>
+              <button type="button" aria-label={`Leave out ${f.name}`} title="Leave it out"
+                onClick={() => setFiles((prev) => prev.filter((x) => x !== f))}
+                className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  )
+
   return (
     <>
       <Dialog title={step === 'done' ? 'Your page is live' : 'New public agent'} icon={step === 'done' ? Check : Sparkles}
-        onClose={close} footer={footer} wide keepOpen={!!busy} closable={!busy}>
+        onClose={close} footer={footer} wide keepOpen={!!busy || drafting} closable={!busy && !drafting}>
         {step !== 'done' && (
           <ol aria-label="Steps" className="mb-5 flex items-center gap-2 text-xs">
             {STEPS.map((s, i) => (
@@ -325,8 +463,23 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
 
         {step === 'template' && (
           <div className="space-y-5">
-            <p className="text-sm text-zinc-400">Start from a template: it brings the tools and the way of working. You give it a name, a welcome, a model and the documents it works from next.</p>
+            <p className="text-sm text-zinc-400">Describe it, or start from a template: a template brings the tools and the way of working. You give it a name, a welcome, a model and the documents it works from next.</p>
             {loadErr && <Notice tone="red">{loadErr}</Notice>}
+            {archetypes && !query && (
+              <button type="button" onClick={() => { setErr(''); setStep('describe') }} data-testid="describe-it"
+                className="group flex w-full items-start gap-3 rounded-2xl border border-violet-500/25 bg-gradient-to-br from-violet-500/[0.10] via-transparent to-sky-500/[0.05] p-4 text-left transition-colors hover:border-violet-500/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-violet-500/15 text-violet-600 ring-1 ring-violet-500/30 dark:text-violet-300">
+                  <PenLine className="h-4 w-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold text-zinc-100">Describe it</span>
+                  <span className="mt-0.5 block text-xs leading-relaxed text-zinc-500">
+                    Say what it’s for and add your documents. Its name, welcome, starter prompts, model and template are drafted for you to check.
+                  </span>
+                </span>
+                <ArrowRight className="mt-2 h-4 w-4 shrink-0 text-violet-600 transition-transform group-hover:translate-x-0.5 dark:text-violet-400" />
+              </button>
+            )}
             {!archetypes && !loadErr && <div className="flex justify-center py-10"><Loader2 className="h-5 w-5 animate-spin text-zinc-500" /></div>}
             {archetypes && !query && (
               <section>
@@ -352,8 +505,46 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
           </div>
         )}
 
+        {step === 'describe' && (
+          <div className="space-y-4" data-testid="describe-step">
+            <p className="text-sm text-zinc-400">
+              In your own words: who will talk to it, what it should help them with, and what it must never do. Its name, welcome,
+              starter prompts and model are drafted from what you say and the documents you add; once it’s made, it reads both into
+              its way of working, and you check what it took before it’s taught.
+            </p>
+            <Field label="What it’s for">
+              <textarea value={describe} onChange={(e) => setDescribe(e.target.value)} rows={6} maxLength={MAX_DESCRIPTION} autoFocus
+                aria-label="What it’s for" disabled={drafting}
+                placeholder="Answers our customers’ questions about orders, delivery and returns, in English and German. Friendly and short. Never promises a delivery date; anything about a refund comes to us."
+                className={`${inputCls} resize-y`} />
+            </Field>
+            {docsPicker}
+            {trainingSpent ? (
+              <Notice tone="amber">Your training allowance is used up for today, so it can’t be drafted now. Pick a template instead, or come back tomorrow.</Notice>
+            ) : training && !training.exempt && !training.byok && training.tokens.limit > 0 ? (
+              <p className="text-xs leading-relaxed text-zinc-500" data-testid="draft-training-note">
+                Drafting it, and reading your words and documents once it’s made, spend from your training allowance:{' '}
+                {fmtTokens(Math.max(0, training.tokens.limit - training.tokens.used))} tokens left today.
+              </p>
+            ) : null}
+            {drafting && <p role="status" className="flex items-center gap-2 text-sm text-zinc-400"><Loader2 className="h-4 w-4 animate-spin" />Drafting it…</p>}
+            {err && <Notice tone="red">{err}</Notice>}
+          </div>
+        )}
+
         {step === 'page' && pick && (
           <div className="space-y-5">
+            {drafted && (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-violet-500/25 bg-violet-500/[0.06] px-3 py-2 text-xs text-zinc-400" data-testid="drafted-note">
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
+                <span className="min-w-0 flex-1">
+                  Drafted from what you said, on the <span className="font-medium text-zinc-200">{pick.role || pick.id}</span> template. Change anything.
+                </span>
+                <button type="button" onClick={() => setStep('template')} className="shrink-0 font-medium text-violet-700 hover:underline dark:text-violet-300">
+                  Another template
+                </button>
+              </div>
+            )}
             <Field label="Name" hint="Its name on your list and the title of its page.">
               <input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} className={inputCls} autoFocus />
             </Field>
@@ -430,6 +621,48 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
                 })}
               </div>
             )}
+            <div className={`rounded-xl border transition-colors ${ownModel ? 'border-violet-500/60' : 'border-zinc-800'}`}>
+              <button type="button" role="switch" aria-checked={ownModel} onClick={() => setOwnModel((v) => !v)} data-testid="own-model"
+                className="flex w-full items-start gap-3 rounded-xl px-4 py-3 text-left hover:bg-zinc-900">
+                <KeyRound className={`mt-0.5 h-4 w-4 shrink-0 ${ownModel ? 'text-violet-600 dark:text-violet-400' : 'text-zinc-500'}`} />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-medium text-zinc-100">Its own model and key</span>
+                  <span className="mt-0.5 block text-xs leading-relaxed text-zinc-500">
+                    Instead of one of the above: any provider and endpoint, on an API key of yours — the provider bills you for it.
+                    {ownKeysFree && ' Its visitors, chats and training then don’t count against your plan’s allowances.'}
+                  </span>
+                </span>
+                <span aria-hidden="true" className={`mt-0.5 flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors ${ownModel ? 'justify-end bg-violet-600' : 'justify-start bg-zinc-700'}`}>
+                  <span className="h-4 w-4 rounded-full bg-white shadow" />
+                </span>
+              </button>
+              {ownModel && (
+                <div className="grid gap-3 border-t border-zinc-800 px-4 py-3 sm:grid-cols-2" data-testid="own-model-fields">
+                  <Field label="Provider">
+                    <select value={own.provider} onChange={(e) => setOwn((o) => ({ ...o, provider: e.target.value }))} aria-label="Provider"
+                      className={inputCls}>
+                      {KEY_PROVIDERS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="Model" hint="Its name, as the provider writes it.">
+                    <input value={own.model} onChange={(e) => setOwn((o) => ({ ...o, model: e.target.value }))} aria-label="Model name"
+                      maxLength={200} spellCheck={false} className={`${inputCls} font-mono`} />
+                  </Field>
+                  <Field label="API key" hint={NO_KEY_PROVIDERS.has(ownProvider) ? 'If its server asks for one.' : 'Kept sealed on the deck; never shown again.'}>
+                    <input type="password" value={own.apiKey} onChange={(e) => setOwn((o) => ({ ...o, apiKey: e.target.value }))} aria-label="API key"
+                      autoComplete="off" spellCheck={false} className={`${inputCls} font-mono`} />
+                  </Field>
+                  <Field label="Endpoint" hint="Optional: leave it empty for the provider’s own.">
+                    <input value={own.baseUrl} onChange={(e) => setOwn((o) => ({ ...o, baseUrl: e.target.value }))} aria-label="Endpoint"
+                      placeholder={ownProvider === 'ollama' ? 'http://127.0.0.1:11434' : 'https://…'} maxLength={500} spellCheck={false}
+                      className={`${inputCls} font-mono`} />
+                  </Field>
+                  <p className="text-[11px] leading-relaxed text-zinc-500 sm:col-span-2">
+                    It’s made on the model above, then switched to this one and restarted. Change it later from its ⋯ → Model &amp; key.
+                  </p>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -440,34 +673,7 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
               facts to keep, and you check what it took before it’s taught. It keeps them whole, to search when visitors ask.
               Optional: you can give it documents later, from its Training.
             </p>
-            <div
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => { e.preventDefault(); addDocs(e.dataTransfer.files) }}
-              className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-zinc-700 px-4 py-6 text-center">
-              <Upload className="h-5 w-5 text-zinc-500" />
-              <p className="text-sm text-zinc-300">Drop them here, or</p>
-              <Button icon={FileText} onClick={() => docsRef.current?.click()} disabled={files.length >= MAX_DOCS}>Choose documents</Button>
-              <p className="text-[11px] text-zinc-500">PDF, Word, Excel, PowerPoint, text, Markdown, CSV, HTML · up to 25 MB each · up to {MAX_DOCS}</p>
-              <input ref={docsRef} type="file" multiple accept={SETUP_ACCEPT} className="hidden" aria-label="Choose documents"
-                onChange={(e) => addDocs(e.target.files)} />
-            </div>
-            {filesNote && <Notice tone="amber">{filesNote}</Notice>}
-            {files.length > 0 && (
-              <ul className="space-y-1" aria-label="Documents to read">
-                {files.map((f) => (
-                  <li key={`${f.name}:${f.size}`} className="flex items-center gap-2.5 rounded-lg border border-zinc-800 px-3 py-2">
-                    <FileText className="h-4 w-4 shrink-0 text-zinc-500" />
-                    <span className="min-w-0 flex-1 truncate text-sm text-zinc-200">{f.name}</span>
-                    <span className="shrink-0 text-[11px] tabular-nums text-zinc-500">{fmtBytes(f.size)}</span>
-                    <button type="button" aria-label={`Leave out ${f.name}`} title="Leave it out"
-                      onClick={() => setFiles((prev) => prev.filter((x) => x !== f))}
-                      className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
+            {docsPicker}
             {training && !training.exempt && !training.byok && training.tokens.limit > 0 && (
               <p className="text-xs leading-relaxed text-zinc-500" data-testid="training-note">
                 Reading them spends from your training allowance, not your own: {training.blocked
@@ -487,7 +693,7 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
               <div className="min-w-0">
                 <div className="truncate text-sm font-semibold text-zinc-100">{made?.name || name.trim()}</div>
                 <div className="truncate text-xs text-zinc-500">
-                  {pick.role || pick.id}{tier ? ` · ${tiers.find((t) => t.id === tier)?.label || tier}` : ''}
+                  {pick.role || pick.id}{ownModel && ownOk ? ` · ${own.model.trim()}` : tier ? ` · ${tiers.find((t) => t.id === tier)?.label || tier}` : ''}
                   {files.length ? ` · ${files.length} ${files.length === 1 ? 'document' : 'documents'} to read` : ''}
                 </div>
               </div>
@@ -556,9 +762,10 @@ export function NewPublicAgentDialog({ studio, onClose, onDone }: {
               <p className="mt-1 text-sm text-zinc-500">
                 {open === 'link' ? 'Share the link: anyone who opens it can start chatting.' : 'Make codes for your visitors in its Visitors section, then share the link.'}
               </p>
-              {files.length > 0 && (
+              {toRead && (
                 <p className="mt-2 text-sm text-zinc-400" data-testid="documents-next-note">
-                  Next, it reads your {files.length === 1 ? 'document' : `${files.length} documents`}: you check what it took before it’s taught.
+                  Next, it reads {files.length ? `your ${files.length === 1 ? 'document' : `${files.length} documents`}${instructions ? ' and what you said' : ''}` : 'what you said it’s for'}:
+                  you check what it took before it’s taught.
                 </p>
               )}
             </div>

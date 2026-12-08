@@ -162,7 +162,7 @@ def test_a_chat_frame_reaches_the_agent_when_the_chat_closes_right_after(deck, m
     live = _free_port()
     deck["helper"] = {"name": "helper", "web_port": live, "web_auth": "secret"}
 
-    async def screen(_user, _text):
+    async def screen(_user, _text, _agent=""):
         await asyncio.sleep(0.3)  # the chat's socket is gone by the time the reply is written
         return True, {"type": "fd_quota", "quota": {}}
     monkeypatch.setattr(srv.usage_quota, "screen_chat_frame", screen)

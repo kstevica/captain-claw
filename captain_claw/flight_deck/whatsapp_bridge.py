@@ -1585,7 +1585,7 @@ async def _human_turn(
     """Send a turn the user's own words (or files) started, carrying every
     pending file. True once it reached the agent's socket."""
     # It counts against the agent owner's plan allowance for today.
-    allowed, quota = await usage_quota.admit_message(usage_quota.owner_of_port(target[1]), text)
+    allowed, quota = await usage_quota.admit_message(usage_quota.owner_of_port(target[1]), text, agent_port=target[1])
     if not allowed:
         await _send_whatsapp_text(waid, usage_quota.limit_text(quota))
         return False

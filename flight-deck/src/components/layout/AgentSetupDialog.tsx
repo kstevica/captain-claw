@@ -122,14 +122,15 @@ const STEPS: { id: Step; label: string }[] = [
 export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
   /** The agent just created: its slug, display name and archetype role — and documents it keeps to
    *  read now (the exam's "Read this part"), staged as soon as it opens. */
-  agent: { slug: string; name: string; role?: string; readDocs?: string[]; files?: File[] }
+  agent: { slug: string; name: string; role?: string; readDocs?: string[]; files?: File[]; instructions?: string }
   /** Admin setting up an agent FOR that user (their model, their library). */
   asUser?: string
   ownerLabel?: string
   onClose: () => void
 }) {
   const [step, setStep] = useState<Step>('material')
-  const [instructions, setInstructions] = useState('')
+  // Studio's Describe it: what its creator said it is for, to read with its documents.
+  const [instructions, setInstructions] = useState(agent.instructions || '')
   const [docs, setDocs] = useState<Doc[]>([])
   const [notice, setNotice] = useState('')
   const [picking, setPicking] = useState(false)
@@ -164,7 +165,7 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
   }, [agent.slug, asUser])
   // A read started earlier goes on in the background: open on it — still reading, or ready to review.
   // Not when opened to read documents it keeps (the exam's "Read this part"): that's a new read.
-  const toRead = !!agent.readDocs?.length || !!agent.files?.length
+  const toRead = !!agent.readDocs?.length || !!agent.files?.length || !!agent.instructions
   useEffect(() => {
     let live = true
     getLatestRead(agent.slug, asUser).then((found) => {
