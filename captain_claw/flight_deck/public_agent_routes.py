@@ -99,6 +99,7 @@ from pydantic import BaseModel, Field
 from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck import agent_sharing_routes as member_routes
 from captain_claw.flight_deck import (
+    creator_funnel,
     creator_pages,
     creator_terms,
     creators,
@@ -658,6 +659,7 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
         log.info("Agent made public", agent=rec.slug)
         await audit.record(db, user, "publish", ref=rec.ref, slug=wanted, owner_id=uid,
                            changes=audit.diff({"slug": kept or None}, {"slug": wanted}))
+        await creator_funnel.mark(db, uid, "published")  # C8: admins aren't counted
         live = True
         slug = None  # set just now
     elif not live:
@@ -2966,6 +2968,7 @@ async def _creators_page(db) -> dict:
     except Exception as exc:  # noqa: BLE001 — the ledger as it stands
         log.debug("Spend ledger not read again for the Creators page", error=type(exc).__name__)
     spend = await usage_spend.spend_since(db, since)
+    costs = await usage_spend.visitor_costs(db, since, day)
     pots = await db.list_visitor_usage(day)
     visitors = await db.count_visitors_by_owner(day)
     line = public_line.LINE
@@ -3016,6 +3019,8 @@ async def _creators_page(db) -> dict:
             },
             "replies": line.owner_now(uid),
             "spend": spend.get(uid, usage_spend._blank()),
+            # Their visitors' part of it (C8): this week and today.
+            "visitors_cost": _cost_view(costs.get(uid)),
             "reports": reports.get(uid, 0),
             "last_change": _last_change(user, rows),
             # The terms they accepted (C7): the version and when, and whether
@@ -3049,6 +3054,8 @@ async def _creators_page(db) -> dict:
             "waiting": total(lambda c: c["replies"]["waiting"]),
             "usd": round(total(lambda c: c["spend"]["usd"]), 6),
             "unpriced_tokens": total(lambda c: c["spend"]["unpriced_tokens"]),
+            "visitors_usd": round(total(lambda c: c["visitors_cost"]["week"]["usd"]), 6),
+            "visitors_unpriced_tokens": total(lambda c: c["visitors_cost"]["week"]["unpriced_tokens"]),
             "reports": total(lambda c: c["reports"]),
         },
         "creators": out,
@@ -3062,6 +3069,19 @@ async def list_creators(user: dict = Depends(get_current_user)) -> dict:
     agents spent this week, trust, suspension and their last change."""
     _require_admin(user)
     return await _creators_page(get_db())
+
+
+@creators_router.get("/funnel")
+async def creators_funnel(days: int = 30, user: dict = Depends(get_current_user)) -> dict:
+    """The creators' funnel (admin; plan §5.9): of the people who became
+    creators in the last ``days`` (7, 30, 90; 0 for all), how many reached
+    each step, and the median time to their first page made public."""
+    _require_admin(user)
+    try:
+        days = creator_funnel.clean_days(days)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return await creator_funnel.view(get_db(), days)
 
 
 # ── Studio (plan §5.4) ────────────────────────────────────────────────────
@@ -3079,7 +3099,7 @@ def _studio_status(registry: dict, slug: str) -> str:
     return "asleep" if e.get("asleep") and not e.get("stopped") else "stopped"
 
 
-def _studio_page(row: dict, visitors: int, line_now: dict) -> dict:
+def _studio_page(row: dict, visitors: int, line_now: dict, cost: dict | None = None) -> dict:
     """One page as Studio's list shows it."""
     settings = pa.load_settings(row.get("settings"))
     return {
@@ -3089,7 +3109,23 @@ def _studio_page(row: dict, visitors: int, line_now: dict) -> dict:
         "held": str(row.get("held") or ""), "taken_down": _taken_down_view(row),
         "visitors_today": visitors,
         "replies": {"running": int(line_now.get("running", 0)), "waiting": int(line_now.get("waiting", 0))},
+        # What its visitors' turns cost today and in the last 7 days (C8).
+        "visitors_cost": _cost_view(cost),
     }
+
+
+def _cost_view(cost: dict | None) -> dict:
+    """``{"today", "week"}`` of a :func:`usage_spend.visitor_costs` scope."""
+    from captain_claw.flight_deck import usage_spend
+
+    cost = cost or {}
+    return {"today": cost.get("today") or usage_spend._blank(), "week": cost.get("since") or usage_spend._blank()}
+
+
+def _agent_slug(ref: str) -> str:
+    """The agent folder's slug in a page's ``process:<slug>:…`` or ``docker:<slug>`` ref."""
+    parts = str(ref or "").split(":")
+    return parts[1] if len(parts) > 1 else ""
 
 
 async def _studio_tiers(db, uid: str) -> tuple[list[dict], str]:
@@ -3119,6 +3155,8 @@ async def _studio_tiers(db, uid: str) -> tuple[list[dict], str]:
 
 
 async def _studio_view(db, user: dict, cfg: dict, rows: list[dict]) -> dict:
+    from datetime import date, timedelta
+
     from captain_claw.flight_deck import agent_family, usage_spend
     from captain_claw.flight_deck import server as srv
 
@@ -3128,6 +3166,12 @@ async def _studio_view(db, user: dict, cfg: dict, rows: list[dict]) -> dict:
     await line.load(db)
     snap = line.snapshot()["agents"]
     visitors = await db.count_visitors_by_agent(uid, day)
+    try:
+        await usage_spend._catch_up()
+    except Exception as exc:  # noqa: BLE001 — the ledger as it stands
+        log.debug("Spend ledger not read again for Studio", error=type(exc).__name__)
+    week = (date.fromisoformat(day) - timedelta(days=SPEND_DAYS - 1)).isoformat()
+    costs = (await usage_spend.visitor_costs(db, week, day, uid)).get(uid, {"agents": {}})
     by_ref = {str(r["agent_ref"]): r for r in rows if str(r.get("owner_id")) == uid}
     registry = srv._load_process_registry()
     agents: list[dict] = []
@@ -3139,20 +3183,18 @@ async def _studio_view(db, user: dict, cfg: dict, rows: list[dict]) -> dict:
         agents.append({
             "ref": ref, "slug": slug, "name": str(entry.get("name") or slug), "runtime": "process",
             "status": _studio_status(registry, slug), "avatar_key": f"proc-{slug}",
-            "public": _studio_page(row, visitors.get(ref, 0), snap.get(ref, {})) if row else None,
+            "public": _studio_page(row, visitors.get(ref, 0), snap.get(ref, {}),
+                                   costs["agents"].get(slug)) if row else None,
         })
     for ref, row in by_ref.items():  # a page of an agent not in the list (Docker)
         agents.append({"ref": ref, "slug": str(row.get("slug") or ""),
                        "name": pa.load_settings(row.get("settings")).get("title") or row["slug"],
                        "runtime": ref.split(":", 1)[0], "status": "", "avatar_key": "",
-                       "public": _studio_page(row, visitors.get(ref, 0), snap.get(ref, {}))})
+                       "public": _studio_page(row, visitors.get(ref, 0), snap.get(ref, {}),
+                                              costs["agents"].get(_agent_slug(ref)))})
     # Public first (live before the rest), then by name.
     agents.sort(key=lambda a: (a["public"] is None, not (a["public"] or {}).get("on"),
                                a["name"].lower()))
-    try:
-        await usage_spend._catch_up()
-    except Exception as exc:  # noqa: BLE001 — the ledger as it stands
-        log.debug("Spend ledger not read again for Studio", error=type(exc).__name__)
     spent = (await usage_spend.spend_since(db, day)).get(uid, usage_spend._blank())
     tiers, source = await _studio_tiers(db, uid)
     return {
@@ -3165,8 +3207,10 @@ async def _studio_view(db, user: dict, cfg: dict, rows: list[dict]) -> dict:
             "visitors_today": (await db.count_visitors_by_owner(day)).get(uid, 0),
             "pot": await _visitor_pot_view(db, uid),
             # Today on the deck's keys at list prices: their own turns and
-            # their visitors' together (the ledger can't tell them apart yet).
+            # their visitors' together.
             "spend_today": {"usd": spent["usd"], "unpriced_tokens": spent["unpriced_tokens"]},
+            # Their visitors' part, today and in the last 7 days (C8).
+            "visitors_cost": _cost_view(costs),
         },
         "keys": source,
         "tiers": tiers,
@@ -3199,7 +3243,22 @@ async def studio(user: dict = Depends(get_current_user)) -> dict:
     spend), the models a new agent may run on and whose keys pay. For the
     deck's creators, and those who were (suspended, or with pages still)."""
     fresh, cfg, rows = await _studio_user(user)
+    await creator_funnel.studio_opened(get_db(), fresh)
     return await _studio_view(get_db(), fresh, cfg, rows)
+
+
+class FunnelBody(BaseModel):
+    step: str = Field(..., max_length=40)
+
+
+@studio_router.post("/funnel")
+async def studio_funnel(body: FunnelBody, user: dict = Depends(get_current_user)) -> dict:
+    """A step of the creators' funnel (C8) only the page sees: New public
+    agent opened. Noted the first time; admins aren't counted."""
+    fresh, _cfg, _rows = await _studio_user(user)
+    if body.step not in creator_funnel.CLIENT_STEPS:
+        raise HTTPException(400, creator_funnel.STEP_DETAIL)
+    return {"ok": True, "noted": await creator_funnel.mark(get_db(), str(fresh["id"]), body.step, fresh)}
 
 
 class ProfileBody(BaseModel):

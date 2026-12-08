@@ -632,6 +632,10 @@ export const setCreatorTrusted = (userId: string, trusted: boolean) => changeCre
  *  with models that have no price as tokens only, and on their own keys. */
 export interface CreatorSpend { usd: number; tokens: number; unpriced_tokens: number; own_usd: number; own_tokens: number }
 
+/** What a page's (or a creator's pages') visitors' turns cost (C8): today, and the
+ *  last seven days with today. */
+export interface VisitorsCost { today: CreatorSpend; week: CreatorSpend }
+
 /** One creator on the Creators page (C6). */
 export interface CreatorRow {
   id: string
@@ -666,6 +670,8 @@ export interface CreatorRow {
   replies: { running: number; waiting: number; cap: number }
   /** The last seven days, today included: their agents', visitors' turns included. */
   spend: CreatorSpend
+  /** Their visitors' part of it (C8). */
+  visitors_cost?: VisitorsCost
   /** Visitors' open reports on their pages. */
   reports: number
   /** When anything about their pages last changed. */
@@ -686,6 +692,8 @@ export interface CreatorsPage {
     creators: number; may_publish: number; suspended: number; live: number; public: number
     visitors: number; messages: number; tokens: number; running: number; waiting: number
     usd: number; unpriced_tokens: number; reports: number
+    /** Visitors' part of the 7 days' spend (C8). */
+    visitors_usd?: number; visitors_unpriced_tokens?: number
   }
   creators: CreatorRow[]
 }
@@ -700,6 +708,32 @@ export async function getCreators(): Promise<CreatorsPage> {
 }
 
 export const setLine = (change: Partial<LineSettings>) => call<LineNow>('/line', json('PUT', change))
+
+// ── The creators' funnel (admin; creators mode C8) ───────────────────────
+
+export type FunnelStep = 'signed_up' | 'opened_studio' | 'started_agent' | 'published'
+  | 'first_visitor' | 'tenth_visitor' | 'came_back'
+
+export interface CreatorsFunnel {
+  /** The period: 7, 30 or 90 days, or 0 for all. */
+  days: number
+  since: string
+  /** When the deck began counting ('' before anyone became a creator). */
+  counting_since: string
+  /** Of the people who became creators in the period, how many reached each step. */
+  steps: { step: FunnelStep; label: string; count: number }[]
+  /** From becoming a creator to their first page made public. */
+  publish: { published: number; median_seconds: number | null; under_goal: number; goal_seconds: number }
+}
+
+export async function getCreatorsFunnel(days: number): Promise<CreatorsFunnel> {
+  const r = await fdFetch(`/fd/public-creators/funnel?days=${days}`)
+  if (!r.ok) {
+    const body = await r.json().catch(() => null)
+    throw new Error(typeof body?.detail === 'string' ? body.detail : `Something went wrong (${r.status})`)
+  }
+  return r.json() as Promise<CreatorsFunnel>
+}
 
 // ── Audit log (admin; creators mode C6) ──────────────────────────────────
 

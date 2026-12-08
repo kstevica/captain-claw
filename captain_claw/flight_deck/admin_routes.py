@@ -9,7 +9,7 @@ import os
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from captain_claw.flight_deck import creators
+from captain_claw.flight_deck import creator_funnel, creators
 from captain_claw.flight_deck import public_audit as audit
 from captain_claw.flight_deck.auth import get_current_user, get_db, hash_password_async
 from captain_claw.flight_deck.rate_limiter import (
@@ -123,6 +123,7 @@ async def create_user(body: CreateUserRequest, admin: dict = Depends(require_adm
         display_name=display, role=body.role, metadata=meta,
     )
     await audit.new_account(db, admin, user["id"], meta, "New account")
+    await creator_funnel.joined(db, user["id"])
     return {
         "ok": True,
         "user": {"id": user["id"], "email": user["email"],
@@ -228,6 +229,8 @@ async def update_user(
 
     await db.update_user(user_id, **updates)
     await audit.user_changes(db, admin, user_id, was, audit.creator_state(meta))
+    if changed_meta or "role" in updates:
+        await creator_funnel.joined(db, user_id, before=user)  # made a creator, or no longer an admin
     # What an approval no longer covers (it was withdrawn, or they stopped being
     # an admin) stops now, not at the watcher's next look.
     if crew_changed or "role" in updates:
@@ -425,6 +428,7 @@ async def approve_waitlist(
         raise HTTPException(409, "An account with this email already exists")
     await db.decide_waitlist_entry(entry_id, "approved", admin["id"], user_id=user["id"])
     await audit.new_account(db, admin, user["id"], meta, "Approved from the waitlist")
+    await creator_funnel.joined(db, user["id"])
     email = await deliver_waitlist_approval(db, admin, entry, display, request, via)
     return {
         "ok": True,

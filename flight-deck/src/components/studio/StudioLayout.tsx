@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { createPortal } from 'react-dom'
 import {
   ArrowLeft, Coins, Globe, IdCard, Inbox, KeyRound, LayoutGrid, Loader2, LogOut, MessageSquare, Moon, Play, Plug, Plus,
-  RotateCcw, ShieldCheck, Sun, Users, Zap,
+  RotateCcw, ShieldCheck, Sun, Users, Wallet, Zap,
 } from 'lucide-react'
 import { Button, Dialog, Notice, Segmented } from '../console/parts'
 import { BrandMark } from '../common/BrandMark'
@@ -15,6 +15,7 @@ import { KioskByokDialog } from '../layout/KioskByokDialog'
 import ConnectionsPage from '../../pages/ConnectionsPage'
 import { ProfilePage } from '../../pages/ProfilePage'
 import { getStudio, type Studio, type StudioAgent } from '../../services/studio'
+import type { VisitorsCost } from '../../services/publicAgents'
 import { useAuthStore, logoutUser } from '../../stores/authStore'
 import { useAgentStore } from '../../stores/agentStore'
 import { useByokStore } from '../../stores/byokStore'
@@ -55,6 +56,17 @@ function writePicked(ref: string): void {
 }
 
 const fmt = (n: number) => n.toLocaleString()
+const usd = (n: number) => (n > 0 && n < 0.01 ? '<$0.01' : `$${n.toFixed(2)}`)
+
+/** What visitors' turns cost (C8), in words: today and this week, at list prices. */
+function costWords(c: VisitorsCost): string {
+  const unpriced = c.week.unpriced_tokens ? `, and ${fmt(c.week.unpriced_tokens)} tokens on models with no price` : ''
+  const own = c.week.own_usd ? `; ${usd(c.week.own_usd)} more on your own keys` : ''
+  return `Visitors cost ${usd(c.today.usd)} today, ${usd(c.week.usd)} in the last 7 days${unpriced}${own}`
+}
+
+/** Whether visitors spent anything this week. */
+const spent = (c?: VisitorsCost): c is VisitorsCost => !!c && (c.week.usd > 0 || c.week.unpriced_tokens > 0)
 
 /** An agent's place in the list: its id, else (no id yet) its name on the deck. */
 const keyOf = (a: StudioAgent) => a.ref || a.slug
@@ -203,6 +215,11 @@ export function StudioLayout() {
                     {p?.on && (
                       <span className="flex shrink-0 flex-col items-end gap-0.5 text-[11px] tabular-nums text-zinc-500">
                         <span title="Visitors today" className="flex items-center gap-1"><Users className="h-3 w-3" />{fmt(p.visitors_today)}</span>
+                        {spent(p.visitors_cost) && (
+                          <span title={costWords(p.visitors_cost)} data-testid="agent-visitors-cost" className="flex items-center gap-1">
+                            <Wallet className="h-3 w-3" />{usd(p.visitors_cost.today.usd)}
+                          </span>
+                        )}
                         {p.replies.running > 0 && (
                           <span title={`Replying now${p.replies.waiting ? `, ${p.replies.waiting} waiting` : ''}`}
                             className="flex items-center gap-1 text-violet-600 dark:text-violet-400">
@@ -229,7 +246,15 @@ export function StudioLayout() {
                 <AgentSquare a={agent} size="sm" />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-semibold text-zinc-100">{agent.name}</div>
-                  <div className={`truncate text-[11px] ${pageState(agent).text}`}>{pageState(agent).label}</div>
+                  <div className="truncate text-[11px]">
+                    <span className={pageState(agent).text}>{pageState(agent).label}</span>
+                    {spent(agent.public?.visitors_cost) && agent.public && (
+                      <span className="text-zinc-500" data-testid="visitors-cost-line"
+                        title={costWords(agent.public.visitors_cost)}>
+                        {' · '}Visitors cost {usd(agent.public.visitors_cost.today.usd)} today, {usd(agent.public.visitors_cost.week.usd)} this week
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <Segmented<View> label="Show" value={view} onChange={setView} options={[
                   { value: 'page', label: <span className="flex items-center gap-1.5"><Globe className="h-3.5 w-3.5" /><span className="hidden sm:inline">Public page</span></span> },
@@ -293,17 +318,21 @@ function UsageStrip({ studio, className = '' }: { studio: Studio; className?: st
         sub={u.replies.waiting ? `${fmt(u.replies.waiting)} waiting` : 'Running now'} />
       <UsageTile icon={Users} label="Visitors today" value={fmt(u.visitors_today)}
         sub={pot.blocked ? 'Allowance spent until midnight UTC' : pot.busy ? 'The deck is busy today' : potLine} tone={potTone} />
+      {u.visitors_cost && (
+        <UsageTile icon={Wallet} label="Visitors cost today" value={usd(u.visitors_cost.today.usd)} title={costWords(u.visitors_cost)}
+          sub={`${usd(u.visitors_cost.week.usd)} this week${u.visitors_cost.week.unpriced_tokens ? ' + unpriced' : ''}`} />
+      )}
       <UsageTile icon={Coins} label="Spend today" value={`$${u.spend_today.usd.toFixed(2)}`}
         sub={u.spend_today.unpriced_tokens ? `+ ${fmt(u.spend_today.unpriced_tokens)} tokens unpriced` : studio.keys === 'byok' ? 'Some on your own keys' : 'At list prices'} />
     </div>
   )
 }
 
-function UsageTile({ icon: Icon, label, value, sub, tone = 'zinc' }: {
-  icon: typeof Globe; label: string; value: ReactNode; sub: string; tone?: 'zinc' | 'amber'
+function UsageTile({ icon: Icon, label, value, sub, tone = 'zinc', title }: {
+  icon: typeof Globe; label: string; value: ReactNode; sub: string; tone?: 'zinc' | 'amber'; title?: string
 }) {
   return (
-    <div role="listitem" className={`flex min-w-[10.5rem] flex-1 items-center gap-2.5 rounded-xl border px-3 py-2 ${tone === 'amber'
+    <div role="listitem" title={title} className={`flex min-w-[10.5rem] flex-1 items-center gap-2.5 rounded-xl border px-3 py-2 ${tone === 'amber'
       ? 'border-amber-500/30 bg-amber-500/5' : 'border-zinc-800 bg-zinc-900/40'}`}>
       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-zinc-800/80 text-zinc-400"><Icon className="h-4 w-4" /></span>
       <span className="min-w-0">

@@ -132,6 +132,20 @@ async def test_accept_needs_no_signed_in_user(fd_db):
         assert r.json()["user"]["display_name"] == "New Member"  # the name the admin gave
 
 
+async def test_an_invited_creator_joins_the_funnel(fd_db):
+    """Creators C8: on a deck where everyone is a creator, joining by
+    invitation is the funnel's first step."""
+    from captain_claw.flight_deck import creator_funnel
+
+    await fd_db.db.set_system_setting("fd:system-config", json.dumps({"creators_mode": "all"}))
+    async with _client(_app(fd_db.admin)) as c:
+        token = _token((await _invite(c)).json()["url"])
+        r = await c.post("/fd/auth/invite/accept", json={"token": token, "password": "my-own-pass"})
+        assert r.status_code == 200, r.text
+    steps = await fd_db.db.funnel_steps(r.json()["user"]["id"], creator_funnel.EVENT)
+    assert set(steps) == {"signed_up"}
+
+
 async def test_admin_routes_need_an_admin(fd_db):
     async with _client(_app({"id": "u-2", "role": "user"})) as c:
         assert (await c.get("/fd/admin/invites")).status_code == 403

@@ -24,6 +24,14 @@ The ledger bills an agent's owner, a shared agent's member turns included:
 for is left out, and so are LLM calls Flight Deck makes itself, outside any
 agent.
 
+The same pass keeps apart what a public page's visitors' turns cost (creators
+C8, ``visitor_spend``): a call names its session, and a visitor's session names
+its speaker. A speaker who is a person on the deck (a shared agent's member) is
+the owner's as before; a public agent's guest, or one whose account is gone (a
+visitor who deleted their data), is a visitor. Calls of sessions no one but the
+owner speaks in stay the owner's. Studio shows it per agent and the Creators
+page per creator.
+
     GET /fd/admin/usage/spend   admin   every user's spend, month and all time
 """
 
@@ -84,50 +92,91 @@ def _agents() -> dict[str, tuple[str, Path]]:
     return out
 
 
-def _read_calls(path: Path, after: int) -> tuple[list[dict], int]:
-    """An agent's calls past rowid *after*, summed per day, model and byok flag,
-    and the rowid read up to. Rowids only grow, so nothing is taken twice or
-    skipped; one lower than *after* is a new database under the same name."""
-    conn = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True, timeout=_OPEN_TIMEOUT_S)
-    try:
-        newest = conn.execute("SELECT MAX(rowid) FROM llm_usage").fetchone()[0] or 0
-        if newest < after:
-            after = 0
-        if newest == after:
-            return [], newest
-        # An agent that last ran before own keys existed has no such column.
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(llm_usage)")}
-        byok_column = "byok" if "byok" in columns else "0"
-        # A failed call is kept as a row with no tokens (error=1): not a call made.
-        count_expr = ("SUM(CASE WHEN COALESCE(error, 0) THEN 0 ELSE 1 END)"
-                      if "error" in columns else "COUNT(*)")
-        calls = conn.execute(
-            f"SELECT substr(created_at, 1, 10), provider, model, {byok_column}, SUM(prompt_tokens),"
-            " SUM(completion_tokens), SUM(cache_creation_input_tokens),"
-            f" SUM(cache_read_input_tokens), {count_expr}"
-            " FROM llm_usage WHERE rowid > ? AND rowid <= ? GROUP BY 1, 2, 3, 4",
-            (after, newest),
-        ).fetchall()
-    finally:
-        conn.close()
-    merged: dict[tuple[str, str, int], dict] = {}
-    for day, provider, model, byok, prompt, output, created, cached, count in calls:
+_SUMS = ("input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens", "calls")
+
+
+def _merge(calls, speaker: bool = False) -> list[dict]:
+    """Rows of ``(day, provider, model, byok[, speaker], prompt, output,
+    cache write, cache read, calls)`` summed per day, model, byok flag (and
+    speaker), the input split into fresh and cached tokens."""
+    merged: dict[tuple, dict] = {}
+    for call in calls:
+        day, provider, model, byok, *rest = call
+        who = str(rest.pop(0) or "") if speaker else ""
+        prompt, output, created, cached, count = rest
         created, cached = created or 0, cached or 0
         # Whether prompt_tokens already holds the cache depends on the provider.
         fresh = input_tokens_total(provider, {
             "prompt_tokens": prompt, "cache_creation_input_tokens": created,
             "cache_read_input_tokens": cached,
         }) - created - cached
-        row = merged.setdefault((day, model or "", int(byok or 0)), {
-            "day": day, "model": model or "", "byok": int(byok or 0), "input_tokens": 0,
-            "output_tokens": 0, "cache_write_tokens": 0, "cache_read_tokens": 0, "calls": 0,
+        row = merged.setdefault((day, model or "", int(byok or 0), who), {
+            "day": day, "model": model or "", "byok": int(byok or 0), **({"speaker": who} if speaker else {}),
+            **dict.fromkeys(_SUMS, 0),
         })
         row["input_tokens"] += max(0, fresh)
         row["output_tokens"] += output or 0
         row["cache_write_tokens"] += created
         row["cache_read_tokens"] += cached
-        row["calls"] += count
-    return list(merged.values()), newest
+        row["calls"] += count or 0
+    return list(merged.values())
+
+
+def _read_calls(path: Path, after: int) -> tuple[list[dict], int, list[dict]]:
+    """An agent's calls past rowid *after*, summed per day, model and byok flag;
+    the rowid read up to; and the part made in sessions someone other than the
+    owner speaks in, per speaker too. Rowids only grow, so nothing is taken
+    twice or skipped; one lower than *after* is a new database under the same name."""
+    conn = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True, timeout=_OPEN_TIMEOUT_S)
+    try:
+        newest = conn.execute("SELECT MAX(rowid) FROM llm_usage").fetchone()[0] or 0
+        if newest < after:
+            after = 0
+        if newest == after:
+            return [], newest, []
+        # An agent that last ran before own keys existed has no such column.
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(llm_usage)")}
+        byok_column = "u.byok" if "byok" in columns else "0"
+        # A failed call is kept as a row with no tokens (error=1): not a call made.
+        count_expr = ("SUM(CASE WHEN COALESCE(u.error, 0) THEN 0 ELSE 1 END)"
+                      if "error" in columns else "COUNT(*)")
+        sums = (" SUM(u.prompt_tokens), SUM(u.completion_tokens), SUM(u.cache_creation_input_tokens),"
+                f" SUM(u.cache_read_input_tokens), {count_expr}")
+        calls = conn.execute(
+            f"SELECT substr(u.created_at, 1, 10), u.provider, u.model, {byok_column},{sums}"
+            " FROM llm_usage u WHERE u.rowid > ? AND u.rowid <= ? GROUP BY 1, 2, 3, 4",
+            (after, newest),
+        ).fetchall()
+        try:
+            spoken = conn.execute(
+                f"SELECT substr(u.created_at, 1, 10), u.provider, u.model, {byok_column},"
+                f" json_extract(s.metadata, '$.speaker_id'),{sums}"
+                " FROM llm_usage u JOIN sessions s ON s.id = u.session_id"
+                " WHERE u.rowid > ? AND u.rowid <= ? AND json_valid(s.metadata)"
+                " AND COALESCE(json_extract(s.metadata, '$.speaker_id'), '') != ''"
+                " GROUP BY 1, 2, 3, 4, 5",
+                (after, newest),
+            ).fetchall()
+        except sqlite3.Error:
+            spoken = []  # no sessions table here: no one but the owner spoke
+    finally:
+        conn.close()
+    return _merge(calls), newest, _merge(spoken, speaker=True)
+
+
+def visitor_part(spoken: list[dict], people: set[str]) -> list[dict]:
+    """Of the calls made in sessions someone spoke in (per speaker), the
+    visitors' part per day, model and byok flag: every speaker who isn't one of
+    *people* (the deck's accounts) — a guest, or one whose account is gone."""
+    merged: dict[tuple, dict] = {}
+    for r in spoken:
+        if r["speaker"] in people:
+            continue
+        row = merged.setdefault((r["day"], r["model"], r["byok"]), {
+            "day": r["day"], "model": r["model"], "byok": r["byok"], **dict.fromkeys(_SUMS, 0)})
+        for k in _SUMS:
+            row[k] += r[k]
+    return list(merged.values())
 
 
 async def sync() -> int:
@@ -141,12 +190,13 @@ async def sync() -> int:
         for slug, (owner, path) in sorted((await asyncio.to_thread(_agents)).items()):
             mark = marks.get(slug, 0)
             try:
-                rows, newest = await asyncio.to_thread(_read_calls, path, mark)
+                rows, newest, spoken = await asyncio.to_thread(_read_calls, path, mark)
             except sqlite3.Error as exc:
                 log.debug("Spend: agent not read this pass", slug=slug, error=type(exc).__name__)
                 continue
             if newest != mark:
-                await db.add_usage_spend(slug, owner, rows, newest)
+                people = await db.deck_people({r["speaker"] for r in spoken})
+                await db.add_usage_spend(slug, owner, rows, newest, visitor_part(spoken, people))
                 taken += sum(r["calls"] for r in rows)
         _last_sync = time.monotonic()
     if taken:
@@ -229,6 +279,29 @@ async def spend_since(db, first_day: str) -> dict[str, dict]:
             tokens, usd = _row_cost(r)
             _add(users.setdefault(r["user_id"], _blank()), r, tokens, usd)
     return {uid: _rounded(period) for uid, period in users.items()}
+
+
+async def visitor_costs(db, since: str, day: str, owner_id: str | None = None) -> dict[str, dict]:
+    """What public pages' visitors cost, priced now: per owner, from the UTC
+    day ``since`` on and on ``day``, all their agents together and per agent
+    (by slug): ``{owner: {"since": period, "today": period, "agents": {slug:
+    {"since", "today"}}}}``, periods as :func:`totals` gives them. Owners whose
+    visitors spent nothing are left out."""
+    owners: dict[str, dict] = {}
+    for r in await db.list_visitor_spend(since, owner_id):
+        tokens, usd = _row_cost(r)
+        owner = owners.setdefault(r["owner_id"], {"since": _blank(), "today": _blank(), "agents": {}})
+        agent = owner["agents"].setdefault(r["slug"], {"since": _blank(), "today": _blank()})
+        for period in (owner["since"], agent["since"]):
+            _add(period, r, tokens, usd)
+        if r["day"] == day:
+            for period in (owner["today"], agent["today"]):
+                _add(period, r, tokens, usd)
+    for owner in owners.values():
+        for scope in (owner, *owner["agents"].values()):
+            _rounded(scope["since"])
+            _rounded(scope["today"])
+    return owners
 
 
 async def totals(db) -> dict:

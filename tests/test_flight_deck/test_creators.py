@@ -70,6 +70,16 @@ Pinned here (C1, then C2, C3, C6, C4 and C5 at the end):
   the sign-in page shows admins' agents and the creators' an admin featured
   (while listed; featuring ends with the page; audited; the owner told); a
   visitor moves between one creator's agents with one code.
+* measure (C8): each step of the creators' funnel is noted once, for people
+  who aren't admins or a page's guest — becoming a creator (every way an
+  account comes, an admin's mark, no longer an admin; not a creator from
+  before who an admin changes), Studio, New public agent (the only step the
+  page reports), a page made public, the 1st and 10th visitor message, back
+  another day; never in the way; the admin's card counts the people who
+  became creators in the period and the median time to publish against 5
+  minutes. What visitors cost is read apart from the agents' calls (a
+  member's turns stay the owner's; a speaker whose account is gone is a
+  visitor), per agent in Studio and per creator on the Creators page.
 
 The deck is ``test_public_agents``' (the admin's helper agent, OWNER's sleepy
 agent, both on a real FlightDeckDB).
@@ -2607,3 +2617,288 @@ class TestRetention:
         assert len(ran) == 1
         await db.set_system_setting(vr.LAST_RUN, str(datetime.now(UTC).timestamp() - vr.EVERY.total_seconds() - 1))
         assert await vr.maybe_run(db) is not None and len(ran) == 2
+
+
+# ── Measure (C8) ─────────────────────────────────────────────────────────
+
+
+from captain_claw.flight_deck import creator_funnel as cf  # noqa: E402
+from captain_claw.flight_deck import usage_spend as us  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _fresh_funnel():
+    """Who is past both visitor steps is kept per process."""
+    cf._visitors_done.clear()
+    yield
+    cf._visitors_done.clear()
+
+
+async def _steps(db, uid: str = OWNER) -> dict:
+    return await db.funnel_steps(uid, cf.EVENT)
+
+
+async def _event(db, uid: str, step: str, at: datetime) -> None:
+    await db._db.execute(
+        "INSERT INTO usage_logs (user_id, event_type, detail, created_at) VALUES (?, ?, ?, ?)",
+        (uid, cf.EVENT, json.dumps({"step": step}), at.isoformat()))
+    await db._db.commit()
+
+
+async def _funnel(c: httpx.AsyncClient, days: int = 30, by: str = ADMIN) -> httpx.Response:
+    return await c.get("/fd/public-creators/funnel", params={"days": days}, headers=_hdr(by))
+
+
+async def _new_user(c: httpx.AsyncClient, email: str, **more) -> str:
+    r = await c.post("/fd/admin/users", json={"email": email, "password": "sixchars", "role": "user", **more},
+                     headers=_hdr(ADMIN))
+    assert r.status_code == 201, r.text
+    return r.json()["user"]["id"]
+
+
+class TestFunnel:
+    async def test_a_step_once_people_only_never_in_the_way(self, pdeck, monkeypatch):
+        db = pdeck.db
+        assert await cf.mark(db, OWNER, "published")
+        assert not await cf.mark(db, OWNER, "published")        # the first time only
+        assert set(await _steps(db)) == {"published"}
+        assert not await cf.mark(db, ADMIN, "published")        # admins set the deck up
+        assert not await cf.mark(db, "u-gone", "published")
+        assert await _steps(db, ADMIN) == {} and await _steps(db, "u-gone") == {}
+        with pytest.raises(ValueError):
+            await cf.mark(db, OWNER, "liked_it")
+
+        async def broken(*_a, **_k):
+            raise RuntimeError("disk full")
+
+        monkeypatch.setattr(db, "log_usage", broken)
+        assert not await cf.mark(db, OTHER, "published")
+
+    async def test_becoming_a_creator(self, pdeck, monkeypatch):
+        from captain_claw.flight_deck import auth_routes
+
+        db = pdeck.db
+        async with _client() as c:
+            early = await _new_user(c, "early@example.com")      # no creators mode: not a creator
+            assert await _steps(db, early) == {}
+            await _mode(c, "selected", creators_new_users=True)
+            made = await _new_user(c, "made@example.com")
+            plain = await _new_user(c, "plain@example.com", creator=False)
+            boss = await _new_user(c, "boss@example.com", role="admin")
+            await db.create_waitlist_entry(email="wait@example.com", password_hash=hash_password("sixchars"),
+                                           display_name="wait", cohort="", referrer_name="R",
+                                           referrer_email="r@example.com")
+            (entry,) = (await c.get("/fd/admin/waitlist", headers=_hdr(ADMIN))).json()["entries"]
+            r = await c.post(f"/fd/admin/waitlist/{entry['id']}/approve", json={}, headers=_hdr(ADMIN))
+            waited = r.json()["user"]["id"]
+            monkeypatch.setenv("FD_REGISTRATION_OPEN", "1")
+            monkeypatch.setattr(auth_routes, "_fd_auth_enabled", lambda: True)
+            r = await c.post("/fd/auth/register", json={"email": "self@example.com", "password": "sixchars"})
+            assert r.status_code == 200, r.text
+            signed = r.json()["user"]["id"]
+            for uid in (made, waited, signed):
+                assert set(await _steps(db, uid)) == {"signed_up"}, uid
+            for uid in (plain, boss, early):
+                assert await _steps(db, uid) == {}, uid
+
+            # An admin marks one; an admin stops being one.
+            await _mark(c, uid=plain, creator=True)
+            await _mark(c, uid=boss, role="user", creator=True)
+            assert "signed_up" in await _steps(db, plain) and "signed_up" in await _steps(db, boss)
+            # A creator from before the deck counted doesn't join when an admin changes them.
+            await _mode(c, "all")
+            await _mark(c, uid=OWNER, plan="premium")
+            await _mark(c, uid=early, display_name="Early")
+            assert await _steps(db, OWNER) == {} and await _steps(db, early) == {}
+
+    async def test_studio_back_another_day_and_new_agent(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            await _mode(c, "all")
+            assert (await _studio(c)).status_code == 200
+            assert set(await _steps(db)) == {"opened_studio"}
+            assert (await _studio(c)).status_code == 200
+            assert set(await _steps(db)) == {"opened_studio"}  # the same day: not back
+            await db._db.execute("UPDATE usage_logs SET created_at = ? WHERE user_id = ? AND event_type = ?",
+                                 ((datetime.now(UTC) - timedelta(days=1)).isoformat(), OWNER, cf.EVENT))
+            await db._db.commit()
+            assert (await _studio(c)).status_code == 200
+            assert set(await _steps(db)) == {"opened_studio", "came_back"}
+            assert (await _studio(c, ADMIN)).status_code == 200
+            assert await _steps(db, ADMIN) == {}                 # admins may look, not counted
+
+            async def step(name: str, by: str = OWNER) -> httpx.Response:
+                return await c.post("/fd/studio/funnel", json={"step": name}, headers=_hdr(by))
+
+            r = await step("started_agent")
+            assert r.status_code == 200 and r.json() == {"ok": True, "noted": True}
+            assert (await step("started_agent")).json()["noted"] is False
+            r = await step("published")                          # the deck sees that itself
+            assert r.status_code == 400 and r.json()["detail"] == cf.STEP_DETAIL
+            assert "published" not in await _steps(db)
+            assert (await step("started_agent", ADMIN)).json()["noted"] is False
+            await _mode(c, "off")
+            assert (await step("started_agent", MEMBER)).status_code == 403
+
+    async def test_publishing_and_visitors(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            _code, guest = await _creator_guest(pdeck, c)       # OWNER publishes sleepy
+            assert "published" in await _steps(db)
+            admin_guest = await _admin_guest(pdeck, c)            # the admin's page
+            assert (await _admit(admin_guest, owner=ADMIN, ref=REF))[0]
+            assert await _steps(db, ADMIN) == {} and ADMIN in cf._visitors_done
+            assert (await _admit(guest))[0]
+            steps = await _steps(db)
+            assert "first_visitor" in steps and "tenth_visitor" not in steps
+            for _ in range(8):
+                assert (await _admit(guest))[0]
+            assert "tenth_visitor" not in await _steps(db)       # nine so far
+            assert OWNER not in cf._visitors_done
+            assert (await _admit(guest))[0]
+            assert "tenth_visitor" in await _steps(db) and OWNER in cf._visitors_done
+            assert await _steps(db, guest["id"]) == {}          # a page's guest never
+            assert not cf.counted(guest) and not await cf.mark(db, guest["id"], "opened_studio")
+
+    async def test_the_card(self, pdeck):
+        db = pdeck.db
+        now = datetime(2026, 6, 30, 12, 0, tzinfo=UTC)
+        for uid, joined, steps in (
+            ("c-1", now - timedelta(days=2), {"opened_studio": 60, "published": 120, "first_visitor": 900,
+                                              "came_back": 86_400}),
+            ("c-2", now - timedelta(days=10), {"published": 600}),
+            ("c-3", now - timedelta(days=20), {"opened_studio": 30}),
+            ("c-4", now - timedelta(days=60), {"published": 60, "tenth_visitor": 7200}),
+        ):
+            await _event(db, uid, "signed_up", joined)
+            for step, after in steps.items():
+                await _event(db, uid, step, joined + timedelta(seconds=after))
+        await _event(db, "c-old", "published", now - timedelta(days=1))   # a creator from before counting
+        await _event(db, "c-1", "published", now)                          # not the first time: not taken
+
+        out = await cf.view(db, 30, now=now)
+        assert out["days"] == 30 and out["since"] == (now - timedelta(days=30)).isoformat()
+        assert out["counting_since"] == (now - timedelta(days=60)).isoformat()
+        assert {s["step"]: s["count"] for s in out["steps"]} == {
+            "signed_up": 3, "opened_studio": 2, "started_agent": 0, "published": 2, "first_visitor": 1,
+            "tenth_visitor": 0, "came_back": 1}
+        assert [s["label"] for s in out["steps"]][0] == "Became a creator"
+        assert out["publish"] == {"published": 2, "median_seconds": 360, "under_goal": 1, "goal_seconds": 300}
+        assert (await cf.view(db, 7, now=now))["publish"] == {
+            "published": 1, "median_seconds": 120, "under_goal": 1, "goal_seconds": 300}
+        everyone = await cf.view(db, 0, now=now)
+        assert everyone["since"] == "" and everyone["steps"][0]["count"] == 4
+        assert everyone["publish"]["median_seconds"] == 120 and everyone["publish"]["under_goal"] == 2
+
+    async def test_the_card_for_admins(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            r = await _funnel(c)
+            assert r.status_code == 200, r.text
+            out = r.json()
+            assert out["counting_since"] == "" and [s["step"] for s in out["steps"]] == list(cf.STEPS)
+            assert out["publish"] == {"published": 0, "median_seconds": None, "under_goal": 0, "goal_seconds": 300}
+            await _event(db, OWNER, "signed_up", datetime.now(UTC) - timedelta(days=40))
+            assert (await _funnel(c)).json()["steps"][0]["count"] == 0
+            assert (await _funnel(c, days=90)).json()["steps"][0]["count"] == 1
+            r = await _funnel(c, days=14)
+            assert r.status_code == 400 and r.json()["detail"] == cf.PERIOD_DETAIL
+            assert (await _funnel(c, by=OWNER)).status_code == 403
+
+
+async def _calls_db(path, calls: list[tuple[str, str, int]]) -> None:
+    """An agent's sessions.db with one call per ``(session, model, prompt tokens)``."""
+    from captain_claw.session import SessionManager
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sm = SessionManager(path)
+    for sid, model, tokens in calls:
+        await sm.record_llm_usage(session_id=sid, provider="openai", model=model, prompt_tokens=tokens,
+                                  total_tokens=tokens)
+    await sm.close()
+
+
+class TestVisitorsCost:
+    async def test_calls_apart_by_who_spoke(self, tmp_path):
+        import sqlite3
+
+        path = tmp_path / "sessions.db"
+        await _calls_db(path, [("own", "m", 1000), ("member", "m", 2000), ("visit", "m", 4000),
+                               ("gone", "m", 8000), ("no-row", "m", 16)])
+        conn = _sessions_db(path)
+        _add(conn, "own", [], {})
+        _add(conn, "member", [], {"speaker_id": MEMBER})
+        _add(conn, "visit", [], {"speaker_id": "guest-1"})
+        _add(conn, "gone", [], {"speaker_id": "u-deleted"})
+        conn.close()
+        rows, newest, spoken = us._read_calls(path, 0)
+        assert newest == 5 and sum(r["input_tokens"] for r in rows) == 15_016
+        assert {r["speaker"]: r["input_tokens"] for r in spoken} == {MEMBER: 2000, "guest-1": 4000, "u-deleted": 8000}
+        (part,) = us.visitor_part(spoken, {MEMBER})               # a member's turns stay the owner's
+        assert (part["input_tokens"], part["calls"], part["model"]) == (12_000, 2, "m")
+        assert us._read_calls(path, newest) == ([], newest, [])
+
+        # An agent with no sessions table: every call is the owner's.
+        bare = tmp_path / "bare.db"
+        with sqlite3.connect(bare) as raw:
+            raw.execute("CREATE TABLE llm_usage (session_id TEXT, provider TEXT, model TEXT, prompt_tokens INT,"
+                        " completion_tokens INT, cache_creation_input_tokens INT, cache_read_input_tokens INT,"
+                        " created_at TEXT)")
+            raw.execute("INSERT INTO llm_usage VALUES ('s', 'openai', 'm', 10, 0, 0, 0, '2026-06-30T10:00:00')")
+        rows, newest, spoken = us._read_calls(bare, 0)
+        assert newest == 1 and rows[0]["input_tokens"] == 10 and spoken == []
+
+    async def test_who_is_a_visitor(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            _code, guest = await _creator_guest(pdeck, c)
+        assert await db.deck_people({MEMBER, OWNER, guest["id"], "u-gone", ""}) == {MEMBER, OWNER}
+        assert await db.deck_people(set()) == set()
+
+    async def test_in_studio_and_on_the_creators_page(self, pdeck, monkeypatch):
+        import sqlite3
+        from datetime import date
+
+        db, day = pdeck.db, usage_quota.today()
+        _priced(monkeypatch)
+        ago = lambda n: (date.fromisoformat(day) - timedelta(days=n)).isoformat()  # noqa: E731
+        async with _client() as c:
+            _code, guest = await _creator_guest(pdeck, c)       # mode "all": OTHER is a creator too
+            path = pdeck.data / SLEEPY / "data" / "sessions" / "sessions.db"
+            await _calls_db(path, [("own", "priced", 1_000_000), ("member", "priced", 2_000_000),
+                                   ("visit", "priced", 3_000_000), ("visit-3", "priced", 1_000_000),
+                                   ("visit-7", "priced", 5_000_000), ("gone", "local", 500)])
+            with sqlite3.connect(path) as raw:
+                raw.execute("UPDATE llm_usage SET created_at = ? WHERE session_id = 'visit-3'", (f"{ago(3)}T10:00:00",))
+                raw.execute("UPDATE llm_usage SET created_at = ? WHERE session_id = 'visit-7'",
+                            (f"{ago(par.SPEND_DAYS)}T10:00:00",))
+            conn = _sessions_db(path)
+            _add(conn, "own", [], {})
+            _add(conn, "member", [], {"speaker_id": MEMBER})
+            for sid in ("visit", "visit-3", "visit-7"):
+                _add(conn, sid, [], {"speaker_id": guest["id"]})
+            _add(conn, "gone", [], {"speaker_id": "u-deleted"})
+            conn.close()
+            assert await us.sync() == 6
+            assert await us.sync() == 0                           # nothing taken twice
+            await db.add_usage_spend("others", OTHER, [], 1, [_spent(day, "priced", 9_000_000)])
+
+            out = (await _studio(c)).json()
+            page = next(a for a in out["agents"] if a["slug"] == SLEEPY)["public"]
+            for cost in (page["visitors_cost"], out["usage"]["visitors_cost"]):
+                assert cost["today"]["usd"] == pytest.approx(3.0) and cost["today"]["unpriced_tokens"] == 500
+                assert cost["week"]["usd"] == pytest.approx(4.0) and cost["week"]["unpriced_tokens"] == 500
+            # Their own turns, a member's and the visitors' together, as before.
+            assert out["usage"]["spend_today"]["usd"] == pytest.approx(6.0)
+            other = (await _studio(c, OTHER)).json()["usage"]["visitors_cost"]
+            assert other["week"]["usd"] == pytest.approx(9.0)
+            assert (await _studio(c, MEMBER)).json()["usage"]["visitors_cost"] == {
+                "today": us._blank(), "week": us._blank()}
+
+            board = (await _creators(c)).json()
+            owner = next(x for x in board["creators"] if x["id"] == OWNER)
+            assert owner["visitors_cost"]["week"]["usd"] == pytest.approx(4.0)
+            assert owner["visitors_cost"]["today"]["usd"] == pytest.approx(3.0)
+            assert owner["spend"]["usd"] == pytest.approx(7.0)    # the week: theirs and their visitors'
+            assert board["totals"]["visitors_usd"] == pytest.approx(4.0)
+            assert board["totals"]["visitors_unpriced_tokens"] == 500
