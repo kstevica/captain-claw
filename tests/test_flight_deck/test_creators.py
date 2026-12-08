@@ -1,7 +1,7 @@
 # ruff: noqa: F811 — `pdeck`, `deck` and `agent` are fixtures imported from other tests
 """Creators mode, C1 (docs/public-agents-creators-plan.md): who may publish.
 
-Pinned here (C1, and C2 at the end):
+Pinned here (C1, then C2, C3 and C6 at the end):
 
 * who is a creator: the deck's ``creators_mode`` (off / all / selected), the
   per-user mark, admins always, a page's guest never; who is trusted;
@@ -30,6 +30,11 @@ Pinned here (C1, and C2 at the end):
   creator once; it doesn't bind admins or a creator on their own keys; the
   deck breaker stops every non-admin creator's pages on the deck's keys,
   tells the admins once, and clears at midnight UTC.
+* suspended creators (C6): an admin's suspension, with a reason, holds every
+  page of theirs and refuses publishing and new codes in any creators mode;
+  the creator reads the reason in their panel and on their Line; lifting
+  opens the pages again, unless they're no longer a creator; admins can't be
+  suspended, and only admins suspend.
 
 The deck is ``test_public_agents``' (the admin's helper agent, OWNER's sleepy
 agent, both on a real FlightDeckDB).
@@ -174,7 +179,7 @@ class TestPublishing:
             st = await _owner_state(c)
             assert st["public"] is None
             assert st["publishing"] == {"may": False, "admin": False, "trusted": False,
-                                        "cap": 1, "live": 0}
+                                        "cap": 1, "live": 0, "suspended": None}
             r = await c.get("/fd/shared-agents", headers=_hdr(OWNER))
             assert r.json()["may_publish"] is False
             r = await c.get("/fd/shared-agents", headers=_hdr(ADMIN))
@@ -835,3 +840,191 @@ class TestDeckBreaker:
         stored = json.loads(await db.get_system_setting("fd:system-config"))
         assert stored["creators_visitor_tokens_per_day"] == 5
         assert "creators_visitor_tokens_today" not in stored and "public_agents_on" not in stored
+
+
+# ── Suspended creators (C6) ─────────────────────────────────────────────
+
+
+SUSPENDED_TOLD = "An admin suspended you as a creator"
+LIFTED_TOLD = "You can make agents public again"
+LIFTED_NOT_CREATOR_TOLD = "An admin lifted your suspension as a creator"
+
+
+async def _suspend(c: httpx.AsyncClient, on: bool, reason: str = "", uid: str = OWNER,
+                   by: str = ADMIN) -> httpx.Response:
+    return await c.put(f"/fd/public-creators/{uid}", json={"suspended": on, "reason": reason},
+                       headers=_hdr(by))
+
+
+class TestSuspendUnit:
+    def test_a_suspended_user_is_no_creator_in_any_mode(self):
+        meta = {"creator": True, "creator_trusted": True,
+                creators.SUSPENDED: {"reason": "x", "at": "2026-01-01T00:00:00+00:00", "by": "a"}}
+        user = {"role": "user", "metadata": json.dumps(meta)}
+        assert not any(creators.is_creator(user, {"creators_mode": m}) for m in creators.MODES)
+        assert creators.suspension(user)["reason"] == "x"
+        assert creators.refusal_detail(user) == creators.SUSPENDED_DETAIL
+        # An admin's account is never suspended, whatever its metadata says.
+        admin = {"role": "admin", "metadata": json.dumps(meta)}
+        assert creators.suspension(admin) is None and creators.is_creator(admin, {})
+
+    def test_the_reason_is_one_paragraph(self):
+        assert creators.clean_reason("  Too many\n\ncomplaints.\t ") == "Too many complaints."
+        assert len(creators.clean_reason("a" * 2000)) == creators.SUSPENSION_REASON_MAX
+        assert creators.clean_reason(None) == ""
+
+    def test_the_held_text_carries_the_reason(self):
+        owner = {"role": "user", "metadata": json.dumps(
+            {creators.SUSPENDED: {"reason": "Spam pages.", "at": "", "by": ""}})}
+        text = creators.held_text(creators.HELD_SUSPENDED, owner)
+        assert text.startswith(creators.HELD_TEXT[creators.HELD_SUSPENDED])
+        assert "“Spam pages.”" in text and "Ask an admin" in text
+        assert "reason" not in creators.held_text(creators.HELD_SUSPENDED, {"role": "user"})
+
+
+class TestSuspend:
+    async def test_suspend_pauses_every_page_and_refuses_publishing(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            await _mode(c, "all")
+            assert (await _owner_publish(c)).status_code == 200
+            (code,) = await _owner_codes(c)
+
+            r = await _suspend(c, True, "Pages that\nsell things.")
+            assert r.status_code == 200, r.text
+            out = r.json()
+            assert out["suspended"]["reason"] == "Pages that sell things."
+            assert out["suspended"]["by"] == ADMIN and out["suspended"]["at"]
+            assert (out["pages"], out["held"]) == (1, 1)
+
+            # Held for the deck: visitors see "paused", it's off the sign-in page.
+            row = await db.get_public_agent(SLEEPY_REF)
+            assert row["held"] == creators.HELD_SUSPENDED and not row["paused"]
+            assert (await c.get(f"/fd/public/a/{SLEEPY}")).json()["status"] == "paused"
+            assert (await db.list_listed_public_agents()) == []
+
+            # The creator reads why, and may not publish or make codes.
+            st = await _owner_state(c)
+            assert st["public"]["held"] == creators.HELD_SUSPENDED
+            assert "“Pages that sell things.”" in st["public"]["held_text"]
+            assert st["publishing"]["may"] is False
+            assert st["publishing"]["suspended"]["reason"] == "Pages that sell things."
+            r = await c.post("/fd/public-agents/codes", json={"ref": SLEEPY_REF, "count": 1},
+                             headers=_hdr(OWNER))
+            assert r.status_code == 403 and r.json()["detail"] == creators.SUSPENDED_DETAIL
+            r = await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "paused": False},
+                            headers=_hdr(OWNER))
+            assert r.status_code == 403
+            r = await c.patch(f"/fd/public-agents/codes/{code['id']}",
+                              json={"ref": SLEEPY_REF, "active": False}, headers=_hdr(OWNER))
+            assert r.status_code == 200, r.text  # turning a code off stays theirs
+            assert (await c.get("/fd/shared-agents", headers=_hdr(OWNER))).json()["may_publish"] is False
+
+            # On their Line, with the reason.
+            (told,) = _told(await db.list_line_items(OWNER), SUSPENDED_TOLD)
+            assert "“Pages that sell things.”" in told["body"]
+            assert "your 1 public page is paused" in told["body"]
+
+            # The admin console names the suspension on each of their rows.
+            rows = (await c.get("/fd/public-agents/all", headers=_hdr(ADMIN))).json()["agents"]
+            (mine,) = [a for a in rows if a["ref"] == SLEEPY_REF]
+            assert mine["held"] == creators.HELD_SUSPENDED
+            assert mine["owner"]["suspended"]["reason"] == "Pages that sell things."
+
+            # Taking the page down stays theirs.
+            r = await c.put("/fd/public-agents", json={"ref": SLEEPY_REF, "on": False}, headers=_hdr(OWNER))
+            assert r.status_code == 200, r.text
+
+    async def test_a_suspended_creator_cant_publish_a_new_page(self, pdeck):
+        async with _client() as c:
+            await _mode(c, "all")
+            assert (await _suspend(c, True)).status_code == 200
+            r = await _owner_publish(c)
+            assert r.status_code == 403 and r.json()["detail"] == creators.SUSPENDED_DETAIL
+            st = await _owner_state(c)
+            assert st["public"] is None and st["publishing"]["suspended"]["reason"] == ""
+
+    async def test_lifting_opens_the_pages_again(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            await _mode(c, "all")
+            assert (await _owner_publish(c)).status_code == 200
+            assert (await _suspend(c, True, "Look at your pages.")).status_code == 200
+            r = await _suspend(c, False)
+            assert r.status_code == 200, r.text
+            assert r.json()["suspended"] is None and r.json()["held"] == 0
+            row = await db.get_public_agent(SLEEPY_REF)
+            assert row["held"] == "" and not row["paused"]
+            assert (await c.get(f"/fd/public/a/{SLEEPY}")).json()["status"] != "paused"
+            st = await _owner_state(c)
+            assert st["publishing"]["may"] is True and st["publishing"]["suspended"] is None
+            assert (await c.post("/fd/public-agents/codes", json={"ref": SLEEPY_REF, "count": 1},
+                                 headers=_hdr(OWNER))).status_code == 200
+            # Lifting what isn't suspended changes nothing and tells nobody.
+            assert (await _suspend(c, False)).status_code == 200
+        items = await db.list_line_items(OWNER)
+        assert len(_told(items, SUSPENDED_TOLD)) == 1
+        (lifted,) = _told(items, LIFTED_TOLD)
+        assert "open to visitors again" in lifted["body"]
+
+    async def test_lifted_but_no_longer_a_creator_stays_held(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            await _mode(c, "selected")
+            await _mark(c, creator=True)
+            assert (await _owner_publish(c)).status_code == 200
+            assert (await _suspend(c, True, "Wait for a review.")).status_code == 200
+            # Unmarked while suspended: the suspension is what they read.
+            await _mark(c, creator=False)
+            row = await db.get_public_agent(SLEEPY_REF)
+            assert row["held"] == creators.HELD_SUSPENDED
+            # Lifted: still not a creator, so the page stays held, for that reason.
+            r = await _suspend(c, False)
+            assert r.status_code == 200 and r.json()["held"] == 1
+            assert (await db.get_public_agent(SLEEPY_REF))["held"] == creators.HELD_NOT_CREATOR
+            st = await _owner_state(c)
+            assert st["publishing"]["may"] is False and st["publishing"]["suspended"] is None
+            r = await c.post("/fd/public-agents/codes", json={"ref": SLEEPY_REF, "count": 1},
+                             headers=_hdr(OWNER))
+            assert r.status_code == 403 and r.json()["detail"] == creators.NOT_CREATOR_DETAIL
+        items = await db.list_line_items(OWNER)
+        assert not _told(items, LIFTED_TOLD)
+        (told,) = _told(items, LIFTED_NOT_CREATOR_TOLD)
+        assert "stay paused" in told["body"]
+
+    async def test_the_admin_mark_keeps_the_suspension(self, pdeck):
+        """An admin saving the user's row (plan, creator boxes) leaves it."""
+        db = pdeck.db
+        async with _client() as c:
+            await _mode(c, "selected")
+            await _mark(c, creator=True)
+            assert (await _suspend(c, True, "Hold on.")).status_code == 200
+            await _mark(c, creator_trusted=True, plan="premium")
+        owner = await db.get_user_by_id(OWNER)
+        assert creators.suspension(owner)["reason"] == "Hold on."
+
+    async def test_resync_at_start_holds_a_suspended_creators_pages(self, pdeck):
+        db = pdeck.db
+        async with _client() as c:
+            await _mode(c, "all")
+            assert (await _owner_publish(c)).status_code == 200
+        owner = await db.get_user_by_id(OWNER)
+        meta = json.loads(owner.get("metadata") or "{}")
+        meta[creators.SUSPENDED] = {"reason": "", "at": "", "by": ADMIN}
+        await db.update_user(OWNER, metadata=json.dumps(meta))
+        assert (await creators.resync(db))["held"] == [SLEEPY_REF]
+        assert (await db.get_public_agent(SLEEPY_REF))["held"] == creators.HELD_SUSPENDED
+
+    async def test_who_may_suspend_whom(self, pdeck):
+        async with _client() as c:
+            code, guest = await _creator_guest(pdeck, c)
+            r = await _suspend(c, True, by=OWNER, uid=ADMIN)
+            assert r.status_code == 403
+            r = await _suspend(c, True, uid=ADMIN)
+            assert r.status_code == 400 and r.json()["detail"] == creators.ADMIN_SUSPEND_DETAIL
+            assert (await _suspend(c, True, uid="nobody")).status_code == 404
+            assert (await _suspend(c, True, uid=str(guest["id"]))).status_code == 404
+            r = await c.put(f"/fd/public-creators/{OWNER}", json={"suspended": True, "reason": "x" * 1001},
+                            headers=_hdr(ADMIN))
+            assert r.status_code == 422
+        assert creators.suspension(await pdeck.db.get_user_by_id(OWNER)) is None

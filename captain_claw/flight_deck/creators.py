@@ -23,6 +23,14 @@ deck: ``public_agents.held = "not_creator"``, apart from the owner's own
 pause, which they can't lift. Becoming a creator again releases them.
 :func:`resync` keeps that true; it runs at start and after each such change.
 
+**Suspended creators** (metadata ``creator_suspended``: the admin's reason,
+when and who; plan §5.6): an admin stops one creator at once, whatever the
+mode or their mark says. They aren't a creator while it lasts — no publishing,
+no new codes — and every page of theirs is held (``held = "suspended"``), with
+the reason in their panel and on their Line. Lifting it releases the pages
+(still held when they aren't a creator for another reason). Admins can't be
+suspended.
+
 **Addresses.** A creator who isn't an admin can't give a page an address that
 passes for the deck or its operator (:func:`refused_slug`): words like
 "admin", "official" or "support" as one of its parts, the deck's own name,
@@ -47,17 +55,24 @@ log = get_logger(__name__)
 MODES = ("off", "all", "selected")
 FLAG = "creator"                 # user metadata: a creator under "selected"
 TRUSTED = "creator_trusted"      # user metadata: the features in the module notes
+SUSPENDED = "creator_suspended"  # user metadata: {"reason", "at", "by"}, set by an admin
 HELD_NOT_CREATOR = "not_creator"
+HELD_SUSPENDED = "suspended"
 # The holds this module sets and lifts; any other reason is someone else's.
-_OWN_HOLDS = ("", HELD_NOT_CREATOR)
+_OWN_HOLDS = ("", HELD_NOT_CREATOR, HELD_SUSPENDED)
+SUSPENSION_REASON_MAX = 500
 
 NOT_CREATOR_DETAIL = ("Only creators can make an agent public on this deck. "
                       "Ask an admin to make you one.")
 RESERVED_DETAIL = "That address is kept for the deck. Pick another one."
 TRUST_DETAIL = "Only creators an admin trusts can turn this on for their visitors."
+SUSPENDED_DETAIL = "An admin suspended you as a creator, so you can't publish on this deck right now."
+ADMIN_SUSPEND_DETAIL = "Admins can't be suspended as creators. Take away their admin role first."
 HELD_TEXT = {
     HELD_NOT_CREATOR: ("The deck paused this page: you can't publish on this deck right now. "
                        "Ask an admin to make you a creator again."),
+    HELD_SUSPENDED: ("An admin suspended you as a creator, so your public pages are paused and you "
+                     "can't publish."),
 }
 
 # A page address's parts that pass for the deck or its operator (§5.7).
@@ -98,12 +113,48 @@ def is_admin(user: dict | None) -> bool:
     return bool(user) and str(user.get("role") or "") == "admin" and not _guest(user)
 
 
+def suspension(user: dict | None) -> dict | None:
+    """An admin's suspension of ``user`` as a creator — ``{"reason", "at",
+    "by"}`` (by: the admin's id) — or None. Admins never are."""
+    if not user or _guest(user) or str(user.get("role") or "") == "admin":
+        return None
+    s = _meta(user).get(SUSPENDED)
+    if not isinstance(s, dict):
+        return None
+    return {"reason": str(s.get("reason") or "")[:SUSPENSION_REASON_MAX],
+            "at": str(s.get("at") or ""), "by": str(s.get("by") or "")}
+
+
+def clean_reason(value: object) -> str:
+    """A suspension's reason as the creator will read it: one paragraph."""
+    return " ".join(str(value or "").split())[:SUSPENSION_REASON_MAX]
+
+
+def held_text(held: str, owner: dict | None = None) -> str:
+    """What the owner of a page held by the deck is told, with the admin's
+    reason when they were suspended."""
+    text = HELD_TEXT.get(held, "")
+    if held == HELD_SUSPENDED:
+        reason = (suspension(owner) or {}).get("reason") or ""
+        if reason:
+            text += f" The reason they gave: “{reason}”"
+        text += " Ask an admin if you think it's a mistake."
+    return text
+
+
+def refusal_detail(user: dict | None) -> str:
+    """Why ``user`` may not publish: suspended, or not a creator."""
+    return SUSPENDED_DETAIL if suspension(user) else NOT_CREATOR_DETAIL
+
+
 def is_creator(user: dict | None, cfg: dict) -> bool:
     """Whether ``user`` may make agents public under the deck config ``cfg``."""
     if not user or _guest(user):
         return False
     if str(user.get("role") or "") == "admin":
         return True
+    if suspension(user) is not None:
+        return False
     mode = cfg.get("creators_mode")
     if mode == "all":
         return True
@@ -317,7 +368,10 @@ async def sync_holds(db, owner_id: str | None = None) -> dict[str, list[str]]:
         oid = str(row["owner_id"])
         if oid not in owners:
             owners[oid] = await db.get_user_by_id(oid)
-        want = "" if is_creator(owners[oid], cfg) else HELD_NOT_CREATOR
+        if suspension(owners[oid]) is not None:
+            want = HELD_SUSPENDED
+        else:
+            want = "" if is_creator(owners[oid], cfg) else HELD_NOT_CREATOR
         if want == held:
             continue
         await db.set_public_agent_held(row["agent_ref"], want)

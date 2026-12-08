@@ -1,17 +1,28 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ExternalLink, Globe, KeyRound, MessageSquare, Pause, Play, RefreshCw, Save, Sparkles, Undo2, Users } from 'lucide-react'
+import { ExternalLink, Globe, KeyRound, MessageSquare, Pause, PauseCircle, Play, RefreshCw, Save, Sparkles, Undo2, Users } from 'lucide-react'
 import {
-  adminPublicAgent, getLine, listAllPublicAgents, pageUrl, setLine,
+  adminPublicAgent, getLine, listAllPublicAgents, pageUrl, setCreatorSuspended, setLine,
   type ConsoleAgent, type LineNow, type LineSettings,
 } from '../../services/publicAgents'
-import { Button, Card, EmptyState, inputCls, Notice, Page, PageHeader, Pill, SettingRow, StatTile, type Tone } from './parts'
-import { fmtNumber } from './format'
+import { Button, Card, Dialog, EmptyState, Field, inputCls, Notice, Page, PageHeader, Pill, SettingRow, StatTile, type Tone } from './parts'
+import { fmtNumber, whenAgo } from './format'
 import { initials } from '../../utils/initials'
 
 // Public agents: every agent on this deck with a page of its own (/a/<address>)
 // that anyone with one of its access codes can use — whose it is, its codes,
 // today's use. Any admin can pause or close one; its owner manages the codes
-// and the look from the agent's Share dialog (Public).
+// and the look from the agent's Share dialog (Public). An admin can also
+// suspend a creator (creators.py): all their pages pause and they can't
+// publish, with a reason they read, until an admin lifts it.
+
+// Why the deck holds a page (creators.py held): the hover text on its pill.
+function heldHint(a: ConsoleAgent): string {
+  if (a.held === 'suspended') {
+    const why = a.owner.suspended?.reason
+    return `Its owner is suspended as a creator: the deck paused the page until an admin lifts it${why ? ` — “${why}”` : ''}`
+  }
+  return 'Its owner is no longer a creator: the deck paused the page until they are again'
+}
 
 const STATUS: Record<ConsoleAgent['status'], { label: string; tone: Tone; hint: string }> = {
   open: { label: 'Live', tone: 'emerald', hint: 'Visitors can chat now' },
@@ -147,7 +158,57 @@ function LineCard({ line, onSaved }: { line: LineNow; onSaved: (l: LineNow) => v
   )
 }
 
-function Row({ a, busy, onPause, onClose }: { a: ConsoleAgent; busy: string; onPause: () => void; onClose: () => void }) {
+// Suspend a creator, or lift it: acts on every page of theirs at once.
+function SuspendDialog({ a, onClose, onDone }: { a: ConsoleAgent; onClose: () => void; onDone: () => void }) {
+  const who = a.owner.name || a.owner.email || 'This creator'
+  const suspended = a.owner.suspended
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const apply = async () => {
+    setBusy(true); setError('')
+    try {
+      await setCreatorSuspended(a.owner.id, !suspended, suspended ? '' : reason)
+      onDone()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Something went wrong')
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog title={suspended ? `Lift ${who}’s suspension` : `Suspend ${who} as a creator`} icon={PauseCircle}
+      onClose={onClose} keepOpen={!!reason}
+      footer={<>
+        {error && <span className="mr-auto text-xs text-red-600 dark:text-red-400">{error}</span>}
+        <Button variant="secondary" onClick={onClose} className="!px-3 !py-1.5 !text-xs">Cancel</Button>
+        <Button variant={suspended ? 'primary' : 'danger'} busy={busy} onClick={() => void apply()} className="!px-3 !py-1.5 !text-xs">
+          {suspended ? 'Lift suspension' : 'Suspend'}
+        </Button>
+      </>}>
+      {suspended ? (
+        <div className="space-y-3 text-sm text-zinc-300">
+          <p>Suspended {whenAgo(suspended.at)}{suspended.reason ? <>, with the reason <span className="text-zinc-100">“{suspended.reason}”</span></> : ', with no reason given'}.</p>
+          <p className="text-xs text-zinc-500">Lifted, their public pages open to visitors again if they’re still a creator, and they can make agents public. They’re told on their Line.</p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <p className="text-sm text-zinc-300">
+            Every public page of {who}’s pauses for visitors at once, not only “{a.title}”, and they can’t make agents public or make new codes until an admin lifts it.
+            They can still read their pages and conversations.
+          </p>
+          <Field label="Reason" hint="They read it in their agent’s Public panel and on their Line. At most 500 characters.">
+            <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3} maxLength={500}
+              placeholder="What they should know, and what to change" className={inputCls} />
+          </Field>
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
+function Row({ a, busy, onPause, onClose, onSuspend }: {
+  a: ConsoleAgent; busy: string; onPause: () => void; onClose: () => void; onSuspend: () => void
+}) {
   const status = STATUS[a.status] || STATUS.gone
   const owner = a.mine ? 'You' : a.owner.name || a.owner.email || 'Someone'
   const line = a.line || { running: 0, waiting: 0 }
@@ -160,7 +221,7 @@ function Row({ a, busy, onPause, onClose }: { a: ConsoleAgent; busy: string; onP
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-sm font-semibold text-zinc-100">{a.title}</span>
             <Pill tone={status.tone} title={status.hint}>{status.label}</Pill>
-            {a.held && <Pill tone="amber" title="Its owner is no longer a creator: the deck paused the page until they are again">Held</Pill>}
+            {a.held && <Pill tone="amber" title={heldHint(a)}>Held</Pill>}
           </div>
           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-500">
             <a href={pageUrl(a.path)} target="_blank" rel="noreferrer"
@@ -168,7 +229,16 @@ function Row({ a, busy, onPause, onClose }: { a: ConsoleAgent; busy: string; onP
               /a/{a.slug}<ExternalLink className="h-3 w-3" />
             </a>
             {a.title !== a.name && <span>· {a.name}</span>}
-            <span title={a.owner.email}>· {owner}{!a.mine && a.owner.admin === false && (a.owner.trusted ? ' · trusted creator' : ' · creator')}</span>
+            <span title={a.owner.email}>· {owner}{!a.mine && a.owner.admin === false && !a.owner.suspended && (a.owner.trusted ? ' · trusted creator' : ' · creator')}</span>
+            {a.owner.admin === false && a.owner.suspended && (
+              <span className="text-amber-600 dark:text-amber-400" title={a.owner.suspended.reason ? `“${a.owner.suspended.reason}”` : undefined}>· suspended creator</span>
+            )}
+            {a.owner.admin === false && (
+              <button type="button" onClick={onSuspend} data-testid="suspend-owner"
+                className="text-zinc-500 underline-offset-2 hover:text-amber-600 hover:underline dark:hover:text-amber-300">
+                {a.owner.suspended ? 'Lift suspension' : 'Suspend creator…'}
+              </button>
+            )}
             {(a.line_limit > 0 || line.running > 0 || line.waiting > 0) && (
               <span className="tabular-nums" title={a.line_limit > 0
                 ? `Its visitors’ replies running now, of its own limit of ${a.line_limit} at once, and how many wait in the line`
@@ -206,6 +276,7 @@ export function PublicAgentsConsole() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<{ ref: string; what: string } | null>(null)
   const [line, setLineNow] = useState<LineNow | null>(null)
+  const [suspending, setSuspending] = useState<ConsoleAgent | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -267,7 +338,7 @@ export function PublicAgentsConsole() {
         <StatTile icon={Globe} label="Public agents" value={list.length} sub={paused ? `${paused} paused` : 'none paused'} tone="violet" loading={!agents && loading} />
         <StatTile icon={KeyRound} label="Active codes" value={fmtNumber(codes)} sub="each one visitor" tone="sky" loading={!agents && loading} />
         <StatTile icon={MessageSquare} label="Messages today" value={fmtNumber(messages)} sub="from visitors" tone="emerald" loading={!agents && loading} />
-        <StatTile icon={Sparkles} label="Tokens today" value={fmtNumber(tokens)} sub="counted on their owners too" tone="amber" loading={!agents && loading} />
+        <StatTile icon={Sparkles} label="Tokens today" value={fmtNumber(tokens)} sub="apart from owners’ own use" tone="amber" loading={!agents && loading} />
       </div>
       {line && list.length > 0 && <LineCard line={line} onSaved={setLineNow} />}
       {agents && list.length === 0 ? (
@@ -279,11 +350,16 @@ export function PublicAgentsConsole() {
           <ul className="divide-y divide-zinc-800/80">
             {list.map((a) => (
               <Row key={a.ref} a={a} busy={busy?.ref === a.ref ? busy.what : ''}
-                onPause={() => void act(a, 'pause')} onClose={() => void act(a, 'close')} />
+                onPause={() => void act(a, 'pause')} onClose={() => void act(a, 'close')}
+                onSuspend={() => setSuspending(a)} />
             ))}
           </ul>
         </Card>
       ) : null}
+      {suspending && (
+        <SuspendDialog a={suspending} onClose={() => setSuspending(null)}
+          onDone={() => { setSuspending(null); void load() }} />
+      )}
     </Page>
   )
 }

@@ -92,7 +92,11 @@ function GoPublic({ st, busy, onPublish }: {
   // Creators mode (creators.py): whether this owner may publish, and their
   // plan's public pages at once (cap null: no limit).
   const pubs = st.publishing
-  const refused = pubs && !pubs.may ? 'You can’t make agents public on this deck. An admin can make you a creator.' : ''
+  const refused = pubs && !pubs.may
+    ? (pubs.suspended
+      ? `An admin suspended you as a creator, so you can’t make agents public right now.${pubs.suspended.reason ? ` The reason they gave: “${pubs.suspended.reason}”` : ''} Ask an admin if you think it’s a mistake.`
+      : 'You can’t make agents public on this deck. An admin can make you a creator.')
+    : ''
   const full = pubs && pubs.cap !== null && pubs.live >= pubs.cap
     ? (pubs.cap === 0 ? 'Your plan doesn’t include public pages.'
       : `Your plan allows ${pubs.cap} public ${pubs.cap === 1 ? 'page' : 'pages'} at once, and ${pubs.live === 1 ? 'one is' : `${pubs.live} are`} live. Take one down first.`)
@@ -103,7 +107,7 @@ function GoPublic({ st, busy, onPublish }: {
   const whom = st.team.everyone ? 'everyone on this deck' : `${people} ${people === 1 ? 'person' : 'people'} on this deck`
   const points = [
     { icon: KeyRound, title: 'One code, one visitor', text: 'Each person you invite gets their own private conversations and files. No account needed.' },
-    { icon: Gauge, title: 'Limits you set', text: 'Daily messages and tokens for each code and for the whole page. Their turns count against your allowance too.' },
+    { icon: Gauge, title: 'Limits you set', text: 'Daily messages and tokens for each code and for the whole page. Their turns don’t use your own allowance.' },
     { icon: Eye, title: 'You stay in charge', text: 'You can see their conversations, pause the page, or revoke a code at any time.' },
   ]
   return (
