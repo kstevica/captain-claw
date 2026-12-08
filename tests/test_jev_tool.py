@@ -248,6 +248,10 @@ class TestStateFile:
     async def test_found_the_way_read_finds_it(self, monkeypatch, tmp_path):
         # write(path="notes.md") lands under saved/ and in the file registry:
         # jev must follow the same mapping as read.
+        # The process directory is looked in before the registry: run from
+        # tmp_path, or (on a case-insensitive disk) the checkout's REPORT.md
+        # answers for report.md.
+        monkeypatch.chdir(tmp_path)
         saved = tmp_path / "saved" / "tmp" / "s1"
         saved.mkdir(parents=True)
         (saved / "notes.md").write_text("Refund please", encoding="utf-8")
