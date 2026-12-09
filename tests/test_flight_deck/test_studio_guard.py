@@ -92,6 +92,7 @@ def _scope(method: str, path: str, token: str, kind: str = "http") -> dict:
     ("GET", "/fd/council/stuck-markers", True), ("POST", "/fd/council/run", False),
     # Every tab, Studio too, shows their agents' questions (PersonAsks).
     ("GET", "/fd/asks", True), ("POST", "/fd/asks/q1", True),
+    ("PUT", "/fd/public-telegram", True), ("GET", "/fd/telegram-shared", True),
     ("GET", "/fd", False), ("GET", "/", True), ("GET", "/studio", True), ("GET", "/assets/x.js", True),
 ])
 def test_path_allowed(method, path, allowed):

@@ -8,7 +8,7 @@ import {
 import { AccountNeededCard } from './accounts'
 import { AppCards, AppsButton } from './apps'
 import { AgentMenu } from './Agents'
-import { PREVIEW } from './api'
+import { EMBED, PREVIEW, tellHost } from './api'
 import { useAskPoll } from './askActions'
 import { AskDock } from './asks'
 import { Composer } from './Composer'
@@ -127,6 +127,13 @@ function Header({ onMenu }: { onMenu: () => void }) {
         <button type="button" onClick={onMenu} className="pub-icon-btn text-pub-soft hover:bg-pub-hover hover:text-pub-ink" aria-label="Menu" title="Menu">
           <Menu size={20} />
         </button>
+        {EMBED && (
+          // In a bubble on another website: back to the website (embed.js).
+          <button type="button" onClick={() => tellHost('captain:close')} data-testid="embed-close"
+            className="pub-icon-btn -mr-1 text-pub-soft hover:bg-pub-hover hover:text-pub-ink" aria-label="Close chat" title="Close">
+            <X size={20} />
+          </button>
+        )}
       </div>
     </header>
   )

@@ -74,6 +74,8 @@ ROUTE_GROUPS: dict[str, tuple[str, ...]] = {
     "public_pages": (
         "/fd/public-agents", "/fd/public", "/fd/agent-apps", "/fd/app-frames",
         "GET /fd/shared-agents", "/fd/shares",
+        # A page's own Telegram bot (its Settings, TelegramCard).
+        "/fd/public-telegram",
     ),
     # Their agents: the list, start/stop/restart/remove, name, picture, model
     # and how it works (its raw configuration only read).

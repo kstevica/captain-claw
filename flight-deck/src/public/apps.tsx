@@ -11,7 +11,7 @@ import {
   CONTAINED_SANDBOX, FRAME_SANDBOX, attachBridge, frameSrc, newNonce, type AppHandlers,
 } from '../utils/appBridge'
 import {
-  addAppRecords, appRecords, deleteAppRecord, listApps, openApp, updateAppRecord,
+  EMBED, addAppRecords, appRecords, deleteAppRecord, listApps, openApp, updateAppRecord,
   type ApiError, type OpenedApp, type PageApp,
 } from './api'
 import { flash, freshToken, send, useStore } from './store'
@@ -99,8 +99,13 @@ function usePageApps(): PageApp[] {
 }
 
 /** The header's Apps button: a short list under it. */
+// In a bubble on another website: an app's frame allows only the deck around
+// it (agent_apps.py), so apps wait for the full page.
+const NO_APPS: PageApp[] = []
+
 export function AppsButton() {
-  const apps = usePageApps()
+  const all = usePageApps()
+  const apps = EMBED ? NO_APPS : all
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
@@ -141,7 +146,8 @@ export function AppsButton() {
 
 /** Cards under the welcome, in an empty chat. */
 export function AppCards() {
-  const apps = usePageApps()
+  const all = usePageApps()
+  const apps = EMBED ? NO_APPS : all
   const opening = useApps((s) => s.opening)
   if (!apps.length) return null
   return (

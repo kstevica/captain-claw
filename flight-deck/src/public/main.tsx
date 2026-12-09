@@ -5,7 +5,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './public.css'
-import { CREATOR_HANDLE, PREVIEW } from './api'
+import { CREATOR_HANDLE, EMBED, PREVIEW, tellHost } from './api'
 import { CreatorPage } from './creator'
 import { listenForInstall } from './install'
 import { applyPage, initLook } from './look'
@@ -42,7 +42,19 @@ function startPage(): void {
     })
     window.addEventListener('online', onVisible)
     // The browser's offer to add the page to the Home Screen (install.ts).
-    listenForInstall()
+    if (!EMBED) listenForInstall()
+    // In a bubble: a reply that arrives while the website's visitor has the
+    // chat closed puts a dot on the bubble (embed.js).
+    if (EMBED) {
+      useStore.subscribe((s, prev) => {
+        // A turn just ended, or a message came in on its own (a scheduled
+        // task, a note from the owner); not the history loading ('r…').
+        const last = s.messages[s.messages.length - 1]
+        const ended = prev.busy && !s.busy && s.phase === 'chat'
+        const arrived = s.messages.length > prev.messages.length && last?.role === 'assistant' && !last.id.startsWith('r')
+        if (ended || arrived) tellHost('captain:reply')
+      })
+    }
     // In front and focused, or not: the deck's notifications follow (notify.ts).
     window.addEventListener('focus', presenceChanged)
     window.addEventListener('blur', presenceChanged)

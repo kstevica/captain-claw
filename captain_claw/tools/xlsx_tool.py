@@ -20,8 +20,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from captain_claw import xlsx_formula as F
-from captain_claw import xlsx_ops as X
+from captain_claw.lazy_module import lazy_module
+from captain_claw.office_op_names import XLSX_OPS
 from captain_claw.logging import get_logger
 from captain_claw.tools.docx_tool import DocxTool, _author, _member, _scrub, _show
 from captain_claw.tools.registry import Tool, ToolResult
@@ -29,6 +29,11 @@ from captain_claw.tools.write import WriteTool
 from captain_claw.vfs import is_vfs_path, project_is_readonly, resolve_vfs_path, split_scheme
 
 log = get_logger(__name__)
+
+# The Office helpers (and python-docx, python-pptx, openpyxl, xlsxwriter and numpy
+# behind them) are imported at the first use, not when every agent loads its tools.
+F = lazy_module("captain_claw.xlsx_formula")
+X = lazy_module("captain_claw.xlsx_ops")
 
 ACTIONS = ("create", "read", "edit", "check")
 _WORKBOOK_SUFFIXES = {".xlsx", ".xlsm"}
@@ -134,7 +139,7 @@ class XlsxTool(Tool):
                 "items": {
                     "type": "object",
                     "properties": {
-                        "op": {"type": "string", "enum": list(X.OPS)},
+                        "op": {"type": "string", "enum": list(XLSX_OPS)},
                         "sheet": {"type": "string",
                                   "description": "The sheet (or write Sheet!A1 in cell/range). Needed when there are several."},
                         "cell": {"type": "string", "description": "One cell, e.g. B2 (set/comment; where rows start)."},

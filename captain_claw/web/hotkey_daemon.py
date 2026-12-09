@@ -29,15 +29,43 @@ if TYPE_CHECKING:
     from captain_claw.web_server import WebServer
 
 # ---------------------------------------------------------------------------
-# Optional dependency guard
+# Optional dependency, loaded only when a listener starts
 # ---------------------------------------------------------------------------
+# pynput loads Quartz and AppKit on a Mac (~40 MB). This module is imported
+# by every agent at startup, so pynput is imported by _load_pynput() only when
+# start_hotkey_daemon() is really going to listen.
 
-try:
-    from pynput import keyboard as _keyboard
+_keyboard: Any = None
+_HAS_PYNPUT: bool | None = None  # None = not tried yet
 
-    _HAS_PYNPUT = True
-except ImportError:
-    _HAS_PYNPUT = False
+
+def _load_pynput() -> bool:
+    """Import pynput's keyboard once; False when it isn't installed."""
+    global _keyboard, _HAS_PYNPUT
+    if _HAS_PYNPUT is None:
+        try:
+            from pynput import keyboard
+
+            _keyboard = keyboard
+            _HAS_PYNPUT = True
+        except Exception:  # noqa: BLE001 — ImportError, or Xlib without a display
+            _HAS_PYNPUT = False
+    return _HAS_PYNPUT
+
+
+def _deck_agent_without_own_hotkey(screen_cfg: Any) -> bool:
+    """A deck's agent whose config never turned the hotkey on itself.
+
+    A deck runs many agents on one desktop, and ``hotkey_enabled`` defaults to
+    on, so every one of them used to start its own global keyboard listener:
+    ~40 MB each, and all of them answered the same double-tap. Under a deck
+    (``FD_AGENT_SLUG`` set) only an agent that sets the hotkey itself listens:
+    Old Man sets it through its env, and anyone can set it in an agent's
+    config or settings. An agent run on its own keeps the default.
+    """
+    if not os.environ.get("FD_AGENT_SLUG"):
+        return False
+    return "hotkey_enabled" not in getattr(screen_cfg, "model_fields_set", {"hotkey_enabled"})
 
 
 # ---------------------------------------------------------------------------
@@ -298,6 +326,10 @@ async def start_hotkey_daemon(server: WebServer) -> None:
     if not screen_cfg.hotkey_enabled:
         return
 
+    if _deck_agent_without_own_hotkey(screen_cfg):
+        log.debug("Hotkey listener skipped", reason="deck agent; hotkey not set for it")
+        return
+
     # No screen to listen on: a Linux server without a display (a deck's
     # agents). Every such start used to warn about pynput (174 times in a
     # week on one deck).
@@ -306,7 +338,7 @@ async def start_hotkey_daemon(server: WebServer) -> None:
         log.debug("Hotkey listener skipped", reason=why)
         return
 
-    if not _HAS_PYNPUT:
+    if not _load_pynput():
         log.warning(
             "Hotkey listener requires 'pynput'. "
             "Install with: pip install captain-claw[screen]"

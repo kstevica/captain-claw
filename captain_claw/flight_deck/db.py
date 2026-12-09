@@ -969,7 +969,10 @@ class FlightDeckDB:
                 connections       TEXT NOT NULL DEFAULT '{}',
                 -- Paused by the deck, not its owner (creators.py): why, or ''.
                 -- "not_creator": its owner may no longer publish.
-                held              TEXT NOT NULL DEFAULT ''
+                held              TEXT NOT NULL DEFAULT '',
+                -- Its own Telegram bot (public_telegram.py; JSON: the sealed
+                -- token, the bot's id and names), '{}' without one.
+                telegram          TEXT NOT NULL DEFAULT '{}'
             );
             CREATE TABLE IF NOT EXISTS public_codes (
                 id           TEXT PRIMARY KEY,
@@ -1013,6 +1016,20 @@ class FlightDeckDB:
             );
             CREATE INDEX IF NOT EXISTS idx_public_guest_sessions_code
                 ON public_guest_sessions(code_id);
+            -- A Telegram account talking to a public agent's own bot
+            -- (public_telegram.py): the visitor's code it speaks as. Goes
+            -- with the code (deleted by its owner, or the visitor's
+            -- "Delete my data").
+            CREATE TABLE IF NOT EXISTS public_telegram_users (
+                agent_ref   TEXT NOT NULL,
+                tg_user_id  TEXT NOT NULL,
+                chat_id     TEXT NOT NULL,
+                code_id     TEXT NOT NULL REFERENCES public_codes(id) ON DELETE CASCADE,
+                created_at  TEXT NOT NULL,
+                PRIMARY KEY (agent_ref, tg_user_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_public_telegram_users_code
+                ON public_telegram_users(code_id);
             -- A visitor's Captain for Chrome (visitor_browsers.py): the browser
             -- they connected on one public agent's page. Its token (hash only)
             -- opens the extension's few visitor routes, nothing else.
@@ -1642,6 +1659,8 @@ class FlightDeckDB:
             ("public_agents", "taken_down", "TEXT NOT NULL DEFAULT ''"),
             # A creator's page an admin put on the deck's sign-in page (C5).
             ("public_agents", "featured", "INTEGER NOT NULL DEFAULT 0"),
+            # Its own Telegram bot (public_telegram.py).
+            ("public_agents", "telegram", "TEXT NOT NULL DEFAULT '{}'"),
             # How many days a creator keeps their visitors' conversations (0:
             # until the deck's maximum, or for good; visitor_retention.py, C7).
             ("creator_profiles", "retention_days", "INTEGER NOT NULL DEFAULT 0"),
@@ -6402,6 +6421,63 @@ class FlightDeckDB:
         await self._db.execute("UPDATE public_codes SET last_seen_at = ? WHERE id = ?",
                                (_utcnow(), code_id))
         await self._db.commit()
+
+    # ── A public agent's own Telegram bot (public_telegram.py) ──
+
+    async def set_public_agent_telegram(self, agent_ref: str, value: str) -> None:
+        """The page's Telegram setting (JSON, its token sealed); '{}' clears it."""
+        assert self._db is not None
+        await self._db.execute(
+            "UPDATE public_agents SET telegram = ?, updated_at = ? WHERE agent_ref = ?",
+            (value or "{}", _utcnow(), agent_ref))
+        await self._db.commit()
+
+    async def list_public_agents_with_telegram(self) -> list[dict]:
+        """Every public agent row that has a Telegram bot set (on or not)."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT * FROM public_agents WHERE telegram NOT IN ('', '{}') ORDER BY created_at")
+        return [dict(r) for r in rows]
+
+    async def add_public_telegram_user(self, agent_ref: str, tg_user_id: str, chat_id: str,
+                                       code_id: str) -> None:
+        """Telegram account ``tg_user_id`` speaks on ``agent_ref``'s bot as
+        the visitor of ``code_id`` (any earlier code of theirs replaced)."""
+        assert self._db is not None
+        await self._db.execute(
+            "INSERT INTO public_telegram_users (agent_ref, tg_user_id, chat_id, code_id, created_at)"
+            " VALUES (?, ?, ?, ?, ?) ON CONFLICT(agent_ref, tg_user_id) DO UPDATE SET"
+            " chat_id = excluded.chat_id, code_id = excluded.code_id, created_at = excluded.created_at",
+            (agent_ref, str(tg_user_id), str(chat_id), code_id, _utcnow()))
+        await self._db.commit()
+
+    async def get_public_telegram_user(self, agent_ref: str, tg_user_id: str) -> dict | None:
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT * FROM public_telegram_users WHERE agent_ref = ? AND tg_user_id = ?",
+            (agent_ref, str(tg_user_id)))
+        return dict(rows[0]) if rows else None
+
+    async def public_telegram_users_of_code(self, agent_ref: str, code_id: str) -> list[dict]:
+        """The Telegram accounts speaking as ``code_id``'s visitor on ``agent_ref``'s bot."""
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT * FROM public_telegram_users WHERE agent_ref = ? AND code_id = ?"
+            " ORDER BY created_at", (agent_ref, code_id))
+        return [dict(r) for r in rows]
+
+    async def delete_public_telegram_user(self, agent_ref: str, tg_user_id: str) -> None:
+        assert self._db is not None
+        await self._db.execute(
+            "DELETE FROM public_telegram_users WHERE agent_ref = ? AND tg_user_id = ?",
+            (agent_ref, str(tg_user_id)))
+        await self._db.commit()
+
+    async def count_public_telegram_users(self, agent_ref: str) -> int:
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT COUNT(*) FROM public_telegram_users WHERE agent_ref = ?", (agent_ref,))
+        return int(rows[0][0]) if rows else 0
 
     async def create_guest_session(self, code_id: str, token_hash: str, expires_at: str, *,
                                    remember: bool = True) -> None:

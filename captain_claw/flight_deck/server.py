@@ -1494,6 +1494,14 @@ async def lifespan(app: FastAPI):
                 await _tg_shared.start(_fd_db)
             except Exception as _tg_exc:
                 print(f"Flight Deck: shared Telegram bot not started: {_tg_exc}")
+            # Public agents' own Telegram bots (public_telegram.py): FD polls
+            # each page's bot and answers its visitors there.
+            try:
+                from captain_claw.flight_deck import public_telegram as _pub_tg
+
+                await _pub_tg.start_all(_fd_db)
+            except Exception as _pub_tg_exc:
+                print(f"Flight Deck: public agents' Telegram bots not started: {_pub_tg_exc}")
     # Not on a serving deck (serving_deck.py).
     if not _serving:
         # WhatsApp Web (Connections → WhatsApp Web): the service holding people's
@@ -1862,6 +1870,12 @@ async def lifespan(app: FastAPI):
         from captain_claw.flight_deck import telegram_shared as _tg_shared
 
         await _tg_shared.stop()
+    except Exception:
+        pass
+    try:
+        from captain_claw.flight_deck import public_telegram as _pub_tg
+
+        await _pub_tg.stop_all()
     except Exception:
         pass
     try:
@@ -2559,6 +2573,10 @@ app.include_router(studio_draft.router)  # Describe it, in New public agent
 app.include_router(public_agent_routes.visitor_router)
 app.include_router(public_agent_routes.page_router)
 app.include_router(public_agent_routes.listing_router)
+# A public agent's own Telegram bot, for its owner (public_telegram_routes.py).
+from captain_claw.flight_deck import public_telegram_routes  # noqa: E402
+
+app.include_router(public_telegram_routes.router)
 # Agent apps (agent_apps.py): a member's /fd/agent-apps/use first, so "use"
 # never reads as an app's id; the frame at /fd/app-frames/<id>.
 from captain_claw.flight_deck import agent_apps_routes  # noqa: E402

@@ -17,6 +17,35 @@ export interface PageSettings {
   starters?: string[]
   accent?: string
   theme?: PageTheme
+  /** A chat bubble on the owner's own website (embed.js). */
+  embed?: EmbedSetting
+}
+
+/** Other websites may show the page in a chat bubble: off until the owner
+ *  turns it on; no sites = any website. */
+export interface EmbedSetting {
+  on: boolean
+  /** Origins like https://example.com or https://*.example.com. */
+  sites: string[]
+}
+
+/** The snippet a website pastes for the page's chat bubble. */
+export const embedSnippet = (slug: string) =>
+  `<script src="${window.location.origin}/a/${slug}/embed.js" async></script>`
+
+/** The page's own Telegram bot (public_telegram_routes.py): each Telegram
+ *  user who writes to it is a visitor, with the page's limits. */
+export interface TelegramState {
+  connected: boolean
+  bot_username: string
+  bot_name: string
+  token_hint: string
+  /** https://t.me/<bot>, or '' while none is connected. */
+  link: string
+  status: 'running' | 'stopped' | 'error'
+  error: string
+  /** Telegram users who have written to it. */
+  visitors: number
 }
 
 /** New visitors get a code of their own from the page (no one makes it). */
@@ -402,6 +431,29 @@ export const getPublicAgent = (ref: string) =>
 export const setPublicAgent = (ref: string, change: PublicChange) =>
   call<PublicState>('', json('PUT', { ref, ...change }))
 
+const TELEGRAM = '/fd/public-telegram'
+
+async function telegramCall(path: string, init?: RequestInit): Promise<TelegramState> {
+  const r = await fdFetch(TELEGRAM + path, init)
+  if (!r.ok) {
+    const body = await r.json().catch(() => null)
+    const detail = body?.detail
+    const message = typeof detail === 'string' ? detail
+      : typeof detail?.message === 'string' ? detail.message
+      : `Something went wrong (${r.status})`
+    throw new PublicApiError(message, typeof detail?.code === 'string' ? detail.code : '')
+  }
+  return r.json() as Promise<TelegramState>
+}
+
+export const getTelegram = (ref: string) => telegramCall(`?ref=${encodeURIComponent(ref)}`)
+
+export const connectTelegram = (ref: string, token: string) =>
+  telegramCall('', json('PUT', { ref, token }))
+
+export const disconnectTelegram = (ref: string) =>
+  telegramCall(`?ref=${encodeURIComponent(ref)}`, { method: 'DELETE' })
+
 export const getConnections = (ref: string) =>
   call<ConnectedSystems>(`/connections?ref=${encodeURIComponent(ref)}`)
 
@@ -742,6 +794,7 @@ export type AuditAction =
   | 'publish' | 'unpublish' | 'pause' | 'resume' | 'edit' | 'take_down' | 'allow'
   | 'suspend' | 'lift' | 'trust' | 'untrust' | 'creator_on' | 'creator_off' | 'limits'
   | 'report_closed' | 'deck_settings' | 'line_settings' | 'feature' | 'unfeature' | 'handle'
+  | 'telegram_on' | 'telegram_off'
 
 /** Someone an entry names, as they are now. ``removed``: the account is gone
  *  (only its id was kept). ``admin``, for the one who acted: when they acted. */
