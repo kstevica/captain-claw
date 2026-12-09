@@ -530,7 +530,75 @@ def clean_settings(value: object, *, base: dict | None = None) -> dict:
         out["theme"] = value["theme"]
     if "schedules" in value:  # visitors may have the agent schedule tasks (public_schedules)
         out["schedules"] = bool(value["schedules"])
+    if "embed" in value:  # a chat bubble on the owner's own website (public_embed)
+        out["embed"] = clean_embed(value["embed"])
     return out
+
+
+# The page in a chat bubble on other websites (embed.js): off until its owner
+# turns it on; no sites listed = any site may show it.
+EMBED_MAX_SITES = 20
+_EMBED_SITE_RE = re.compile(
+    r"^https://(\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::\d{1,5})?$"
+    r"|^http://(localhost|127\.0\.0\.1)(?::\d{1,5})?$")
+
+
+def clean_embed_site(value: object) -> str:
+    """A website allowed to show the page, as its origin: ``https://example.com``,
+    ``https://*.example.com`` or a local ``http://localhost:4321``. A pasted
+    address with a path keeps only its origin. ValueError otherwise."""
+    text = str(value or "").strip().lower().rstrip("/")
+    if not text:
+        raise ValueError("Empty website")
+    if "://" not in text:
+        text = "https://" + text
+    scheme, _, rest = text.partition("://")
+    host = rest.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    site = f"{scheme}://{host}"
+    if not _EMBED_SITE_RE.fullmatch(site):
+        raise ValueError(f"“{one_line(value, 80)}” isn't a website address like https://example.com")
+    return site
+
+
+def clean_embed(value: object) -> dict:
+    """``{on, sites}``: whether other websites may show the page in a frame,
+    and which (none listed: any)."""
+    if not isinstance(value, dict):
+        raise ValueError("Invalid website setting")
+    sites_in = value.get("sites") or []
+    if not isinstance(sites_in, list):
+        raise ValueError("Invalid website list")
+    sites: list[str] = []
+    for item in sites_in:
+        if not str(item or "").strip():
+            continue
+        site = clean_embed_site(item)
+        if site not in sites:
+            sites.append(site)
+    if len(sites) > EMBED_MAX_SITES:
+        raise ValueError(f"Up to {EMBED_MAX_SITES} websites")
+    on = value.get("on", False)
+    if not isinstance(on, bool):
+        raise ValueError("Invalid website setting")
+    return {"on": on, "sites": sites}
+
+
+def load_embed(settings: dict) -> dict:
+    """The page's website setting from its settings, off when absent or bad."""
+    raw = settings.get("embed") if isinstance(settings, dict) else None
+    try:
+        return clean_embed(raw) if isinstance(raw, dict) else {"on": False, "sites": []}
+    except ValueError:
+        return {"on": False, "sites": []}
+
+
+def frame_ancestors(settings: dict) -> str:
+    """The page's CSP ``frame-ancestors``: its own deck only, unless its owner
+    lets websites show it (``*`` when they named none)."""
+    embed = load_embed(settings)
+    if not embed["on"]:
+        return "'self'"
+    return "'self' " + (" ".join(embed["sites"]) if embed["sites"] else "*")
 
 
 def load_settings(raw: object) -> dict:
