@@ -469,11 +469,15 @@ SPEAKER_VIA_NAME_MAX = 80
 # visitor's tool set. Bounded (public_agents.clean_connections) so the header
 # stays small; an agent that doesn't know the field offers none of them.
 SPEAKER_TOOLS_MAX = 32
+# A public guest on a deck whose pages say "Powered by Captain" (the admin's
+# Branding switch): ``captain`` lets the agent tell them what it runs on. An
+# agent that doesn't know the field says nothing about it, as before.
 
 
 def speaker_payload(*, speaker_id: str, name: str, owner: str, owner_name: str, ref: str,
                     lane: str, conn: str, now: int | None = None, kind: str = "",
-                    via: str = "", via_name: str = "", tools: list[str] | None = None) -> dict:
+                    via: str = "", via_name: str = "", tools: list[str] | None = None,
+                    captain: bool = False) -> dict:
     iat = int(time.time()) if now is None else int(now)
     payload = {
         "v": 1, "sub": speaker_id, "name": name, "owner": owner, "owner_name": owner_name,
@@ -488,6 +492,8 @@ def speaker_payload(*, speaker_id: str, name: str, owner: str, owner_name: str, 
         names = [t for t in dict.fromkeys(tools or ()) if isinstance(t, str) and t]
         if names:
             payload["tools"] = names[:SPEAKER_TOOLS_MAX]
+        if captain:
+            payload["captain"] = True
     return payload
 
 
