@@ -1409,6 +1409,12 @@ class AutonomousWorkConfig(BaseModel):
     max_pending_proposals: int = 5
     proposal_ttl_hours: int = 48
     candidate_lookback_hours: int = 24
+    # Repeats: an action whose title shares most of its words with one from the
+    # last N hours is the same topic reworded, and is dropped (0 = off). And a
+    # pulse that comes within N minutes of the loop's last nudge doesn't run
+    # (0 = off; a manual run still does).
+    repeat_window_hours: int = 12
+    nudge_min_gap_minutes: int = 15
     quiet_hours_start: int = 22                 # 22:00
     quiet_hours_end: int = 8                    # 08:00 (wraps midnight)
 
