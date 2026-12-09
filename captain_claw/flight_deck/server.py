@@ -50,6 +50,7 @@ from captain_claw.flight_deck.db import FlightDeckDB
 from captain_claw.flight_deck.endpoints import same_endpoint as _same_endpoint
 from captain_claw.flight_deck import deck_claim, deck_update
 from captain_claw.flight_deck import proc_compat
+from captain_claw.flight_deck import llm_relay
 from captain_claw.flight_deck import origin_guard
 from captain_claw.flight_deck import path_guard
 from captain_claw.flight_deck import serving_deck  # pins a serving deck's switches (apply_env)
@@ -577,6 +578,31 @@ def _pin_fd_url(environment: dict[str, str]) -> None:
     environment.pop("CLAW_GOOGLE_OAUTH__FLIGHT_DECK_URL", None)
 
 
+def _pin_llm_relay(environment: dict[str, str]) -> bool:
+    """The deck's model relay for a process agent (flight_deck/llm_relay.py): its
+    address and token while the relay runs, so the agent's model calls go there
+    and it never loads LiteLLM; nothing (and nothing inherited) otherwise.
+    Whether it got the relay, for the registry entry's ``llm_relay`` mark."""
+    from captain_claw.model_relay import TOKEN_ENV, URL_ENV
+
+    environment.pop(URL_ENV, None)
+    environment.pop(TOKEN_ENV, None)
+    relay_env = llm_relay.agent_env()
+    environment.update(relay_env)
+    return bool(relay_env)
+
+
+def _relay_in_use() -> bool:
+    """A process agent started with the relay's address is still running: the
+    relay stays up for it, whatever the setting says now."""
+    try:
+        registry = _load_process_registry()
+    except Exception:  # noqa: BLE001 — unknown: keep what runs
+        return True
+    return any(isinstance(e, dict) and e.get(llm_relay.ENTRY_FLAG) and proc_compat.pid_alive(e.get("pid"))
+               for e in registry.values())
+
+
 def _pin_windows_home(environment: dict[str, str]) -> None:
     """Windows Python finds the home folder in USERPROFILE and never reads HOME,
     so the agent's own HOME (its folder's home-config-parent) needs USERPROFILE
@@ -1061,6 +1087,10 @@ def _start_registered_process(slug: str, entry: dict) -> bool:
     # deck — a stale FD_URL frozen into the agent's .env must not win.
     environment["FD_AGENT_SLUG"] = slug
     _pin_fd_url(environment)
+    if _pin_llm_relay(environment):
+        entry[llm_relay.ENTRY_FLAG] = True
+    else:
+        entry.pop(llm_relay.ENTRY_FLAG, None)
     # Re-pin the recorded owner exactly as spawn does. A restart otherwise
     # drops FD_OWNER_ID (its own spawns lose their owner) and inherits FD's own
     # CLAW_VFS_USER (the primary owner, written by lifespan), so every
@@ -1394,6 +1424,12 @@ async def lifespan(app: FastAPI):
     # and their drift announcements get "connection refused".
     async def _deferred_reattach():
         await asyncio.sleep(1.0)
+        # The deck's model relay first (when it's on): the agents started
+        # below get its address.
+        try:
+            await llm_relay.start(DATA_DIR, in_use=_relay_in_use)
+        except Exception:
+            log.warning("Model relay: couldn't start it", exc_info=True)
         await _startup_team_keys_then_reattach()
         if _serving:
             return  # no agent setups or lessons files: a normal deck's agents
@@ -1883,6 +1919,11 @@ async def lifespan(app: FastAPI):
         from captain_claw.flight_deck import whatsapp_web_supervisor as _waw
 
         await _waw.shutdown()
+    except Exception:
+        pass
+    try:
+        # Stop watching only: the model relay outlives this process, as its agents do.
+        await llm_relay.shutdown()
     except Exception:
         pass
     # Stop the scheduler loop first so it doesn't fire mid-shutdown.
@@ -11460,6 +11501,7 @@ async def _spawn_process_locked(config: AgentConfig, request: Request, user: dic
     # Slug for port-fallback callbacks: lets the agent tell FD which actual
     # port it bound to if the requested one was already in use.
     environment["FD_AGENT_SLUG"] = slug
+    _on_relay = _pin_llm_relay(environment)
     _pin_confinement(environment, base_env, agent_dir=agent_dir, owner_id=owner_id or "",
                      workspace=config.workspace_path or "")
     _pin_key_source(environment, bool(config._byok))
@@ -11541,6 +11583,8 @@ async def _spawn_process_locked(config: AgentConfig, request: Request, user: dic
         # it is (byok.py): its tokens never count against the plan.
         **({"model_tier": config._model_tier} if config._model_tier else {}),
         **({"key_source": "byok"} if config._byok else {}),
+        # Its model calls go through the deck's model relay (llm_relay.py).
+        **({llm_relay.ENTRY_FLAG: True} if _on_relay else {}),
         # Deep-memory grid config (empty for non-grid agents) — the FD deep-memory
         # proxy reads these to stamp write-tags and narrow reads without the agent
         # asserting anything (mirrors how `owner` is server-resolved).

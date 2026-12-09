@@ -569,6 +569,9 @@ class UpdateConfigRequest(BaseModel):
     external_tools_enabled: bool | None = None
     external_tools_everybody_approval: bool | None = None
     external_tools_require_sandbox: bool | None = None
+    # The deck's model relay (llm_relay.py): agents started from now on send
+    # their model calls to one LiteLLM for the deck instead of loading their own.
+    llm_relay_enabled: bool | None = None
 
 
 class ProviderKeysRequest(BaseModel):
@@ -632,6 +635,9 @@ SYSTEM_CONFIG_DEFAULTS = {
     # Only run custom tools inside the OS sandbox (Landlock on Linux); off: use it
     # where the host has it, and run without it where it doesn't.
     "external_tools_require_sandbox": False,
+    # The model relay (llm_relay.py; FD_LLM_RELAY overrides it): one LiteLLM for
+    # the deck's process agents, so none of them loads its own (~150 MB each).
+    "llm_relay_enabled": False,
 }
 
 WAITLIST_COHORT_MAX = 60
@@ -780,7 +786,7 @@ async def _config_view(db, cfg: dict) -> dict:
     from captain_claw.flight_deck import creator_terms
 
     terms = await creator_terms.current(db)
-    from captain_claw.flight_deck import creator_caps
+    from captain_claw.flight_deck import creator_caps, llm_relay
 
     try:
         caps_today = await creator_caps.today_view(db, cfg)
@@ -791,7 +797,11 @@ async def _config_view(db, cfg: dict) -> dict:
     except Exception:  # noqa: BLE001
         signups_today = 0
     sender = await signup.sender(db, cfg)
+    relay = llm_relay.get()
     return {**cfg, "public_agents_on": public_agents.public_active(),
+            # The model relay as it runs now, and whether FD_LLM_RELAY decides for the deck.
+            "llm_relay_status": relay.status() if relay is not None else {"running": False},
+            "llm_relay_from_env": llm_relay.env_switch() is not None,
             "creators_visitor_tokens_today": breaker_today,
             **caps_today,
             "signup_today": signups_today,
@@ -806,7 +816,7 @@ _VIEW_ONLY = ("kiosk_mode_from_env", "public_agents_on", "creators_visitor_token
               "registration_open_from_env", "registration_forced_closed", "signup_today",
               "signup_verify_sender_name",
               "creators_terms", "creators_terms_version", "creators_terms_custom",
-              "creators_terms_at")
+              "creators_terms_at", "llm_relay_status", "llm_relay_from_env")
 
 
 async def _signup_sender(db, admin: dict, updates: dict) -> None:
@@ -936,6 +946,12 @@ async def update_config(body: UpdateConfigRequest, admin: dict = Depends(require
         studio_guard.forget()
     if "creators_mode" in updates:
         await creators.resync(db)
+    if was.get("llm_relay_enabled") != now.get("llm_relay_enabled"):
+        # Started (or stopped) now, not at its next watch; agents started from
+        # then on get it. Starting can take a while: not in this request.
+        from captain_claw.flight_deck import llm_relay
+
+        asyncio.get_running_loop().create_task(llm_relay.refresh())
     return await _config_view(db, now)
 
 

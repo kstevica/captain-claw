@@ -176,12 +176,40 @@ def known_vision_model(provider: str, model: str) -> bool:
         return False
     if _KNOWN_VISION_RE.search(name):
         return True
+    from captain_claw.llm import relay_client
+
+    if relay_client.enabled():
+        # The deck's model relay runs LiteLLM; this process doesn't load it to
+        # ask. Its bundled model map says the same without the import.
+        return _model_map_says_vision(str(model or ""))
     try:
         import litellm
 
         return bool(litellm.supports_vision(model=str(model or "")))
     except Exception:
         return False
+
+
+def _model_map_says_vision(model: str) -> bool:
+    """``supports_vision`` from the model map LiteLLM ships, read as a file:
+    finding the package doesn't import it."""
+    import importlib.util
+
+    try:
+        spec = importlib.util.find_spec("litellm")
+        roots = list(spec.submodule_search_locations or []) if spec else []
+        if not roots:
+            return False
+        data = json.loads((Path(roots[0]) / "model_prices_and_context_window_backup.json")
+                          .read_text(encoding="utf-8"))
+    except (OSError, ValueError, ImportError):
+        return False
+    name = model.strip()
+    for key in dict.fromkeys((name, name.split("/", 1)[-1], name.rsplit("/", 1)[-1])):
+        entry = data.get(key) if key else None
+        if isinstance(entry, dict) and "supports_vision" in entry:
+            return bool(entry["supports_vision"])
+    return False
 
 
 def resolve_sees_images(provider: str, model: str, base_url: str = "", switch: Any = "auto") -> bool:
