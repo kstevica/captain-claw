@@ -11,8 +11,6 @@ raised.
 
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
 
 
@@ -42,8 +40,6 @@ async def notify_source_agent(
     ``no_restart_hint``: kind-specific "do NOT start another …" directive.
     ``verb``: how it went, when "finished successfully" / "ran into an error" won't say it.
     """
-    import websockets
-
     from captain_claw.flight_deck.server import _resolve_agent_auth
     if not source_port:
         return
@@ -69,20 +65,7 @@ async def notify_source_agent(
     from captain_claw.flight_deck import agent_idle
 
     await agent_idle.wake_port(int(source_port), host)
-    try:
-        async with websockets.connect(url, open_timeout=10, close_timeout=5) as ws:
-            welcome = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
-            if welcome.get("type") != "welcome":
-                return
-            while True:  # skip the session replay before our message
-                msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
-                if msg.get("type") == "replay_done":
-                    break
-            await ws.send(json.dumps(payload))
-            try:
-                await asyncio.wait_for(ws.recv(), timeout=30)
-            except TimeoutError:
-                pass
-    except Exception as exc:  # noqa: BLE001 — best-effort delivery
-        log.warning(f"{kind} completion delivery failed",
-                    run_ref=run_ref, port=source_port, error=str(exc))
+    from captain_claw.flight_deck import agent_ws
+
+    if not await agent_ws.deliver(url, payload, what=f"{kind} completion"):
+        log.warning(f"{kind} completion delivery failed", run_ref=run_ref, port=source_port)

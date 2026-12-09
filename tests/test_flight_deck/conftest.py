@@ -30,3 +30,13 @@ def _browser_versions_in_tmp(monkeypatch, tmp_path):
 
     monkeypatch.setattr(_bc, "_versions", None)
     monkeypatch.setattr(_bc, "_versions_path", lambda: tmp_path / "browser-versions.json")
+
+
+@pytest.fixture(autouse=True)
+def _agent_deliveries_not_retried(monkeypatch):
+    # A delivery to an agent that refuses is retried after 5 s and 20 s in
+    # production (agent_ws); tests that refuse on purpose shouldn't wait.
+    # test_agent_ws sets its own delays.
+    from captain_claw.flight_deck import agent_ws as _agent_ws
+
+    monkeypatch.setattr(_agent_ws, "RETRY_DELAYS", ())
