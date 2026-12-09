@@ -2127,6 +2127,30 @@ class TestCreatorPages:
             assert (await _profile(c, handle="")).status_code == 200
             assert (await c.get(f"/fd/public/a/{SLEEPY}")).json()["made_by"]["path"] == ""
 
+    async def test_a_renamed_agents_page_follows(self, pdeck, monkeypatch):
+        """Renamed (Studio's Name, the kiosk's Rename), an agent's page that
+        showed its old name shows the new one; a name of the page's own stays."""
+        from captain_claw.flight_deck import server as srv
+
+        async def rename(name: str) -> None:
+            r = await c.post(f"/fd/processes/{SLEEPY}/identity", json={"name": name}, headers=_hdr(OWNER))
+            assert r.status_code == 200, r.text
+
+        async with _client() as c:
+            await _mode(c, "all", instance_name="Test Deck")
+            old = srv._load_process_registry()[SLEEPY]["name"]
+            assert (await _owner_publish(c, settings={"title": old})).status_code == 200
+            slug = (await _owner_state(c))["public"]["slug"]
+            await rename("  Night   owl ")
+            assert (await _owner_state(c))["public"]["settings"]["title"] == "Night owl"
+            assert (await c.get(f"/fd/public/a/{slug}")).json()["title"] == "Night owl"
+            # Its own name stays; only the agent's changes.
+            assert (await _owner_publish(c, settings={"title": "Owl desk"})).status_code == 200
+            await rename("Barn owl")
+            assert srv._load_process_registry()[SLEEPY]["name"] == "Barn owl"
+            assert (await _owner_state(c))["public"]["settings"]["title"] == "Owl desk"
+            assert (await c.get(f"/fd/public/a/{slug}")).json()["title"] == "Owl desk"
+
     async def test_powered_by_follows_the_decks_branding(self, pdeck, monkeypatch):
         """"Powered by Captain" on the agent and creator pages, as on the
         sign-in page, until an admin turns it off there."""

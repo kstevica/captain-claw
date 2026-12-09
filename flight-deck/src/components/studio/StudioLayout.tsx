@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { createPortal } from 'react-dom'
 import {
   ArrowLeft, BookCheck, BookOpen, Coins, Globe, GraduationCap, IdCard, Inbox, KeyRound, LayoutGrid, Loader2, LogOut,
-  MessageSquare, Moon, MoreHorizontal, Play, Plug, Plus, RotateCcw, ShieldCheck, SlidersHorizontal, Sun, Users, Wallet, Zap,
+  MessageSquare, Moon, MoreHorizontal, PencilLine, Play, Plug, Plus, RotateCcw, ShieldCheck, SlidersHorizontal, Smile, Sun, Users, Wallet, Zap,
 } from 'lucide-react'
 import { Button, Dialog, Notice, Segmented } from '../console/parts'
 import { BrandMark } from '../common/BrandMark'
@@ -13,6 +13,8 @@ import { PublicPanel } from '../publicAgents/PublicPanel'
 import { LinePanel } from '../line/LinePanel'
 import { KioskByokDialog } from '../layout/KioskByokDialog'
 import { KioskAgentInstructionsDialog, KioskAgentSettingsDialog } from '../layout/KioskAgentDialogs'
+import { KioskAgentPictureDialog } from '../layout/KioskAgentPicture'
+import { KioskAgentRename } from '../layout/KioskAgentRename'
 import { OnboardingDialog } from '../layout/OnboardingDialog'
 import { AgentSetupDialog } from '../layout/AgentSetupDialog'
 import type { SetupRequest } from '../layout/ArchetypeSpawnDialog'
@@ -120,6 +122,9 @@ export function StudioLayout() {
   const [instructionsFor, setInstructionsFor] = useState('')
   // Its model and key (the kiosk's Settings).
   const [settingsFor, setSettingsFor] = useState('')
+  // Its name and its picture (the kiosk's Rename and Picture).
+  const [renaming, setRenaming] = useState<StudioAgent | null>(null)
+  const [picturing, setPicturing] = useState<StudioAgent | null>(null)
   const { isMobile: phone } = useIsMobile()
   const wsConnected = useAgentStore((s) => s.wsConnected)
   const fullCaptain = useAuthStore((s) => !!s.user?.studio?.full_captain)
@@ -286,13 +291,14 @@ export function StudioLayout() {
                 ]} />
                 {agent.runtime === 'process' && (
                   <AgentMenu agent={agent} onInstructions={() => setInstructionsFor(agent.slug)}
-                    onTraining={() => setView('training')} onSettings={() => setSettingsFor(agent.slug)} />
+                    onTraining={() => setView('training')} onSettings={() => setSettingsFor(agent.slug)}
+                    onRename={() => setRenaming(agent)} onPicture={() => setPicturing(agent)} />
                 )}
               </div>
               <div className="flex min-h-0 flex-1 flex-col">
                 {view === 'page'
                   ? (agent.ref
-                    ? <PublicPanel key={agent.ref} agentRef={agent.ref} onChange={reload} />
+                    ? <PublicPanel key={agent.ref} agentRef={agent.ref} onChange={reload} readAgainOn={agent.name} />
                     : <div className="p-5"><Notice>This agent can’t have a page yet: start it once, then try again.</Notice></div>)
                   : view === 'training'
                     ? (agent.runtime === 'process'
@@ -329,6 +335,16 @@ export function StudioLayout() {
       {setupFor && <AgentSetupDialog agent={setupFor} onClose={() => { setSetupFor(null); reload() }} />}
       {instructionsFor && <StudioInstructions slug={instructionsFor} onClose={() => setInstructionsFor('')} />}
       {settingsFor && <StudioSettings slug={settingsFor} onClose={() => { setSettingsFor(''); reload() }} />}
+      {renaming && (
+        <KioskAgentRename agent={{ kind: 'process', name: renaming.name, key: renaming.slug }} pageNote={pageNameNote(renaming)}
+          folder={false} onClose={() => { setRenaming(null); reload() }} />
+      )}
+      {picturing && (
+        <KioskAgentPictureDialog agentId={picturing.avatar_key || `proc-${picturing.slug}`} agentName={picturing.name}
+          hint={picturing.public ? 'Shown here and on its public page, to everyone who opens it.'
+            : 'Shown here, and on its public page once it has one.'}
+          onClose={() => { setPicturing(null); reload() }} />
+      )}
       {byokOpen && <KioskByokDialog onClose={() => useByokStore.getState().close()} />}
     </div>
   )
@@ -437,10 +453,20 @@ function StudioChat({ agent }: { agent: StudioAgent }) {
   return <div className="flex flex-1 items-center justify-center"><Loader2 className="h-5 w-5 animate-spin text-zinc-500" /></div>
 }
 
-// ── The agent's ⋯: what it keeps in mind, lessons waiting for a yes, its model ──
+// ── The agent's ⋯: its name and picture, what it keeps in mind, lessons waiting for a yes, its model ──
 
-function AgentMenu({ agent, onInstructions, onTraining, onSettings }: {
+/** What a rename does to its public page's name: the page takes it, unless the page has a name of its own. */
+function pageNameNote(a: StudioAgent): string {
+  if (!a.public) return ''
+  const own = a.public.title.trim()
+  return own && own !== a.name
+    ? `Its public page has a name of its own, “${own}”, which stays. Change that under Public page → Page.`
+    : 'Its public page takes the new name too.'
+}
+
+function AgentMenu({ agent, onInstructions, onTraining, onSettings, onRename, onPicture }: {
   agent: StudioAgent; onInstructions: () => void; onTraining: () => void; onSettings: () => void
+  onRename: () => void; onPicture: () => void
 }) {
   const waiting = useLessonInbox((s) => s.data?.agents.find((x) => x.slug === agent.slug)?.waiting.length ?? 0)
   const showLessons = useLessonInbox((s) => s.show)
@@ -480,6 +506,10 @@ function AgentMenu({ agent, onInstructions, onTraining, onSettings }: {
         <div className="fixed inset-0 z-[60]" onClick={() => setOpen(false)}>
           <div role="menu" aria-label={`More for ${agent.name}`} onClick={(e) => e.stopPropagation()}
             className="absolute w-72 rounded-xl border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl" style={{ top: at.top, right: at.right }}>
+            {item('Name', agent.public ? 'What it’s called, here and on its public page' : 'What it’s called', PencilLine, onRename,
+              'menu-rename')}
+            {item('Picture', agent.public ? 'Its icon or picture, here and on its public page' : 'Its icon or picture', Smile, onPicture,
+              'menu-picture')}
             {item('Training', 'Its documents, lessons, practice and exams', GraduationCap, onTraining, 'menu-training')}
             {item('Instructions & insights', 'What it keeps in mind, has learned, and knows how to do', BookOpen, onInstructions,
               'menu-instructions')}

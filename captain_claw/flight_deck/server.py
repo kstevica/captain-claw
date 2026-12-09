@@ -12047,6 +12047,19 @@ async def _introduce_as(slug: str, entry: dict, name: str) -> tuple[str, str]:
         return "failed", str(exc)[:200]
 
 
+async def _page_follows_rename(slug: str, entry: dict, old_name: str) -> None:
+    """Its public page, if it still shows the old name, shows the new one."""
+    try:
+        from captain_claw.flight_deck import public_agent_routes, public_agents
+        from captain_claw.flight_deck.auth import get_db
+
+        ref = agent_sharing.process_ref(slug, entry)
+        if await public_agents.follow_rename(get_db(), ref, old_name, str(entry.get("name") or "")):
+            public_agent_routes._forget_listing()  # the sign-in and creator pages too
+    except Exception as exc:  # noqa: BLE001 — the rename stands; the page keeps its name
+        log.warning("A renamed agent's page kept its old name", agent=slug, error=type(exc).__name__)
+
+
 @app.post("/fd/processes/{slug}/identity", response_model=ProcessActionResult)
 async def update_process_identity(
     slug: str, body: ProcessIdentityUpdate, request: Request,
@@ -12061,6 +12074,7 @@ async def update_process_identity(
     entry = registry.get(slug)
     if entry is None:
         raise HTTPException(404, f"Process '{slug}' not found")
+    old_name = str(entry.get("name") or slug)
     if body.name is not None:
         entry["name"] = " ".join(body.name.split()) or entry.get("name", slug)
     if body.description is not None:
@@ -12069,6 +12083,7 @@ async def update_process_identity(
     _save_process_registry(registry)
     if body.name is not None:  # its name is in its family's blocks
         family_carrier.refresh_quietly(entry.get("owner"))
+        await _page_follows_rename(slug, entry, old_name)
     told, why = ("", "")
     if body.name is not None and body.introduce:
         told, why = await _introduce_as(slug, entry, str(entry.get("name") or slug))

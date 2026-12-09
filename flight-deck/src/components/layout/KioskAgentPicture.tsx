@@ -11,10 +11,12 @@ import { refreshAgentAvatars, useAgentAvatarStore } from '../../stores/agentAvat
 // or a picture of the person's own (cut to a square and scaled down here).
 // A pick applies at once; "Initials" puts the letters back.
 
-export function KioskAgentPictureDialog({ agentId, agentName, onClose }: {
+export function KioskAgentPictureDialog({ agentId, agentName, onClose, hint }: {
   agentId: string
   agentName: string
   onClose: () => void
+  /** Who sees it, when not only its owner (Studio: its public page too). */
+  hint?: string
 }) {
   const avatar = useAgentAvatarStore((s) => s.avatars[agentId])
   const setAvatar = useAgentAvatarStore((s) => s.setAvatar)
@@ -64,7 +66,7 @@ export function KioskAgentPictureDialog({ agentId, agentName, onClose }: {
           <div className="min-w-0 flex-1">
             <div className="truncate text-base font-semibold text-zinc-100">{agentName}</div>
             <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">
-              Shown in your agent list instead of its initials. Only you see it, on every device you sign in on.
+              {hint || 'Shown in your agent list instead of its initials. Only you see it, on every device you sign in on.'}
             </p>
           </div>
         </div>

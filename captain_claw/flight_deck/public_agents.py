@@ -541,6 +541,24 @@ def load_settings(raw: object) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+async def follow_rename(db, ref: str, old: str, new: str) -> bool:
+    """A renamed agent's page takes its new name when it still shows the old
+    one (the wizard publishes it under the agent's name); a name the owner
+    gave the page itself stays. True when the page changed. (Both names as the
+    registry keeps them: runs of spaces made one.)"""
+    if not new or old == new:
+        return False
+    row = await db.get_public_agent(ref)
+    if row is None:
+        return False
+    settings = load_settings(row.get("settings"))
+    if " ".join(str(settings.get("title") or "").split()) != old:
+        return False  # its own name, or none (it shows the agent's anyway)
+    settings["title"] = new[:SETTINGS_LIMITS["title"]]
+    await db.update_public_agent(ref, str(row["owner_id"]), settings=json_dumps(settings))
+    return True
+
+
 # ── The agent's picture ───────────────────────────────────────────────────
 
 # The owner's own setting (stores/agentAvatarStore.ts): their agent's id → an
