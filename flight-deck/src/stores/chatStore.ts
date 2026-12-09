@@ -468,6 +468,13 @@ registerSignOutTeardown(() => {
 
 // Debounced batch persist
 const _msgQueue: Map<string, ChatMessage[]> = new Map()
+// This page's id, sent with the rows it saves: every open chat saves the live
+// rows it shows, so the server matches a row another tab (the phone) just
+// wrote and the same chat open twice is saved once.
+const TAB_ID: string = (() => {
+  try { return crypto.randomUUID() } catch { /* not a secure context */ }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+})()
 let _msgTimer: ReturnType<typeof setTimeout> | null = null
 
 function queueMessagePersist(sessionId: string, msg: ChatMessage) {
@@ -498,6 +505,7 @@ async function _flushMessages() {
         headers: _chatHeaders(),
         credentials: 'include',
         body: JSON.stringify({
+          tab: TAB_ID,
           messages: msgs.map((m) => ({
             role: m.role,
             content: m.content,
