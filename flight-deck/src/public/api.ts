@@ -38,6 +38,8 @@ export interface PageView {
   trusted?: boolean
   /** false: the deck's admin hid "Powered by Captain" (Branding). */
   powered_by?: boolean
+  /** The page's own Telegram bot (its username) when it answers: "Continue in Telegram". */
+  telegram?: string
 }
 
 /** A creator's page (not an admin's): who made it and where; ``path`` leads to
@@ -83,6 +85,8 @@ export interface Me {
   more?: JoinableAgent[]
   /** Their own access code, for the menu; "" when Flight Deck can't read it back. */
   code?: string
+  /** A Telegram account of theirs already speaks as them on this page's bot. */
+  telegram?: boolean
 }
 
 /** One thing the visitor's agents keep in mind about them (visitor memory):
@@ -329,6 +333,11 @@ export const joinAgent = (token: string, to: string) =>
   call<{ slug: string; path: string }>('/join', { method: 'POST', body: JSON.stringify({ to }) }, token).then((b) => adoptKept(b, b.slug))
 
 export const getMe = (token: string) => call<Me>('/me', {}, token)
+
+/** A one-time link to the page's bot that brings this visitor there: their
+ *  Telegram account then speaks as them, in the same conversation. */
+export const telegramLink = (token: string) =>
+  call<{ link: string; expires_in: number }>('/telegram', { method: 'POST' }, token)
 
 // ── A creator's page (/u/<handle>): no code of its own ──
 

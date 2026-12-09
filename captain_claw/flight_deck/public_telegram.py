@@ -19,6 +19,12 @@ Commands: /start (the page's welcome and its starters; ``/start <code>`` signs
 in with a code from a link), /new, /code (their code and the page's link, to
 go on in a browser), /delete then /delete_now (their data, as the page's
 "Delete my data"), /help. Private chats only; groups get nothing.
+
+One visitor, every door: the page's menu (the bubble's too) has "Continue in
+Telegram", a one-time ``t.me/<bot>?start=web_…`` link (make_link) that puts
+the Telegram account on the visitor's own code: the same chat A, so the agent,
+the page and Telegram all hold one conversation. Back the other way, /code
+gives the page's link with the code in it.
 """
 
 from __future__ import annotations
@@ -27,6 +33,7 @@ import asyncio
 import json
 import os
 import re
+import secrets
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -81,6 +88,15 @@ TEXT_DELETED = "Done. Everything this agent kept about you is deleted. Write aga
 TEXT_NOTHING_TO_DELETE = "This agent keeps nothing about you."
 TEXT_NO_CODE = "You don't have a code here yet. Ask me something first, or send the code you were given."
 TEXT_CODE_UNKNOWN = "Your code can't be shown again here. It still works on this bot."
+TEXT_LINKED = ("You're on Telegram now, in the same conversation as on the web page: ask me "
+               "anything here and I'll pick up where we left off.")
+TEXT_LINK_OLD = "Your earlier conversation on this bot stays with your old code: {code} (send it here to go back)."
+TEXT_LINK_STALE = ("That link has expired or was already used. Open the page again and tap "
+                   "\"Continue in Telegram\" for a new one.")
+
+LINK_PREFIX = "web_"          # /start web_… : a one-time link from the visitor's page
+LINK_TTL = 15 * 60.0
+LINKS_MAX = 5000
 
 
 def _now_iso() -> str:
@@ -487,6 +503,68 @@ def _may_try_code(ref: str, user: str) -> bool:
 _COMMAND_RE = re.compile(r"^/([A-Za-z_]+)(?:@[A-Za-z0-9_]+)?(?:\s+(.*))?$", re.DOTALL)
 
 
+# ── One-time links from the page: "Continue in Telegram" ────────────────
+
+_LINKS: dict[str, tuple[str, str, float]] = {}   # token → (page ref, code id, until)
+
+
+def bot_for_page(row: dict) -> str:
+    """The page's bot's username when it answers now (its link works), else ""."""
+    cfg = load(row.get("telegram"))
+    username = str(cfg.get("bot_username") or "")
+    if not username or status(str(row["agent_ref"]))[0] != "running":
+        return ""
+    return username
+
+
+def make_link(ref: str, code_id: str) -> str:
+    """A one-time ``/start`` argument that puts a Telegram account on code
+    ``code_id`` of page ``ref``; good for LINK_TTL."""
+    now = time.monotonic()
+    for token in [t for t, (_r, _c, until) in _LINKS.items() if until <= now]:
+        _LINKS.pop(token, None)
+    while len(_LINKS) >= LINKS_MAX:
+        _LINKS.pop(next(iter(_LINKS)))
+    token = LINK_PREFIX + secrets.token_urlsafe(18)
+    _LINKS[token] = (ref, code_id, now + LINK_TTL)
+    return token
+
+
+def take_link(ref: str, token: str) -> str:
+    """The code id behind a link made for page ``ref`` (used up now); "" when
+    it is unknown, used, expired or another page's."""
+    found = _LINKS.pop(token, None)
+    if found is None:
+        return ""
+    link_ref, code_id, until = found
+    if link_ref != ref:
+        _LINKS[token] = found   # not this bot's to use up
+        return ""
+    return code_id if until > time.monotonic() else ""
+
+
+async def _link_from_web(db, row: dict, rec, tg_user: str, chat_id: str, token: str,
+                         had: dict | None) -> str:
+    """``/start web_…``: the Telegram account joins the visitor of the page
+    that made the link. What to tell them."""
+    ref = str(row["agent_ref"])
+    code_id = take_link(ref, token)
+    if not code_id:
+        return TEXT_LINK_STALE
+    try:
+        _guest, _row, _rec, code = await pa._check_code(db, await db.get_public_code(code_id), row, rec)
+    except pa.GuestRefused as exc:
+        return exc.reason
+    await db.add_public_telegram_user(ref, tg_user, chat_id, str(code["id"]))
+    text = TEXT_LINKED
+    if had is not None and str(had.get("id")) != str(code["id"]):
+        old = pa.open_code(had.get("code_enc") or "")
+        if old:
+            text = f"{text}\n\n{TEXT_LINK_OLD.format(code=old)}"
+    log.info("A Telegram account joined a web visitor", agent=rec.slug)
+    return text
+
+
 def _command(text: str) -> tuple[str, str]:
     m = _COMMAND_RE.match(text.strip())
     return (m.group(1).lower(), (m.group(2) or "").strip()) if m else ("", "")
@@ -612,6 +690,12 @@ async def handle_message(db, ref: str, out, msg: dict) -> None:
     auto = pa.load_auto(row.get("auto_codes"))
 
     if cmd == "start":
+        if arg.startswith(LINK_PREFIX):
+            if not _may_try_code(ref, tg_user):
+                await _safe_send(out, chat_id, TEXT_TOO_MANY)
+                return
+            await _safe_send(out, chat_id, await _link_from_web(db, row, rec, tg_user, chat_id, arg, code))
+            return
         if arg and pa.normalize_code(arg):
             if not _may_try_code(ref, tg_user):
                 await _safe_send(out, chat_id, TEXT_TOO_MANY)
