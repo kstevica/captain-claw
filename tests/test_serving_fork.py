@@ -229,6 +229,22 @@ def test_the_parent_gets_no_key_and_a_folder_of_its_own(tmp_path):
     assert env["OPENBLAS_NUM_THREADS"] == "1" and env["LITELLM_LOCAL_MODEL_COST_MAP"] == "True"
 
 
+def test_a_relay_decks_parent_leaves_the_model_call_out(monkeypatch, tmp_path):
+    """Its users' processes call the deck's model relay (R4): the parent
+    doesn't load LiteLLM, OpenAI's client or tiktoken for them."""
+    from captain_claw.flight_deck import llm_relay
+
+    assert set(serving_fork.MODEL_CALL_MODULES) <= set(serving_fork.entry_modules({}))
+    on = serving_fork.entry_modules({serving_fork.RELAY_ENV: "1"})
+    assert not set(on) & serving_fork.MODEL_CALL_MODULES
+    assert "captain_claw.agent" in on and "model2vec" in on
+
+    monkeypatch.setattr(llm_relay, "agent_env", lambda: {})
+    assert serving_fork.RELAY_ENV not in serving_forker.parent_env({"PATH": "/usr/bin"}, tmp_path)
+    monkeypatch.setattr(llm_relay, "agent_env", lambda: {"CAPTAIN_LLM_RELAY_URL": "http://127.0.0.1:1"})
+    assert serving_forker.parent_env({"PATH": "/usr/bin"}, tmp_path)[serving_fork.RELAY_ENV] == "1"
+
+
 def test_without_a_parent_there_is_no_fork(monkeypatch, tmp_path):
     monkeypatch.setenv(serving_forker.ENV, "off")
     assert not serving_forker.wanted()

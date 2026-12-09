@@ -110,6 +110,13 @@ def parent_env(basics: Mapping[str, str], data_dir: Path) -> dict[str, str]:
         "CLAW_TEMPLATE_DIR": str(root / "template"),
         **PARENT_ENV,
     })
+    # Its users' processes call the deck's model relay: the parent doesn't load
+    # LiteLLM for them (serving_fork.entry_modules).
+    from captain_claw.flight_deck import llm_relay
+    from captain_claw.serving_fork import RELAY_ENV
+
+    if llm_relay.agent_env():
+        env[RELAY_ENV] = "1"
     return env
 
 

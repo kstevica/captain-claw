@@ -301,14 +301,15 @@ class _LiteLLMEmbeddingProvider:
             raise ValueError("LiteLLM embedding model must be configured")
 
     def embed_batch(self, texts: list[str]) -> list[list[float]]:
-        from litellm import embedding as litellm_embedding
+        from captain_claw.llm import model_calls
 
         kwargs: dict[str, Any] = {"model": self.model, "input": texts}
         if self._api_key:
             kwargs["api_key"] = self._api_key
         if self._base_url:
-            kwargs["base_url"] = self._base_url
-        response = litellm_embedding(**kwargs)
+            # LiteLLM's embedding takes api_base; a base_url it leaves out.
+            kwargs["api_base"] = self._base_url
+        response = model_calls.embedding(**kwargs)
         data = response.get("data") if isinstance(response, dict) else getattr(response, "data", None)
         if not isinstance(data, list):
             raise ValueError("LiteLLM embedding response missing data")

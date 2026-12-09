@@ -11,7 +11,6 @@ get back a manifest they can preview and save.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 from typing import Any
@@ -218,19 +217,16 @@ async def _call_llm(
         resp = await provider.complete(cc_messages, temperature=0.2)
         return resp.content or ""
 
-    # Fallback: direct litellm. Only works if vendor keys are in env.
-    import litellm
+    # Fallback: direct litellm (the deck's model relay when it runs one). Only
+    # works if vendor keys are in env.
+    from captain_claw.llm import model_calls
 
-    model = _default_model()
-    def _do_call() -> Any:
-        return litellm.completion(
-            model=model,
-            messages=messages,
-            response_format={"type": "json_object"},
-            temperature=0.2,
-        )
-
-    resp = await asyncio.to_thread(_do_call)
+    resp = await model_calls.completion(
+        model=_default_model(),
+        messages=messages,
+        response_format={"type": "json_object"},
+        temperature=0.2,
+    )
     try:
         return resp.choices[0].message.content or ""
     except (AttributeError, IndexError, KeyError):

@@ -1,6 +1,7 @@
 # An agent process without LiteLLM — plan
 
-Rev 4, 2026-12-09. **R1 and R2 are built** (§7), with the switch off by default.
+Rev 5, 2026-12-09. **R1, R2 and R4 are built** (§7), with the switch off by default.
+R3 is parked (owner, 2026-12-09).
 
 **Goal:** an agent process stays under about 200 MB after its first turns. LiteLLM is the
 largest single piece of an agent's memory. It loads at the first model call and never
@@ -305,8 +306,12 @@ Built in R2 (§7):
   provider today. Moving keys out of agents into the relay is R5, with the inference
   pools.
 - **Serving decks:** a served user's sandbox (`serving_deck.sandbox_flags`, `--connect`)
-  gets the relay's port. The model servers' ports stay until R4, because tools such as
-  OCR and speech still call them directly.
+  gets the relay's port. The model servers' ports stay: since R4 the LiteLLM tools (OCR,
+  speech, …) go through the relay, but Ollama and the other providers that don't use
+  LiteLLM still call the model servers directly.
+- **Where a call goes is where LiteLLM sends it.** LiteLLM's `completion` takes
+  `base_url` over `api_base`, so the check does too. Its embedding and image calls take
+  only `api_base`, so the relay takes `base_url` out of them before the check (R4).
 
 ### 3.6 What moves into the relay
 
@@ -494,6 +499,77 @@ a test deck.
 - `serving_fork.ENTRY_MODULES` drops `litellm`, `openai` and `tiktoken`.
 - Agents no longer need LiteLLM installed: `litellm[mcp]` moves to the relay's extra.
   The desktop app still ships it, for its relay.
+
+*Built in R4*:
+
+- **The relay runs LiteLLM's other calls.**
+  - `POST /v1/image_generation` and `POST /v1/embedding` take the same body and checks as
+    `/v1/acompletion`: the token, the snapshot, where the call goes.
+  - A sync `completion` (a picture or audio read) is `/v1/acompletion` with
+    `relay.sync`, as Gemini's call already was. No new route was needed for it.
+  - Each runs LiteLLM's sync function on a thread pool of the relay's own. The pool now
+    belongs to the app, so one app that ends no longer stops another's.
+- **One switch for the call sites.** `llm/model_calls.py` has `completion`,
+  `image_generation` and `embedding`. They use the relay when the process has one, else
+  LiteLLM in the process as before. Through the relay, an answer is a dict that also
+  reads like LiteLLM's objects (`response.choices[0].message.content`), so the callers'
+  `getattr` code is unchanged.
+  - The callers: `image_ocr`, `browser_vision`, the visualization style read, Gemini
+    speech-to-text, `image_gen`, the game image provider, the `litellm` embedding mode
+    and the legacy manifest authoring fallback.
+  - The game image provider no longer puts its key in the environment when it uses the
+    relay. The relay's environment is shared by every agent, and its LiteLLM takes the
+    key from the call.
+  - The `litellm` embedding mode now sends its endpoint as `api_base`. LiteLLM's
+    embedding doesn't take `base_url`, so a configured endpoint used to be skipped.
+- **Flight Deck's own calls** go through the relay while the switch is on.
+  - Flight Deck lists itself in the snapshot under a caller token made for each run.
+  - It hands that token to its own stand-in in code (`relay_client.use`), never through
+    its environment, which its children inherit.
+  - With the switch off, or when the relay can't start, Flight Deck uses LiteLLM in its
+    own process again. While the relay restarts, its calls wait, as agents' calls do.
+  - Measured on a throwaway deck, after three of Flight Deck's own calls (macOS
+    `footprint`, since another process's USS isn't readable there): 410 MB with the
+    switch off, up from 263 MB before the calls, with LiteLLM's native libraries mapped.
+    With the switch on: 266 MB, and none of them mapped.
+- **A serving deck's forking parent** leaves out `litellm`, `openai` and `tiktoken` while
+  the deck runs the relay (`CAPTAIN_SERVING_FORK_RELAY=1` in the parent's environment).
+  Measured on this Mac with a throwaway HOME: the parent's USS went from 227.6 MB to
+  98.5 MB, and its module count from 2,753 to 1,285.
+- **An agent works with no LiteLLM installed.** A test runs an agent process in which
+  Python can't find `litellm`, `openai` or `tiktoken`. Its chat calls, streamed calls,
+  token counts, picture read, image, embeddings and speech-to-text all come back through
+  the relay.
+- **Tests:**
+  - Each side call goes through an in-process relay, with LiteLLM's own response types.
+  - A provider's refusal reaches the tool with its status.
+  - An embedding works from sync code and from a thread that runs an event loop.
+  - A served process's side calls are held to its endpoints, and a `base_url` can't get
+    one past.
+  - Flight Deck's own call goes through under its token, and through a real relay
+    process.
+  - The fork parent's module list follows the relay.
+- **End to end on a throwaway deck,** with a fake model server:
+  - Flight Deck's own call (an archetype draft) went through the relay, named
+    `flight-deck`;
+  - a picture read, an image and embeddings went through from a process without
+    LiteLLM, as a spawned agent;
+  - a caller the snapshot didn't list was refused;
+  - a spawned agent's turn went through the relay;
+  - the relay's log held no key or words of a call.
+- **Not yet, and why:**
+  - **`litellm[mcp]` stays a dependency of agents.** The switch is still off by default
+    (owner decision #3, §6), so agents on a default deck still run LiteLLM themselves.
+    It moves to the relay's extra after the default flips. `mcp` must then stay a direct
+    dependency.
+  - **The spawn path must wait for the relay before the packaging change.** An agent
+    spawned in the second or two before Flight Deck's relay is up gets no relay address
+    and keeps its own LiteLLM. Flight Deck's own start brings the relay up before it
+    starts agents again; a spawn request made during those seconds does not wait. With
+    LiteLLM no longer installed for agents, such a spawn has to wait for the relay.
+  - **Vision for models outside the name list** still reads LiteLLM's model map file.
+    The catalog's flags replace it with the packaging change. Without that file, such a
+    model counts as not seeing images until its switch is set.
 
 **R5. Later, with the inference pools.**
 

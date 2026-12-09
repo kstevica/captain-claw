@@ -131,12 +131,11 @@ class ImageGenTool(Tool):
         )
 
         try:
-            from litellm import image_generation as litellm_image_generation
-
             from captain_claw.llm import (
                 _normalize_provider_name,
                 _provider_model_name,
                 _resolve_api_key,
+                model_calls,
             )
 
             provider = _normalize_provider_name(model_cfg.provider)
@@ -178,9 +177,7 @@ class ImageGenTool(Tool):
             if effective_quality:
                 gen_kwargs["quality"] = effective_quality
 
-            response = await asyncio.to_thread(
-                litellm_image_generation, **gen_kwargs
-            )
+            response = await model_calls.image_generation(**gen_kwargs)
 
             # Extract image data from response
             data_list = getattr(response, "data", None)
