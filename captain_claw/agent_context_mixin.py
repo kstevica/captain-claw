@@ -3633,9 +3633,12 @@ class AgentContextMixin:
 
             if not _team_up.listed():
                 return ""
+            # The limit `team propose` enforces for this agent, so the first
+            # proposal fits it (the tool's own text can't know it).
+            max_helpers = int(_team_up.read_settings()["max_helpers"])
         except Exception:
             return ""
-        return self._build_conditional_section("team", "section_team_up.md")
+        return self._build_conditional_section("team", "section_team_up.md", max_helpers=max_helpers)
 
     def _build_env_now_text(self) -> str:
         """Clock, host facts and activity timing for the current turn.
