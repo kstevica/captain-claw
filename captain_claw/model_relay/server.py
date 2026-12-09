@@ -1,10 +1,17 @@
 """The model relay's server (see ``captain_claw/model_relay/__init__.py``).
 
-Run by Flight Deck as ``python -m captain_claw.model_relay --port N`` with
-``CAPTAIN_LLM_RELAY_TOKEN`` in its environment and no provider key: an agent
-sends its own key with each call, and a call without one never picks up a key
-from the relay's environment. It listens on 127.0.0.1 only and refuses any
-request without the token, and any request a browser made.
+Run by Flight Deck as ``python -m captain_claw.model_relay --port N
+--control-file F`` with ``CAPTAIN_LLM_RELAY_TOKEN`` in its environment and no
+provider key: an agent sends its own key with each call, and a call without one
+never picks up a key from the relay's environment. It listens on 127.0.0.1 only
+and refuses any request a browser made, any call without the token, and any
+call from an agent that isn't in Flight Deck's snapshot or that goes where its
+snapshot entry doesn't let it (``access.py``). *F* holds the control token
+Flight Deck sends the snapshot with; agents never get it.
+
+A stream is read from the provider as it comes, and held for the agent up to
+:data:`STREAM_BUFFER_CAP` bytes: an agent that stops reading its answer has it
+ended with an error then, so a stuck agent can't make the relay hold it all.
 
 It never logs a request's or an answer's content: only who called, the model,
 the status, the chunks, time to first chunk and duration.
@@ -38,6 +45,7 @@ from captain_claw.model_relay import (
     TOKEN_ENV,
     code_version,
 )
+from captain_claw.model_relay import access as relay_access
 
 log = get_logger(__name__)
 
@@ -48,6 +56,9 @@ HOST = "127.0.0.1"
 _SYNC_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="relay-sync")
 
 _SERVER_ID_PREFIX = "srvtoolu_"
+
+# What the relay holds of one stream that its agent hasn't read yet.
+STREAM_BUFFER_CAP = 32 * 1024 * 1024
 
 
 class _Stats:
@@ -61,9 +72,9 @@ class _Stats:
 # ── Helpers ──────────────────────────────────────────────────────────────
 
 
-def _refusal(status: int, message: str) -> JSONResponse:
+def _refusal(status: int, message: str, kind: str = "RelayRefused") -> JSONResponse:
     """The relay's own refusal (not the provider's)."""
-    return JSONResponse({"error": {"message": message, "type": "RelayRefused",
+    return JSONResponse({"error": {"message": message, "type": kind,
                                    "status_code": status, "relay": True}}, status_code=status)
 
 
@@ -73,7 +84,7 @@ def _is_browser(request: Request) -> bool:
 
 
 def _authorized(request: Request, token: str) -> Response | None:
-    """``None`` when the caller may use the relay, else the refusal."""
+    """``None`` when the request shows *token*, else the refusal. Never a browser."""
     if _is_browser(request):
         return _refusal(403, "The model relay is for this deck's agents, not browsers")
     given = request.headers.get("authorization", "")
@@ -82,6 +93,19 @@ def _authorized(request: Request, token: str) -> Response | None:
     if not token or not hmac.compare_digest(given.strip().encode(), token.encode()):
         return _refusal(401, "Model relay: missing or wrong token")
     return None
+
+
+async def _read_body(request: Request) -> bytes | Response:
+    try:
+        length = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        length = 0
+    if length > MAX_REQUEST_BYTES:
+        return _refusal(413, "Model relay: request too large")
+    raw = await request.body()
+    if len(raw) > MAX_REQUEST_BYTES:
+        return _refusal(413, "Model relay: request too large")
+    return raw
 
 
 def _dump(obj: Any) -> Any:
@@ -228,36 +252,129 @@ async def _close_stream(stream: Any) -> None:
                 await close()
 
 
+async def _frames(stream: Any, iterator: Any, first: Any, *, stats: _Stats, agent: str, model: str,
+                  started: float) -> AsyncIterator[bytes]:
+    """The answer's SSE frames. The provider's stream is read by a task of
+    its own, as fast as the provider sends; the agent reads from what it
+    holds. Past :data:`STREAM_BUFFER_CAP` unread, the stream ends."""
+    queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+    held = 0
+    chunks = 0
+    status = 200
+    first_at = time.monotonic()
+
+    def put(frame: bytes) -> None:
+        nonlocal held
+        queue.put_nowait(frame)
+        held += len(frame)
+
+    async def pump() -> None:
+        nonlocal chunks, status
+        ids: set[str] = set()
+        try:
+            pending = [first] if first is not None else []
+            for chunk in pending:
+                data = _dump(chunk)
+                ids |= _server_call_ids(data, delta=True)
+                chunks += 1
+                put(b"data: " + _json_bytes(data) + b"\n\n")
+            async for chunk in iterator:
+                if held > STREAM_BUFFER_CAP:
+                    status = 507
+                    stats.errors += 1
+                    await _close_stream(stream)
+                    put(b"event: error\ndata: " + _json_bytes({"error": {
+                        "message": ("The model relay ended this answer: the agent stopped reading it "
+                                    f"(over {STREAM_BUFFER_CAP // (1024 * 1024)} MB waiting)"),
+                        "type": "RelayBackpressure", "status_code": None, "relay": True}}) + b"\n\n")
+                    return
+                data = _dump(chunk)
+                ids |= _server_call_ids(data, delta=True)
+                chunks += 1
+                put(b"data: " + _json_bytes(data) + b"\n\n")
+            put(b"event: done\ndata: " + _json_bytes({"kept_blocks": _kept_blocks(ids)}) + b"\n\n")
+        except asyncio.CancelledError:
+            await _close_stream(stream)
+            raise
+        except Exception as exc:  # noqa: BLE001 — the stream broke after it started
+            stats.errors += 1
+            status = _status_of(exc) or 502
+            put(b"event: error\ndata: " + _json_bytes(_error_body(exc)) + b"\n\n")
+        finally:
+            queue.put_nowait(None)
+
+    task = asyncio.get_running_loop().create_task(pump())
+    try:
+        while True:
+            frame = await queue.get()
+            if frame is None:
+                break
+            held -= len(frame)
+            yield frame
+    except (asyncio.CancelledError, GeneratorExit):
+        status = 499  # the agent went away (a stopped turn)
+        raise
+    finally:
+        if not task.done():
+            task.cancel()  # pump() closes the provider's stream
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        stats.in_flight -= 1
+        log.info("Relay call", agent=agent, model=model, stream=True, status=status,
+                 chunks=chunks, first_chunk_ms=round((first_at - started) * 1000),
+                 ms=round((time.monotonic() - started) * 1000))
+
+
 # ── The app ──────────────────────────────────────────────────────────────
 
 
-def create_app(token: str) -> Starlette:
+def create_app(token: str, control_token: str) -> Starlette:
+    """*token*: what agents show; *control_token*: what Flight Deck shows to
+    send the snapshot of who may call (``access.py``)."""
+    if not token or not control_token or hmac.compare_digest(token, control_token):
+        raise ValueError("the relay needs two different tokens")
     stats = _Stats()
     version = code_version()
+    access = relay_access.Access()
 
     async def health(request: Request) -> Response:
         denied = _authorized(request, token)
         if denied is not None:
+            denied = _authorized(request, control_token)
+        if denied is not None:
             return denied
         return JSONResponse({
             "ok": True, "pid": os.getpid(), "code": version, "protocol": PROTOCOL,
+            "snapshot": access.version, "agents": len(access),
             "in_flight": stats.in_flight, "calls": stats.calls, "errors": stats.errors,
             "uptime_s": round(time.time() - stats.started_at, 1),
         })
+
+    async def snapshot(request: Request) -> Response:
+        denied = _authorized(request, control_token)
+        if denied is not None:
+            return denied
+        raw = await _read_body(request)
+        if isinstance(raw, Response):
+            return raw
+        try:
+            access.load(json.loads(raw))
+        except ValueError as exc:
+            return _refusal(400, f"Model relay: bad snapshot ({exc})")
+        log.info("Model relay: agents updated", version=access.version, agents=len(access))
+        return JSONResponse({"ok": True, "version": access.version, "agents": len(access)})
 
     async def acompletion(request: Request) -> Response:
         denied = _authorized(request, token)
         if denied is not None:
             return denied
         try:
-            length = int(request.headers.get("content-length") or 0)
-        except ValueError:
-            length = 0
-        if length > MAX_REQUEST_BYTES:
-            return _refusal(413, "Model relay: request too large")
-        raw = await request.body()
-        if len(raw) > MAX_REQUEST_BYTES:
-            return _refusal(413, "Model relay: request too large")
+            caller = access.caller(request.headers)
+        except relay_access.Refused as refused:
+            return _refusal(refused.status, refused.message, refused.kind)
+        raw = await _read_body(request)
+        if isinstance(raw, Response):
+            return raw
         try:
             body = json.loads(raw)
             if not isinstance(body, dict):
@@ -265,8 +382,13 @@ def create_app(token: str) -> Starlette:
             kwargs, flags = _call_kwargs(body)
         except ValueError as exc:
             return _refusal(400, f"Model relay: bad request ({exc})")
-        agent = request.headers.get("x-agent-slug", "")[:80]
-        return await _run(kwargs, flags, agent)
+        try:
+            access.check_target(caller, kwargs)
+        except relay_access.Refused as refused:
+            log.warning("Relay call refused", agent=caller.slug, model=str(kwargs.get("model") or ""),
+                        reason=refused.kind)
+            return _refusal(refused.status, refused.message, refused.kind)
+        return await _run(kwargs, flags, caller.slug)
 
     async def _run(kwargs: dict[str, Any], flags: dict[str, Any], agent: str) -> Response:
         import litellm
@@ -300,7 +422,7 @@ def create_app(token: str) -> Starlette:
                 first = None
             handed_off = True
             return StreamingResponse(
-                _frames(result, iterator, first, agent=agent, model=model, started=started),
+                _frames(result, iterator, first, stats=stats, agent=agent, model=model, started=started),
                 media_type="text/event-stream",
                 headers={"cache-control": "no-cache", "x-accel-buffering": "no"})
         except Exception as exc:  # noqa: BLE001 — every failure goes back to the agent
@@ -312,38 +434,6 @@ def create_app(token: str) -> Starlette:
         finally:
             if not handed_off:
                 stats.in_flight -= 1
-
-    async def _frames(stream: Any, iterator: Any, first: Any, *, agent: str, model: str,
-                      started: float) -> AsyncIterator[bytes]:
-        ids: set[str] = set()
-        chunks = 0
-        first_at = time.monotonic()
-        status = 200
-        try:
-            if first is not None:
-                data = _dump(first)
-                ids |= _server_call_ids(data, delta=True)
-                chunks += 1
-                yield b"data: " + _json_bytes(data) + b"\n\n"
-            async for chunk in iterator:
-                data = _dump(chunk)
-                ids |= _server_call_ids(data, delta=True)
-                chunks += 1
-                yield b"data: " + _json_bytes(data) + b"\n\n"
-            yield b"event: done\ndata: " + _json_bytes({"kept_blocks": _kept_blocks(ids)}) + b"\n\n"
-        except (asyncio.CancelledError, GeneratorExit):
-            status = 499  # the agent went away (a stopped turn)
-            await _close_stream(stream)
-            raise
-        except Exception as exc:  # noqa: BLE001 — the stream broke after it started
-            stats.errors += 1
-            status = _status_of(exc) or 502
-            yield b"event: error\ndata: " + _json_bytes(_error_body(exc)) + b"\n\n"
-        finally:
-            stats.in_flight -= 1
-            log.info("Relay call", agent=agent, model=model, stream=True, status=status,
-                     chunks=chunks, first_chunk_ms=round((first_at - started) * 1000),
-                     ms=round((time.monotonic() - started) * 1000))
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette):
@@ -360,23 +450,35 @@ def create_app(token: str) -> Starlette:
         yield
         _SYNC_POOL.shutdown(wait=False, cancel_futures=True)
 
-    return Starlette(routes=[
+    app = Starlette(routes=[
         Route("/health", health, methods=["GET"]),
         Route("/v1/acompletion", acompletion, methods=["POST"]),
+        Route("/control/snapshot", snapshot, methods=["PUT"]),
     ], lifespan=lifespan)
+    app.state.access = access
+    app.state.stats = stats
+    return app
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m captain_claw.model_relay",
                                      description="The deck's model relay: one LiteLLM for its agents.")
     parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--control-file", required=True,
+                        help="the file holding the token Flight Deck sends the snapshot with")
     args = parser.parse_args(argv)
     token = os.environ.pop(TOKEN_ENV, "").strip()
-    if not token:
-        print(f"The model relay needs {TOKEN_ENV} in its environment.", file=sys.stderr)
+    try:
+        with open(args.control_file, encoding="utf-8") as fh:
+            control_token = fh.read().strip()
+    except OSError as exc:
+        print(f"The model relay can't read its control file: {exc}", file=sys.stderr)
+        return 2
+    if not token or not control_token:
+        print(f"The model relay needs {TOKEN_ENV} in its environment and a control token.", file=sys.stderr)
         return 2
     import uvicorn
 
-    uvicorn.run(create_app(token), host=HOST, port=args.port, log_level="warning",
+    uvicorn.run(create_app(token, control_token), host=HOST, port=args.port, log_level="warning",
                 access_log=False, timeout_keep_alive=75, timeout_graceful_shutdown=30)
     return 0

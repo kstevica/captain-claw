@@ -1,7 +1,9 @@
 """The deck's model relay (``captain_claw/model_relay``) and the agent's stand-in
 for LiteLLM (``llm/relay_client.py``): an agent gets the same answers, errors
 and heals through the relay as from LiteLLM in its own process, and never
-loads LiteLLM (docs/agent-without-litellm-plan.md, R1).
+loads LiteLLM (docs/agent-without-litellm-plan.md, R1); only the deck's
+agents may call it, each where Flight Deck's list lets it, and a stream its
+agent stops reading is ended (R2).
 
 The relay runs in-process here, reached through ASGI; LiteLLM's own parsers
 read made-up provider answers, so only the network is faked.
@@ -9,6 +11,7 @@ read made-up provider answers, so only the network is faked.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -21,15 +24,54 @@ import httpx
 import litellm
 import pytest
 from starlette.testclient import TestClient
+from structlog.testing import capture_logs
 
-from captain_claw import exceptions
+from captain_claw import exceptions, fd_client
 from captain_claw.llm import LiteLLMProvider, Message, relay_client
 from captain_claw.llm import anthropic_tool_search as ats
 from captain_claw.model_relay import MAX_REQUEST_BYTES, TOKEN_ENV, URL_ENV
+from captain_claw.model_relay import access as relay_access
 from captain_claw.model_relay import server as relay_server
 
 TOKEN = "test-relay-token"
+CONTROL = "test-relay-control"
+AGENT = "test-agent-web-token"
 REPO = Path(__file__).resolve().parent.parent
+
+
+def _snapshot(*, agents: dict[str, Any] | None = None, secret: str = "") -> dict[str, Any]:
+    agents = {AGENT: None} if agents is None else agents
+    return {"version": "v-test", "secret_sha256": relay_access.token_hash(secret) if secret else "",
+            "agents": {relay_access.token_hash(token): {"slug": f"agent-{i}", "owner": "u",
+                                                        "endpoints": endpoints}
+                       for i, (token, endpoints) in enumerate(agents.items())}}
+
+
+def _app(snapshot: dict[str, Any] | None = None, *, ready: bool = True):
+    """The relay, with Flight Deck's snapshot (by default: this test's agent, any endpoint)."""
+    app = relay_server.create_app(TOKEN, CONTROL)
+    if ready:
+        app.state.access.load(snapshot or _snapshot())
+    return app
+
+
+def _use(monkeypatch: pytest.MonkeyPatch, app: Any) -> None:
+    """This process is an agent of a deck running *app* as its relay."""
+    monkeypatch.setenv(URL_ENV, "http://relay.test")
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), timeout=None)
+    monkeypatch.setattr(relay_client, "_client", lambda: client)
+
+
+@pytest.fixture(autouse=True)
+def _an_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stand-in shows this agent's web token, as a spawned agent does."""
+    monkeypatch.setattr(fd_client, "_agent_web_auth_token", lambda: AGENT)
+    monkeypatch.delenv("FD_AGENT_SHARED_SECRET", raising=False)
+    # Not the host's endpoint settings (a shell may name a gateway).
+    for names in relay_client.PROVIDER_BASE_ENV.values():
+        for name in names:
+            monkeypatch.delenv(name, raising=False)
 
 
 # ── Fixtures ─────────────────────────────────────────────────────────────
@@ -66,11 +108,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> _Calls:
 @pytest.fixture
 def relay_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """This process is an agent whose deck runs a relay; the relay is in-process."""
-    app = relay_server.create_app(TOKEN)
-    monkeypatch.setenv(URL_ENV, "http://relay.test")
-    monkeypatch.setenv(TOKEN_ENV, TOKEN)
-    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), timeout=None)
-    monkeypatch.setattr(relay_client, "_client", lambda: client)
+    _use(monkeypatch, _app())
 
 
 @pytest.fixture
@@ -202,11 +240,7 @@ async def test_relay_gives_the_agent_what_its_own_litellm_gave(calls, monkeypatc
     direct_calls = list(calls)
     calls.clear()
 
-    app = relay_server.create_app(TOKEN)
-    monkeypatch.setenv(URL_ENV, "http://relay.test")
-    monkeypatch.setenv(TOKEN_ENV, TOKEN)
-    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), timeout=None)
-    monkeypatch.setattr(relay_client, "_client", lambda: client)
+    _use(monkeypatch, _app())
     relayed = await _run_all(LiteLLMProvider("anthropic", "claude-haiku-5-5", api_key="k"))
 
     assert relayed == direct
@@ -260,11 +294,7 @@ async def test_a_providers_error_reaches_the_agent_as_it_was(calls, monkeypatch)
     monkeypatch.delenv(URL_ENV, raising=False)
     direct = await _error_of(LiteLLMProvider("anthropic", "claude-haiku-5-5", api_key="k"))
 
-    app = relay_server.create_app(TOKEN)
-    monkeypatch.setenv(URL_ENV, "http://relay.test")
-    monkeypatch.setenv(TOKEN_ENV, TOKEN)
-    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), timeout=None)
-    monkeypatch.setattr(relay_client, "_client", lambda: client)
+    _use(monkeypatch, _app())
     relayed = await _error_of(LiteLLMProvider("anthropic", "claude-haiku-5-5", api_key="k"))
 
     for err in (direct, relayed):
@@ -333,9 +363,31 @@ def test_the_request_keeps_litellms_routing_apart() -> None:
     assert relay_client._request_body({"model": "gemini/g"}, sync=True)["relay"] == {"sync": True}
 
 
+def test_the_agents_own_endpoint_setting_goes_with_the_call(monkeypatch) -> None:
+    """LiteLLM in the agent read OPENAI_BASE_URL and its kin; the relay has
+    none of them, so the call carries the agent's."""
+    from captain_claw.flight_deck.server import _PROVIDER_BASE_ENV
+
+    assert relay_client.PROVIDER_BASE_ENV == _PROVIDER_BASE_ENV
+    assert "api_base" not in relay_client._request_body({"model": "openai/m"}, sync=False)["route"]
+    monkeypatch.setenv("OPENAI_API_BASE", "http://second.test/v1")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://first.test/v1")  # LiteLLM's first choice
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://claude-gateway.test")
+    route = relay_client._request_body({"model": "openai/m"}, sync=False)["route"]
+    assert route["api_base"] == "http://first.test/v1"
+    assert relay_client._request_body({"model": "m", "custom_llm_provider": "openai"},
+                                      sync=False)["route"]["api_base"] == "http://first.test/v1"
+    assert relay_client._request_body({"model": "anthropic/c"}, sync=False)["route"]["api_base"] \
+        == "http://claude-gateway.test"
+    # One the call names wins.
+    assert relay_client._request_body({"model": "openai/m", "api_base": "http://own.test"},
+                                      sync=False)["route"]["api_base"] == "http://own.test"
+    assert "api_base" not in relay_client._request_body({"model": "gemini/g"}, sync=False)["route"]
+
+
 def test_the_relay_answers_only_its_agents(calls) -> None:
-    client = TestClient(relay_server.create_app(TOKEN))
-    good = {"authorization": f"Bearer {TOKEN}"}
+    client = TestClient(_app())
+    good = {"authorization": f"Bearer {TOKEN}", "x-agent-auth": AGENT}
     call = {"messages": [], "route": {"model": "openai/gpt-test"}}
 
     assert client.post("/v1/acompletion", json=call).status_code == 401
@@ -352,17 +404,209 @@ def test_the_relay_answers_only_its_agents(calls) -> None:
 
     health = client.get("/health", headers=good).json()
     assert health["ok"] and health["protocol"] == 1 and health["code"]
+    assert health["snapshot"] == "v-test" and health["agents"] == 1
 
 
 def test_the_relay_never_uses_a_key_of_its_own(calls, monkeypatch) -> None:
     """A call without a key reaches LiteLLM without one: the relay adds nothing
     from its environment (it has none: Flight Deck starts it without)."""
     calls.answer = _openai_plain
-    client = TestClient(relay_server.create_app(TOKEN))
+    client = TestClient(_app())
     r = client.post("/v1/acompletion", json={"messages": [], "route": {"model": "openai/gpt-test"}},
-                    headers={"authorization": f"Bearer {TOKEN}"})
+                    headers={"authorization": f"Bearer {TOKEN}", "x-agent-auth": AGENT})
     assert r.status_code == 200 and "api_key" not in calls[0]
     assert r.json()["choices"][0]["message"]["content"] == "Fix the login page"
+
+
+# ── Who may call, and where (R2) ─────────────────────────────────────────
+
+
+def _post(client: TestClient, route: dict[str, Any], **headers: str) -> httpx.Response:
+    return client.post("/v1/acompletion", json={"messages": [], "route": route},
+                       headers={"authorization": f"Bearer {TOKEN}", **headers})
+
+
+def test_only_an_agent_flight_deck_listed_may_call(calls) -> None:
+    calls.answer = _openai_plain
+    route = {"model": "openai/gpt-test"}
+    client = TestClient(_app(_snapshot(secret="deck-secret")))
+
+    unknown = _post(client, route)
+    assert unknown.status_code == 403 and unknown.json()["error"]["type"] == "RelayUnknownAgent"
+    assert _post(client, route, **{"x-agent-auth": "someone-else"}).status_code == 403
+    # The deck's agent secret, when one comes, must be this deck's.
+    wrong = _post(client, route, **{"x-agent-auth": AGENT, "x-agent-secret": "another-decks"})
+    assert wrong.status_code == 403
+    assert calls == []
+    assert _post(client, route, **{"x-agent-auth": AGENT, "x-agent-secret": "deck-secret"}).status_code == 200
+    assert _post(client, route, **{"x-agent-auth": AGENT}).status_code == 200
+
+
+def test_a_relay_without_flight_decks_list_answers_not_yet(calls) -> None:
+    client = TestClient(_app(ready=False))
+    r = _post(client, {"model": "openai/gpt-test"}, **{"x-agent-auth": AGENT})
+    assert r.status_code == 503 and r.json()["error"]["type"] == "RelayNotReady"
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_agent_waits_while_the_relay_has_no_list_yet(calls, monkeypatch) -> None:
+    calls.answer = _openai_plain
+    app = _app(ready=False)
+    _use(monkeypatch, app)
+
+    async def flight_deck_sends_it() -> None:
+        await asyncio.sleep(0.4)
+        app.state.access.load(_snapshot())
+
+    sender = asyncio.create_task(flight_deck_sends_it())
+    response = await LiteLLMProvider("openai", "gpt-test", api_key="k").complete(_history())
+    await sender
+    assert response.content == "Fix the login page" and len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_agent_the_relay_never_learns_of_fails_its_call(calls, monkeypatch) -> None:
+    _use(monkeypatch, _app(_snapshot(agents={"another-agent": None})))
+    monkeypatch.setattr(relay_client, "CONNECT_RETRY_SECONDS", 0.6)
+    with pytest.raises(relay_client.RelayCallError) as info:
+        await relay_client.acompletion(model="openai/gpt-test", messages=[], api_key="k")
+    assert info.value.status_code == 403 and "isn't one Flight Deck started" in str(info.value)
+    assert calls == []
+
+
+def test_a_served_process_calls_only_its_templates_endpoints(calls) -> None:
+    calls.answer = _openai_plain
+    endpoints = [["openai", "http://127.0.0.1:8080/v1"], ["anthropic", ""]]
+    client = TestClient(_app(_snapshot(agents={AGENT: endpoints})))
+    me = {"x-agent-auth": AGENT}
+
+    # The same place however it's spelled.
+    assert _post(client, {"model": "openai/m", "api_base": "http://localhost:8080/v1/"}, **me).status_code == 200
+    assert _post(client, {"model": "anthropic/claude-x"}, **me).status_code == 200
+    assert _post(client, {"model": "anthropic/claude-x", "api_base": "https://api.anthropic.com"},
+                 **me).status_code == 200
+    for elsewhere in ({"model": "openai/m", "api_base": "http://10.0.0.5:8080/v1"},
+                      {"model": "openai/m"},  # OpenAI's own endpoint isn't its template's
+                      {"model": "ollama/m"},  # nor LiteLLM's local default
+                      {"model": "m", "custom_llm_provider": "openai", "base_url": "http://10.0.0.5:9/v1"},
+                      {"model": "anthropic/claude-x", "api_base": "http://127.0.0.1:8080/v1"}):
+        r = _post(client, elsewhere, **me)
+        assert r.status_code == 403 and r.json()["error"]["type"] == "RelayTargetRefused", elsewhere
+    assert len(calls) == 3
+
+
+def test_only_flight_deck_sends_the_list() -> None:
+    app = _app(ready=False)
+    client = TestClient(app)
+    body = json.dumps(_snapshot())
+    assert client.put("/control/snapshot", content=body).status_code == 401
+    # Not with the agents' token.
+    assert client.put("/control/snapshot", content=body,
+                      headers={"authorization": f"Bearer {TOKEN}"}).status_code == 401
+    assert client.put("/control/snapshot", content=body,
+                      headers={"authorization": f"Bearer {CONTROL}", "origin": "https://x.test"}).status_code == 403
+    assert not app.state.access.ready
+
+    control = {"authorization": f"Bearer {CONTROL}"}
+    r = client.put("/control/snapshot", content=body, headers=control)
+    assert r.status_code == 200 and r.json() == {"ok": True, "version": "v-test", "agents": 1}
+    # A bad one changes nothing.
+    assert client.put("/control/snapshot", content=b'{"version": "v2", "agents": {"short": {}}}',
+                      headers=control).status_code == 400
+    assert client.get("/health", headers=control).json()["snapshot"] == "v-test"
+
+    with pytest.raises(ValueError):
+        relay_server.create_app(TOKEN, TOKEN)  # the two tokens are never the same
+
+
+# ── Streams the agent stops reading (R2) ─────────────────────────────────
+
+
+class _Upstream:
+    """A provider's stream: *n* chunks of *size* characters, one per loop turn."""
+
+    def __init__(self, n: int, size: int = 10) -> None:
+        self.n, self.size, self.sent, self.closed = n, size, 0, False
+
+    def __aiter__(self) -> _Upstream:
+        return self
+
+    async def __anext__(self) -> Any:
+        if self.closed or self.sent >= self.n:
+            raise StopAsyncIteration
+        await asyncio.sleep(0.001)
+        self.sent += 1
+        return litellm.ModelResponseStream(
+            id="x", choices=[{"index": 0, "delta": {"content": "y" * self.size}}])
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+async def _framed(upstream: _Upstream) -> tuple[Any, Any]:
+    stats = relay_server._Stats()
+    stats.in_flight = 1
+    first = await upstream.__anext__()
+    frames = relay_server._frames(upstream, upstream, first, stats=stats, agent="a", model="m",
+                                  started=0.0)
+    return frames, stats
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_turn_closes_the_providers_stream() -> None:
+    upstream = _Upstream(n=10_000)
+    frames, stats = await _framed(upstream)
+    assert (await frames.__anext__()).startswith(b"data: ")
+    await asyncio.sleep(0.05)
+    await frames.aclose()  # the agent went away
+    assert upstream.closed and upstream.sent < upstream.n
+    assert stats.in_flight == 0
+
+
+@pytest.mark.asyncio
+async def test_an_answer_the_agent_stops_reading_is_ended(monkeypatch) -> None:
+    monkeypatch.setattr(relay_server, "STREAM_BUFFER_CAP", 64 * 1024)
+    upstream = _Upstream(n=10_000, size=2_000)
+    frames, stats = await _framed(upstream)
+    assert (await frames.__anext__()).startswith(b"data: ")
+    await asyncio.sleep(0.5)  # not reading: the relay holds what comes, up to the cap
+    rest = [frame async for frame in frames]
+    assert upstream.closed and upstream.sent < upstream.n
+    assert rest[-1].startswith(b"event: error") and b"RelayBackpressure" in rest[-1]
+    assert sum(len(f) for f in rest) < 64 * 1024 + 8_000
+    assert stats.in_flight == 0 and stats.errors == 1
+
+
+# ── What the relay writes down (R2) ──────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_the_relays_log_holds_no_words_of_a_call(calls, relay_on) -> None:
+    canary = "CANARY-relay-5d1e"
+
+    def _says_it(kwargs: dict[str, Any]) -> Any:
+        if kwargs.get("stream"):
+            async def chunks():
+                yield litellm.ModelResponseStream(id="x", choices=[{"index": 0, "delta": {"content": canary}}])
+            return chunks()
+        if "temperature" in kwargs:
+            raise litellm.BadRequestError(message=f"OpenAIException - {canary} is not allowed",
+                                          model="gpt-test", llm_provider="openai")
+        return litellm.ModelResponse(choices=[{"index": 0, "message": {"role": "assistant", "content": canary}}])
+
+    calls.answer = _says_it
+    asked = [{"role": "user", "content": f"please repeat {canary}"}]
+    with capture_logs() as logged:
+        out = await relay_client.acompletion(model="openai/gpt-test", messages=asked, api_key=canary)
+        stream = await relay_client.acompletion(model="openai/gpt-test", messages=asked, stream=True)
+        streamed = [c async for c in stream]
+        with pytest.raises(relay_client.RelayCallError):
+            await relay_client.acompletion(model="openai/gpt-test", messages=asked, temperature=0.3)
+    assert canary in json.dumps(out, default=str) and streamed  # the answers came through
+    relay_lines = [e for e in logged if str(e.get("event", "")).startswith("Relay call")]
+    assert len(relay_lines) == 3
+    assert canary not in json.dumps(logged, default=str)
 
 
 # ── The agent without LiteLLM ────────────────────────────────────────────
@@ -412,6 +656,19 @@ _AGENT_SCRIPT = textwrap.dedent('''
             streamed = await provider.complete_with_callback(
                 [Message(role="user", content="hi")], on_chunk=lambda c: None)
             out[name] = [plain.content, streamed.content, provider.count_tokens("abcd" * 10)]
+        # Calls don't make the agent grow (USS: what only this process holds).
+        import gc, psutil
+        me = psutil.Process()
+        gc.collect()
+        before = me.memory_full_info().uss
+        for _ in range(40):
+            for name in ("openai", "anthropic", "gemini"):
+                provider = create_provider(provider=name, model="test-model", api_key="k")
+                await provider.complete([Message(role="user", content="hi")])
+                await provider.complete_with_callback([Message(role="user", content="hi")],
+                                                      on_chunk=lambda c: None)
+        gc.collect()
+        out["growth_mb"] = (me.memory_full_info().uss - before) / 2**20
         out["vision"] = known_vision_model("openai", "an-unlisted-test-model")
         out["loaded"] = sorted(m for m in ("litellm", "tiktoken", "openai") if m in sys.modules)
         print("RESULT " + json.dumps(out))
@@ -434,3 +691,4 @@ def test_an_agent_on_the_relay_never_loads_litellm(tmp_path: Path) -> None:
         assert out[name] == ["hello", "hello", 10], (name, out)
     assert out["vision"] is False
     assert out["loaded"] == [], out["loaded"]
+    assert out["growth_mb"] < 5, out["growth_mb"]

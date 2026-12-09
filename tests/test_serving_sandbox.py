@@ -349,6 +349,33 @@ async def test_a_users_process_starts_in_its_sandbox(deck, monkeypatch):
     assert not any(v in ("deck-google", "deck-smtp", "deck-bot", "sk-deck-other") for v in env.values())
 
 
+async def test_a_users_process_reaches_the_decks_model_relay(deck, monkeypatch, tmp_path):
+    """The relay's port is in its sandbox, and the relay holds its calls to its
+    template's models (docs/agent-without-litellm-plan.md, R2)."""
+    from captain_claw.flight_deck import llm_relay, server
+    from captain_claw.model_relay import TOKEN_ENV, URL_ENV
+    from captain_claw.model_relay.access import token_hash
+
+    for name in ("OPENAI_BASE_URL", "OPENAI_API_BASE"):
+        monkeypatch.delenv(name, raising=False)
+    relay = llm_relay.Relay(tmp_path / "relay-state")
+    relay._port = 43219
+    monkeypatch.setattr(llm_relay, "_RELAY", relay)
+    _host(monkeypatch, READY_HOST)
+    entry = deck.entry()
+    assert server._start_registered_process(deck.slug, entry) is True
+    got = _flags(deck.started["argv"])
+    assert set(got["connect"]) == {"25999", "80", "443", "53", "11434", "8108", "43219"}
+    env = deck.started["env"]
+    assert env[URL_ENV] == "http://127.0.0.1:43219" and env[TOKEN_ENV] == relay.token()
+    assert entry[llm_relay.ENTRY_FLAG] is True
+    assert entry["relay_endpoints"] == [["openai", ""], ["ollama", "http://127.0.0.1:11434"]]
+
+    monkeypatch.setattr(server, "_load_process_registry", lambda: {deck.slug: entry})
+    listed = server._relay_snapshot()["agents"][token_hash(entry["web_auth"])]
+    assert listed["endpoints"] == entry["relay_endpoints"] and listed["slug"] == deck.slug
+
+
 async def test_no_sandbox_no_process(deck, monkeypatch):
     from captain_claw.flight_deck import server
 

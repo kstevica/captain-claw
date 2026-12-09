@@ -7,9 +7,14 @@ relay process and gives each process agent it spawns the relay's address and
 token, so the agent's model calls go there and the agent never loads LiteLLM.
 Off, agents call LiteLLM themselves, as before.
 
-* **Which agents.** Process agents on a normal deck. Not Docker agents (the relay
-  listens on 127.0.0.1 only) and not a serving deck's users' processes (their
-  sandbox needs the relay's port first): both call LiteLLM themselves.
+* **Which agents.** Process agents, and a serving deck's users' processes (their
+  sandbox may connect to the relay's port). Not Docker agents: the relay listens
+  on 127.0.0.1 only, so they call LiteLLM themselves.
+* **Who may call it** (``model_relay/access.py``). Flight Deck sends the relay a
+  snapshot of its agents: each one's web token (as a hash), and for a served
+  user's process the endpoints of its template's models, the only ones its
+  calls may go to. It is sent with a control token agents never get, again
+  whenever the agents change, and to a relay that started without it.
 * **Its environment.** The basics a process needs (``serving_deck.basic_env``) and
   its token: no provider key. An agent sends its own key with each call.
 * **Restarts.** The relay keeps running when Flight Deck stops, as the agents do.
@@ -23,6 +28,7 @@ Off, agents call LiteLLM themselves, as before.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import secrets
@@ -68,10 +74,6 @@ def can_run_here() -> tuple[bool, str]:
     """Whether this deck can run a relay at all, and why not."""
     if getattr(sys, "_MEIPASS", None):
         return False, "a frozen build has no Python to run the relay with"
-    from captain_claw.flight_deck import serving_deck
-
-    if serving_deck.active():
-        return False, "a serving deck's sandboxed processes can't reach it yet"
     try:
         import importlib.util
 
@@ -98,9 +100,17 @@ async def setting_on() -> bool:
 
 
 def _free_port(preferred: int = 0) -> int:
-    """*preferred* when nothing listens there, else a free one."""
+    """*preferred* when nothing listens there, else a free one.
+
+    A relay started again keeps its port: the agents already running have its
+    address. The one that ended closed its agents' connections itself, which
+    leaves them waiting out TIME_WAIT on that port; the relay's server binds
+    it anyway (SO_REUSEADDR), so this probe does too. Not on Windows, where
+    SO_REUSEADDR would let it bind a port in use."""
     for port in ((preferred, 0) if preferred else (0,)):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            if os.name != "nt":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 sock.bind((_HOST, port))
             except OSError:
@@ -117,10 +127,21 @@ def _package_root() -> str:
     return str(Path(captain_claw.__file__).resolve().parent.parent)
 
 
+def snapshot_version(snapshot: dict[str, Any]) -> str:
+    """The snapshot's content, as a short hash: the relay reports the one it
+    holds, so Flight Deck sends only a changed one."""
+    body = {k: v for k, v in snapshot.items() if k != "version"}
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:24]
+
+
 class Relay:
-    def __init__(self, data_dir: Path, in_use: Callable[[], bool] | None = None) -> None:
+    def __init__(self, data_dir: Path, in_use: Callable[[], bool] | None = None,
+                 snapshot: Callable[[], dict[str, Any]] | None = None) -> None:
         self.root = Path(data_dir) / DIR_NAME
         self._in_use = in_use or (lambda: False)
+        self._snapshot = snapshot or (lambda: {"secret_sha256": "", "agents": {}})
+        self._wake: asyncio.Event | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._proc: subprocess.Popen | None = None
         self._port = 0
         self._pid = 0
@@ -147,6 +168,24 @@ class Relay:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(value)
         return value
+
+    def control_path(self) -> Path:
+        """The file holding the control token, made on first use. Flight Deck
+        and the relay read it; no agent gets it."""
+        path = self.root / "relay.control"
+        try:
+            if path.read_text(encoding="utf-8").strip():
+                return path
+        except OSError:
+            pass
+        self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(secrets.token_urlsafe(32))
+        return path
+
+    def _control_token(self) -> str:
+        return self.control_path().read_text(encoding="utf-8").strip()
 
     def _info(self) -> dict[str, Any]:
         try:
@@ -178,13 +217,21 @@ class Relay:
                 "error": self.last_error or None}
 
     async def _health(self, port: int) -> dict[str, Any] | None:
+        """The relay's health, asked with the control token — or the agents'
+        token, which is all a relay from before the control token knows (so
+        Flight Deck can still find it and replace it)."""
         try:
             async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
-                r = await client.get(f"http://{_HOST}:{port}/health",
-                                     headers={"Authorization": f"Bearer {self.token()}"})
-            return r.json() if r.status_code == 200 else None
+                for token in (self._control_token(), self.token()):
+                    r = await client.get(f"http://{_HOST}:{port}/health",
+                                         headers={"Authorization": f"Bearer {token}"})
+                    if r.status_code == 200:
+                        return r.json()
+                    if r.status_code != 401:
+                        return None
         except (httpx.HTTPError, ValueError):
             return None
+        return None
 
     async def _adopt(self) -> bool:
         """The relay a previous Flight Deck started, if it still runs this code."""
@@ -218,11 +265,16 @@ class Relay:
 
     async def _spawn(self) -> None:
         self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
-        port = _free_port(int(self._info().get("port") or 0))
+        was = int(self._info().get("port") or 0)
+        port = _free_port(was)
+        if was and port != was:
+            log.warning("Model relay moves to another port; agents already running keep calling "
+                        "the old one until they start again", was=was, now=port)
         out = open(self.root / "relay.log", "ab")  # noqa: SIM115 — handed to the child
         try:
             self._proc = subprocess.Popen(
-                [sys.executable, "-m", "captain_claw.model_relay", "--port", str(port)],
+                [sys.executable, "-m", "captain_claw.model_relay", "--port", str(port),
+                 "--control-file", str(self.control_path())],
                 cwd=str(self.root), env=self._env(),
                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                 # Its own session: it outlives Flight Deck, as the agents do.
@@ -265,6 +317,42 @@ class Relay:
                 pass
             self._proc = None
 
+    # ── who may call ────────────────────────────────────────────────
+
+    async def push_snapshot(self, *, known: str | None = None) -> bool:
+        """Send the relay the current snapshot of who may call it, unless it
+        holds this one already (*known*: the version its health reported)."""
+        if not self._port:
+            return False
+        snapshot = await asyncio.to_thread(self._snapshot)
+        snapshot["version"] = snapshot_version(snapshot)
+        if known is not None and known == snapshot["version"]:
+            return True
+        try:
+            async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
+                r = await client.put(f"http://{_HOST}:{self._port}/control/snapshot",
+                                     headers={"Authorization": f"Bearer {self._control_token()}"},
+                                     content=json.dumps(snapshot).encode(),
+                                     )
+        except httpx.HTTPError as exc:
+            log.warning("Model relay: couldn't send it the agents", error=str(exc))
+            return False
+        if r.status_code != 200:
+            log.warning("Model relay refused the agents' snapshot", status=r.status_code)
+            return False
+        return True
+
+    def agents_changed(self) -> None:
+        """An agent started or its record changed: send the snapshot soon (from
+        any thread), not at the next watch."""
+        loop, wake = self._loop, self._wake
+        if loop is None or wake is None or loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(wake.set)
+        except RuntimeError:
+            pass
+
     # ── control ─────────────────────────────────────────────────────
 
     async def ensure(self) -> None:
@@ -279,8 +367,10 @@ class Relay:
                 if self._port or self._info().get("pid"):
                     await self._stop_locked()
                 return
-            if self._port and await self._health(self._port):
+            health = await self._health(self._port) if self._port else None
+            if health:
                 self._failures = 0
+                await self.push_snapshot(known=str(health.get("snapshot") or ""))
                 return
             if self._port:
                 log.warning("Model relay stopped answering; starting it again", pid=self._pid)
@@ -293,6 +383,7 @@ class Relay:
                     await self._spawn()
                 self._failures = 0
                 self.last_error = ""
+                await self.push_snapshot()
             except Exception as exc:  # noqa: BLE001 — agents call LiteLLM themselves meanwhile
                 self._failures += 1
                 self._retry_at = time.monotonic() + min(300.0, 5.0 * 2 ** min(self._failures, 6))
@@ -322,16 +413,26 @@ class Relay:
             await self._stop_locked()
 
     async def _watch(self) -> None:
+        wake = self._wake
+        assert wake is not None
         while True:
-            await asyncio.sleep(_WATCH_EVERY)
+            try:
+                await asyncio.wait_for(wake.wait(), timeout=_WATCH_EVERY)
+                await asyncio.sleep(0.2)  # a burst of starts sends once
+            except TimeoutError:
+                pass
+            wake.clear()
             try:
                 await self.ensure()
             except Exception:  # noqa: BLE001 — the next round tries again
                 log.warning("Model relay watch failed", exc_info=True)
 
     def start_watching(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        if self._wake is None:
+            self._wake = asyncio.Event()
         if self._task is None or self._task.done():
-            self._task = asyncio.get_running_loop().create_task(self._watch())
+            self._task = self._loop.create_task(self._watch())
 
     async def detach(self) -> None:
         """Flight Deck is stopping: stop watching, leave the relay running."""
@@ -351,11 +452,12 @@ def get() -> Relay | None:
     return _RELAY
 
 
-async def start(data_dir: Path, in_use: Callable[[], bool] | None = None) -> Relay:
+async def start(data_dir: Path, in_use: Callable[[], bool] | None = None,
+                snapshot: Callable[[], dict[str, Any]] | None = None) -> Relay:
     """From Flight Deck's start, before its agents are started again: the relay
     is up (or found) first, so they get its address."""
     global _RELAY
-    relay = _RELAY = Relay(data_dir, in_use)
+    relay = _RELAY = Relay(data_dir, in_use, snapshot)
     try:
         await relay.ensure()
     finally:
@@ -371,6 +473,11 @@ async def refresh() -> None:
 
 def agent_env() -> dict[str, str]:
     return _RELAY.agent_env() if _RELAY is not None else {}
+
+
+def agents_changed() -> None:
+    if _RELAY is not None:
+        _RELAY.agents_changed()
 
 
 async def shutdown() -> None:
