@@ -88,6 +88,7 @@ agent, both on a real FlightDeckDB).
 from __future__ import annotations
 
 import json
+import re
 from types import SimpleNamespace
 
 import httpx
@@ -2113,6 +2114,68 @@ class TestCreatorPages:
             assert (await _profile(c, picture={"emoji": "🦊"})).status_code == 200
             assert (await c.get("/fd/public/creators/olga/picture")).status_code == 404
             assert (await _profile(c, picture={"image": "data:text/html;base64,PGI+"})).status_code == 400
+
+    async def test_a_shared_link_shows_her_picture(self, pdeck, monkeypatch):
+        """A creator page's link in a chat app or on a social site: her name,
+        bio and picture (a square PNG of it), never the deck's icon as hers."""
+        import io
+
+        from PIL import Image
+
+        from test_flight_deck.test_public_agents import _real_png
+
+        monkeypatch.setattr(par, "LISTING_TTL_S", 0.0)
+        monkeypatch.delenv("FD_PUBLIC_URL", raising=False)
+        static = pdeck.data / "static"
+        static.mkdir(exist_ok=True)
+        (static / par.PUBLIC_PAGE).write_text(
+            '<html><head><title>Agent</title><link rel="icon" href="/icon-96.png" />'
+            '<link rel="apple-touch-icon" href="/apple-touch-icon.png" /></head></html>')
+        monkeypatch.setattr(par, "STATIC_DIR", static)
+        async with _client() as c:
+            await _mode(c, "all", instance_name="Test Deck")
+            r = await _profile(c, handle="olga", bio='Agents for "small" shops',
+                               picture={"image": _png_url(_real_png((20, 120, 200, 255)))})
+            assert r.status_code == 200, r.text
+            page = (await c.get("/u/olga")).text
+            touch = re.search(r'<link rel="apple-touch-icon" href="([^"]+)"', page).group(1)
+            assert touch.startswith("/fd/public/creators/olga/icon-180.png?v=")
+            v = touch.split("?v=")[1]
+            assert '<meta property="og:title" content="Olga Owner · Test Deck" />' in page
+            assert '<meta property="og:site_name" content="Test Deck" />' in page
+            assert '<meta property="og:description" content="Agents for &quot;small&quot; shops" />' in page
+            assert '<meta property="og:url" content="http://fd.test/u/olga" />' in page
+            image = f"http://fd.test/fd/public/creators/olga/icon-512.png?v={v}"
+            assert f'<meta property="og:image" content="{image}" />' in page
+
+            r = await c.get(image.removeprefix("http://fd.test"))
+            assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+            assert "immutable" in r.headers["cache-control"] and "sandbox" in r.headers["content-security-policy"]
+            icon = Image.open(io.BytesIO(r.content))
+            assert icon.size == (512, 512) and icon.mode == "RGB"
+            assert icon.getpixel((256, 256)) == (20, 120, 200)
+            assert (await c.get("/fd/public/creators/olga/icon-64.png")).status_code == 404
+            assert (await c.get("/fd/public/creators/nobody/icon-512.png")).status_code == 404
+
+            # The deck's public address wins; a forwarded host only when it's this deck's.
+            r = await c.get("/u/olga", headers={"x-forwarded-proto": "https",
+                                                "x-forwarded-host": "evil.example"})
+            assert "evil.example" not in r.text and 'content="http://fd.test/u/olga"' in r.text
+            r = await c.get("/u/olga", headers={"x-forwarded-proto": "https",
+                                                "x-forwarded-host": "localhost:8443"})
+            assert 'content="https://localhost:8443/u/olga"' in r.text
+            monkeypatch.setenv("FD_PUBLIC_URL", "https://studio.example/")
+            page = (await c.get("/u/olga")).text
+            assert f'content="https://studio.example/fd/public/creators/olga/icon-512.png?v={v}"' in page
+
+            # No picture: her name in the preview, no image, the deck's home-screen icon.
+            assert (await _profile(c, picture={})).status_code == 200
+            page = (await c.get("/u/olga")).text
+            assert "og:title" in page and "og:image" not in page
+            assert '<link rel="apple-touch-icon" href="/apple-touch-icon.png" />' in page
+            assert (await c.get("/fd/public/creators/olga/icon-512.png")).status_code == 404
+            # An address with no page: the plain shell, nothing to preview.
+            assert "og:" not in (await c.get("/u/nobody")).text
 
     async def test_a_page_names_its_maker_with_a_link(self, pdeck, monkeypatch):
         monkeypatch.setattr(par, "LISTING_TTL_S", 0.0)

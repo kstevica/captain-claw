@@ -1739,7 +1739,8 @@ class TestHomeScreenIcon:
 
         await _picture(pdeck.db, ADMIN, {"image": PNG_ID}, image=_real_png())
         async with _client() as c:
-            await _publish(c, settings={"title": "Ask <Ana> & co", "accent": "#0d9488"})
+            await _publish(c, settings={"title": "Ask <Ana> & co", "accent": "#0d9488",
+                                        "tagline": "Answers for <you>"})
             page = (await c.get(f"/a/{SLUG}")).text
             touch = re.search(r'<link rel="apple-touch-icon" href="([^"]+)"', page).group(1)
             assert touch.startswith(f"/fd/public/a/{SLUG}/icon-180.png?v=")
@@ -1748,6 +1749,15 @@ class TestHomeScreenIcon:
             # The tab wears the picture too, from the first paint.
             assert (f'<link rel="icon" href="/fd/public/a/{SLUG}/picture?v={PNG_ID[:12]}" '
                     'data-deck="/icon-96.png" />') in page
+            # A shared link's preview: the page's name, line and the agent's picture.
+            v12 = touch.split("?v=")[1]
+            assert '<meta property="og:title" content="Ask &lt;Ana&gt; &amp; co" />' in page
+            assert '<meta property="og:description" content="Answers for &lt;you&gt;" />' in page
+            assert f'<meta property="og:url" content="http://fd.test/a/{SLUG}" />' in page
+            assert (f'<meta property="og:image" content="http://fd.test/fd/public/a/{SLUG}/'
+                    f'icon-512.png?v={v12}" />') in page
+            assert '<meta property="og:image:width" content="512" />' in page
+            assert '<meta name="twitter:card" content="summary" />' in page
 
             r = await c.get(touch.replace("&amp;", "&"))
             assert r.status_code == 200 and r.headers["content-type"] == "image/png"
@@ -1811,7 +1821,11 @@ class TestHomeScreenIcon:
             assert (await c.get(f"/a/{SLUG}")).text == SHELL  # not public yet
             await _publish(c, settings={"title": "Ask Ana"})
             page = (await c.get(f"/a/{SLUG}")).text
-            assert page == SHELL.replace("<title>Agent</title>", "<title>Ask Ana</title>")
+            # Its name in the preview, no picture to show (nor the deck's icon as its).
+            tags = par._share_tags(base="http://fd.test", path=f"/a/{SLUG}", site="Captain",
+                                   title="Ask Ana")
+            assert page == SHELL.replace("<title>Agent</title>", "<title>Ask Ana</title>\n" + tags)
+            assert "og:image" not in page and "og:description" not in page
             assert (await c.get(f"/fd/public/a/{SLUG}/icon-180.png")).status_code == 404
             assert (await c.get("/a/no-such-page")).text == SHELL
             assert (await c.get("/a/_preview")).text == SHELL
