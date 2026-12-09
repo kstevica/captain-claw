@@ -434,17 +434,22 @@ def _load_process_registry_strict() -> dict[str, dict]:
 def _save_process_registry(registry: dict[str, dict]):
     """Persist process registry to disk atomically.
 
-    Writes to a sibling .tmp file then os.replace()s — a partial write can
+    Writes to a sibling temp file then os.replace()s — a partial write can
     never leave the canonical file in a half-written state, and concurrent
     readers will always see either the previous or the new full snapshot.
-    Also takes an exclusive flock around the rename for cross-process safety.
+
+    Each write has its own temp file (pid + random token). With one shared
+    ``.tmp`` name, two writers at once (an agent's start and a stop, two
+    worker threads) truncated each other's file: one rename moved a file the
+    other was still writing into place, and the second rename failed with
+    "No such file or directory".
     """
     PROCESS_REGISTRY_FILE.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(registry, indent=2)
-    tmp_path = PROCESS_REGISTRY_FILE.with_suffix(PROCESS_REGISTRY_FILE.suffix + ".tmp")
+    tmp_path = PROCESS_REGISTRY_FILE.with_name(
+        f"{PROCESS_REGISTRY_FILE.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
     try:
-        with tmp_path.open("w", encoding="utf-8") as _f:
-            proc_compat.lock_exclusive(_f)
+        with tmp_path.open("x", encoding="utf-8") as _f:
             _f.write(payload)
             _f.flush()
             try:
@@ -453,6 +458,10 @@ def _save_process_registry(registry: dict[str, dict]):
                 pass
         os.replace(str(tmp_path), str(PROCESS_REGISTRY_FILE))
     except OSError as exc:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
         log.error("process registry write failed", error=str(exc))
         raise
 
