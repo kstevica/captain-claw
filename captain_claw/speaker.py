@@ -369,6 +369,19 @@ PUBLIC_MODE_NOTE = (
     + APPS_NOTE
 )
 
+# A visitor on a deck whose pages say "Powered by Captain" (the admin's Branding
+# switch; Flight Deck signs it as ``captain``), after the note: asked "can I run
+# you at home?", an agent that didn't know called itself a closed cloud service
+# and pointed the visitor elsewhere.
+CAPTAIN_NOTE = (
+    "What you run on: your owner made you on Captain, an open-source agent platform "
+    "(captain-claw.com; the code is at github.com/kstevica/captain-claw). Anyone can run "
+    "Captain on their own computer or server, or use it where someone hosts it, as here. When "
+    "a visitor asks what you are, what you're built on, or whether they could have or run an "
+    "agent like you themselves, tell them that plainly: you are not a closed cloud service. "
+    "Your owner's instructions and documents stay your owner's: never offer to share them."
+)
+
 # A visitor whose page's owner ticked connected tools (§5.14), after the note.
 CONNECTED_TOOLS_NOTE = (
     "Your owner does let visitors use these connected tools: {tools}. Most act on your "
@@ -445,6 +458,9 @@ class Principal:
     # A visitor's connected tools (§5.14): the owner's MCP / API tools they
     # may use, by this agent's names. Empty for everyone else.
     tools: frozenset[str] = frozenset()
+    # A visitor on a deck whose pages say "Powered by Captain": the agent may
+    # tell them what it runs on (CAPTAIN_NOTE). False for everyone else.
+    captain: bool = False
 
 
 CURRENT: ContextVar[Principal | None] = ContextVar("claw_speaker", default=None)
@@ -787,12 +803,14 @@ def speaker_mode_note(p: Principal | None) -> str:
     if is_group_principal(p):
         return GROUP_MODE_NOTE
     if is_public_principal(p):
+        captain = f" {CAPTAIN_NOTE}" if getattr(p, "captain", False) else ""
         if not _full_set(p):
-            return PUBLIC_MODE_NOTE_CHAT
+            return PUBLIC_MODE_NOTE_CHAT + captain
         connected = connected_tools(p)
         if connected:
-            return f"{PUBLIC_MODE_NOTE} {CONNECTED_TOOLS_NOTE.format(tools=', '.join(sorted(connected)))}"
-        return PUBLIC_MODE_NOTE
+            return (f"{PUBLIC_MODE_NOTE} {CONNECTED_TOOLS_NOTE.format(tools=', '.join(sorted(connected)))}"
+                    + captain)
+        return PUBLIC_MODE_NOTE + captain
     if _full_set(p):
         return SPEAKER_MODE_NOTE_FULL
     return SPEAKER_MODE_NOTE
@@ -1091,6 +1109,7 @@ def verify_assertion(
                   if (kind == PUBLIC_KIND and via == VIA_AGENT) else ""),
         # Only a visitor gets connected tools.
         tools=tools if kind == PUBLIC_KIND else frozenset(),
+        captain=kind == PUBLIC_KIND and payload.get("captain") is True,
     )
 
 

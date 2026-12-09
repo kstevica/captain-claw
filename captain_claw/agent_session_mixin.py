@@ -1181,6 +1181,12 @@ class AgentSessionMixin:
                     "created_at": datetime.now(UTC).isoformat(),
                 }
             }
+            # A member's or visitor's task session is as private as theirs.
+            parent_meta = getattr(self.session, "metadata", None) if self.session else None
+            if isinstance(parent_meta, dict):
+                for key in ("speaker_id", "speaker_lane", "speaker_name"):
+                    if parent_meta.get(key):
+                        child_metadata[key] = parent_meta[key]
             try:
                 child = await create_session(name=child_name[:120], metadata=child_metadata)
                 child_id = str(child.id).strip()

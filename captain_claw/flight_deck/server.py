@@ -48,7 +48,7 @@ from captain_claw.flight_deck.auth import (
 )
 from captain_claw.flight_deck.db import FlightDeckDB
 from captain_claw.flight_deck.endpoints import same_endpoint as _same_endpoint
-from captain_claw.flight_deck import deck_update
+from captain_claw.flight_deck import deck_claim, deck_update
 from captain_claw.flight_deck import proc_compat
 from captain_claw.flight_deck import origin_guard
 from captain_claw.flight_deck import path_guard
@@ -434,17 +434,22 @@ def _load_process_registry_strict() -> dict[str, dict]:
 def _save_process_registry(registry: dict[str, dict]):
     """Persist process registry to disk atomically.
 
-    Writes to a sibling .tmp file then os.replace()s — a partial write can
+    Writes to a sibling temp file then os.replace()s — a partial write can
     never leave the canonical file in a half-written state, and concurrent
     readers will always see either the previous or the new full snapshot.
-    Also takes an exclusive flock around the rename for cross-process safety.
+
+    Each write has its own temp file (pid + random token). With one shared
+    ``.tmp`` name, two writers at once (an agent's start and a stop, two
+    worker threads) truncated each other's file: one rename moved a file the
+    other was still writing into place, and the second rename failed with
+    "No such file or directory".
     """
     PROCESS_REGISTRY_FILE.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(registry, indent=2)
-    tmp_path = PROCESS_REGISTRY_FILE.with_suffix(PROCESS_REGISTRY_FILE.suffix + ".tmp")
+    tmp_path = PROCESS_REGISTRY_FILE.with_name(
+        f"{PROCESS_REGISTRY_FILE.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
     try:
-        with tmp_path.open("w", encoding="utf-8") as _f:
-            proc_compat.lock_exclusive(_f)
+        with tmp_path.open("x", encoding="utf-8") as _f:
             _f.write(payload)
             _f.flush()
             try:
@@ -453,6 +458,10 @@ def _save_process_registry(registry: dict[str, dict]):
                 pass
         os.replace(str(tmp_path), str(PROCESS_REGISTRY_FILE))
     except OSError as exc:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
         log.error("process registry write failed", error=str(exc))
         raise
 
@@ -1342,6 +1351,13 @@ async def lifespan(app: FastAPI):
     if _serving and not AUTH_ENABLED:
         raise RuntimeError("FD_SERVING needs sign-in (FD_AUTH_ENABLED=true)")
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    # Without FD_DATA_DIR the side stores and keys sit in this account's shared
+    # folders: a second deck there would run the first one's scheduled tasks.
+    try:
+        app.state.deck_claim = deck_claim.claim(DATA_DIR, os.environ.get("FD_PORT", ""))
+    except deck_claim.DeckClash as exc:
+        print(f"Flight Deck: not starting. {exc}")
+        raise
     if _serving:
         # The forking parent (P9) imports while the deck starts: users who
         # come before it is ready get plain processes.
@@ -1824,6 +1840,7 @@ async def lifespan(app: FastAPI):
     app.state.deck_update_task = asyncio.create_task(deck_update.loop(_fd_db, app.state.deck_update_stop))
     deck_update.say_booted()
     yield
+    deck_claim.release(getattr(app.state, "deck_claim", None))
     app.state.deck_update_stop.set()
     try:
         await asyncio.wait_for(app.state.deck_update_task, timeout=5.0)

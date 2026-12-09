@@ -447,9 +447,16 @@ def review_ref(goal: dict[str, Any]) -> str:
 
 
 async def reviewers(db, goal: dict[str, Any]) -> list[str]:
-    """Who is asked to review ``goal``: its owner; the admins for a deck-wide one."""
+    """Who is asked to review ``goal``: its owner; the admins for a deck-wide one.
+    Nobody for a goal of a user who isn't on this deck."""
     if goal.get("scope") != "instance":
-        return [c.norm_user(goal.get("owner_id"))]
+        from captain_claw.flight_deck import deck_claim
+
+        owner = c.norm_user(goal.get("owner_id"))
+        # Another deck's user, in a Course store two decks share: theirs to ask.
+        if not await deck_claim.user_on_this_deck(owner, what="Course reviews", db=db):
+            return []
+        return [owner]
     if not _auth_enabled():
         return [tp._local_id()]
     try:

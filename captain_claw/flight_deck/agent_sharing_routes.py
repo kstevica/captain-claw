@@ -541,6 +541,13 @@ async def _visitor_tools(db, rec: sharing.AgentRecord) -> list[str]:
     return pa.connected_tool_names(row.get("connections"))
 
 
+async def _powered_by(db) -> bool:
+    """Whether the deck's visitor pages say "Powered by Captain" (Branding)."""
+    from captain_claw.flight_deck import public_agents as pa
+
+    return await pa.powered_by(db)
+
+
 async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRecord,
                         ref: str, lane: str, conn_id: str) -> None:
     import websockets
@@ -559,7 +566,8 @@ async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRec
         kind=sharing.SPEAKER_KIND_PUBLIC if conn.public else "",
         via=sharing.SPEAKER_VIA_AGENT if (conn.public and conn.via_agent) else "",
         via_name=conn.via_agent if conn.public else "",
-        tools=await _visitor_tools(db, rec) if conn.public else None))
+        tools=await _visitor_tools(db, rec) if conn.public else None,
+        captain=conn.public and await _powered_by(db)))
     expected_ack = sharing.speaker_ack_for(header)
     url = f"ws://localhost:{int(rec.port)}/ws?token={quote(rec.web_auth, safe='')}"
 
