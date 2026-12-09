@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+import time
 from typing import Any
 
 from captain_claw.config import get_config
@@ -867,6 +868,10 @@ class AgentGuardMixin:
                 )
             elif int(_extra.get("calls", 0)) >= int(_extra.get("limit", 0)):
                 _why = "The tool calls allowed for extra work are used up. Finish now with what you have."
+            elif (_extra.get("started") is not None
+                  and time.monotonic() - float(_extra["started"]) > drive_levels.EXTRA_WORK_MAX_SECONDS):
+                _why = ("The time for extra work is up, and the answer is waiting. Finish now "
+                        "with what you have.")
             if _why:
                 self._audit_refused_tool(name, arguments, f"Extra work: {_why}", session_id_override)
                 return _RefusedResult(success=False, error=_why)
