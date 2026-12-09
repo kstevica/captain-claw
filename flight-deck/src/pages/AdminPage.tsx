@@ -23,6 +23,7 @@ import { BrandingAdmin } from '../components/admin/BrandingAdmin'
 import { Switch } from '../components/admin/Switch'
 import { IdleAgentsSetting, IDLE_AGENTS_HINT, IDLE_AGENTS_TITLE } from '../components/admin/IdleAgentsSetting'
 import { IdlePauseSetting, IDLE_PAUSE_HINT, IDLE_PAUSE_TITLE } from '../components/admin/IdlePauseSetting'
+import { ModelRelayLine, ModelRelaySetting, MODEL_RELAY_HINT, MODEL_RELAY_TITLE } from '../components/admin/ModelRelaySetting'
 import { ByokSetting } from '../components/admin/ByokSetting'
 import { activityText } from '../components/console/activityText'
 import { fetchAllUsers } from '../components/console/consoleApi'
@@ -233,6 +234,7 @@ export function AdminPage() {
   const [config, setConfig] = useState<SystemConfig>({ ...CONFIG_DEFAULTS })
   const [idleSaving, setIdleSaving] = useState(false)
   const [idlePauseSaving, setIdlePauseSaving] = useState(false)
+  const [relaySaving, setRelaySaving] = useState(false)
   const [providerKeys, setProviderKeys] = useState<Record<string, string>>({})
   const [providerKeysDraft, setProviderKeysDraft] = useState<Record<string, string>>({})
   const [keySaveFlash, setKeySaveFlash] = useState<string | null>(null)
@@ -549,6 +551,30 @@ export function AdminPage() {
                       setError(e instanceof Error ? e.message : 'Failed to save config')
                     } finally {
                       setIdlePauseSaving(false)
+                    }
+                  }}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm text-zinc-300">{MODEL_RELAY_TITLE}</div>
+                  <div className="text-xs text-zinc-500 mt-0.5">
+                    {MODEL_RELAY_HINT}
+                    <ModelRelayLine config={config} />
+                  </div>
+                </div>
+                <ModelRelaySetting
+                  config={config}
+                  busy={relaySaving}
+                  onRefresh={setConfig}
+                  onToggle={async () => {
+                    setRelaySaving(true)
+                    try {
+                      setConfig(await saveConfig({ llm_relay_enabled: !config.llm_relay_enabled }))
+                    } catch (e) {
+                      setError(e instanceof Error ? e.message : 'Failed to save config')
+                    } finally {
+                      setRelaySaving(false)
                     }
                   }}
                 />

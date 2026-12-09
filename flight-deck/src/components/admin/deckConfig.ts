@@ -99,6 +99,21 @@ export interface SystemConfig {
   external_tools_everybody_approval: boolean
   // Only run custom tools inside the OS sandbox (Linux, Landlock).
   external_tools_require_sandbox: boolean
+  // The model relay (llm_relay.py): one LiteLLM for the deck's agents.
+  llm_relay_enabled: boolean
+  // Read only: the relay as it runs now; whether FD_LLM_RELAY decides for the
+  // deck, and which way; why it can't run here ('' when it can).
+  llm_relay_status?: ModelRelayStatus
+  llm_relay_from_env?: boolean
+  llm_relay_env_on?: boolean | null
+  llm_relay_unavailable?: string
+}
+
+export interface ModelRelayStatus {
+  running: boolean
+  pid?: number | null
+  port?: number | null
+  error?: string | null
 }
 
 export const CONFIG_DEFAULTS: SystemConfig = {
@@ -112,6 +127,7 @@ export const CONFIG_DEFAULTS: SystemConfig = {
   instance_name: 'Captain', instance_description: 'Agent Management Console',
   show_powered_by: true, agent_idle_stop_minutes: 0, scheduled_idle_pause_days: 7,
   external_tools_enabled: false, external_tools_everybody_approval: true, external_tools_require_sandbox: false,
+  llm_relay_enabled: false,
 }
 
 // What applicants join: the waitlist name an admin set, else the instance name.

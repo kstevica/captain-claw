@@ -798,10 +798,15 @@ async def _config_view(db, cfg: dict) -> dict:
         signups_today = 0
     sender = await signup.sender(db, cfg)
     relay = llm_relay.get()
+    relay_env = llm_relay.env_switch()
+    relay_ok, relay_why = llm_relay.can_run_here()
     return {**cfg, "public_agents_on": public_agents.public_active(),
-            # The model relay as it runs now, and whether FD_LLM_RELAY decides for the deck.
+            # The model relay as it runs now, whether FD_LLM_RELAY decides for the
+            # deck (and which way), and why it can't run here when it can't.
             "llm_relay_status": relay.status() if relay is not None else {"running": False},
-            "llm_relay_from_env": llm_relay.env_switch() is not None,
+            "llm_relay_from_env": relay_env is not None,
+            "llm_relay_env_on": relay_env,
+            "llm_relay_unavailable": "" if relay_ok else relay_why,
             "creators_visitor_tokens_today": breaker_today,
             **caps_today,
             "signup_today": signups_today,
@@ -816,7 +821,8 @@ _VIEW_ONLY = ("kiosk_mode_from_env", "public_agents_on", "creators_visitor_token
               "registration_open_from_env", "registration_forced_closed", "signup_today",
               "signup_verify_sender_name",
               "creators_terms", "creators_terms_version", "creators_terms_custom",
-              "creators_terms_at", "llm_relay_status", "llm_relay_from_env")
+              "creators_terms_at", "llm_relay_status", "llm_relay_from_env", "llm_relay_env_on",
+              "llm_relay_unavailable")
 
 
 async def _signup_sender(db, admin: dict, updates: dict) -> None:
