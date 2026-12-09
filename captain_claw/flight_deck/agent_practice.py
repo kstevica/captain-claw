@@ -148,7 +148,7 @@ def _place(slug: str, user: dict) -> tuple[str, dict, Path]:
 
 async def _can_ask(owner_id: str, slug: str) -> None:
     if await ap._training_spent(owner_id, slug):
-        raise HTTPException(429, "Today's training allowance is used up. Practise again tomorrow.")
+        raise HTTPException(429, f"{await usage_quota.training_spent_lead(owner_id)}. Practise again tomorrow.")
     reader, _ = await ap.choose_reader(owner_id, slug)
     if not reader or not reader.get("agent"):
         raise HTTPException(409, "Switch it on first: it answers the task itself.")
@@ -241,7 +241,7 @@ async def suggest(slug: str, body: SuggestBody, user: dict = Depends(get_managed
     situations are (agent_exam), each with the answer its documents give."""
     owner_id, _, workspace = _place(slug, user)
     if await ap._training_spent(owner_id, slug):
-        raise HTTPException(429, "Today's training allowance is used up. Try again tomorrow.")
+        raise HTTPException(429, f"{await usage_quota.training_spent_lead(owner_id)}. Try again tomorrow.")
     reader, why = await ap.choose_reader(owner_id, slug)
     if not reader:
         raise HTTPException(409, why or "No model is set up to write tasks with.")

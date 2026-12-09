@@ -40,3 +40,16 @@ def _agent_deliveries_not_retried(monkeypatch):
     from captain_claw.flight_deck import agent_ws as _agent_ws
 
     monkeypatch.setattr(_agent_ws, "RETRY_DELAYS", ())
+
+
+@pytest.fixture(autouse=True)
+def _signup_limits_and_studio_cache_fresh():
+    # Sign-up's limits (signup.py) and who works only in Studio (studio_guard)
+    # are module state: every test starts with none of another's counted.
+    from captain_claw.flight_deck import signup, studio_guard
+
+    signup.reset_limits()
+    signup._TOLD.clear()
+    studio_guard.forget()
+    yield
+    studio_guard.forget()
