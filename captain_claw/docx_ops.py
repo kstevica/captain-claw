@@ -41,6 +41,8 @@ from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 from lxml import etree
 
+from captain_claw.office_op_names import DOCX_OPS
+
 # ── Tags ─────────────────────────────────────────────────────────────
 
 P, R, T, DEL_TEXT = qn("w:p"), qn("w:r"), qn("w:t"), qn("w:delText")
@@ -1452,7 +1454,7 @@ def _add_page_numbers(doc: DocxDocument) -> None:
 
 # ── Edits ────────────────────────────────────────────────────────────
 
-OPS = ("replace", "delete", "insert", "insert_paragraphs", "format", "set_style", "comment")
+OPS = DOCX_OPS
 _FORMAT_KEYS = ("bold", "italic", "underline", "strike", "highlight", "color", "size")
 
 

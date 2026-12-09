@@ -237,7 +237,7 @@ async def test_screen_capture_hands_over_the_capture(capture):
 async def test_cv_annotate_shows_its_output_only_to_a_seeing_model(tmp_path):
     from captain_claw.tools import cv as cv_mod
 
-    if not cv_mod._HAS_CV2:
+    if not cv_mod._cv2_ready():
         pytest.skip("OpenCV not installed")
     src = _picture(tmp_path / "in.png")
     tool = cv_mod.CvTool()

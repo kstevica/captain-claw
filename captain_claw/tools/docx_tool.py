@@ -30,13 +30,18 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from captain_claw import docx_ops as D
+from captain_claw.lazy_module import lazy_module
+from captain_claw.office_op_names import DOCX_OPS
 from captain_claw.logging import get_logger
 from captain_claw.tools.registry import Tool, ToolResult
 from captain_claw.tools.write import WriteTool
 from captain_claw.vfs import is_vfs_path, project_is_readonly, resolve_vfs_path, split_scheme
 
 log = get_logger(__name__)
+
+# The Office helpers (and python-docx, python-pptx, openpyxl, xlsxwriter and numpy
+# behind them) are imported at the first use, not when every agent loads its tools.
+D = lazy_module("captain_claw.docx_ops")
 
 ACTIONS = ("create", "read", "edit", "changes", "comments", "accept", "reject")
 _WORD_SUFFIXES = {".docx", ".docm"}
@@ -189,7 +194,7 @@ class DocxTool(Tool):
                 "items": {
                     "type": "object",
                     "properties": {
-                        "op": {"type": "string", "enum": list(D.OPS)},
+                        "op": {"type": "string", "enum": list(DOCX_OPS)},
                         "find": {"type": "string",
                                  "description": "Exact existing text (replace/delete/format/comment)."},
                         "replace_with": {"type": "string", "description": "replace: the new text."},
