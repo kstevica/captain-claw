@@ -336,6 +336,28 @@ async def test_ocr_pdf_tool_end_to_end(tmp_path: Path, fake_choice):
     assert "stored result reused" in again.content and fake_choice.calls == 2
 
 
+@needs_pdfium
+async def test_a_visitor_reads_at_most_the_visitor_page_cap(tmp_path: Path, fake_choice, monkeypatch):
+    """A public page's visitor: at most VISITOR_OCR_MAX_PAGES pages a call,
+    the rest named for another call; a member or the owner, the setting."""
+    from captain_claw import speaker
+
+    monkeypatch.setattr(speaker, "VISITOR_OCR_MAX_PAGES", 2)
+    pdf = _scanned_pdf(tmp_path / "long.pdf", [[f"page {i}"] for i in range(4)])
+    visitor = speaker.Principal("u-v", "Ana", "Olga", "A", "process:helper:0123456789abcdef",
+                                kind="public")
+    member = speaker.Principal("u-m", "Ana", "Olga", "A", "process:helper:0123456789abcdef")
+    for who, read, left in ((visitor, 2, "3-4"), (member, 4, None)):
+        token = speaker.bind(who)
+        try:
+            res = await OcrPdfTool().execute(path=str(pdf), refresh=True, **_kw(tmp_path))
+        finally:
+            speaker.reset(token)
+        assert res.success, res.error
+        assert res.content.count("## Page ") == read, who
+        assert (f"Not read (page cap): {left}" in res.content) is (left is not None)
+
+
 async def test_ocr_image_tool(tmp_path: Path, fake_choice):
     pic = tmp_path / "receipt.jpg"
     _page_picture(["TOTAL 12.00"]).convert("RGB").save(pic)
