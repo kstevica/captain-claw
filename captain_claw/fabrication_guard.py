@@ -1020,7 +1020,11 @@ _RETRACTION_RE = re.compile(
 # Each needs digits, so words never match.
 _TOKEN_EDGE_L = r"(?<![0-9A-Za-z_\-])"
 _TOKEN_EDGE_R = r"(?![0-9A-Za-z_\-])"
+# A public file link Flight Deck made (``public_link``): <deck>/s/<token>.
+_SHARE_LINK_RE = re.compile(
+    r"(?i)\bhttps?://[^\s/<>()\[\]\"'`*]+/s/([A-Za-z0-9_\-]{20,64})" + _TOKEN_EDGE_R)
 _ID_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("share_link", _SHARE_LINK_RE),
     # Gmail message / thread id: 16 lowercase hex (15 for very old mail);
     # also longer hex ids (calendar iCalUIDs, 32-hex event ids).
     ("hex", re.compile(_TOKEN_EDGE_L + r"([0-9a-f]{15,16}|[0-9a-f]{20,64})" + _TOKEN_EDGE_R)),
@@ -1108,12 +1112,17 @@ def fabricated_ids(reply: str, known: Iterable[str], request: str = "") -> tuple
 
     Not counted: an ID quoted to take it back ("No `1a11…` — I made it up"),
     one in a fenced code block (an example, a listing), and every ID when the
-    request asks for made-up values ("generate a password", "example code").
+    request asks for made-up values ("generate a password", "example code")
+    — but never a share link (``<deck>/s/<token>``): no request makes one up,
+    and a pasted page that says "example" doesn't either.
     """
     reply = _FENCE_RE.sub(" ", str(reply or ""))
-    if not reply.strip() or _MAKE_UP_REQUEST_RE.search(strip_automated_prefix(request or "")):
+    if not reply.strip():
         return ()
     tokens = quoted_tool_ids(reply)
+    if _MAKE_UP_REQUEST_RE.search(strip_automated_prefix(request or "")):
+        links = {m.group(1) for m in _SHARE_LINK_RE.finditer(reply)}
+        tokens = tuple(t for t in tokens if t in links)
     if not tokens:
         return ()
     known_l = [str(text or "").lower() for text in known]
@@ -2557,12 +2566,16 @@ def skipped_tools_corrective(named: Sequence[str]) -> str:
             "return.")
 
 
-def id_corrective(ids: Sequence[str]) -> str:
-    """What the model is told about IDs no tool returned."""
+def id_corrective(ids: Sequence[str], reply: str = "") -> str:
+    """What the model is told about IDs no tool returned (*reply*: the reply
+    that quotes them, to tell share links apart)."""
+    links = {m.group(1) for m in _SHARE_LINK_RE.finditer(str(reply or ""))} & set(ids)
     return (f"Your reply quotes {_id_list(ids)} — no tool in this conversation returned "
             f"{_them(ids, 'that ID', 'those IDs')}, so {_them(ids, 'it is', 'they are')} "
             f"invented. Leave {_them(ids, 'it', 'them')} out, or look "
-            f"{_them(ids, 'it', 'them')} up now and quote only what the tool returns.")
+            f"{_them(ids, 'it', 'them')} up now and quote only what the tool returns."
+            + (" A share link (…/s/…) exists only once public_link returns it: make the file "
+               "and the link with the tools, or say there is no link." if links else ""))
 
 
 def id_backstop(ids: Sequence[str]) -> str:
@@ -2743,7 +2756,7 @@ def judge_reply(raw: str, reply: str, facts: TurnFacts) -> Verdict:
                      "ran — no tool was called in this turn.")
         backstop.append(LOOKUP_BACKSTOP)
     if fabricated:
-        parts.append(id_corrective(fabricated) if not parts else
+        parts.append(id_corrective(fabricated, raw) if not parts else
                      f"Also: no tool returned {_id_list(fabricated)} — leave "
                      f"{_them(fabricated, 'it', 'them')} out.")
         shipped = [token for token in fabricated if token in reply]
