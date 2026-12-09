@@ -43,6 +43,8 @@ ACTIONS: dict[str, str] = {
     "feature": "publishing",
     "unfeature": "publishing",
     "edit": "page",
+    "telegram_on": "page",      # its own Telegram bot connected (public_telegram)
+    "telegram_off": "page",
     "take_down": "creators",
     "allow": "creators",
     "suspend": "creators",

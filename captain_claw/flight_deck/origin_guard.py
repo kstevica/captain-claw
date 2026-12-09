@@ -305,6 +305,18 @@ def extension_route(path: str, headers: Headers) -> bool:
     return scheme in EXTENSION_SCHEMES and str(path or "").startswith(EXTENSION_PATH_PREFIX)
 
 
+# A public agent's chat bubble on its owner's website (public_agent_routes.
+# embed_script): the website's page loads the bubble's script and the agent's
+# picture from here. Both are what anyone may read; only GET/HEAD, only these
+# two paths, and nothing that answers with a visitor's or an owner's data.
+_EMBED_ASSET = re.compile(r"^/a/[a-z0-9][a-z0-9-]{0,46}/embed\.js$|^/fd/public/a/[a-z0-9][a-z0-9-]{0,46}/picture$")
+
+
+def embed_asset_route(method: str, path: str) -> bool:
+    """Another website's page loading a public agent's bubble script or picture."""
+    return method in ("GET", "HEAD") and bool(_EMBED_ASSET.fullmatch(str(path or "")))
+
+
 def may_expose_agent_secrets(headers: Headers) -> bool:
     """Whether a response may carry agents' secrets (``web_auth`` tokens, env).
 
@@ -410,7 +422,9 @@ class BrowserGuardMiddleware:
                 kind, value = "host", host_value
         if not kind:
             reason = browser_refusal(method, headers)
-            if reason and not extension_route(scope.get("path", ""), headers):
+            path = scope.get("path", "")
+            if reason and not extension_route(path, headers) and not (
+                    scope["type"] == "http" and embed_asset_route(method, path)):
                 kind, value = reason, headers.get("origin") or ""
         if not kind:
             await self.app(scope, receive, send)

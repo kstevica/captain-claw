@@ -320,6 +320,7 @@ export async function boot(): Promise<void> {
     const ok = await enterCode(linkCode, true, true)
     if (ok) return
   }
+  if (api.nothingKept()) return toGate()
   try {
     adoptSession(await api.refreshSession())
     afterSignIn(false)
@@ -475,7 +476,7 @@ export async function chooseAgent(slug: string): Promise<void> {
     const go = mine || !more ? api.switchAgent : api.joinAgent
     const { path } = await go(await freshToken(), slug)
     closeSocket()
-    window.location.assign(path)
+    window.location.assign(api.inBubble(path))
   } catch (e) {
     set({ leaving: '' })
     flash((e as api.ApiError).message || 'Couldn’t open that one. Try again.')
@@ -1708,6 +1709,11 @@ export async function signInAccount(server: string, title: string): Promise<bool
     return false
   }
   if (!popup || popup.closed) {
+    if (api.EMBED) {
+      // A sign-in page refuses to open inside a website's frame.
+      flash('Your browser blocked the sign-in window. Allow pop-ups for this site and try again.')
+      return false
+    }
     // Blocked after all: this tab goes there, and the sign-in brings it back.
     window.location.assign(url)
     return false
