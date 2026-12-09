@@ -121,7 +121,9 @@ async def _generate_task_name(
             log.info("Task naming: skipped (chatgpt oauth provider)", model=model)
             return ""
 
-        from litellm import acompletion
+        from captain_claw.llm import _completion_entry, _obj_get
+
+        acompletion = _completion_entry()  # the deck's model relay, or LiteLLM here
 
         # Nothing to name: a single word, or a "go on" / "thanks" with no
         # earlier task to name instead — the model only echoed the instruction.
@@ -206,7 +208,8 @@ async def _generate_task_name(
             else:
                 raise
             resp = await acompletion(**kwargs)
-        name = (resp.choices[0].message.content or "").strip().strip('"\'.')
+        _choices = _obj_get(resp, "choices", None) or [{}]
+        name = str(_obj_get(_obj_get(_choices[0], "message", {}), "content", "") or "").strip().strip('"\'.')
         # A continuation names the task it continues; fall back on the last
         # real message, not on "da".
         fallback_text = (recent_prompts[-1] if _is_continuation(user_text) and recent_prompts

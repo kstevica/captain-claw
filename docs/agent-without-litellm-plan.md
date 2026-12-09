@@ -1,6 +1,6 @@
 # An agent process without LiteLLM — plan
 
-Rev 2, 2026-12-09. **Plan only, no code yet.**
+Rev 3, 2026-12-09. **R1 is built** (§7), with the switch off by default.
 
 **Goal:** an agent process stays under about 200 MB after its first turns. LiteLLM is the
 largest single piece of an agent's memory. It loads at the first model call and never
@@ -207,6 +207,8 @@ collector reads dicts  ◄── SSE chunks ───     ← chunk.model_dump()
   takes beside them (`thinking`, `output_config`, `thinkingConfig`, `modalities`).
 - **A `route` object:** `model` with LiteLLM's provider prefix, `api_base`, `api_key`,
   `extra_body`, `extra_headers`, `timeout`, `allowed_openai_params`.
+- **A `relay` object**, optional: the relay's own flags. `sync` runs LiteLLM's sync
+  `completion` in a thread (the Gemini path, §3.6).
 
 The relay calls `litellm.acompletion(**body, **route)`. Keeping the route apart from the
 OpenAI request lets a later gateway read the same body (§7, R5).
@@ -254,8 +256,9 @@ relay then closes the upstream stream, so nobody pays for tokens no one reads.
 `captain_claw/llm/relay_client.py`:
 
 - **`acompletion(**kwargs)`:** the same signature `_acompletion_tolerant` calls today.
-- **Connection:** one shared `httpx.AsyncClient` per process, with keep-alive and the TLS
-  context from `http_tls`. Read timeout = the call's `timeout` plus a margin.
+- **Connection:** one `httpx.AsyncClient` per event loop, with keep-alive, never through
+  the host's HTTP proxy (the relay is on 127.0.0.1). Read timeout = the call's `timeout`
+  plus a margin.
 - **A worker that doesn't answer** (connection refused, e.g. while it restarts): retry for
   up to 30 s with backoff, then raise. The agent's normal model-error handling takes over.
   There is **no** fallback to a local LiteLLM on a relay deck. One relay outage would
@@ -368,16 +371,14 @@ OpenRouter, xAI, Gemini, a local llama.cpp model.
 
 ---
 
-## 6. Questions for the owner (defaults if unanswered)
+## 6. The owner's answers (2026-12-09)
 
-1. **Token counting:** `len // 4` (default, as the other providers do), or ask the relay
-   for an exact count? That costs a round trip per message and 48–92 MB in each worker.
-2. **Desktop app with one agent:** relay always on (default: one way to run, ~50 MB more
-   in total), or only from the second agent?
-3. **Switch default:** on for every deck after R2 has run on a test deck for a week
-   (default), or opt-in per deck?
-4. **Keys out of agents (R5):** with the inference pools (default), or sooner as their own
-   step?
+1. **Token counting:** `len // 4` in the agent, as the other providers do.
+2. **Desktop app:** the relay always runs there once the switch is on, from the first
+   agent.
+3. **Switch default:** on for every deck after R2 has run on a test deck for a week. Until
+   then it is off, and a deck turns it on in its admin settings or with `FD_LLM_RELAY=1`.
+4. **Keys out of agents (R5):** with the inference pools.
 
 ---
 
@@ -397,6 +398,23 @@ a test deck.
   it spawns.
 - Tests: the differential fixtures, the heal tests through an in-process relay, and the
   memory test.
+
+*Built in R1*, also:
+
+- From R2: the tool-search blocks and model registration run in the relay (§3.6), and
+  so does Gemini's sync call; a stream that breaks after it started ends with
+  `event: error`, raised in the agent where it broke.
+- The switch is the admin setting `llm_relay_enabled`; `FD_LLM_RELAY=1` or `0` decides
+  for the deck instead. Turned off, it applies to agents as they start, and the relay
+  keeps running while an agent started with it is alive.
+- The relay outlives a Flight Deck restart, as the agents do. A Flight Deck that starts
+  finds it again (state file and `/health`), and replaces one from older code on the
+  same port with the same token.
+- Vision reads `supports_vision` from the model map file LiteLLM ships, without
+  importing it. The catalog's flags replace that in R4, when agents stop installing
+  LiteLLM.
+- Not yet: Docker agents and a serving deck's users' processes call LiteLLM themselves
+  (the relay listens on 127.0.0.1, and the serving sandbox needs its port first: R2).
 
 **R2. Everything else the chat path needs.**
 

@@ -409,6 +409,25 @@ def _backfill_reasoning_content(messages: Any) -> bool:
     return patched
 
 
+def _completion_entry() -> Callable[..., Any]:
+    """LiteLLM's ``acompletion`` — or, when this agent's deck runs a model relay
+    (``captain_claw/model_relay``), the stand-in that sends the call there with
+    the same arguments, so this process never loads LiteLLM."""
+    from captain_claw.llm import relay_client
+
+    if relay_client.enabled():
+        return relay_client.acompletion
+    from litellm import acompletion
+
+    return acompletion
+
+
+def _relay_on() -> bool:
+    from captain_claw.llm import relay_client
+
+    return relay_client.enabled()
+
+
 async def _acompletion_tolerant(kwargs: dict[str, Any], provider: Any = None) -> Any:
     """Call ``acompletion``; on a parameter-rejection 400, strip the offending
     parameter and retry once.
@@ -436,7 +455,7 @@ async def _acompletion_tolerant(kwargs: dict[str, Any], provider: Any = None) ->
 
     Each offending parameter costs at most one wasted call.
     """
-    from litellm import acompletion
+    acompletion = _completion_entry()
 
     from captain_claw import serving
 
@@ -514,6 +533,8 @@ def _teach_litellm_reasoning(model: str, effort: str | None) -> None:
     ``output_config.effort`` xhigh/max client-side for models its bundled map
     doesn't flag, and the map lags new Claude releases. Merges into any
     existing entry; pricing is untouched."""
+    if _relay_on():
+        return  # the deck's model relay holds LiteLLM's model map, and teaches it
     base = model.split("/")[-1]
     marker = (base, effort or "")
     if not base or marker in _LITELLM_TAUGHT:
@@ -3826,6 +3847,15 @@ class LiteLLMProvider(LLMProvider):
         self._vertex_project = ""
         self._vertex_location = "us-central1"
 
+    def _require_litellm(self) -> None:
+        """LiteLLM must be importable here — unless the deck's relay runs it."""
+        if _relay_on():
+            return
+        try:
+            import litellm  # noqa: F401
+        except Exception as e:
+            raise LLMError(f"LiteLLM is required for provider '{self.provider}': {e}")
+
     def supports_native_tool_search(self) -> bool:
         """Anthropic's own tool search: a Claude model that has it, on
         Anthropic's API (not an Anthropic-style endpoint elsewhere), with the
@@ -3837,6 +3867,10 @@ class LiteLLMProvider(LLMProvider):
         base = str(self.base_url or "").lower()
         if base and "api.anthropic.com" not in base:
             return False
+        if _relay_on():
+            # The relay installs the hook in its own LiteLLM and sends the kept
+            # results back with each answer (relay_client._keep_blocks).
+            return anthropic_tool_search.model_supported(self.model)
         return anthropic_tool_search.model_supported(self.model) and anthropic_tool_search.install()
 
     def _request_kwargs(
@@ -4172,10 +4206,7 @@ class LiteLLMProvider(LLMProvider):
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> LLMResponse:
-        try:
-            from litellm import acompletion
-        except Exception as e:
-            raise LLMError(f"LiteLLM is required for provider '{self.provider}': {e}")
+        self._require_litellm()
 
         estimated = 0
         if self.rate_limiter:
@@ -4196,17 +4227,18 @@ class LiteLLMProvider(LLMProvider):
                 # issues: truncated content, unexpected streaming objects.
                 # Use the synchronous completion() in a thread to ensure
                 # we block until the full response is available.
-                from litellm import completion as sync_completion
                 import asyncio as _asyncio
-                loop = _asyncio.get_event_loop()
                 _gemini_timeout = self.request_timeout or 180  # seconds
+                if _relay_on():
+                    from captain_claw.llm import relay_client
+
+                    _gemini_call = relay_client.acompletion(**kwargs, relay_sync=True)
+                else:
+                    from litellm import completion as sync_completion
+                    loop = _asyncio.get_event_loop()
+                    _gemini_call = loop.run_in_executor(None, lambda: sync_completion(**kwargs))
                 try:
-                    response = await _asyncio.wait_for(
-                        loop.run_in_executor(
-                            None, lambda: sync_completion(**kwargs)
-                        ),
-                        timeout=_gemini_timeout,
-                    )
+                    response = await _asyncio.wait_for(_gemini_call, timeout=_gemini_timeout)
                 except _asyncio.TimeoutError:
                     raise LLMError(
                         f"Gemini completion timed out after {_gemini_timeout}s "
@@ -4371,10 +4403,7 @@ class LiteLLMProvider(LLMProvider):
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> AsyncIterator[str]:
-        try:
-            from litellm import acompletion
-        except Exception as e:
-            raise LLMError(f"LiteLLM is required for provider '{self.provider}': {e}")
+        self._require_litellm()
 
         if self.rate_limiter:
             estimated = self._estimate_request_tokens(messages, max_tokens or self.max_tokens)
@@ -4485,10 +4514,7 @@ class LiteLLMProvider(LLMProvider):
         if not on_chunk:
             return await self.complete(messages, tools, temperature, max_tokens)
 
-        try:
-            from litellm import acompletion
-        except Exception as e:
-            raise LLMError(f"LiteLLM is required for provider '{self.provider}': {e}")
+        self._require_litellm()
 
         estimated = 0
         if self.rate_limiter:
@@ -4600,6 +4626,10 @@ class LiteLLMProvider(LLMProvider):
     def count_tokens(self, text: str) -> int:
         if not text:
             return 0
+        if _relay_on():
+            # No LiteLLM (nor a 48–92 MB tiktoken table) in this process: the
+            # same estimate the Ollama, ChatGPT and LiteRT providers use.
+            return len(text) // 4
         try:
             from litellm import token_counter
 
