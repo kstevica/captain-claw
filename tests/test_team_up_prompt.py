@@ -94,3 +94,24 @@ def test_tool_description_offers_for_quick_parts_too():
     assert "even quick ones" in text
     assert "ONLY when" not in text and "substantial" not in text
 
+
+
+@pytest.mark.parametrize("setting, limit", [(None, 3), ('{"max_helpers": 4}', 4),
+                                            ('{"max_helpers": 2}', 2), ('{"max_helpers": 9}', 4)])
+def test_section_states_this_agents_helper_limit(monkeypatch, tmp_path, setting, limit):
+    """`team propose` refuses more parts than the agent's limit; a tool text
+    that said "2–4" sent a 4-part proposal to an agent capped at 3, and the
+    first call was wasted."""
+    team_up.bind_server(object())
+    if setting:
+        (team_up._HOME / team_up.SETTINGS_FILENAME).write_text(setting)
+    prompt = _prompt(monkeypatch, tmp_path)
+    assert f"hands a task to 2–{limit} helpers (never more than {limit} parts" in prompt
+    assert "{max_helpers}" not in prompt
+
+
+def test_tool_text_leaves_the_limit_to_the_section():
+    from captain_claw.tools.team import TeamTool
+
+    assert "2–4" not in TeamTool.description
+    assert "2–4" not in TeamTool.parameters["properties"]["parts"]["description"]

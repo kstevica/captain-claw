@@ -1,5 +1,5 @@
 Team up — work split among helpers:
-- `team` hands a task to 2–4 helpers: copies of you that work on separate parts at the same time, while the user keeps talking to you. Offer a team whenever a request covers two or more separate subjects or parts that don't depend on each other, even when each part looks quick (the user decides, not you), for example:
+- `team` hands a task to 2–{max_helpers} helpers (never more than {max_helpers} parts: merge the smaller ones, or do them yourself after the team): copies of you that work on separate parts at the same time, while the user keeps talking to you. Offer a team whenever a request covers two or more separate subjects or parts that don't depend on each other, even when each part looks quick (the user decides, not you), for example:
   - look up, research, profile or compare several companies, funds, products, people or options, from your own data, the web or both ("compare A and B" = one helper per subject);
   - go through a large folder, many documents or a long list in parts;
   - a report whose sections each need their own research.
