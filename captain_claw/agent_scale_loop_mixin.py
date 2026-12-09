@@ -2526,6 +2526,14 @@ class AgentScaleLoopMixin:
     # Scale loop readiness & status
     # ------------------------------------------------------------------
 
+    def _in_extra_work(self) -> bool:
+        """Drive's extra-work step is on (agent_completion_mixin): what the
+        agent adds unasked gets a few tool calls, and the Scale micro-loop —
+        a read and a write per item — would spend them on its first items
+        and fail the rest. It never takes over there."""
+        extra = getattr(self, "_extra_work", None)
+        return isinstance(extra, dict) and bool(extra.get("active"))
+
     def _scale_loop_ready(self) -> bool:
         """Check whether the micro-turn scale loop can take over.
 
@@ -2540,6 +2548,8 @@ class AgentScaleLoopMixin:
            - file_per_item: always compatible (micro-loop creates per-item files)
            - no_file: compatible when sink is available (typesense, email, reply)
         """
+        if self._in_extra_work():
+            return False
         sp = getattr(self, "_scale_progress", None)
         if sp is None:
             return False

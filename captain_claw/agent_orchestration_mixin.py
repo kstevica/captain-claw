@@ -3833,6 +3833,7 @@ class AgentOrchestrationMixin:
                         and not self._items_are_source_urls_only(_deferred_items)
                         and not _deferred_passthrough
                         and not _deferred_too_many
+                        and not self._in_extra_work()
                     ):
                         micro_result = await self._run_micro_loop_and_summarize(
                             effective_user_input=effective_user_input,
@@ -4044,6 +4045,7 @@ class AgentOrchestrationMixin:
                         and len(_deferred_items2) >= 2
                         and not self._items_are_source_urls_only(_deferred_items2)
                         and not _deferred_passthrough2
+                        and not self._in_extra_work()
                     ):
                         micro_result = await self._run_micro_loop_and_summarize(
                             effective_user_input=effective_user_input,
