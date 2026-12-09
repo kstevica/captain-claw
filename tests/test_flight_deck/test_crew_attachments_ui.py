@@ -88,7 +88,10 @@ def test_a_browser_that_only_lists_items_still_works():
 
 
 def test_both_boxes_take_paste_drop_the_paperclip_and_agent_context():
-    """Reading the source: the task's message box and the new task's, and only Crew's modal is 90%."""
+    """Reading the source: the task's message box and the new task's, and Crew's modal is 90%.
+
+    Other big kiosk pages (Custom tools, Basna/Vatra, Council, Captain Swarm) opted into
+    `roomy` later, so Crew is no longer the only one; the default dialog stays smaller."""
     text = _BOARD.read_text(encoding="utf-8")
     assert text.count("onPaste={attachments.onPaste}") == 2
     assert text.count("<AttachChoices onPick={attachments.onPick} onStaged={attachments.addStaged}") == 2
@@ -97,5 +100,7 @@ def test_both_boxes_take_paste_drop_the_paperclip_and_agent_context():
     assert "crewApi.steer(task.id, text, running && !later, attachments.ids)" in text
     assert "attachments: attachments.ids" in text
     layout = _LAYOUT.read_text(encoding="utf-8")
-    assert layout.count(" roomy>") == 1 and '<KioskWideDialog label="Crew" phone={isMobile} onClose={closeCrew} roomy>' in layout
-    assert "wide:h-[90vh] wide:w-[90vw]" in layout
+    assert layout.count('<KioskWideDialog label="Crew" ') == 1
+    assert '<KioskWideDialog label="Crew" phone={isMobile} onClose={closeCrew} roomy>' in layout
+    # `roomy` is 90% of the screen; without it a dialog stays at its smaller default.
+    assert "${roomy ? 'wide:h-[90vh] wide:w-[90vw]' : `wide:h-[88vh] " in layout

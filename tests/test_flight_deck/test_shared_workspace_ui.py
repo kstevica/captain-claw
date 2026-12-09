@@ -17,11 +17,12 @@ Pinned here:
 * the member service calls only Flight Deck's member routes, by `ref`, with
   no host, port or agent token; the store takes `member_workspace` only on an
   explicit true;
-* Flight Deck's HTML previews no longer run same-origin, remote images in
-  someone else's markdown aren't fetched, and a member's HTML is never
-  offered as a deck;
-* the right column, the member card, the chat notice and the owner card are
-  wired to all of the above behind the flag.
+* Flight Deck's HTML previews no longer run same-origin, images in someone
+  else's markdown aren't fetched, and a member's HTML is never offered as a
+  deck;
+* the files-and-data panels (the kiosk's dialog and a phone's sheet, which
+  replaced the right column), the member card, the chat notice and the owner
+  card are wired to all of the above behind the flag.
 """
 
 from __future__ import annotations
@@ -50,6 +51,9 @@ _SRC = _ROOT / "flight-deck" / "src"
 _WS_UTILS = _SRC / "utils" / "sharedWorkspace.ts"
 _SHARED = _SRC / "utils" / "sharedAgent.ts"
 _WS_SERVICE = _SRC / "services" / "sharedWorkspace.ts"
+# How someone else's markdown or HTML is shown — shared by the file viewer and
+# the library's preview.
+_UNTRUSTED = _SRC / "utils" / "untrustedContent.ts"
 _SHARED_SERVICE = _SRC / "services" / "sharedAgents.ts"
 _FILE_TRANSFER = _SRC / "services" / "fileTransfer.ts"
 _SHARED_STORE = _SRC / "stores" / "sharedAgentStore.ts"
@@ -405,8 +409,11 @@ def test_creator_badge_renders_per_mode():
     assert out["oOwner"] is None and out["oNone"] is None
 
 
-def test_untrusted_markdown_drops_remote_image_sources_only():
-    out = _lift([(_FILE_VIEWER, ["untrustedUrlTransform"])], r"""
+def test_untrusted_markdown_drops_every_image_source():
+    # Stricter than it was: a relative or root-relative src is dropped too — a
+    # same-origin address can redirect anywhere (a tracking pixel), and it
+    # resolves against Flight Deck's page, never the file's folder, anyway.
+    out = _lift([(_UNTRUSTED, ["untrustedUrlTransform"])], r"""
       const defaultUrlTransform = (u) => 'T:' + u;
       const t = untrustedUrlTransform;
       out = {
@@ -420,9 +427,8 @@ def test_untrusted_markdown_drops_remote_image_sources_only():
         ctl: t('\x01//x.example/p.png', 'src'), nul: t('\x00\x1f https://x/p.png', 'src'),
       };
     """)
-    for key in ("https", "http", "proto", "space", "back", "tab", "ctl", "nul"):
+    for key in ("https", "http", "proto", "space", "back", "tab", "ctl", "nul", "rel", "root"):
         assert out[key] == "", key
-    assert out["rel"] == "T:img/a.png" and out["root"] == "T:/a.png"
     # Links still render (through the default transform).
     assert out["link"] == "T:https://x.example/"
 
@@ -569,9 +575,16 @@ def test_previews_never_run_same_origin():
         # The file viewer picks its sandbox per file (see the next test).
         want = "{htmlFrame(content, untrusted).sandbox}" if src == _FILE_VIEWER else '"allow-scripts"'
         assert frames == [want], src.name
-    # Only the app runner keeps it, on purpose (documented there).
-    keep = sorted(p.relative_to(_SRC).as_posix() for p in _SRC.rglob("*.ts*")
-                  if "allow-same-origin" in p.read_text(encoding="utf-8", errors="replace"))
+    # Only the app runner keeps it, on purpose (documented there). A comment
+    # that names it (to say a frame goes without) doesn't count: only code —
+    # a string, a template or a JSX attribute's value.
+    named_it = sorted(p for p in _SRC.rglob("*.ts*")
+                      if "allow-same-origin" in p.read_text(encoding="utf-8", errors="replace"))
+    keep = [p.relative_to(_SRC).as_posix() for p in named_it if _query(p, r"""
+      return all.some((n) => (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)
+          || ts.isTemplateHead(n) || ts.isTemplateMiddle(n) || ts.isTemplateTail(n))
+        && n.text.includes('allow-same-origin'));
+    """)]
     assert keep == ["pages/AppCodePage.tsx"]
 
 
@@ -582,7 +595,7 @@ _INERT_CSP = (
 
 
 def test_someone_elses_html_renders_inert():
-    out = _lift([(_FILE_VIEWER, ["INERT_HTML_CSP", "htmlFrame"])], r"""
+    out = _lift([(_UNTRUSTED, ["INERT_HTML_CSP", "htmlFrame"])], r"""
       const page = '<!doctype html><img src="https://x.example/p.png"><script>alert(1)</script>';
       out = { theirs: htmlFrame(page, true), mine: htmlFrame(page, false), csp: INERT_HTML_CSP };
     """, tsx=True)
@@ -601,18 +614,22 @@ def test_someone_elses_html_renders_inert():
 
 def test_next_file_never_shows_the_last_ones_content_under_its_trust():
     # The real FileViewer, rendered by a tiny hooks runtime: a render that sets
-    # state re-runs at once (as React does); effects run only when asked.
+    # state re-runs at once (as React does); effects run only when asked. A
+    # function component (FileViewer hands a page to TextFileViewer) renders
+    # in place, its hooks after its parent's, as React keeps them per instance.
     out = _lift([
-        (_FILE_TRANSFER, ["getFileTypeGroup"]),
+        (_FILE_TRANSFER, ["getFileTypeGroup", "isSheetFile"]),
         (_WS_UTILS, ["isMemberCreated"]),
-        (_FILE_VIEWER, ["EDITABLE_GROUPS", "untrustedUrlTransform", "INERT_HTML_CSP",
-                        "htmlFrame", "FileViewer"]),
+        (_UNTRUSTED, ["isUntrustedFile", "untrustedUrlTransform", "INERT_HTML_CSP", "htmlFrame"]),
+        (_FILE_VIEWER, ["EDITABLE_GROUPS", "FileViewer", "TextFileViewer"]),
     ], r"""
-      const React = { createElement: (t, p, ...c) => ({ t, p: p || {}, c }), Fragment: 'Fragment' };
+      const React = { createElement: (t, p, ...c) => typeof t === 'function'
+        ? t({ ...(p || {}), children: c }) : ({ t, p: p || {}, c }), Fragment: 'Fragment' };
       const Icon = 'Icon';
       const X = Icon, Download = Icon, Loader2 = Icon, AlertCircle = Icon, Maximize2 = Icon,
         Minimize2 = Icon, ChevronLeft = Icon, ChevronRight = Icon, Copy = Icon, Check = Icon,
-        Pencil = Icon, Save = Icon, Markdown = 'Markdown', CodeEditor = 'CodeEditor';
+        Pencil = Icon, Save = Icon, Markdown = 'Markdown', CodeEditor = 'CodeEditor',
+        CsvTable = 'CsvTable';
       const remarkGfm = null, defaultUrlTransform = (u) => u;
       const formatSize = () => '', saveFileContent = async () => {};
       const useIsMobile = () => ({ isMobile: false, isTablet: false, isDesktop: true });
@@ -672,6 +689,11 @@ def test_file_viewer_takes_urls_read_only_and_guards_markdown():
       return {
         urls: member('urls'), readOnly: member('readOnly'), host: member('host'),
         untrusted: decl('untrusted') ? decl('untrusted').initializer.getText(sf) : null,
+        // A workbook or CSV opens as a table: text editing only when not read-only.
+        canEdit: decl('canEdit').initializer.getText(sf),
+        asText: decl('asText').initializer.getText(sf),
+        table: named('CsvTable').map((n) => attr(n, 'onEditText')),
+        text: named('TextFileViewer').map((n) => attr(n, 'startInEdit')),
         viewUrl: decl('viewUrl').initializer.getText(sf),
         downloadUrl: decl('downloadUrl').initializer.getText(sf),
         editable: decl('editable').initializer.getText(sf),
@@ -682,8 +704,19 @@ def test_file_viewer_takes_urls_read_only_and_guards_markdown():
     assert found["urls"] == {"optional": True, "type": "{ view: string; download: string }"}
     assert found["readOnly"] == {"optional": True, "type": "boolean"}
     assert found["host"]["optional"] is True
-    assert found["untrusted"] == (
+    # The rule lives in utils/untrustedContent.ts (the library's preview uses it too).
+    assert found["untrusted"] == "isUntrustedFile(file)"
+    rule = _query(_UNTRUSTED, r"""
+      const fn = all.find((n) => ts.isFunctionDeclaration(n) && n.name && n.name.text === 'isUntrustedFile');
+      const ret = fn.body.statements.find((s) => ts.isReturnStatement(s));
+      return ret.expression.getText(sf);
+    """)
+    assert rule == (
         "file.source === 'shared' ? file.created_by?.kind !== 'me' : isMemberCreated(file.created_by)")
+    assert found["canEdit"] == "!props.readOnly"
+    assert found["asText"].startswith("(canEdit && !!props.startInEdit) ||")
+    assert found["table"] == ["{delimited && canEdit ? () => setTextFor(file.physical) : undefined}"]
+    assert found["text"] == ["{props.startInEdit || textFor === file.physical}"]
     assert found["viewUrl"].startswith("urls ? urls.view :")
     assert found["downloadUrl"].startswith("urls ? urls.download :")
     assert found["editable"].startswith("!readOnly &&")
@@ -748,19 +781,21 @@ def test_pins_keep_the_creator():
       const d = all.find((n) => ts.isVariableDeclaration(n) && n.name.getText(sf) === 'untrusted');
       return d.initializer.getText(sf);
     """)
-    out = _lift([(_WS_UTILS, ["isMemberCreated"]), (_PINNED, ["pinViewerFile"])], f"""
-      const untrusted = new Function('file', 'isMemberCreated', 'return ' + {json.dumps(untrusted)});
-      const base = {{ id: 'p', agentId: 'a', agentName: 'A', host: 'h', port: 1, auth: 't',
+    assert untrusted == "isUntrustedFile(file)"
+    out = _lift([(_WS_UTILS, ["isMemberCreated"]), (_UNTRUSTED, ["isUntrustedFile"]),
+                 (_PINNED, ["pinViewerFile"])], """
+      const untrusted = (file) => isUntrustedFile(file);
+      const base = { id: 'p', agentId: 'a', agentName: 'A', host: 'h', port: 1, auth: 't',
         filename: 'x.html', extension: '.html', physical: '/w/saved/x.html', logical: 'saved/x.html',
-        size: 1, mime_type: 'text/html', pinnedAt: '', tags: [] }};
-      const run = (extra) => {{ const f = pinViewerFile({{ ...base, ...extra }});
-        return {{ source: f.source, created_by: f.created_by, untrusted: untrusted(f, isMemberCreated) }}; }};
-      out = {{
-        member: run({{ source: 'workspace', created_by: {{ kind: 'member', name: 'Ana' }} }}),
-        owner: run({{ source: 'workspace', created_by: {{ kind: 'owner', name: 'Olga' }} }}),
-        legacy: run({{}}),
-        sharedNoCreator: run({{ source: 'shared' }}),
-      }};
+        size: 1, mime_type: 'text/html', pinnedAt: '', tags: [] };
+      const run = (extra) => { const f = pinViewerFile({ ...base, ...extra });
+        return { source: f.source, created_by: f.created_by, untrusted: untrusted(f) }; };
+      out = {
+        member: run({ source: 'workspace', created_by: { kind: 'member', name: 'Ana' } }),
+        owner: run({ source: 'workspace', created_by: { kind: 'owner', name: 'Olga' } }),
+        legacy: run({}),
+        sharedNoCreator: run({ source: 'shared' }),
+      };
     """, tsx=True)
     assert out["member"] == {"source": "workspace", "created_by": {"kind": "member", "name": "Ana"},
                              "untrusted": True}
@@ -907,38 +942,128 @@ def test_datastore_panel_is_read_only():
     assert found["badge"] == [{"mode": '"member"', "creator": "{t.created_by}"}]
 
 
-def test_context_column_shows_member_panels_only_behind_the_flag():
-    found = _query(_SIMPLE, _JSX_HELPERS + _GUARDS + r"""
-      const col = all.find((n) => ts.isFunctionDeclaration(n) && n.name && n.name.text === 'ContextColumn');
-      const inCol = (n) => n.pos >= col.pos && n.end <= col.end;
-      const panels = all.filter(inCol).filter((n) => ['SharedFilesPanel', 'SharedDatastorePanel'].includes(tagName(n)));
-      const chatOnly = all.filter(inCol).filter((n) => ts.isJsxExpression(n) && n.expression && n.expression.getText(sf) === 'CHAT_ONLY_TEXT');
+_PROC_ROW = {"agent_ref": "process:helper:0123456789abcdef", "owner_name": "Olga",
+             "capabilities": {"files": True, "datastore": True}}
+
+
+def test_files_and_data_show_member_panels_only_behind_the_flag():
+    """The kiosk's "Files & data" (the right column used to hold it) and a phone's
+    files sheet: a shared agent's member panels only on a deck that serves them,
+    only those the agent offers; chat only otherwise. One rule, `agentPanels`."""
+    rows = [_PROC_ROW,
+            {"agent_ref": "process:filer:1111111111111111", "capabilities": {"files": True}},
+            {"agent_ref": "process:tabler:2222222222222222", "capabilities": {"datastore": True}},
+            {"agent_ref": "docker:scout:fedcba9876543210", "capabilities": {}}]
+    out = _lift([
+        (_SHARED, ["SHARED_PREFIX", "sharedContainerId", "sharedCaps"]),
+        (_WS_UTILS, ["workspaceVisible"]),
+        (_SIMPLE, ["agentPanels"]),
+    ], f"""
+      const rows = {json.dumps(rows)};
+      const id = (ref) => sharedContainerId(ref);
+      const p = (agentId, flag, list = rows) => {{
+        const r = agentPanels(agentId, flag, list);
+        return r.region === 'member' ? {{ ...r, row: r.row.agent_ref }} : r;
+      }};
+      out = {{
+        own: p('process-helper', true),
+        both: p(id(rows[0].agent_ref), true),
+        flagOff: p(id(rows[0].agent_ref), false),
+        truthy: p(id(rows[0].agent_ref), 'yes'),
+        filesOnly: p(id(rows[1].agent_ref), true),
+        dataOnly: p(id(rows[2].agent_ref), true),
+        docker: p(id(rows[3].agent_ref), true),
+        notListed: p(id(rows[0].agent_ref), true, []),
+      }};
+    """, tsx=True)
+    ref = _PROC_ROW["agent_ref"]
+    assert out["own"] == {"region": "own"}
+    assert out["both"] == {"region": "member", "row": ref, "files": True, "datastore": True}
+    assert out["filesOnly"] == {"region": "member", "row": rows[1]["agent_ref"],
+                                "files": True, "datastore": False}
+    assert out["dataOnly"] == {"region": "member", "row": rows[2]["agent_ref"],
+                               "files": False, "datastore": True}
+    for k in ("flagOff", "truthy", "docker", "notListed"):
+        assert out[k] == {"region": "chat"}, k
+
+    found = _query(_SIMPLE, _JSX_HELPERS + r"""
+      const fnNamed = (name) => all.find((n) => ts.isFunctionDeclaration(n) && n.name && n.name.text === name);
+      const within = (n, outer) => n.pos >= outer.pos && n.end <= outer.end;
+      const declIn = (outer, name) => {
+        const d = all.find((n) => ts.isVariableDeclaration(n) && within(n, outer) && n.name.getText(sf) === name);
+        return d && d.initializer ? d.initializer.getText(sf) : null;
+      };
+      // The conditions a node sits under: an if's (then-branch), a ?:'s
+      // (which side), a JSX `a && <…>`'s left side.
+      const conds = (n) => {
+        const out = [];
+        for (let c = n, p = n.parent; p; c = p, p = p.parent) {
+          if (ts.isIfStatement(p) && within(c, p.thenStatement)) out.push(p.expression.getText(sf));
+          if (ts.isConditionalExpression(p) && c !== p.condition)
+            out.push((within(c, p.whenTrue) ? '' : '!') + '(' + p.condition.getText(sf) + ')');
+          if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+              && within(c, p.right)) out.push(p.left.getText(sf));
+        }
+        return out;
+      };
+      const hook = fnNamed('useAgentPanels');
+      const users = ['FilesDataPanels', 'PhoneFilesSheet'].map(fnNamed);
+      const panels = all.filter((n) => ['SharedFilesPanel', 'SharedDatastorePanel'].includes(tagName(n)));
       return {
-        vis: init('vis'), memberWorkspace: init('memberWorkspace'), sharedRow: init('sharedRow'),
-        panels: panels.map((n) => ({ tag: tagName(n), guards: guards(n), ref: attr(n, 'agentRef'),
-          owner: attr(n, 'ownerName'), key: attr(n, 'key') })),
-        chatOnly: chatOnly.map((n) => guards(n)),
-        literal: col.getText(sf).includes('A shared agent is chat only'),
+        hook: { mw: declIn(hook, 'memberWorkspace'), agents: declIn(hook, 'sharedAgents'),
+                ret: hook.body.statements.find((s) => ts.isReturnStatement(s)).expression.getText(sf) },
+        users: users.map((f) => ({ panels: declIn(f, 'panels'), owner: declIn(f, 'owner') })),
+        phone: { hasFiles: declIn(users[1], 'hasFiles'), hasData: declIn(users[1], 'hasData'),
+                 current: declIn(users[1], 'current') },
+        panels: panels.map((n) => ({ tag: tagName(n), user: users.findIndex((f) => within(n, f)),
+          conds: conds(n), ref: attr(n, 'agentRef'), owner: attr(n, 'ownerName'), key: attr(n, 'key') })),
+        chatOnly: all.filter((n) => ts.isJsxExpression(n) && n.expression && n.expression.getText(sf) === 'CHAT_ONLY_TEXT')
+          .map((n) => ({ user: users.findIndex((f) => within(n, f)), conds: conds(n) })),
+        literal: sf.getFullText().includes('A shared agent is chat only'),
       };
     """)
-    assert found["vis"] == "workspaceVisible(memberWorkspace, sharedCaps(sharedRow))"
-    assert found["memberWorkspace"] == "useSharedAgentStore((s) => s.memberWorkspace)"
-    assert "s.agents.find(" in found["sharedRow"] and "sharedContainerId(a.agent_ref) === agentId" in found["sharedRow"]
+    assert found["hook"] == {
+        "mw": "useSharedAgentStore((s) => s.memberWorkspace)",
+        "agents": "useSharedAgentStore((s) => s.agents)",
+        "ret": "agentPanels(agentId, memberWorkspace, sharedAgents)",
+    }
+    assert [u["panels"] for u in found["users"]] == ["useAgentPanels(agentId)"] * 2
+    assert found["users"][0]["owner"] == "row.owner_name || row.owner_email"
+    assert found["users"][1]["owner"] == (
+        "panels.region === 'member' ? panels.row.owner_name || panels.row.owner_email : ''")
+    assert found["phone"] == {
+        "hasFiles": "panels.region === 'own' || (panels.region === 'member' && panels.files)",
+        "hasData": "panels.region === 'own' || (panels.region === 'member' && panels.datastore)",
+        "current": "tab === 'files' ? (hasFiles ? 'files' : 'data') : (hasData ? 'data' : 'files')",
+    }
+    # Every member panel is in one of the two, under the member region, named by ref.
     tags = sorted(p["tag"] for p in found["panels"])
-    assert tags == ["SharedDatastorePanel", "SharedDatastorePanel", "SharedFilesPanel", "SharedFilesPanel"]
+    assert tags == ["SharedDatastorePanel"] * 3 + ["SharedFilesPanel"] * 3
     for p in found["panels"]:
-        outer = p["guards"][-1]
-        assert "shared" in outer and "sharedRow" in outer and "(vis.files || vis.datastore)" in outer
-        assert any("vis." in g for g in p["guards"][:-1]) or p["guards"][0] == outer
-        assert p["ref"] == "{sharedRow.agent_ref}"
-        assert p["owner"] == "{sharedRow.owner_name || sharedRow.owner_email}"
-        assert p["key"] == "{agentId}"
-    files_guards = [p["guards"][0] for p in found["panels"] if p["tag"] == "SharedFilesPanel"]
-    data_guards = [p["guards"][0] for p in found["panels"] if p["tag"] == "SharedDatastorePanel"]
-    assert all("vis.files" in g for g in files_guards)
-    assert all("vis.datastore" in g or "vis.files ?" in g for g in data_guards)
-    # The chat-only text stays for everything else that is shared.
-    assert len(found["chatOnly"]) == 1 and found["literal"] is False
+        assert p["user"] in (0, 1), p
+        assert p["key"] == "{agentId}" and p["owner"] == "{owner}"
+        if p["user"] == 0:
+            assert "panels.region === 'member'" in p["conds"], p
+            assert p["ref"] == "{row.agent_ref}"
+        else:
+            assert "(panels.region === 'member')" in p["conds"], p
+            assert p["ref"] == "{panels.row.agent_ref}"
+    # Which one: files only where the agent offers files, the datastore only where it offers it.
+    desk = {(p["tag"], tuple(c for c in p["conds"] if "files" in c or "datastore" in c))
+            for p in found["panels"] if p["user"] == 0}
+    assert desk == {
+        ("SharedFilesPanel", ("(files && datastore)",)),
+        ("SharedDatastorePanel", ("(files && datastore)",)),
+        ("SharedFilesPanel", ("(files)", "!(files && datastore)")),
+        ("SharedDatastorePanel", ("!(files)", "!(files && datastore)")),
+    }
+    phone = {p["tag"]: p["conds"][0] for p in found["panels"] if p["user"] == 1}
+    assert phone == {"SharedFilesPanel": "(current === 'files')",
+                     "SharedDatastorePanel": "!(current === 'files')"}
+    # The chat-only text, once in each, for everything else that is shared.
+    assert sorted((c["user"], c["conds"][0]) for c in found["chatOnly"]) == [
+        (0, "panels.region === 'chat'"), (1, "(!hasFiles && !hasData)")]
+    assert found["literal"] is False
 
 
 def test_member_card_buttons_behind_the_flag():
