@@ -1,7 +1,7 @@
 // Small shared pieces of the public page.
 
 import { useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react'
-import type { AgentPicture } from './api'
+import { EMBED, type AgentPicture } from './api'
 import { accentStyle } from './look'
 import { Loader2, ShieldCheck } from 'lucide-react'
 import { useStore } from './store'
@@ -105,7 +105,8 @@ export function PrivacyLine({ className = '' }: { className?: string }) {
         {madeBy && (
           <span data-testid="made-by">
             Made by {madeBy.path && /^\/u\/[a-z0-9-]+$/.test(madeBy.path)
-              ? <a href={madeBy.path} className="underline decoration-pub-line underline-offset-2 hover:text-pub-ink">{madeBy.name}</a>
+              ? <a href={madeBy.path} target={EMBED ? '_blank' : undefined} rel={EMBED ? 'noopener' : undefined}
+                  className="underline decoration-pub-line underline-offset-2 hover:text-pub-ink">{madeBy.name}</a>
               : madeBy.name}
             {madeBy.deck ? ` on ${madeBy.deck}` : ''}.{' '}
           </span>

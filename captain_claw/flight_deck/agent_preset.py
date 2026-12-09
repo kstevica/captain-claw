@@ -1932,7 +1932,7 @@ async def prepare(body: PrepareBody, user: dict = Depends(get_managed_user)) -> 
     who = None
     if instructions or any(d["read"] for d in docs):
         if await _training_spent(owner_id, body.agent):
-            raise HTTPException(429, "Today's training allowance is used up, so the documents can't be read now. "
+            raise HTTPException(429, f"{await usage_quota.training_spent_lead(owner_id)}, so the documents can't be read now. "
                                      "Keep them as knowledge only, or try again tomorrow.")
         who, why = await choose_reader(owner_id, body.agent)
         if not who:

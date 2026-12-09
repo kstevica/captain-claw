@@ -35,6 +35,8 @@ const SENTENCE: Record<AuditAction, string> = {
   handle: 'changed their page’s address',
   deck_settings: 'changed the deck’s creators settings',
   line_settings: 'changed the visitor line',
+  telegram_on: 'connected a Telegram bot to {page}',
+  telegram_off: 'disconnected {page}’s Telegram bot',
 }
 
 // The weightier ones stand out.
@@ -56,7 +58,7 @@ const FIELD: Record<string, string> = {
   creators_mode: 'Who may publish', creators_new_users: 'New users are creators',
   creators_reserved: 'Addresses kept for the deck', creators_visitor_tokens_per_day: 'All visitors’ tokens a day',
   max_running: 'Replies at once', per_agent: 'Per agent', per_owner: 'Per creator', max_waiting: 'Waiting at most',
-  handle: 'Page address',
+  handle: 'Page address', embed: 'On your website', telegram: 'Telegram bot',
 }
 
 function fieldName(key: string): string {

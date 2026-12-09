@@ -117,7 +117,7 @@ export function UsersPage() {
             onApproved={onApproved}
             note={
               signUpMode === 'register'
-                ? 'Self-registration is open (FD_REGISTRATION_OPEN), so the sign-up page creates accounts directly and takes no applications.'
+                ? 'Sign-up is open (Settings → Sign-up), so the sign-up page creates accounts directly and takes no applications.'
                 : !config.waitlist_enabled
                   ? 'The waitlist is off (Admin → Settings), so the sign-up page takes no new applications.'
                   : null

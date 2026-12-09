@@ -47,16 +47,28 @@ from captain_claw.tools.registry import Tool, ToolResult
 
 log = get_logger(__name__)
 
-# ── optional dependency guard (mirrors _HAS_PILLOW in image_ocr.py) ────────────
-try:
-    import cv2 as _cv2  # type: ignore[import-untyped]
-    import numpy as _np  # numpy is a core dep, but pair it with the cv2 guard
+# ── optional dependency, loaded on first use ──────────────────────────────────
+# OpenCV costs ~25–35 MB the moment it is imported. Every agent imports this
+# module (the tools package lists it), so cv2 is imported by _cv2_ready() the
+# first time something here needs it, not with the module.
+_cv2: Any = None
+_np: Any = None
+_HAS_CV2: bool | None = None  # None = not tried yet; tests set it to False
 
-    _HAS_CV2 = True
-except Exception:  # pragma: no cover — exercised only where cv2 is absent
-    _cv2 = None  # type: ignore[assignment]
-    _np = None  # type: ignore[assignment]
-    _HAS_CV2 = False
+
+def _cv2_ready() -> bool:
+    """Import cv2 (and numpy) once; False where OpenCV isn't installed."""
+    global _cv2, _np, _HAS_CV2
+    if _HAS_CV2 is None:
+        try:
+            import cv2  # type: ignore[import-untyped]
+            import numpy  # numpy is a core dep, but pair it with the cv2 guard
+
+            _cv2, _np = cv2, numpy
+            _HAS_CV2 = True
+        except Exception:  # pragma: no cover — exercised only where cv2 is absent
+            _HAS_CV2 = False
+    return bool(_HAS_CV2)
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 _VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
@@ -256,7 +268,7 @@ def dedupe_frame_indices(image_paths: list[Path], max_hamming: int = _DEDUPE_MAX
     frames sampled in time order. Safe to call from ``video_vision``; returns all
     indices unchanged when OpenCV is unavailable.
     """
-    if not _HAS_CV2 or not image_paths:
+    if not _cv2_ready() or not image_paths:
         return list(range(len(image_paths)))
     keep: list[int] = []
     last_hash: int | None = None
@@ -441,7 +453,7 @@ class CvTool(Tool):
         op = str(op or "").strip().lower()
         if op not in _OPS:
             return ToolResult(success=False, error=f"Unknown op '{op}'. Use one of: {', '.join(_OPS)}.")
-        if not _HAS_CV2:
+        if not _cv2_ready():
             return ToolResult(success=False, error=_NO_CV2)
         handler = getattr(self, f"_op_{op}")
         try:
@@ -1018,7 +1030,7 @@ def preprocess_ocr_bytes(image_bytes: bytes, *, deskew: bool = True, enhance: bo
     or anything fails, so ``image_ocr`` can call it unconditionally. Deskew helps a
     vision LLM read rotated scans; enhancement is opt-in (can hurt natural images).
     """
-    if not _HAS_CV2 or not image_bytes:
+    if not _cv2_ready() or not image_bytes:
         return image_bytes
     try:
         arr = _np.frombuffer(image_bytes, _np.uint8)
@@ -1042,7 +1054,7 @@ def images_differ(path_a: str | Path, path_b: str | Path, *, ssim_threshold: flo
     absent or a read fails, returns (True, 0.0) — i.e. "treat as changed", so a
     caller gating an LLM call still makes the call rather than silently skipping it.
     """
-    if not _HAS_CV2:
+    if not _cv2_ready():
         return True, 0.0
     try:
         ia = _cv2.imread(str(path_a))

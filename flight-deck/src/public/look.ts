@@ -6,7 +6,7 @@
 // text on it), and the browser's bar colour follows the background.
 
 import { create } from 'zustand'
-import { PREVIEW, SLUG, manifestUrl, type PageView, type Theme } from './api'
+import { EMBED, PREVIEW, SLUG, manifestUrl, type PageView, type Theme } from './api'
 
 const KEY = `pub.${SLUG}.theme`
 const HEX = /^#[0-9a-f]{6}$/i
@@ -188,7 +188,7 @@ export function applyPage(page: PageView | null): void {
   }
   setIcon(page)
   setTouchIcon(page)
-  if (page && page.status !== 'gone' && !manifestAdded && !PREVIEW) {
+  if (page && page.status !== 'gone' && !manifestAdded && !PREVIEW && !EMBED) {
     manifestAdded = true
     const link = document.createElement('link')
     link.rel = 'manifest'

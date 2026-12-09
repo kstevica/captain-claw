@@ -9,7 +9,7 @@ import os
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from captain_claw.flight_deck import creator_funnel, creators
+from captain_claw.flight_deck import creator_funnel, creators, signup
 from captain_claw.flight_deck import public_audit as audit
 from captain_claw.flight_deck.auth import get_current_user, get_db, hash_password_async
 from captain_claw.flight_deck.rate_limiter import (
@@ -229,6 +229,9 @@ async def update_user(
         return {"ok": True, "message": "No changes"}
 
     await db.update_user(user_id, **updates)
+    from captain_claw.flight_deck import studio_guard
+
+    studio_guard.forget(user_id)  # their role or creator mark may have changed
     await audit.user_changes(db, admin, user_id, was, audit.creator_state(meta))
     if changed_meta or "role" in updates:
         await creator_funnel.joined(db, user_id, before=user)  # made a creator, or no longer an admin
@@ -538,6 +541,20 @@ class UpdateConfigRequest(BaseModel):
     # The deck's terms for creators (creator_terms.py): stored apart from the
     # config; changed text is a new version creators accept before publishing.
     creators_terms: str | None = Field(None, max_length=200_000)
+    # Deck-wide caps for creators who aren't admins, all of them together a
+    # day on the deck's keys (creator_caps.py); 0 = no cap.
+    creators_own_tokens_per_day: int | None = Field(None, ge=0, le=1_000_000_000_000)
+    creators_training_tokens_per_day: int | None = Field(None, ge=0, le=1_000_000_000_000)
+    creators_max_agents: int | None = Field(None, ge=0, le=1_000_000)
+    # Sign-up (signup.py): open to everyone or not (unset: FD_REGISTRATION_OPEN),
+    # how many accounts a day, which email domains it refuses, and whether the
+    # email is confirmed first — sent from this admin's account (via).
+    registration_open: bool | None = None
+    signup_daily_cap: int | None = Field(None, ge=0, le=1_000_000)
+    signup_block_disposable: bool | None = None
+    signup_blocked_domains: str | None = Field(None, max_length=50_000)
+    signup_verify_email: bool | None = None
+    signup_verify_via: str | None = None
     waitlist_enabled: bool | None = None
     waitlist_cohort: str | None = None
     instance_name: str | None = None  # blank = back to the default
@@ -583,6 +600,15 @@ SYSTEM_CONFIG_DEFAULTS = {
     # Visitors' conversations on every public page go after this many days
     # (visitor_retention.py); 0 = kept until the visitor or the owner deletes them.
     "creators_retention_days": 0,
+    # Deck-wide caps for creators who aren't admins (creator_caps.py): their own
+    # tokens and their training tokens, all together a day on the deck's keys,
+    # and the agents they may have on the deck together. 0 = no cap.
+    "creators_own_tokens_per_day": 0,
+    "creators_training_tokens_per_day": 0,
+    "creators_max_agents": 0,
+    # Sign-up (signup.py). ``registration_open`` is stored only once an admin
+    # chooses; until then FD_REGISTRATION_OPEN decides (_load_system_config).
+    **signup.DEFAULTS,
     # While self-registration is closed, the sign-up page takes applications
     # for this cohort instead (each names who recommended them); an admin
     # approves them under Admin → Waitlist. Blank: the instance name
@@ -650,6 +676,11 @@ def _load_system_config(raw: str | None) -> dict:
         cfg["kiosk_mode"] = _env_kiosk_default()
     if cfg.get("creators_mode") not in creators.MODES:
         cfg["creators_mode"] = "off"
+    # Sign-up: the admin's choice, else the env default; the Settings page says
+    # which, and when FD_REGISTRATION_DISABLED keeps it closed anyway.
+    cfg["registration_open_from_env"] = not isinstance(stored.get("registration_open"), bool)
+    cfg["registration_open"] = signup.is_open(stored)
+    cfg["registration_forced_closed"] = signup.forced_closed()
     # The Admin page says where an unpicked mode came from.
     cfg["kiosk_mode_from_env"] = (
         stored.get("kiosk_mode") not in KIOSK_MODES and cfg["kiosk_mode"] == "all"
@@ -755,22 +786,58 @@ async def _config_view(db, cfg: dict) -> dict:
     from captain_claw.flight_deck import creator_terms
 
     terms = await creator_terms.current(db)
-    from captain_claw.flight_deck import llm_relay
+    from captain_claw.flight_deck import creator_caps, llm_relay
 
+    try:
+        caps_today = await creator_caps.today_view(db, cfg)
+    except Exception:  # noqa: BLE001 — the page shows no counts rather than failing
+        caps_today = {}
+    try:
+        signups_today = await signup.made_today(db)
+    except Exception:  # noqa: BLE001
+        signups_today = 0
+    sender = await signup.sender(db, cfg)
     relay = llm_relay.get()
     return {**cfg, "public_agents_on": public_agents.public_active(),
             # The model relay as it runs now, and whether FD_LLM_RELAY decides for the deck.
             "llm_relay_status": relay.status() if relay is not None else {"running": False},
             "llm_relay_from_env": llm_relay.env_switch() is not None,
             "creators_visitor_tokens_today": breaker_today,
+            **caps_today,
+            "signup_today": signups_today,
+            "signup_verify_sender_name": (sender or {}).get("display_name") or (sender or {}).get("email") or "",
             "creators_terms": terms["text"], "creators_terms_version": terms["version"],
             "creators_terms_custom": terms["custom"], "creators_terms_at": terms["at"]}
 
 
 # Shown on the Admin page, never stored in the config (the terms have a setting of their own).
 _VIEW_ONLY = ("kiosk_mode_from_env", "public_agents_on", "creators_visitor_tokens_today",
+              "creators_own_tokens_today", "creators_training_tokens_today", "creators_agents_now",
+              "registration_open_from_env", "registration_forced_closed", "signup_today",
+              "signup_verify_sender_name",
               "creators_terms", "creators_terms_version", "creators_terms_custom",
               "creators_terms_at", "llm_relay_status", "llm_relay_from_env")
+
+
+async def _signup_sender(db, admin: dict, updates: dict) -> None:
+    """Confirmation emails at sign-up go from the account of the admin who
+    turns them on (or changes how they go): check that it can send, and
+    record them. ValueError (the admin's text) when it can't."""
+    if "signup_verify_via" in updates:
+        via = str(updates["signup_verify_via"] or "").strip().lower()
+        if via not in signup.VERIFY_VIA:
+            raise ValueError("Confirmation emails go from Google or Microsoft: signup_verify_via must "
+                             "be google or microsoft")
+        updates["signup_verify_via"] = via
+    if not (updates.get("signup_verify_email") or "signup_verify_via" in updates):
+        return
+    cfg = _load_system_config(await db.get_system_setting("fd:system-config"))
+    if not updates.get("signup_verify_email", cfg.get("signup_verify_email")):
+        return  # only the way changed while it's off: checked when turned on
+    via = updates.get("signup_verify_via") or str(cfg.get("signup_verify_via") or "")
+    await signup.check_sender(db, admin, via)
+    updates["signup_verify_via"] = via
+    updates["signup_verify_sender"] = str(admin.get("id") or "")
 
 
 @router.get("/config")
@@ -801,6 +868,9 @@ async def update_config(body: UpdateConfigRequest, admin: dict = Depends(require
                 updates["creators_retention_days"])
         if terms_text is not None:
             terms_text = creator_terms.clean_text(terms_text)
+        if "signup_blocked_domains" in updates:
+            updates["signup_blocked_domains"] = signup.clean_domains(updates["signup_blocked_domains"])
+        await _signup_sender(db, admin, updates)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     if "agent_idle_stop_minutes" in updates:
@@ -868,7 +938,12 @@ async def update_config(body: UpdateConfigRequest, admin: dict = Depends(require
         if versions is not None:
             # Not the text: which version it was and is.
             await audit.record(db, admin, "terms", changes={"version": list(versions)})
-    # Who may publish changed: their pages follow (creators.py).
+    # Who may publish changed: their pages follow (creators.py), and who works
+    # only in Studio (studio_guard).
+    if {"creators_mode", "creators_full_captain"} & set(updates):
+        from captain_claw.flight_deck import studio_guard
+
+        studio_guard.forget()
     if "creators_mode" in updates:
         await creators.resync(db)
     if was.get("llm_relay_enabled") != now.get("llm_relay_enabled"):

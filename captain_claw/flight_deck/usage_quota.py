@@ -251,6 +251,15 @@ async def status(db, user_or_id: dict | str, *, agent_owner: str = "", agent_own
     finish = None
     if blocked and not guest and _finish_open(meta):
         finish, blocked, warning = blocked, None, "finish"
+    # All creators together reached the deck's cap on their own tokens
+    # (creator_caps): no finishing message past that one.
+    deck = None
+    if not free and not guest and user is not None:
+        from captain_claw.flight_deck import creator_caps
+
+        deck = await creator_caps.own_block(db, user)
+        if deck is not None:
+            blocked, warning, finish = "deck", None, None
     return {
         "plan": plan,
         "plan_label": plan_label(plan),
@@ -267,6 +276,8 @@ async def status(db, user_or_id: dict | str, *, agent_owner: str = "", agent_own
         # Which allowance is spent while the one finishing message is open.
         "finish": finish,
         "resets_left": resets_left,  # free resets an admin gave them
+        # blocked "deck": creators together used the deck's cap (creator_caps).
+        "deck": deck,
     }
 
 
@@ -299,6 +310,10 @@ def _resets(n: int) -> str:
 def limit_text(st: dict) -> str:
     """What the person is told when a turn is refused: which allowance is
     spent, on which plan, and when it comes back."""
+    if st.get("blocked") == "deck":
+        from captain_claw.flight_deck import creator_caps
+
+        return creator_caps.own_text(st.get("deck") or st)
     plan = st.get("plan_label") or "your"
     if st.get("blocked") == "tokens":
         what = f"today's {_fmt_tokens(st['tokens']['limit'])} AI tokens"
@@ -315,6 +330,10 @@ def limit_text(st: dict) -> str:
 
 def short_limit_text(st: dict) -> str:
     """:func:`limit_text` for a small screen."""
+    if st.get("blocked") == "deck":
+        from captain_claw.flight_deck import creator_caps
+
+        return creator_caps.short_own_text(st.get("deck") or st)
     if st.get("blocked") == "tokens":
         what = f"{_fmt_tokens(st['tokens']['limit'])} tokens"
     else:
@@ -730,6 +749,8 @@ async def automation_blocked(owner_id: str) -> dict | None:
         st = await status(get_db(), owner_id)
     except Exception:
         return None
+    if st.get("blocked") == "deck":  # creators together used the deck's cap
+        return st
     # Not by ``blocked``: it names the messages first, when both are spent.
     tokens = st["tokens"]
     if st["exempt"] or not tokens["limit"] or tokens["used"] < tokens["limit"]:
@@ -851,6 +872,15 @@ async def training_status(db, user_or_id: dict | str) -> dict:
     is_exempt = exempt(user)
     own_keys = not is_exempt and await byok.allowed(db) and await byok.active(db, uid)
     blocked = not (is_exempt or own_keys) and bool(limit) and used["tokens"] >= limit
+    # All creators' training together reached the deck's cap (creator_caps).
+    deck = None
+    message = ""
+    if not (is_exempt or own_keys or blocked) and user is not None:
+        from captain_claw.flight_deck import creator_caps
+
+        deck = await creator_caps.training_block(db, user)
+        blocked = deck is not None
+        message = creator_caps.training_text(deck) if deck else ""
     return {
         "day": day,
         "resets_at": resets_at().isoformat(),
@@ -859,10 +889,24 @@ async def training_status(db, user_or_id: dict | str) -> dict:
         "tokens": _allowance(used["tokens"], limit),
         "byok_tokens": used["byok_tokens"],
         "blocked": blocked,
+        # The deck's cap for all creators stopped it, not their own allowance.
+        "deck": deck is not None,
+        "message": message,
     }
 
 
 TRAINING_SPENT_TEXT = "Today's training allowance is used up"
+TRAINING_DECK_TEXT = "The training this deck gives all its creators is used up for today"
+
+
+async def training_spent_lead(owner_id: str) -> str:
+    """How a training refusal starts for *owner_id*: their own allowance, or
+    the deck's cap for all creators (creator_caps). Never raises."""
+    try:
+        st = await training_status(get_db(), owner_id)
+    except Exception:
+        return TRAINING_SPENT_TEXT
+    return TRAINING_DECK_TEXT if st.get("deck") else TRAINING_SPENT_TEXT
 
 
 async def training_blocked(owner_id: str) -> dict | None:
@@ -901,6 +945,12 @@ async def use_reset(user: dict = Depends(get_current_user)) -> dict:
         raise HTTPException(400, "You have no daily limits to reset")
     if not st["resets_left"]:
         raise HTTPException(409, "You have no free resets left")
+    if st["blocked"] == "deck":
+        # It would give back their own allowance, not the deck's: keep it.
+        from captain_claw.flight_deck import creator_caps
+
+        raise HTTPException(409, f"{creator_caps.short_own_text(st['deck'])} A free reset wouldn't change "
+                                 "that, so it's kept for another day.")
     if not (st["messages"]["used"] or st["tokens"]["used"]):
         raise HTTPException(409, "Nothing used today yet, so there's nothing to reset")
     if not await db.use_usage_reset(uid, st["day"]):

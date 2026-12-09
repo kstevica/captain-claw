@@ -170,6 +170,62 @@ export const PREVIEW_SLUG = '_preview'
 export const PREVIEW = SLUG === PREVIEW_SLUG && window.parent !== window
 export const PREVIEW_MESSAGE = 'This is a preview. Visitors can do this on the live page.'
 
+/** In a chat bubble on another website (embed.js opens /a/<slug>?embed=1 in
+ *  a frame). Browsers keep a third party's cookies back there, so the page
+ *  keeps its session itself, in storage the browser keeps apart per website,
+ *  and sends it back in a header (public_agent_routes._session_raw). */
+export const EMBED = !PREVIEW && window.parent !== window
+  && new URLSearchParams(window.location.search).get('embed') === '1'
+
+const sessionKey = (slug: string) => `pub.${slug}.session`
+
+function storage(which: 'local' | 'session'): Storage | null {
+  try { return which === 'local' ? window.localStorage : window.sessionStorage } catch { return null }
+}
+
+function keptIn(which: 'local' | 'session', slug: string): string {
+  try { return storage(which)?.getItem(sessionKey(slug)) || '' } catch { return '' }
+}
+
+function keptSession(): string {
+  return keptIn('local', SLUG) || keptIn('session', SLUG)
+}
+
+/** In a bubble with nothing kept, there's no session to renew: a third
+ *  party's cookie never rides (keeps a 401 out of the website's console). */
+export const nothingKept = (): boolean => EMBED && !keptSession()
+
+/** Keep (or with '' drop) the bubble's session for page *slug*: across
+ *  visits when they ticked "remember me", else until the browser closes, as
+ *  the cookie would. Without *remember*, where this page's is kept now. */
+function keepSession(session: string, slug: string = SLUG, remember?: boolean): void {
+  if (!EMBED) return
+  const across = remember ?? !keptIn('session', SLUG)
+  for (const which of ['local', 'session'] as const) {
+    try { storage(which)?.removeItem(sessionKey(slug)) } catch { /* nothing kept there */ }
+  }
+  if (!session) return
+  try { storage(across ? 'local' : 'session')?.setItem(sessionKey(slug), session) } catch { /* storage off: signed in until the bubble closes */ }
+}
+
+/** A new session from the deck for a page in a bubble (_with_session). */
+function adoptKept<T>(body: T, slug: string = SLUG, remember?: boolean): T {
+  const session = (body as { session?: unknown }).session
+  if (typeof session === 'string') keepSession(session, slug, remember)
+  return body
+}
+
+/** Tell the website around the bubble (embed.js): its close button, a reply
+ *  while the chat was closed. Nothing but the type goes. */
+export function tellHost(type: 'captain:close' | 'captain:reply'): void {
+  if (EMBED) window.parent.postMessage({ type }, '*')
+}
+
+/** An address on this deck, kept in the bubble when the page goes there. */
+export function inBubble(path: string): string {
+  return EMBED ? `${path}${path.includes('?') ? '&' : '?'}embed=1` : path
+}
+
 const NETWORK_MESSAGE = "Can't reach this page right now. Check your connection and try again."
 const TOO_MANY = 'Too many tries. Wait a minute, then try again.'
 
@@ -227,6 +283,11 @@ async function call<T>(path: string, init: RequestInit = {}, token = ''): Promis
 async function request<T>(url: string, init: RequestInit = {}, token = ''): Promise<T> {
   const headers = new Headers(init.headers)
   if (token) headers.set('Authorization', `Bearer ${token}`)
+  if (EMBED && url.startsWith(BASE)) {
+    headers.set('X-FD-Embed', '1')
+    const kept = keptSession()
+    if (kept) headers.set('X-FD-Session', kept)
+  }
   if (typeof init.body === 'string') headers.set('Content-Type', 'application/json')
   let r: Response
   try {
@@ -236,6 +297,7 @@ async function request<T>(url: string, init: RequestInit = {}, token = ''): Prom
   }
   let body: unknown = null
   try { body = await r.json() } catch { /* not JSON */ }
+  if (EMBED && r.status === 401 && url === `${BASE}/refresh`) keepSession('')
   if (!r.ok) throw errorFrom(r.status, body)
   return body as T
 }
@@ -243,27 +305,28 @@ async function request<T>(url: string, init: RequestInit = {}, token = ''): Prom
 export const getPage = () => call<PageView>('')
 
 export const redeem = (code: string, remember: boolean) =>
-  call<Session>('/redeem', { method: 'POST', body: JSON.stringify({ code, remember }) })
+  call<Session>('/redeem', { method: 'POST', body: JSON.stringify({ code, remember }) }).then((b) => adoptKept(b, SLUG, remember))
 
 /** No code yet: the page makes the visitor one of their own and signs them
  *  in (only when its owner turned that on; 403 no_auto otherwise). */
 export const start = (remember: boolean) =>
-  call<Started>('/start', { method: 'POST', body: JSON.stringify({ remember }) })
+  call<Started>('/start', { method: 'POST', body: JSON.stringify({ remember }) }).then((b) => adoptKept(b, SLUG, remember))
 
 /** A fresh token from this page's session cookie (401 when there is none). */
 export const refreshSession = () => call<Session>('/refresh', { method: 'POST' })
 
-export const signOut = () => call<{ ok: boolean }>('/signout', { method: 'POST' })
+export const signOut = () =>
+  call<{ ok: boolean }>('/signout', { method: 'POST' }).finally(() => keepSession(''))
 
 /** Go to another agent the code opens: Flight Deck sets that page's session
  *  cookie, then the visitor opens its path. */
 export const switchAgent = (token: string, to: string) =>
-  call<{ slug: string; path: string }>('/switch', { method: 'POST', body: JSON.stringify({ to }) }, token)
+  call<{ slug: string; path: string }>('/switch', { method: 'POST', body: JSON.stringify({ to }) }, token).then((b) => adoptKept(b, b.slug))
 
 /** Add another of the owner's agents to the visitor's code, then go there
  *  as switchAgent does: one visitor on both, their memory with them. */
 export const joinAgent = (token: string, to: string) =>
-  call<{ slug: string; path: string }>('/join', { method: 'POST', body: JSON.stringify({ to }) }, token)
+  call<{ slug: string; path: string }>('/join', { method: 'POST', body: JSON.stringify({ to }) }, token).then((b) => adoptKept(b, b.slug))
 
 export const getMe = (token: string) => call<Me>('/me', {}, token)
 
@@ -328,7 +391,8 @@ export const reportAgent = (token: string, body: ReportBody) =>
 /** Delete the visitor's data (C7): their conversations, files, tables, memory
  *  notes and scheduled tasks on every agent their code opens, and the code.
  *  Without a token the page's cookie says who they are. */
-export const deleteMyData = (token: string) => call<{ ok: boolean }>('/me', { method: 'DELETE' }, token)
+export const deleteMyData = (token: string) =>
+  call<{ ok: boolean }>('/me', { method: 'DELETE' }, token).then((r) => { keepSession(''); return r })
 
 export const listNotes = (token: string) => call<NoteList>('/memory', {}, token)
 

@@ -425,7 +425,9 @@ async def resync(db, owner_id: str | None = None) -> dict[str, list[str]]:
     sign-in page's list follows, and the agents of pages held or released
     are told (their note on their page)."""
     from captain_claw.flight_deck import public_agents as pa
+    from captain_claw.flight_deck import studio_guard
 
+    studio_guard.forget(owner_id)  # who works only in Studio may have changed too
     none: dict[str, list[str]] = {"held": [], "released": []}
     if not pa.public_active():
         return none

@@ -54,6 +54,7 @@ from pptx.presentation import Presentation as DeckClass
 from pptx.util import Emu, Inches, Pt
 
 from captain_claw.docx_ops import _FOLD
+from captain_claw.office_op_names import PPTX_OPS, PPTX_POSITIONS
 
 EMU_PER_INCH = 914400
 EMU_PER_PT = 12700
@@ -1215,9 +1216,7 @@ def _duplicate_slide(prs: DeckClass, slide: Any) -> Any:
 
 # ── Editing ──────────────────────────────────────────────────────────
 
-OPS = ("set_text", "replace", "format", "add_slide", "duplicate_slide", "delete_slide", "move_slide", "hide_slide",
-       "set_notes", "add_text", "add_image", "set_image", "add_table", "set_table", "add_chart", "set_chart", "place",
-       "delete_shape", "set_alt", "set_theme")
+OPS = PPTX_OPS
 _CHART_TYPES = {
     ("column", False): XL_CHART_TYPE.COLUMN_CLUSTERED, ("column", True): XL_CHART_TYPE.COLUMN_STACKED,
     ("bar", False): XL_CHART_TYPE.BAR_CLUSTERED, ("bar", True): XL_CHART_TYPE.BAR_STACKED,
@@ -1272,8 +1271,7 @@ _PICTURE_EDGE = 3000  # pixels: 220 an inch across a wide slide, what PowerPoint
 _PICTURE_BYTES = 4 * 1024 * 1024
 _MIN_PPI = 72  # a picture looks soft below this (the low_resolution note), so it isn't blown up past it
 _PHOTO_FORMATS = {"JPEG", "MPO", "WEBP", "AVIF", "HEIF"}
-_POSITIONS = ("full", "left", "right", "top", "bottom", "center",
-              "top-left", "top-right", "bottom-left", "bottom-right")
+_POSITIONS = PPTX_POSITIONS
 _CORNERS = _POSITIONS[-4:]
 _SLIDE_KEYS = {"op", "at", "slide", "layout", "title", "subtitle", "body", "placeholders", "table", "chart",
                "image", "images", "notes", "keep_empty"}

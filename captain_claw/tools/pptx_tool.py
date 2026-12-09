@@ -29,7 +29,8 @@ from urllib.parse import urlsplit
 
 from lxml import etree
 
-from captain_claw import pptx_ops as P
+from captain_claw.lazy_module import lazy_module
+from captain_claw.office_op_names import PPTX_OPS, PPTX_POSITIONS
 from captain_claw.logging import get_logger
 from captain_claw.tools.docx_tool import DocxTool, _author, _member, _scrub, _show
 from captain_claw.tools.registry import Tool, ToolResult
@@ -37,6 +38,10 @@ from captain_claw.tools.write import WriteTool
 from captain_claw.vfs import is_vfs_path, project_is_readonly, resolve_vfs_path, split_scheme
 
 log = get_logger(__name__)
+
+# The Office helpers (and python-docx, python-pptx, openpyxl, xlsxwriter and numpy
+# behind them) are imported at the first use, not when every agent loads its tools.
+P = lazy_module("captain_claw.pptx_ops")
 
 ACTIONS = ("create", "read", "edit", "check", "render")
 _DECK_SUFFIXES = {".pptx", ".pptm"}
@@ -337,7 +342,7 @@ class PptxTool(Tool):
                                     "caption": {"type": "string", "description": "A short line under it, e.g. its source."},
                                     "fit": {"type": "string", "enum": ["contain", "cover"],
                                             "description": "contain shows it whole; cover fills the space, cropping."},
-                                    "position": {"type": "string", "enum": list(P._POSITIONS)},
+                                    "position": {"type": "string", "enum": list(PPTX_POSITIONS)},
                                     "x": {"type": "number"}, "y": {"type": "number"},
                                     "width": {"type": "number"}, "height": {"type": "number"},
                                 },
@@ -356,7 +361,7 @@ class PptxTool(Tool):
                 "items": {
                     "type": "object",
                     "properties": {
-                        "op": {"type": "string", "enum": list(P.OPS)},
+                        "op": {"type": "string", "enum": list(PPTX_OPS)},
                         "slide": {"type": "string",
                                   "description": "Slide number. replace, format, hide_slide and add_image also take 2-5 or all."},
                         "shape": {"type": "string",
@@ -383,7 +388,7 @@ class PptxTool(Tool):
                                   "description": "add_image/set_image/add_slide: a saved path, vfs:<project>/… or an https:// link."},
                         "images": {"type": "array", "items": {"type": "object"},
                                    "description": "add_image/add_slide: several, [{image, alt, caption, fit, position}]; they share the space."},
-                        "position": {"type": "string", "enum": list(P._POSITIONS),
+                        "position": {"type": "string", "enum": list(PPTX_POSITIONS),
                                      "description": "add_image: where. full fills the slide behind the text; a corner suits a logo."},
                         "fit": {"type": "string", "enum": ["contain", "cover"],
                                 "description": "add_image/set_image: contain shows it whole; cover fills the space, cropping."},

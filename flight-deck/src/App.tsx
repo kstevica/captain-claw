@@ -26,6 +26,7 @@ import { LibraryPage } from './pages/LibraryPage'
 import { LoginPage } from './pages/LoginPage'
 import { ChoosePasswordPage } from './pages/ChoosePasswordPage'
 import { AcceptInvitePage, INVITE_PATH } from './pages/AcceptInvitePage'
+import { VerifySignupPage, VERIFY_PATH } from './pages/VerifySignupPage'
 import { AdminPage } from './pages/AdminPage'
 import { UsersPage } from './pages/UsersPage'
 import { CouncilPage } from './pages/CouncilPage'
@@ -757,6 +758,9 @@ function App() {
   const [fdUnreachable, setFdUnreachable] = useState(false)
   // An invitation link (<deck>/invite#<token>): choose a password, get an account.
   const [onInvitePage, setOnInvitePage] = useState(() => window.location.pathname === INVITE_PATH)
+  // A sign-up confirmation link (<deck>/verify#<token>): opens the new account.
+  const [onVerifyPage, setOnVerifyPage] = useState(() => window.location.pathname === VERIFY_PATH)
+  const leaveVerifyPage = useCallback(() => setOnVerifyPage(false), [])
 
   // The public square (plan §9) is the one surface that lives OUTSIDE auth:
   // /village and /b/<slug> render for anyone, logged in or not, before the
@@ -845,6 +849,10 @@ function App() {
 
   if (authEnabled && onInvitePage) {
     return <AcceptInvitePage onLeave={() => setOnInvitePage(false)} />
+  }
+
+  if (authEnabled && onVerifyPage) {
+    return <VerifySignupPage onLeave={leaveVerifyPage} />
   }
 
   // Auth enabled but not logged in → show login page

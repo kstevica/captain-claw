@@ -20,19 +20,34 @@ from captain_claw.tools.registry import Tool, ToolResult
 log = get_logger(__name__)
 
 # ---------------------------------------------------------------------------
-# Optional dependency guard
+# Optional dependency, loaded on first use
 # ---------------------------------------------------------------------------
+# pyautogui brings Quartz, AppKit, tkinter, numpy and OpenCV with it: ~55 MB
+# on a Mac. Importing it with this module cost every agent that memory, used
+# or not, so it is imported the first time an action needs it.
 
-try:
-    import pyautogui
+pyautogui: Any = None
+_HAS_PYAUTOGUI: bool | None = None  # None = not tried yet
 
-    pyautogui.FAILSAFE = True  # move mouse to top-left corner to abort
-    pyautogui.PAUSE = 0.1  # small delay between actions
-    _HAS_PYAUTOGUI = True
-except (ImportError, AttributeError, OSError):
-    # AttributeError: rubicon/objc fails on arm64→x64 Rosetta (missing objc_msgSendSuper_stret)
-    # OSError: ctypes library loading failures on some platforms
-    _HAS_PYAUTOGUI = False
+
+def _load_pyautogui() -> bool:
+    """Import pyautogui once; False when it isn't installed or can't load."""
+    global pyautogui, _HAS_PYAUTOGUI
+    if _HAS_PYAUTOGUI is None:
+        try:
+            import pyautogui as _pyautogui
+
+            _pyautogui.FAILSAFE = True  # move mouse to top-left corner to abort
+            _pyautogui.PAUSE = 0.1  # small delay between actions
+            pyautogui = _pyautogui
+            _HAS_PYAUTOGUI = True
+        except Exception as exc:  # noqa: BLE001 — an optional library must never break the tool
+            # ImportError: not installed. AttributeError: rubicon/objc on
+            # arm64→x64 Rosetta. OSError: ctypes library loading failures.
+            # KeyError / Xlib errors: Linux without a display.
+            log.info("pyautogui_unavailable", error=str(exc))
+            _HAS_PYAUTOGUI = False
+    return _HAS_PYAUTOGUI
 
 _IS_MACOS = sys.platform == "darwin"
 _IS_LINUX = sys.platform.startswith("linux")
@@ -193,7 +208,7 @@ class DesktopActionTool(Tool):
         **kwargs: Any,
     ) -> ToolResult:
         # The 'open' action doesn't require pyautogui.
-        if action != "open" and not _HAS_PYAUTOGUI:
+        if action != "open" and not _load_pyautogui():
             return ToolResult(
                 success=False,
                 error=(
@@ -363,7 +378,7 @@ class DesktopActionTool(Tool):
         return ToolResult(success=True, content=msg)
 
     async def _mouse_position(self) -> ToolResult:
-        if not _HAS_PYAUTOGUI:
+        if not _load_pyautogui():
             return ToolResult(success=False, error="pyautogui not installed.")
         pos = pyautogui.position()
         size = pyautogui.size()

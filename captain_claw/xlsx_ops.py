@@ -41,6 +41,7 @@ from openpyxl.utils import column_index_from_string, get_column_letter
 
 from captain_claw import xlsx_formula as F
 from captain_claw.xlsx_formula import Box, FormulaError, NeedCell, NotComputable, XlError
+from captain_claw.office_op_names import XLSX_OPS
 
 MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -1492,9 +1493,7 @@ def _clean_op_name(raw: Any) -> str:
     return str(raw or "").strip().lower().replace("-", "_").replace(" ", "_")
 
 
-OPS = ("set", "fill", "clear", "append_rows", "insert_rows", "delete_rows", "insert_columns", "delete_columns",
-       "format", "width", "height", "freeze", "merge", "unmerge", "filter", "add_sheet", "rename_sheet",
-       "delete_sheet", "move_sheet", "define_name", "delete_name", "add_table", "add_chart", "comment", "recalculate")
+OPS = XLSX_OPS
 FORMAT_KEYS = ("number_format", "bold", "italic", "underline", "strike", "color", "font", "font_size", "fill",
                "border", "border_top", "border_bottom", "border_left", "border_right", "align", "valign",
                "wrap", "indent")

@@ -5,14 +5,14 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Bell, Bot, Brain, Check, ChevronRight, Clock, Copy, Download, FileText, Flag, Image as ImageIcon, KeyRound, LogOut, Monitor, Moon, Pause, Pencil, Play,
+  Bell, Bot, Brain, Check, ChevronRight, Clock, Copy, Download, ExternalLink, FileText, Flag, Image as ImageIcon, KeyRound, LogOut, Monitor, Moon, Pause, Pencil, Play,
   Plus, RotateCw, Sun, Table2, Trash2, UserX, Video, X,
 } from 'lucide-react'
 import { AccountsSection } from './accounts'
 import { AppsList, useApps } from './apps'
 import { AgentList } from './Agents'
 import { BrowserSection } from './browsers'
-import { deleteFile, PREVIEW, PREVIEW_MESSAGE, timeZone, type Theme, type VisitorFile, type VisitorNote, type VisitorTask } from './api'
+import { EMBED, SLUG, deleteFile, PREVIEW, PREVIEW_MESSAGE, timeZone, type Theme, type VisitorFile, type VisitorNote, type VisitorTask } from './api'
 import { downloadFile, fileKind, openFile } from './fileActions'
 import { FileShareButton } from './files'
 import { setThemeChoice, themeChoice, useLook } from './look'
@@ -864,6 +864,20 @@ function DeleteSheet({ onClose }: { onClose: () => void }) {
   )
 }
 
+/** In a bubble on another website: the same chat on its own page, with
+ *  what a frame can't do there (notifications, apps, account sign-ins). The
+ *  visitor's code goes in the link, so the page signs them in. */
+function FullPage() {
+  const code = useStore((s) => s.me?.code || '')
+  const href = `/a/${encodeURIComponent(SLUG)}${code ? `#c=${encodeURIComponent(code)}` : ''}`
+  return (
+    <a href={href} target="_blank" rel="noopener"
+      className="flex w-full items-center gap-2.5 rounded-2xl px-3 py-2.5 text-sm font-medium text-pub-soft hover:bg-pub-hover hover:text-pub-ink">
+      <ExternalLink size={16} aria-hidden="true" /> Open in a full page
+    </a>
+  )
+}
+
 export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const title = useStore((s) => s.page?.title || 'Agent')
   const madeBy = useStore((s) => s.page?.made_by)
@@ -902,19 +916,20 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
         <div className="divide-y divide-pub-line border-t border-pub-line">
           <AgentList onPick={onClose} />
           <Conversations onPick={onClose} />
-          <Apps onOpen={onClose} />
+          {!EMBED && <Apps onOpen={onClose} />}
           <Memory />
           <Scheduled />
-          <Notifications />
+          {!EMBED && <Notifications />}
           <Allowance />
           <Files />
           <Tables onOpen={onClose} />
-          <AccountsSection />
-          <BrowserSection />
+          {!EMBED && <AccountsSection />}
+          {!EMBED && <BrowserSection />}
           <Assistant />
           <Appearance />
         </div>
         <div className="mt-auto border-t border-pub-line px-5 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          {EMBED && <FullPage />}
           <button type="button" onClick={() => (PREVIEW ? flash(PREVIEW_MESSAGE) : setReporting(true))}
             className="flex w-full items-center gap-2.5 rounded-2xl px-3 py-2.5 text-sm font-medium text-pub-soft hover:bg-pub-hover hover:text-pub-ink">
             <Flag size={16} aria-hidden="true" /> Report this agent
