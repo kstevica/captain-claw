@@ -193,7 +193,7 @@ async def test_consult_streams_from_a_real_peer_with_its_recorded_token(deck, mo
                              json=_consult_body(port, auth="forged", no_flow=True))
     lines = [json.loads(x) for x in r.text.splitlines() if x.strip()]
     assert r.status_code == 200
-    assert seen["path"] == "/ws?token=tok-live"
+    assert seen["path"] == "/ws?token=tok-live&replay=0"  # no history: agent_ws
     # The peer is told who's asking (agent_family, family_carrier.sender_line).
     assert seen["chat"] == {"type": "chat", "content": "[From alice-agent, another of your owner's agents]\n\nping",
                             "no_flow": True,
@@ -393,8 +393,8 @@ async def test_delegate_result_goes_back_to_the_calling_agent(deck, monkeypatch)
     assert r.status_code == 200 and r.json()["ok"] is True
     await _drain_delegations()
     assert rec.urls == [
-        f"ws://localhost:{ALICE_PEER_PORT}/ws?token=tok-alice-peer",  # the task
-        f"ws://localhost:{ALICE_PORT}/ws?token=tok-alice",            # the result, to the caller
+        f"ws://localhost:{ALICE_PEER_PORT}/ws?token=tok-alice-peer&replay=0",  # the task
+        f"ws://localhost:{ALICE_PORT}/ws?token=tok-alice&replay=0",            # the result, to the caller
     ]
 
 

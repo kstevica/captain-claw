@@ -383,5 +383,5 @@ async def test_a_run_callback_goes_with_a_token_only_to_the_agents_own_address(d
     for host in ("evil.example", "localhost"):
         await notify_source_agent(source_host=host, source_port=ALICE_PORT, origin={}, kind="Basna",
                                   title="t", run_ref="r", ok=True, summary="s")
-    assert dialed[0] == f"ws://evil.example:{ALICE_PORT}/ws"
-    assert dialed[1] == f"ws://localhost:{ALICE_PORT}/ws?token=tok-alice"
+    assert dialed[0] == f"ws://evil.example:{ALICE_PORT}/ws?replay=0"
+    assert dialed[1] == f"ws://localhost:{ALICE_PORT}/ws?token=tok-alice&replay=0"

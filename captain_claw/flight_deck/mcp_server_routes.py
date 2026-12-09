@@ -189,7 +189,9 @@ async def _run_agent_task(t: _MCPTask, host: str, auth: str, timeout: float) -> 
 
         if await agent_idle.wake_port(t.port, host):  # asleep for being idle
             _emit("status", {"status": "woke the agent"})
-        async with websockets.connect(url, max_size=4 * 1024 * 1024) as ws:
+        from captain_claw.flight_deck import agent_ws
+
+        async with websockets.connect(agent_ws.no_replay(url), max_size=agent_ws.MAX_FRAME) as ws:
             welcome = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
             if welcome.get("type") != "welcome":
                 raise RuntimeError("unexpected handshake from agent")
