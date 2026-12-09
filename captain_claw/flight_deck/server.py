@@ -48,7 +48,7 @@ from captain_claw.flight_deck.auth import (
 )
 from captain_claw.flight_deck.db import FlightDeckDB
 from captain_claw.flight_deck.endpoints import same_endpoint as _same_endpoint
-from captain_claw.flight_deck import deck_update
+from captain_claw.flight_deck import deck_claim, deck_update
 from captain_claw.flight_deck import proc_compat
 from captain_claw.flight_deck import origin_guard
 from captain_claw.flight_deck import path_guard
@@ -1342,6 +1342,13 @@ async def lifespan(app: FastAPI):
     if _serving and not AUTH_ENABLED:
         raise RuntimeError("FD_SERVING needs sign-in (FD_AUTH_ENABLED=true)")
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    # Without FD_DATA_DIR the side stores and keys sit in this account's shared
+    # folders: a second deck there would run the first one's scheduled tasks.
+    try:
+        app.state.deck_claim = deck_claim.claim(DATA_DIR, os.environ.get("FD_PORT", ""))
+    except deck_claim.DeckClash as exc:
+        print(f"Flight Deck: not starting. {exc}")
+        raise
     if _serving:
         # The forking parent (P9) imports while the deck starts: users who
         # come before it is ready get plain processes.
@@ -1824,6 +1831,7 @@ async def lifespan(app: FastAPI):
     app.state.deck_update_task = asyncio.create_task(deck_update.loop(_fd_db, app.state.deck_update_stop))
     deck_update.say_booted()
     yield
+    deck_claim.release(getattr(app.state, "deck_claim", None))
     app.state.deck_update_stop.set()
     try:
         await asyncio.wait_for(app.state.deck_update_task, timeout=5.0)

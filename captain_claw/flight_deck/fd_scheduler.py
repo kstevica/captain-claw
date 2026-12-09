@@ -79,7 +79,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from captain_claw.flight_deck import agent_idle
+from captain_claw.flight_deck import agent_idle, deck_claim
 from captain_claw.flight_deck.glasses_bridge import (
     _broadcast,
     _check_token,
@@ -1510,6 +1510,11 @@ async def scheduler_loop(stop_event: asyncio.Event) -> None:
             due = store.list_due(time.time())
             for job in due:
                 if job["id"] in _IN_FLIGHT:
+                    continue
+                # A job of a user who isn't on this deck belongs to another deck
+                # sharing this store: left as it is, for that deck to run.
+                if not await deck_claim.user_on_this_deck(
+                        str(job.get("owner_id") or ""), what=f"scheduled task {job['id']}"):
                     continue
                 try:
                     _spawn(_run_due_job(store, job))
