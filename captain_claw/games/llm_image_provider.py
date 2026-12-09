@@ -111,8 +111,7 @@ class LLMImageProvider(ImageProvider):
         height: int = 512,
         seed: int | None = None,
     ) -> Path:
-        from litellm import image_generation as litellm_image_generation
-        from captain_claw.llm import _normalize_provider_name
+        from captain_claw.llm import _normalize_provider_name, model_calls
 
         output_path = Path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -143,17 +142,19 @@ class LLMImageProvider(ImageProvider):
 
         _log.info("Generating image via LLM", model=self.model)
 
-        # litellm's Gemini image gen validates env var before using api_key param,
-        # so we must inject it into the environment
-        env_vars = _ENV_KEY_MAP.get(provider, [])
+        # An older LiteLLM's Gemini image gen read the key from the environment
+        # before the api_key param, so it is put there for the call. Not for the
+        # deck's model relay: its environment is every agent's, and its LiteLLM
+        # takes the key from the call.
         env_set: list[str] = []
-        for env_name in env_vars:
-            if not os.environ.get(env_name):
-                os.environ[env_name] = api_key
-                env_set.append(env_name)
+        if not model_calls.on_relay():
+            for env_name in _ENV_KEY_MAP.get(provider, []):
+                if not os.environ.get(env_name):
+                    os.environ[env_name] = api_key
+                    env_set.append(env_name)
 
         try:
-            response = await asyncio.to_thread(litellm_image_generation, **gen_kwargs)
+            response = await model_calls.image_generation(**gen_kwargs)
         finally:
             for env_name in env_set:
                 os.environ.pop(env_name, None)

@@ -51,9 +51,14 @@ log = get_logger(__name__)
 
 HOST = "127.0.0.1"
 
-# LiteLLM's sync ``completion`` (the Gemini path, ``relay.sync``) runs here, so
-# a burst of them can't take every thread of the loop's default pool.
-_SYNC_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="relay-sync")
+# LiteLLM's sync calls run in a pool of the relay's own (one per app, ended
+# with it), so a burst of them can't take every thread of the loop's default
+# pool: ``completion`` (the Gemini path and the agents' picture and audio
+# reads, ``relay.sync``), ``image_generation``, ``embedding``.
+SYNC_WORKERS = 16
+
+# The routes for LiteLLM's other calls (R4) and the LiteLLM function each runs.
+SIDE_CALLS = {"image_generation": "image_generation", "embedding": "embedding"}
 
 _SERVER_ID_PREFIX = "srvtoolu_"
 
@@ -334,6 +339,7 @@ def create_app(token: str, control_token: str) -> Starlette:
     if not token or not control_token or hmac.compare_digest(token, control_token):
         raise ValueError("the relay needs two different tokens")
     stats = _Stats()
+    pool = ThreadPoolExecutor(max_workers=SYNC_WORKERS, thread_name_prefix="relay-sync")
     version = code_version()
     access = relay_access.Access()
 
@@ -364,7 +370,12 @@ def create_app(token: str, control_token: str) -> Starlette:
         log.info("Model relay: agents updated", version=access.version, agents=len(access))
         return JSONResponse({"ok": True, "version": access.version, "agents": len(access)})
 
-    async def acompletion(request: Request) -> Response:
+    async def _admit(request: Request, *, side: bool = False,
+                     ) -> tuple[relay_access.Caller, dict[str, Any], dict[str, Any]] | Response:
+        """The caller and its LiteLLM call, or the refusal: the token, the
+        agent, the body, then where the call goes. LiteLLM's embedding and
+        image calls (*side*) don't take ``base_url``, only ``api_base``: it is
+        taken out, so it never decides where one goes or passes the check."""
         denied = _authorized(request, token)
         if denied is not None:
             return denied
@@ -382,13 +393,52 @@ def create_app(token: str, control_token: str) -> Starlette:
             kwargs, flags = _call_kwargs(body)
         except ValueError as exc:
             return _refusal(400, f"Model relay: bad request ({exc})")
+        if side:
+            kwargs.pop("base_url", None)
         try:
             access.check_target(caller, kwargs)
         except relay_access.Refused as refused:
             log.warning("Relay call refused", agent=caller.slug, model=str(kwargs.get("model") or ""),
                         reason=refused.kind)
             return _refusal(refused.status, refused.message, refused.kind)
+        return caller, kwargs, flags
+
+    async def acompletion(request: Request) -> Response:
+        admitted = await _admit(request)
+        if isinstance(admitted, Response):
+            return admitted
+        caller, kwargs, flags = admitted
         return await _run(kwargs, flags, caller.slug)
+
+    async def side_call(request: Request) -> Response:
+        """LiteLLM's ``image_generation`` or ``embedding``: its sync function in
+        the relay's pool, as the agent ran it, and its answer as JSON."""
+        kind = request.url.path.rsplit("/", 1)[-1]
+        admitted = await _admit(request, side=True)
+        if isinstance(admitted, Response):
+            return admitted
+        caller, kwargs, _flags = admitted
+        import litellm
+
+        started = time.monotonic()
+        model = str(kwargs.get("model") or "")
+        stats.calls += 1
+        stats.in_flight += 1
+        try:
+            run = getattr(litellm, SIDE_CALLS[kind])
+            result = await asyncio.get_running_loop().run_in_executor(pool, partial(run, **kwargs))
+            data = _dump(result)
+            log.info("Relay call", kind=kind, agent=caller.slug, model=model, status=200,
+                     ms=round((time.monotonic() - started) * 1000))
+            return Response(_json_bytes(data), media_type="application/json")
+        except Exception as exc:  # noqa: BLE001 — every failure goes back to the agent
+            stats.errors += 1
+            log.info("Relay call failed", kind=kind, agent=caller.slug, model=model,
+                     status=_status_of(exc), error_type=type(exc).__name__,
+                     ms=round((time.monotonic() - started) * 1000))
+            return _error_response(exc)
+        finally:
+            stats.in_flight -= 1
 
     async def _run(kwargs: dict[str, Any], flags: dict[str, Any], agent: str) -> Response:
         import litellm
@@ -403,7 +453,7 @@ def create_app(token: str, control_token: str) -> Starlette:
             _prepare(kwargs)
             if not streamed and flags.get("sync"):
                 loop = asyncio.get_running_loop()
-                result = await loop.run_in_executor(_SYNC_POOL, partial(litellm.completion, **kwargs))
+                result = await loop.run_in_executor(pool, partial(litellm.completion, **kwargs))
             else:
                 result = await litellm.acompletion(**kwargs)
             if not hasattr(result, "__aiter__"):
@@ -448,11 +498,12 @@ def create_app(token: str, control_token: str) -> Starlette:
         anthropic_tool_search.install()
         log.info("Model relay ready", pid=os.getpid(), code=version)
         yield
-        _SYNC_POOL.shutdown(wait=False, cancel_futures=True)
+        pool.shutdown(wait=False, cancel_futures=True)
 
     app = Starlette(routes=[
         Route("/health", health, methods=["GET"]),
         Route("/v1/acompletion", acompletion, methods=["POST"]),
+        *(Route(f"/v1/{kind}", side_call, methods=["POST"]) for kind in SIDE_CALLS),
         Route("/control/snapshot", snapshot, methods=["PUT"]),
     ], lifespan=lifespan)
     app.state.access = access

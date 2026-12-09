@@ -17,6 +17,9 @@ Off, agents call LiteLLM themselves, as before.
   whenever the agents change, and to a relay that started without it.
 * **Its environment.** The basics a process needs (``serving_deck.basic_env``) and
   its token: no provider key. An agent sends its own key with each call.
+* **Flight Deck's own calls** (R4) go there too while the switch is on: Flight
+  Deck lists itself in the snapshot under a caller token made for this run and
+  hands it to its own stand-in (``relay_client.use``), never to its children.
 * **Restarts.** The relay keeps running when Flight Deck stops, as the agents do.
   A Flight Deck that starts finds it by its state file and ``/health``, and keeps
   it when it runs this code; one from older code is replaced on the same port
@@ -53,6 +56,8 @@ SETTING = "llm_relay_enabled"
 ENV_SWITCH = "FD_LLM_RELAY"
 # The registry entry's mark: this agent was started with the relay's address.
 ENTRY_FLAG = "llm_relay"
+# What the relay calls Flight Deck's own calls.
+DECK_SLUG = "flight-deck"
 
 _START_TIMEOUT = 60.0  # LiteLLM's import on a small ARM board takes a while
 _STOP_TIMEOUT = 15.0
@@ -151,6 +156,8 @@ class Relay:
         self._retry_at = 0.0
         self._code = code_version()
         self.last_error = ""
+        # Flight Deck's own caller token, for this run only (relay_client.use).
+        self._caller = secrets.token_urlsafe(32)
 
     # ── files ───────────────────────────────────────────────────────
 
@@ -324,7 +331,11 @@ class Relay:
         holds this one already (*known*: the version its health reported)."""
         if not self._port:
             return False
+        from captain_claw.model_relay.access import token_hash
+
         snapshot = await asyncio.to_thread(self._snapshot)
+        snapshot.setdefault("agents", {})[token_hash(self._caller)] = {
+            "slug": DECK_SLUG, "owner": "", "endpoints": None}
         snapshot["version"] = snapshot_version(snapshot)
         if known is not None and known == snapshot["version"]:
             return True
@@ -341,6 +352,16 @@ class Relay:
             log.warning("Model relay refused the agents' snapshot", status=r.status_code)
             return False
         return True
+
+    def _use_here(self, on: bool) -> None:
+        """Flight Deck's own model calls: through the relay while the switch is
+        on and the relay has its list, else LiteLLM in this process."""
+        from captain_claw.llm import relay_client
+
+        if on and self._port:
+            relay_client.use(self.url(), self.token(), self._caller)
+        else:
+            relay_client.use(None)
 
     def agents_changed(self) -> None:
         """An agent started or its record changed: send the snapshot soon (from
@@ -366,12 +387,16 @@ class Relay:
                 self.last_error = why if (on and not ok) else ""
                 if self._port or self._info().get("pid"):
                     await self._stop_locked()
+                self._use_here(False)
                 return
             health = await self._health(self._port) if self._port else None
             if health:
                 self._failures = 0
-                await self.push_snapshot(known=str(health.get("snapshot") or ""))
+                listed = await self.push_snapshot(known=str(health.get("snapshot") or ""))
+                self._use_here(on and listed)
                 return
+            # Flight Deck's own calls keep going to the relay's address while it
+            # restarts (the stand-in waits for it, as agents' calls do).
             if self._port:
                 log.warning("Model relay stopped answering; starting it again", pid=self._pid)
                 await self._end(self._pid)
@@ -383,14 +408,16 @@ class Relay:
                     await self._spawn()
                 self._failures = 0
                 self.last_error = ""
-                await self.push_snapshot()
+                self._use_here(on and await self.push_snapshot())
             except Exception as exc:  # noqa: BLE001 — agents call LiteLLM themselves meanwhile
+                self._use_here(False)
                 self._failures += 1
                 self._retry_at = time.monotonic() + min(300.0, 5.0 * 2 ** min(self._failures, 6))
                 self.last_error = str(exc)
                 log.warning("Model relay not started", error=str(exc), failures=self._failures)
 
     async def _stop_locked(self) -> None:
+        self._use_here(False)
         pid = self._pid
         if not pid:
             # One a previous Flight Deck left: only a pid the relay itself confirms.
@@ -436,6 +463,7 @@ class Relay:
 
     async def detach(self) -> None:
         """Flight Deck is stopping: stop watching, leave the relay running."""
+        self._use_here(False)
         task, self._task = self._task, None
         if task is not None:
             task.cancel()

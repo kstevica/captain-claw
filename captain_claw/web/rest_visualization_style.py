@@ -268,12 +268,11 @@ async def _analyze_image(
     prompt = _ANALYZE_PROMPT.format(source_type="image")
 
     try:
-        from litellm import completion as litellm_completion
-
         from captain_claw.llm import (
             _normalize_provider_name,
             _provider_model_name,
             _resolve_api_key,
+            model_calls,
         )
 
         provider = _normalize_provider_name(model_cfg.provider)
@@ -311,7 +310,7 @@ async def _analyze_image(
         if base_url:
             call_kwargs["api_base"] = base_url
 
-        response = await asyncio.to_thread(litellm_completion, **call_kwargs)
+        response = await model_calls.completion(**call_kwargs)
 
         choices = getattr(response, "choices", None)
         if not choices:

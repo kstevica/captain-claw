@@ -17,6 +17,16 @@ A relay that doesn't answer (it is restarting) is tried again for up to
 :data:`CONNECT_RETRY_SECONDS`, then the call fails like any model call. There is
 no fallback to LiteLLM in this process: on a deck with many agents, one relay
 outage would make every agent load LiteLLM at once.
+
+LiteLLM's other calls go the same way (R4): :func:`completion` (its sync
+``completion``, for a picture or audio read), :func:`image_generation` and
+:func:`embedding`. Their answers come back as :class:`Answer`: a dict that also
+reads like LiteLLM's objects (``response.choices[0].message.content``).
+``llm/model_calls.py`` picks these or LiteLLM in this process.
+
+Flight Deck uses the relay for its own calls too: it calls :func:`use` with the
+relay's address, token and the caller token it listed for itself, instead of
+setting them in its environment, which its children would inherit.
 """
 
 from __future__ import annotations
@@ -26,7 +36,8 @@ import json
 import os
 import time
 import weakref
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import httpx
@@ -45,8 +56,21 @@ _READ_MARGIN = 30.0
 _DEFAULT_TIMEOUT = 600.0
 
 
+# Set by :func:`use` in a process Flight Deck runs (Flight Deck itself).
+_used: dict[str, str] = {}
+
+
+def use(url: str | None, token: str = "", caller: str = "") -> None:
+    """This process's relay, given in code rather than by its environment:
+    *caller* is the token the relay knows this process by (``X-Agent-Auth``).
+    ``use(None)``: no relay (LiteLLM in this process again)."""
+    _used.clear()
+    if url:
+        _used.update(url=str(url).strip().rstrip("/"), token=str(token or ""), caller=str(caller or ""))
+
+
 def relay_url() -> str:
-    return (os.environ.get(URL_ENV) or "").strip().rstrip("/")
+    return (os.environ.get(URL_ENV) or "").strip().rstrip("/") or _used.get("url", "")
 
 
 def enabled() -> bool:
@@ -171,11 +195,15 @@ def _request_body(kwargs: dict[str, Any], *, sync: bool) -> dict[str, Any]:
 def _headers() -> dict[str, str]:
     """The relay's token, and who this agent is: the headers Flight Deck's own
     agent routes take (``X-Agent-Auth`` = this agent's web token), which the
-    relay checks against Flight Deck's list of its agents."""
+    relay checks against Flight Deck's list of its agents. A process set up
+    with :func:`use` shows the caller token it was given."""
+    token = (os.environ.get(TOKEN_ENV) or "").strip()
+    if not token and _used.get("caller"):
+        return {"content-type": "application/json", "authorization": f"Bearer {_used.get('token', '')}",
+                "x-agent-auth": _used["caller"]}
     from captain_claw import fd_client
 
-    headers = {"content-type": "application/json",
-               "authorization": f"Bearer {(os.environ.get(TOKEN_ENV) or '').strip()}"}
+    headers = {"content-type": "application/json", "authorization": f"Bearer {token}"}
     headers.update({k.lower(): v for k, v in fd_client.flight_deck_headers().items()})
     return headers
 
@@ -212,15 +240,16 @@ def _call_timeout(kwargs: dict[str, Any]) -> httpx.Timeout:
     return httpx.Timeout(connect=_CONNECT_TIMEOUT, read=seconds + _READ_MARGIN, write=60.0, pool=60.0)
 
 
-async def _send(url: str, content: bytes, timeout: httpx.Timeout) -> httpx.Response:
+async def _send(url: str, content: bytes, timeout: httpx.Timeout, *, path: str = "/v1/acompletion",
+                client: httpx.AsyncClient | None = None) -> httpx.Response:
     """POST the call, trying again while the relay doesn't answer, or answers
     "not yet" (:data:`_WAIT_KINDS`)."""
-    client = _client()
+    client = client or _client()
     deadline = time.monotonic() + CONNECT_RETRY_SECONDS
     delay = 0.25
     warned = False
     while True:
-        request = client.build_request("POST", f"{url}/v1/acompletion", content=content,
+        request = client.build_request("POST", f"{url}{path}", content=content,
                                        headers=_headers(), timeout=timeout)
         try:
             response = await client.send(request, stream=True)
@@ -320,3 +349,89 @@ async def acompletion(**kwargs: Any) -> Any:
     if isinstance(data, dict):
         _keep_blocks(data.pop("_relay", None))
     return data
+
+
+# ── LiteLLM's other calls (R4) ───────────────────────────────────────────
+
+
+class Answer(dict):
+    """A relay's JSON answer that reads like LiteLLM's response objects too:
+    ``answer.choices[0].message.content`` as well as ``answer["choices"]``."""
+
+    __slots__ = ()
+
+    def __getattr__(self, name: str) -> Any:
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+def as_answer(value: Any) -> Any:
+    if isinstance(value, dict):
+        return Answer({k: as_answer(v) for k, v in value.items()})
+    if isinstance(value, list):
+        return [as_answer(v) for v in value]
+    return value
+
+
+async def _call(path: str, kwargs: dict[str, Any], *, sync: bool = False,
+                client: httpx.AsyncClient | None = None) -> Any:
+    """One call that isn't streamed: its JSON answer, or :class:`RelayCallError`."""
+    url = relay_url()
+    if not url:
+        raise RelayCallError("No model relay is configured for this agent", relay=True)
+    content = json.dumps(_request_body(kwargs, sync=sync), default=str).encode()
+    response = await _send(url, content, _call_timeout(kwargs), path=path, client=client)
+    try:
+        raw = await response.aread()
+    finally:
+        await response.aclose()
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        payload = None
+    if response.status_code != 200:
+        raise _error_from(payload, http_status=response.status_code)
+    if not isinstance(payload, dict):
+        raise RelayCallError("Model relay answered with something that isn't JSON", relay=True)
+    _keep_blocks(payload.pop("_relay", None))
+    return payload
+
+
+def _fresh_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=None, trust_env=False)
+
+
+def _blocking(call: Callable[[httpx.AsyncClient], Awaitable[Any]]) -> Any:
+    """Run *call* to its end from sync code, on a client of its own (a client's
+    pool belongs to one event loop). From a thread already running a loop, in
+    a thread of its own."""
+    async def run() -> Any:
+        async with _fresh_client() as client:
+            return await call(client)
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(run())
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="relay-call") as pool:
+        return pool.submit(asyncio.run, run()).result()
+
+
+async def completion(**kwargs: Any) -> Answer:
+    """LiteLLM's sync ``completion(**kwargs)``, run by the relay in a thread,
+    as the agent ran it (a picture or audio read: never streamed)."""
+    kwargs.pop("stream", None)
+    return as_answer(await _call("/v1/acompletion", kwargs, sync=True))
+
+
+async def image_generation(**kwargs: Any) -> Answer:
+    """LiteLLM's ``image_generation(**kwargs)``, run by the relay."""
+    return as_answer(await _call("/v1/image_generation", kwargs))
+
+
+def embedding(**kwargs: Any) -> Answer:
+    """LiteLLM's ``embedding(**kwargs)``, run by the relay. Sync, as the
+    embedding providers call it."""
+    return as_answer(_blocking(lambda client: _call("/v1/embedding", kwargs, client=client)))

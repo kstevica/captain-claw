@@ -67,13 +67,18 @@ TARGET_REFUSED = "RelayTargetRefused"
 
 def call_endpoint(kwargs: Mapping[str, Any]) -> tuple[str, str]:
     """Where a LiteLLM call goes: its provider (the model's prefix, or
-    ``custom_llm_provider``) and its ``api_base``, as ``endpoint_of`` spells them."""
+    ``custom_llm_provider``) and the endpoint LiteLLM uses, as ``endpoint_of``
+    spells them. ``completion`` takes ``base_url`` over ``api_base``
+    (litellm/main.py); the other calls take only ``api_base``, and the relay
+    takes ``base_url`` out of them (``server.SIDE_CALLS``)."""
     provider = str(kwargs.get("custom_llm_provider") or "").strip()
     if not provider:
         model = str(kwargs.get("model") or "")
         provider = model.split("/", 1)[0] if "/" in model else model
-    base = str(kwargs.get("api_base") or kwargs.get("base_url") or "")
-    return endpoint_of(provider, base)
+    base = kwargs.get("base_url")
+    if base is None:
+        base = kwargs.get("api_base")
+    return endpoint_of(provider, str(base or ""))
 
 
 def _endpoints(raw: Any) -> frozenset[tuple[str, str]] | None:

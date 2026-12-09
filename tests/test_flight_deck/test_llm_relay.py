@@ -1,7 +1,8 @@
 """Flight Deck's side of the model relay (flight_deck/llm_relay.py): the switch,
 the relay's process (started, found again after a deck restart, replaced when
 its code changed, stopped), what the agents it spawns are given, and the list
-of who may call it that Flight Deck sends the relay (R2)."""
+of who may call it that Flight Deck sends the relay (R2), Flight Deck among them
+for its own calls (R4)."""
 
 from __future__ import annotations
 
@@ -13,8 +14,16 @@ import httpx
 import pytest
 
 from captain_claw.flight_deck import llm_relay, proc_compat
+from captain_claw.llm import model_calls, relay_client
 from captain_claw.model_relay import TOKEN_ENV, URL_ENV
 from captain_claw.model_relay.access import token_hash
+
+
+@pytest.fixture(autouse=True)
+def _no_relay_left():
+    """A relay a test started leaves this process's own calls as they were."""
+    yield
+    relay_client.use(None)
 
 
 @pytest.fixture
@@ -207,9 +216,16 @@ async def test_start_find_again_replace_and_stop(quiet_home, monkeypatch):
         control = data / llm_relay.DIR_NAME / "relay.control"
         assert oct(control.stat().st_mode & 0o777) == "0o600"
         assert control.read_text().strip() not in json.dumps(first.agent_env())
-        # It got the list as it started.
+        # It got the list as it started: the agent, and Flight Deck itself,
+        # whose own calls go there now (under a token its children never see).
         health = await first._health(port)
-        assert health["agents"] == 1 and health["snapshot"]
+        assert health["agents"] == 2 and health["snapshot"]
+        assert relay_client.relay_url() == first.url() and URL_ENV not in os.environ
+        assert first._caller not in json.dumps(first.agent_env())
+        with pytest.raises(relay_client.RelayCallError) as reached:
+            await model_calls.completion(model="openai/gpt-test", api_base="http://127.0.0.1:9/v1",
+                                         api_key="k", timeout=5, messages=[{"role": "user", "content": "hi"}])
+        assert not reached.value.relay, reached.value  # LiteLLM's own error: nothing listens there
 
         # Only a listed agent's calls reach LiteLLM, and the relay's log holds
         # none of a call's words.
@@ -230,9 +246,9 @@ async def test_start_find_again_replace_and_stop(quiet_home, monkeypatch):
             first.agents_changed()
             for _ in range(50):
                 await asyncio.sleep(0.1)
-                if (await first._health(port))["agents"] == 2:
+                if (await first._health(port))["agents"] == 3:
                     break
-            assert (await first._health(port))["agents"] == 2
+            assert (await first._health(port))["agents"] == 3
             assert (await client.post(url, json=call, headers={**headers, "x-agent-auth": "tok-new"})
                     ).status_code not in (401, 403, 503)
             # A relay that ends is started again on its port, though the
@@ -250,7 +266,7 @@ async def test_start_find_again_replace_and_stop(quiet_home, monkeypatch):
                 await asyncio.sleep(0.1)
             await first.ensure()
             assert first.status()["running"] and first._pid != ended and first._port == port
-            assert (await first._health(port))["agents"] == 2  # and it has the list again
+            assert (await first._health(port))["agents"] == 3  # and it has the list again
             pid = first._pid
         log_text = (data / llm_relay.DIR_NAME / "relay.log").read_text(encoding="utf-8", errors="replace")
         assert "Relay call" in log_text and canary not in log_text
@@ -273,12 +289,14 @@ async def test_start_find_again_replace_and_stop(quiet_home, monkeypatch):
         replaced = newer._pid
         await newer.ensure()
         assert not newer.status()["running"] and not proc_compat.pid_alive(replaced)
+        assert not relay_client.enabled()  # Flight Deck's calls: its own LiteLLM again
         assert not (data / llm_relay.DIR_NAME / "relay.json").exists()
 
         # Off, but an agent started with it still runs: it stays.
         kept = llm_relay.Relay(data, in_use=lambda: True)
         await kept.ensure()
         assert kept.status()["running"]
+        assert not relay_client.enabled()  # the switch is off: Flight Deck's calls stay its own
         await kept.stop()
         assert not kept.status()["running"]
     finally:

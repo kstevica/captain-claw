@@ -83,6 +83,17 @@ ENTRY_MODULES = (
     "model2vec",
 )
 
+# What the model call loads. A deck that runs the model relay (its users'
+# processes call it, and never load these) says so in the parent's environment,
+# and the parent leaves them out (docs/agent-without-litellm-plan.md, R4).
+MODEL_CALL_MODULES = frozenset({"litellm", "openai", "tiktoken"})
+RELAY_ENV = "CAPTAIN_SERVING_FORK_RELAY"
+
+
+def entry_modules(env: dict[str, str] | None = None) -> tuple[str, ...]:
+    on_relay = (os.environ if env is None else env).get(RELAY_ENV) == "1"
+    return tuple(m for m in ENTRY_MODULES if not (on_relay and m in MODEL_CALL_MODULES))
+
 # Module values never moved to a child's paths: the interpreter's own.
 _NOT_MOVED = frozenset({"__main__", "__mp_main__", "sys", "os", "posix", "posixpath", "genericpath"})
 
@@ -111,17 +122,18 @@ def prepare() -> dict:
     there. What's worth knowing about the result."""
     started = time.monotonic()
     failed = []
-    for name in ENTRY_MODULES:
+    for name in entry_modules():
         try:
             __import__(name)
         except Exception as exc:  # noqa: BLE001 — a child imports it again when it needs it
             failed.append(f"{name}: {type(exc).__name__}: {exc}"[:200])
-    try:
-        from litellm.rust_bridge.fork_guard import reserve_process_for_forking
-    except ImportError:
-        pass   # a LiteLLM without the native extension: nothing to guard
-    else:
-        reserve_process_for_forking("the serving deck's forking parent")
+    if "litellm" in sys.modules:
+        try:
+            from litellm.rust_bridge.fork_guard import reserve_process_for_forking
+        except ImportError:
+            pass   # a LiteLLM without the native extension: nothing to guard
+        else:
+            reserve_process_for_forking("the serving deck's forking parent")
     import asyncio
     import threading
 

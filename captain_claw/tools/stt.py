@@ -10,7 +10,6 @@ Provider resolution order (first available wins):
 
 from __future__ import annotations
 
-import asyncio
 import io
 import os
 import struct
@@ -438,15 +437,15 @@ async def _transcribe_openai_whisper(
 
 
 async def _transcribe_gemini(api_key: str, wav_bytes: bytes) -> str:
-    """Transcribe using Gemini's multimodal audio input via litellm."""
+    """Transcribe using Gemini's multimodal audio input via litellm (the deck's
+    model relay when the agent has one)."""
     import base64
 
-    from litellm import completion as litellm_completion
+    from captain_claw.llm import model_calls
 
     b64 = base64.b64encode(wav_bytes).decode("ascii")
 
-    response = await asyncio.to_thread(
-        litellm_completion,
+    response = await model_calls.completion(
         model="gemini/gemini-2.0-flash",
         messages=[
             {

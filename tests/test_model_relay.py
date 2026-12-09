@@ -3,7 +3,9 @@ for LiteLLM (``llm/relay_client.py``): an agent gets the same answers, errors
 and heals through the relay as from LiteLLM in its own process, and never
 loads LiteLLM (docs/agent-without-litellm-plan.md, R1); only the deck's
 agents may call it, each where Flight Deck's list lets it, and a stream its
-agent stops reading is ended (R2).
+agent stops reading is ended (R2). LiteLLM's other calls (a picture or audio
+read, an image made, embeddings) and Flight Deck's own calls go there too, and
+an agent works with no LiteLLM installed (R4).
 
 The relay runs in-process here, reached through ASGI; LiteLLM's own parsers
 read made-up provider answers, so only the network is faked.
@@ -26,8 +28,8 @@ import pytest
 from starlette.testclient import TestClient
 from structlog.testing import capture_logs
 
-from captain_claw import exceptions, fd_client
-from captain_claw.llm import LiteLLMProvider, Message, relay_client
+from captain_claw import exceptions, fd_client, semantic_memory
+from captain_claw.llm import LiteLLMProvider, Message, model_calls, relay_client
 from captain_claw.llm import anthropic_tool_search as ats
 from captain_claw.model_relay import MAX_REQUEST_BYTES, TOKEN_ENV, URL_ENV
 from captain_claw.model_relay import access as relay_access
@@ -61,6 +63,9 @@ def _use(monkeypatch: pytest.MonkeyPatch, app: Any) -> None:
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
     client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), timeout=None)
     monkeypatch.setattr(relay_client, "_client", lambda: client)
+    # Sync callers (embeddings) get a client of their own for each call.
+    monkeypatch.setattr(relay_client, "_fresh_client",
+                        lambda: httpx.AsyncClient(transport=httpx.ASGITransport(app=app), timeout=None))
 
 
 @pytest.fixture(autouse=True)
@@ -490,6 +495,9 @@ def test_a_served_process_calls_only_its_templates_endpoints(calls) -> None:
                       {"model": "openai/m"},  # OpenAI's own endpoint isn't its template's
                       {"model": "ollama/m"},  # nor LiteLLM's local default
                       {"model": "m", "custom_llm_provider": "openai", "base_url": "http://10.0.0.5:9/v1"},
+                      # LiteLLM's completion goes to base_url over api_base.
+                      {"model": "openai/m", "api_base": "http://127.0.0.1:8080/v1",
+                       "base_url": "http://10.0.0.5:8080/v1"},
                       {"model": "anthropic/claude-x", "api_base": "http://127.0.0.1:8080/v1"}):
         r = _post(client, elsewhere, **me)
         assert r.status_code == 403 and r.json()["error"]["type"] == "RelayTargetRefused", elsewhere
@@ -617,12 +625,176 @@ def test_relay_mode_counts_tokens_without_litellm(relay_on) -> None:
     assert provider.count_tokens("abcd" * 25) == 25
 
 
+# ── LiteLLM's other calls (R4) ───────────────────────────────────────────
+
+
+def _picture_call() -> dict[str, Any]:
+    """What image_ocr / browser_vision / the visualization style read send."""
+    return {"model": "openai/gpt-test", "timeout": 60, "drop_params": True, "api_key": "k",
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "Read the text in this picture."},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGk="}}]}]}
+
+
+async def test_a_picture_read_goes_through_the_relay_as_litellms_sync_call(calls, monkeypatch) -> None:
+    calls.answer = _openai_plain
+    monkeypatch.delenv(URL_ENV, raising=False)
+    own = await model_calls.completion(**_picture_call())
+    _use(monkeypatch, _app())
+    relayed = await model_calls.completion(**_picture_call())
+
+    assert relayed.choices[0].message.content == own.choices[0].message.content == "Fix the login page"
+    assert relayed["usage"]["total_tokens"] == 13
+    first, second = calls
+    assert first["_sync"] and second["_sync"]  # LiteLLM's sync completion, both ways
+    assert {k: v for k, v in second.items() if k != "_sync"} == {
+        k: v for k, v in first.items() if k != "_sync"}
+
+
+async def test_gemini_speech_to_text_goes_through_the_relay(calls, relay_on) -> None:
+    from captain_claw.tools import stt
+
+    calls.answer = _openai_plain
+    assert await stt._transcribe_gemini("k-gemini", b"RIFF-test") == "Fix the login page"
+    call = calls[-1]
+    assert call["model"] == "gemini/gemini-2.0-flash" and call["api_key"] == "k-gemini"
+    assert call["messages"][0]["content"][1]["type"] == "audio_url"
+
+
+def _images(seen: list[dict[str, Any]]) -> Any:
+    def image_generation(**kwargs: Any) -> Any:
+        seen.append(kwargs)
+        if kwargs.get("size") == "3x3":
+            raise litellm.BadRequestError(message="size must be one of 1024x1024", model="gpt-image-test",
+                                          llm_provider="openai")
+        return litellm.ImageResponse(data=[{"b64_json": "aGk=", "revised_prompt": "a cat"}])
+    return image_generation
+
+
+async def test_an_image_is_made_through_the_relay(relay_on, monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(litellm, "image_generation", _images(seen))
+    response = await model_calls.image_generation(
+        model="openai/gpt-image-test", prompt="a cat", n=1, size="1024x1024", timeout=60,
+        drop_params=True, response_format="b64_json", api_key="k")
+    assert response.data[0].b64_json == "aGk=" and response.data[0]["revised_prompt"] == "a cat"
+    assert seen == [{"model": "openai/gpt-image-test", "prompt": "a cat", "n": 1, "size": "1024x1024",
+                     "timeout": 60, "drop_params": True, "response_format": "b64_json", "api_key": "k"}]
+
+    # The provider's refusal reaches the tool as it was.
+    with pytest.raises(relay_client.RelayCallError) as failed:
+        await model_calls.image_generation(model="openai/gpt-image-test", prompt="a cat", size="3x3",
+                                           api_key="k")
+    assert failed.value.status_code == 400 and not failed.value.relay
+    assert "size must be one of 1024x1024" in str(failed.value)
+
+
+def _embeddings(seen: list[dict[str, Any]]) -> Any:
+    def embedding(**kwargs: Any) -> Any:
+        seen.append(kwargs)
+        return litellm.EmbeddingResponse(model="m", data=[
+            {"object": "embedding", "index": i, "embedding": [3.0, 4.0]} for i, _ in enumerate(kwargs["input"])])
+    return embedding
+
+
+def test_memorys_embeddings_go_through_the_relay(relay_on, monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(litellm, "embedding", _embeddings(seen))
+    provider = semantic_memory._LiteLLMEmbeddingProvider(
+        "openai/text-embedding-test", api_key="k", base_url="http://127.0.0.1:8080/v1")
+    assert provider.embed_batch(["one", "two"]) == [[0.6, 0.8], [0.6, 0.8]]
+    # api_base: LiteLLM's embedding has no base_url (it went to the provider's own URL).
+    assert seen == [{"model": "openai/text-embedding-test", "input": ["one", "two"], "api_key": "k",
+                     "api_base": "http://127.0.0.1:8080/v1"}]
+
+
+async def test_an_embedding_asked_for_on_an_event_loop_still_comes_back(relay_on, monkeypatch) -> None:
+    monkeypatch.setattr(litellm, "embedding", _embeddings([]))
+    provider = semantic_memory._LiteLLMEmbeddingProvider("openai/text-embedding-test", api_key="k")
+    assert provider.embed_batch(["one"]) == [[0.6, 0.8]]
+
+
+def test_other_calls_answer_only_the_decks_agents_where_they_may_go(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(litellm, "embedding", _embeddings(seen))
+    monkeypatch.setattr(litellm, "image_generation", _images(seen))
+    app = _app(_snapshot(agents={AGENT: [["openai", "http://127.0.0.1:8080/v1"]]}))
+    _use(monkeypatch, app)
+
+    # A served process: only its template's endpoint.
+    assert model_calls.embedding(model="openai/text-embedding-test", input=["a"], api_key="k",
+                                 api_base="http://127.0.0.1:8080/v1")["data"]
+    # Nor does a base_url get one past: LiteLLM's embedding and image calls
+    # don't take it (they'd go to OpenAI's own URL).
+    for elsewhere in ({}, {"base_url": "http://127.0.0.1:8080/v1"}):
+        with pytest.raises(relay_client.RelayCallError) as refused:
+            model_calls.embedding(model="openai/text-embedding-test", input=["a"], api_key="k", **elsewhere)
+        assert refused.value.status_code == 403 and refused.value.error_type == "RelayTargetRefused"
+    assert len(seen) == 1
+
+    with TestClient(app) as client:
+        for kind in ("embedding", "image_generation"):
+            body = {"input": ["a"], "prompt": "a cat", "route": {"model": "openai/m", "api_key": "k"}}
+            answer = client.post(f"/v1/{kind}", json=body, headers={"authorization": f"Bearer {TOKEN}",
+                                                                   "x-agent-auth": "not-an-agent"})
+            assert answer.status_code == 403 and answer.json()["error"]["type"] == "RelayUnknownAgent"
+            assert client.post(f"/v1/{kind}", json=body).status_code == 401
+    assert len(seen) == 1
+
+
+async def test_flight_deck_calls_the_relay_as_itself(calls, monkeypatch) -> None:
+    """Flight Deck's own model calls: the caller token it listed for itself,
+    given in code (its children inherit its environment, not this)."""
+    deck = "flight-deck-caller-token"
+    app = _app(_snapshot(agents={deck: None}))  # not this test's agent token
+    monkeypatch.delenv(URL_ENV, raising=False)
+    monkeypatch.delenv(TOKEN_ENV, raising=False)
+    monkeypatch.setattr(relay_client, "CONNECT_RETRY_SECONDS", 0.5)
+    _use(monkeypatch, app)
+    monkeypatch.delenv(URL_ENV)
+    monkeypatch.delenv(TOKEN_ENV)
+    assert not relay_client.enabled()
+    calls.answer = _openai_plain
+    relay_client.use("http://relay.test", TOKEN, deck)
+    try:
+        assert relay_client.enabled() and URL_ENV not in os.environ
+        provider = LiteLLMProvider("openai", "gpt-test", api_key="k")
+        assert (await provider.complete([Message(role="user", content="hi")])).content == "Fix the login page"
+        assert (await model_calls.completion(**_picture_call())).choices[0].message.content
+    finally:
+        relay_client.use(None)
+    assert not relay_client.enabled()
+    assert len(calls) == 2
+
+
 _AGENT_SCRIPT = textwrap.dedent('''
-    import asyncio, json, sys
+    import asyncio, importlib.machinery, json, os, sys
+
+    if os.environ.get("TEST_WITHOUT_LITELLM"):
+        # As if they weren't installed: Python's own path search doesn't find them.
+        GONE = {"litellm", "openai", "tiktoken"}
+        PathFinder = importlib.machinery.PathFinder
+
+        class Without(PathFinder):
+            @classmethod
+            def find_spec(cls, name, path=None, target=None):
+                if name.split(".")[0] in GONE:
+                    return None
+                return PathFinder.find_spec(name, path, target)
+
+        sys.meta_path[:] = [Without if f is PathFinder else f for f in sys.meta_path]
+        try:
+            import litellm  # noqa: F401
+            raise SystemExit("litellm is still importable")
+        except ModuleNotFoundError:
+            pass
+
     import httpx
     import captain_claw.agent, captain_claw.web_server  # what an agent process loads
-    from captain_claw.llm import Message, create_provider, relay_client
+    from captain_claw import semantic_memory
+    from captain_claw.llm import Message, create_provider, model_calls, relay_client
     from captain_claw.llm.vision import known_vision_model
+    from captain_claw.tools import stt
 
     CHUNKS = [
         {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": "m",
@@ -634,6 +806,11 @@ _AGENT_SCRIPT = textwrap.dedent('''
 
     def relay(request):
         body = json.loads(request.content)
+        if request.url.path == "/v1/image_generation":
+            return httpx.Response(200, json={"created": 0, "data": [{"b64_json": "aGk="}]})
+        if request.url.path == "/v1/embedding":
+            return httpx.Response(200, json={"object": "list", "data": [
+                {"object": "embedding", "index": 0, "embedding": [3.0, 4.0]}]})
         if body.get("stream"):
             text = "".join("data: " + json.dumps(c) + "\\n\\n" for c in CHUNKS)
             text += "event: done\\ndata: {\\"kept_blocks\\": []}\\n\\n"
@@ -647,6 +824,7 @@ _AGENT_SCRIPT = textwrap.dedent('''
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(relay))
     relay_client._client = lambda: client
+    relay_client._fresh_client = lambda: httpx.AsyncClient(transport=httpx.MockTransport(relay))
 
     async def main():
         out = {}
@@ -669,6 +847,13 @@ _AGENT_SCRIPT = textwrap.dedent('''
                                                       on_chunk=lambda c: None)
         gc.collect()
         out["growth_mb"] = (me.memory_full_info().uss - before) / 2**20
+        # LiteLLM's other calls (R4).
+        picture = await model_calls.completion(model="openai/test-model", api_key="k", messages=[
+            {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:,"}}]}])
+        image = await model_calls.image_generation(model="openai/test-image", prompt="p", api_key="k")
+        vectors = semantic_memory._LiteLLMEmbeddingProvider("openai/test-embed", "k").embed_batch(["a"])
+        out["side"] = [picture.choices[0].message.content, image.data[0].b64_json, vectors,
+                       await stt._transcribe_gemini("k", b"RIFF")]
         out["vision"] = known_vision_model("openai", "an-unlisted-test-model")
         out["loaded"] = sorted(m for m in ("litellm", "tiktoken", "openai") if m in sys.modules)
         print("RESULT " + json.dumps(out))
@@ -677,11 +862,14 @@ _AGENT_SCRIPT = textwrap.dedent('''
 ''')
 
 
-def test_an_agent_on_the_relay_never_loads_litellm(tmp_path: Path) -> None:
+@pytest.mark.parametrize("installed", [True, False], ids=["litellm-installed", "no-litellm"])
+def test_an_agent_on_the_relay_never_loads_litellm(tmp_path: Path, installed: bool) -> None:
     env = {k: v for k, v in os.environ.items()
            if not k.endswith("_API_KEY") and not k.startswith(("CLAW_", "FD_"))}
     env.update({"HOME": str(tmp_path), URL_ENV: "http://relay.test", TOKEN_ENV: TOKEN,
                 "PYTHONPATH": str(REPO)})
+    if not installed:
+        env["TEST_WITHOUT_LITELLM"] = "1"
     run = subprocess.run([sys.executable, "-c", _AGENT_SCRIPT], cwd=tmp_path, env=env,
                          capture_output=True, text=True, timeout=180)
     lines = [ln for ln in run.stdout.splitlines() if ln.startswith("RESULT ")]
@@ -689,6 +877,7 @@ def test_an_agent_on_the_relay_never_loads_litellm(tmp_path: Path) -> None:
     out = json.loads(lines[-1][len("RESULT "):])
     for name in ("openai", "anthropic", "gemini"):
         assert out[name] == ["hello", "hello", 10], (name, out)
+    assert out["side"] == ["hello", "aGk=", [[0.6, 0.8]], "hello"], out
     assert out["vision"] is False
     assert out["loaded"] == [], out["loaded"]
     assert out["growth_mb"] < 5, out["growth_mb"]
