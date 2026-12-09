@@ -83,6 +83,17 @@ async def test_the_admin_setting_is_off_by_default_and_turns_it_on(monkeypatch):
     monkeypatch.setenv(llm_relay.ENV_SWITCH, "0")  # the deck's operator decides
     assert await llm_relay.setting_on() is False
 
+    # What the Settings switch shows: who decides and which way, and why the
+    # relay can't run here (the desktop app), none of it stored.
+    assert out["llm_relay_env_on"] is None
+    monkeypatch.setattr(llm_relay, "can_run_here", lambda: (False, "the desktop app can't run it yet"))
+    view = await admin_routes.get_config(admin={})
+    assert view["llm_relay_from_env"] is True and view["llm_relay_env_on"] is False
+    assert view["llm_relay_unavailable"] == "the desktop app can't run it yet"
+    monkeypatch.setattr(llm_relay, "can_run_here", lambda: (True, ""))
+    assert (await admin_routes.get_config(admin={}))["llm_relay_unavailable"] == ""
+    assert json.loads(db.stored) == {llm_relay.SETTING: True}
+
 
 def test_a_serving_deck_runs_the_relay_too(monkeypatch):
     """Its users' sandboxes may reach the relay's port (R2)."""

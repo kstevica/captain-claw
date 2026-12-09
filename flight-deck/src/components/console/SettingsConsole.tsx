@@ -7,6 +7,7 @@ import { BrandingAdmin } from '../admin/BrandingAdmin'
 import { Switch } from '../admin/Switch'
 import { IdleAgentsSetting, IDLE_AGENTS_HINT, IDLE_AGENTS_TITLE } from '../admin/IdleAgentsSetting'
 import { IdlePauseSetting, IDLE_PAUSE_HINT, IDLE_PAUSE_TITLE } from '../admin/IdlePauseSetting'
+import { ModelRelayLine, ModelRelaySetting, MODEL_RELAY_HINT, MODEL_RELAY_TITLE } from '../admin/ModelRelaySetting'
 import { DeckProfileDefaults } from '../profile/DeckProfileDefaults'
 import { DeckCourseSettings } from '../course/DeckCourseSettings'
 import { TrustedModelCard } from '../anonymize/TrustedModelCard'
@@ -501,6 +502,15 @@ export function SettingsConsole() {
             onSave={(d) => save('idle-pause', { scheduled_idle_pause_days: d })}
           />
         </SettingRow>}
+        <SettingRow title={MODEL_RELAY_TITLE} hint={<>{MODEL_RELAY_HINT}<ModelRelayLine config={config} /></>}>
+          <ModelRelaySetting
+            config={config}
+            busy={busy === 'relay'}
+            onRefresh={setConfig}
+            onToggle={() => save('relay', { llm_relay_enabled: !config.llm_relay_enabled })}
+          />
+          {errorFor('relay')}
+        </SettingRow>
       </Card>
 
       <ApprovalsPolicyCard />

@@ -78,14 +78,15 @@ def env_switch() -> bool | None:
 def can_run_here() -> tuple[bool, str]:
     """Whether this deck can run a relay at all, and why not."""
     if getattr(sys, "_MEIPASS", None):
-        return False, "a frozen build has no Python to run the relay with"
+        # A frozen build (the desktop app) has no Python to run the relay with.
+        return False, "the desktop app can't run it yet"
     try:
         import importlib.util
 
         if importlib.util.find_spec("litellm") is None:
-            return False, "LiteLLM isn't installed"
+            return False, "LiteLLM isn't installed on this machine"
     except (ImportError, ValueError):
-        return False, "LiteLLM isn't installed"
+        return False, "LiteLLM isn't installed on this machine"
     return True, ""
 
 
