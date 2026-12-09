@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from captain_claw.flight_deck.auth import get_current_user, get_db
 
@@ -38,6 +38,9 @@ class UpsertSessionRequest(BaseModel):
 
 class AddMessagesRequest(BaseModel):
     messages: list[dict]
+    # Which open chat saves them (one id per page load): the same chat open
+    # on two devices saves each live row once, not twice.
+    tab: str = Field(default="", max_length=64)
 
 
 @router.get("/sessions")
@@ -123,7 +126,8 @@ async def add_messages(
 ):
     db = get_db()
     known: list[int] = []
-    ids = await db.add_chat_messages(_store_id(session_id, user["id"]), user["id"], body.messages, known=known)
+    ids = await db.add_chat_messages(_store_id(session_id, user["id"]), user["id"], body.messages, known=known,
+                                     tab=body.tab)
     if not ids:
         raise HTTPException(status_code=404, detail="Chat session not found")
     # `known`: healed turns the log already had (not written again) — the chat

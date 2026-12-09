@@ -212,6 +212,8 @@ class FlightDeckDB:
         # agents it was given by "share with everyone" ((agent_ref, owner_id)
         # pairs): the deck's side effects (bells, members files) live with the deck.
         self._user_created_listeners: list = []
+        # Rows each open chat wrote lately (add_chat_messages, by session).
+        self._tab_rows: dict[str, list[list]] = {}
 
     def add_user_created_listener(self, fn) -> None:
         """``await fn(db, user, everyone_shares)`` after each ``create_user``."""
@@ -2945,7 +2947,7 @@ class FlightDeckDB:
 
     async def add_chat_messages(
         self, session_id: str, user_id: str, messages: list[dict],
-        known: list[int] | None = None,
+        known: list[int] | None = None, tab: str = "",
     ) -> list[int]:
         """Append rows to a chat log; their row ids, in order.
 
@@ -2954,7 +2956,13 @@ class FlightDeckDB:
         again: the existing row's id comes back in its place, and its index goes
         into *known* when given. A slip in the chat's replay merge once saved
         whole sessions a second time (cohort001: 613 of 2,403 rows). Short lines
-        ("da", "1") repeat for real, so they stay the chat's call."""
+        ("da", "1") repeat for real, so they stay the chat's call.
+
+        *tab*: which open chat (a browser tab, a phone) saves these. Every open
+        chat saves the live rows it shows, so the same chat open on two devices
+        wrote each row twice. A row another tab wrote moments ago
+        (:meth:`_row_another_tab_wrote`) comes back as that row's id, not in
+        *known*: the chat keeps showing it."""
         assert self._db is not None
         sess = await self.get_chat_session(session_id, user_id)
         if not sess:
@@ -2968,6 +2976,10 @@ class FlightDeckDB:
                 if known is not None:
                     known.append(i)
                 continue
+            twin = self._row_another_tab_wrote(session_id, tab, msg)
+            if twin is not None:
+                ids.append(twin)
+                continue
             cur = await self._db.execute(
                 "INSERT INTO chat_messages (session_id, role, content, metadata, created_at)"
                 " VALUES (?, ?, ?, ?, ?)",
@@ -2975,12 +2987,68 @@ class FlightDeckDB:
                  msg.get("metadata", "{}"), now),
             )
             ids.append(cur.lastrowid)
+            self._note_tab_row(session_id, tab, msg, int(cur.lastrowid))
         # Touch session
         await self._db.execute(
             "UPDATE chat_sessions SET updated_at = ? WHERE id = ?", (now, session_id)
         )
         await self._db.commit()
         return ids
+
+    # Rows each open chat wrote lately, per session: (when, tab, identity,
+    # row id, tabs that matched it). Long enough for a phone a few seconds
+    # behind; in memory only — a restart forgets, and nothing older is judged.
+    _TAB_ROWS_S = 120.0
+    _TAB_ROWS_MAX = 400
+    # What makes two tabs' rows the same row. Not how each tab labels it
+    # (via / source_label / model can differ between the typing tab and the
+    # one that heard the echo).
+    _ROW_IDENTITY_KEYS = ("tool_name", "tool_arguments", "narration", "jev", "note", "plain",
+                          "topic", "team", "automation", "task")
+
+    def _row_identity(self, msg: dict) -> str:
+        meta = msg.get("metadata")
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta or "{}")
+            except (TypeError, ValueError):
+                meta = {}
+        meta = meta if isinstance(meta, dict) else {}
+        ident = {k: meta[k] for k in self._ROW_IDENTITY_KEYS if k in meta}
+        return json.dumps([str(msg.get("role") or ""), str(msg.get("content") or ""), ident],
+                          sort_keys=True, default=str)
+
+    def _tab_rows_of(self, session_id: str) -> list[list]:
+        import time as _time
+
+        rows = self._tab_rows.setdefault(session_id, [])
+        cutoff = _time.monotonic() - self._TAB_ROWS_S
+        while rows and rows[0][0] < cutoff:
+            rows.pop(0)
+        return rows
+
+    def _row_another_tab_wrote(self, session_id: str, tab: str, msg: dict) -> int | None:
+        """The id of the same row another open chat wrote in the last
+        :attr:`_TAB_ROWS_S` that this one hasn't matched yet — one to one, so a
+        line said twice ("da", "da") is two rows in both tabs. None for a chat
+        that doesn't say which tab it is (an older page)."""
+        if not tab:
+            return None
+        ident = self._row_identity(msg)
+        for row in self._tab_rows_of(session_id):
+            if row[1] != tab and row[2] == ident and tab not in row[4]:
+                row[4].add(tab)
+                return row[3]
+        return None
+
+    def _note_tab_row(self, session_id: str, tab: str, msg: dict, row_id: int) -> None:
+        import time as _time
+
+        if not tab:
+            return
+        rows = self._tab_rows_of(session_id)
+        rows.append([_time.monotonic(), tab, self._row_identity(msg), row_id, set()])
+        del rows[:-self._TAB_ROWS_MAX]
 
     _HEALED_MIN_CHARS = 40
     _AGENT_SESSION_ID = re.compile(r"[A-Za-z0-9_.:-]{6,80}")
