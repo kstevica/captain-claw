@@ -10,6 +10,7 @@ from typing import Any
 
 from captain_claw.llm import Message
 from captain_claw.logging import get_logger
+from captain_claw.msg_origin import detect_literal
 from captain_claw.tools.write import KEEP_EXISTING_ERROR
 
 log = get_logger(__name__)
@@ -46,6 +47,10 @@ _INTERNAL_CONTEXT_RE = re.compile(
     r"\[INTERNAL CONTEXT.*?(?:\[END INTERNAL CONTEXT\]|\Z)", re.S | re.I)
 _FENCED_RE = re.compile(r"```.*?(?:```|\Z)", re.S)
 _BLOCKQUOTE_LINE_RE = re.compile(r"(?m)^[ \t]*>.*$")
+# Turn inputs the runtime writes, none of them in the person's words: another
+# agent's or a team's result (with every file path its helpers saved to), a
+# corrective, a fleet notice (msg_origin.detect_literal).
+_NOT_THE_PERSON_ORIGINS = frozenset({"delegated_result", "corrective", "fleet_notice"})
 
 
 def own_request_words(text: str) -> str:
@@ -53,6 +58,9 @@ def own_request_words(text: str) -> str:
     internal and quoted context taken out (see the note above)."""
     t = str(text or "")
     if not t.strip():
+        return ""
+    found = detect_literal(t)
+    if found and found[0] in _NOT_THE_PERSON_ORIGINS:
         return ""
     t = _INTERNAL_CONTEXT_RE.sub(" ", t)
     reply = _CLARIFICATION_REPLY_RE.search(t)

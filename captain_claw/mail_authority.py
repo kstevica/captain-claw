@@ -1412,7 +1412,7 @@ _ORG_EN_WHOLE_RE = re.compile(
 )
 _ORG_HR_RE = re.compile(
     r"\b(?:arhiviraj(?:te)?|arhivirati|premjesti(?:te)?|premjestaj(?:te)?|premjestiti"
-    r"|prebaci(?:te)?|prebacuj(?:te)?|prebaciti|pomakni(?:te)?|makni(?:te)?"
+    r"|prebaci(?:te)?|prebacuj(?:te)?|prebaciti|pomakni(?:te)?|pomaknuti|makni(?:te)?|maknuti"
     r"|kategoriziraj(?:te)?|kategorizirati)\b"
     # "spremi / stavi … u mapu X" — only with the place it goes
     r"|\b(?:spremi(?:te)?|stavi(?:te)?)\b(?=[^.!?;\n]{0,60}?\bu\s+(?:[\w'-]+\s+){0,2}?"
@@ -1465,9 +1465,18 @@ _ORG_ASK_TAIL_RE = re.compile(
     r"(?:^|[^\w])(?P<w>make sure (?:to|you)|be sure to|remember to|don'?t forget to|always"
     r"|uvijek|obavezno)\s+$"
 )
+# "you can archive …", "feel free to label …", "možeš (uvijek) maknuti …",
+# "slobodno arhiviraj …" — leave to organize is asking for it too (only here:
+# it never asks for an email).
+_ORG_MAY_TAIL_RE = re.compile(
+    r"(?:^|[^\w])(?P<w>(?:you|u)\s+(?:can|may)|feel free to|go ahead and|you'?re free to"
+    r"|(?:mozes|mozete|smijes|smijete)(?:\s+(?:slobodno|uvijek|i|takodjer|isto))?|slobodno)\s+$"
+)
 # Mail context anywhere in the sentence ("newsletters", "in Gmail", an address)…
 _ORG_MAIL_RE = re.compile(
-    r"\b(?:e-?mail\w*|mail\w*|mejl\w*|gmail\w*|outlook\w*|inbox\w*|newsletter\w*|sanduc\w*)|"
+    r"\b(?:e-?mail\w*|mail\w*|mejl\w*|gmail\w*|outlook\w*|inbox\w*|newsletter\w*|sanduc\w*"
+    # the mail tool itself ("arhiviraj (google_mail action=archive) …")
+    r"|(?:google|microsoft|imap)_mail\b)|"
     + _ADDR
 )
 # …or, after the verb, a place mail goes or another mail word ("move receipts
@@ -1603,11 +1612,17 @@ _ORG_NEXT_ACTION_RE = re.compile(
 
 
 def _org_imperative(cased: str, low: str, start: int, *, hr: bool) -> bool:
-    """:func:`_imperative_at`, or after "make sure to" / "always" in one."""
+    """:func:`_imperative_at`, or after "make sure to" / "always" / "you can" /
+    "možeš" in one (the phrase itself not negated: "ne možeš uvijek …")."""
     if _imperative_at(low, start, hr=hr, cased=cased if hr else ""):
         return True
-    t = _ORG_ASK_TAIL_RE.search(low, 0, start)
-    return bool(t) and _imperative_at(low, t.start("w"), hr=hr, cased=cased if hr else "")
+    lo = max(0, start - _TAIL_WINDOW)
+    for rx in (_ORG_ASK_TAIL_RE, _ORG_MAY_TAIL_RE):
+        t = rx.search(low, lo, start)
+        if (t and _imperative_at(low, t.start("w"), hr=hr, cased=cased if hr else "")
+                and not _negated_here(low, t.start("w"))):
+            return True
+    return False
 
 
 def _org_not_mail(after: str, *, hr: bool) -> bool:

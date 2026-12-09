@@ -191,3 +191,19 @@ class TestPaging:
             r = await c.get(f"/fd/chat/sessions/proc-x/messages?before={ids[2]}&limit=10", headers=_hdr(BOB))
         assert r.status_code == 200, r.text
         assert [row["content"] for row in r.json()] == ["hello", "hi"]
+
+
+class TestTwoTabs:
+    async def test_the_same_chat_in_two_tabs_saves_each_row_once(self, deck):
+        rows = [_turn("user", "hello"), _turn("assistant", "hi")]
+        async with _client() as c:
+            r = await c.post("/fd/chat/sessions", headers=_hdr(BOB),
+                             json={"id": "proc-t", "agent_id": "proc-t", "agent_name": "T"})
+            assert r.status_code == 200
+            a = await c.post("/fd/chat/sessions/proc-t/messages", headers=_hdr(BOB),
+                             json={"messages": rows, "tab": "laptop"})
+            b = await c.post("/fd/chat/sessions/proc-t/messages", headers=_hdr(BOB),
+                             json={"messages": rows, "tab": "phone"})
+            listed = await c.get("/fd/chat/sessions/proc-t/messages", headers=_hdr(BOB))
+        assert a.json()["ids"] == b.json()["ids"] and "known" not in b.json()
+        assert [m["content"] for m in listed.json()] == ["hello", "hi"]

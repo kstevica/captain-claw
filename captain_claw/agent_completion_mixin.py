@@ -18,6 +18,8 @@ orchestration loop and make the completion logic testable in isolation.
 
 import json
 import re
+import time
+from pathlib import PurePosixPath
 from typing import Any
 
 from captain_claw import answer_caveats, drive, file_format_check
@@ -52,6 +54,8 @@ _SNIPPET_FEEDBACK = (
 )
 # How much of the extra-work step's own words is shown under the answer.
 _EXTRA_WORK_NOTE_CHARS = 1500
+# A file a tool reports saving, when its arguments name none (visualize).
+_SAVED_PATH_RE = re.compile(r"\bsaved/[^\s'\"`)\]]+\.[A-Za-z0-9]{1,6}")
 
 
 # How many times a zero-length reply may be re-rolled before the turn gives
@@ -1065,8 +1069,16 @@ class AgentCompletionMixin:
         # shown under it, marked as not asked for.
         if self._extra_work_may_start(iteration, hard_turn_iterations, turn_start_idx, final_response):
             limit = self._extra_work_limit()
-            self._extra_work = {"active": True, "reply": final_response, "calls": 0, "refused": 0, "limit": limit}
-            completion_feedback = self.instructions.render("drive_extra_work_prompt.md", limit=limit)
+            self._extra_work = {
+                "active": True, "reply": final_response, "calls": 0, "refused": 0, "limit": limit,
+                # Where the step's own tool results start, and when it began
+                # (the guard stops it at drive.EXTRA_WORK_MAX_SECONDS).
+                "start_idx": len(getattr(getattr(self, "session", None), "messages", None) or []),
+                "started": time.monotonic(),
+            }
+            completion_feedback = self.instructions.render(
+                "drive_extra_work_prompt.md", limit=limit,
+                minutes=max(1, drive.EXTRA_WORK_MAX_SECONDS // 60))
             self._emit_tool_output(
                 "completion_gate", {"step": "extra_work", "phase": "start", "limit": limit},
                 f"step=extra_work\nphase=start\nlimit={limit}",
@@ -1178,6 +1190,7 @@ class AgentCompletionMixin:
             return text, success
         log.warning("Turn ended during extra work — delivering the finished answer",
                     calls=state.get("calls", 0), ended_with=str(text or "")[:120])
+        answer = self._extra_work_reply("")      # with any file the step had written
         try:
             self._add_session_message("assistant", answer)
         except Exception as exc:
@@ -1186,7 +1199,9 @@ class AgentCompletionMixin:
 
     def _extra_work_reply(self, extra_text: str) -> str:
         """The answer as delivered, with what the extra-work step added shown
-        under it — or the answer alone when the step added nothing."""
+        under it — or the answer alone when the step added nothing. A file the
+        step wrote is always named, even when its reply says it added nothing
+        (or it never got to reply): a file nobody is told about is lost work."""
         state = self._extra_work or {}
         answer = str(state.get("reply", "") or "")
         added = str(extra_text or "").strip()
@@ -1195,9 +1210,46 @@ class AgentCompletionMixin:
             or int(state.get("calls", 0)) == 0          # words alone are not work
             or added.upper().rstrip(". ").startswith(drive.NOTHING_TO_ADD)
         )
-        if nothing:
+        note = "" if nothing else added[:_EXTRA_WORK_NOTE_CHARS]
+        unnamed = [path for path in self._extra_work_files()
+                   if PurePosixPath(path).name not in note]
+        if unnamed:
+            files = "\n".join(f"- `{path}`" for path in unnamed)
+            note = f"{note}\n\nSaved:\n{files}" if note else f"Saved:\n{files}"
+        if not note:
             return answer
-        return f"{answer}\n\n---\n**Also done (not asked for)**\n\n{added[:_EXTRA_WORK_NOTE_CHARS]}"
+        return f"{answer}\n\n---\n**Also done (not asked for)**\n\n{note}"
+
+    def _extra_work_files(self) -> list[str]:
+        """The files the extra-work step wrote (written, edited or made by a
+        file tool), in order, each once."""
+        state = self._extra_work or {}
+        start = state.get("start_idx")
+        if start is None:
+            return []
+        from captain_claw.flight_deck.tool_risk import risk_for
+
+        messages = getattr(getattr(self, "session", None), "messages", None) or []
+        paths: list[str] = []
+        for msg in messages[int(start):]:
+            if not isinstance(msg, dict) or str(msg.get("role", "")).strip().lower() != "tool":
+                continue
+            name = str(msg.get("tool_name", "")).strip().lower()
+            if name not in drive.EXTRA_WORK_WRITE_TOOLS:
+                continue
+            content = str(msg.get("content", "") or "").lstrip()
+            if content.startswith(("Error", "❌", "Not written", "Refused")):
+                continue
+            args = msg.get("tool_arguments") or {}
+            if not isinstance(args, dict) or risk_for(name, args) == "read":
+                continue
+            path = str(args.get("output_path") or args.get("path") or "").strip()
+            if not path:
+                found = _SAVED_PATH_RE.search(content)
+                path = found.group(0) if found else ""
+            if path and path not in paths:
+                paths.append(path)
+        return paths
 
     # ------------------------------------------------------------------
     # Check before delivering (Drive)
@@ -1349,7 +1401,8 @@ class AgentCompletionMixin:
             from captain_claw.config import get_config
 
             cap = int(get_config().model.max_tokens)
-            # The check thinks at the turn's effort, and a thinking model
+            # The check thinks at the turn's effort (capped at medium:
+            # agent_guard_mixin._REASONING_CAPPED_LABELS), and a thinking model
             # counts its thinking against max_tokens: with 1500 alone, Qwen 3.8
             # at xhigh ran out mid-thought on 33 of 50 checks (WildClawBench,
             # 2026-11-26), and a cut-off check passes everything. So it gets

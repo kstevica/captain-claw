@@ -121,6 +121,15 @@ def current_turn_effort() -> str | None:
     return _TURN.get()
 
 
+def at_most(level: Any, cap: str) -> str | None:
+    """*level*, lowered to *cap* when it is above it. ``None`` (the model's
+    default) stays ``None``: nobody asked for depth, so there is none to cap."""
+    lvl = normalize_level(level)
+    if lvl is None:
+        return None
+    return cap if _RANK[lvl] > _RANK[cap] else lvl
+
+
 # A level forced from outside for the agent's whole run — a benchmark harness
 # (captain-claw-once --lock). It beats every other pick for the main
 # conversation calls, and the reasoning_effort tool refuses to change it.

@@ -451,7 +451,10 @@ async def push_to_agent(slug: str, item: dict[str, Any], *, fd_delivers: bool = 
              "body": str(item.get("body") or ""), "kind": str(item.get("kind") or ""),
              **({"fd_delivers": True} if fd_delivers else {})}
     try:
-        async with websockets.connect(url, open_timeout=5, close_timeout=3) as ws:
+        from captain_claw.flight_deck import agent_ws
+
+        async with websockets.connect(agent_ws.no_replay(url), open_timeout=5, close_timeout=3,
+                                      max_size=agent_ws.MAX_FRAME) as ws:
             welcome = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
             if welcome.get("type") != "welcome":
                 return False

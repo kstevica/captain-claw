@@ -560,14 +560,14 @@ async def test_welcome_ack_and_member_only_replay(server, monkeypatch, sm):
     await disconnect(ws)
 
 
-async def _owner_socket(server, monkeypatch):
+async def _owner_socket(server, monkeypatch, query=None):
     """An owner's socket (no speaker header) through the real ws_handler."""
     ws = FakeWS()
     monkeypatch.setattr(aiohttp.web, "WebSocketResponse", lambda *a, **k: ws)
     # The session payload's details (skills, tools…) are not what these test.
     monkeypatch.setattr(server, "_session_info", lambda agent=None: {"id": "owner", "name": "owner-main"},
                         raising=False)
-    request = types.SimpleNamespace(headers={}, query={}, cookies={})
+    request = types.SimpleNamespace(headers={}, query=dict(query or {}), cookies={})
     ws.task = asyncio.create_task(ws_handler(server, request))
     server.test_sockets.append(ws)
     await wait_for(lambda: ws.closed or ws.task.done() or bool(ws.of_type("replay_done")))
@@ -605,6 +605,20 @@ async def test_replay_marks_the_steps_of_a_turn(server, monkeypatch):
     replies = [(m["content"], m.get("step", False)) for m in batch
                if m.get("type") == "chat_message" and m["role"] == "assistant"]
     assert replies == [("", True), ("Checking bug.hr too.", True), ("Here is what's new.", False)]
+    await disconnect(ws)
+
+
+async def test_replay_0_skips_the_history_but_not_replay_done(server, monkeypatch):
+    """Flight Deck's own connections (a result, a hand-over to deliver) ask
+    for no replay: a long session's history is one frame of many MB."""
+    server.agent.session.add_message("user", "hello")
+    server.agent.session.add_message("assistant", "hi")
+    ws = await _owner_socket(server, monkeypatch, {"replay": "0"})
+    assert [f["type"] for f in ws.frames()][:2] == ["welcome", "replay_done"]
+    assert not ws.of_type("replay_batch")
+    await disconnect(ws)
+    ws = await _owner_socket(server, monkeypatch)
+    assert ws.of_type("replay_batch")
     await disconnect(ws)
 
 

@@ -275,6 +275,56 @@ def _parse_iso(s: Any, default: datetime) -> datetime:
         return default
 
 
+# ── Repeats: the same topic in other words ──────────────────────────────
+# The ranker words one open loop afresh on every pulse ("X is waiting for a
+# reply: Re: Terms" → "Reply to X before the terms go stale"), so an exact
+# title check lets it through each time. Two titles are one topic when most
+# of the shorter one's words are in the other — leaving out filler, the
+# action verbs every nudge uses, numbers and months (a date alone is not a
+# topic), and accents (Novák = Novak).
+
+_TOPIC_FILLER = frozenset("""
+a an and are as at be before by can for from has have he her his i if in into
+is it its me my not now of on or our re she so than that the their them they
+this to up us was we were will with you your after ahead about all any
+reply replies replied review reviews read prepare write decide close stop
+resolve send sent call calls meeting meetings waiting wait check today
+tomorrow still again new
+jan feb mar apr may jun jul aug sep sept oct nov dec january february march
+april june july august september october november december
+""".split())  # "no" stays: in "go/no-go" it is part of the topic
+_TOPIC_FOLD = str.maketrans({"đ": "d", "Đ": "D", "ß": "ss", "ø": "o", "Ø": "O",
+                             "ł": "l", "Ł": "L", "æ": "ae", "œ": "oe"})
+# Of the shorter title's topic words, how many must be in the other's, and
+# never fewer than two (one shared name is not yet the same topic).
+_TOPIC_OVERLAP = 0.5
+_TOPIC_MIN_SHARED = 2
+
+
+def _topic_words(title: str) -> frozenset[str]:
+    """The words that say what *title* is about, lowercased, accents folded."""
+    import unicodedata
+
+    text = unicodedata.normalize("NFKD", str(title or "").translate(_TOPIC_FOLD))
+    text = text.encode("ascii", "ignore").decode().lower()
+    return frozenset(w for w in re.findall(r"[a-z0-9]+", text)
+                     if len(w) > 1 and not w.isdigit() and w not in _TOPIC_FILLER)
+
+
+def _repeat_of(title: str, earlier: Any) -> str:
+    """The first of the *earlier* titles that is *title*'s topic again, or ""."""
+    words = _topic_words(title)
+    if len(words) < _TOPIC_MIN_SHARED:
+        return ""
+    for other in earlier:
+        theirs = _topic_words(other)
+        shared = len(words & theirs)
+        if (shared >= _TOPIC_MIN_SHARED
+                and shared >= _TOPIC_OVERLAP * min(len(words), len(theirs))):
+            return str(other)
+    return ""
+
+
 # ── Gmail event helpers: age cutoff + per-thread dedup (J3, J4) ──────────
 
 def _thread_key(ev: dict[str, Any]) -> str:
@@ -496,12 +546,32 @@ async def maybe_run_arbiter(
         if len(in_flight) >= int(cfg.get("max_concurrent_actions", 2)):
             emit("skipped: concurrency cap", f"{len(in_flight)} in flight, max={cfg.get('max_concurrent_actions')}", routine=True)
             return {"ran": False, "reason": "concurrent-cap"}
+        # A pulse right after the loop's last nudge went out waits: on a 180s
+        # pulse the ranker otherwise finds something to say every few minutes.
+        # A manual run is the person asking, so it goes ahead.
+        gap = int(cfg.get("nudge_min_gap_minutes", 15) or 0)
+        if gap > 0 and trigger != "manual":
+            last_nudge = _iso_dt(store.last_dispatched_at(user_id, "nudge", exclude_source=TASKBOARD_SOURCE))
+            if last_nudge is not None:
+                since = datetime.now(timezone.utc) - last_nudge
+                if since < timedelta(minutes=gap):
+                    emit("skipped: nudge gap",
+                         f"last nudge {int(since.total_seconds() // 60)} min ago, gap={gap} min",
+                         routine=True)
+                    return {"ran": False, "reason": "nudge-gap"}
         look_cutoff = (
             datetime.now(timezone.utc)
             - timedelta(hours=int(cfg.get("candidate_lookback_hours", 24)))
         ).isoformat()
         dedup_titles = store.recent_titles(user_id, look_cutoff)
         dedup_titles |= {a["title"].strip().lower() for a in open_actions}
+        # Titles a reworded repeat is checked against (exact repeats: dedup_titles).
+        repeat_hours = int(cfg.get("repeat_window_hours", 12) or 0)
+        topic_titles: set[str] = set()
+        if repeat_hours > 0:
+            topic_titles = store.recent_titles(user_id, (
+                datetime.now(timezone.utc) - timedelta(hours=repeat_hours)).isoformat())
+            topic_titles |= {a["title"].strip().lower() for a in open_actions}
 
         candidates = _gather_candidates(
             reflection, include_reflections=bool(cfg.get("reflection_to_intention")),
@@ -786,6 +856,14 @@ async def maybe_run_arbiter(
                     and a["title"].strip().lower() in dedup_titles):
                 emit("dropped: already proposed", a["title"], routine=True)
                 continue
+            # The same topic reworded (same exemption as above; and a reminder
+            # for a due follow-up is meant to come back).
+            if (_ev is None or not _thread_key(_ev)) and not a.get("follow_up_id"):
+                twin = _repeat_of(a["title"], topic_titles)
+                if twin:
+                    emit("dropped: same topic as a recent action", f"{a['title']} ≈ {twin}",
+                         routine=True)
+                    continue
             if _weight_for(a) < suppress_below:
                 emit("dropped: suppressed (low reliability)",
                      f"{a['kind']}{':' + a['action_id'] if a.get('action_id') else ''} "

@@ -1954,3 +1954,122 @@ def test_data_events_are_not_calendar_claims(reply, strict):
 ])
 def test_calendar_events_next_to_data_events_still_count(reply):
     assert fg._find_calendar_claims(reply, request="set it up", strict=True)
+
+
+# --- code is never a claim ---------------------------------------------------
+# A how-to for Outlook showed the Sent folder's name in a code block; the lone
+# "Sent" line read as "the email was sent", and the forced rewrite dropped the
+# instructions the user had asked for.
+
+_OUTLOOK_HOWTO = (
+    "## Classic Outlook\n\n`File` → `Account Settings` → tab **`Folders`**\n\n"
+    "In the **`Sent Items`** field type the name of the folder on the server:\n\n"
+    "```text\nSent\n```\n\nIf the server uses a subfolder it may be `INBOX.Sent`.\n\n"
+    "`Sent`\n\nThat's the whole setting."
+)
+
+
+def test_code_in_a_mail_how_to_is_not_a_sent_claim():
+    assert fg._find_claims(_OUTLOOK_HOWTO, request="where is the sent mail setting in outlook",
+                           recent_mail=True) == []
+    # outside the code the same line still counts
+    assert fg._find_claims("Done.\n\n**Sent** to Ana.", request="email Ana", recent_mail=True)
+
+
+def test_code_in_a_calendar_how_to_is_not_a_calendar_claim():
+    howto = "Type this in the event title:\n\n```\nMeeting created — Tue 17:20\n```\n"
+    assert fg._find_calendar_claims(howto, request="how do I name calendar events", recent=True) == []
+
+
+# --- made-up share links -----------------------------------------------------
+# A reply handed over "<deck>/s/<token>" in a turn that made no link; the
+# request was a pasted stylesheet with the word "primjer" in it, which counted
+# as asking for made-up values and switched every ID check off.
+
+_FAKE_LINK_REPLY = (
+    "Napravila sam audit. Rezultat je u dokumentu.\n\n"
+    "**https://deck.example.com/s/8pKmXy2VbTq4nRwEaHcJ7sLdFgZ3uNv**\n\nTri brojke."
+)
+_PASTED_CSS = "Evo cijelog CSS-a, napravi audit.\n/* primjer: .hero */\n" + ".a{color:red}\n" * 50
+
+
+def test_made_up_share_link_is_caught_even_when_the_request_says_example():
+    assert fg.fabricated_ids(_FAKE_LINK_REPLY, [_PASTED_CSS], _PASTED_CSS) == (
+        "8pKmXy2VbTq4nRwEaHcJ7sLdFgZ3uNv",)
+    corrective = fg.id_corrective(("8pKmXy2VbTq4nRwEaHcJ7sLdFgZ3uNv",), _FAKE_LINK_REPLY)
+    assert "exists only once public_link returns it" in corrective
+    # other IDs still follow the request
+    other = "Draft id r1234567890123456 is ready."
+    assert fg.fabricated_ids(other, [_PASTED_CSS], _PASTED_CSS) == ()
+
+
+def test_share_link_a_tool_returned_is_fine():
+    known = [_PASTED_CSS, "Reply to the user with this URL: "
+             "https://deck.example.com/s/8pKmXy2VbTq4nRwEaHcJ7sLdFgZ3uNv"]
+    assert fg.fabricated_ids(_FAKE_LINK_REPLY, known, _PASTED_CSS) == ()
+    # in a code block it is an example
+    fenced = "Links look like this:\n```\nhttps://deck.example.com/s/8pKmXy2VbTq4nRwEaHcJ7sLdFgZ3uNv\n```"
+    assert fg.fabricated_ids(fenced, [], "") == ()
+
+
+def test_share_link_tokens_go_in_the_ledger():
+    token = "Q9XDB3-JAQxRXzPRY4sSyVR_ixfyTE7l"
+    assert token in fg.ledger_ids(f"URL: https://deck.example.com/s/{token}")
+    assert fg.id_corrective((token,), "no link here").endswith("quote only what the tool returns.")
+
+
+# --- a run of work steps narrated with no tool call --------------------------
+# A real reply narrated six steps and reported the sheet changed ("Food is now
+# €640") in a turn that made no tool call; no single sentence named a lookup
+# target, so nothing caught it.
+
+_SIMULATED_RUN = (
+    "Both confirmed — logging them and moving the food line. Let me see the current log rows "
+    "and the food cell first.\n\nSecond edit call went into the name column — correcting. Let me "
+    "fix that properly.\n\nLet me check what actually landed.\n\nLog is at 18 rows; the small "
+    "lines went in.\n\nNow the food line, then verifying the totals moved as expected.\n\n"
+    "Food is now €640 and the log is complete at 21 rows.\n\n| Line | Amount |\n|---|---|\n"
+    "| Food | €640 |\n\nThe plan no longer balances: it is over by €40."
+)
+
+
+def test_simulated_run_of_steps_is_narrated():
+    hits = fg.narrated_lookups(_SIMULATED_RUN)
+    assert "Let me fix that properly." in hits and "Let me check what actually landed." in hits
+    corrective = fg.lookup_corrective(hits)
+    assert corrective.startswith("Your reply describes lookups (")
+    assert "make them with the tools now, or say they are not made" in corrective
+
+
+def test_two_steps_need_a_change_reported_as_made():
+    two = ("Let me check the current rows first. Then I'll explain the split.\n\n"
+           "Now reviewing the categories one by one, the biggest gap is food.")
+    assert fg._step_chain(two, False) == []
+    assert fg._step_chain(two + " Food is now €640.", False)
+
+
+@pytest.mark.parametrize("reply", [
+    # one figure of speech is not a run of work
+    "Let me check my understanding: you want the fund at €500 by January. That works if you "
+    "set aside €280 a month, which your plan already does.",
+    # mental arithmetic
+    "Let me verify: 12 × 20 = 240. Let me check: 240 + 400 = 640. Let me confirm: 640 − 600 = 40. "
+    "So food is €40 over the plan.",
+    # what the user gave
+    "Let me check your numbers. Let me read your list again. Let me look at your totals. "
+    "They add up to €2,640, which is €40 over income.",
+    # a question back
+    "Let me see if I have this right? Let me see whether the fund is the priority. "
+    "Let me see how you'd like it split. Tell me which matters most.",
+    # instructions for the user
+    "Open the sheet. Then check the food row. Now add the December lines, and save it. "
+    "The totals should then show €2,640 against €2,600 of income.",
+])
+def test_not_a_run_of_work(reply):
+    assert fg._step_chain(reply, False) == [], reply
+
+
+def test_steps_in_croatian():
+    hr = ("Daj da provjerim retke u tablici. Sada ispravljam stupac s imenima. "
+          "Zatim upisujem iznose za prosinac. Hrana je sada 640 €.")
+    assert len(fg._step_chain(hr, False)) == 3
