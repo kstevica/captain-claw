@@ -741,6 +741,35 @@ _CALENDAR_NAMED_RE = re.compile(
     r"(?i)\b(?:calendars?|events?|meetings?|appointments?|kalendar\w*|doga[đd]aj\w*|sastan\w*"
     r"|termin\w*)\b"
 )
+# "Events" that are data, not the calendar: tracking scans, log lines, rows
+# ("three in_transit snapshot events", "added the scans to the events
+# companion", "each row's newest event", "događaji pošiljke"). Blanked before
+# a reply is judged to name the calendar.
+_DATA_EVENT_QUAL = (
+    r"(?:snapshot|scan|scanned|tracking|carrier|courier|parcel|package|shipment|shipping|delivery"
+    r"|transit|status|log|logged|webhook|analytics|audit|system|sensor|click|page|stream|server"
+    r"|error|security|git|commit|push|payment|order|stripe|data|table|db|database|queue|kafka"
+    r"|monitoring|alert|sync|import|export|telemetry|lifecycle|domain|api)"
+)
+_DATA_EVENT_THING = (
+    r"(?:companion|tables?|logs?|rows?|records?|files?|streams?|feeds?|history|list|data|columns?"
+    r"|sheets?|tabs?|store|queue|api|endpoints?|webhooks?|count|ledger|types?|schema|payloads?)"
+)
+_DATA_EVENTS_RE = re.compile(
+    rf"(?i)\b{_DATA_EVENT_QUAL}[\s_-]+(?:[\w`'-]+[\s_-]+)?events?\b"
+    rf"|\bevents?[\s_-]+{_DATA_EVENT_THING}\b"
+    r"|\b(?:rows?|records?|entr(?:y|ies)|parcels?|shipments?|packages?|items?)'?s?\s+(?:\w+\s+)?"
+    r"events?\b"
+    r"|\bdoga[đd]aj\w*\s+(?:po[šs]iljk|paket|dostav|pra[ćc]enj|skeniranj)\w*"
+    r"|\b(?:po[šs]iljk|paket|dostav|pra[ćc]enj|skeniranj)\w*\s+doga[đd]aj\w*"
+)
+
+
+def _without_data_events(text: str) -> str:
+    """*text* with the "events" that are data blanked (see _DATA_EVENTS_RE)."""
+    return _DATA_EVENTS_RE.sub(lambda m: " " * len(m.group()), text)
+
+
 # What an invitation is called, for a "Sent …" line: without it, "sent" is mail's.
 _INVITE_RE = re.compile(r"(?i)\binvit\w*|\bmeeting\s+requests?\b|\bpozivnic\w*|\bpoziv\b")
 # A date or a time: "17:20", "5pm", "Tue", "20 Oct", "sutra", "20.10.".
@@ -902,8 +931,8 @@ def _find_calendar_claims(
     if not text:
         return []
     text = _LETTER_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), text)
-    context = recent or bool(_CALENDAR_WORDS_RE.search(text)
-                             or _CALENDAR_WORDS_RE.search(request or ""))
+    context = recent or bool(_CALENDAR_WORDS_RE.search(_without_data_events(text))
+                             or _CALENDAR_WORDS_RE.search(_without_data_events(request or "")))
     patterns: list[re.Pattern[str]] = [_CAL_NAMED_CLAIM_RE, _CAL_NOW_CLAIM_RE, _CAL_I_CLAIM_RE]
     if not strict:
         patterns += [_CAL_BARE_CLAIM_RE, _CAL_LABEL_CLAIM_RE]
@@ -926,6 +955,8 @@ def _find_calendar_claims(
             if _is_question(text, match.end()):
                 continue
             _before, sentence = _sentence_at(text, start)
+            # What names the calendar is judged without the "events" that are data.
+            sentence_cal, line_cal = _without_data_events(sentence), _without_data_events(line)
             send = bool(_CAL_SENT_RE.search(match.group()))
             after = text[match.end():line_end]
             in_list = bool(_LIST_ITEM_RE.match(line))
@@ -933,7 +964,7 @@ def _find_calendar_claims(
             if in_list and re.match(r"\**[ \t]*:", after):
                 continue
             if pattern is _CAL_NOW_CLAIM_RE:
-                if not _CALENDAR_NAMED_RE.search(sentence):
+                if not _CALENDAR_NAMED_RE.search(sentence_cal):
                     continue
             elif pattern is _CAL_NAMED_CLAIM_RE:
                 if strict and not _CALENDAR_NAMED_RE.search(match.group()):
@@ -947,12 +978,15 @@ def _find_calendar_claims(
                 if _CAL_OTHER_TARGET_RE.match(after):
                     continue
                 scope = sentence if pattern is _CAL_I_CLAIM_RE else line
+                scope_cal = sentence_cal if pattern is _CAL_I_CLAIM_RE else line_cal
                 if send and not _INVITE_RE.search(scope):
                     continue
-                if strict and not _CALENDAR_NAMED_RE.search(scope):
+                if strict and not _CALENDAR_NAMED_RE.search(scope_cal):
                     continue
-                if not (_CALENDAR_WORDS_RE.search(scope)
-                        or (context and _WHEN_RE.search(scope))):
+                # A date in a sentence about data events is their timestamp
+                # ("added the scans to the events companion — 3 Mar 16:05Z").
+                if not (_CALENDAR_WORDS_RE.search(scope_cal)
+                        or (context and scope_cal == scope and _WHEN_RE.search(scope))):
                     continue
                 if (pattern is not _CAL_I_CLAIM_RE and in_list
                         and _CAL_SETTLED_VERB_RE.match(match.group("verb"))):
