@@ -1925,3 +1925,40 @@ def test_files_not_handed_over_are_not_claims(reply):
 def test_claimed_files_keeps_paths_and_order():
     reply = "Evo: `saved/showcase/s1/plan.docx` i `tablica.xlsx`, pa opet `tablica.xlsx`."
     assert fg.claimed_files(reply) == ("saved/showcase/s1/plan.docx", "tablica.xlsx")
+
+
+# --- made-up share links -----------------------------------------------------
+# A reply handed over "<deck>/s/<token>" in a turn that made no link; the
+# request was a pasted stylesheet with the word "primjer" in it, which counted
+# as asking for made-up values and switched every ID check off.
+
+_FAKE_LINK_REPLY = (
+    "Napravila sam audit. Rezultat je u dokumentu.\n\n"
+    "**https://deck.example.com/s/8pKmXy2VbTq4nRwEaHcJ7sLdFgZ3uNv**\n\nTri brojke."
+)
+_PASTED_CSS = "Evo cijelog CSS-a, napravi audit.\n/* primjer: .hero */\n" + ".a{color:red}\n" * 50
+
+
+def test_made_up_share_link_is_caught_even_when_the_request_says_example():
+    assert fg.fabricated_ids(_FAKE_LINK_REPLY, [_PASTED_CSS], _PASTED_CSS) == (
+        "8pKmXy2VbTq4nRwEaHcJ7sLdFgZ3uNv",)
+    corrective = fg.id_corrective(("8pKmXy2VbTq4nRwEaHcJ7sLdFgZ3uNv",), _FAKE_LINK_REPLY)
+    assert "exists only once public_link returns it" in corrective
+    # other IDs still follow the request
+    other = "Draft id r1234567890123456 is ready."
+    assert fg.fabricated_ids(other, [_PASTED_CSS], _PASTED_CSS) == ()
+
+
+def test_share_link_a_tool_returned_is_fine():
+    known = [_PASTED_CSS, "Reply to the user with this URL: "
+             "https://deck.example.com/s/8pKmXy2VbTq4nRwEaHcJ7sLdFgZ3uNv"]
+    assert fg.fabricated_ids(_FAKE_LINK_REPLY, known, _PASTED_CSS) == ()
+    # in a code block it is an example
+    fenced = "Links look like this:\n```\nhttps://deck.example.com/s/8pKmXy2VbTq4nRwEaHcJ7sLdFgZ3uNv\n```"
+    assert fg.fabricated_ids(fenced, [], "") == ()
+
+
+def test_share_link_tokens_go_in_the_ledger():
+    token = "Q9XDB3-JAQxRXzPRY4sSyVR_ixfyTE7l"
+    assert token in fg.ledger_ids(f"URL: https://deck.example.com/s/{token}")
+    assert fg.id_corrective((token,), "no link here").endswith("quote only what the tool returns.")
