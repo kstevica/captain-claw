@@ -1273,7 +1273,7 @@ def test_member_chat_bar_and_modal_inside_the_shared_branch():
     assert found["resets"] == ["[sharedRef, sharedLive]"]
 
 
-def test_profile_page_card_last_and_the_about_me_note():
+def test_profile_page_card_after_the_preview_and_the_about_me_note():
     found = _query(_PROFILE_PAGE, _JSX_HELPERS + _STORE_FLAG + r"""
       const cards = named('MyContextPacks');
       const text = sf.getFullText();
@@ -1298,9 +1298,10 @@ def test_profile_page_card_last_and_the_about_me_note():
     assert found["flag"] == "useSharedAgentStore((s) => s.contextPacks)"
     assert found["loaded"] == "useSharedAgentStore((s) => s.loaded)"
     # The card is no longer hidden with sharing off: paused rows, still stoppable.
+    # It sits in the Personal tab (the page has Personal / Deck-wide / Password).
     assert len(found["cards"]) == 1
     card = found["cards"][0]
-    assert card["guard"].startswith("data && caps && (")
+    assert card["guard"].startswith("shownTab === 'personal' && data && caps && (")
     assert card["sharingOff"] == "{sharedLoaded && !contextPacks}"
     assert card["showEmpty"] == "{contextPacks}"
     assert card["onPacks"] == "{setMyPacks}"

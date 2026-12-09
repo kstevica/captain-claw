@@ -946,17 +946,32 @@ def test_bell_acts_on_shared_agent_notices():
       const rootClick = all.find((n) => ts.isJsxAttribute(n) && n.name.getText(sf) === 'onClick'
           && n.getStart(sf) > item.getStart(sf) && n.getEnd() <= item.getEnd());
       const activate = fn('activate');
+      // The item's own hint line, and the hint the dropdown passes it: other
+      // notices (setup, forge, profile, …) bring their own; any other — a
+      // shared agent's — passes '' so the action's hint shows.
+      const inItem = (n) => n.getStart(sf) >= item.getStart(sf) && n.getEnd() <= item.getEnd();
+      // (The innermost expression: the text itself, not the JSX that wraps it.)
+      const hintLine = all.filter((n) => ts.isJsxExpression(n) && n.expression && inItem(n)
+          && /\baction\.hint\b/.test(n.expression.getText(sf)) && !n.expression.getText(sf).includes('<'))
+        .map((n) => n.expression.getText(sf));
+      const passed = all.find((n) => ts.isJsxAttribute(n) && n.name.getText(sf) === 'hint'
+          && n.parent.parent.tagName && n.parent.parent.tagName.getText(sf) === 'NotificationItem');
       return {
         actionFromRef: dropdown.includes('sharedNotificationAction(n.refType, n.refId, sharedAgents, layout)'),
         refreshesList: dropdown.includes('useSharedAgentStore.getState().fetch()'),
         rootClick: rootClick.getText(sf),
         activate: activate.getText(sf),
-        hint: item.getText(sf).includes('{action.hint}'),
+        hintLine,
+        hintShown: item.getText(sf).includes("{(hint || action.kind !== 'none') && ("),
+        passedHint: passed ? passed.initializer.getText(sf) : null,
       };
     """)
     assert found["actionFromRef"]
     assert found["refreshesList"]
-    assert found["hint"]
+    # The item shows the action's hint whenever it brings none of its own.
+    assert found["hintShown"]
+    assert found["hintLine"] == ["hint || (action.kind !== 'none' ? action.hint : '')"]
+    assert found["passedHint"].endswith(": ''}")
     # Clicking the item still marks it read, then acts on it.
     assert "onRead()" in found["rootClick"] and "onActivate(action)" in found["rootClick"]
     assert ".openSharedChat(action.agentRef, action.name, action.ownerName)" in found["activate"]
@@ -1454,13 +1469,43 @@ def test_switch_knob_stays_on_its_track():
 
 
 def test_every_member_switch_uses_the_shared_track():
-    quality = _FD / "src" / "components" / "QualityControls.tsx"
     packs = _FD / "src" / "components" / "agents" / "ContextPacksModal.tsx"
-    for src in (_TOGGLE, quality, packs):
+    for src in (_TOGGLE, packs):
         body = src.read_text(encoding="utf-8")
         assert "<SwitchTrack on={on} />" in body, src.name
         # No hand-rolled knob left behind.
         assert "translate-x-3.5" not in body and "translate-x-0.5" not in body, src.name
+
+
+def test_quality_switches_use_the_console_switch_with_an_anchored_knob():
+    """Basna/Vatra's quality levers moved to the console's own Switch (the kiosk restyle).
+    Its knob must be anchored on both sides — with no inset an absolute child inside a
+    <button> sits at the button's centre, the bug SwitchTrack was made to fix."""
+    quality = _FD / "src" / "components" / "QualityControls.tsx"
+    parts = _FD / "src" / "components" / "console" / "parts.tsx"
+    body = quality.read_text(encoding="utf-8")
+    assert "import { Switch as SwitchControl } from './console/parts'" in body
+    assert "<SwitchControl on={on} label={label} " in body
+    assert "translate-x-3.5" not in body and "translate-x-0.5" not in body
+    found = _query(parts, r"""
+      const fn = all.find((n) => ts.isFunctionDeclaration(n) && n.name && n.name.text === 'Switch');
+      const spans = [];
+      (function walk(n) { if ((ts.isJsxSelfClosingElement(n) || ts.isJsxOpeningElement(n))
+          && n.tagName.getText(sf) === 'span') spans.push(n); ts.forEachChild(n, walk); })(fn);
+      const cls = (n) => { const a = n.attributes.properties.find((p) => p.name && p.name.getText(sf) === 'className');
+        return a ? a.initializer.getText(sf) : null; };
+      const button = (() => { let b = null; (function walk(n) { if (!b && ts.isJsxOpeningElement(n)
+          && n.tagName.getText(sf) === 'button') b = n; ts.forEachChild(n, walk); })(fn); return b; })();
+      return { knobs: spans.map(cls), button: cls(button),
+               role: button.attributes.properties.map((p) => p.getText(sf)) };
+    """)
+    assert len(found["knobs"]) == 1
+    knob = found["knobs"][0]
+    assert "absolute" in knob and "top-0.5" in knob
+    assert "${on ? 'left-[18px]' : 'left-0.5'}" in knob
+    # A 16px knob at 18px stays inside the 36px (w-9) track.
+    assert "h-4 w-4" in knob and "relative h-5 w-9" in found["button"]
+    assert 'role="switch"' in found["role"] and "aria-checked={on}" in found["role"]
 
 
 # ── the store: optimistic switch, rolled back on failure; owner counts ──
