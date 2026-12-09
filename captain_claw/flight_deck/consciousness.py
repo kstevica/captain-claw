@@ -526,9 +526,17 @@ def _agent_url(agent: dict[str, Any], path: str) -> str:
     return base
 
 
+def _private_to_someone_else(s: dict[str, Any]) -> bool:
+    """A member's or a public page visitor's private conversation (the agent
+    marks it ``member``; their sessions and the task sessions under them are
+    named ``spk-…``). Never read for the owner's reflection or Course."""
+    return bool(s.get("member")) or str(s.get("name") or "").startswith("spk-")
+
+
 async def _gather_delta(user_id: str) -> dict[str, Any]:
     """Read-only sense pass. Returns aggregate counts, a fresh cursor, and the
-    most-recently-touched sessions across all of the user's agents."""
+    most-recently-touched sessions across all of the user's agents: the
+    owner's own, never members' or visitors' private ones."""
     agents = _user_agents(user_id)
     cursor_new: dict[str, Any] = {}
     sessions_flat: list[dict[str, Any]] = []
@@ -542,6 +550,7 @@ async def _gather_delta(user_id: str) -> dict[str, Any]:
             continue
         if not isinstance(sessions, list):
             continue
+        sessions = [s for s in sessions if not _private_to_someone_else(s)]
         reachable += 1
         total_msgs = 0
         latest = ""
