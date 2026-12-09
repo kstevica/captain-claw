@@ -23,7 +23,7 @@ class NextStep:
     """A single extracted next-step option."""
 
     label: str        # Short caption (max 30 chars, for Telegram buttons)
-    action: str       # Rephrased instruction for the agent
+    action: str       # Sent as the person's own message when they pick it
     description: str  # One-sentence description (for web/TUI)
 
 
@@ -62,11 +62,12 @@ _EXTRACTION_SYSTEM = (
 _EXTRACTION_USER = """Extract the suggested next steps/options from the assistant's response below.
 Return a JSON array of objects. Each object has:
 - "label": short button caption (max 30 characters, suitable for a small mobile button)
-- "action": the task rephrased as a clear imperative instruction that an AI agent can execute (be specific, include context from the original response)
+- "action": the message the person sends when they pick this option, in their own words: first person, speaking to the assistant ("Draft the visit notes template for my club"), specific, with the context from the response. It appears in the chat as their message.
 - "description": one-sentence description of what this option does
 
 Rules:
 - Only extract EXPLICIT suggestions/options the assistant offered to the user. Do not invent new ones.
+- Never write "the user" or "the assistant" in "action" or "description": the person reads both. Say "I"/"my" for the person and "you"/"your" for the assistant.
 - If there are no suggested next steps or options, return an empty array: []
 - Maximum 6 options.
 - Labels must be concise — they appear as buttons on a small screen.
@@ -126,6 +127,7 @@ async def extract_next_steps(
         if not isinstance(parsed, list):
             return []
 
+        user_is_the_person = not _USERS_TALK_RE.search(response_text[-3000:])
         steps: list[NextStep] = []
         for item in parsed[:6]:
             if not isinstance(item, dict):
@@ -135,13 +137,50 @@ async def extract_next_steps(
             description = str(item.get("description", "")).strip()
             if not label or not action:
                 continue
-            steps.append(NextStep(label=label, action=action, description=description))
+            steps.append(NextStep(
+                label=label,
+                action=in_persons_words(action, label, user_is_the_person=user_is_the_person),
+                description=in_persons_words(description, "", user_is_the_person=user_is_the_person)))
 
         return steps
 
     except Exception as e:
         log.debug("Next steps extraction failed", error=str(e))
         return []
+
+
+# A pick is sent as the person's own message: an action written about them
+# ("Help the user sketch…", "…in the assistant's app") reads as someone else
+# talking. The safe rewrites below fix the common shapes; anything still in the
+# third person falls back to the button's own caption. "The user" is left alone
+# when the reply itself talks about users (an app's users, not the person).
+_ASSISTANT_FIXES = (
+    (re.compile(r"\bthe assistant's\b", re.I), "your"),
+    (re.compile(r"\b(for|to|with|about) the assistant\b", re.I), r"\1 you"),
+)
+_USER_FIXES = (
+    (re.compile(r"\bthe user's\b", re.I), "my"),
+    (re.compile(r"\b(help|tell|show|give|ask|send|remind|walk|let|teach|guide|email|message)"
+                r" the user\b", re.I), r"\1 me"),
+    (re.compile(r"\b(for|to|with|about) the user\b", re.I), r"\1 me"),
+)
+_ASSISTANT_RE = re.compile(r"\bthe assistant\b", re.I)
+_USER_RE = re.compile(r"\bthe user\b", re.I)
+_USERS_TALK_RE = re.compile(r"\busers?\b", re.I)
+
+
+def in_persons_words(text: str, fallback: str, *, user_is_the_person: bool = True) -> str:
+    """``text`` as the person would say it: the common third-person shapes
+    rewritten, else ``fallback`` when some remain."""
+    fixes = _ASSISTANT_FIXES + (_USER_FIXES if user_is_the_person else ())
+    out = text
+    for pattern, repl in fixes:
+        out = pattern.sub(repl, out)
+    if out != text and text[:1].isupper():
+        out = out[:1].upper() + out[1:]
+    if _ASSISTANT_RE.search(out) or (user_is_the_person and _USER_RE.search(out)):
+        return fallback
+    return out
 
 
 def next_steps_to_dicts(steps: list[NextStep]) -> list[dict[str, str]]:
