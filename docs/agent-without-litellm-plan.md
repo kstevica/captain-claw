@@ -1,11 +1,17 @@
 # An agent process without LiteLLM — plan
 
-Draft, 2026-12-09. **Plan only, no code yet.** The owner picks an option (§5) before
-anything is built.
+Rev 2, 2026-12-09. **Plan only, no code yet.**
 
-**Goal:** an agent process stays under about 200 MB after its first turns, on every OS.
-LiteLLM is the largest single piece of an agent's memory. It loads at the first model call
-and never leaves.
+**Goal:** an agent process stays under about 200 MB after its first turns. LiteLLM is the
+largest single piece of an agent's memory. It loads at the first model call and never
+leaves.
+
+**Decision (owner, 2026-12-09):** one LiteLLM per deck, in a service of its own: the
+**model relay**. An agent keeps building its calls exactly as today. A stand-in
+`acompletion()` sends each call to the relay, and the relay runs it through LiteLLM and
+streams the answer back. No agent imports LiteLLM.
+
+Rev 1 compared three other options. They are kept in §8, with why each was not picked.
 
 Other work already cuts the idle process: lazy imports of the desktop-control libraries,
 OpenCV and the office libraries, the hotkey listener in one process only, and a lazily
@@ -15,10 +21,13 @@ loaded or shared embedding model. This plan is only about the model call.
 
 ## 1. Measured
 
-**Mac, 2026-12-09.** Python 3.11, LiteLLM 1.83.14 (the version `uv.lock` pins), main at
-5fc54238. Each figure is the median of 3 fresh interpreters, each with a throwaway HOME.
-A fake local model server answers every call: 150 words streamed, then one tool call,
-then usage. Memory is USS (`psutil`'s `memory_full_info().uss`).
+**Mac, 2026-12-09.** Apple M5 Pro, Python 3.11, LiteLLM 1.83.14 (the version `uv.lock`
+pins), main at 5fc54238. A fake local model server answers every call: 150 words
+streamed, then one tool call, then usage. Memory is USS (`psutil`'s
+`memory_full_info().uss`). Each memory figure is the median of 3 fresh interpreters, each
+with a throwaway HOME.
+
+### 1.1 Memory
 
 **Inside an agent.** The interpreter first imports `captain_claw.web_server`,
 `captain_claw.agent` and `captain_claw.llm`: 134 MB. Then:
@@ -26,21 +35,17 @@ then usage. Memory is USS (`psutil`'s `memory_full_info().uss`).
 | What runs | Added memory | Wall time |
 |---|---|---|
 | `import httpx` (already loaded by the agent) | +0 MB | — |
-| `import openai` (OpenAI's SDK) | +10 MB | 0.1 s |
 | `import litellm` | +140 MB (1,482 more modules) | 0.7 s |
 | Today's provider (`LiteLLMProvider`), OpenAI-compatible server: 3 streamed turns with a tool call, plus `count_tokens` | **+152 MB** | 0.87 s |
 | Today's provider, Anthropic: the same | **+143 MB** | 0.85 s |
-| A plain httpx client: 3 streamed OpenAI-format calls and 3 streamed Anthropic calls, every SSE event parsed | **+2 MB** | 0.04 s |
+| An httpx client streaming 3 OpenAI-format and 3 Anthropic calls, every SSE event parsed (what the stand-in does) | **+2 MB** | 0.04 s |
 
-**Bare interpreter** (16 MB at start), for scale:
+**Bare interpreter** (16 MB at start):
 
 | What runs | Added memory |
 |---|---|
-| `import httpx` | +11 MB |
-| `import openai` | +29 MB |
 | `import litellm` | +168 MB |
-| LiteLLM, 3 streamed OpenAI-format calls | +180 MB |
-| A plain httpx client, 3 OpenAI + 3 Anthropic streamed calls | +16 MB |
+| LiteLLM, 3 streamed OpenAI-format calls | +180 MB (196 MB in all) |
 | One tiktoken table: `cl100k_base` / `o200k_base` | +48 MB / +92 MB |
 
 **Elsewhere:**
@@ -50,14 +55,41 @@ then usage. Memory is USS (`psutil`'s `memory_full_info().uss`).
 - On Linux, the serving plan's P0 (`docs/serving-closed-agents-plan.md` §4, LiteLLM 1.112)
   measured a plain process at 188 MB idle and 482 MB after its first turn. Its first turn
   also took 3.8 s of CPU, most of it loading LiteLLM and the rest of the model path.
-- LiteLLM takes 69 MB on disk, and the `mcp` extra comes with it.
 
-**What this says:**
+### 1.2 CPU per streamed chunk
 
-- **The client itself is cheap; LiteLLM is not.** Talking to both wire formats over httpx
-  costs an agent about 2 MB, because the agent already loads httpx.
-- **Every wake pays again.** Idle agents sleep (`agent_idle.py`), so a woken agent pays
-  LiteLLM's ~0.8 s (more on small ARM boards) before its first reply.
+20 streamed calls in a row, after a warm-up call. Process CPU time divided by the chunks
+received:
+
+| Streaming through | CPU per chunk | Chunks per second, one core |
+|---|---|---|
+| A plain relay: httpx, SSE lines read, nothing parsed | 7 µs | ~145,000 |
+| LiteLLM, OpenAI format | 185 µs | ~5,400 |
+| LiteLLM, OpenAI format, each chunk also turned into JSON for a client (`model_dump` + `json.dumps`) | 200 µs | ~5,000 |
+| LiteLLM, Anthropic | 229 µs | ~4,400 |
+
+**Many at once, in one process.** The fake server sends every chunk immediately, so this
+is a burst, the worst case. A ticker measured how late the event loop got to it:
+
+| Streams at once | Chunks | CPU | Event-loop delay, typical / worst |
+|---|---|---|---|
+| 100 | 15,300 | 3.0 s | 75 ms / 2.7 s |
+| 200 | 30,600 | 6.2 s | 1.4 s / 3.0 s |
+
+### 1.3 What this says
+
+- **The client in the agent is cheap; LiteLLM is not.** The agent already loads httpx, so
+  the stand-in costs about 2 MB.
+- **Every wake pays again today.** Idle agents sleep (`agent_idle.py`), so a woken agent
+  pays LiteLLM's ~0.8 s (more on small ARM boards) before its first reply. With the relay,
+  LiteLLM is already loaded.
+- **The relay's limit is CPU, not the extra hop.** LiteLLM spends about 200 µs per streamed
+  chunk. This is not new work: every agent already spends it in its own process. The relay
+  only puts it in one place. Async doesn't help, because it is CPU on one thread: a
+  saturated worker slows every stream on it.
+- **Rough capacity:** 100 agents streaming at the same moment, at about 50 tokens a second
+  each, make about 5,000 chunks a second: one core of LiteLLM on this Mac. Small ARM boards
+  are several times slower per chunk (an estimate, not measured).
 - **Token counting must not load a tiktoken table.** One table alone is 48–92 MB.
 
 ---
@@ -66,309 +98,373 @@ then usage. Memory is USS (`psutil`'s `memory_full_info().uss`).
 
 ### 2.1 Every turn: the chat path
 
-| Where | What | Notes |
+| Where | What | With the relay |
 |---|---|---|
-| `llm/__init__.py` `_acompletion_tolerant` | `acompletion` | The one door for every `LiteLLMProvider` call: heal-and-retry on 400s |
-| `LiteLLMProvider.complete` | `acompletion`, or sync `completion` in a thread for Gemini | Non-streamed calls: side calls, judges, planners |
-| `LiteLLMProvider.complete_streaming` | `acompletion(stream=True)` | Text-only streams |
-| `LiteLLMProvider.complete_with_callback` | `acompletion(stream=True, stream_options.include_usage)` | The agent's main turn: text, tool calls, reasoning and usage |
-| `LiteLLMProvider.count_tokens` | `token_counter` | Called by `agent_session_mixin._count_tokens` on every message |
-| `_teach_litellm_reasoning` | `litellm.register_model` | Gets new Claude models past LiteLLM's own parameter check |
-| `_allow_reasoning_effort` | `allowed_openai_params` | Gets `reasoning_effort` past the same check |
-| `llm/anthropic_tool_search.py` `install()` | Wraps `AnthropicConfig.extract_response_content` and `ModelResponseIterator.chunk_parser` | Keeps the tool-search result blocks that LiteLLM drops. Depends on LiteLLM's private classes. |
-| `web/chat_handler.py` `_generate_task_name` | `acompletion` | A 25-token naming call on chat turns |
-| `llm/vision.py` `known_vision_model` | `litellm.supports_vision` | Fallback for a model name the regexes don't know. It runs at agent start (`agent_model_mixin`), so an unknown local model loads LiteLLM before any call. |
-| `serving.py` `quiet_litellm` | LiteLLM's logging switches | Keeps a served user's messages out of LiteLLM's log lines |
-| `exceptions.py` `retry_after` | `litellm_response_headers` on an error | Reads `retry-after` |
+| `llm/__init__.py` `_acompletion_tolerant` | `acompletion` | Calls the stand-in. The heal-and-retry logic stays in the agent. |
+| `LiteLLMProvider.complete` / `complete_streaming` / `complete_with_callback` | `acompletion`; for Gemini, sync `completion` in a thread | The stand-in. Gemini's thread moves into the relay (§3.6). |
+| `LiteLLMProvider.count_tokens` | `token_counter`, on every message (`agent_session_mixin._count_tokens`) | `len(text) // 4`, as the Ollama, ChatGPT and LiteRT providers already do |
+| `_teach_litellm_reasoning` | `litellm.register_model` | Runs in the relay (§3.6) |
+| `_allow_reasoning_effort` | `allowed_openai_params` | Unchanged: a call argument, passed through |
+| `llm/anthropic_tool_search.py` `install()` | Wraps LiteLLM's private Anthropic parsers to keep tool-search result blocks | The hook runs in the relay. The kept blocks come back with the answer (§3.6). |
+| `web/chat_handler.py` `_generate_task_name` | `acompletion`, a 25-token naming call on chat turns | The stand-in |
+| `llm/vision.py` `known_vision_model` | `litellm.supports_vision`, at agent start, for model names the regexes don't know | The catalog's `vision` flags (`tier_presets.json`, `model_prices.json`) |
+| `serving.py` `quiet_litellm` | LiteLLM's logging switches | Always on in the relay |
+| `exceptions.py` `retry_after` | `litellm_response_headers` on an error | The stand-in's error carries `response.headers` |
 
 ### 2.2 Sometimes, in an agent process
 
 | Where | What |
 |---|---|
-| `tools/image_ocr.py`, `tools/browser_vision.py`, `web/rest_visualization_style.py` | Sync `completion` with an image, on the agent's model |
+| `tools/image_ocr.py`, `tools/browser_vision.py`, `web/rest_visualization_style.py` | Sync `completion` with an image |
 | `tools/stt.py` | Sync `completion` with audio, Gemini only |
 | `tools/image_gen.py`, `games/llm_image_provider.py` | `image_generation` |
 | `semantic_memory.py` `_LiteLLMEmbeddingProvider` | `embedding`, only when memory embeddings are set to `litellm` (the default, `auto`, uses model2vec) |
 
 ### 2.3 Outside agent processes
 
-- `flight_deck/app_manifest_authoring.py`: a fallback `litellm.completion`.
-- `bench/run_once.py`: `litellm.cost_per_token`.
-- `serving_fork.py`: the forking parent imports LiteLLM and reserves itself for forking.
-- About 26 Flight Deck files build providers with `create_provider`. So Flight Deck loads
-  LiteLLM too, and gets the same saving.
+- About 26 Flight Deck files build providers with `create_provider`, so Flight Deck loads
+  LiteLLM too.
+- `flight_deck/app_manifest_authoring.py` has a fallback `litellm.completion`.
+- `bench/run_once.py` uses `litellm.cost_per_token`.
+- `serving_fork.py`: the forking parent imports LiteLLM.
 
-### 2.4 Not LiteLLM today
+### 2.4 Not LiteLLM, and untouched
 
 These providers already talk to their servers directly:
 
-- `OllamaProvider` (native `/api/chat`)
-- `ChatGPTResponsesProvider` (Codex Responses API)
-- `ClaudeCLIProvider` and `AntigravityCLIProvider` (CLIs)
-- `LiteRTProvider` (in-process)
-- `BrowserProvider` (deck broker)
+- `OllamaProvider`
+- `ChatGPTResponsesProvider`
+- `ClaudeCLIProvider` and `AntigravityCLIProvider`
+- `LiteRTProvider`
+- `BrowserProvider`
 
-Prices are Captain's own (`flight_deck/pricing.py`, `instructions/model_prices.json`), not
-LiteLLM's. Errors are sorted by status code and provider text
-(`_heal_request_kwargs`, `exceptions.is_busy`), never by LiteLLM's exception types.
+Prices are Captain's own (`flight_deck/pricing.py`, `instructions/model_prices.json`).
+Errors are sorted by status code and provider text (`_heal_request_kwargs`,
+`exceptions.is_busy`), never by LiteLLM's exception types.
 
-### 2.5 Providers and features that go through LiteLLM
+**Providers through LiteLLM:** `openai` (with DeepSeek and every local OpenAI-compatible
+server: llama.cpp, vLLM, SGLang, MLX, LM Studio), `anthropic`, `gemini`, `xai`,
+`openrouter`. All of them go through the relay, unchanged. The relay runs the same LiteLLM
+call with the same arguments, so:
 
-`create_provider` sends `openai`, `anthropic`, `gemini`, `xai` and `openrouter` to
-`LiteLLMProvider`. DeepSeek and every local server (llama.cpp, vLLM, SGLang, MLX,
-LM Studio) run as `openai` with a `base_url`.
+- tool calls, streaming, prompt caching, thinking and usage behave as today;
+- so do Gemini's thought signatures, which LiteLLM carries in the tool-call id.
 
-| Wire format | Providers | Features in use |
+---
+
+## 3. Shape
+
+```
+agent process                               model relay (own process, N workers)
+─────────────                               ─────────────────────────────────────
+builds kwargs as today (heals, reasoning,   POST /v1/acompletion
+cache marks)                                  → check the caller and the target
+llm/relay_client.acompletion(**kwargs) ──►    → litellm.acompletion(**kwargs)
+collector reads dicts  ◄── SSE chunks ───     ← chunk.model_dump() per SSE line
+                                                  … then `event: done` with extras
+                                            Flight Deck starts it, watches it,
+                                            sends it a snapshot over a local socket
+```
+
+### 3.1 The relay
+
+- **What it is:** `python -m captain_claw.model_relay`, a small ASGI app on uvicorn. Both
+  are already dependencies.
+- **How it runs:** in its own process, never inside the Flight Deck server. That server
+  already relays every chat socket token by token, so a busy relay there would stall the
+  UI, chat and scheduler. It would also make every deck restart cut every model call in
+  flight.
+- **Who runs it:** Flight Deck starts it, restarts it when it exits and shows its health.
+  The PTY daemon (`captain_claw/terminal/daemon.py`) and the serving forker
+  (`flight_deck/serving_forker.py`) are the precedents.
+- **What it imports:** LiteLLM and nothing of the agent beyond `captain_claw.llm`'s helpers
+  it needs (§3.6).
+- **Its environment:** it starts with no provider keys, and LiteLLM's price list comes from
+  its package (`LITELLM_LOCAL_MODEL_COST_MAP=True`). A call without a key never picks up a
+  key from the relay's environment.
+- **It never logs request or response bodies.** Only metadata: agent, model, status,
+  tokens, time to first token, duration.
+
+### 3.2 Workers
+
+- **One worker is one process with one event loop**, at about 200–230 MB. LiteLLM with
+  calls made is 196 MB in a bare interpreter; the web server on top is not yet measured.
+- **Each worker has its own port.** Flight Deck assigns each agent a worker when it
+  spawns the agent, round-robin, and keeps the assignment. This works the same on macOS,
+  Linux and Windows. Shared-port load balancing (`SO_REUSEPORT`) only balances on Linux.
+- **Default worker count:** 1, and 2 from about 50 agents. The console lets an admin set
+  it. R3's load test replaces this guess with measured numbers per machine type.
+- **On a busy worker,** the console shows event-loop delay, streams in flight and chunks
+  per second per worker. Flight Deck warns when a worker's delay stays over 250 ms.
+
+### 3.3 The protocol
+
+`POST /v1/acompletion`, JSON. Its body has two parts:
+
+- **The OpenAI Chat Completions request** at the top level: `model`, `messages`, `tools`,
+  `tool_choice`, `stream`, `stream_options`, `max_tokens` or `max_completion_tokens`,
+  `temperature`, `reasoning_effort`, `response_format`, plus the provider fields LiteLLM
+  takes beside them (`thinking`, `output_config`, `thinkingConfig`, `modalities`).
+- **A `route` object:** `model` with LiteLLM's provider prefix, `api_base`, `api_key`,
+  `extra_body`, `extra_headers`, `timeout`, `allowed_openai_params`.
+
+The relay calls `litellm.acompletion(**body, **route)`. Keeping the route apart from the
+OpenAI request lets a later gateway read the same body (§7, R5).
+
+**Not streamed:** the answer is the response's `model_dump()` as JSON.
+
+**Streamed:** SSE, one line per chunk:
+
+1. `data:` with the chunk's `model_dump(exclude_none=True)`, the usage chunk included;
+2. then `event: done`, with what the agent needs from the relay's side: the tool-search
+   blocks kept for this answer.
+
+The agent's collector already reads both shapes through `_obj_get`, so dicts work
+unchanged. `chat_handler._generate_task_name` reads `resp.choices[0].message.content` by
+attribute; it moves to `_obj_get`.
+
+**Errors:**
+
+- **Before the first chunk:** the HTTP status is the provider's (400, 401, 429, 529, …).
+  The body holds:
+  - `message`: LiteLLM's full error text, which includes the provider's own words;
+  - `type`: LiteLLM's exception class name;
+  - `headers`: `retry-after` and the provider's rate-limit headers.
+- **Mid-stream:** an `event: error` with the same fields. The stand-in raises at that
+  point of the iteration, as LiteLLM raises today, so the collector keeps the partial
+  answer.
+
+The stand-in raises `RelayCallError` with `.status_code`, `.response.headers` and
+`str(err)` = `message`. So `_heal_request_kwargs`, `is_busy`, `retry_after` and
+`_context_overflow` work unchanged.
+
+**Cancelling:** when the agent stops a turn, the stand-in closes the connection. The
+relay then closes the upstream stream, so nobody pays for tokens no one reads.
+
+**Limits:**
+
+- **Request size:** a cap of 64 MB (prompts run 0.2–0.6 MB; images add more).
+- **No relay-wide timeout:** the call's own `timeout` applies, so long planning calls
+  aren't cut.
+- **Backpressure:** an agent that reads slowly makes the relay buffer, up to a cap per
+  stream. Past it, the relay ends the stream with an error.
+
+### 3.4 The stand-in in the agent
+
+`captain_claw/llm/relay_client.py`:
+
+- **`acompletion(**kwargs)`:** the same signature `_acompletion_tolerant` calls today.
+- **Connection:** one shared `httpx.AsyncClient` per process, with keep-alive and the TLS
+  context from `http_tls`. Read timeout = the call's `timeout` plus a margin.
+- **A worker that doesn't answer** (connection refused, e.g. while it restarts): retry for
+  up to 30 s with backoff, then raise. The agent's normal model-error handling takes over.
+  There is **no** fallback to a local LiteLLM on a relay deck. One relay outage would
+  otherwise make every agent load LiteLLM at once: ~150 MB each, 15 GB for 100 agents.
+- **No relay configured** (`CAPTAIN_LLM_RELAY_URL` unset): import LiteLLM locally,
+  exactly as today. This covers:
+  - the standalone CLI;
+  - the benchmark runner (`captain-claw-once`);
+  - agents on other machines (agent links, remote boards);
+  - any deck with the relay switched off.
+
+`llm/__init__.py` gets one function, `_completion_entry()`, that returns the stand-in or
+LiteLLM's `acompletion`. Every caller in §2.1 uses it.
+
+### 3.5 Who may call, and what
+
+These are requirements for R2 (§7):
+
+- **Only this deck's agents may call.** Each call carries the agent's `X-Agent-Secret` and
+  `X-Agent-Auth` headers (`fd_client.flight_deck_headers()`). The relay checks them against
+  a snapshot Flight Deck sends it: agent token → slug and owner. This is the same rule as
+  `flight_deck/agent_identity.py`. A browser request is refused.
+- **An agent's call goes only where its own config may send it.** That means its model,
+  its model-switch options, and its tier set's endpoints, from the same snapshot.
+  `api_base` values outside that list are refused.
+- **The snapshot travels only over a local socket Flight Deck alone can open** (a Unix
+  socket with file permissions; a named pipe on Windows). It lives only in memory, so a
+  restarted relay waits for Flight Deck to send it again.
+- **Keys stay where they are for now.** An agent sends its own key, as it sends it to the
+  provider today. Moving keys out of agents into the relay is R5, with the inference
+  pools.
+- **Serving decks:** a served user's sandbox (`serving_deck.sandbox_flags`, `--connect`)
+  gets its relay worker's port instead of the model server's port.
+
+### 3.6 What moves into the relay
+
+- **Registering new Claude models.** The relay runs `_teach_litellm_reasoning` for
+  Anthropic calls that carry `thinking` or `output_config`. The agent stops calling it.
+- **Anthropic tool search.**
+  - The relay installs `anthropic_tool_search.install()`.
+  - The blocks kept for an answer go back in `event: done`, or in the JSON for a call that
+    isn't streamed.
+  - The stand-in hands them to `anthropic_tool_search._keep`, so `split_tool_calls` finds
+    them in the agent as today.
+- **Gemini's sync call in a thread.** It runs in the relay, on a bounded thread pool of
+  its own. R2 first checks whether 1.83's `acompletion` now gives whole answers for
+  Gemini; if it does, the workaround goes.
+- **Quiet logging.** `quiet_litellm` and its switches are always on in the relay.
+
+### 3.7 Restarts
+
+- **A Flight Deck restart doesn't touch the relay.** It keeps serving with its last
+  snapshot. Agents spawned after the restart get their snapshot entry when Flight Deck is
+  back.
+- **A relay update** (new code or a new LiteLLM), per worker:
+  1. the old worker stops listening;
+  2. the new one binds the same port (`SO_REUSEADDR`);
+  3. the old one finishes its streams in flight, up to 10 minutes, then exits.
+  The gap is milliseconds, and the stand-in's connect retry covers it.
+- **A worker that crashes** is restarted by Flight Deck. Its streams in flight end with an
+  error, and the agent's own retry takes over.
+
+### 3.8 Flight Deck's own calls
+
+Flight Deck builds providers in about 26 places (Basna, Code, Dubina, beings, council,
+anonymize, …). They go through the relay too (R4), so the Flight Deck process drops
+LiteLLM as well: about 150 MB once.
+
+### 3.9 Desktop app
+
+The desktop app runs Flight Deck and its agents on one machine, so it gets the relay with
+1 worker.
+
+- **With one agent,** the total is about 50 MB more than today: relay ~200 MB plus the
+  agent's +2 MB, against the agent's +150 MB today. Each process is still under the goal.
+- **From two agents on,** the total is lower.
+
+---
+
+## 4. Expected result
+
+| | Today | With the relay |
 |---|---|---|
-| **OpenAI Chat Completions** | OpenAI, OpenAI-compatible local servers, DeepSeek, OpenRouter, xAI | SSE streaming; streamed tool-call deltas by index; `reasoning_content` / `reasoning` deltas; usage on a final chunk with no choices; `tool_choice`; `max_tokens` or `max_completion_tokens`; `reasoning_effort`; `extra_body` fields (`thinking`, `chat_template_kwargs`, `reasoning`); images as data URIs; `extra_headers`; `response_format` |
-| **Anthropic Messages** | Anthropic | System split at the cache marker with `cache_control`; history cache breakpoints (at most 4); tool use and tool results; images; `thinking` and `output_config.effort`; native tool search (`server_tool_use` and its result blocks); cache read and write usage |
-| **Gemini** | Gemini (Google AI Studio key) | Today through LiteLLM's translation to `generateContent`, sync in a thread; `thinkingConfig`; `modalities: ["text"]`; thought signatures that LiteLLM hides in tool-call ids (`<id>__thought__<signature>`) |
-
-Captain already builds every request in OpenAI's message shape
-(`_convert_messages_for_openai_style`). It reads every response through `_obj_get`, so a
-plain dict works as well as LiteLLM's objects. The work is in the two translations LiteLLM
-does in between: OpenAI shape → Anthropic Messages, and OpenAI shape → Gemini.
+| An agent's first model call | +143–152 MB, ~0.85 s CPU | +2 MB, ~0.04 s |
+| An agent woken from sleep, first reply | pays LiteLLM's load again | no load |
+| 100 agents on one deck, after their first turns | ~15 GB of LiteLLM (100 × ~150 MB) | 1–2 workers, ~200–460 MB |
+| Flight Deck process | +~150 MB of LiteLLM | none, after R4 |
+| CPU per streamed chunk | ~200 µs, in each agent | ~200 µs in the relay + ~7 µs in the agent |
+| Tool calls, streaming, usage, caching | LiteLLM | the same LiteLLM, same arguments |
 
 ---
 
-## 3. The options
-
-### (a) A thin native client for the chat path
-
-A new module, `captain_claw/llm/wire.py`, with one function:
-`acompletion(**kwargs)`.
-
-- **It takes the same kwargs Captain builds today:** LiteLLM's call shape (`model` with a
-  provider prefix, `api_base`, `api_key`, `extra_body`, `extra_headers`, `timeout`,
-  `stream`, `stream_options`).
-- **It returns what the code already reads:** an OpenAI-shaped dict, or an async iterator
-  of chunk dicts.
-- **What stays as it is:** the heal-and-retry logic, the reasoning plans, cache marking and
-  the stream collector. Only the transport changes.
-
-Two wire formats over the agent's existing httpx:
-
-1. **OpenAI Chat Completions.** It strips the prefix, merges `extra_body` into the body,
-   drops LiteLLM-only keys, posts to `{base}/chat/completions` and relays SSE `data:`
-   lines.
-2. **Anthropic Messages.** It translates the request and turns the event stream back into
-   OpenAI-shaped chunks. Usage is folded exactly as LiteLLM 1.83 does it: `prompt_tokens`
-   includes cache reads and writes, which `input_tokens_total` expects.
-
-Gemini goes to its OpenAI-compatible endpoint, with thought signatures carried in the
-tool-call id as LiteLLM does it now (phase A4). Until then a Gemini agent falls back to
-LiteLLM.
-
-LiteLLM stays installed and is imported lazily, only for what's left: image generation, the
-`litellm` embedding mode, uncovered providers, and the fallback switch.
-
-| | |
-|---|---|
-| **Saves** | About 150 MB per agent from its first call (measured: +2 MB instead of +143–152 MB). On every OS, the desktop app included. About 0.8 s of CPU on each start and wake. Flight Deck saves the same once. |
-| **Risk** | **Medium.** Tool calls, streaming and usage can break per provider, in ways LiteLLM now hides (§6). Differential tests against LiteLLM and a per-deck switch back limit it. |
-| **Effort** | **Medium.** About 1,000–1,500 lines with tests, in 5 PRs (§4). The 19 test files that mention LiteLLM, most of them patching `litellm.acompletion`, move to the new function: a mechanical change. |
-
-### (b) One model gateway per deck; agents speak only the OpenAI format
-
-The planned inference-pools gateway (a Go process that Flight Deck starts, with an
-OpenAI-compatible door) would translate to Anthropic and Gemini. Agents would talk to it
-alone.
-
-- **It saves nothing on its own.** An agent that calls the gateway through LiteLLM (`openai/`
-  prefix) still loads all of LiteLLM: +168 MB bare. The saving needs a native OpenAI client
-  in the agent, which is half of (a).
-- **The gateway's own design already rejects this.** Behind an OpenAI door, a Claude model
-  loses prompt-cache markers, signed thinking and native tool search. The pools draft
-  recommends an Anthropic pass-through door instead, which needs the agent's Anthropic
-  wire: the other half of (a).
-- **The desktop app gets no gateway** in that draft, so its agents still need a direct
-  client.
-- **It adds a service on every model call's critical path.** Its pool and routing
-  questions are still open.
-
-| | |
-|---|---|
-| **Saves** | The same as (a), but only once the gateway exists, and never on the desktop app |
-| **Risk** | **High.** A new process on the critical path, translation losses for Anthropic and Gemini |
-| **Effort** | **Large.** The gateway, plus most of (a) anyway |
-
-### (c) The P9 forked start for every agent on Linux decks
-
-Today the forked start serves only served users (`serving_fork.py`). Here the deck would
-start every agent from the preloaded parent: imports done, `gc.freeze()`, fork.
-
-- **What a child shares:** LiteLLM's pages and most of everything else. P0 measured
-  482 → 125 MB per user after one turn, and 3.8 → 0.2 s of CPU on the first turn.
-- **macOS and Windows:** nothing changes. Fork after the system libraries load crashes on
-  macOS, and Windows has no fork. The desktop app and Mac decks keep the full cost.
-
-What it needs beyond P9:
-
-- **A spawn path for regular agents** through the forker: their env, home, port and
-  sandbox flags.
-- **An audit of import-time paths** for modules outside `ENTRY_MODULES`. Personal agents
-  load browser, mail, WhatsApp and desktop tools that serving never loads.
-- **A rule for agents that can't fork:** their own Python, Docker or cabins.
-- **A parent restart on every code update.** Until then, children run the old code.
-- **The parent's fixed cost:** about 430 MB once. It pays off from the second agent.
-
-| | |
-|---|---|
-| **Saves** | Most of each agent's memory on Linux (≈ ¾ per agent in P0), nothing on macOS or Windows |
-| **Risk** | **Medium.** Fork safety (threads, native libraries) for every agent on a deck; one parent that all agent starts depend on |
-| **Effort** | **Medium.** P9 exists; the spawn path and the module audit are new |
-
-### Side by side
-
-| | (a) native client | (b) gateway | (c) fork every Linux agent |
-|---|---|---|---|
-| LiteLLM's ~150 MB per agent, macOS | **gone** | stays until the agent has a native client | stays |
-| The same, Linux | **gone** | as above | shared with the parent |
-| Rest of the process, Linux | unchanged | unchanged | **mostly shared** |
-| Desktop app | **yes** | no | no |
-| First call after a start or wake | **−0.8 s** | same as (a), once built | **−3.6 s** (P0) |
-| Risk | medium | high | medium |
-| Effort | medium | large | medium |
-| Depends on | nothing | the gateway and (a) | P9 |
-
----
-
-## 4. Recommendation: (a) now, (c) later on Linux decks with many agents, (b) when pools come
-
-- **(a) is the only option that meets the goal on every OS.** It is also the base for the
-  other two.
-  - Its two wire formats are exactly the gateway's two doors (OpenAI door, Anthropic
-    pass-through), so (b) later needs no agent changes beyond a `base_url`.
-  - A forked parent without LiteLLM is about 150 MB smaller, and so is a child's first turn.
-- **(c) is worth doing afterwards** where many agents share one Linux box (a small ARM
-  board, a VPS). It saves the rest of the process too.
-- **(b) belongs to the inference-pools work.** Built for memory alone, it would cost the
-  most and save the least.
-
-### Phases for (a)
-
-Each phase is one PR, behind a switch:
-
-- `CAPTAIN_LLM_CLIENT=native|litellm` in the agent's environment
-- a per-deck setting that Flight Deck passes to its agents
-
-Default `litellm` until A2 has run on a test deck; then `native`.
-
-**A1. The seam and the OpenAI wire.**
-
-1. Add `llm/wire.py` `acompletion()`. Point `_acompletion_tolerant`, `LiteLLMProvider`'s
-   imports and `_generate_task_name` at it. Prefixes `openai/`, `openrouter/` and `xai/`
-   go native. Everything else still calls LiteLLM.
-2. Add one shared `httpx.AsyncClient` per process:
-   - keep-alive;
-   - the TLS context from `http_tls`;
-   - proxy settings from the environment;
-   - connect timeout 10 s, read timeout = the call's `timeout`.
-3. Raise errors that carry `status_code`, `response.headers` and the provider's error
-   text, so the heal matchers, `is_busy` and `retry_after` work unchanged.
-4. Make `count_tokens` use `len(text) // 4`, as the Ollama, ChatGPT and LiteRT providers
-   already do. No tiktoken table. Check the compaction tests.
-5. In `vision.known_vision_model`, drop the `litellm.supports_vision` fallback. Use the
-   catalog's `vision` flags (`tier_presets.json`, `model_prices.json`) and the regexes.
-6. Add a test: after a turn on a covered provider, `"litellm" not in sys.modules`.
-
-**A2. The Anthropic wire.**
-
-1. Translate the request:
-   - system blocks with `cache_control`;
-   - tool calls → `tool_use`, consecutive tool results → one user turn of `tool_result`
-     blocks;
-   - images → base64 sources;
-   - stored `server_blocks` passed through;
-   - `thinking` / `output_config` passed through;
-   - `tool_choice` mapped (`required` → `any`, a named function → `tool`).
-2. Translate the stream back into OpenAI-shaped chunks:
-   - text, `input_json_delta`, `thinking_delta` → `reasoning_content`;
-   - `message_delta` stop reasons → `stop` / `tool_calls` / `length`;
-   - usage with cache tokens;
-   - `event: error` → an error with the provider's text.
-3. Read the native tool-search blocks straight from the stream. This removes
-   `anthropic_tool_search.install()` and its patch of LiteLLM's private classes.
-
-**A3. Side calls in the agent process.**
-
-- `image_ocr`, `browser_vision` and `rest_visualization_style` call `wire.acompletion`
-  (non-streamed, with images).
-- STT's Gemini audio call follows in A4.
-- `image_gen`, the game image provider and the `litellm` embedding mode stay on LiteLLM,
-  imported only when used.
-
-**A4. Gemini.**
-
-1. Use Google's OpenAI-compatible endpoint, and reasoning's existing `gemini-compat`
-   transport for thinking levels.
-2. Carry the thought signature on tool calls in the call id, the way LiteLLM does now, so
-   stored sessions keep working across the switch.
-3. Replace the sync-completion-in-a-thread workaround with the normal streamed path.
-
-**A5. LiteLLM becomes optional.**
-
-- `litellm[mcp]` moves to an extra (`captain-claw[litellm]`) for image generation and the
-  `litellm` embedding mode.
-- `serving_fork.ENTRY_MODULES` drops `litellm`, `openai` and `tiktoken`.
-- Code that only works around LiteLLM goes: `_teach_litellm_reasoning`,
-  `_allow_reasoning_effort`, `quiet_litellm`, `LITELLM_LOCAL_MODEL_COST_MAP`.
-- The desktop wheel shrinks by LiteLLM's ~69 MB and its dependencies.
-
----
-
-## 5. Decision for the owner
-
-Which option should be built?
-
-1. **(a) native client, phases A1–A5** (recommended)
-2. **(c) forked start for every agent on Linux decks** (Linux only)
-3. **(b) gateway first** (waits for the inference-pools decisions)
-4. **(a), then (c)** right after A2
-
-Smaller questions, with defaults if unanswered:
-
-- **Token counting:** `len // 4` (default, as other providers), or keep an exact count
-  for Anthropic and OpenAI at ~48–92 MB?
-- **Gemini in A1–A3:** stays on LiteLLM until A4 (default), or goes native in A1 through
-  the compatible endpoint?
-- **The switch's default** after A2 on a test deck: `native` (default) or opt-in per deck?
-
----
-
-## 6. Risks and how each is checked
-
-LiteLLM does several things today that nobody wrote down. Each one becomes a fixture.
+## 5. Risks and how each is checked
 
 | Risk | Check |
 |---|---|
-| **Tool calls assembled differently.** Some servers send the id only on the first chunk, whole arguments in one chunk, or no `index`. | Recorded SSE fixtures from llama.cpp, vLLM, OpenRouter (with its SSE comment lines), DeepSeek (`reasoning_content`), Anthropic (thinking, tool use, tool search, mid-stream error) |
-| **Request shape drifts.** LiteLLM merges consecutive same-role messages for Anthropic, drops empty text blocks (Anthropic refuses them), may clean up tool-call ids from another provider after a model switch, and adds `anthropic-beta` headers for some features. | **Differential tests:** a fake server records the HTTP request from LiteLLM 1.83 and from the native client for the same kwargs. The JSON bodies and headers must match (except LiteLLM-only keys), and so must the parsed `LLMResponse`. Cases: plain text, tool loop, images, cache marks, each reasoning plan, forced `tool_choice`, `max_completion_tokens`, `extra_body`, server blocks. |
-| **Usage shifts**, so run cost and plan limits shift. Anthropic folds cache tokens into `prompt_tokens`; OpenAI's cached tokens arrive in `prompt_tokens_details`. | Usage cases in the differential tests; `test_stream_usage.py` against the native stream |
-| **Error text changes**, so a heal stops firing. The matchers read the provider's text; LiteLLM wraps it but keeps it. | Each heal test (`test_tool_choice_selfheal`, `test_output_budget_selfheal`, `test_reasoning_effort_none`, …) runs on both clients |
-| **Hidden retries.** OpenAI's SDK under LiteLLM may retry 429s and 5xx on its own. | Find out what LiteLLM 1.83 does for `openai/` today and keep the same count, or leave retries to Captain's own `is_busy` / `retry_after` handling and say so |
-| **Token counts move**, so compaction starts at a slightly different point. | Compaction tests; one long session replayed on both clients |
-| **Gemini thought signatures** missing on a tool loop: 400s. | A4 fixtures with signatures; a session started on LiteLLM continued on the native client |
-| **Keys go where they shouldn't.** | The native client keeps `_resolve_api_key` and the env-key guard (`set_env_key_guard`, `WITHHELD_KEY`) unchanged: a key from the environment goes only to its own provider. A test per provider. |
-| **Logs carry a served user's messages.** | The native client never logs request or response bodies. `test_serving_logs.py` runs on it. |
+| **A worker saturates** and every stream on it slows. | Per-worker delay and chunks per second in the console, a warning past 250 ms. R3 load test at real token rates (fake servers sending 30–80 tokens a second) with 100, 300 and 500 agents, on this Mac and on a small ARM board. Worker defaults set from it. |
+| **The relay is down** and every agent's call fails. | Flight Deck restarts it. The stand-in retries for 30 s. The agent's normal model-error handling covers the rest. A test: kill a worker mid-turn, check that the turn continues after the restart. |
+| **Something is lost in the round trip.** LiteLLM objects become JSON and then dicts: reasoning fields, `thinking_blocks`, provider-specific fields, ids carrying Gemini signatures, usage with cache tokens. | **Differential tests:** the same fake-server fixtures through direct LiteLLM and through the relay must give the same parsed `LLMResponse`: content, tool calls, reasoning, finish reason, usage, server blocks. Cases: text, tool loop, images, cache marks, each reasoning plan, forced `tool_choice`, `max_completion_tokens`, `extra_body`, tool search, a mid-stream error. |
+| **A heal stops firing** because error text or status changed on the way. | Every heal test (`test_tool_choice_selfheal`, `test_output_budget_selfheal`, `test_reasoning_effort_none`, `test_llm_reasoning_fallback`, …) also runs with an in-process relay in front of the patched LiteLLM. |
+| **Token counts move**, so compaction starts at a slightly different point. | Compaction tests; one long session replayed with both counts |
+| **Stopping a turn** keeps the upstream call running. | A test: close the stand-in mid-stream; the fake server sees the connection closed |
+| **A caller or target that shouldn't be served.** | Tests for each rule in §3.5: no headers, another deck's token, a browser request, an `api_base` outside the snapshot |
+| **Logs carry a served user's messages.** | `test_serving_logs.py` runs against the relay; the relay logs no bodies |
+| **Memory isn't what §4 promises.** | The §1 probe as a test: with a relay configured, after a turn, `"litellm" not in sys.modules`, and USS grows under 5 MB |
 
 **Live check before the default flips:** on a test deck with the owner's keys, one
 tool-loop turn per provider: Anthropic (cache, thinking, tool search), OpenAI, DeepSeek,
-OpenRouter, xAI, a local llama.cpp model. Then the memory probe from §1: a woken agent's
-first turn adds under 5 MB.
+OpenRouter, xAI, Gemini, a local llama.cpp model.
 
 ---
 
-## 7. How the numbers in §1 were measured
+## 6. Questions for the owner (defaults if unanswered)
+
+1. **Token counting:** `len // 4` (default, as the other providers do), or ask the relay
+   for an exact count? That costs a round trip per message and 48–92 MB in each worker.
+2. **Desktop app with one agent:** relay always on (default: one way to run, ~50 MB more
+   in total), or only from the second agent?
+3. **Switch default:** on for every deck after R2 has run on a test deck for a week
+   (default), or opt-in per deck?
+4. **Keys out of agents (R5):** with the inference pools (default), or sooner as their own
+   step?
+
+---
+
+## 7. Phases
+
+Each phase is one PR. The switch is a per-deck setting, `llm_relay: off | on`; Flight Deck
+passes `CAPTAIN_LLM_RELAY_URL` to the agents it spawns. Default `off` until R2 has run on
+a test deck.
+
+**R1. The relay and the stand-in, chat path.**
+
+- `captain_claw/model_relay/` with one worker, the protocol in §3.3, errors and cancelling.
+- `llm/relay_client.py` and `_completion_entry()`. `_acompletion_tolerant`,
+  `LiteLLMProvider` and `_generate_task_name` use them.
+- `count_tokens` becomes `len // 4`. Vision drops `litellm.supports_vision`.
+- Flight Deck starts and watches the relay, and passes the URL and headers to the agents
+  it spawns.
+- Tests: the differential fixtures, the heal tests through an in-process relay, and the
+  memory test.
+
+**R2. Everything else the chat path needs.**
+
+- Tool-search blocks and model registration in the relay (§3.6), and Gemini.
+- Mid-stream errors and backpressure.
+- The access snapshot and its local socket (§3.5).
+- The serving sandbox's connect port.
+- Then a week on a test deck, and the default flips to `on`.
+
+**R3. Workers and load.**
+
+- N workers with Flight Deck's assignment and the update drain (§3.2, §3.7).
+- Health in the console.
+- The load test on this Mac and a small ARM board, then worker defaults set from it.
+
+**R4. Side calls and Flight Deck's own calls.**
+
+- The relay adds `/v1/completion` (sync callers), `/v1/image_generation` and
+  `/v1/embedding`, the same way.
+- `image_ocr`, `browser_vision`, `rest_visualization_style`, STT, `image_gen`, the game
+  image provider and the `litellm` embedding mode use them.
+- Flight Deck's `create_provider` users go through the relay.
+- `serving_fork.ENTRY_MODULES` drops `litellm`, `openai` and `tiktoken`.
+- Agents no longer need LiteLLM installed: `litellm[mcp]` moves to the relay's extra.
+  The desktop app still ships it, for its relay.
+
+**R5. Later, with the inference pools.**
+
+- Keys stay in the relay or gateway, and agents send a key reference.
+- The relay becomes, or sits behind, the pools gateway. Its body is already an OpenAI
+  request plus a route.
+- If the relay's CPU becomes the limit, a native client for the OpenAI and Anthropic
+  formats replaces LiteLLM inside the relay, for the formats it covers. That would cost
+  about 7 µs per chunk instead of ~200 µs. Agents don't change.
+
+---
+
+## 8. Options not picked (rev 1)
+
+- **(a) A native client in each agent** (OpenAI and Anthropic formats over httpx, no
+  hop).
+  - It has the lowest CPU and needs no service.
+  - But it re-implements LiteLLM's translation in every agent, so tool calls, streaming
+    and usage could break per provider.
+  - Kept as R5's option inside the relay, where only one process would carry that risk.
+- **(b) The inference-pools gateway first.** It saves nothing until agents stop importing
+  LiteLLM, and its design is still open. The relay comes first and can become the
+  gateway's first form (R5).
+- **(c) The forked start (P9) for every agent on Linux decks.** It shares most of each
+  process on Linux and does nothing on macOS or Windows. It still fits with the relay:
+  the forked parent no longer needs LiteLLM. Worth doing later where many agents share one
+  Linux machine.
+
+---
+
+## 9. How the numbers in §1 were measured
 
 - A fake model server (stdlib `http.server`) on localhost streams OpenAI and Anthropic
   SSE: 150 words, one tool call, then usage.
-- Each scenario runs in a fresh `python -I` with these environment settings:
+- **Memory:** each scenario runs in a fresh `python -I` with these settings:
   - a new temporary `HOME` and `TMPDIR`;
   - `LITELLM_LOCAL_MODEL_COST_MAP=True`;
   - `OPENBLAS_NUM_THREADS=1`.
-- USS is read after `gc.collect()`, before and after the scenario. Each figure is the
-  median of 3 runs; the 3 runs' added memory was within 2 MB of each other.
-- "Inside an agent" imports `captain_claw.web_server`, `captain_claw.agent` and
+  USS is read after `gc.collect()`, before and after the scenario. Each figure is the
+  median of 3 runs, which were within 2 MB of each other.
+- **"Inside an agent"** imports `captain_claw.web_server`, `captain_claw.agent` and
   `captain_claw.llm` first. A running agent's idle memory is higher (about 200–275 MB:
-  server, sessions, embedding model). The table measures only what the model call adds.
+  server, sessions, embedding model). The tables measure only what the model call adds.
+- **CPU per chunk** is `time.process_time()` over 20 sequential streamed calls after one
+  warm-up call. The concurrency rows run 100 or 200 calls with `asyncio.gather` while a
+  10 ms ticker records how late it wakes.
