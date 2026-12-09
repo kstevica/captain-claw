@@ -66,6 +66,17 @@ from captain_claw.logging import get_logger
 log = get_logger(__name__)
 
 
+
+# A terminated SQL string or quoted name ('' / "" escapes inside), or a comment.
+_SQL_QUOTED_RE = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`|\[[^\]]*\]|--[^\n]*|/\*.*?\*/", re.S)
+
+
+def _sql_outside_quotes(sql: str) -> str:
+    """*sql* with its strings, quoted names and comments blanked (same length):
+    what is left is the statement's own words. An unterminated quote stays."""
+    return _SQL_QUOTED_RE.sub(lambda m: " " * len(m.group()), sql)
+
+
 class ProtectedError(Exception):
     """Raised when an operation violates a protection rule."""
 
@@ -2819,10 +2830,12 @@ class DatastoreManager:
         if not re.match(r"^SELECT\b", stripped, re.IGNORECASE):
             raise ValueError("Only SELECT queries are allowed")
 
-        # Block obvious mutation attempts
+        # Block obvious mutation attempts — in the statement itself: not in a
+        # string or a quoted name ('closed: replace', "update_note"), a
+        # comment, or the replace() function (REPLACE INTO is still refused).
         danger = re.search(
-            r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|ATTACH|DETACH)\b",
-            stripped, re.IGNORECASE,
+            r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE(?!\s*\()|ATTACH|DETACH)\b",
+            _sql_outside_quotes(stripped), re.IGNORECASE,
         )
         if danger:
             raise ValueError(f"Mutation keyword '{danger.group()}' not allowed in raw SELECT")
