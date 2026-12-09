@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+import time
 from typing import Any
 
 from captain_claw.config import get_config
@@ -45,6 +46,14 @@ _BACKGROUND_MAINTENANCE_LABELS = {
     # Naming the session just left behind (/new): the user is already typing
     # into the new topic, so this must not flip the chat to busy.
     "session_title",
+}
+
+# Calls that think at the turn's effort, but never deeper than this. The check
+# before delivering gains from some thinking (a cut-off check passes
+# everything), but at max a small model spent three minutes of a turn on it
+# to answer {"complete": true}.
+_REASONING_CAPPED_LABELS: dict[str, str] = {
+    "delivery_check": "medium",
 }
 
 # Helper calls that ignore the effort picked in the chat box and run with
@@ -607,10 +616,13 @@ class AgentGuardMixin:
         # calls (a rephrase, a title, a tool-output rewrite…) that no device
         # should read out as the answer.
         self._stream_label = _label or "conversation"
+        _effort = self._turn_reasoning_effort()
+        if _label in _REASONING_CAPPED_LABELS:
+            _effort = reasoning.at_most(_effort, _REASONING_CAPPED_LABELS[_label])
         try:
             with (
                 reasoning.quiet_call() if _label in _REASONING_EXEMPT_LABELS
-                else reasoning.call_effort(self._turn_reasoning_effort())
+                else reasoning.call_effort(_effort)
             ):
                 response = await self.provider.complete_with_callback(
                     messages=messages,
@@ -867,6 +879,10 @@ class AgentGuardMixin:
                 )
             elif int(_extra.get("calls", 0)) >= int(_extra.get("limit", 0)):
                 _why = "The tool calls allowed for extra work are used up. Finish now with what you have."
+            elif (_extra.get("started") is not None
+                  and time.monotonic() - float(_extra["started"]) > drive_levels.EXTRA_WORK_MAX_SECONDS):
+                _why = ("The time for extra work is up, and the answer is waiting. Finish now "
+                        "with what you have.")
             if _why:
                 self._audit_refused_tool(name, arguments, f"Extra work: {_why}", session_id_override)
                 return _RefusedResult(success=False, error=_why)

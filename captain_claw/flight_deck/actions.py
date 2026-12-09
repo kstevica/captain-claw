@@ -40,8 +40,10 @@ async def run_tool_on_agent(
     url = f"ws://{host}:{port}/ws{params}"
     req_id = "rt_" + secrets.token_hex(6)
     try:
+        from captain_claw.flight_deck import agent_ws
+
         async with websockets.connect(
-            url, max_size=8 * 1024 * 1024, open_timeout=10, close_timeout=5,
+            agent_ws.no_replay(url), max_size=agent_ws.MAX_FRAME, open_timeout=10, close_timeout=5,
         ) as ws:
             welcome = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
             if welcome.get("type") != "welcome":

@@ -2336,6 +2336,7 @@ from captain_claw.flight_deck.deck_update_routes import router as deck_update_ro
 from captain_claw.flight_deck.system_routes import router as system_router
 from captain_claw.flight_deck.share_routes import router as share_router
 from captain_claw.flight_deck import public_file_shares
+from captain_claw.flight_deck import agent_ws
 from captain_claw.flight_deck import payments_routes
 from captain_claw.flight_deck import tool_audit_routes
 from captain_claw.flight_deck.agent_sharing_routes import router as agent_sharing_router
@@ -8953,7 +8954,8 @@ async def _consult_peer_events(
         # for a long session's welcome replay (it arrives as one frame).
         from captain_claw.flight_deck.botport_link import ws_proxy_kwargs
 
-        async with websockets.connect(agent_url, max_size=64 * 1024 * 1024, **ws_proxy_kwargs(None)) as ws:
+        async with websockets.connect(agent_ws.no_replay(agent_url), max_size=agent_ws.MAX_FRAME,
+                                      **ws_proxy_kwargs(None)) as ws:
             # Wait for welcome
             welcome = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
             if welcome.get("type") != "welcome":
@@ -9198,7 +9200,7 @@ async def delegate_peer(req: DelegatePeerRequest, request: Request, user: dict |
         relay_level = ""  # PR D: the target marked its reply member-private
         await agent_idle.wake_port(target_port, _PEER_AGENT_HOST)
         try:
-            async with websockets.connect(target_url, max_size=4 * 1024 * 1024) as ws:
+            async with websockets.connect(agent_ws.no_replay(target_url), max_size=agent_ws.MAX_FRAME) as ws:
                 welcome = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
                 if welcome.get("type") != "welcome":
                     response_text = f"[Error] Unexpected handshake from {peer_display}"
@@ -9306,7 +9308,6 @@ async def _deliver_delegate_result(req: "DelegatePeerRequest", source_port: int,
                                    peer_display: str, response_text: str, relay_level: str = "") -> None:
     """Hand a delegated task's result back to the agent that delegated it, as
     a notification that triggers its reply (on its originating channel)."""
-    import websockets
 
     s_params = f"?token={source_auth}" if source_auth else ""
     source_url = f"ws://{_PEER_AGENT_HOST}:{source_port}/ws{s_params}"
@@ -9324,66 +9325,33 @@ async def _deliver_delegate_result(req: "DelegatePeerRequest", source_port: int,
              source=req.source_name, source_port=source_port, result_len=len(response_text))
     # A long delegation can outlast the source's idle time (agent_idle).
     await agent_idle.wake_port(source_port, _PEER_AGENT_HOST)
-    try:
-        async with websockets.connect(source_url, open_timeout=10, close_timeout=5) as ws:
-            welcome = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
-            if welcome.get("type") != "welcome":
-                log.error("delegate_callback: unexpected handshake from source", source=req.source_name)
-                return
-            # Skip replay
-            while True:
-                raw = await asyncio.wait_for(ws.recv(), timeout=10)
-                msg = json.loads(raw)
-                if msg.get("type") == "replay_done":
-                    break
-            notification_payload = {
-                "type": "notification",
-                "content": callback_msg,
-                "trigger_response": True,
-            }
-            # Include origin platform info so the agent routes the result correctly
-            if req.origin_platform and req.origin_platform != "web":
-                notification_payload["origin_platform"] = req.origin_platform
-                notification_payload["origin_user_id"] = req.origin_user_id
-                notification_payload["origin_chat_id"] = req.origin_chat_id
-            await ws.send(json.dumps(notification_payload))
-            log.info("delegate_callback: result delivered to source", source=req.source_name,
-                     origin_platform=req.origin_platform)
-            # Wait briefly for acknowledgment
-            try:
-                await asyncio.wait_for(ws.recv(), timeout=30)
-            except asyncio.TimeoutError:
-                pass
-    except Exception as exc:
-        log.error("delegate_callback: failed to deliver result to source", source=req.source_name, error=str(exc))
+    notification_payload: dict[str, Any] = {
+        "type": "notification",
+        "content": callback_msg,
+        "trigger_response": True,
+    }
+    # Include origin platform info so the agent routes the result correctly
+    if req.origin_platform and req.origin_platform != "web":
+        notification_payload["origin_platform"] = req.origin_platform
+        notification_payload["origin_user_id"] = req.origin_user_id
+        notification_payload["origin_chat_id"] = req.origin_chat_id
+    if await agent_ws.deliver(source_url, notification_payload, what="delegate_callback"):
+        log.info("delegate_callback: result delivered to source", source=req.source_name,
+                 origin_platform=req.origin_platform)
+    else:
+        log.error("delegate_callback: failed to deliver result to source", source=req.source_name)
 
 
 async def _notify_agent_turn(port: int, auth: str, content: str) -> bool:
     """Give the deck's agent on ``port`` a turn on ``content`` (a notification
     that triggers its reply), waking it first. True when it was handed over."""
-    import websockets
 
     await agent_idle.wake_port(port, _PEER_AGENT_HOST)
     params = f"?token={auth}" if auth else ""
-    try:
-        async with websockets.connect(f"ws://{_PEER_AGENT_HOST}:{port}/ws{params}",
-                                      open_timeout=10, close_timeout=5) as ws:
-            welcome = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
-            if welcome.get("type") != "welcome":
-                return False
-            while True:  # skip the replay
-                msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
-                if msg.get("type") == "replay_done":
-                    break
-            await ws.send(json.dumps({"type": "notification", "content": content, "trigger_response": True}))
-            try:
-                await asyncio.wait_for(ws.recv(), timeout=30)
-            except asyncio.TimeoutError:
-                pass
-            return True
-    except Exception as exc:  # noqa: BLE001
-        log.warning("notify agent: couldn't hand it over", port=port, error=str(exc))
-        return False
+    return await agent_ws.deliver(
+        f"ws://{_PEER_AGENT_HOST}:{port}/ws{params}",
+        {"type": "notification", "content": content, "trigger_response": True},
+        what=f"notify agent on port {port}")
 
 
 class FamilyReportRequest(BaseModel):

@@ -553,6 +553,19 @@ class AutonomyStore:
             ).fetchone()
         return int(r["n"] if r else 0)
 
+    def last_dispatched_at(self, user_id: str, kind: str, *, exclude_source: str = "") -> str:
+        """When this user's newest action of ``kind`` went out (ISO dispatch
+        time), leaving out those of ``exclude_source``; "" when none has. A
+        proposal still waiting for approval hasn't gone out."""
+        uid = _norm_user(user_id)
+        with self._lock:
+            r = self._c().execute(
+                "SELECT MAX(dispatched_at) AS t FROM autonomous_actions"
+                " WHERE user_id = ? AND kind = ? AND source != ?",
+                (uid, kind, exclude_source),
+            ).fetchone()
+        return str(r["t"] or "") if r else ""
+
     def recent_titles(self, user_id: str, iso_cutoff: str) -> set[str]:
         """Lowercased titles of any action created since ``iso_cutoff`` — used to
         stop the Arbiter re-proposing something just rejected (or recently done).

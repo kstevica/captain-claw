@@ -156,8 +156,13 @@ async def ws_handler(server: WebServer, request: web.Request) -> web.WebSocketRe
     elif _welcome_agent and _welcome_agent.session:
         replay_session = _welcome_agent.session
 
+    # `?replay=0`: Flight Deck's own connections (a result, a hand-over, a
+    # lane note to deliver) don't read the history — on a long session it is
+    # one frame of many MB, and a client that drops it drops the message it
+    # came to deliver too. They still get replay_done, which they wait for.
+    want_replay = request.query.get("replay", "").strip().lower() not in ("0", "false", "no", "off")
     if replay_session:
-        batch = _build_replay_batch(replay_session)
+        batch = _build_replay_batch(replay_session) if want_replay else None
         if batch:
             await server._send(ws, {"type": "replay_batch", "messages": batch})
         await server._send(ws, {"type": "replay_done"})

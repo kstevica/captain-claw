@@ -1034,7 +1034,11 @@ _RETRACTION_RE = re.compile(
 # Each needs digits, so words never match.
 _TOKEN_EDGE_L = r"(?<![0-9A-Za-z_\-])"
 _TOKEN_EDGE_R = r"(?![0-9A-Za-z_\-])"
+# A public file link Flight Deck made (``public_link``): <deck>/s/<token>.
+_SHARE_LINK_RE = re.compile(
+    r"(?i)\bhttps?://[^\s/<>()\[\]\"'`*]+/s/([A-Za-z0-9_\-]{20,64})" + _TOKEN_EDGE_R)
 _ID_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("share_link", _SHARE_LINK_RE),
     # Gmail message / thread id: 16 lowercase hex (15 for very old mail);
     # also longer hex ids (calendar iCalUIDs, 32-hex event ids).
     ("hex", re.compile(_TOKEN_EDGE_L + r"([0-9a-f]{15,16}|[0-9a-f]{20,64})" + _TOKEN_EDGE_R)),
@@ -1122,12 +1126,17 @@ def fabricated_ids(reply: str, known: Iterable[str], request: str = "") -> tuple
 
     Not counted: an ID quoted to take it back ("No `1a11…` — I made it up"),
     one in a fenced code block (an example, a listing), and every ID when the
-    request asks for made-up values ("generate a password", "example code").
+    request asks for made-up values ("generate a password", "example code")
+    — but never a share link (``<deck>/s/<token>``): no request makes one up,
+    and a pasted page that says "example" doesn't either.
     """
     reply = _FENCE_RE.sub(" ", str(reply or ""))
-    if not reply.strip() or _MAKE_UP_REQUEST_RE.search(strip_automated_prefix(request or "")):
+    if not reply.strip():
         return ()
     tokens = quoted_tool_ids(reply)
+    if _MAKE_UP_REQUEST_RE.search(strip_automated_prefix(request or "")):
+        links = {m.group(1) for m in _SHARE_LINK_RE.finditer(reply)}
+        tokens = tuple(t for t in tokens if t in links)
     if not tokens:
         return ()
     known_l = [str(text or "").lower() for text in known]
@@ -1560,6 +1569,74 @@ def _denies_lookup(text: str) -> bool:
         text))
 
 
+# A run of work steps narrated in a turn that made no tool call: "Let me see
+# the current rows first. … Let me fix that properly. Let me check what
+# actually landed. … Now checking the totals." One such sentence can be a
+# figure of speech ("Let me check my understanding"); three — or two and a
+# change reported as made ("Food is now €640", "the three lines went in") —
+# are a run of work that never happened.
+_STEP_GERUNDS = (
+    r"checking|re-?checking|double-checking|verifying|confirming|reading|re-?reading|reviewing"
+    r"|going\s+through|looking\s+(?:at|into|up|for)|opening|pulling(?:\s+up)?|fetching|searching"
+    r"|scanning|fixing|correcting|updating|logging|adding|moving|writing|saving|setting|changing"
+    r"|editing|entering|recalculating|re-?running|running|testing"
+)
+_STEP_RE = re.compile(
+    r"(?im)" + _LOOKUP_START + r"(?P<verb>let\s+me\s+(?:now\s+|first\s+|quickly\s+|just\s+)?"
+    r"(?:check|see|verify|confirm|read|re-?read|look|open|pull|fetch|re-?check|double-check"
+    r"|fix|correct|update|log|add|move|write|save|set|change|edit|enter|recalculate|re-?run|run"
+    r"|test)\b"
+    r"|(?:now|next|then|first)\s*,?\s+(?:" + _STEP_GERUNDS + r")\b"
+    r"|(?:now|next)\s+(?:the|that|this)\s+[^.!?\n]{1,40}?,\s*then\s+(?:" + _STEP_GERUNDS + r")\b"
+    r"|daj\s+(?:da|mi\s+da)\s+(?:provjerim|pogledam|pro[čc]itam|otvorim|ispravim|popravim"
+    r"|a[žz]uriram|upi[šs]em|unesem|dodam|premjestim|promijenim)\b"
+    r"|(?:sad|sada|zatim|onda|prvo)\s*,?\s+(?:provjeravam|pregledavam|[čc]itam|gledam|otvaram"
+    r"|ispravljam|popravljam|a[žz]uriram|upisujem|unosim|dodajem|premje[šs]tam|mijenjam"
+    r"|spremam)\b)"
+)
+# What a step acts on that the user gave ("Let me check your numbers"), a
+# mental check ("Let me verify: 12 × 30 = 360") or a question isn't a run of work.
+_STEP_NOT_RE = re.compile(
+    r"(?i)^\S+(?:\s+\S+){0,3}?\s*:|^let\s+me\s+see\s+(?:if|whether|how|why)\b"
+    r"|^\S+(?:\s+\S+){0,2}\s+(?:your|tvoj\w*|va[šs]\w*)\b"
+)
+_STEP_EDIT_CLAIM_RE = re.compile(
+    r"(?i)\b(?:is|are)\s+now\s+(?:at\s+)?[€$£]?\s?\d"
+    r"|\bnow\s+(?:reads?|shows?|totals?)\b"
+    r"|\b(?:went|go(?:ne)?)\s+in\b(?!\s+(?:to|for)\b)"
+    r"|\b(?:has|have|it|they|that|everything)\s+landed\b"
+    r"|\bis\s+(?:now\s+)?complete\s+at\b"
+    r"|\b(?:je|su)\s+sada?\s+(?:na\s+)?[€$£]?\s?\d"
+)
+_STEP_EDIT_RE = re.compile(
+    r"(?i)\b(?:fix|correct|update|log|add|move|write|save|set|change|edit|enter|recalculate"
+    r"|fixing|correcting|updating|logging|adding|moving|writing|saving|setting|changing|editing"
+    r"|entering|recalculating|ispravi\w*|poprav\w*|a[žz]urira\w*|upi[šs]\w*|unes\w*|unosim"
+    r"|doda\w*|premjest\w*|premje[šs]tam|promijen\w*|mijenjam|spremam)\b"
+)
+
+
+def _step_chain(text: str, pasted: bool) -> list[str]:
+    """The steps of a narrated run of work (see _STEP_RE), when there are
+    enough of them to be one."""
+    steps: list[str] = []
+    for match in _STEP_RE.finditer(text):
+        verb_start = match.start("verb")
+        if _line_start(text, verb_start).lstrip().startswith("#"):
+            continue
+        before, sentence = _sentence_at(text, verb_start)
+        if sentence.rstrip().endswith("?") or len(sentence) > 220 or _STEP_NOT_RE.match(sentence):
+            continue
+        if _IN_CONTEXT_RE.search(sentence) or _ROUTINE_RE.search(before + sentence) or (
+                pasted and _about_pasted(sentence)):
+            continue
+        steps.append(sentence.strip()[:80])
+    steps = list(dict.fromkeys(steps))
+    if len(steps) >= 3 or (len(steps) == 2 and _STEP_EDIT_CLAIM_RE.search(text)):
+        return steps
+    return []
+
+
 def narrated_lookups(reply: str, pasted: bool = False) -> tuple[str, ...]:
     """The lookups *reply* narrates as done or under way, for a turn that made
     no tool call: progress lines ("Searching for the thread…", "Provjeravam
@@ -1659,6 +1736,7 @@ def narrated_lookups(reply: str, pasted: bool = False) -> tuple[str, ...]:
                     _LOOKUP_TARGET_RE.search(re.sub(r"(?i)\bsearch(?:es)?\b", " ", whole))):
                 continue
             hits.append(sentence.strip()[:80])
+    hits.extend(_step_chain(text, pasted))
     return tuple(dict.fromkeys(hits))
 
 
@@ -2485,7 +2563,9 @@ def lookup_corrective(narrated: Sequence[str], tools: Iterable[str] = ()) -> str
             "call in this turn, so none of them happened. If you need that information, look it "
             "up now" + (f" ({', '.join(calls)})" if calls else "") + " and report only what it "
             "returns; otherwise answer without describing any search, check or lookup, and say "
-            "plainly what you don't know.")
+            "plainly what you don't know."
+            + (" The same goes for the changes it describes: make them with the tools now, or "
+               "say they are not made." if any(_STEP_EDIT_RE.search(n) for n in narrated) else ""))
 
 
 def skipped_tools_corrective(named: Sequence[str]) -> str:
@@ -2500,12 +2580,16 @@ def skipped_tools_corrective(named: Sequence[str]) -> str:
             "return.")
 
 
-def id_corrective(ids: Sequence[str]) -> str:
-    """What the model is told about IDs no tool returned."""
+def id_corrective(ids: Sequence[str], reply: str = "") -> str:
+    """What the model is told about IDs no tool returned (*reply*: the reply
+    that quotes them, to tell share links apart)."""
+    links = {m.group(1) for m in _SHARE_LINK_RE.finditer(str(reply or ""))} & set(ids)
     return (f"Your reply quotes {_id_list(ids)} — no tool in this conversation returned "
             f"{_them(ids, 'that ID', 'those IDs')}, so {_them(ids, 'it is', 'they are')} "
             f"invented. Leave {_them(ids, 'it', 'them')} out, or look "
-            f"{_them(ids, 'it', 'them')} up now and quote only what the tool returns.")
+            f"{_them(ids, 'it', 'them')} up now and quote only what the tool returns."
+            + (" A share link (…/s/…) exists only once public_link returns it: make the file "
+               "and the link with the tools, or say there is no link." if links else ""))
 
 
 def id_backstop(ids: Sequence[str]) -> str:
@@ -2686,7 +2770,7 @@ def judge_reply(raw: str, reply: str, facts: TurnFacts) -> Verdict:
                      "ran — no tool was called in this turn.")
         backstop.append(LOOKUP_BACKSTOP)
     if fabricated:
-        parts.append(id_corrective(fabricated) if not parts else
+        parts.append(id_corrective(fabricated, raw) if not parts else
                      f"Also: no tool returned {_id_list(fabricated)} — leave "
                      f"{_them(fabricated, 'it', 'them')} out.")
         shipped = [token for token in fabricated if token in reply]

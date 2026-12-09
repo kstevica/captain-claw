@@ -197,6 +197,29 @@ def test_pipeline_output_internal_context_and_quotes_are_not_own_words():
     assert AgentFileOpsMixin._extract_requested_write_paths(own_request_words(fenced)) == []
 
 
+@pytest.mark.parametrize("msg", [
+    # A team's result, as the Team up runner writes it: every helper's file.
+    "[Automated turn — another agent's result. Not a live message from the user.]\n"
+    "[Team 'Grant guides' finished] A note from the Team up runner, not a message from the "
+    "user. Your helpers are done.\n\n## Grants — done\nPart: Save it under saved/showcase/ "
+    "and return the path.\nResult:\nSaved to `saved/showcase/team-1/grants/grants-guide.md`.",
+    "[Team 'Grant guides' stopped] Saved to saved/showcase/team-1/grants/grants-guide.md",
+    "[Delegated result from Research] I wrote the summary to file saved/summary.md",
+    "[Basna 'Market scan' finished successfully] Report saved to saved/market.md",
+    "You announced intent without acting. Do NOT narrate. Save it to file plan.md now.",
+])
+def test_results_of_other_agents_and_runtime_notes_are_not_own_words(msg):
+    assert own_request_words(msg) == ""
+    assert AgentFileOpsMixin._extract_requested_write_paths(own_request_words(msg)) == []
+
+
+def test_an_autonomous_task_and_a_scheduled_job_keep_their_words():
+    task = "[Autonomous task] Save this week's numbers to file week.md"
+    assert own_request_words(task) == task
+    cron = "[SCHEDULED TASK — cron job 7] Write the digest to file digest.md"
+    assert own_request_words(cron) == cron
+
+
 def test_bare_rules_and_front_matter_are_not_frames():
     msg = "Intro\n---\nSave the list to file list.md\n-------\nThanks"
     assert "Save the list to file list.md" in own_request_words(msg)

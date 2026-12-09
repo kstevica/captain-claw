@@ -132,7 +132,11 @@ async def test_the_answer_is_held_the_step_is_offered_and_what_it_added_goes_und
         finalized, text, _ok, feedback, _pw = await _finalize(stub)
         assert (finalized, text) == (False, "") and stub.persisted == []
         assert "drive_extra_work_prompt.md" in feedback and '"limit": 10' in feedback
-        assert stub._extra_work == {"active": True, "reply": ANSWER, "calls": 0, "refused": 0, "limit": 10}
+        assert '"minutes": 3' in feedback
+        state = {k: v for k, v in stub._extra_work.items() if k != "started"}
+        assert state == {"active": True, "reply": ANSWER, "calls": 0, "refused": 0, "limit": 10,
+                         "start_idx": 1}
+        assert isinstance(stub._extra_work["started"], float)
         stub._extra_work["calls"] = 2                       # it read a source and wrote a file
         finalized, text, ok, feedback, _pw = await _finalize(stub, "I added a sources section to report.md.", iteration=6)
     assert finalized is True and ok is True and feedback == ""
@@ -154,6 +158,38 @@ async def test_when_nothing_was_added_the_answer_goes_out_alone(cfg, extra, call
         stub._extra_work["calls"] = calls
         finalized, text, *_ = await _finalize(stub, extra, iteration=5)
     assert finalized is True and text == ANSWER and stub.persisted == [ANSWER]
+
+
+async def test_a_file_the_step_wrote_is_named_even_when_it_says_nothing_to_add(cfg):
+    stub = _Stub()
+    with drive.turn_drive("ambitious"):
+        await _finalize(stub)
+        stub.session.messages += [
+            _tool("read", "text", path="saved/report.md"),
+            _tool("write", "Written 4508 chars to /ws/saved/report-extra.md",
+                  path="saved/report-extra.md"),
+            _tool("write", "Error: Not written: saved/locked.md already exists", path="saved/locked.md"),
+            _tool("docx", "Read 3 pages", action="read", path="saved/source.docx"),
+            _tool("xlsx", "Saved", action="edit", path="saved/data.xlsx", output_path="saved/data-2.xlsx"),
+            _tool("visualize", "Chart saved to saved/charts/trend.png"),
+        ]
+        stub._extra_work["calls"] = 6
+        finalized, text, *_ = await _finalize(stub, "NOTHING TO ADD", iteration=9)
+    assert finalized is True
+    assert text == (f"{ANSWER}\n\n---\n**Also done (not asked for)**\n\nSaved:\n"
+                    "- `saved/report-extra.md`\n- `saved/data-2.xlsx`\n- `saved/charts/trend.png`")
+
+
+async def test_a_file_the_reply_already_names_is_not_listed_again(cfg):
+    stub = _Stub()
+    with drive.turn_drive("ambitious"):
+        await _finalize(stub)
+        stub.session.messages += [_tool("write", "Written", path="saved/sources.md"),
+                                  _tool("edit", "Edited", path="saved/report.md")]
+        stub._extra_work["calls"] = 2
+        finalized, text, *_ = await _finalize(stub, "I added sources.md with the second source.", iteration=6)
+    assert text == (f"{ANSWER}\n\n---\n**Also done (not asked for)**\n\n"
+                    "I added sources.md with the second source.\n\nSaved:\n- `saved/report.md`")
 
 
 async def test_it_is_offered_once_per_turn(cfg):
@@ -220,6 +256,18 @@ class _GuardStub(AgentGuardMixin):
         raise RuntimeError("reached the real guard")       # an allowed call goes on as usual
 
 
+async def test_the_guard_stops_the_step_when_its_time_is_up(monkeypatch):
+    stub = _GuardStub()
+    stub._extra_work.update(limit=10, started=1000.0)
+    monkeypatch.setattr("time.monotonic", lambda: 1000.0 + drive.EXTRA_WORK_MAX_SECONDS - 1)
+    with pytest.raises(RuntimeError, match="reached the real guard"):
+        await stub._execute_tool_with_guard("read", {"path": "a"}, "chat")
+    monkeypatch.setattr("time.monotonic", lambda: 1000.0 + drive.EXTRA_WORK_MAX_SECONDS + 1)
+    result = await stub._execute_tool_with_guard("read", {"path": "b"}, "chat")
+    assert result.success is False and "time for extra work is up" in result.error
+    assert stub._extra_work["calls"] == 1
+
+
 async def test_the_guard_refuses_other_tools_and_stops_at_the_limit():
     stub = _GuardStub()
     result = await stub._execute_tool_with_guard("send_mail", {"to": "x"}, "chat")
@@ -247,6 +295,13 @@ def test_a_turn_cut_off_during_the_step_still_delivers_the_answer(cfg):
     assert stub._extra_work_rescue("I wasn't able to fully complete this request.", False) == (ANSWER, True)
     assert stub.session.messages[-1] == {"role": "assistant", "content": ANSWER}
     assert stub._extra_work["active"] is False
+    # A file it had written by then is named under the answer.
+    stub = _Stub()
+    stub._extra_work = {"active": True, "reply": ANSWER, "calls": 1, "refused": 0, "limit": 10,
+                        "start_idx": 1}
+    stub.session.messages.append(_tool("write", "Written", path="saved/extra.md"))
+    text, ok = stub._extra_work_rescue("Stopped.", False)
+    assert ok is True and text.endswith("Saved:\n- `saved/extra.md`")
     # Not in the step (or already closed): the turn's own ending stands.
     assert stub._extra_work_rescue("Something failed.", False) == ("Something failed.", False)
     stub._extra_work = None
@@ -259,5 +314,6 @@ def test_the_prompt_takes_its_limit():
     from captain_claw.instructions import InstructionLoader
 
     loader = InstructionLoader(base_dir=Path(drive.__file__).resolve().parent / "instructions", use_micro=False)
-    text = loader.render("drive_extra_work_prompt.md", limit=10)
-    assert "At most 10 tool calls" in text and drive.NOTHING_TO_ADD in text
+    text = loader.render("drive_extra_work_prompt.md", limit=10, minutes=3)
+    assert "At most 10 tool calls" in text and "after 3 minutes" in text
+    assert drive.NOTHING_TO_ADD in text

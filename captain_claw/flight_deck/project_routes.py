@@ -734,7 +734,10 @@ async def _send_to_agent(
         token_param = f"?token={auth}" if auth else ""
         uri = f"ws://localhost:{port}/ws{token_param}"
 
-        async with websockets.connect(uri, close_timeout=5) as ws:
+        from captain_claw.flight_deck import agent_ws
+
+        async with websockets.connect(agent_ws.no_replay(uri), close_timeout=5,
+                                      max_size=agent_ws.MAX_FRAME) as ws:
             raw_welcome = await asyncio.wait_for(ws.recv(), timeout=10)
             session_id = ""
             try:
