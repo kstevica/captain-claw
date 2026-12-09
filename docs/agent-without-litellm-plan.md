@@ -1,6 +1,6 @@
 # An agent process without LiteLLM — plan
 
-Rev 3, 2026-12-09. **R1 is built** (§7), with the switch off by default.
+Rev 4, 2026-12-09. **R1 and R2 are built** (§7), with the switch off by default.
 
 **Goal:** an agent process stays under about 200 MB after its first turns. LiteLLM is the
 largest single piece of an agent's memory. It loads at the first model call and never
@@ -163,7 +163,7 @@ llm/relay_client.acompletion(**kwargs) ──►    → litellm.acompletion(**kw
 collector reads dicts  ◄── SSE chunks ───     ← chunk.model_dump() per SSE line
                                                   … then `event: done` with extras
                                             Flight Deck starts it, watches it,
-                                            sends it a snapshot over a local socket
+                                            sends it who may call (control token)
 ```
 
 ### 3.1 The relay
@@ -275,23 +275,38 @@ LiteLLM's `acompletion`. Every caller in §2.1 uses it.
 
 ### 3.5 Who may call, and what
 
-These are requirements for R2 (§7):
+Built in R2 (§7):
 
-- **Only this deck's agents may call.** Each call carries the agent's `X-Agent-Secret` and
-  `X-Agent-Auth` headers (`fd_client.flight_deck_headers()`). The relay checks them against
-  a snapshot Flight Deck sends it: agent token → slug and owner. This is the same rule as
-  `flight_deck/agent_identity.py`. A browser request is refused.
-- **An agent's call goes only where its own config may send it.** That means its model,
-  its model-switch options, and its tier set's endpoints, from the same snapshot.
-  `api_base` values outside that list are refused.
-- **The snapshot travels only over a local socket Flight Deck alone can open** (a Unix
-  socket with file permissions; a named pipe on Windows). It lives only in memory, so a
-  restarted relay waits for Flight Deck to send it again.
+- **Only this deck's agents may call.** Each call carries the agent's `X-Agent-Auth`
+  (its own web token) and, when it has one, `X-Agent-Secret`
+  (`fd_client.flight_deck_headers()`). The relay checks them against a snapshot Flight
+  Deck sends it: the SHA-256 of each agent's web token → slug and owner, and the hash of
+  the deck's agent secret. This is the same rule as `flight_deck/agent_identity.py`. A
+  browser request is refused. An agent without a web token keeps its own LiteLLM.
+- **A served user's process calls only its template's models.** Its sandbox lets it reach
+  the relay's port, so the relay holds it to the (provider, endpoint) pairs of its
+  template's models, the way the sandbox holds it to their ports. The pairs are spelled as
+  `flight_deck/endpoints.endpoint_of` spells them, so `localhost` and `127.0.0.1`, or a
+  provider's own URL and none, are the same place. They are worked out at the process's
+  start, from the same model and environment as its sandbox, and kept in its registry
+  entry. Any other endpoint is refused, LiteLLM's local defaults included.
+- **A process agent on the deck's own host may call any endpoint.** It can reach any
+  endpoint itself, so a list would add nothing. It would also have to follow every route
+  an agent picks at run time: model switches, escalation, overrides and tier sets.
+- **The snapshot comes only from Flight Deck.** It is sent to `PUT /control/snapshot` with
+  a control token, which Flight Deck makes in a 0600 file in its data folder and passes to
+  the relay by path. Agents never get it, and the agents' token can't send a snapshot.
+  This works the same on every platform, with no second listener.
+  - The snapshot lives only in memory. A relay without one answers 503 `RelayNotReady`,
+    and the stand-in waits, as it waits for a relay that isn't answering (30 s).
+  - Its version is a hash of its content, which `/health` reports. Flight Deck sends a
+    changed snapshot at each watch (10 s), and at once when an agent starts.
 - **Keys stay where they are for now.** An agent sends its own key, as it sends it to the
   provider today. Moving keys out of agents into the relay is R5, with the inference
   pools.
 - **Serving decks:** a served user's sandbox (`serving_deck.sandbox_flags`, `--connect`)
-  gets its relay worker's port instead of the model server's port.
+  gets the relay's port. The model servers' ports stay until R4, because tools such as
+  OCR and speech still call them directly.
 
 ### 3.6 What moves into the relay
 
@@ -420,9 +435,48 @@ a test deck.
 
 - Tool-search blocks and model registration in the relay (§3.6), and Gemini.
 - Mid-stream errors and backpressure.
-- The access snapshot and its local socket (§3.5).
+- The access snapshot (§3.5).
 - The serving sandbox's connect port.
 - Then a week on a test deck, and the default flips to `on`.
+
+*Built in R2*:
+
+- **Who may call, and where** (§3.5). The relay checks each call against Flight Deck's
+  snapshot. The snapshot is sent with a control token rather than over a local socket,
+  for the reasons in §3.5. An agent the relay doesn't know yet waits, as for a relay
+  that isn't answering.
+- **The agent's endpoint settings go with its call.** In the agent's own process,
+  LiteLLM read `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL` and their kin when a call named
+  no endpoint. The relay's environment has none of them, so the stand-in now sends the
+  agent's value with the call. It uses the same names in the same order as LiteLLM, and
+  a test keeps that list equal to Flight Deck's.
+- **Backpressure.** A task of its own reads each stream from the provider. Past 32 MB
+  the agent hasn't read, the relay closes the provider's stream and ends the answer with
+  `RelayBackpressure`. A stopped turn closes the provider's stream.
+- **Serving decks run the relay.** Their users' processes get its address, and their
+  sandbox gets its port.
+- **Restarts.**
+  - A relay that ends is started again on its port, so agents already running find it.
+    The connections it closed itself wait out TIME_WAIT there, so the port probe binds
+    with `SO_REUSEADDR` (not on Windows), as the relay's server does.
+  - The relay mark in a registry entry, and a served process's endpoints, now survive
+    the start paths' read-merge-save, which used to keep only the pid.
+- **Tests:**
+  - Each refusal: no identity, another agent, another deck's secret, no snapshot yet, a
+    browser, the agents' token on the control route, an endpoint outside a served
+    process's list.
+  - A stopped turn closes the provider's stream, and an unread stream is ended at the cap.
+  - The relay's log holds no words of a call, in-process and in a real relay process.
+  - An agent process grows under 5 MB over 240 calls (measured: 0.25 MB).
+  - A relay killed with agents connected comes back on its port with its snapshot.
+- **End to end on a throwaway deck,** with a fake model server:
+  - a spawned agent's turn went through the relay, named by the snapshot;
+  - each refusal held against the real relay;
+  - after the relay was killed, Flight Deck started it again on its port within 11 s, and
+    the agent's waiting call went through.
+- **Not yet:**
+  - The Gemini whole-answer check needs a real key, so it is part of the live check in §5.
+  - Docker agents still call LiteLLM themselves, because the relay listens on 127.0.0.1.
 
 **R3. Workers and load.**
 

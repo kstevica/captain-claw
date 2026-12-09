@@ -126,9 +126,39 @@ def _client() -> httpx.AsyncClient:
     return client
 
 
+# Where LiteLLM looks, in the agent's environment, for a provider's endpoint
+# when a call names none (litellm/main.py), in its order. The relay's
+# environment has none of them, so the stand-in sends the agent's along.
+# Flight Deck's ``_PROVIDER_BASE_ENV`` lists the same names.
+PROVIDER_BASE_ENV = {
+    "anthropic": ("ANTHROPIC_API_BASE", "ANTHROPIC_BASE_URL"),
+    "openai": ("OPENAI_BASE_URL", "OPENAI_API_BASE"),
+    "gemini": ("GEMINI_API_BASE",),
+    "xai": ("XAI_API_BASE",),
+    "openrouter": ("OPENROUTER_API_BASE",),
+}
+
+
+def _env_base(route: dict[str, Any]) -> str:
+    """The endpoint the agent's environment names for this call's provider."""
+    provider = str(route.get("custom_llm_provider") or "").strip()
+    if not provider:
+        model = str(route.get("model") or "")
+        provider = model.split("/", 1)[0] if "/" in model else ""
+    for name in PROVIDER_BASE_ENV.get(provider.lower(), ()):
+        value = (os.environ.get(name) or "").strip()
+        if value:
+            return value
+    return ""
+
+
 def _request_body(kwargs: dict[str, Any], *, sync: bool) -> dict[str, Any]:
     """The OpenAI request at the top, LiteLLM's routing in ``route``."""
     route = {k: v for k, v in kwargs.items() if k in ROUTE_KEYS}
+    if not route.get("api_base") and not route.get("base_url"):
+        base = _env_base(route)
+        if base:
+            route["api_base"] = base
     body = {k: v for k, v in kwargs.items() if k not in ROUTE_KEYS}
     model = str(route.get("model") or "")
     body["model"] = model.split("/", 1)[1] if "/" in model else model
@@ -139,12 +169,39 @@ def _request_body(kwargs: dict[str, Any], *, sync: bool) -> dict[str, Any]:
 
 
 def _headers() -> dict[str, str]:
+    """The relay's token, and who this agent is: the headers Flight Deck's own
+    agent routes take (``X-Agent-Auth`` = this agent's web token), which the
+    relay checks against Flight Deck's list of its agents."""
+    from captain_claw import fd_client
+
     headers = {"content-type": "application/json",
                "authorization": f"Bearer {(os.environ.get(TOKEN_ENV) or '').strip()}"}
-    slug = (os.environ.get("FD_AGENT_SLUG") or "").strip()
-    if slug:
-        headers["x-agent-slug"] = slug
+    headers.update({k.lower(): v for k, v in fd_client.flight_deck_headers().items()})
     return headers
+
+
+# The relay's answers that mean "not yet": it just started and has no list of
+# agents from Flight Deck, or Flight Deck hasn't told it of an agent it just
+# started. Both clear within seconds.
+_WAIT_KINDS = frozenset({"RelayNotReady", "RelayUnknownAgent"})
+
+
+async def _not_yet(response: httpx.Response) -> RelayCallError | None:
+    """The error of a "not yet" answer (read and closed), else None."""
+    if response.status_code not in (403, 503):
+        return None
+    try:
+        raw = await response.aread()
+    finally:
+        await response.aclose()
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        payload = None
+    err = _error_from(payload, http_status=response.status_code)
+    if err.error_type in _WAIT_KINDS:
+        return err
+    raise err
 
 
 def _call_timeout(kwargs: dict[str, Any]) -> httpx.Timeout:
@@ -156,7 +213,8 @@ def _call_timeout(kwargs: dict[str, Any]) -> httpx.Timeout:
 
 
 async def _send(url: str, content: bytes, timeout: httpx.Timeout) -> httpx.Response:
-    """POST the call, trying again while the relay doesn't answer."""
+    """POST the call, trying again while the relay doesn't answer, or answers
+    "not yet" (:data:`_WAIT_KINDS`)."""
     client = _client()
     deadline = time.monotonic() + CONNECT_RETRY_SECONDS
     delay = 0.25
@@ -165,16 +223,23 @@ async def _send(url: str, content: bytes, timeout: httpx.Timeout) -> httpx.Respo
         request = client.build_request("POST", f"{url}/v1/acompletion", content=content,
                                        headers=_headers(), timeout=timeout)
         try:
-            return await client.send(request, stream=True)
+            response = await client.send(request, stream=True)
+            waiting = await _not_yet(response)
+            if waiting is None:
+                return response
+            failure: Exception = waiting
+            why = waiting.message
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-            if time.monotonic() + delay > deadline:
-                raise RelayCallError(f"The deck's model relay at {url} isn't answering: {exc}",
-                                     relay=True) from exc
-            if not warned:
-                log.warning("Model relay not answering; trying again", url=url, error=str(exc))
-                warned = True
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 4.0)
+            failure = RelayCallError(f"The deck's model relay at {url} isn't answering: {exc}", relay=True)
+            failure.__cause__ = exc
+            why = str(exc)
+        if time.monotonic() + delay > deadline:
+            raise failure
+        if not warned:
+            log.warning("Model relay not ready for this call; trying again", url=url, reason=why)
+            warned = True
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, 4.0)
 
 
 class _RelayStream:

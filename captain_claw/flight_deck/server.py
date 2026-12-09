@@ -578,18 +578,82 @@ def _pin_fd_url(environment: dict[str, str]) -> None:
     environment.pop("CLAW_GOOGLE_OAUTH__FLIGHT_DECK_URL", None)
 
 
-def _pin_llm_relay(environment: dict[str, str]) -> bool:
-    """The deck's model relay for a process agent (flight_deck/llm_relay.py): its
+def _pin_llm_relay(environment: dict[str, str], web_auth: str) -> bool:
+    """The deck's model relay for an agent (flight_deck/llm_relay.py): its
     address and token while the relay runs, so the agent's model calls go there
     and it never loads LiteLLM; nothing (and nothing inherited) otherwise.
-    Whether it got the relay, for the registry entry's ``llm_relay`` mark."""
+    The relay knows an agent by its web token (*web_auth*): one without (from
+    before every spawn minted one) keeps calling LiteLLM itself. Whether it got
+    the relay, for the registry entry's ``llm_relay`` mark."""
     from captain_claw.model_relay import TOKEN_ENV, URL_ENV
 
     environment.pop(URL_ENV, None)
     environment.pop(TOKEN_ENV, None)
-    relay_env = llm_relay.agent_env()
+    relay_env = llm_relay.agent_env() if str(web_auth or "").strip() else {}
     environment.update(relay_env)
+    if relay_env:
+        llm_relay.agents_changed()  # the relay hears of it before its first call
     return bool(relay_env)
+
+
+def _model_endpoints(model: dict, env: dict[str, str]) -> list[tuple[str, str]]:
+    """(provider, endpoint) of every model a config names — its model and its
+    ``model.allowed`` ones, a blank endpoint being the one *env* names for the
+    provider (`_PROVIDER_BASE_ENV`), else the provider's own. Like
+    `_agent_key_routes`, without leaving out a model that has a key of its own."""
+    from captain_claw.flight_deck.endpoints import endpoint_of
+
+    allowed = model.get("allowed")
+    entries = [model, *(e for e in (allowed if isinstance(allowed, list) else []) if isinstance(e, dict))]
+    out: list[tuple[str, str]] = []
+    for entry in entries:
+        provider = endpoint_of(str(entry.get("provider") or ""), "")[0]  # "chatgpt" is "openai"
+        if not provider:
+            continue
+        base = str(entry.get("base_url") or "").strip()
+        named = [str(env.get(n) or "").strip() for n in _PROVIDER_BASE_ENV.get(provider, ())]
+        for endpoint in ([base] if base else [u for u in named if u] or [""]):
+            pair = endpoint_of(provider, endpoint)
+            if pair not in out:
+                out.append(pair)
+    return out
+
+
+def _relay_snapshot() -> dict:
+    """Who may call the deck's model relay, for llm_relay.push_snapshot
+    (model_relay/access.py): every agent in the registry by its web token's
+    hash; a served user's process held to the endpoints its start recorded
+    (``relay_endpoints``: its template's models, as its sandbox allows them)."""
+    from captain_claw.flight_deck.agent_secret import get_or_create_agent_secret
+    from captain_claw.model_relay.access import token_hash
+
+    agents: dict[str, dict] = {}
+    for slug, entry in _load_process_registry().items():
+        token = str(entry.get("web_auth") or "").strip() if isinstance(entry, dict) else ""
+        if not token:
+            continue
+        endpoints = None
+        if serving_deck.is_serving_entry(entry):
+            stored = entry.get(_RELAY_ENDPOINTS)
+            endpoints = [list(p) for p in stored if isinstance(p, list) and len(p) == 2] \
+                if isinstance(stored, list) else []
+        agents[token_hash(token)] = {"slug": slug, "owner": str(entry.get("owner") or ""),
+                                     "endpoints": endpoints}
+    return {"secret_sha256": token_hash(get_or_create_agent_secret()), "agents": agents}
+
+
+# What a start records in a registry entry about the relay, which the start
+# paths' read-merge-save must carry over (it otherwise keeps only the pid).
+_RELAY_ENDPOINTS = "relay_endpoints"
+_RELAY_MARKS = (llm_relay.ENTRY_FLAG, _RELAY_ENDPOINTS)
+
+
+def _carry_relay_marks(source: dict, target: dict) -> None:
+    for key in _RELAY_MARKS:
+        if key in source:
+            target[key] = source[key]
+        else:
+            target.pop(key, None)
 
 
 def _relay_in_use() -> bool:
@@ -883,7 +947,12 @@ def _serving_sandbox(program: list[str], *, home: Path, template: Path, port: in
                   "with Landlock ABI 4+, on x86_64 or aarch64). FD_SERVING_SANDBOX=off runs it without one: "
                   "only on a deck for development.", host=info)
         return None
+    from captain_claw.model_relay import URL_ENV as _RELAY_URL_ENV
+
+    # The model relay's port when it serves this process. Its model servers'
+    # ports stay until R4: tools such as OCR and speech still call them directly.
     connect = [*serving_deck.endpoint_ports([environment.get("FD_URL", "")]), *serving_deck.WEB_PORTS,
+               *serving_deck.endpoint_ports([environment.get(_RELAY_URL_ENV, "")]),
                *serving_deck.endpoint_ports(_serving_model_urls(model, environment)),
                *serving_deck.extra_ports()]
     return serving_deck.sandbox_flags(serving_deck.program_binary(program[0]), home=home, template=template,
@@ -954,6 +1023,14 @@ def _start_serving_process(slug: str, entry: dict) -> bool:
     environment["CLAW_WEB__AUTH_TOKEN"] = str(entry.get("web_auth") or "")
     environment["FD_AGENT_SLUG"] = slug
     _pin_fd_url(environment)
+    # The deck's model relay (llm_relay.py): it holds this process to its
+    # template's model endpoints, as the sandbox holds it to their ports.
+    if _pin_llm_relay(environment, str(entry.get("web_auth") or "")):
+        entry[llm_relay.ENTRY_FLAG] = True
+        entry[_RELAY_ENDPOINTS] = [list(p) for p in _model_endpoints(model, environment)]
+    else:
+        for key in _RELAY_MARKS:
+            entry.pop(key, None)
     environment["FD_OWNER_ID"] = owner
     # From the environment: the agent_secret file is in the deck's folder, out
     # of the sandbox's reach.
@@ -1087,7 +1164,8 @@ def _start_registered_process(slug: str, entry: dict) -> bool:
     # deck — a stale FD_URL frozen into the agent's .env must not win.
     environment["FD_AGENT_SLUG"] = slug
     _pin_fd_url(environment)
-    if _pin_llm_relay(environment):
+    entry.pop(_RELAY_ENDPOINTS, None)
+    if _pin_llm_relay(environment, str(entry.get("web_auth") or "")):
         entry[llm_relay.ENTRY_FLAG] = True
     else:
         entry.pop(llm_relay.ENTRY_FLAG, None)
@@ -1217,10 +1295,12 @@ def _reattach_processes():
             fresh[slug] = entry
         else:
             f["pid"] = entry.get("pid")
+            _carry_relay_marks(entry, f)
             if entry.get("stopped") and f.get("on_for_task"):
                 f.pop("on_for_task", None)
                 f["stopped"] = True
     _save_process_registry(fresh)
+    llm_relay.agents_changed()  # the restarted agents' records are saved now
     if dropped:
         print(f"Flight Deck: removed {len(dropped)} leftover Bat worker(s): {', '.join(dropped)}")
     if restarted:
@@ -1427,7 +1507,7 @@ async def lifespan(app: FastAPI):
         # The deck's model relay first (when it's on): the agents started
         # below get its address.
         try:
-            await llm_relay.start(DATA_DIR, in_use=_relay_in_use)
+            await llm_relay.start(DATA_DIR, in_use=_relay_in_use, snapshot=_relay_snapshot)
         except Exception:
             log.warning("Model relay: couldn't start it", exc_info=True)
         await _startup_team_keys_then_reattach()
@@ -11472,7 +11552,7 @@ async def _spawn_process_locked(config: AgentConfig, request: Request, user: dic
     # Slug for port-fallback callbacks: lets the agent tell FD which actual
     # port it bound to if the requested one was already in use.
     environment["FD_AGENT_SLUG"] = slug
-    _on_relay = _pin_llm_relay(environment)
+    _on_relay = _pin_llm_relay(environment, config.web_auth_token)
     _pin_confinement(environment, base_env, agent_dir=agent_dir, owner_id=owner_id or "",
                      workspace=config.workspace_path or "")
     _pin_key_source(environment, bool(config._byok))
@@ -11573,6 +11653,8 @@ async def _spawn_process_locked(config: AgentConfig, request: Request, user: dic
         agent_family.log(registry[slug], "Made by its owner" if not _maker
                          else f"Made by {agent_family.name_of(registry, _maker)}")
     _save_process_registry(registry)
+    if _on_relay:
+        llm_relay.agents_changed()  # its web token is in the registry now
     # Its family block, and its parent's and siblings' (family_carrier).
     family_carrier.refresh_quietly(owner_id)
     # A re-spawn keeps its ref, so its context packs: rewrite their files.
@@ -11794,6 +11876,7 @@ def _do_start_process(slug: str, *, for_task: bool = False) -> ProcessActionResu
         fresh[slug] = entry
     else:
         f["pid"] = entry.get("pid")
+        _carry_relay_marks(entry, f)
         f.pop("stopped", None)
         f.pop("asleep", None)
         f.pop("asleep_at", None)
@@ -11802,6 +11885,8 @@ def _do_start_process(slug: str, *, for_task: bool = False) -> ProcessActionResu
         else:
             f.pop("on_for_task", None)
     _save_process_registry(fresh)
+    if entry.get(llm_relay.ENTRY_FLAG):
+        llm_relay.agents_changed()  # what it may call is in the registry now
     agent_idle.touch(slug)
 
     return ProcessActionResult(ok=True, slug=slug, message=f"Started (PID {entry.get('pid', '?')})")
