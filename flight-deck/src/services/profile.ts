@@ -494,7 +494,9 @@ export interface QuotaStatus {
   exempt: boolean
   messages: QuotaAllowance
   tokens: QuotaAllowance
-  blocked: 'messages' | 'tokens' | null
+  // 'deck': creators who aren't admins used the deck's daily cap on their own
+  // tokens, all of them together (creator_caps.py) — their plan isn't spent.
+  blocked: 'messages' | 'tokens' | 'deck' | null
   // 'finish': spent, but one more message goes through so the job in hand can end.
   warning: 'messages' | 'tokens' | 'finish' | null
   finish?: 'messages' | 'tokens' | null  // which allowance is spent then

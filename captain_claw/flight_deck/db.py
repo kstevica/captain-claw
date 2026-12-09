@@ -338,6 +338,21 @@ class FlightDeckDB:
             CREATE INDEX IF NOT EXISTS idx_waitlist_status
                 ON waitlist(status, created_at);
 
+            -- Sign-ups waiting for their email to be confirmed (signup.py),
+            -- while the deck asks for that: one per email, the newest
+            -- replaces an older one. Only the link's sha256 is kept; the
+            -- account is made when the link is opened.
+            CREATE TABLE IF NOT EXISTS signup_verifications (
+                email          TEXT PRIMARY KEY,
+                display_name   TEXT NOT NULL DEFAULT '',
+                password_hash  TEXT NOT NULL,
+                token_hash     TEXT NOT NULL UNIQUE,
+                created_at     TEXT NOT NULL,
+                expires_at     TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_signup_verifications_created
+                ON signup_verifications(created_at);
+
             -- Invitations an admin sent (invite_routes). The invitee opens
             -- the link — only its sha256 is kept here — picks a password,
             -- and the account is created then. kiosk NULL = the deck's
@@ -1595,6 +1610,10 @@ class FlightDeckDB:
             # "Typed" count adds them back (a reset gives the allowance back,
             # it doesn't undo what was typed).
             ("daily_usage", "typed_before", "INTEGER NOT NULL DEFAULT 0"),
+            # The tokens counted on the day before a reset zeroed it: the
+            # deck-wide cap on creators' own tokens (creator_caps) adds them
+            # back, so a reset gives one person their allowance, not the deck's.
+            ("daily_usage", "tokens_before", "INTEGER NOT NULL DEFAULT 0"),
             ("users", "last_login_at", "TEXT NOT NULL DEFAULT ''"),
             ("users", "feedback_asked_at", "TEXT NOT NULL DEFAULT ''"),
             # The Line's threads (line.py): what an item belongs with.
@@ -1844,6 +1863,81 @@ class FlightDeckDB:
         async with self._db.execute("SELECT COUNT(*) FROM users WHERE " + _NOT_GUEST) as cur:
             row = await cur.fetchone()
             return row[0] if row else 0
+
+    async def count_self_signups_since(self, since: str) -> int:
+        """Accounts people made themselves on the sign-up page (metadata
+        ``self_signup``, signup.py) since the ISO time *since*."""
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT COUNT(*) FROM users WHERE created_at >= ? AND json_valid(metadata)"
+            " AND json_extract(metadata, '$.self_signup') = 1", (since,),
+        ) as cur:
+            row = await cur.fetchone()
+            return int(row[0]) if row else 0
+
+    # ── Sign-ups waiting for their email (signup.py) ─────────────────
+
+    async def put_signup_verification(
+        self, *, email: str, display_name: str, password_hash: str, token_hash: str,
+        expires_at: str,
+    ) -> None:
+        """A sign-up waiting for its email: replaces one this email had."""
+        assert self._db is not None
+        await self._db.execute(
+            "INSERT INTO signup_verifications (email, display_name, password_hash, token_hash,"
+            " created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(email) DO UPDATE SET display_name = excluded.display_name,"
+            " password_hash = excluded.password_hash, token_hash = excluded.token_hash,"
+            " created_at = excluded.created_at, expires_at = excluded.expires_at",
+            (email.lower().strip(), display_name, password_hash, token_hash, _utcnow(), expires_at),
+        )
+        await self._db.commit()
+
+    async def get_signup_verification(self, email: str) -> dict | None:
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT * FROM signup_verifications WHERE email = ?", (email.lower().strip(),),
+        ) as cur:
+            row = await cur.fetchone()
+            return dict(row) if row else None
+
+    async def get_signup_verification_by_token(self, token_hash: str) -> dict | None:
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT * FROM signup_verifications WHERE token_hash = ?", (token_hash,),
+        ) as cur:
+            row = await cur.fetchone()
+            return dict(row) if row else None
+
+    async def claim_signup_verification(self, token_hash: str) -> bool:
+        """Remove the sign-up behind *token_hash*; False when it's gone already
+        (the same link opened a moment ago)."""
+        assert self._db is not None
+        cur = await self._db.execute(
+            "DELETE FROM signup_verifications WHERE token_hash = ?", (token_hash,))
+        await self._db.commit()
+        return cur.rowcount == 1
+
+    async def delete_signup_verification(self, email: str) -> None:
+        assert self._db is not None
+        await self._db.execute(
+            "DELETE FROM signup_verifications WHERE email = ?", (email.lower().strip(),))
+        await self._db.commit()
+
+    async def count_signup_verifications_since(self, since: str) -> int:
+        """Sign-ups still waiting for their email that started since *since*."""
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT COUNT(*) FROM signup_verifications WHERE created_at >= ?", (since,),
+        ) as cur:
+            row = await cur.fetchone()
+            return int(row[0]) if row else 0
+
+    async def purge_signup_verifications(self, now: str) -> None:
+        """Drop the sign-ups whose link expired before *now*."""
+        assert self._db is not None
+        await self._db.execute("DELETE FROM signup_verifications WHERE expires_at <= ?", (now,))
+        await self._db.commit()
 
     # ── Waitlist ─────────────────────────────────────────────────────
 
@@ -3351,6 +3445,48 @@ class FlightDeckDB:
             row = await cur.fetchone()
         return int(row["t"] or 0) if row else 0
 
+    # The people the deck-wide creator caps cover (creator_caps.py): not admins,
+    # not a public agent's guests, not a served agent's user; under creators
+    # mode "selected" only those an admin marked a creator.
+    _CREATOR_ROWS = (
+        "COALESCE(u.role, 'user') != 'admin' AND NOT (json_valid(u.metadata) AND ("
+        "json_extract(u.metadata, '$.public') IS NOT NULL"
+        " OR json_extract(u.metadata, '$.serving') IS NOT NULL))"
+        " AND (? OR (json_valid(u.metadata) AND json_extract(u.metadata, '$.creator') = 1))"
+    )
+
+    async def creators_own_tokens(self, day: str, *, everyone: bool) -> int:
+        """The tokens creators who aren't admins spent on *day* on their own
+        agents, on the deck's keys, free resets or not (``everyone``: every
+        person who isn't an admin is a creator — creators mode "all")."""
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT COALESCE(SUM(d.tokens + d.tokens_before), 0) AS t"
+            " FROM daily_usage d JOIN users u ON u.id = d.user_id"
+            f" WHERE d.day = ? AND {self._CREATOR_ROWS}", (day, int(bool(everyone))),
+        ) as cur:
+            row = await cur.fetchone()
+        return int(row["t"] or 0) if row else 0
+
+    async def creators_training_tokens(self, day: str, *, everyone: bool) -> int:
+        """The tokens teaching creators' agents spent on *day* on the deck's
+        keys, all creators who aren't admins together."""
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT COALESCE(SUM(t.tokens), 0) AS t FROM training_usage t JOIN users u ON u.id = t.user_id"
+            f" WHERE t.day = ? AND {self._CREATOR_ROWS}", (day, int(bool(everyone))),
+        ) as cur:
+            row = await cur.fetchone()
+        return int(row["t"] or 0) if row else 0
+
+    async def creator_ids(self, *, everyone: bool) -> set[str]:
+        """The ids of the people the deck-wide creator caps cover."""
+        assert self._db is not None
+        async with self._db.execute(
+            f"SELECT u.id FROM users u WHERE {self._CREATOR_ROWS}", (int(bool(everyone)),),
+        ) as cur:
+            return {str(r["id"]) for r in await cur.fetchall()}
+
     async def use_finish_message(self, user_id: str, day: str) -> bool:
         """Spend *user_id*'s one message past the day's allowance; False when
         it is gone already (or nothing was counted today)."""
@@ -3364,21 +3500,24 @@ class FlightDeckDB:
 
     async def _zero_daily_usage(self, user_id: str, day: str) -> None:
         """Zero the day's counters, keeping where the spend ledger stood so
-        the tokens it shows from before the reset don't come back, and how
-        many messages were typed (Activity still counts them)."""
+        the tokens it shows from before the reset don't come back, how many
+        messages were typed (Activity still counts them) and how many tokens
+        were counted (the deck-wide creator cap still does)."""
         base = await self.get_spend_tokens(user_id, day)
         async with self._db.execute(
-            "SELECT messages + typed_before AS typed FROM daily_usage WHERE user_id = ? AND day = ?",
+            "SELECT messages + typed_before AS typed, tokens + tokens_before AS counted"
+            " FROM daily_usage WHERE user_id = ? AND day = ?",
             (user_id, day),
         ) as cur:
             row = await cur.fetchone()
         typed = int(row["typed"]) if row else 0
+        counted = int(row["counted"]) if row else 0
         await self._db.execute(
             "DELETE FROM daily_usage WHERE user_id = ? AND day = ?", (user_id, day))
         await self._db.execute(
             "INSERT INTO daily_usage (user_id, day, messages, tokens, byok_tokens, spend_base,"
-            " typed_before, updated_at) VALUES (?, ?, 0, 0, 0, ?, ?, ?)",
-            (user_id, day, base, typed, _utcnow()))
+            " typed_before, tokens_before, updated_at) VALUES (?, ?, 0, 0, 0, ?, ?, ?, ?)",
+            (user_id, day, base, typed, counted, _utcnow()))
 
     async def reset_daily_usage(self, user_id: str, day: str) -> None:
         """Zero *user_id*'s counters for *day*."""

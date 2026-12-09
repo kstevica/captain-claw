@@ -36,6 +36,16 @@ export interface SystemConfig {
   creators_visitor_tokens_today?: number
   // Creators who aren't admins work in Studio; on, they may also open the full Captain.
   creators_full_captain: boolean
+  // Deck-wide caps on creators who aren't admins, all of them together
+  // (creator_caps.py; 0 = no cap): their own AI tokens a day, their agents'
+  // training tokens a day and their agents on the deck. Today's counts are read
+  // only (the agents only while there's a cap).
+  creators_own_tokens_per_day: number
+  creators_training_tokens_per_day: number
+  creators_max_agents: number
+  creators_own_tokens_today?: number
+  creators_training_tokens_today?: number
+  creators_agents_now?: number
   // Visitors' conversations on every public page go after this many days
   // (30, 90, 365; 0 = never). Creators may choose a shorter time in Studio.
   creators_retention_days: number
@@ -50,6 +60,25 @@ export interface SystemConfig {
   public_agents_on?: boolean
   // The mode is the `--simple-chat` default — no admin has picked one yet.
   kiosk_mode_from_env?: boolean
+  // Sign-up (signup.py): anyone may make an account. Read only: whether
+  // FD_REGISTRATION_OPEN still decides (no admin has chosen) and whether
+  // FD_REGISTRATION_DISABLED keeps it closed whatever this says.
+  registration_open: boolean
+  registration_open_from_env?: boolean
+  registration_forced_closed?: boolean
+  // The most accounts people may make themselves in a UTC day (0 = no cap),
+  // and how many today (read only; emails waiting to be confirmed count).
+  signup_daily_cap: number
+  signup_today?: number
+  // Refuse well-known throwaway-mail services, and these domains (comma or
+  // line separated, each with its subdomains).
+  signup_block_disposable: boolean
+  signup_blocked_domains: string
+  // New accounts confirm their email first: a link sent from the Gmail or
+  // Outlook of the admin who turned it on (read only: their name).
+  signup_verify_email: boolean
+  signup_verify_via: '' | 'google' | 'microsoft'
+  signup_verify_sender_name?: string
   // While self-registration is closed, sign-up takes waitlist applications.
   waitlist_enabled: boolean
   // Blank: applicants join under the instance name (waitlistName).
@@ -76,6 +105,9 @@ export const CONFIG_DEFAULTS: SystemConfig = {
   docker_spawn_enabled: true, kiosk_mode: 'off', kiosk_new_users: false,
   creators_mode: 'off', creators_new_users: false, creators_reserved: '', creators_visitor_tokens_per_day: 0,
   creators_full_captain: false, creators_retention_days: 0,
+  creators_own_tokens_per_day: 0, creators_training_tokens_per_day: 0, creators_max_agents: 0,
+  registration_open: false, signup_daily_cap: 100, signup_block_disposable: true, signup_blocked_domains: '',
+  signup_verify_email: false, signup_verify_via: '',
   waitlist_enabled: true, waitlist_cohort: '',
   instance_name: 'Captain', instance_description: 'Agent Management Console',
   show_powered_by: true, agent_idle_stop_minutes: 0, scheduled_idle_pause_days: 7,

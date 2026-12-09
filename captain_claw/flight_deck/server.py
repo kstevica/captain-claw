@@ -2189,6 +2189,11 @@ async def _hardening_middleware(request: Request, call_next):
 # fd_member marker) reaches only the grant-aware routes; anywhere else it is
 # refused (403 / WebSocket 4403). Just inside the browser guard.
 app.add_middleware(speaker_grants.GrantGuardMiddleware)
+# A creator who works only in Studio reaches only the routes Studio uses
+# (studio_guard.ROUTE_GROUPS); anywhere else 403 / WebSocket 4403.
+from captain_claw.flight_deck import studio_guard  # noqa: E402
+
+app.add_middleware(studio_guard.StudioGuardMiddleware)
 # Host allowlist + cross-site browser guard for every HTTP and WebSocket route
 # (see origin_guard). Added last so it runs outermost — before CORS and the
 # hardening middleware — and WebSockets, which neither of those covers, pass
@@ -4426,6 +4431,9 @@ async def spawn_agent(config: AgentConfig, request: Request, user: dict | None =
         owned = [c for c in _deck_containers(all=True, client=client_tmp)
                  if (c.labels or {}).get(OWNER_LABEL, "") == user_id]
         await check_agent_count_limit(user, len(owned))
+        # …and the agents all creators may have on the deck together (creator_caps).
+        from captain_claw.flight_deck import creator_caps
+        await creator_caps.check_new_agent(user)
 
     client = get_docker()
     slug = _slug(config.name)
@@ -11344,6 +11352,9 @@ async def _spawn_process_locked(config: AgentConfig, request: Request, user: dic
         user_id = user["id"]
         owned = [e for e in registry.values() if e.get("owner") == user_id]
         await check_agent_count_limit(user, len(owned))
+        # …and the agents all creators may have on the deck together (creator_caps).
+        from captain_claw.flight_deck import creator_caps
+        await creator_caps.check_new_agent(user)
 
     slug = _slug(config.name)
 

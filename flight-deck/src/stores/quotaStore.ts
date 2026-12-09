@@ -71,7 +71,7 @@ registerSignOutTeardown(() => {
 /** Is anything about today's allowances worth showing? (Not for admins or
  *  unlimited plans.) */
 export function quotaLimited(s: QuotaStatus | null): s is QuotaStatus {
-  return !!s && !s.exempt && (s.messages.limit > 0 || s.tokens.limit > 0)
+  return !!s && !s.exempt && (s.blocked === 'deck' || s.messages.limit > 0 || s.tokens.limit > 0)
 }
 
 /** Could the person spend a free reset now? (They hold one and used something today.) */

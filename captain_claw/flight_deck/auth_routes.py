@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, EmailStr
 
 from captain_claw.flight_deck import serving_deck
@@ -133,8 +134,9 @@ def _clear_refresh_cookie(response: Response) -> None:
 
 # ── Endpoints ────────────────────────────────────────────────────────
 
-@router.post("/register", response_model=TokenResponse)
-async def register(body: RegisterRequest, response: Response):
+@router.post("/register", response_model=TokenResponse,
+             responses={202: {"description": "The email must be confirmed first (signup.py)"}})
+async def register(body: RegisterRequest, request: Request, response: Response):
     # An auth-disabled deck (desktop build) has no accounts, but it does open
     # its DB for connector settings. Registering there would let whoever
     # reaches the port first plant the first — admin — account, which silently
@@ -150,15 +152,22 @@ async def register(body: RegisterRequest, response: Response):
     if len(body.password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
 
-    existing = await db.get_user_by_email(body.email)
-    if existing:
-        raise HTTPException(status_code=409, detail="Email already registered")
-
     # First user becomes admin (bootstrap). Self-registration of ADDITIONAL
     # users is closed by default for team deployments — an admin creates
-    # accounts from the Admin page, or approves them from the waitlist.
+    # accounts from the Admin page, approves them from the waitlist, or opens
+    # sign-up to everyone (signup.py: limits, email checks, confirmation).
     user_count = await db.count_users()
-    if user_count > 0 and not _self_registration_open():
+    if user_count == 0:
+        if await db.get_user_by_email(body.email):  # (only a guest row could match)
+            raise HTTPException(status_code=409, detail="Email already registered")
+        return await _create_account(db, response, email=body.email, password=body.password,
+                                     display_name=body.display_name, role="admin")
+
+    from captain_claw.flight_deck import signup
+    from captain_claw.flight_deck.admin_routes import _load_system_config
+
+    cfg = _load_system_config(await db.get_system_setting("fd:system-config"))
+    if not signup.is_open(cfg):
         from captain_claw.flight_deck.admin_routes import waitlist_settings
 
         detail = ("Registration is closed — apply on the waitlist instead."
@@ -166,23 +175,52 @@ async def register(body: RegisterRequest, response: Response):
                   else "Registration is closed. Ask an administrator to create your account.")
         raise HTTPException(status_code=403, detail=detail)
 
-    pw_hash = await hash_password_async(body.password)
-    display = body.display_name or body.email.split("@")[0]
+    email = _clean_email(body.email)
+    problem = signup.email_problem(email, cfg)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
+    if len(body.password.encode()) > BCRYPT_MAX_BYTES:
+        raise HTTPException(status_code=400, detail="Password is too long (72 bytes at most)")
+    display = _clean_text(body.display_name, WAITLIST_NAME_MAX)
 
-    role = "admin" if user_count == 0 else "user"
+    # Past input checks only, so a typo doesn't use up the budget; before the
+    # account lookup, so the answers can't be used to list who has one.
+    signup.rate_limit(request)
+    if await db.get_user_by_email(email):
+        raise HTTPException(status_code=409, detail="Email already registered")
+    await signup.check_cap(db, cfg)
 
-    from captain_claw.flight_deck import public_audit
+    if signup.verify_on(cfg):
+        out = await signup.start_verification(
+            db, cfg, request, email=email, display_name=display,
+            password_hash=await hash_password_async(body.password))
+        return JSONResponse(status_code=202, content=out)
+    return await _create_account(db, response, email=email, password=body.password,
+                                 display_name=display, role="user")
+
+
+async def _create_account(db, response: Response, *, email: str, display_name: str, role: str,
+                          password: str = "", password_hash: str = "") -> TokenResponse:
+    """Make an account someone signed up for and sign them in on *response*.
+    One made from the sign-up page (not the first, admin, one) is marked
+    ``self_signup``: the deck's daily cap counts those (signup.py)."""
+    from captain_claw.flight_deck import creator_funnel, public_audit
     from captain_claw.flight_deck.admin_routes import new_user_metadata
 
+    pw_hash = password_hash or await hash_password_async(password)
+    display = display_name or email.split("@")[0]
     meta = await new_user_metadata(db, role)
-    user = await db.create_user(
-        email=body.email, password_hash=pw_hash,
-        display_name=display, role=role, metadata=meta,
-    )
+    if role != "admin":
+        meta["self_signup"] = True
+    try:
+        user = await db.create_user(
+            email=email, password_hash=pw_hash,
+            display_name=display, role=role, metadata=meta,
+        )
+    except sqlite3.IntegrityError:  # the same email a moment ago
+        raise HTTPException(status_code=409, detail="Email already registered") from None
     # New users are creators (the deck's setting): the audit log says so.
     await public_audit.new_account(db, None, user["id"], meta, "Signed up")
-    from captain_claw.flight_deck import creator_funnel
-
     await creator_funnel.joined(db, user["id"])
     user = await db.get_user_by_id(user["id"]) or user
 
@@ -197,18 +235,46 @@ async def register(body: RegisterRequest, response: Response):
     return TokenResponse(access_token=access_token, user=await _user_payload(db, user))
 
 
-def _self_registration_open() -> bool:
-    """FD_REGISTRATION_OPEN=1 lets anyone create an account (once the first,
-    admin, account exists); FD_REGISTRATION_DISABLED=1 forces it closed."""
-    disabled = os.environ.get("FD_REGISTRATION_DISABLED", "").lower() in ("true", "1", "yes")
-    open_reg = os.environ.get("FD_REGISTRATION_OPEN", "").lower() in ("true", "1", "yes")
-    return open_reg and not disabled
+class VerifySignupRequest(BaseModel):
+    token: str
+
+
+@router.post("/register/verify", response_model=TokenResponse)
+async def verify_signup(body: VerifySignupRequest, request: Request, response: Response):
+    """Open a sign-up's confirmation link (signup.py): make the account and
+    sign them in. Works once, for a day, while sign-up stays open."""
+    if not _fd_auth_enabled():
+        raise HTTPException(status_code=403, detail="Registration is disabled on this Flight Deck.")
+    from captain_claw.flight_deck import signup
+    from captain_claw.flight_deck.admin_routes import _load_system_config
+
+    signup.rate_limit_verify(request)
+    db = get_db()
+    cfg = _load_system_config(await db.get_system_setting("fd:system-config"))
+    if not signup.is_open(cfg):
+        raise HTTPException(status_code=403,
+                            detail="Registration is closed. Ask an administrator to create your account.")
+    row = await signup.take_verification(db, body.token)
+    if await db.get_user_by_email(row["email"]):
+        raise HTTPException(status_code=409, detail="This email already has an account — sign in instead.")
+    return await _create_account(db, response, email=row["email"], display_name=row["display_name"],
+                                 password_hash=row["password_hash"], role="user")
+
+
+async def self_registration_open(db) -> bool:
+    """Whether people may make their own accounts (once the first, admin,
+    account exists): the admin's switch, else ``FD_REGISTRATION_OPEN``;
+    ``FD_REGISTRATION_DISABLED=1`` keeps it closed (signup.is_open)."""
+    from captain_claw.flight_deck import signup
+    from captain_claw.flight_deck.admin_routes import _load_system_config
+
+    return signup.is_open(_load_system_config(await db.get_system_setting("fd:system-config")))
 
 
 async def registration_open(db) -> bool:
     """Whether /register creates an account right now: always for the
     first (admin) account, then only with self-registration open."""
-    return await db.count_users() == 0 or _self_registration_open()
+    return await db.count_users() == 0 or await self_registration_open(db)
 
 
 # ── Waitlist ─────────────────────────────────────────────────────────

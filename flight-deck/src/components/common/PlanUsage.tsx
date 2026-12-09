@@ -44,6 +44,7 @@ function pct(a: QuotaAllowance): number {
 
 /** Why the composer is closed, in a sentence. */
 function quotaBlockedText(s: QuotaStatus): string {
+  if (s.blocked === 'deck') return 'Creators on this deck have used all the AI it gives them for today, all of you together.'
   const what = s.blocked === 'tokens'
     ? "today's AI usage"
     : `today's ${s.messages.limit} message${s.messages.limit === 1 ? '' : 's'}`
@@ -169,15 +170,15 @@ export function PlanUsageBar({ simple }: { simple: boolean }) {
           <div className="font-medium">{quotaBlockedText(s)}</div>
           <div className="text-xs opacity-90">
             You can chat again at {resetClock(s.resets_at)} (in {resetIn(s.resets_at)}).
-            {!canSpendReset(s)
+            {s.blocked === 'deck' ? ' Your public pages keep answering their visitors.' : !canSpendReset(s)
               ? ' Ask your admin if you need a bigger plan.'
               : s.resets_left === 1
                 ? ' Or start over now with your free reset.'
                 : ` Or start over now with one of your ${s.resets_left} free resets.`}
           </div>
-          {(canSpendReset(s) || s.byok_allowed) && (
+          {((canSpendReset(s) && s.blocked !== 'deck') || s.byok_allowed) && (
             <div className="mt-2 flex flex-wrap items-center gap-2">
-              <FreeReset s={s} tone="border-red-500/40 hover:bg-red-500/10" />
+              {s.blocked !== 'deck' && <FreeReset s={s} tone="border-red-500/40 hover:bg-red-500/10" />}
               <OwnKeysButton s={s} tone="border-red-500/40 hover:bg-red-500/10" />
             </div>
           )}

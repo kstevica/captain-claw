@@ -5,7 +5,7 @@ import { AuthCard, AuthError, AuthField, AuthShell } from '../components/auth/Au
 import { AgentsLanding } from '../components/auth/AgentsLanding'
 import { fetchListed, type ListedAgent } from '../components/auth/publicAgents'
 
-type Mode = 'login' | 'register' | 'waitlist' | 'applied'
+type Mode = 'login' | 'register' | 'waitlist' | 'applied' | 'verify'
 
 function wideScreen(): boolean {
   return window.matchMedia?.('(min-width: 1024px)').matches ?? true
@@ -23,6 +23,8 @@ export function LoginPage() {
   const [referrerName, setReferrerName] = useState('')
   const [referrerEmail, setReferrerEmail] = useState('')
   const [appliedCohort, setAppliedCohort] = useState('')
+  // Where the deck sent the link that confirms a new account's email.
+  const [verifyEmail, setVerifyEmail] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   // The deck's public agents lead the page when it has any (none on a first
@@ -59,7 +61,12 @@ export function LoginPage() {
       if (mode === 'login') {
         await loginUser(email, password)
       } else if (mode === 'register') {
-        await registerUser(email, password, displayName)
+        const out = await registerUser(email, password, displayName)
+        if (out.verify) {
+          setVerifyEmail(out.email)
+          setPassword('')
+          setMode('verify')
+        }
       } else if (mode === 'waitlist') {
         const applied = await joinWaitlist({
           email: email.trim(),
@@ -93,6 +100,34 @@ export function LoginPage() {
     : <AuthShell>{card}</AuthShell>)
 
   if (listed === null) return <div className="fd-auth min-h-screen" />
+
+  if (mode === 'verify') {
+    return frame(
+      <AuthCard>
+        <div className="flex flex-col items-center text-center">
+          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-violet-400/10 ring-1 ring-violet-300/30">
+            <Mail className="h-7 w-7 text-violet-200" />
+          </div>
+          <h2 className="mt-5 text-2xl font-semibold tracking-tight text-white">Check your email</h2>
+          <p className="mt-3 text-sm leading-relaxed text-white/65">
+            We sent a link to <span className="font-medium text-white">{verifyEmail}</span>. Open it to confirm
+            it's yours: your account is made then, and you're signed in.
+          </p>
+          <p className="mt-2 text-sm leading-relaxed text-white/50">
+            The link works once and for 24 hours. Nothing there? Look in spam, or sign up again for a new link.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => switchTo('register')}
+          className="fd-auth-primary mt-7 flex h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-medium text-white"
+        >
+          Back
+          <ArrowRight className="h-4 w-4" />
+        </button>
+      </AuthCard>,
+    )
+  }
 
   if (mode === 'applied') {
     return frame(

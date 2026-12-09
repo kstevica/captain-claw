@@ -664,7 +664,7 @@ export function AdminPage() {
                   <button onClick={() => openUsersTab('waitlist')} className="text-violet-400 underline underline-offset-2 hover:no-underline">
                     Waitlist
                   </button>.
-                  {signUpMode === 'register' && ' Self-registration is open on this deck (FD_REGISTRATION_OPEN), so the waitlist isn\'t shown.'}
+                  {signUpMode === 'register' && ' Sign-up is open on this deck (Settings → Sign-up), so the waitlist isn\'t shown.'}
                 </p>
               </div>
               <label className="flex items-center justify-between gap-4">
