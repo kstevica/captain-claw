@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Settings2, ClipboardList, MessageSquare, Boxes, Save, Wrench, Archive, Globe } from 'lucide-react'
 import { AgentFilesSigning } from '../layout/AgentBackupsDialog'
 import { useAuthStore } from '../../stores/authStore'
@@ -81,45 +81,58 @@ function TermsRow({ config, value, onChange, busy, onSave }: {
   )
 }
 
-function BreakerRow({ config, value, onChange, busy, onSave }: {
-  config: SystemConfig; value: string; onChange: (v: string) => void; busy: boolean
-  onSave: (n: number) => void
+// A deck-wide cap: a number an admin sets (empty or 0: none) and, beside it,
+// where the deck stands today.
+function CapRow({ id, title, hint, unit, limit, now, nowLabel = 'Today', reached, value, onChange, busy, onSave, max = BREAKER_MAX }: {
+  id: string; title: string; hint: ReactNode; unit: string; limit: number
+  now?: number; nowLabel?: string; reached: string
+  value: string; onChange: (v: string) => void; busy: boolean; onSave: (n: number) => void; max?: number
 }) {
   const n = value.trim() === '' ? 0 : Number(value)
-  const bad = !Number.isInteger(n) || n < 0 || n > BREAKER_MAX
-  const limit = config.creators_visitor_tokens_per_day || 0
-  const today = config.creators_visitor_tokens_today || 0
-  const tripped = limit > 0 && today >= limit
+  const bad = !Number.isInteger(n) || n < 0 || n > max
+  const tripped = limit > 0 && (now ?? 0) >= limit
   return (
-    <div className="py-4 last:pb-0" data-testid="creators-breaker">
-      <div className="text-sm font-medium text-zinc-200">Creators’ visitors, AI tokens a day</div>
-      <div className="mt-0.5 text-xs text-zinc-500">
-        All creators’ visitors together, on the deck’s model. When they reach it, creators’ pages tell visitors they’re busy until midnight UTC and you get a Needs-you item. Your own pages and creators on their own keys keep going. Each creator also has their plan’s visitor allowance (Usage &amp; limits). Empty or 0: no deck limit.
-      </div>
+    <div className="py-4 last:pb-0" data-testid={id}>
+      <div className="text-sm font-medium text-zinc-200">{title}</div>
+      <div className="mt-0.5 text-xs text-zinc-500">{hint}</div>
       <form className="mt-3 flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (!bad) onSave(n) }}>
-        <input value={value} onChange={(e) => onChange(e.target.value.replace(/[^0-9]/g, '').slice(0, 13))} inputMode="numeric"
-          placeholder="No limit" aria-label="Creators’ visitors, AI tokens a day" className={inputCls} />
+        <input value={value} onChange={(e) => onChange(e.target.value.replace(/[^0-9]/g, '').slice(0, String(max).length))} inputMode="numeric"
+          placeholder="No limit" aria-label={title} className={inputCls} />
         <Button type="submit" icon={Save} busy={busy} disabled={bad || n === limit}>Save</Button>
       </form>
-      <p className={`mt-2 text-xs ${tripped ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-500'}`}>
-        Today: {fmtNumber(today)}{limit ? ` of ${fmtNumber(limit)}` : ''} tokens{tripped ? ' — creators’ pages are busy until midnight UTC' : ''}
-      </p>
+      {now !== undefined && (
+        <p className={`mt-2 text-xs ${tripped ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-500'}`}>
+          {nowLabel}: {fmtNumber(now)}{limit ? ` of ${fmtNumber(limit)}` : ''} {unit}{tripped ? ` — ${reached}` : ''}
+        </p>
+      )}
     </div>
   )
 }
 
+// The deck's caps, each kept as typed until saved.
+type CapKey = 'creators_visitor_tokens_per_day' | 'creators_own_tokens_per_day'
+  | 'creators_training_tokens_per_day' | 'creators_max_agents' | 'signup_daily_cap'
+const CAP_KEYS: CapKey[] = ['creators_visitor_tokens_per_day', 'creators_own_tokens_per_day',
+  'creators_training_tokens_per_day', 'creators_max_agents', 'signup_daily_cap']
+const capInputs = (c: SystemConfig) =>
+  Object.fromEntries(CAP_KEYS.map((k) => [k, c[k] ? String(c[k]) : ''])) as Record<CapKey, string>
+
+const VERIFY_LABEL: Record<'google' | 'microsoft', string> = { google: 'Gmail', microsoft: 'Outlook' }
+
 export function SettingsConsole() {
   const go = useConsoleStore((s) => s.go)
-  const signUpMode = useAuthStore((s) => s.signUp.mode)
   // No sign-in (the desktop app): nobody signs up and nobody is locked.
   const accounts = useAuthStore((s) => s.authEnabled !== false)
   const [config, setConfig] = useState<SystemConfig>({ ...CONFIG_DEFAULTS })
   const [loaded, setLoaded] = useState(false)
   const [cohort, setCohort] = useState('')
   const [reserved, setReserved] = useState('')
-  const [breaker, setBreaker] = useState('')
+  const [caps, setCaps] = useState<Record<CapKey, string>>(capInputs(CONFIG_DEFAULTS))
+  const [blockedDomains, setBlockedDomains] = useState('')
   const [terms, setTerms] = useState('')
   const [error, setError] = useState('')
+  // Which setting the error is about: rows far down the page show it beside them too.
+  const [errorKey, setErrorKey] = useState('')
   const [busy, setBusy] = useState('')
   // What this host offers custom tools (the sandbox), from their status.
   const toolStatus = useCustomToolsStore((s) => s.status)
@@ -130,7 +143,7 @@ export function SettingsConsole() {
     fetchConfig()
       .then((c) => {
         setConfig(c); setCohort(c.waitlist_cohort); setReserved(c.creators_reserved)
-        setBreaker(c.creators_visitor_tokens_per_day ? String(c.creators_visitor_tokens_per_day) : '')
+        setCaps(capInputs(c)); setBlockedDomains(c.signup_blocked_domains || '')
         setTerms(c.creators_terms || '')
       })
       .catch(() => setError("Couldn't load the deck's settings"))
@@ -139,25 +152,39 @@ export function SettingsConsole() {
 
   // Save one change; what the app shows elsewhere follows it.
   const save = async (key: string, patch: Partial<SystemConfig>) => {
-    setBusy(key); setError('')
+    setBusy(key); setError(''); setErrorKey('')
     try {
       const next = await saveConfig(patch)
       setConfig(next)
       const auth = useAuthStore.getState()
       if ('docker_spawn_enabled' in patch) auth.setDockerSpawnEnabled(next.docker_spawn_enabled)
       if ('kiosk_mode' in patch) auth.setSimpleChatOnly(next.kiosk_mode === 'all')
-      if ('waitlist_enabled' in patch || 'waitlist_cohort' in patch) {
-        const mode = auth.signUp.mode === 'register' ? 'register' : next.waitlist_enabled ? 'waitlist' : 'closed'
-        auth.setSignUp({ mode, cohort: waitlistName(next) })
+      if ('waitlist_enabled' in patch || 'waitlist_cohort' in patch || 'registration_open' in patch) {
+        const mode = next.registration_open ? 'register' : next.waitlist_enabled ? 'waitlist' : 'closed'
+        auth.setSignUp({ ...auth.signUp, mode, cohort: waitlistName(next) })
       }
       return next
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to save')
+      setErrorKey(key)
       return null
     } finally {
       setBusy('')
     }
   }
+
+  const saveCap = async (key: CapKey, n: number) => {
+    const next = await save(key, { [key]: n } as Partial<SystemConfig>)
+    if (next) setCaps((c) => ({ ...c, [key]: next[key] ? String(next[key]) : '' }))
+  }
+  const capProps = (key: CapKey) => ({
+    limit: config[key] || 0, value: caps[key], busy: busy === key,
+    onChange: (v: string) => setCaps((c) => ({ ...c, [key]: v })), onSave: (n: number) => saveCap(key, n),
+  })
+  const errorFor = (key: string) => errorKey === key && error
+    ? <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">{error}</p> : null
+  const open = config.registration_open
+  const verifyMode = config.signup_verify_email && config.signup_verify_via ? config.signup_verify_via : 'off'
 
   return (
     <Page>
@@ -189,22 +216,104 @@ export function SettingsConsole() {
       {accounts && <Card
         icon={ClipboardList}
         title="Sign-up"
-        hint={signUpMode === 'register'
-          ? 'Self-registration is open on this deck (FD_REGISTRATION_OPEN): anyone can create an account, so there is no waitlist.'
+        hint={open
+          ? 'Anyone can create an account on the sign-in page, within the limits below, so there is no waitlist.'
           : 'Registration is closed. People apply on the waitlist, or you add and invite them on the Users page.'}
         bodyClassName="divide-y divide-zinc-800/80 px-5 py-4"
       >
         <SettingRow
+          title="Anyone can sign up"
+          hint={config.registration_forced_closed
+            ? 'Closed on this deck by FD_REGISTRATION_DISABLED, whatever you choose here.'
+            : <>People make their own accounts on the sign-in page. Off: they apply on the waitlist, or you add and invite them.
+              {config.registration_open_from_env && ' Set by FD_REGISTRATION_OPEN until you choose here.'} Takes effect at once.</>}
+        >
+          <Switch
+            on={open}
+            disabled={busy === 'registration' || !!config.registration_forced_closed}
+            label="Anyone can sign up"
+            onToggle={() => {
+              if (!open && !window.confirm('Let anyone create an account on this deck?')) return
+              void save('registration', { registration_open: !open })
+            }}
+          />
+        </SettingRow>
+        <CapRow id="signup-daily-cap" title="New accounts a day" unit="accounts" now={config.signup_today}
+          reached="sign-up asks people to come back tomorrow" max={1_000_000}
+          hint="The most accounts people may make themselves in a UTC day, emails still waiting to be confirmed included; accounts you add or invite don’t count. When it’s reached, sign-up asks people to try again tomorrow and you get a Needs-you item. Each address and network may also try only a few times an hour. Empty or 0: no limit."
+          {...capProps('signup_daily_cap')} />
+        <SettingRow
+          title="Refuse throwaway addresses"
+          hint="Addresses at well-known throwaway-mail services can’t sign up."
+        >
+          <Switch
+            on={config.signup_block_disposable}
+            disabled={busy === 'disposable'}
+            label="Refuse throwaway addresses"
+            onToggle={() => save('disposable', { signup_block_disposable: !config.signup_block_disposable })}
+          />
+        </SettingRow>
+        <div className="py-4 last:pb-0">
+          <div className="text-sm font-medium text-zinc-200">Also refuse these domains</div>
+          <div className="mt-0.5 text-xs text-zinc-500">
+            Addresses at these domains, or under them, can’t sign up. Comma separated.
+          </div>
+          <form
+            className="mt-3 flex gap-2"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              const next = await save('blocked-domains', { signup_blocked_domains: blockedDomains })
+              if (next) setBlockedDomains(next.signup_blocked_domains)
+            }}
+          >
+            <input value={blockedDomains} onChange={(e) => setBlockedDomains(e.target.value)} maxLength={50_000}
+              placeholder="mail.example.com, example.net" aria-label="Also refuse these domains" className={inputCls} />
+            <Button type="submit" icon={Save} busy={busy === 'blocked-domains'} disabled={blockedDomains.trim() === config.signup_blocked_domains}>Save</Button>
+          </form>
+          {errorFor('blocked-domains')}
+        </div>
+        <div className="py-4 last:pb-0" data-testid="signup-verify">
+          <div className="text-sm font-medium text-zinc-200">Confirm the email first</div>
+          <div className="mt-0.5 text-xs text-zinc-500">
+            New accounts open only from a link sent to their address, good for 24 hours. It goes from your own connected account, as your invitations do. Off: the account opens at once.
+          </div>
+          <div className="mt-3">
+            <Segmented
+              value={verifyMode}
+              label="Confirm the email first"
+              onChange={(m) => {
+                if (m === verifyMode) return
+                void save('verify', m === 'off'
+                  ? { signup_verify_email: false }
+                  : { signup_verify_email: true, signup_verify_via: m })
+              }}
+              options={[
+                { value: 'off', label: 'Off' },
+                { value: 'google', label: 'From my Gmail' },
+                { value: 'microsoft', label: 'From my Outlook' },
+              ]}
+            />
+          </div>
+          {errorFor('verify')}
+          {verifyMode !== 'off' && (
+            <p className="mt-2 text-xs text-zinc-500">
+              {config.signup_verify_sender_name
+                ? `Links go from ${config.signup_verify_sender_name}’s ${VERIFY_LABEL[verifyMode]}.`
+                : 'Whoever turned this on is no longer an admin, so accounts open at once: choose again to send from yours.'}
+            </p>
+          )}
+        </div>
+        <SettingRow
           title="Take waitlist applications"
-          hint={signUpMode === 'register'
-            ? 'Not used while self-registration is open: people create their own accounts instead.'
+          hint={open
+            ? 'Not used while sign-up is open: people create their own accounts instead.'
             : <>The sign-up page takes applications: name, email, a password and who recommended them. You approve them on{' '}
               <button onClick={() => go('users', { usersTab: 'waitlist' })} className="text-violet-600 underline underline-offset-2 hover:no-underline dark:text-violet-400">Users → Waitlist</button>.
               Off: the sign-in page says an administrator creates accounts.</>}
         >
           <Switch
-            on={config.waitlist_enabled && signUpMode !== 'register'}
-            disabled={busy === 'waitlist' || signUpMode === 'register'}
+            on={config.waitlist_enabled && !open}
+            disabled={busy === 'waitlist' || open}
             label="Take waitlist applications"
             onToggle={() => save('waitlist', { waitlist_enabled: !config.waitlist_enabled })}
           />
@@ -323,11 +432,22 @@ export function SettingsConsole() {
             <Button type="submit" icon={Save} busy={busy === 'reserved'} disabled={reserved.trim() === config.creators_reserved}>Save</Button>
           </form>
         </div>
-        <BreakerRow config={config} value={breaker} onChange={setBreaker} busy={busy === 'breaker'}
-          onSave={async (n) => {
-            const next = await save('breaker', { creators_visitor_tokens_per_day: n })
-            if (next) setBreaker(next.creators_visitor_tokens_per_day ? String(next.creators_visitor_tokens_per_day) : '')
-          }} />
+        <CapRow id="creators-breaker" title="Creators’ visitors, AI tokens a day" unit="tokens"
+          now={config.creators_visitor_tokens_today || 0} reached="creators’ pages are busy until midnight UTC"
+          hint={<>All creators’ visitors together, on the deck’s model. When they reach it, creators’ pages tell visitors they’re busy until midnight UTC and you get a Needs-you item. Your own pages and creators on their own keys keep going. Each creator also has their plan’s visitor allowance (Usage &amp; limits). Empty or 0: no deck limit.</>}
+          {...capProps('creators_visitor_tokens_per_day')} />
+        <CapRow id="creators-own-cap" title="Creators’ own AI tokens a day" unit="tokens"
+          now={config.creators_own_tokens_today || 0} reached="creators wait until midnight UTC"
+          hint={<>All creators who aren’t admins together, on the deck’s model: their chats, scheduled tasks and the agents they work with. When they reach it, they wait until midnight UTC and you get a Needs-you item; their public pages keep answering visitors, and their own keys don’t count. Each creator also has their plan’s allowance (Usage &amp; limits). Empty or 0: no deck limit.</>}
+          {...capProps('creators_own_tokens_per_day')} />
+        <CapRow id="creators-training-cap" title="Creators’ training, AI tokens a day" unit="tokens"
+          now={config.creators_training_tokens_today || 0} reached="training waits until midnight UTC"
+          hint="Exams, practice, reading documents and drafting lessons for creators’ agents, all of them together. When it’s reached, training waits until midnight UTC; chats and pages go on. Empty or 0: no deck limit."
+          {...capProps('creators_training_tokens_per_day')} />
+        <CapRow id="creators-agents-cap" title="Creators’ agents on the deck" unit="agents" nowLabel="Now" max={1_000_000}
+          now={config.creators_max_agents ? config.creators_agents_now || 0 : undefined} reached="creators can’t make new ones"
+          hint="All creators who aren’t admins together. When the deck holds this many, a creator can’t make another until one is removed; admins still can. Empty or 0: no limit."
+          {...capProps('creators_max_agents')} />
         <div className="py-4 last:pb-0" data-testid="creators-retention">
           <div className="text-sm font-medium text-zinc-200">Delete visitors’ conversations after</div>
           <div className="mt-0.5 text-xs text-zinc-500">

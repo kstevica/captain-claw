@@ -168,8 +168,10 @@ async def draft(
     words = description.strip()[:MAX_DESCRIPTION]
     if not words:
         raise HTTPException(400, "Say what the agent is for.")
-    if await usage_quota.training_blocked(uid) is not None:
-        raise HTTPException(429, f"{usage_quota.TRAINING_SPENT_TEXT}, so it can't be drafted now. "
+    spent = await usage_quota.training_blocked(uid)
+    if spent is not None:
+        why = spent.get("message") or f"{usage_quota.TRAINING_SPENT_TEXT}."
+        raise HTTPException(429, f"{why.rstrip('.')}, so it can't be drafted now. "
                                  "Pick a template instead, or try again tomorrow.")
     db = get_db()
     templates = await _templates(db, uid)

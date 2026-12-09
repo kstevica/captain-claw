@@ -400,6 +400,17 @@ async def _stop(job: dict, status: str) -> tuple[str, str]:
     return status, ""
 
 
+async def _to_telegram(db, ref: str, code_id: str, title: str, reply: str) -> None:
+    """A run's reply to the visitor's Telegram, when they use the page's own
+    bot (public_telegram). Best effort: never raises."""
+    try:
+        from captain_claw.flight_deck import public_telegram
+
+        await public_telegram.deliver(db, ref, code_id, reply, title=title)
+    except Exception as exc:  # noqa: BLE001
+        log.info("Scheduled reply not sent to Telegram", error=type(exc).__name__)
+
+
 async def execute(job: dict, *, force: bool = False) -> tuple[str, str]:
     """One run of a visitor's task (fd_scheduler.execute_job): ``(status, reply)``."""
     from captain_claw.flight_deck import idle_pause
@@ -448,7 +459,9 @@ async def execute(job: dict, *, force: bool = False) -> tuple[str, str]:
     if page.problem == QUOTA:
         return "skipped:limit", ""
     if page.reply:
-        # The reply is in their chat; the deck keeps none of it.
+        # The reply is in their chat; the deck keeps none of it. A visitor
+        # who talks to the page's own Telegram bot gets it there too.
+        await _to_telegram(db, ref, cid, str(job.get("name") or ""), page.reply)
         return "ok", ""
     if page.problem:
         return f"error:{page.problem}", ""

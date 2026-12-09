@@ -1,6 +1,8 @@
 // The Public console's Settings, as one form with one Save: who can come in
 // (people with a code, or anyone with the link, and what each new visitor
-// gets), showing the page on the sign-in page, other AI agents (over MCP),
+// gets), showing the page on the sign-in page, a chat bubble on the owner's
+// website (embed.js), its own Telegram bot (saved apart: TelegramCard),
+// other AI agents (over MCP),
 // connected systems' tools visitors may use (plan §5.14),
 // daily limits for all visitors together (with today's use), replies at
 // once, the address — and making the agent private, apart, at the bottom. An
@@ -8,16 +10,17 @@
 
 import { useState, type ReactNode } from 'react'
 import {
-  Bot, DoorOpen, Gauge, KeyRound, Link2, Plug, ShieldAlert, Sparkles, TriangleAlert, Users,
+  Bot, DoorOpen, Gauge, Globe, KeyRound, Link2, Plug, Send, ShieldAlert, Sparkles, TriangleAlert, Users,
 } from 'lucide-react'
 import {
-  pageUrl, type AgentAccess, type AutoCodes, type Connections, type PublicChange, type PublicState, type VisitorPot,
+  embedSnippet, pageUrl, type AgentAccess, type AutoCodes, type Connections, type PublicChange, type PublicState, type VisitorPot,
 } from '../../services/publicAgents'
 import { ConnectionsList } from './ConnectionsCard'
 import { MAX_CONNECTED_TOOLS, connectionsKey, countTools } from './connections'
 import { Button, Switch } from '../console/parts'
 import { slugProblem } from './address'
 import { CopyButton } from './bits'
+import { TelegramCard } from './TelegramCard'
 import { compact } from './when'
 
 export function AddressField({ value, onChange, id }: { value: string; onChange: (v: string) => void; id: string }) {
@@ -51,6 +54,9 @@ interface Draft {
   agentMsgs: string
   agentToks: string
   conn: Connections
+  embedOn: boolean
+  /** Websites allowed to show the bubble, one per line ('' = any). */
+  embedSites: string
 }
 
 const box = (n: number) => (n ? String(n) : '')
@@ -67,7 +73,22 @@ function draftOf(st: PublicState): Draft {
     agentsOn: pub.agents.on, agentHour: box(pub.agents.per_hour),
     agentMsgs: box(pub.agents.messages_per_day), agentToks: box(pub.agents.tokens_per_day),
     conn: pub.connections || {},
+    embedOn: !!pub.settings.embed?.on,
+    embedSites: (pub.settings.embed?.sites || []).join('\n'),
   }
+}
+
+const siteList = (text: string) => text.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean)
+
+// What the server keeps of a pasted website: its origin (public_agents.clean_embed_site).
+const SITE_RE = /^(https:\/\/(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+|http:\/\/(localhost|127\.0\.0\.1))(:\d{1,5})?$/
+function siteProblem(text: string): string {
+  for (const raw of siteList(text)) {
+    const withScheme = raw.includes('://') ? raw : `https://${raw}`
+    const origin = withScheme.toLowerCase().replace(/^([a-z]+:\/\/[^/?#]+).*$/, '$1')
+    if (!SITE_RE.test(origin)) return `“${raw}” isn’t a website address like https://example.com`
+  }
+  return siteList(text).length > 20 ? 'Up to 20 websites' : ''
 }
 
 /** What the form changes, as one request (only what differs from what is saved). */
@@ -95,6 +116,11 @@ function changeOf(st: PublicState, d: Draft): PublicChange {
   if (num(d.line) !== pub.line_limit) out.line_limit = num(d.line)
   if (d.slug !== pub.slug) out.slug = d.slug
   if (connectionsKey(d.conn) !== connectionsKey(pub.connections || {})) out.connections = { tools: d.conn }
+  const sites = siteList(d.embedSites)
+  const was = pub.settings.embed || { on: false, sites: [] }
+  if (d.embedOn !== !!was.on || sites.join(' ') !== (was.sites || []).join(' ')) {
+    out.settings = { embed: { on: d.embedOn, sites } }
+  }
   return out
 }
 
@@ -264,7 +290,9 @@ export function SettingsView({ st, busy, apply }: {
   const lineMax = ownCap ? Math.min(line.max_limit, ownCap) : line.max_limit
   const lineBad = num(d.line) > lineMax
   const hourBad = num(d.agentHour) > lim.max_agent_messages_per_hour
+  const sitesBad = d.embedOn ? siteProblem(d.embedSites) : ''
   const problem = slugBad ? `The address: ${slugBad.toLowerCase()}`
+    : sitesBad ? sitesBad
     : d.anyone && daysBad ? `A new visitor’s code lasts at most ${lim.max_expiry_days} days`
       : d.anyone && perDayBad ? `At most ${lim.max_new_visitors_per_day.toLocaleString()} new visitors a day`
         : lineBad ? (ownCap ? `Your plan runs ${ownCap} replies at once across all your agents` : `At most ${line.max_limit} replies at once`)
@@ -294,6 +322,9 @@ export function SettingsView({ st, busy, apply }: {
       if (added.length) {
         asks.push(`Visitors can have the agent use ${added.length === 1 ? 'this tool' : 'these tools'} on your connection: ${added.join(', ')}. Anyone with a code can ask for it.`)
       }
+    }
+    if (change.settings?.embed?.on && !pub.settings.embed?.on) {
+      asks.push(`${change.settings.embed.sites.length ? `These websites` : 'Any website'} can show ${title} in a chat bubble: their visitors chat with it as your page’s visitors, under the same limits.`)
     }
     if (change.slug) asks.push('The address changes: links you’ve sent stop working, and visitors sign in again with their code.')
     void apply(change, 'settings', asks.length ? `${asks.join('\n\n')}\n\nSave?` : undefined)
@@ -360,6 +391,51 @@ export function SettingsView({ st, busy, apply }: {
             </Row>
           )}
         </div>
+      </Card>
+
+      <Card icon={Globe} title="On your website"
+        hint={`A chat bubble in the corner of your own website that opens ${title}. Visitors there chat as on the page: the same codes, limits and conversations.`}>
+        <div className="-my-3 divide-y divide-zinc-800">
+          <Row label="Show it on websites"
+            hint={d.embedOn ? undefined : 'Off: browsers refuse to show the page inside other websites.'}>
+            <div className="flex sm:justify-end sm:pt-2">
+              <Switch on={d.embedOn} label="Show it on websites" onChange={(embedOn) => set({ embedOn })} />
+            </div>
+          </Row>
+          {d.embedOn && (
+            <>
+              <div className="py-3">
+                <label htmlFor="pub-embed-sites" className="text-sm font-medium text-zinc-200">Only on these websites</label>
+                <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">
+                  One per line, like https://example.com or https://*.example.com. Leave it empty to let any website show it.
+                </p>
+                <textarea id="pub-embed-sites" rows={3} value={d.embedSites} spellCheck={false} autoCapitalize="off"
+                  onChange={(e) => set({ embedSites: e.target.value })} placeholder="Any website"
+                  className={`mt-2 w-full rounded-xl border bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-2 ${sitesBad
+                    ? 'border-amber-500/70 focus:ring-amber-500/15' : 'border-zinc-700 focus:border-violet-500/60 focus:ring-violet-500/15'}`} />
+                {sitesBad && <div className="mt-1.5"><Problem>{sitesBad}</Problem></div>}
+              </div>
+              <div className="py-3">
+                <span className="text-sm font-medium text-zinc-200">Paste this into your website</span>
+                <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">
+                  Before <code className="font-mono">&lt;/body&gt;</code>, on every page where the bubble should be. Optional on the same tag:
+                  {' '}<code className="font-mono">data-greeting="Questions? Ask me"</code>, <code className="font-mono">data-position="left"</code>, <code className="font-mono">data-color="#0f766e"</code>.
+                </p>
+                <div className="mt-2 flex items-center gap-1 rounded-xl border border-zinc-700 bg-zinc-950 py-1 pl-3 pr-1">
+                  <code className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-200">{embedSnippet(pub.slug)}</code>
+                  <CopyButton text={embedSnippet(pub.slug)} compact label="Copy the snippet" />
+                </div>
+                {!pub.settings.embed?.on && <p className="mt-1.5 text-[11px] text-zinc-500">It works once you save.</p>}
+                {!d.anyone && <p className="mt-1.5 text-[11px] text-zinc-500">Visitors need a code to chat. Pick “Anyone with the link” above to let anyone start.</p>}
+              </div>
+            </>
+          )}
+        </div>
+      </Card>
+
+      <Card icon={Send} title="Telegram"
+        hint={`${title} answers on Telegram through a bot of your own. Everyone who writes to it is a visitor of this page, with the same limits; you see their conversations here.`}>
+        <TelegramCard agentRef={st.agent_ref} anyone={pub.auto_codes.on} title={title} />
       </Card>
 
       <Card icon={Bot} title="Other AI agents"

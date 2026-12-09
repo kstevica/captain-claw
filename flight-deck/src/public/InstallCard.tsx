@@ -3,6 +3,7 @@
 // Android: the browser's own install dialog, or where its menu keeps it.
 
 import { EllipsisVertical, Share, SquarePlus } from 'lucide-react'
+import { EMBED } from './api'
 import { appleDevice, installLater, installNow, useInstall } from './install'
 import { useStore } from './store'
 
@@ -14,7 +15,7 @@ export function InstallCard() {
   const replied = useStore((s) => s.messages.some((m) => m.role === 'assistant'))
   const remembered = useStore((s) => !!s.remembered)
   const title = useStore((s) => s.page?.title || 'this agent')
-  if (!wanted || !replied || remembered) return null
+  if (EMBED || !wanted || !replied || remembered) return null
 
   return (
     <div className="pub-rise mb-2 flex items-start gap-2.5 rounded-2xl bg-pub-surface py-2.5 pr-2 pl-3 text-[13px] shadow-sm ring-1 ring-pub-line"

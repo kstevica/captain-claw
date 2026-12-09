@@ -1610,6 +1610,14 @@ async def lifespan(app: FastAPI):
                 await _tg_shared.start(_fd_db)
             except Exception as _tg_exc:
                 print(f"Flight Deck: shared Telegram bot not started: {_tg_exc}")
+            # Public agents' own Telegram bots (public_telegram.py): FD polls
+            # each page's bot and answers its visitors there.
+            try:
+                from captain_claw.flight_deck import public_telegram as _pub_tg
+
+                await _pub_tg.start_all(_fd_db)
+            except Exception as _pub_tg_exc:
+                print(f"Flight Deck: public agents' Telegram bots not started: {_pub_tg_exc}")
     # Not on a serving deck (serving_deck.py).
     if not _serving:
         # WhatsApp Web (Connections → WhatsApp Web): the service holding people's
@@ -1981,6 +1989,12 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
     try:
+        from captain_claw.flight_deck import public_telegram as _pub_tg
+
+        await _pub_tg.stop_all()
+    except Exception:
+        pass
+    try:
         # Stop watching only: the service and its links outlive this process.
         from captain_claw.flight_deck import whatsapp_web_supervisor as _waw
 
@@ -2310,6 +2324,11 @@ async def _hardening_middleware(request: Request, call_next):
 # fd_member marker) reaches only the grant-aware routes; anywhere else it is
 # refused (403 / WebSocket 4403). Just inside the browser guard.
 app.add_middleware(speaker_grants.GrantGuardMiddleware)
+# A creator who works only in Studio reaches only the routes Studio uses
+# (studio_guard.ROUTE_GROUPS); anywhere else 403 / WebSocket 4403.
+from captain_claw.flight_deck import studio_guard  # noqa: E402
+
+app.add_middleware(studio_guard.StudioGuardMiddleware)
 # Host allowlist + cross-site browser guard for every HTTP and WebSocket route
 # (see origin_guard). Added last so it runs outermost — before CORS and the
 # hardening middleware — and WebSockets, which neither of those covers, pass
@@ -2675,6 +2694,10 @@ app.include_router(studio_draft.router)  # Describe it, in New public agent
 app.include_router(public_agent_routes.visitor_router)
 app.include_router(public_agent_routes.page_router)
 app.include_router(public_agent_routes.listing_router)
+# A public agent's own Telegram bot, for its owner (public_telegram_routes.py).
+from captain_claw.flight_deck import public_telegram_routes  # noqa: E402
+
+app.include_router(public_telegram_routes.router)
 # Agent apps (agent_apps.py): a member's /fd/agent-apps/use first, so "use"
 # never reads as an app's id; the frame at /fd/app-frames/<id>.
 from captain_claw.flight_deck import agent_apps_routes  # noqa: E402
@@ -4547,6 +4570,9 @@ async def spawn_agent(config: AgentConfig, request: Request, user: dict | None =
         owned = [c for c in _deck_containers(all=True, client=client_tmp)
                  if (c.labels or {}).get(OWNER_LABEL, "") == user_id]
         await check_agent_count_limit(user, len(owned))
+        # …and the agents all creators may have on the deck together (creator_caps).
+        from captain_claw.flight_deck import creator_caps
+        await creator_caps.check_new_agent(user)
 
     client = get_docker()
     slug = _slug(config.name)
@@ -11465,6 +11491,9 @@ async def _spawn_process_locked(config: AgentConfig, request: Request, user: dic
         user_id = user["id"]
         owned = [e for e in registry.values() if e.get("owner") == user_id]
         await check_agent_count_limit(user, len(owned))
+        # …and the agents all creators may have on the deck together (creator_caps).
+        from captain_claw.flight_deck import creator_caps
+        await creator_caps.check_new_agent(user)
 
     slug = _slug(config.name)
 

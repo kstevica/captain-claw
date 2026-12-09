@@ -620,6 +620,7 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
             gone = await db.unpublish_agent(rec.ref, uid)
             await _close_guests(rec.ref, 4404, "This page isn't available")
             await _refresh_members(db, rec.ref)  # its visitors' note goes too
+            await _telegram_follows(db, rec.ref)
             log.info("Agent made private", agent=rec.slug, guests=len(gone))
             await audit.record(db, user, "unpublish", ref=rec.ref, slug=row["slug"], owner_id=uid)
         return await _owner_state(db, user, rec)
@@ -660,6 +661,7 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
         await audit.record(db, user, "publish", ref=rec.ref, slug=wanted, owner_id=uid,
                            changes=audit.diff({"slug": kept or None}, {"slug": wanted}))
         await creator_funnel.mark(db, uid, "published")  # C8: admins aren't counted
+        await _telegram_follows(db, rec.ref)  # its own bot, kept from before
         live = True
         slug = None  # set just now
     elif not live:
@@ -1304,6 +1306,17 @@ async def _tell_owner_taken_down(owner: str, title: str, down: dict | None) -> N
         log.debug("Take-down notice not put on the Line", error=type(exc).__name__)
 
 
+async def _telegram_follows(db, ref: str) -> None:
+    """The page's own Telegram bot (public_telegram) follows the page: off
+    while it's private or taken down, on again when it's public."""
+    from captain_claw.flight_deck import public_telegram
+
+    try:
+        await public_telegram.restart(db, ref)
+    except Exception as exc:  # noqa: BLE001 — the page changed; the bot is extra
+        log.warning("Public agent's Telegram bot not updated", ref=ref, error=type(exc).__name__)
+
+
 @owner_router.put("/admin")
 async def admin_public_agent(body: AdminBody, user: dict = Depends(get_current_user)) -> dict:
     """Pause, resume or make private any public agent (the admin console).
@@ -1342,6 +1355,7 @@ async def admin_public_agent(body: AdminBody, user: dict = Depends(get_current_u
             await db.set_public_agent_taken_down(body.ref, json.dumps(down))
         gone = await db.unpublish_agent(body.ref, owner)
         await _close_guests(body.ref, 4404, "This page isn't available")
+        await _telegram_follows(db, body.ref)
         if gone:
             await _refresh_members(db, body.ref)
         what = "took down" if down else "made private"
@@ -1481,6 +1495,36 @@ def _set_cookie(response: Response, slug: str, value: str, *, remember: bool) ->
 
 def _clear_cookie(response: Response, slug: str) -> None:
     response.delete_cookie(key=COOKIE, path=f"/fd/public/a/{slug}")
+
+
+# The page in a chat bubble on another website (embed.js): browsers keep a
+# third party's cookies back, so the page asks for its session in the answer
+# (EMBED_HEADER) and sends it back from its own storage — which the browser
+# keeps apart per website — in SESSION_HEADER. A header no other site's page
+# can send here (CORS and origin_guard), so it forges nothing a cookie
+# wouldn't.
+EMBED_HEADER = "X-FD-Embed"
+SESSION_HEADER = "X-FD-Session"
+_SESSION_RE = re.compile(r"[A-Za-z0-9_-]{32,64}")
+
+
+def _embedded(request: Request) -> bool:
+    return request.headers.get(EMBED_HEADER) == "1"
+
+
+def _session_raw(request: Request) -> str:
+    """This page's refresh session on *request*: its cookie, else (in a
+    bubble) the session the page kept itself."""
+    raw = request.cookies.get(COOKIE) or ""
+    if raw:
+        return raw
+    kept = (request.headers.get(SESSION_HEADER) or "").strip()
+    return kept if _SESSION_RE.fullmatch(kept) else ""
+
+
+def _with_session(payload: dict, request: Request, token: str) -> dict:
+    """*payload*, carrying the new session for a page in a bubble."""
+    return {**payload, "session": token} if _embedded(request) else payload
 
 
 async def _page_disclaimer(rec: sharing.AgentRecord) -> str:
@@ -1643,7 +1687,8 @@ async def redeem(slug: str, body: RedeemBody, request: Request, response: Respon
     _set_cookie(response, row["slug"], token, remember=body.remember)
     await db.touch_public_code(code["id"])
     response.headers["Cache-Control"] = "no-store"
-    return await _session_payload(db, guest, row, rec, code, pa.normalize_code(body.code) or "")
+    return _with_session(await _session_payload(db, guest, row, rec, code, pa.normalize_code(body.code) or ""),
+                         request, token)
 
 
 class StartBody(BaseModel):
@@ -1682,7 +1727,8 @@ async def start(slug: str, request: Request, response: Response,
     await db.touch_public_code(stored["id"])
     response.headers["Cache-Control"] = "no-store"
     log.info("A new visitor got a code", agent=rec.slug)
-    return {**await _session_payload(db, guest, row, rec, stored, code), "code": code}
+    return _with_session({**await _session_payload(db, guest, row, rec, stored, code), "code": code},
+                         request, token)
 
 
 async def _new_auto_code(db, row: dict, auto: dict, *, kind: str, messages: int,
@@ -1735,7 +1781,7 @@ async def make_agent_code(db, slug: str) -> tuple[dict, dict, dict]:
 async def refresh(slug: str, request: Request, response: Response) -> dict:
     _require_on()
     response.headers["Cache-Control"] = "no-store"
-    raw = request.cookies.get(COOKIE) or ""
+    raw = _session_raw(request)
     db = get_db()
     session = await db.get_guest_session(hash_token(raw)) if raw else None
     if session is None or pa.expired(session["expires_at"]):
@@ -1760,7 +1806,7 @@ async def refresh(slug: str, request: Request, response: Response) -> dict:
 
 @visitor_router.post("/{slug}/signout")
 async def signout(slug: str, request: Request, response: Response) -> dict:
-    raw = request.cookies.get(COOKIE) or ""
+    raw = _session_raw(request)
     if raw:
         await get_db().delete_guest_session(hash_token(raw))
     _clear_cookie(response, slug)
@@ -1804,7 +1850,7 @@ async def _own_code(request: Request, slug: str) -> tuple[dict, dict | None]:
                                  or claims.get("ref") not in pa.code_refs(code)):
             code = None
     if code is None:
-        raw = request.cookies.get(COOKIE) or ""
+        raw = _session_raw(request)
         session = await db.get_guest_session(hash_token(raw)) if raw else None
         if session is not None and not pa.expired(session["expires_at"]):
             code = await db.get_public_code(session["code_id"])
@@ -1840,15 +1886,23 @@ async def delete_my_data(slug: str, request: Request, response: Response) -> dic
     the reason. They're signed out; the owner is told."""
     response.headers["Cache-Control"] = "no-store"
     code, row = await _own_code(request, slug)
-    db = get_db()
+    _clear_cookie(response, slug)
+    await forget_visitor(get_db(), code, row, slug)
+    return {"ok": True}
+
+
+async def forget_visitor(db, code: dict, row: dict | None, slug: str) -> None:
+    """Everything of the visitor behind *code* gone (plan §5.8), from the
+    page or another door (Telegram's /delete): their traces, the code, their
+    sockets, what every agent the code opens keeps of them; the owner told.
+    Nothing when the code was deleted already."""
     gid = str(code["user_id"])
     owner_id = str(code["owner_id"])
     refs = pa.code_refs(code)
     traces = await db.forget_guest_traces(gid)
     guest = await db.delete_public_code(str(code["id"]), owner_id)
-    _clear_cookie(response, slug)
     if not guest:  # deleted already, by them or the owner, since the check
-        return {"ok": True}
+        return
     for ref in refs:
         await member_routes_revoke(ref, guest, "You deleted your data")
     # No name: an agent that can't be asked now waits in a queue that keeps it.
@@ -1859,7 +1913,6 @@ async def delete_my_data(slug: str, request: Request, response: Response) -> dic
                                    title, len(refs))
     log.info("A visitor deleted their data", code=str(code["id"]), agents=len(refs),
              agents_to_clear_later=len(later), reports=traces.get("reports", 0))
-    return {"ok": True}
 
 
 class SwitchBody(BaseModel):
@@ -1886,7 +1939,7 @@ async def _go_to(request: Request, response: Response, db, guest: dict, code: di
         if exc.code == "signed_out":  # the code doesn't open that one
             raise HTTPException(404, {"code": "gone", "message": "This page isn't available"}) from None
         raise _refusal(exc) from None
-    raw = request.cookies.get(COOKIE) or ""
+    raw = _session_raw(request)
     here = await db.get_guest_session(hash_token(raw)) if raw else None
     remember = bool(here.get("remember", 1)) if here is not None and here["code_id"] == code["id"] else False
     token = pa.new_session_token()
@@ -1894,7 +1947,7 @@ async def _go_to(request: Request, response: Response, db, guest: dict, code: di
                                   remember=remember)
     _set_cookie(response, row["slug"], token, remember=remember)
     response.headers["Cache-Control"] = "no-store"
-    return {"slug": row["slug"], "path": f"/a/{row['slug']}"}
+    return _with_session({"slug": row["slug"], "path": f"/a/{row['slug']}"}, request, token)
 
 
 @visitor_router.post("/{slug}/join")
@@ -2852,6 +2905,30 @@ async def _dressed(body: bytes, slug: str, base: str = "") -> bytes:
     return text.encode("utf-8")
 
 
+async def _embed_row(slug: str) -> dict | None:
+    """The page *slug* when it's on and its owner lets websites show it."""
+    if slug == "_preview" or not pa.SLUG_RE.fullmatch(slug or ""):
+        return None
+    try:
+        row = await get_db().get_public_agent_by_slug(slug)
+    except Exception:  # noqa: BLE001 — not framed rather than no page
+        return None
+    if not row or not row.get("enabled") or pa.taken_down(row):
+        return None
+    return row if pa.load_embed(pa.load_settings(row.get("settings")))["on"] else None
+
+
+def _page_headers(row: dict | None) -> dict:
+    """The page's headers: framed by its own deck only, or also by the
+    websites its owner allowed (settings.embed)."""
+    if row is None:
+        return _PAGE_HEADERS
+    ancestors = pa.frame_ancestors(pa.load_settings(row.get("settings")))
+    return {**_PAGE_HEADERS,
+            "Content-Security-Policy": PAGE_CSP.replace("frame-ancestors 'self'",
+                                                        f"frame-ancestors {ancestors}")}
+
+
 async def _page(slug: str, request: Request | None = None) -> Response:
     if not pa.public_active():
         return Response("Not found", status_code=404, media_type="text/plain; charset=utf-8")
@@ -2861,7 +2938,49 @@ async def _page(slug: str, request: Request | None = None) -> Response:
         return Response("This page isn't built yet.", status_code=503,
                         media_type="text/plain; charset=utf-8", headers=_PAGE_HEADERS)
     return Response(await _dressed(body, slug, _share_base(request)),
-                    media_type="text/html; charset=utf-8", headers=_PAGE_HEADERS)
+                    media_type="text/html; charset=utf-8", headers=_page_headers(await _embed_row(slug)))
+
+
+EMBED_SCRIPT = "embed.js"
+EMBED_MARKER = "/*__CAPTAIN_EMBED__*/ null"
+# What a website gets when the page can't be shown there: a note for its
+# developer, nothing on screen.
+EMBED_OFF_JS = ("/* Captain */ console.warn(\"Captain: this agent isn't shown on websites right "
+                "now: its page is off or paused, or its owner hasn't turned on On your website "
+                "in its Public settings.\");\n")
+_EMBED_HEADERS = {"Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff",
+                  # Loaded by other websites' pages (origin_guard lets this one path through).
+                  "Cross-Origin-Resource-Policy": "cross-origin"}
+
+
+@page_router.get("/a/{slug}/embed.js")
+async def embed_script(slug: str, request: Request) -> Response:
+    """The chat bubble for the owner's website (static/embed.js), carrying the
+    page's address, name, colour and picture, and the websites allowed to
+    show it. A page that's off, gone or not allowed on websites gets a
+    script that only says so in the developer console. A paused page has no
+    bubble: the website shows nothing rather than a page saying it's paused."""
+    js = {"media_type": "text/javascript; charset=utf-8", "headers": _EMBED_HEADERS}
+    row = await _embed_row(slug) if pa.public_active() else None
+    if row is None or row.get("paused"):
+        return Response(EMBED_OFF_JS, **js)
+    try:
+        template = (STATIC_DIR / EMBED_SCRIPT).read_text(encoding="utf-8")
+        _row, rec = await _shown(get_db(), slug)
+        view = pa.page_view(row, rec, picture=await pa.agent_picture(get_db(), row, rec))
+    except HTTPException:
+        return Response(EMBED_OFF_JS, **js)
+    except OSError:
+        return Response("/* Captain: the bubble isn't built on this deck. */\n", **js)
+    base = _share_base(request)
+    picture = view.get("picture") or None
+    if picture and picture.get("image"):
+        picture = {"image": base + picture["image"] if picture["image"].startswith("/") else picture["image"]}
+    config = {"slug": row["slug"], "url": f"{base}/a/{row['slug']}?embed=1",
+              "title": view["title"], "accent": view["accent"], "picture": picture,
+              "sites": pa.load_embed(pa.load_settings(row.get("settings")))["sites"]}
+    # JSON in a script: ensure_ascii keeps U+2028/2029 and "</" harmless.
+    return Response(template.replace(EMBED_MARKER, json.dumps(config, ensure_ascii=True).replace("</", "<\\/"), 1), **js)
 
 
 _WORKER_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")

@@ -313,7 +313,11 @@ export function forgetSignInPassword(): void {
   _signInPassword = ''
 }
 
-export async function registerUser(email: string, password: string, displayName: string): Promise<User> {
+/** What signing up did: made the account and signed in, or — where the deck
+ * confirms emails first (signup.py) — sent a link to *email*. */
+export type SignUpResult = { verify: false; user: User } | { verify: true; email: string }
+
+export async function registerUser(email: string, password: string, displayName: string): Promise<SignUpResult> {
   const res = await fetch(`${FD}/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -322,7 +326,26 @@ export async function registerUser(email: string, password: string, displayName:
   })
   if (!res.ok) {
     const body = await res.json().catch(() => ({ detail: 'Registration failed' }))
-    throw new Error(body.detail || 'Registration failed')
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Registration failed')
+  }
+  const data = await res.json()
+  if (res.status === 202 && data.verify) return { verify: true, email: String(data.email || email) }
+  _signedIn(data.user, data.access_token)
+  return { verify: false, user: data.user }
+}
+
+/** Open a sign-up's confirmation link (<deck>/verify#<token>): the account is
+ * made and they're signed in. */
+export async function verifySignUp(token: string): Promise<User> {
+  const res = await fetch(`${FD}/auth/register/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ token }),
+  })
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}))
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Could not confirm your email')
   }
   const data = await res.json()
   _signedIn(data.user, data.access_token)

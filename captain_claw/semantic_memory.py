@@ -1449,6 +1449,34 @@ class SemanticMemoryIndex:
             except Exception as exc:
                 log.warning("Re-embed pass failed", error=str(exc))
 
+    def _embeddings_current(self) -> bool:
+        """Every chunk has a vector from the provider the chain tries first.
+
+        Then the re-embed pass has nothing to do and can skip its probe embed.
+        Anything else (a chunk without a vector, a vector from another
+        provider) returns False and the pass probes as before.
+        """
+        expected = self.embedding_chain.active_provider_key
+        if not expected:
+            return False
+        with self._db_lock:
+            conn = self._conn_or_raise()
+            unembedded = conn.execute(
+                """
+                SELECT 1 FROM memory_chunks c
+                LEFT JOIN memory_embeddings e ON e.chunk_id = c.chunk_id
+                WHERE e.chunk_id IS NULL
+                LIMIT 1
+                """
+            ).fetchone()
+            if unembedded is not None:
+                return False
+            other = conn.execute(
+                "SELECT 1 FROM memory_embeddings WHERE provider_key != ? LIMIT 1",
+                (expected,),
+            ).fetchone()
+        return other is None
+
     def _reembed_stale_chunks(self, batch_size: int = 128) -> int:
         """Re-embed chunks whose stored vector is missing or under a provider/dims
         other than the active embedding provider. Returns the number re-embedded.
@@ -1459,6 +1487,11 @@ class SemanticMemoryIndex:
         only newly-indexed documents.
         """
         if self._closed or not self.embedding_chain.enabled:
+            return 0
+        # The probe below loads the embedding model (model2vec: ~70 MB that a
+        # process never gives back) at every start, mostly to learn that
+        # nothing is stale. Ask the index first, which needs no model.
+        if self._embeddings_current():
             return 0
         try:
             active_key, probe = self.embedding_chain.embed_batch(["probe"])
