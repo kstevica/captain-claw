@@ -2681,6 +2681,62 @@ async def creator_picture(handle: str, v: str = "") -> Response:
     })
 
 
+async def _creator_face(db, handle: str) -> tuple[dict, str] | None:
+    """``(picture, owner id)`` of the creator whose page is at *handle* now,
+    or None: no page there (or one they let go)."""
+    user, now_handle = await creator_pages.owner_of(db, handle)
+    if user is None or now_handle != handle:
+        return None
+    stored = await db.get_creator_profile(str(user["id"]))
+    return creator_pages.load_picture(stored.get("picture")), str(user["id"])
+
+
+async def _creator_icon(db, handle: str) -> str:
+    """The address of the creator's picture as a square PNG without its size
+    (``…/icon-<size>.png?v=…``), or "" when there's none to draw: what a link
+    preview and a phone's home screen take, like an agent's (_home_icon)."""
+    from captain_claw.flight_deck import public_agent_icons as icons
+
+    try:
+        found = await _creator_face(db, handle)
+        if found is None or not icons.can_draw(found[0]):
+            return ""
+        v = icons.version(found[0], pa.DEFAULT_ACCENT)
+        return f"/fd/public/creators/{handle}/icon-{{size}}.png?v={v}"
+    except Exception:  # noqa: BLE001 — a page never fails on its icon
+        return ""
+
+
+@listing_router.get("/creators/{handle}/icon-{size}.png")
+async def creator_icon(handle: str, size: int, v: str = "") -> Response:
+    """The creator's picture as a square, opaque PNG (public_agent_icons), on
+    the deck's colour where it's see-through: public, like the picture."""
+    from captain_claw.flight_deck import public_agent_icons as icons
+
+    if (not pa.public_active() or not pa.SLUG_RE.fullmatch(handle or "")
+            or size not in icons.SIZES):
+        raise HTTPException(404, "No icon")
+    db = get_db()
+    found = await _creator_face(db, handle)
+    if found is None:
+        raise HTTPException(404, "No icon")
+    picture, user_id = found
+    raw = None
+    if picture.get("image"):
+        image = await creator_pages.read_image(db, user_id)
+        raw = image[1] if image else None
+    try:
+        png = await asyncio.to_thread(icons.render, picture, raw, pa.DEFAULT_ACCENT, size)
+    except Exception:  # noqa: BLE001 — no font, a picture it can't read
+        raise HTTPException(404, "No icon") from None
+    fixed = v == icons.version(picture, pa.DEFAULT_ACCENT)
+    return Response(content=png, media_type="image/png", headers={
+        "Cache-Control": "public, max-age=31536000, immutable" if fixed else "public, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+    })
+
+
 # ── The page ──────────────────────────────────────────────────────────────
 
 
@@ -2697,7 +2753,67 @@ def _emoji_svg(emoji: str) -> str:
     return "data:image/svg+xml," + quote(svg, safe="")
 
 
-async def _dressed(body: bytes, slug: str) -> bytes:
+# A link preview's picture (og:image): the largest home-screen icon, square.
+SHARE_IMAGE_SIZE = 512
+SHARE_DESCRIPTION_MAX = 200
+
+
+def _share_base(request: Request | None) -> str:
+    """The deck's address as people reach it, for a link preview's absolute
+    URLs: FD_PUBLIC_URL, else a proxy's forwarded scheme and host (only a host
+    this deck answers to), else this request's own."""
+    from captain_claw.flight_deck import origin_guard
+    from captain_claw.flight_deck.public_file_shares import _public_base
+
+    if _public_base():
+        return _public_base()
+    if request is None:
+        return ""
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    host = request.headers.get("x-forwarded-host", "").split(",")[0].strip()
+    if proto in ("http", "https") and host and origin_guard.host_allowed(host.split(":")[0].lower()):
+        return f"{proto}://{host}"
+    return str(request.base_url).rstrip("/")
+
+
+def _share_tags(*, base: str, path: str, site: str, title: str, description: str = "",
+                image: str = "") -> str:
+    """What a chat app or social site shows for a shared link (Open Graph and
+    a summary card): the page's name, its line, and its picture when it has
+    one. Read from the HTML by a crawler that never runs the page's script."""
+    def tag(attr: str, key: str, value: str) -> str:
+        return f'    <meta {attr}="{key}" content="{html.escape(value, quote=True)}" />'
+
+    lines = [tag("property", "og:type", "website"), tag("property", "og:site_name", site),
+             tag("property", "og:title", title)]
+    if description:
+        lines.append(tag("property", "og:description", description))
+    if base:
+        lines.append(tag("property", "og:url", base + path))
+    if image and base:
+        side = str(SHARE_IMAGE_SIZE)
+        lines += [tag("property", "og:image", base + image),
+                  tag("property", "og:image:type", "image/png"),
+                  tag("property", "og:image:width", side), tag("property", "og:image:height", side),
+                  tag("property", "og:image:alt", title)]
+    lines.append(tag("name", "twitter:card", "summary"))
+    return "\n".join(lines)
+
+
+def _with_share_tags(text: str, tags: str) -> str:
+    """*tags* after the page's <title> (where its first paint keeps them)."""
+    return _TITLE.sub(lambda m: f"{m.group(0)}\n{tags}", text, count=1)
+
+
+async def _deck_name(db) -> str:
+    try:
+        cfg = await creators.deck_config(db)
+    except Exception:  # noqa: BLE001 — the product's name rather than none
+        cfg = {}
+    return pa.one_line(cfg.get("instance_name") or "Captain", pa.PROVENANCE_NAME_MAX)
+
+
+async def _dressed(body: bytes, slug: str, base: str = "") -> bytes:
     """The shell wearing its agent: its name and picture, for what reads the
     HTML and never runs the page's script (a phone saving it to its home
     screen, the first paint). Only what GET /fd/public/a/{slug} gives anyone;
@@ -2729,10 +2845,14 @@ async def _dressed(body: bytes, slug: str) -> bytes:
         text = _TOUCH_LINK.sub(lambda _m: (f'<link rel="apple-touch-icon" href="{touch}" />\n'
                                            f'    <meta name="apple-mobile-web-app-title" '
                                            f'content="{title}" />'), text, count=1)
+    text = _with_share_tags(text, _share_tags(
+        base=base, path=f"/a/{slug}", site=await _deck_name(db), title=view["title"],
+        description=pa.one_line(view.get("tagline"), SHARE_DESCRIPTION_MAX),
+        image=icon.format(size=SHARE_IMAGE_SIZE) if icon else ""))
     return text.encode("utf-8")
 
 
-async def _page(slug: str) -> Response:
+async def _page(slug: str, request: Request | None = None) -> Response:
     if not pa.public_active():
         return Response("Not found", status_code=404, media_type="text/plain; charset=utf-8")
     try:
@@ -2740,8 +2860,8 @@ async def _page(slug: str) -> Response:
     except OSError:
         return Response("This page isn't built yet.", status_code=503,
                         media_type="text/plain; charset=utf-8", headers=_PAGE_HEADERS)
-    return Response(await _dressed(body, slug), media_type="text/html; charset=utf-8",
-                    headers=_PAGE_HEADERS)
+    return Response(await _dressed(body, slug, _share_base(request)),
+                    media_type="text/html; charset=utf-8", headers=_PAGE_HEADERS)
 
 
 _WORKER_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
@@ -2760,21 +2880,22 @@ async def visitor_worker(slug: str) -> Response:
 
 
 @page_router.get("/a/{slug}")
-async def visitor_page(slug: str) -> Response:
+async def visitor_page(slug: str, request: Request) -> Response:
     # The page checks the slug itself (GET /fd/public/a/{slug}); the shell
     # carries only what that gives anyone: an unknown address gets the same
     # plain shell as a page that's gone.
-    return await _page(slug)
+    return await _page(slug, request)
 
 
 @page_router.get("/a/{slug}/")
-async def visitor_page_slash(slug: str) -> Response:
-    return await _page(slug)
+async def visitor_page_slash(slug: str, request: Request) -> Response:
+    return await _page(slug, request)
 
 
-async def _dressed_creator(body: bytes, handle: str) -> bytes:
+async def _dressed_creator(body: bytes, handle: str, base: str = "") -> bytes:
     """The shell wearing the creator's page: their name and picture in the
-    tab, as GET /fd/public/creators/{handle} gives anyone; else the plain shell."""
+    tab, on a phone's home screen and in a shared link's preview, as GET
+    /fd/public/creators/{handle} gives anyone; else the plain shell."""
     try:
         view = await _creator_page(handle) if pa.SLUG_RE.fullmatch(handle or "") else None
     except Exception:  # noqa: BLE001 — the plain shell rather than no page
@@ -2790,10 +2911,21 @@ async def _dressed_creator(body: bytes, handle: str) -> bytes:
     if tab:
         text = _ICON_LINK.sub(lambda _m: (f'<link rel="icon" href="{html.escape(tab)}" '
                                           'data-deck="/icon-96.png" />'), text, count=1)
+    icon = await _creator_icon(get_db(), handle) if pic else ""
+    if icon:
+        touch = html.escape(icon.format(size=180))
+        text = _TOUCH_LINK.sub(lambda _m: (f'<link rel="apple-touch-icon" href="{touch}" />\n'
+                                           f'    <meta name="apple-mobile-web-app-title" '
+                                           f'content="{html.escape(view["name"])}" />'), text, count=1)
+    text = _with_share_tags(text, _share_tags(
+        base=base, path=view.get("path") or f"/u/{handle}", site=view["deck"],
+        title=f"{view['name']} · {view['deck']}",
+        description=pa.one_line(view.get("bio"), SHARE_DESCRIPTION_MAX),
+        image=icon.format(size=SHARE_IMAGE_SIZE) if icon else ""))
     return text.encode("utf-8")
 
 
-async def _creator_shell(handle: str) -> Response:
+async def _creator_shell(handle: str, request: Request | None = None) -> Response:
     if not pa.public_active():
         return Response("Not found", status_code=404, media_type="text/plain; charset=utf-8")
     try:
@@ -2801,20 +2933,20 @@ async def _creator_shell(handle: str) -> Response:
     except OSError:
         return Response("This page isn't built yet.", status_code=503,
                         media_type="text/plain; charset=utf-8", headers=_PAGE_HEADERS)
-    return Response(await _dressed_creator(body, handle), media_type="text/html; charset=utf-8",
-                    headers=_PAGE_HEADERS)
+    return Response(await _dressed_creator(body, handle, _share_base(request)),
+                    media_type="text/html; charset=utf-8", headers=_PAGE_HEADERS)
 
 
 @page_router.get("/u/{handle}")
-async def creator_shell(handle: str) -> Response:
+async def creator_shell(handle: str, request: Request) -> Response:
     # The page reads GET /fd/public/creators/{handle} itself; an unknown
     # address gets the same plain shell as one with no page.
-    return await _creator_shell(handle)
+    return await _creator_shell(handle, request)
 
 
 @page_router.get("/u/{handle}/")
-async def creator_shell_slash(handle: str) -> Response:
-    return await _creator_shell(handle)
+async def creator_shell_slash(handle: str, request: Request) -> Response:
+    return await _creator_shell(handle, request)
 
 
 # ── Creators (admin): suspend and lift ───────────────────────────────────

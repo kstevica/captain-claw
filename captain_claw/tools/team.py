@@ -21,7 +21,8 @@ from captain_claw.tools.registry import Tool, ToolResult
 class TeamTool(Tool):
     name = "team"
     description = (
-        "Team up: split a task among 2–4 helpers — copies of you with your memory, tools and "
+        "Team up: split a task among helpers (2 up to your limit, which the Team up section of your "
+        "instructions gives) — copies of you with your memory, tools and "
         "model — that work on their parts at the same time, in the background, while the user can "
         "keep talking to you. Propose a team, before doing any of the work, whenever the request "
         "has 2+ independent parts, even quick ones (the user decides): look up, research or "
@@ -56,7 +57,7 @@ class TeamTool(Tool):
             "title": {"type": "string", "description": "propose: the whole task in a few words. post: a short label."},
             "parts": {
                 "type": "array",
-                "description": "propose: 2–4 independent parts, one per helper.",
+                "description": "propose: 2 or more independent parts, one per helper, never more than your helper limit.",
                 "items": {
                     "type": "object",
                     "properties": {

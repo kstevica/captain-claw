@@ -334,7 +334,25 @@ def test_member_prompt_shows_no_owner_paths(monkeypatch, tmp_path):
     prompt = agent._build_system_prompt()
     for path in (runtime, workspace, saved):
         assert path not in prompt, path
-    assert prompt.count('"(not available in shared chats)"') >= 3
+    # The owner's folders stay hidden; the member's files go to saved/ (their
+    # conversation's folders). "Not available" there read as "no files here",
+    # and agents told visitors they couldn't make a Word file.
+    assert prompt.count('"(hidden in shared chats)"') == 2
+    assert 'All tool-generated files must be written inside: "saved".' in prompt
+    assert "(not available in shared chats)" not in prompt
+
+    # A public page's visitor the same: their files go to saved/ too.
+    _make_member(agent, Principal("u-v", "Bo", "Olga", "A", PRINCIPAL.agent_ref, kind="public"))
+    prompt = agent._build_system_prompt()
+    assert 'All tool-generated files must be written inside: "saved".' in prompt
+    assert saved not in prompt and workspace not in prompt
+
+    # A docker agent's member has no file tools: saved/ isn't theirs to use.
+    _make_member(agent, DOCKER)
+    prompt = agent._build_system_prompt()
+    for path in (runtime, workspace, saved):
+        assert path not in prompt, path
+    assert 'written inside: "(not available in shared chats)"' in prompt
 
 
 def test_member_micro_prompt_shows_no_owner_paths(monkeypatch, tmp_path):
@@ -345,7 +363,7 @@ def test_member_micro_prompt_shows_no_owner_paths(monkeypatch, tmp_path):
     _make_member(agent)
     prompt = agent._build_system_prompt()
     assert workspace not in prompt and str(agent.runtime_base_path) not in prompt
-    assert "(not available in shared chats)" in prompt
+    assert 'output: "saved"' in prompt and "(hidden in shared chats)" in prompt
 
 
 # ── injected playbooks never carry the owner's linked scripts ────────

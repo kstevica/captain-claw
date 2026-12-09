@@ -3402,6 +3402,7 @@ class AgentOrchestrationMixin:
                 context_budget=_ctx_budget,
                 context_pct=f"{_ctx_pct}%",
                 dropped=int(_ctx.get("dropped_messages", 0)),
+                reasoning_effort=getattr(self, "_turn_reasoning_effort", lambda: None)() or "auto",
             )
             # ── LLM call with retry for transient errors ───────────
             _max_llm_retries = 4

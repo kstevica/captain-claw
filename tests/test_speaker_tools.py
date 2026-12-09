@@ -145,7 +145,8 @@ def test_allowlist_is_exactly_the_contract():
     assert SPEAKER_TOOL_ALLOWLIST_MAX == SPEAKER_TOOL_ALLOWLIST | {
         "google_mail", "google_drive", "google_calendar", "typesense", "read", "write",
         "edit", "glob", "grep", "vfs", "pdf_extract", "docx_extract", "xlsx_extract",
-        "pptx_extract", "datastore", "docx", "xlsx", "pptx", "custom_tools", "ask_user", "request_secret",
+        "pptx_extract", "ocr_pdf", "ocr_image", "datastore", "docx", "xlsx", "pptx", "custom_tools",
+        "ask_user", "request_secret",
         "anonymize", "visitor_memory", "visitor_schedule", "image_vision", "knowledge", "apps",
     }
 
@@ -1221,6 +1222,12 @@ def test_a_visitor_gets_the_public_mode_note():
     assert speaker.speaker_mode_note(PRINCIPAL) == speaker.SPEAKER_MODE_NOTE_FULL
     note = speaker.PUBLIC_MODE_NOTE
     assert "public page" in note and "cannot use Google, deep memory, folders" in note
+    # Word files and documents, said outright: an agent told a visitor it
+    # couldn't make a Word file in a shared chat.
+    for text in (note, speaker.SPEAKER_MODE_NOTE_FULL):
+        assert "Word, Excel and PowerPoint files" in text and "(docx, xlsx, pptx)" in text
+        assert "(ocr_pdf, ocr_image)" in text
+    assert "docx" not in speaker.PUBLIC_MODE_NOTE_CHAT  # no files there
     # The memory instruction is there on every visitor turn, notes or none:
     # agents keep what's worth keeping without being asked.
     assert "visitor_memory" in note and "without waiting to be asked" in note

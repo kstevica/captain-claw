@@ -4145,6 +4145,9 @@ class LiteLLMProvider(LLMProvider):
             reasoning_len=len(joined_reasoning),
             tool_calls=len(collected_tool_calls),
             finish_reason=finish_reason,
+            # The effort asked for this call: a level, "quiet" (thinking off
+            # where it can be) or "default" (the model's own).
+            effort=reasoning.requested_effort() or "default",
         )
         return {
             "choices": [{
@@ -4305,6 +4308,7 @@ class LiteLLMProvider(LLMProvider):
                 content_preview=self._content_preview(content, 300),
                 raw_content_len=len(str(raw_content) if raw_content else ""),
                 reasoning_len=len(str(reasoning_content)) if reasoning_content else 0,
+                effort=reasoning.requested_effort() or "default",
             )
             finish_reason = str(_obj_get(first_choice, "finish_reason", "") or "")
 

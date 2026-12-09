@@ -306,6 +306,10 @@ EXTRA_WORK_WRITE_TOOLS = frozenset({"write", "edit", "docx", "xlsx", "pptx", "vi
 # to the person.
 EXTRA_WORK_NEVER = frozenset({"ask_user", "ask_human", "request_secret"})
 NOTHING_TO_ADD = "NOTHING TO ADD"
+# The answer waits while the step runs: past this many seconds its tools are
+# refused and it must finish (at a high reasoning effort one step ran 13
+# minutes for a file nobody was told about).
+EXTRA_WORK_MAX_SECONDS = 180
 
 
 def extra_work_allows(tool: str, arguments: Any = None) -> bool:

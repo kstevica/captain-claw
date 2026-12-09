@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from captain_claw import speaker
 from captain_claw.logging import get_logger
 from captain_claw.tools.registry import Tool, ToolResult
 
@@ -22,6 +23,11 @@ def _cfg() -> Any:
         return get_config().tools.ocr
     except Exception:  # noqa: BLE001 — bare tool tests: defaults
         return None
+
+
+def _visitor_turn() -> bool:
+    """A public page's visitor is on this call (their page cap applies)."""
+    return speaker.is_public_principal(speaker.current())
 
 
 def _int(value: Any, default: int, low: int, high: int) -> int:
@@ -87,11 +93,14 @@ class _OcrTool(Tool):
         mode = str(mode or "auto").strip().lower()
         if mode not in ("auto", "ocr"):
             return ToolResult(success=False, error="mode must be 'auto' (OCR only pages without usable text) or 'ocr' (every page)")
+        max_pages = _int(getattr(cfg, "max_pages", 100), 100, 1, 2000)
+        if _visitor_turn():
+            max_pages = min(max_pages, speaker.VISITOR_OCR_MAX_PAGES)
         settings = doc.Settings(
             mode=mode,
             dpi=_int(dpi if dpi is not None else getattr(cfg, "dpi", 300), 300, 100, 600),
             pages=pages,
-            max_pages=_int(getattr(cfg, "max_pages", 100), 100, 1, 2000),
+            max_pages=max_pages,
             min_text_chars=_int(getattr(cfg, "min_text_chars", 25), 25, 1, 10000),
             low_confidence=float(getattr(cfg, "low_confidence", 70) or 70),
             workers=_int(getattr(cfg, "workers", 0), 0, 0, 32),
