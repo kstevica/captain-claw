@@ -1925,3 +1925,28 @@ def test_files_not_handed_over_are_not_claims(reply):
 def test_claimed_files_keeps_paths_and_order():
     reply = "Evo: `saved/showcase/s1/plan.docx` i `tablica.xlsx`, pa opet `tablica.xlsx`."
     assert fg.claimed_files(reply) == ("saved/showcase/s1/plan.docx", "tablica.xlsx")
+
+
+# --- code is never a claim ---------------------------------------------------
+# A how-to for Outlook showed the Sent folder's name in a code block; the lone
+# "Sent" line read as "the email was sent", and the forced rewrite dropped the
+# instructions the user had asked for.
+
+_OUTLOOK_HOWTO = (
+    "## Classic Outlook\n\n`File` → `Account Settings` → tab **`Folders`**\n\n"
+    "In the **`Sent Items`** field type the name of the folder on the server:\n\n"
+    "```text\nSent\n```\n\nIf the server uses a subfolder it may be `INBOX.Sent`.\n\n"
+    "`Sent`\n\nThat's the whole setting."
+)
+
+
+def test_code_in_a_mail_how_to_is_not_a_sent_claim():
+    assert fg._find_claims(_OUTLOOK_HOWTO, request="where is the sent mail setting in outlook",
+                           recent_mail=True) == []
+    # outside the code the same line still counts
+    assert fg._find_claims("Done.\n\n**Sent** to Ana.", request="email Ana", recent_mail=True)
+
+
+def test_code_in_a_calendar_how_to_is_not_a_calendar_claim():
+    howto = "Type this in the event title:\n\n```\nMeeting created — Tue 17:20\n```\n"
+    assert fg._find_calendar_claims(howto, request="how do I name calendar events", recent=True) == []

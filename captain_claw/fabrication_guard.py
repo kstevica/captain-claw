@@ -347,6 +347,20 @@ def _in_users_digest(text: str, line_start: int) -> bool:
     return lead.rstrip(" *_").endswith(":") and bool(_YOU_SENT_RE.search(lead))
 
 
+# Code the reply shows — a fenced block, a line that is one `span` — is
+# something to type or read ("```text\nSent\n```": the name of the Sent
+# folder), never the reply saying it sent or booked anything. A span inside a
+# sentence stays: it names what the sentence is about ("Created
+# `notes.md` …" is a file, not an event).
+_CODE_SPAN_RE = re.compile(r"```.*?(?:```|\Z)|^[ \t>*_•\-–]*`[^`\n]+`[ \t*_.]*$", re.S | re.M)
+
+
+def _blank_code(text: str) -> str:
+    """*text* with its code blanked, line breaks kept (claim lines stay the
+    reply's)."""
+    return _CODE_SPAN_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), text)
+
+
 def _find_claims(
     text: str, *, request: str = "", recent_mail: bool = False, strict: bool = False,
 ) -> list[_Claim]:
@@ -363,7 +377,7 @@ def _find_claims(
     if not text:
         return []
     # Blanked, not cut: line numbers stay the reply's.
-    text = _LETTER_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), text)
+    text = _blank_code(_LETTER_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), text))
     patterns: list[re.Pattern[str]] = [_MAIL_NOUN_SENT_RE, _EMAILED_RE]
     if not strict:
         worded = bool(_MAIL_WORDS_RE.search(text) or _MAIL_WORDS_RE.search(request or ""))
@@ -901,7 +915,7 @@ def _find_calendar_claims(
     """
     if not text:
         return []
-    text = _LETTER_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), text)
+    text = _blank_code(_LETTER_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), text))
     context = recent or bool(_CALENDAR_WORDS_RE.search(text)
                              or _CALENDAR_WORDS_RE.search(request or ""))
     patterns: list[re.Pattern[str]] = [_CAL_NAMED_CLAIM_RE, _CAL_NOW_CLAIM_RE, _CAL_I_CLAIM_RE]
