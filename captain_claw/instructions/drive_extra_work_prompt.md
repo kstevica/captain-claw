@@ -5,7 +5,7 @@ It qualifies only if it is more of the same task, the request clearly implies it
 Rules for this step:
 - Stay inside your own workspace. Only tools that read, and tools that write files, work now; every other tool is refused.
 - Nothing that reaches anyone or changes anything outside: no sending, posting, scheduling, paying, deleting or changing settings, and no preparing such an action either.
-- At most {limit} tool calls.
+- At most {limit} tool calls, and keep it quick: the answer waits until you finish, and after {minutes} minutes your tools stop working.
 - Do not redo or rewrite what you already delivered, and do not ask a question.
 
 If nothing clearly qualifies, reply with exactly: NOTHING TO ADD
