@@ -25,8 +25,10 @@ log = get_logger(__name__)
 
 
 async def list_sessions(server: WebServer, request: web.Request) -> web.Response:
-    """List sessions, optionally filtered by ?q= search term."""
+    """List sessions, optionally filtered by ?q= search term. ``member`` marks
+    a shared-agent member's or a public page visitor's private session."""
     from captain_claw.session import get_session_manager
+    from captain_claw.speaker import is_member_session
 
     sm = get_session_manager()
     sessions = await sm.list_sessions(limit=100)
@@ -47,6 +49,7 @@ async def list_sessions(server: WebServer, request: web.Request) -> web.Response
             "created_at": s.created_at,
             "updated_at": s.updated_at,
             "description": desc,
+            "member": is_member_session(s),
         })
     return web.json_response(result)
 
