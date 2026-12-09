@@ -219,3 +219,36 @@ async def test_a_finished_reflection_is_saved(monkeypatch):
     reflection = await reflections.generate_reflection(_reflection_agent(done))
     assert reflection.summary == "- Check the live inbox before reporting."
     assert len(saved) == 1
+
+
+# ── the check before delivering: the turn's effort, at most medium ───
+
+
+@pytest.mark.parametrize("level, cap, expected", [
+    ("max", "medium", "medium"), ("xhigh", "medium", "medium"), ("high", "medium", "medium"),
+    ("medium", "medium", "medium"), ("low", "medium", "low"), ("off", "medium", "off"),
+    ("on", "medium", "on"), (None, "medium", None), ("auto", "medium", None),
+    ("x-high", "high", "high"),
+])
+def test_at_most_lowers_a_level_above_the_cap(level, cap, expected):
+    assert reasoning.at_most(level, cap) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turn, check", [("max", "medium"), ("high", "medium"),
+                                         ("low", "low"), (None, None)])
+async def test_the_delivery_check_thinks_at_most_at_medium(turn, check):
+    from captain_claw.agent import Agent
+    from captain_claw.session import Session
+
+    spy = _EffortSpy('{"complete": true, "gaps": []}')
+    agent = Agent(provider=spy)
+    agent._initialized = True
+    agent.session = Session(id="s1", name="default")
+    agent._turn_effort_override = turn
+    with reasoning.turn_effort(None):
+        await agent._complete_with_guards(messages=_MSGS, tools=None,
+                                          interaction_label="delivery_check", max_tokens=100)
+        await agent._complete_with_guards(messages=_MSGS, tools=None,
+                                          interaction_label="conversation", max_tokens=100)
+    assert spy.seen == [check, turn]          # the turn's own calls keep its level

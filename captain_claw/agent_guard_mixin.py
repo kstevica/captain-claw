@@ -47,6 +47,14 @@ _BACKGROUND_MAINTENANCE_LABELS = {
     "session_title",
 }
 
+# Calls that think at the turn's effort, but never deeper than this. The check
+# before delivering gains from some thinking (a cut-off check passes
+# everything), but at max a small model spent three minutes of a turn on it
+# to answer {"complete": true}.
+_REASONING_CAPPED_LABELS: dict[str, str] = {
+    "delivery_check": "medium",
+}
+
 # Helper calls that ignore the effort picked in the chat box and run with
 # thinking off where the model can switch it off (reasoning.quiet_call):
 # rewording, summaries, extraction and checks — cheap jobs that don't get
@@ -607,10 +615,13 @@ class AgentGuardMixin:
         # calls (a rephrase, a title, a tool-output rewrite…) that no device
         # should read out as the answer.
         self._stream_label = _label or "conversation"
+        _effort = self._turn_reasoning_effort()
+        if _label in _REASONING_CAPPED_LABELS:
+            _effort = reasoning.at_most(_effort, _REASONING_CAPPED_LABELS[_label])
         try:
             with (
                 reasoning.quiet_call() if _label in _REASONING_EXEMPT_LABELS
-                else reasoning.call_effort(self._turn_reasoning_effort())
+                else reasoning.call_effort(_effort)
             ):
                 response = await self.provider.complete_with_callback(
                     messages=messages,

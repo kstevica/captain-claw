@@ -1349,7 +1349,8 @@ class AgentCompletionMixin:
             from captain_claw.config import get_config
 
             cap = int(get_config().model.max_tokens)
-            # The check thinks at the turn's effort, and a thinking model
+            # The check thinks at the turn's effort (capped at medium:
+            # agent_guard_mixin._REASONING_CAPPED_LABELS), and a thinking model
             # counts its thinking against max_tokens: with 1500 alone, Qwen 3.8
             # at xhigh ran out mid-thought on 33 of 50 checks (WildClawBench,
             # 2026-11-26), and a cut-off check passes everything. So it gets
