@@ -1927,6 +1927,35 @@ def test_claimed_files_keeps_paths_and_order():
     assert fg.claimed_files(reply) == ("saved/showcase/s1/plan.docx", "tablica.xlsx")
 
 
+# --- data "events" are not the calendar --------------------------------------
+# A parcel tracker's replies about tracking scans ("snapshot events", "the
+# events companion" file) read as calendar changes, even in strict mode, and
+# were sent back twice.
+
+@pytest.mark.parametrize("reply", [
+    "Register is sound apart from one thing I put there myself: three `in_transit` snapshot events "
+    "from my first poll, which make each row's newest event look like 05.03 08:30Z.",
+    "I added the four carrier-dated scans to the events companion — 1 Mar 09:15Z, 2 Mar 10:40Z, "
+    "3 Mar 16:05Z.",
+    "I logged two tracking events for the parcel: picked up Tue 09:10, in transit Wed 14:00.",
+    "I added the webhook events to the events table for 3 Mar 07:20.",
+    "Upisao sam događaje pošiljke u tablicu: 3.3. u 16:05.",
+])
+@pytest.mark.parametrize("strict", [True, False])
+def test_data_events_are_not_calendar_claims(reply, strict):
+    assert fg._find_calendar_claims(reply, request="update the parcel register", strict=strict) == []
+    assert fg._find_calendar_claims(reply, request="update the parcel register", recent=True) == []
+
+
+@pytest.mark.parametrize("reply", [
+    "I added the event to your calendar for Tue 17:20 and logged the scan events.",
+    "Event created — Tue 17:20, Q3 review with Ana.",
+    "I moved the meeting with Ana to Thu 15:00.",
+])
+def test_calendar_events_next_to_data_events_still_count(reply):
+    assert fg._find_calendar_claims(reply, request="set it up", strict=True)
+
+
 # --- code is never a claim ---------------------------------------------------
 # A how-to for Outlook showed the Sent folder's name in a code block; the lone
 # "Sent" line read as "the email was sent", and the forced rewrite dropped the
