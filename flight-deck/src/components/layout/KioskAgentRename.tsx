@@ -27,7 +27,14 @@ export interface RenameTarget {
   ownerName?: string
 }
 
-export function KioskAgentRename({ agent: given, onClose }: { agent: RenameTarget; onClose: () => void }) {
+/** ``pageNote``: what happens to its public page's name; ``folder``: say its folder keeps its name
+ *  (Studio leaves that out). */
+export function KioskAgentRename({ agent: given, onClose, pageNote = '', folder = true }: {
+  agent: RenameTarget
+  onClose: () => void
+  pageNote?: string
+  folder?: boolean
+}) {
   // As it was when the dialog opened: the list shows the new name at once,
   // and the title shouldn't change under the person while it saves.
   const [agent] = useState(given)
@@ -110,7 +117,8 @@ export function KioskAgentRename({ agent: given, onClose }: { agent: RenameTarge
             className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-violet-500/60 focus:outline-none"
           />
           {where && <span className="mt-1 block text-[11px] leading-relaxed text-zinc-500">{where}</span>}
-          {own && <span className="mt-1 block text-[11px] leading-relaxed text-zinc-500">Its folder stays <code className="rounded bg-zinc-800 px-1">{agent.key}</code>.</span>}
+          {pageNote && <span className="mt-1 block text-[11px] leading-relaxed text-zinc-500" data-testid="rename-page-note">{pageNote}</span>}
+          {own && folder && <span className="mt-1 block text-[11px] leading-relaxed text-zinc-500">Its folder stays <code className="rounded bg-zinc-800 px-1">{agent.key}</code>.</span>}
         </label>
         {own && (
           <button

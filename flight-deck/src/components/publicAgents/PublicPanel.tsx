@@ -183,11 +183,13 @@ function GoPublic({ st, busy, onPublish }: {
 
 // ── The panel ──
 
-export function PublicPanel({ agentRef, onClose, onChange }: {
+export function PublicPanel({ agentRef, onClose, onChange, readAgainOn = '' }: {
   agentRef: string
   onClose?: () => void
   /** After a change the owner made here (Studio's list follows it). */
   onChange?: () => void
+  /** Read again when this changes: Studio passes the agent's name, which a rename may give its page. */
+  readAgainOn?: string
 }) {
   const [st, setSt] = useState<PublicState | null>(null)
   const [error, setError] = useState('')
@@ -223,7 +225,7 @@ export function PublicPanel({ agentRef, onClose, onChange }: {
     }
   }, [agentRef, adopt])
 
-  useEffect(() => { void reload() }, [reload])
+  useEffect(() => { void reload() }, [reload, readAgainOn])
 
   const apply = useCallback(async (change: PublicChange, what: string, confirm?: string) => {
     if (confirm && !window.confirm(confirm)) return
