@@ -6,13 +6,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Bell, Bot, Brain, Check, ChevronRight, Clock, Copy, Download, ExternalLink, FileText, Flag, Image as ImageIcon, KeyRound, LogOut, Monitor, Moon, Pause, Pencil, Play,
-  Plus, RotateCw, Sun, Table2, Trash2, UserX, Video, X,
+  Plus, RotateCw, Send, Sun, Table2, Trash2, UserX, Video, X,
 } from 'lucide-react'
 import { AccountsSection } from './accounts'
 import { AppsList, useApps } from './apps'
 import { AgentList } from './Agents'
 import { BrowserSection } from './browsers'
-import { EMBED, SLUG, deleteFile, PREVIEW, PREVIEW_MESSAGE, timeZone, type Theme, type VisitorFile, type VisitorNote, type VisitorTask } from './api'
+import { EMBED, SLUG, deleteFile, PREVIEW, PREVIEW_MESSAGE, telegramLink, timeZone, type Theme, type VisitorFile, type VisitorNote, type VisitorTask } from './api'
 import { downloadFile, fileKind, openFile } from './fileActions'
 import { FileShareButton } from './files'
 import { setThemeChoice, themeChoice, useLook } from './look'
@@ -878,6 +878,38 @@ function FullPage() {
   )
 }
 
+/** The page's own Telegram bot: the same visitor, the same conversation, in
+ *  Telegram. Its one-time link is fetched ahead (a tab opened after a wait is
+ *  a blocked popup on phones) and again after each use or ten minutes. */
+function ContinueInTelegram() {
+  const bot = useStore((s) => s.page?.telegram || '')
+  const linked = useStore((s) => !!s.me?.telegram)
+  const [link, setLink] = useState('')
+  const [round, setRound] = useState(0)
+  useEffect(() => {
+    if (!bot || linked || PREVIEW) return
+    let gone = false
+    setLink('')
+    freshToken().then(telegramLink).then((r) => { if (!gone) setLink(r.link) }).catch(() => { /* no button then */ })
+    const renew = window.setTimeout(() => setRound((n) => n + 1), 10 * 60 * 1000)
+    return () => { gone = true; window.clearTimeout(renew) }
+  }, [bot, linked, round])
+  if (!bot) return null
+  const href = linked ? `https://t.me/${encodeURIComponent(bot)}` : link
+  return (
+    <a href={href || undefined} target="_blank" rel="noopener noreferrer" aria-disabled={!href && !PREVIEW}
+      data-testid="continue-telegram"
+      onClick={(e) => {
+        if (PREVIEW) { e.preventDefault(); flash(PREVIEW_MESSAGE); return }
+        if (!href) { e.preventDefault(); return }
+        if (!linked) window.setTimeout(() => setRound((n) => n + 1), 1000)   // that one is used now
+      }}
+      className={`flex w-full items-center gap-2.5 rounded-2xl px-3 py-2.5 text-sm font-medium text-pub-soft hover:bg-pub-hover hover:text-pub-ink ${href || PREVIEW ? '' : 'pointer-events-none opacity-50'}`}>
+      <Send size={16} aria-hidden="true" /> {linked ? 'Open in Telegram' : 'Continue in Telegram'}
+    </a>
+  )
+}
+
 export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const title = useStore((s) => s.page?.title || 'Agent')
   const madeBy = useStore((s) => s.page?.made_by)
@@ -930,6 +962,7 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
         </div>
         <div className="mt-auto border-t border-pub-line px-5 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
           {EMBED && <FullPage />}
+          <ContinueInTelegram />
           <button type="button" onClick={() => (PREVIEW ? flash(PREVIEW_MESSAGE) : setReporting(true))}
             className="flex w-full items-center gap-2.5 rounded-2xl px-3 py-2.5 text-sm font-medium text-pub-soft hover:bg-pub-hover hover:text-pub-ink">
             <Flag size={16} aria-hidden="true" /> Report this agent

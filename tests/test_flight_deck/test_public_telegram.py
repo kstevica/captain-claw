@@ -12,7 +12,13 @@ Pinned here:
   that it's asked for a code, which it then redeems; a paused page refuses;
   /start, /code, /help, /delete, /delete_now; files in (to the agent) and out
   (as documents); other media; groups ignored; one turn at a time;
-* a visitor's scheduled task: its reply sent to their Telegram too.
+* a visitor's scheduled task: its reply sent to their Telegram too;
+* one visitor, every door: the page names its bot only while it answers;
+  "Continue in Telegram" gives a one-time link (never the code) that puts
+  the Telegram account on the visitor's own code, so the bot's turns are the
+  page's visitor's, in the same conversation; a link is used once, for its own
+  page, for a while; a revoked code isn't joined; an earlier Telegram code of
+  theirs is told, not lost.
 
 Telegram is never reached: ``telegram_shared.call`` is stubbed for the
 routes, the poll loop is swapped for an idle one, and messages go straight
@@ -25,6 +31,8 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -38,9 +46,11 @@ from test_flight_deck.test_agent_sharing import ADMIN, OWNER, REF, _client, _hdr
 from test_flight_deck.test_public_agent_mcp import _chats
 from test_flight_deck.test_public_agents import (  # noqa: F401 — fixtures
     SLUG,
+    _bearer,
     _codes,
     _door,
     _guest_id,
+    _guest_token,
     _publish,
     _set,
     pdeck,
@@ -129,14 +139,14 @@ async def tg(pdeck, monkeypatch):  # noqa: F811
     monkeypatch.setattr(pt, "_make_out", lambda token: out)
     turns = FakeTurns()
     monkeypatch.setattr(pt, "_run_turn", turns)
-    for name in ("_PEOPLE", "_NOTICES", "_TRIES"):
+    for name in ("_PEOPLE", "_NOTICES", "_TRIES", "_LINKS"):
         getattr(pt, name).clear()
     pdeck.calls, pdeck.out, pdeck.turns = calls, out, turns
     try:
         yield pdeck
     finally:
         await pt.stop_all()
-        for name in ("_PEOPLE", "_NOTICES", "_TRIES"):
+        for name in ("_PEOPLE", "_NOTICES", "_TRIES", "_LINKS"):
             getattr(pt, name).clear()
 
 
@@ -552,6 +562,116 @@ class TestMessages:
 
 
 # ── A visitor's scheduled task ───────────────────────────────────────────
+
+
+async def _connect(c) -> None:
+    """The bot connected through the owner's route: stored and answering."""
+    r = await c.put("/fd/public-telegram", json={"ref": REF, "token": TOKEN}, headers=_hdr(ADMIN))
+    assert r.status_code == 200, r.text
+
+
+async def _web_link(c, token: str) -> str:
+    """"Continue in Telegram": the ``/start`` argument of the visitor's link."""
+    r = await c.post(f"/fd/public/a/{SLUG}/telegram", headers=_bearer(token))
+    assert r.status_code == 200, r.text
+    link = r.json()["link"]
+    assert link.startswith("https://t.me/page_test_bot?start=")
+    return link.split("start=", 1)[1]
+
+
+class TestOneVisitorEveryDoor:
+    async def test_the_page_names_its_bot_only_while_it_answers(self, tg):
+        async with _client() as c:
+            await _publish(c)
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["telegram"] == ""
+            await _connect_direct(tg.db)          # kept, but nobody reads it
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["telegram"] == ""
+            await _connect(c)
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["telegram"] == "page_test_bot"
+            r = await c.delete("/fd/public-telegram", params={"ref": REF}, headers=_hdr(ADMIN))
+            assert r.status_code == 200, r.text
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["telegram"] == ""
+
+    async def test_continue_in_telegram_is_the_same_visitor(self, tg):
+        async with _client() as c:
+            await _publish(c)
+            code = (await _codes(c))[0]
+            token = await _guest_token(c, code["code"])
+            r = await c.post(f"/fd/public/a/{SLUG}/telegram", headers=_bearer(token))
+            assert r.status_code == 404 and r.json()["detail"]["code"] == "no_telegram"
+            await _connect(c)
+            assert (await c.post(f"/fd/public/a/{SLUG}/telegram")).status_code == 401
+            start = await _web_link(c, token)
+            assert start.startswith(pt.LINK_PREFIX) and len(start) <= 64
+            assert re.fullmatch(r"[A-Za-z0-9_-]+", start)      # what Telegram's start takes
+            assert pa.normalize_code(start) is None
+            assert code["code"] not in start
+            me = (await c.get(f"/fd/public/a/{SLUG}/me", headers=_bearer(token))).json()
+            assert me["telegram"] is False
+
+        await _say(tg, f"/start {start}")
+        assert tg.out.last == pt.TEXT_LINKED and not tg.turns.calls
+        assert (await tg.db.get_public_telegram_user(REF, str(TG_USER)))["code_id"] == code["id"]
+        await _say(tg, "What did I ask you on the page?")
+        call = tg.turns.calls[-1]
+        assert call["code"]["id"] == code["id"]
+        assert str(call["guest"]["id"]) == await _guest_id(tg.db, code["id"])
+
+        async with _client() as c:
+            me = (await c.get(f"/fd/public/a/{SLUG}/me", headers=_bearer(token))).json()
+            assert me["telegram"] is True
+
+        # Used once: the same link brings nobody else in.
+        await _say(tg, f"/start {start}", user=TG_USER + 1)
+        assert tg.out.last == pt.TEXT_LINK_STALE
+        assert await tg.db.get_public_telegram_user(REF, str(TG_USER + 1)) is None
+
+    async def test_a_link_is_for_its_page_and_a_while(self, tg):
+        token = pt.make_link("another-page", "code-1")
+        assert pt.take_link(REF, token) == ""
+        assert pt.take_link("another-page", token) == "code-1"     # the wrong page left it alone
+        assert pt.take_link("another-page", token) == ""           # used
+        token = pt.make_link(REF, "code-2")
+        pt._LINKS[token] = (REF, "code-2", time.monotonic() - 1)
+        assert pt.take_link(REF, token) == ""
+        assert pt.take_link(REF, "web_never-made") == ""
+
+    async def test_a_revoked_code_is_not_joined(self, tg):
+        async with _client() as c:
+            await _publish(c)
+            code = (await _codes(c))[0]
+            token = await _guest_token(c, code["code"])
+            await _connect(c)
+            start = await _web_link(c, token)
+            r = await c.patch(f"/fd/public-agents/codes/{code['id']}", json={"active": False},
+                              headers=_hdr(ADMIN))
+            assert r.status_code == 200, r.text
+        await _say(tg, f"/start {start}")
+        assert "no longer works" in tg.out.last
+        assert await tg.db.get_public_telegram_user(REF, str(TG_USER)) is None
+
+    async def test_their_earlier_telegram_code_is_told(self, tg):
+        async with _client() as c:
+            await _publish(c)
+            await _door(c)
+            await _connect(c)
+            code = (await _codes(c))[0]
+            token = await _guest_token(c, code["code"])
+            start = await _web_link(c, token)
+        await _say(tg, "hello")                    # Telegram first: a code of its own
+        own = tg.turns.calls[0]["code"]
+        assert own["id"] != code["id"]
+        await _say(tg, f"/start {start}")
+        assert tg.out.last.startswith(pt.TEXT_LINKED)
+        assert pa.open_code(own["code_enc"]) in tg.out.last
+        await _say(tg, "Now from the web visitor")
+        assert tg.turns.calls[-1]["code"]["id"] == code["id"]
+
+        # Joining the code it already speaks as says nothing about an old one.
+        async with _client() as c:
+            start = await _web_link(c, token)
+        await _say(tg, f"/start {start}")
+        assert tg.out.last == pt.TEXT_LINKED
 
 
 class TestScheduledDelivery:

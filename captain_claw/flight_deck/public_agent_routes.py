@@ -1473,7 +1473,9 @@ async def _me(db, guest: dict, rec: sharing.AgentRecord, code: dict, known: str 
             "code": pa.open_code(code.get("code_enc") or "") or known,
             "agents": await pa.code_agents(db, code, rec.ref),
             # More of the owner's agents they can add themself (/join).
-            "more": await pa.joinable_agents(db, code)}
+            "more": await pa.joinable_agents(db, code),
+            # A Telegram account of theirs already speaks as them on this page's bot.
+            "telegram": bool(await db.public_telegram_users_of_code(rec.ref, str(code["id"])))}
 
 
 async def _session_payload(db, guest: dict, row: dict, rec: sharing.AgentRecord,
@@ -1555,6 +1557,8 @@ async def _shown(db, slug: str) -> tuple[dict, sharing.AgentRecord | None]:
 
 @visitor_router.get("/{slug}")
 async def public_page(slug: str) -> dict:
+    from captain_claw.flight_deck import public_telegram
+
     _require_on()
     db = get_db()
     row, rec = await _shown(db, slug)
@@ -1563,7 +1567,9 @@ async def public_page(slug: str) -> dict:
                            picture=await pa.agent_picture(db, row, rec),
                            made_by=made_by, trusted=trusted),
             # "Powered by Captain" under the chat, as on the deck's sign-in page.
-            "powered_by": await pa.powered_by(db)}
+            "powered_by": await pa.powered_by(db),
+            # The page's own Telegram bot, when it answers: "Continue in Telegram".
+            "telegram": public_telegram.bot_for_page(row)}
 
 
 @visitor_router.get("/{slug}/picture")
@@ -2307,6 +2313,20 @@ async def push_off(slug: str, request: Request, body: PushOffBody = Body(...)) -
     guest, row, _rec, _code = await _guest(request, slug)
     await visitor_push.remove(get_db(), str(guest["id"]), row["agent_ref"], body.endpoint)
     return {"on": False}
+
+
+@visitor_router.post("/{slug}/telegram")
+async def telegram_link(slug: str, request: Request) -> dict:
+    """A one-time link to the page's bot that carries this visitor there: their
+    Telegram account then speaks as them, in the same conversation."""
+    from captain_claw.flight_deck import public_telegram
+
+    _guest_row, row, _rec, code = await _guest(request, slug)
+    username = public_telegram.bot_for_page(row)
+    if not username:
+        raise HTTPException(404, {"code": "no_telegram", "message": "This agent isn't on Telegram right now."})
+    token = public_telegram.make_link(str(row["agent_ref"]), str(code["id"]))
+    return {"link": f"https://t.me/{username}?start={token}", "expires_in": int(public_telegram.LINK_TTL)}
 
 
 # Files: the member routes, for the guest, on this page's agent only.
