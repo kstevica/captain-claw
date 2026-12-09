@@ -666,7 +666,8 @@ def test_a2_constants_are_the_contract():
     assert speaker.SPEAKER_DEEP_MEMORY_TOOLS == {"typesense"}
     assert speaker.SPEAKER_FILE_TOOLS == {"read", "write", "edit", "glob", "grep", "vfs",
                                           "pdf_extract", "docx_extract", "xlsx_extract",
-                                          "pptx_extract", "docx", "xlsx", "pptx"}
+                                          "pptx_extract", "ocr_pdf", "ocr_image", "docx", "xlsx",
+                                          "pptx"}
     # PR C: the datastore is in the max allowlist but NOT a file tool (that
     # set forces roots on every call).
     assert speaker.SPEAKER_DATASTORE_TOOLS == {"datastore"}

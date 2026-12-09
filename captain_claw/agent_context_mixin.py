@@ -26,8 +26,13 @@ log = get_logger(__name__)
 _NANO_FLEET_INSTRUCTIONS_MAX_CHARS = 1500
 
 # Rendered in place of the owner's filesystem paths in a shared-agent
-# member's system prompt.
-_SPEAKER_PATH_PLACEHOLDER = "(not available in shared chats)"
+# member's or a public page visitor's system prompt.
+_SPEAKER_PATH_PLACEHOLDER = "(hidden in shared chats)"
+# Where their files go, when the turn has file tools: this conversation's
+# saved/ folders, as the file tools take them (relative: no host path).
+_SPEAKER_SAVED_ROOT = "saved"
+# …and when it has none (a docker agent, a Telegram group).
+_SPEAKER_NO_FILES = "(not available in shared chats)"
 
 # Lead lines of the background-notes block: in front of the turn's user
 # message, or on its own when the request has no user message to carry it.
@@ -3541,6 +3546,17 @@ class AgentContextMixin:
             return "\n\n" + self.instructions.render(section_file, **variables)
         return "\n\n" + self.instructions.load(section_file)
 
+    def _speaker_writes_files(self) -> bool:
+        """Whether this member's or visitor's turn can save files (write is
+        among their tools: a verified speaker of a process agent; every agent
+        has the tool): then the prompt names saved/ as theirs."""
+        from captain_claw.speaker import principal_for, prompt_tools
+
+        try:
+            return "write" in prompt_tools(principal_for(self))
+        except Exception:  # noqa: BLE001 — unknown: say none, as before
+            return False
+
     def _offered_tools(self, names: tuple[str, ...]) -> set[str]:
         """Which of *names* this agent may call now (a shared-agent member:
         only its own tools), as _build_conditional_section decides."""
@@ -4050,11 +4066,14 @@ class AgentContextMixin:
         from captain_claw import __version__, __build_date__
 
         # The owner's filesystem layout (OS username, folders) means nothing to
-        # a shared-agent member, who has no file tools.
+        # a member or visitor, and stays hidden. Their own files go to saved/
+        # when the turn has file tools: a placeholder there read as "no files
+        # in this chat", and agents told visitors they couldn't make a Word file.
         runtime_base_path: object = self.runtime_base_path
         workspace_root: object = self.workspace_base_path
         if getattr(self, "_speaker_scoped", False) is True:
-            runtime_base_path = workspace_root = saved_root = _SPEAKER_PATH_PLACEHOLDER
+            runtime_base_path = workspace_root = _SPEAKER_PATH_PLACEHOLDER
+            saved_root = _SPEAKER_SAVED_ROOT if self._speaker_writes_files() else _SPEAKER_NO_FILES
         # Direct writes (Code agents, benchmark runs): the write tool puts a
         # file where it is asked for, so the saved/ rules cover scratch only —
         # said outright, or the agent "fixes" a named file by moving it there.

@@ -998,6 +998,111 @@ async def test_a_visitor_keeps_saved_files_but_never_folders(world):
     assert reason.startswith(PATH_REFUSED_PREFIX) and "OTHER SESSION" not in reason
 
 
+def _office_tools(world):
+    from captain_claw.tools.document_extract import (
+        DocxExtractTool,
+        PptxExtractTool,
+        XlsxExtractTool,
+    )
+    from captain_claw.tools.docx_tool import DocxTool
+    from captain_claw.tools.pptx_tool import PptxTool
+    from captain_claw.tools.xlsx_tool import XlsxTool
+
+    for tool in (DocxTool(), XlsxTool(), PptxTool(), DocxExtractTool(), XlsxExtractTool(),
+                 PptxExtractTool()):
+        world.reg.register(tool)
+
+
+async def test_a_visitor_makes_word_excel_and_powerpoint_files_and_reads_them(world):
+    """A visitor asked for a Word template: the agent makes it in this
+    conversation's saved/ folder, and reads it (and the others) back."""
+    _office_tools(world)
+    made = await call(world, "docx", {"action": "create", "path": "Visit plan",
+                                      "content": "# Visit\n\n| Item | Owner |\n|---|---|\n| Agenda | Ana |"},
+                      p=VISITOR)
+    assert made.success, made.error
+    assert (world.saved / "tmp" / SLUG / "Visit plan.docx").is_file()
+    _no_host_paths(made.content, world)
+    for name, args, word in (
+        ("docx_extract", {"path": f"saved/tmp/{SLUG}/Visit plan.docx"}, "Agenda"),
+        ("docx", {"action": "read", "path": f"saved/tmp/{SLUG}/Visit plan.docx"}, "Agenda"),
+    ):
+        result = await call(world, name, args, p=VISITOR)
+        assert result.success and word in result.content, (name, result.error)
+
+    made = await call(world, "xlsx", {"action": "create", "path": "Budget",
+                                      "sheets": [{"name": "Costs", "rows": [["Hall", 120]]}]}, p=VISITOR)
+    assert made.success, made.error
+    result = await call(world, "xlsx_extract", {"path": f"saved/tmp/{SLUG}/Budget.xlsx"}, p=VISITOR)
+    assert result.success and "Hall" in result.content
+    made = await call(world, "pptx", {"action": "create", "path": "Talk",
+                                      "slides": [{"title": "Our club", "body": ["Projects"]}]}, p=VISITOR)
+    assert made.success, made.error
+    result = await call(world, "pptx_extract", {"path": f"saved/tmp/{SLUG}/Talk.pptx"}, p=VISITOR)
+    assert result.success and "Our club" in result.content
+
+    # Another conversation's document stays out of reach.
+    other = world.saved / "tmp" / "other-session" / "Theirs.docx"
+    other.write_bytes((world.saved / "tmp" / SLUG / "Visit plan.docx").read_bytes())
+    for name in ("docx_extract", "docx"):
+        args = {"path": "saved/tmp/other-session/Theirs.docx"}
+        if name == "docx":
+            args["action"] = "read"
+        reason = await refused(world, name, args, p=VISITOR)
+        assert reason.startswith(PATH_REFUSED_PREFIX), (name, reason)
+
+
+class _FakeOcr:
+    name = "fake"
+    psm = 3
+
+    def available(self) -> bool:
+        return True
+
+    def version(self) -> str:
+        return "1.0"
+
+    def recognize(self, image, lang):
+        from PIL import Image
+
+        from captain_claw.ocr.engines import Line, Recognition
+
+        with Image.open(image) as im:
+            w, h = im.size
+        return Recognition(lines=[Line("MINUTES OF THE LAST VISIT", 94.0, (10, 10, 400, 40), 0)],
+                           width=w, height=h)
+
+
+async def test_a_visitor_reads_a_photo_of_a_page_and_opens_its_text_again(world, monkeypatch):
+    """A scan or photo of a document: ocr_image reads it, and the text it
+    saves is the visitor's own (they can open it again; nobody else can)."""
+    from PIL import Image
+
+    from captain_claw.ocr.engines import Choice
+    from captain_claw.tools.ocr import OcrImageTool, OcrPdfTool
+
+    monkeypatch.setattr("captain_claw.ocr.engines.pick_engine",
+                        lambda *a, **k: Choice(_FakeOcr(), "eng"))
+    world.reg.register(OcrImageTool())
+    world.reg.register(OcrPdfTool())
+    Image.new("L", (600, 200), 255).save(world.saved / "tmp" / SLUG / "minutes.png")
+    Image.new("L", (600, 200), 255).save(world.saved / "tmp" / "other-session" / "minutes.png")
+
+    result = await call(world, "ocr_image", {"path": f"saved/tmp/{SLUG}/minutes.png"}, p=VISITOR)
+    assert result.success and "MINUTES OF THE LAST VISIT" in result.content, result.error
+    saved_text = next((world.saved / "ocr" / SLUG).glob("minutes-*/minutes.md"))
+    rel = saved_text.relative_to(world.ws).as_posix()
+    again = await call(world, "read", {"path": rel}, p=VISITOR)
+    assert again.success and "MINUTES OF THE LAST VISIT" in again.content
+    stranger = Principal("u-stranger", "Bo", "Olga", "A", VISITOR.agent_ref, kind="public")
+    assert (await refused(world, "read", {"path": rel}, p=stranger)).startswith(PATH_REFUSED_PREFIX)
+
+    for name, path in (("ocr_image", "saved/tmp/other-session/minutes.png"),
+                       ("ocr_pdf", "saved/tmp/other-session/x.pdf")):
+        reason = await refused(world, name, {"path": path}, p=VISITOR)
+        assert reason.startswith(PATH_REFUSED_PREFIX), (name, reason)
+
+
 def test_speaker_roots_need_the_members_own_instance(world):
     import contextvars
 
