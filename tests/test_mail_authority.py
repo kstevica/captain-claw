@@ -1652,3 +1652,50 @@ def test_nested_binding_keeps_the_outer_record():
             assert ma.for_turn(ma.check_mail_write("imap_mail", "send")) == ma.refusal_text("peer", "sent")
         assert "refusal 2" in ma.for_turn(ma.check_mail_write("imap_mail", "send"))
     assert ma.bound_authority() is None
+
+
+# --- scheduled inbox jobs in HR: the tool named, permission phrasing --------
+# Real agent-made jobs were refused on every run: "ARHIVIRAJ (google_mail
+# action=archive) sve što …" named the mail tool but no mail word, and the
+# user's own words gave leave ("Možeš uvijek maknuti i poruke …") instead of
+# an order.
+
+@pytest.mark.parametrize("text", [
+    'Pregledaj nove threadove. ARHIVIRAJ (google_mail action=archive) sve što spada u "uvijek arhivirati": akcije trgovina, putovanja.',
+    "Archive (microsoft_mail action=archive) everything on the always-archive list.",
+    'Možeš uvijek maknuti i poruke "X messaged you" iz gmaila.',
+    "Možeš arhivirati newslettere iz inboxa.",
+    "Slobodno arhiviraj promotivne mailove.",
+    "You can archive the newsletters in my inbox.",
+    "Feel free to label the receipts in Gmail as Finance.",
+])
+def test_organize_intent_tool_named_and_leave_given(text):
+    assert ma.organize_intent(text) is True, text
+
+
+@pytest.mark.parametrize("text", [
+    "Ne možeš uvijek maknuti poruke iz inboxa.",
+    "Ne možeš arhivirati mailove.",
+    "You can't archive my emails.",
+    "You cannot archive the newsletters in my inbox.",
+    "You can not archive the newsletters in my inbox.",
+    "Nikad ne arhiviraj (google_mail action=archive) mailove od banke.",
+    "You can archive the report files in the project folder.",
+    "Možeš maknuti sastanak u kalendaru.",
+])
+def test_organize_intent_leave_still_judged(text):
+    assert ma.organize_intent(text) is False, text
+
+
+def test_agent_cron_job_naming_the_tool_with_users_leave():
+    """The agent's job names the tool; the user's words gave leave: it may archive."""
+    job = ("Jutarnje filtriranje inboxa. Pregledaj nove threadove u inboxu (in:inbox newer_than:2d). "
+           "ARHIVIRAJ (google_mail action=archive) sve što spada u \"uvijek arhivirati\": akcije, putovanja. "
+           "NIKAD ne arhiviraj obavijesti o lozinkama.")
+    user = ("Možeš uvijek maknuti i poruke \"X messaged you on Google\", jer redovno gledam gmail chat. "
+            "Kasnije bismo trebali to arhiviranje redovno raditi.")
+    out = ma.narrower_intent(job, user)
+    assert ma.organize_intent(out) is True and ma.intent_scope(out) == "none"
+    with ma.bound(ma.automated("cron", out)):
+        assert ma.check_mailbox_change("google_mail", "archive") is None
+        assert ma.check_mail_write("google_mail", "send") is not None
