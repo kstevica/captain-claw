@@ -661,7 +661,7 @@ export function Chat() {
         <InstallCard />
         <AskDock />
         <Composer />
-        <PrivacyLine className="mt-2 mb-0.5" />
+        <PrivacyLine className="mt-2 mb-0.5" hideAfter={10_000} />
       </div>
 
       {dragging && (
