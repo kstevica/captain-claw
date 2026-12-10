@@ -17,7 +17,9 @@ with its loop and round; its numbers go to the agent's progress log
 (agent_exam_progress). A loop is kept in ``exams/loops/<id>.json`` after each
 step, so a restart stops it where it was and ``continue`` goes on — the
 exam it was in included. The training allowance holds it like any training:
-when it runs out the loop stops, and goes on tomorrow.
+when it runs out the loop stops, and goes on tomorrow. A creator working in
+Studio runs smaller loops: at most STUDIO_ROUNDS exams of STUDIO_COUNT
+questions (:func:`limits`).
 
     GET    /fd/agent-exam-loop/{slug}                its loops, the one under way, what a round costs
     POST   /fd/agent-exam-loop/{slug}                start one
@@ -56,6 +58,8 @@ router = APIRouter(prefix="/fd/agent-exam-loop", tags=["agent-exam"])
 
 ROUNDS = (2, 5, 10, 20, 50)    # what the person picks from
 MAX_ROUNDS = max(ROUNDS)
+STUDIO_ROUNDS = 10             # a Studio creator's loop: at most this many exams …
+STUDIO_COUNT = 20              # … of at most this many questions each
 RETEST = ("off", "taught", "all")
 _KEEP = 10                     # loops kept per agent
 
@@ -343,6 +347,31 @@ def seconds_per_question(jobs: list[ex.ExamJob]) -> int:
     return round((float(done.finished) - float(done.started)) / len(done.questions))
 
 
+async def limits(user: dict) -> dict:
+    """How large a loop *user* may run: ``rounds`` exams of ``count``
+    questions at most — smaller for a creator working in Studio."""
+    from captain_claw.flight_deck import creators
+    from captain_claw.flight_deck.auth import get_db
+
+    try:
+        studio = bool((await creators.studio_state(get_db(), user)).get("on"))
+    except Exception:  # noqa: BLE001 — no deck database: no Studio either (as studio_state)
+        studio = False
+    if studio:
+        return {"rounds": STUDIO_ROUNDS, "count": STUDIO_COUNT, "studio": True}
+    return {"rounds": MAX_ROUNDS, "count": ex.MAX_COUNT, "studio": False}
+
+
+def _too_large(loop_rounds: int, count: int, most: dict) -> str:
+    """Why a loop is larger than *most* allows ("" when it isn't)."""
+    if most["studio"] and (loop_rounds > most["rounds"] or count > most["count"]):
+        return (f"In Studio a loop runs at most {most['rounds']} exams of {most['count']} questions each. "
+                "Pick fewer.")
+    if loop_rounds > most["rounds"] or count > most["count"]:
+        return f"A loop runs at most {most['rounds']} exams of {most['count']} questions each."
+    return ""
+
+
 @router.get("/{slug}")
 async def overview(slug: str, user: dict = Depends(get_managed_user)) -> dict:
     """The agent's loops (newest first), the one under way, and what a
@@ -362,10 +391,12 @@ async def overview(slug: str, user: dict = Depends(get_managed_user)) -> dict:
             training = {"tokens": st.get("tokens"), "blocked": bool(st.get("blocked")), "resets_at": st.get("resets_at")}
     except Exception:
         training = None
+    most = await limits(user)
     return {
         "loops": [x.view() for x in loops if not running or x.id != running.id],
         "running": running.view() if running else None,
-        "rounds": list(ROUNDS),
+        "rounds": [n for n in ROUNDS if n <= most["rounds"]],
+        "limits": most,
         "per_question": ex.cost(1, ex.spent_per_question(jobs)),
         "seconds_per_question": seconds_per_question(jobs),
         "last_pct": (last.summary or {}).get("pct") if last else None,
@@ -390,6 +421,8 @@ async def start(slug: str, body: LoopBody, user: dict = Depends(get_managed_user
     ex._refuse_if_busy(slug)
     if body.retest not in RETEST:
         raise HTTPException(400, "Asking again is off, the taught questions, or all of them.")
+    if why := _too_large(body.rounds, body.count, await limits(user)):
+        raise HTTPException(400, why)
     if await ap._training_spent(owner_id, slug):
         raise HTTPException(429, f"{await usage_quota.training_spent_lead(owner_id)}. Start the loop tomorrow.")
     reader = await ex._reader(owner_id, slug, entry)
@@ -464,6 +497,8 @@ async def resume(slug: str, loop_id: str, user: dict = Depends(get_managed_user)
     loop = _loop(slug, loop_id)
     if loop.state == "done":
         raise HTTPException(409, "That loop is done. Start a new one.")
+    if why := _too_large(loop.rounds, loop.count, await limits(user)):
+        raise HTTPException(400, why.replace("Pick fewer.", "Start a smaller one."))
     if await ap._training_spent(owner_id, slug):
         raise HTTPException(429, f"{await usage_quota.training_spent_lead(owner_id)}. Go on with the loop tomorrow.")
     reader = await ex._reader(owner_id, slug, entry)

@@ -1,3 +1,6 @@
+import type { LoopOverview } from '../../services/agentExam'
+import type { LoopSettings } from './ExamLoop'
+
 // Words and numbers the exam views share (AgentExamDialog, ExamLoop, ExamProgress).
 
 export const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -30,4 +33,13 @@ export function smooth(values: number[], weight: number): number[] {
     last = last * weight + (1 - weight) * v
     return last / (1 - weight ** (n + 1))
   })
+}
+
+/** *settings* held to the largest loop allowed (*lim*) and the questions there are (*most*). */
+export function withinLimits(settings: LoopSettings, lim: LoopOverview['limits'], most = Infinity): LoopSettings {
+  return {
+    ...settings,
+    rounds: Math.min(settings.rounds, lim?.rounds ?? settings.rounds),
+    count: Math.max(1, Math.min(settings.count, lim?.count ?? settings.count, most || settings.count)),
+  }
 }

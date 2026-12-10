@@ -93,6 +93,9 @@ def _scope(method: str, path: str, token: str, kind: str = "http") -> dict:
     # Every tab, Studio too, shows their agents' questions (PersonAsks).
     ("GET", "/fd/asks", True), ("POST", "/fd/asks/q1", True),
     ("PUT", "/fd/public-telegram", True), ("GET", "/fd/telegram-shared", True),
+    # Exam loops and the progress over exams, as single exams.
+    ("POST", "/fd/agent-exam-loop/a", True), ("GET", "/fd/agent-exam-loop/a/progress", True),
+    ("POST", "/fd/agent-exam-loop/a/l1/continue", True),
     ("GET", "/fd", False), ("GET", "/", True), ("GET", "/studio", True), ("GET", "/assets/x.js", True),
 ])
 def test_path_allowed(method, path, allowed):

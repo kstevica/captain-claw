@@ -5,7 +5,7 @@ import {
 } from 'lucide-react'
 import type { ExamLoop, ExamOverview, LoopOverview, LoopRound, Retest } from '../../services/agentExam'
 import { Legend, LineChart } from './examCharts'
-import { VIZ, duration, kTokens, plural, scoreBar, scoreTone, when } from './examFormat'
+import { VIZ, duration, kTokens, plural, scoreBar, scoreTone, when, withinLimits } from './examFormat'
 import { Meta, ScoreRing } from './examParts'
 
 // ── Exam loops: exams one after another, taught between them ──────────
@@ -50,8 +50,11 @@ export function LoopForm({ settings, setSettings, sections, overview, loops }: {
   loops: LoopOverview | null
 }) {
   const set = (patch: Partial<LoopSettings>) => setSettings({ ...settings, ...patch })
-  const most = Math.min(overview.max_count ?? 120, sections)
-  const est = estimate({ ...settings, count: Math.min(settings.count, most || settings.count) }, loops, overview.per_question)
+  const lim = loops?.limits
+  const roundChoices = ROUND_CHOICES.filter((n) => !lim || n <= lim.rounds)
+  const countChoices = COUNT_CHOICES.filter((n) => !lim || n <= lim.count)
+  const most = Math.min(overview.max_count ?? 120, sections, lim?.count ?? Infinity)
+  const est = estimate(withinLimits(settings, lim, most), loops, overview.per_question)
   const left = loops?.training?.tokens.remaining ?? null
   const chip = (on: boolean, disabled = false) => `rounded-xl border px-3 py-2 text-sm font-semibold tabular-nums transition-colors ${disabled
     ? 'cursor-not-allowed border-zinc-800 text-zinc-600' : on ? 'border-violet-500 bg-violet-500/10 text-zinc-100 ring-1 ring-violet-500/40'
@@ -61,11 +64,14 @@ export function LoopForm({ settings, setSettings, sections, overview, loops }: {
       <div>
         <h4 className="mb-2 text-sm font-semibold text-zinc-200">How many exams</h4>
         <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="How many exams">
-          {ROUND_CHOICES.map((n) => (
+          {roundChoices.map((n) => (
             <button key={n} role="radio" aria-checked={settings.rounds === n} onClick={() => set({ rounds: n })} className={`${chip(settings.rounds === n)} min-w-14`}>{n}</button>
           ))}
         </div>
         <p className="mt-1.5 text-xs text-zinc-500">One after another. Each has new questions, leaning to parts no exam has asked about yet.</p>
+        {lim?.studio && (
+          <p className="mt-1 text-xs text-zinc-500">In Studio a loop runs up to {lim.rounds} exams of {lim.count} questions each.</p>
+        )}
       </div>
 
       <div>
@@ -74,7 +80,7 @@ export function LoopForm({ settings, setSettings, sections, overview, loops }: {
           <span className="text-xs text-zinc-500">at most {most}</span>
         </div>
         <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Questions in each exam">
-          {COUNT_CHOICES.map((n) => (
+          {countChoices.map((n) => (
             <button key={n} role="radio" aria-checked={settings.count === n} disabled={n > most} onClick={() => set({ count: n })}
               className={`${chip(settings.count === n, n > most)} min-w-14`}>{n}</button>
           ))}

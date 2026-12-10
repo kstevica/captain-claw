@@ -99,9 +99,10 @@ ROUTE_GROUPS: dict[str, tuple[str, ...]] = {
         # dialog every signed-in tab shows (PersonAsks, outside Studio).
         "/fd/asks",
     ),
-    # Teaching an agent: setup, documents, knowledge, exams, practice, packages.
+    # Teaching an agent: setup, documents, knowledge, exams (and loops of
+    # them, held to STUDIO_ROUNDS × STUDIO_COUNT), practice, packages.
     "training": (
-        "/fd/agent-preset", "/fd/agent-knowledge", "/fd/agent-exam", "/fd/agent-practice",
+        "/fd/agent-preset", "/fd/agent-knowledge", "/fd/agent-exam", "/fd/agent-exam-loop", "/fd/agent-practice",
         "/fd/agent-package", "GET /fd/file-library/files",
     ),
     # The account menu: their profile and their own connections.
