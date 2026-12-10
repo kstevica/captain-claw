@@ -459,13 +459,14 @@ def note(conn: Any, text: str) -> None:
     carries; at the end of one of their own turns, decides on a notification.
     Before the relay forgets the turn (it's still in ``conn.outstanding``).
     Never for a turn their AI agent asked over MCP (``conn.via_agent``): the
-    agent waits for that reply itself."""
-    if not getattr(conn, "public", False) or getattr(conn, "via_agent", ""):
-        return
+    agent waits for that reply itself; nor for a check-in (``conn.checkin``)."""
+    if not getattr(conn, "public", False) or getattr(conn, "via_agent", "") or getattr(conn, "checkin", False):
+        return  # a check-in's own answer is Flight Deck's to read (public_checkins)
     if '"chat_message"' in text and '"assistant"' in text:
         data = _frame(text)
         if (data and data.get("type") == "chat_message" and data.get("role") == "assistant"
-                and not data.get("replay") and not data.get("automation_lane")):
+                and not data.get("replay") and not data.get("automation_lane")
+                and not data.get("checkin")):  # a check-in is told on its own (public_checkins)
             content = str(data.get("content") or "").strip()
             if content:
                 conn.push_reply = content

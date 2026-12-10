@@ -342,6 +342,11 @@ class _MemberConn:
         # behind it): the name it gave, signed into the speaker assertion so
         # the agent records its messages as the agent's. "" for a person.
         self.via_agent = ""
+        # A visitor's check-in (public_checkins: Flight Deck asking, on the
+        # agent's behalf, whether it has one short thing for them), signed into
+        # the speaker assertion: the agent runs it apart from their chat. Its
+        # one message is admitted against their limits but not counted.
+        self.checkin = False
 
     async def send(self, frame: dict) -> None:
         await self.ws.send_text(json.dumps(frame))
@@ -567,7 +572,8 @@ async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRec
         via=sharing.SPEAKER_VIA_AGENT if (conn.public and conn.via_agent) else "",
         via_name=conn.via_agent if conn.public else "",
         tools=await _visitor_tools(db, rec) if conn.public else None,
-        captain=conn.public and await _powered_by(db)))
+        captain=conn.public and await _powered_by(db),
+        checkin=conn.public and conn.checkin))
     expected_ack = sharing.speaker_ack_for(header)
     url = f"ws://localhost:{int(rec.port)}/ws?token={quote(rec.web_auth, safe='')}"
 
@@ -764,9 +770,15 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
                                  "turn_end": secrets.token_hex(8)})
                 continue
             # The member's own plan allowance for today, not the owner's —
-            # unless the agent runs on the owner's own API keys (they pay).
-            allowed, quota = await usage_quota.admit_message(sub, content, agent_owner=rec.owner,
-                                                             agent_ref=rec.ref)
+            # unless the agent runs on the owner's own API keys (they pay). A
+            # visitor's check-in is held to the same limits but counts no
+            # message: one is counted only when a check-in goes out to them.
+            if conn.public and conn.checkin:
+                allowed, quota = await usage_quota.admit_checkin(sub, agent_owner=rec.owner,
+                                                                 agent_ref=rec.ref)
+            else:
+                allowed, quota = await usage_quota.admit_message(sub, content, agent_owner=rec.owner,
+                                                                 agent_ref=rec.ref)
             if not allowed:
                 # The refusal's wording comes from the full status (a guest's
                 # says "for this code"); a visitor then sees only their allowances.
@@ -777,7 +789,9 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
                 await conn.send({"type": "status", "status": "ready",
                                  "turn_end": secrets.token_hex(8)})
                 continue
-            counted_on = str((quota or {}).get("day") or "")  # the day it was counted on
+            checkin = conn.public and conn.checkin
+            # The day it was counted on (a check-in counted nothing to give back).
+            counted_on = "" if checkin else str((quota or {}).get("day") or "")
             if conn.public:  # a visitor sees their allowances, nothing of the owner's
                 quota = usage_quota.guest_view(quota)
             if quota is not None:
@@ -792,6 +806,14 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
             if in_line:
                 entry = public_line.LINE.enter(conn, ref=ref, sub=sub, lane=conn.lane,
                                                tid=tid, text=content)
+                if entry.state != "running" and checkin:
+                    # A check-in never waits ahead of anyone: another time.
+                    public_line.LINE.finished(tid)
+                    conn.outstanding.discard(tid)
+                    await conn.send({"type": "error", "code": public_line.FULL_CODE,
+                                     "message": public_line.FULL_MESSAGE})
+                    await conn.send({"type": "status", "status": "ready", "turn_end": tid})
+                    continue
                 if entry.state != "running":  # it waits: sent when its place comes
                     _send_when_placed(entry, frame, rec, ref, sub, counted_on)
                     continue

@@ -341,7 +341,9 @@ def _loads(text: Any, default: Any) -> Any:
 
 def _guest_rows(conn: sqlite3.Connection, guest_ids: list[str], *, columns: str,
                 session_id: str = "") -> list[sqlite3.Row]:
-    where = "json_extract(metadata, '$.speaker_id') IN (SELECT value FROM json_each(?))"
+    # A check-in's scratch session (checkin_turn) is never one of their conversations.
+    where = ("json_extract(metadata, '$.speaker_id') IN (SELECT value FROM json_each(?))"
+             " AND json_extract(metadata, '$.checkin_scratch') IS NULL")
     args: list[Any] = [json.dumps(guest_ids)]
     if session_id:
         where += " AND id = ?"
@@ -800,7 +802,11 @@ def transcript(slug: str, visitors: dict[str, Visitor], session_id: str) -> dict
                     step = {"kind": "step", "ts": ts, "text": shown_path(text), "tools": tools}
                     items.append(step)
             elif text:
-                items.append({"kind": "reply", "ts": ts, "text": shown_path(text), "files": made})
+                item = {"kind": "reply", "ts": ts, "text": shown_path(text), "files": made}
+                mark = msg.get("checkin")
+                if isinstance(mark, dict):  # the agent wrote first (public_checkins)
+                    item["checkin"] = "finding" if mark.get("kind") == "finding" else "question"
+                items.append(item)
                 step, made = None, []
         elif role == "tool":
             name = str(msg.get("tool_name") or "")

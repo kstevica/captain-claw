@@ -326,6 +326,33 @@ another chat, or closed mid-reply. A tap opens the chat.
   (Share, then "Add to Home Screen") and open it from there."
 - A browser that blocked notifications is told to allow them in its settings for the site.
 
+### Check-ins
+
+When the owner turns them on (**Settings → Check-ins**, off by default), the agent now and then writes to a
+visitor first: a quick question it still needs answered, or something it looked into, drawn from that
+visitor's own conversations. It shows in their first chat as the agent's message, marked "Checking in", and
+they answer it as any message, from the page, the chat bubble or Telegram.
+
+- Flight Deck looks every 15 minutes. Most looks find nothing worth saying, and then nothing is sent.
+- Only visitors it can reach: a page or chat bubble open on this agent, notifications on a device, or
+  Telegram linked to the page's own bot. An open page shows it at once; otherwise their devices are
+  notified and their Telegram gets it.
+- At most one per visitor every 24 hours by default; the owner picks from twice a day to once a month, and
+  never more often than every 12 hours.
+- Never again before they answer the last one, never in the middle of a conversation (their last message
+  less than 3 hours ago), never about a conversation more than 14 days old, and never between 21:00 and
+  09:00 in their time zone (the deck's when theirs isn't known).
+- Their limits hold: their code's, the page's, the owner's visitor pot and the deck's. A look spends AI
+  tokens as their turn does; a check-in that goes out counts as one of their messages for the day.
+- The agent reads only that visitor's conversations and memory notes, may look things up on the web or in
+  their files, and keeps nothing of the look: no insights, topics, memory or files, and nothing in their
+  chat unless a check-in goes out. An answer that isn't a short question or finding, or reads like filler
+  ("just checking in", "anything else I can help with"), is never sent.
+- **Menu → Check-ins** has the visitor's switch for that page ("Let Front Desk write first"). On Telegram,
+  `/quiet` stops them and `/checkins` lets them again.
+- An agent that doesn't run check-ins apart from the visitor's chat (one from an older release) is never
+  asked.
+
 ### On a phone
 
 - **Add Front Desk to your Home Screen**: a card after the agent's first reply, unless the page is already
@@ -514,12 +541,13 @@ for it (up to a minute) and then reports busy.
 
 One form, one **Save changes** (and **Discard**). An empty number box means no limit. A problem shows by its
 field, and **Save changes** stays off until it's fixed. These changes ask once before they're saved: turning
-on **Anyone with the link**, turning on **AI agents can connect**, newly ticked connected tools, and a new
-address.
+on **Anyone with the link**, turning on **Write to visitors first**, turning on **AI agents can connect**,
+newly ticked connected tools, and a new address.
 
 | Card | What's in it |
 |---|---|
 | **Who can come in** | **People with a code** or **Anyone with the link** (with each new visitor's limits), and **Show on the sign-in page** |
+| **Check-ins** | **Write to visitors first** and **How often**: at most one check-in per visitor in that time ([above](#check-ins)) |
 | **Other AI agents** | **AI agents can connect**, the **MCP address** and agents' limits ([below](#other-ai-agents-over-mcp)) |
 | **Connected systems** | The tools from your MCP servers and APIs that visitors may have the agent use ([below](#connected-systems-for-visitors)) |
 | **Daily limits for the whole page** | **Messages a day** and **Tokens a day** for all visitors together, on top of each code's own, with today's use |

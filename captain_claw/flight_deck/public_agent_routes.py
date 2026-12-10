@@ -104,6 +104,7 @@ from captain_claw.flight_deck import (
     creator_terms,
     creators,
     person_asks,
+    public_checkins,
     public_line,
     public_owner,
     speaker_grants,
@@ -1475,7 +1476,9 @@ async def _me(db, guest: dict, rec: sharing.AgentRecord, code: dict, known: str 
             # More of the owner's agents they can add themself (/join).
             "more": await pa.joinable_agents(db, code),
             # A Telegram account of theirs already speaks as them on this page's bot.
-            "telegram": bool(await db.public_telegram_users_of_code(rec.ref, str(code["id"])))}
+            "telegram": bool(await db.public_telegram_users_of_code(rec.ref, str(code["id"]))),
+            # They let the agent write to them first (when the page does: page.checkins).
+            "checkins": not await public_checkins.is_off(db, str(guest["id"]), rec.ref)}
 
 
 async def _session_payload(db, guest: dict, row: dict, rec: sharing.AgentRecord,
@@ -2313,6 +2316,19 @@ async def push_off(slug: str, request: Request, body: PushOffBody = Body(...)) -
     guest, row, _rec, _code = await _guest(request, slug)
     await visitor_push.remove(get_db(), str(guest["id"]), row["agent_ref"], body.endpoint)
     return {"on": False}
+
+
+class CheckinsBody(BaseModel):
+    on: bool = True
+
+
+@visitor_router.post("/{slug}/checkins")
+async def checkins_on(slug: str, request: Request, body: CheckinsBody = Body(...)) -> dict:
+    """The visitor lets (or stops) this agent writing to them first
+    (public_checkins); kept with them, for this page."""
+    guest, row, _rec, _code = await _guest(request, slug)
+    await public_checkins.set_off(get_db(), str(guest["id"]), row["agent_ref"], not body.on)
+    return {"on": body.on}
 
 
 @visitor_router.post("/{slug}/telegram")

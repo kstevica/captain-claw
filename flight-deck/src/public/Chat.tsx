@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
-  AlertCircle, ArrowDown, ArrowUpRight, BadgeCheck, Bot, Brain, Check, ChevronDown, Clock, Copy, LayoutGrid, Menu, RotateCcw, Route, SquarePen, Upload, Users, X,
+  AlertCircle, ArrowDown, ArrowUpRight, BadgeCheck, Bot, Brain, Check, ChevronDown, Clock, Copy, LayoutGrid, Lightbulb, Menu, MessageCircleQuestion, RotateCcw, Route, SquarePen, Upload, Users, X,
 } from 'lucide-react'
 import { AccountNeededCard } from './accounts'
 import { AppCards, AppsButton } from './apps'
@@ -267,6 +267,7 @@ function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
     const made = madeChips(text, m.made)
     return (
       <div className={`group ${anim}`}>
+        {m.checkin && <CheckinLabel kind={m.checkin} />}
         {m.steps && m.steps.length > 0 && <Steps steps={m.steps} open={!m.text} />}
         {text && <PublicMarkdown text={text} />}
         {made.length > 0 && (
@@ -294,6 +295,17 @@ function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
     )
   }
   return <ErrorCard m={m} anim={anim} />
+}
+
+/** Above a check-in: the agent wrote first, not in answer to a message. */
+function CheckinLabel({ kind }: { kind: 'question' | 'finding' }) {
+  const Icon = kind === 'question' ? MessageCircleQuestion : Lightbulb
+  return (
+    <div className="mb-1 flex items-center gap-1.5 text-[12px] font-medium text-pub-soft" data-testid="checkin-label">
+      <Icon size={13} className="shrink-0" aria-hidden="true" />
+      <span>{kind === 'question' ? 'Checking in · a quick question' : 'Checking in · something I looked into'}</span>
+    </div>
+  )
 }
 
 /** The agent's owner wrote to the visitor (from Flight Deck's Owner chat):

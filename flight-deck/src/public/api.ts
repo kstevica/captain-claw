@@ -40,6 +40,8 @@ export interface PageView {
   powered_by?: boolean
   /** The page's own Telegram bot (its username) when it answers: "Continue in Telegram". */
   telegram?: string
+  /** Its owner lets the agent write to visitors first, now and then (check-ins). */
+  checkins?: boolean
 }
 
 /** A creator's page (not an admin's): who made it and where; ``path`` leads to
@@ -87,6 +89,8 @@ export interface Me {
   code?: string
   /** A Telegram account of theirs already speaks as them on this page's bot. */
   telegram?: boolean
+  /** They let the agent write to them first (when the page does: page.checkins). */
+  checkins?: boolean
 }
 
 /** One thing the visitor's agents keep in mind about them (visitor memory):
@@ -491,6 +495,9 @@ export const pushKey = (token: string) => call<{ key: string }>('/push', {}, tok
 
 export const pushOn = (token: string, subscription: PushSubscriptionJSON, origin: string) =>
   call<{ on: boolean }>('/push', { method: 'POST', body: JSON.stringify({ subscription, origin }) }, token)
+
+export const setCheckins = (token: string, on: boolean) =>
+  call<{ on: boolean }>('/checkins', { method: 'POST', body: JSON.stringify({ on }) }, token)
 
 export const pushOff = (token: string, endpoint: string) =>
   call<{ on: boolean }>('/push/off', { method: 'POST', body: JSON.stringify({ endpoint }) }, token)

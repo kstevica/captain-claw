@@ -66,6 +66,10 @@ COMMANDS = (("start", "Start, or show the welcome again"),
             ("code", "Your access code, to go on in a browser"),
             ("delete", "Delete everything this agent keeps about you"),
             ("help", "What this bot does"))
+# Only on pages whose owner turned check-ins on (public_checkins): in /help
+# then, never in the bot's menu (set once, whatever the page does later).
+CHECKIN_COMMANDS = (("quiet", "Stop the agent writing to you first"),
+                    ("checkins", "Let the agent write to you first again"))
 
 TEXT_NEEDS_CODE = "This agent needs an access code. Send yours here, or ask whoever gave you this bot for one."
 TEXT_BAD_CODE = "That code doesn't work here. Check it and send it again."
@@ -638,6 +642,10 @@ def _help(row: dict, rec) -> str:
         lines.append("You can send photos and documents too.")
     lines.append("")
     lines += [f"/{c} — {d}" for c, d in COMMANDS]
+    from captain_claw.flight_deck import public_checkins
+
+    if public_checkins.page_settings(row)["on"]:
+        lines += [f"/{c} — {d}" for c, d in CHECKIN_COMMANDS]
     return "\n".join(lines)
 
 
@@ -712,7 +720,7 @@ async def handle_message(db, ref: str, out, msg: dict) -> None:
         await _safe_send(out, chat_id, welcome, starters=starters)
         return
 
-    if (guest is None or code is None) and cmd in ("code", "delete", "delete_now"):
+    if (guest is None or code is None) and cmd in ("code", "delete", "delete_now", "quiet", "checkins"):
         # Nothing of theirs yet: no code is made just to show or delete it.
         await _safe_send(out, chat_id, TEXT_NO_CODE if cmd == "code" else TEXT_NOTHING_TO_DELETE)
         return
@@ -751,6 +759,12 @@ async def handle_message(db, ref: str, out, msg: dict) -> None:
         return
     if cmd == "delete":
         await _safe_send(out, chat_id, TEXT_DELETE_ASK)
+        return
+    if cmd in ("quiet", "checkins"):
+        from captain_claw.flight_deck import public_checkins
+
+        await _safe_send(out, chat_id, await public_checkins.telegram_command(
+            db, row, rec, guest, off=cmd == "quiet"))
         return
     if cmd == "delete_now":
         from captain_claw.flight_deck.public_agent_routes import forget_visitor
