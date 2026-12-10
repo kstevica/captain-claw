@@ -12,7 +12,7 @@ import {
   type LoopOverview, type Lookup, type Score, type Verdict,
 } from '../../services/agentExam'
 import { selectStudio, useAuthStore } from '../../stores/authStore'
-import { kTokens, message, plural, scoreBar, scoreTone, when } from './examFormat'
+import { kTokens, message, plural, scoreBar, scoreTone, when, withinLimits } from './examFormat'
 import { Centered, Meta, ScoreRing } from './examParts'
 import { ExamProgress } from './ExamProgress'
 import { LoopForm, LoopPanel, LoopRow, type LoopSettings } from './ExamLoop'
@@ -239,7 +239,8 @@ export function AgentExamPanel({ agent, onClose, onReadDocs }: {
     }
   }
   const start = () => act(() => agentExamApi.start(agent.slug, { size, focus: focus.trim(), docs: picked ?? [] }))
-  const startLoop = () => actLoop(() => examLoopApi.start(agent.slug, { ...settings, focus: focus.trim(), docs: picked ?? [] }))
+  const startLoop = () => actLoop(() => examLoopApi.start(agent.slug,
+    { ...withinLimits(settings, loops?.limits), focus: focus.trim(), docs: picked ?? [] }))
   const again = (id: string) => act(() => agentExamApi.start(agent.slug, { again: id }))
   const resume = (id: string) => act(() => agentExamApi.resume(agent.slug, id))
   const stop = async (e: Exam) => {

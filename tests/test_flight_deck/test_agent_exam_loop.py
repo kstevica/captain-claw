@@ -12,7 +12,9 @@
 * an exam leans away from sections asked about before, so rounds spread;
 * a loop runs its rounds — exam, teaching what wasn't right, asking that
   again — stops early at the score aimed at, stops when training runs out
-  and goes on from where it was, and holds off other exams while it runs.
+  and goes on from where it was, and holds off other exams while it runs;
+* a creator working in Studio runs smaller loops: at most 10 exams of 20
+  questions, refused past that, offered only that.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ import pytest
 from captain_claw.flight_deck import agent_exam as ex
 from captain_claw.flight_deck import agent_exam_loop as el
 from captain_claw.flight_deck import agent_exam_progress as pg
+from captain_claw.flight_deck import auth as fd_auth
 
 
 def _q(i: int, verdict: str | None = None, **kw) -> dict:
@@ -354,3 +357,46 @@ async def test_no_other_exam_while_a_loop_runs(loop_env, monkeypatch):
     with pytest.raises(HTTPException) as e:
         await el.start("helpdesk", el.LoopBody(retest="sometimes"), user={})
     assert e.value.status_code == 400
+
+
+async def test_a_studio_creator_runs_smaller_loops(loop_env, monkeypatch):
+    from fastapi import HTTPException
+
+    from captain_claw.flight_deck import creators
+
+    studio = {"on": True}
+
+    async def state(db, user):
+        return dict(studio)
+
+    monkeypatch.setattr(creators, "studio_state", state)
+    monkeypatch.setattr(fd_auth, "get_db", lambda: None)
+    monkeypatch.setattr(ex, "_place", lambda slug, user: ("u1", {"name": "Helpdesk"}, Path("/nowhere")))
+    assert await el.limits({}) == {"rounds": el.STUDIO_ROUNDS, "count": el.STUDIO_COUNT, "studio": True}
+    for body in (el.LoopBody(rounds=20, count=10), el.LoopBody(rounds=10, count=21)):
+        with pytest.raises(HTTPException) as e:
+            await el.start("helpdesk", body, user={})
+        assert e.value.status_code == 400 and "Studio" in e.value.detail
+    # A loop larger than that, from before, doesn't go on there.
+    big = _loop(rounds=20, count=10, state="stopped")
+    el._RUNNING.clear()
+    el.save(big)
+    with pytest.raises(HTTPException) as e:
+        await el.resume("helpdesk", big.id, user={})
+    assert e.value.status_code == 400 and "smaller" in e.value.detail
+    # Not in Studio: the whole range.
+    studio["on"] = False
+    assert await el.limits({}) == {"rounds": el.MAX_ROUNDS, "count": ex.MAX_COUNT, "studio": False}
+
+
+async def test_the_overview_offers_studio_only_what_it_allows(loop_env, monkeypatch):
+    from captain_claw.flight_deck import creators
+
+    async def state(db, user):
+        return {"on": True}
+
+    monkeypatch.setattr(creators, "studio_state", state)
+    monkeypatch.setattr(fd_auth, "get_db", lambda: None)
+    monkeypatch.setattr(ex, "_place", lambda slug, user: ("", {"name": "Helpdesk"}, Path("/nowhere")))
+    out = await el.overview("helpdesk", user={})
+    assert out["rounds"] == [2, 5, 10] and out["limits"] == {"rounds": 10, "count": 20, "studio": True}

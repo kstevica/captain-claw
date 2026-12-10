@@ -185,7 +185,10 @@ export interface ExamLoop {
 export interface LoopOverview {
   loops: ExamLoop[]
   running: ExamLoop | null
+  /** The numbers of exams on offer (Studio: up to its limit). */
   rounds: number[]
+  /** The largest loop the person may run — smaller in Studio. */
+  limits?: { rounds: number; count: number; studio: boolean }
   /** About what a question costs, in tokens, and takes, in seconds. */
   per_question: number
   seconds_per_question: number
