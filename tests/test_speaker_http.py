@@ -1215,3 +1215,84 @@ async def test_a_reply_under_way_is_waited_for(http):
     assert msg_origin.is_owner_note((await sm.load_session(theirs.id)).messages[-1])   # …saved
     assert http.stub.session_calls == []
     assert sent[0][1]["type"] == "owner_message"
+
+
+# ── a check-in Flight Deck kept for a visitor (public_checkins) ──────
+
+
+async def test_a_check_in_goes_into_the_visitors_conversation_as_the_agents(http):
+    from captain_claw import msg_origin
+    from captain_claw.session import get_session_manager
+
+    sm = get_session_manager()
+    theirs = await sm.create_session("visitor", metadata={"speaker_id": "u-guest"})
+    sent = _owner_chat(http.stub, theirs.id)
+    resp, body, header = await member(http, "POST", sh.CHECKIN_MESSAGE_PATH, p=VISITOR,
+                                      json={"text": " Did the landlord answer about the deposit? ",
+                                            "kind": "question"})
+    assert resp.status == 200 and acked(resp, header)
+    out = json.loads(body)
+    assert out["ok"] is True and out["session_id"] == theirs.id and out["live"] is False
+    kept = (await sm.load_session(theirs.id)).messages[-1]
+    assert kept["role"] == "assistant" and kept["content"] == "Did the landlord answer about the deposit?"
+    assert kept["checkin"] == {"kind": "question"} and kept["message_id"] == out["id"]
+    assert msg_origin.origin_of(kept) == "model" and not msg_origin.is_owner_note(kept)
+    ((key, frame),) = sent
+    assert key == ("u-guest", "A")                               # only that visitor's sockets
+    assert {k: frame[k] for k in ("type", "role", "content", "checkin", "id")} == {
+        "type": "chat_message", "role": "assistant", "content": "Did the landlord answer about the deposit?",
+        "checkin": {"kind": "question"}, "id": out["id"]}
+    assert http.stub.broadcasts == []
+
+
+async def test_only_a_visitor_gets_a_check_in_and_only_in_shape(http):
+    from captain_claw.session import get_session_manager
+
+    theirs = await get_session_manager().create_session("visitor", metadata={"speaker_id": "u-guest"})
+    sent = _owner_chat(http.stub, theirs.id)
+    resp, body, _ = await member(http, "POST", sh.CHECKIN_MESSAGE_PATH,
+                                 json={"text": "hi there", "kind": "question"})            # a member
+    assert resp.status == 403 and json.loads(body)["error"] == sh.CHECKIN_VISITORS_ONLY
+    for bad in ({"text": "", "kind": "question"}, {"text": "x" * (sh.CHECKIN_MESSAGE_MAX + 1), "kind": "finding"},
+                {"text": "hello there", "kind": "reminder"}, {"text": "hello there"}):
+        resp, body, _ = await member(http, "POST", sh.CHECKIN_MESSAGE_PATH, p=VISITOR, json=bad)
+        assert resp.status == 400 and json.loads(body)["error"] == sh.CHECKIN_BAD
+    resp = await http.client.post(sh.CHECKIN_MESSAGE_PATH, params={"token": TOKEN},
+                                  json={"text": "hello there", "kind": "question"})
+    assert resp.status == 403                                   # no assertion: refused
+    assert sent == [] and (await get_session_manager().load_session(theirs.id)).messages == []
+
+
+async def test_a_check_in_waits_for_their_reply_to_end(http):
+    from captain_claw.session import get_session_manager
+
+    theirs = await get_session_manager().create_session("visitor", metadata={"speaker_id": "u-guest"})
+    sent = _owner_chat(http.stub)
+    live = types.SimpleNamespace(session=theirs, _lane_busy=True)
+    http.stub._speaker_agents[("u-guest", "A")] = live
+    assert await sh.add_checkin_message(http.stub, VISITOR, "Any news on the flat?", "question",
+                                        wait_s=0.1) is None
+    assert theirs.messages == [] and sent == []
+    live._lane_busy = False
+    out = await sh.add_checkin_message(http.stub, VISITOR, "Any news on the flat?", "question", wait_s=1)
+    assert out is not None and theirs.messages[-1]["checkin"] == {"kind": "question"}
+
+
+async def test_a_check_in_never_lands_in_a_turn_that_started_while_it_waited(http):
+    # Their turn starts between the first look and the lock: it's looked at
+    # again under the lock, so the check-in waits for that reply too.
+    from captain_claw.session import get_session_manager
+
+    theirs = await get_session_manager().create_session("visitor", metadata={"speaker_id": "u-guest"})
+    sent = _owner_chat(http.stub)
+    live = types.SimpleNamespace(session=theirs, _lane_busy=False)
+    http.stub._speaker_agents[("u-guest", "A")] = live
+    lock = http.stub._speaker_locks.setdefault(("u-guest", "A"), asyncio.Lock())
+    await lock.acquire()
+    task = asyncio.create_task(sh.add_checkin_message(http.stub, VISITOR, "Any news on the flat?", "question",
+                                                      wait_s=0.3))
+    await asyncio.sleep(0.05)              # past the first look, waiting for the lock
+    live._lane_busy = True                 # their turn started meanwhile
+    lock.release()
+    assert await task is None
+    assert theirs.messages == [] and sent == []

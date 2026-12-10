@@ -5,7 +5,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Bell, Bot, Brain, Check, ChevronRight, Clock, Copy, Download, ExternalLink, FileText, Flag, Image as ImageIcon, KeyRound, LogOut, Monitor, Moon, Pause, Pencil, Play,
+  Bell, Bot, Brain, Check, ChevronRight, Clock, Copy, Download, ExternalLink, FileText, Flag, Image as ImageIcon, KeyRound, LogOut, MessageCircleQuestion, Monitor, Moon, Pause, Pencil, Play,
   Plus, RotateCw, Send, Sun, Table2, Trash2, UserX, Video, X,
 } from 'lucide-react'
 import { AccountsSection } from './accounts'
@@ -19,7 +19,7 @@ import { setThemeChoice, themeChoice, useLook } from './look'
 import { compact, level, meters, spentLine } from './quota'
 import {
   LANES, deleteMyData, deleteTask, editNote, flash, forgetAllNotes, forgetDevice, forgetNote, freshToken, loadFiles, loadNotes, loadTables,
-  loadTasks, newChat, notifyOff, notifyOn, notifyState, pauseTask, rememberNote, renameMe, reportAgent, resumeTask, runTask, switchLane,
+  loadTasks, newChat, notifyOff, notifyOn, notifyState, pauseTask, rememberNote, renameMe, reportAgent, resumeTask, runTask, setCheckins, switchLane,
   useStore, type Lane,
 } from './store'
 import type { NotifyState } from './notify'
@@ -691,6 +691,46 @@ function Notifications() {
   )
 }
 
+/** The agent may write to them first now and then (its owner turned
+ *  check-ins on): their switch, kept with them for this page. */
+function Checkins() {
+  const offered = useStore((s) => !!s.page?.checkins)
+  const on = useStore((s) => s.me?.checkins !== false)
+  const title = useStore((s) => s.page?.title || 'The agent')
+  const [busy, setBusy] = useState(false)
+  if (!offered) return null
+  const toggle = async () => {
+    if (busy) return
+    if (PREVIEW) { flash(PREVIEW_MESSAGE); return }
+    setBusy(true)
+    try {
+      await setCheckins(!on)
+    } catch {
+      flash('Couldn’t change that. Try again.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Section title="Check-ins">
+      <div className="flex items-center gap-3 rounded-2xl bg-pub-raised px-3.5 py-3">
+        <MessageCircleQuestion size={16} className="shrink-0 text-pub-accent-text" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <p className="text-[13px] font-semibold text-pub-ink">Let {title} write first</p>
+          <p className="text-[12px] leading-snug text-pub-soft">Now and then, a quick question or something it looked into from your chats. Never at night.</p>
+        </div>
+        {busy ? <Spinner /> : (
+          <button type="button" role="switch" aria-checked={on} aria-label="Check-ins" data-testid="checkins-switch"
+            onClick={() => void toggle()}
+            className={`relative h-6 w-10 shrink-0 rounded-full transition-colors ${on ? 'bg-pub-accent' : 'bg-pub-line'}`}>
+            <span className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${on ? 'translate-x-4' : ''}`} />
+          </button>
+        )}
+      </div>
+    </Section>
+  )
+}
+
 /** Their own AI assistant (Claude, ChatGPT…) can chat here for them over
  *  MCP, with their code: shown when the owner lets agents in. */
 function Assistant() {
@@ -952,6 +992,7 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
           <Memory />
           <Scheduled />
           {!EMBED && <Notifications />}
+          <Checkins />
           <Allowance />
           <Files />
           <Tables onOpen={onClose} />

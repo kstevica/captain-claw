@@ -49,6 +49,10 @@ _NOTES_MAX = 16_000  # 30 notes of 280 characters, with their ids and headings
 _INSTRUCTIONS_MAX = 64_000  # what Flight Deck accepts for an agent's instructions
 
 
+# What a check-in socket takes besides its one chat (checkin_turn).
+_CHECKIN_FRAMES = frozenset({"fd_speaker_context", "fd_speaker_notes", "fd_speaker_apps"})
+
+
 def _not_allowed() -> dict[str, Any]:
     return speaker_error("not_allowed", NOT_ALLOWED_MESSAGE)
 
@@ -148,10 +152,12 @@ async def speaker_ws_session(
             },
         })
 
-        # 6. Replay this member's session; always close with replay_done.
+        # 6. Replay this member's session; always close with replay_done. A
+        # visitor's check-in socket (checkin_turn) reads their chat itself.
         from captain_claw.web.ws_handler import _build_replay_batch
 
-        batch = _build_replay_batch(session) if session is not None else []
+        batch = (_build_replay_batch(session)
+                 if session is not None and not principal.checkin else [])
         if batch:
             await server._send(ws, {"type": "replay_batch", "messages": batch})
         await server._send(ws, {"type": "replay_done"})
@@ -161,8 +167,10 @@ async def speaker_ws_session(
         server._speaker_last_used[key] = time.monotonic()
         return ws
 
-    # 7. Only now may live frames (another tab's turn, instance chatter) reach it.
-    server._speaker_sockets.setdefault(key, set()).add(ws)
+    # 7. Only now may live frames (another tab's turn, instance chatter) reach
+    # it — never a check-in socket's: nothing of the visitor's chat goes there.
+    if not principal.checkin:
+        server._speaker_sockets.setdefault(key, set()).add(ws)
 
     # 8. Receive loop — same shape as the owner's (ws_handler.ws_handler).
     from aiohttp.client_exceptions import ClientConnectionResetError
@@ -206,6 +214,17 @@ async def speaker_gate(server: WebServer, ws: Any, data: Any) -> bool:
     if not isinstance(msg_type, str) or msg_type not in SPEAKER_FRAME_ALLOWLIST:
         await server._send(ws, _not_allowed())
         return False
+    if getattr(getattr(ws, "_speaker_principal", None), "checkin", False):
+        # A visitor's check-in (checkin_turn): its context, then one question.
+        if msg_type == "chat":
+            from captain_claw import checkin_turn
+
+            ws._speaker_chatted = True
+            await checkin_turn.run(server, ws, data)
+            return False
+        if msg_type not in _CHECKIN_FRAMES:
+            await server._send(ws, _not_allowed())
+            return False
 
     if msg_type == "fd_speaker_context":
         await _speaker_context(server, ws, data)

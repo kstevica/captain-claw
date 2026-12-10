@@ -461,6 +461,10 @@ class Principal:
     # A visitor on a deck whose pages say "Powered by Captain": the agent may
     # tell them what it runs on (CAPTAIN_NOTE). False for everyone else.
     captain: bool = False
+    # A visitor's check-in socket (checkin_turn): Flight Deck asking, on the
+    # agent's behalf, whether it has one short thing worth sending them now.
+    # Nobody types on it. False for everyone else.
+    checkin: bool = False
 
 
 CURRENT: ContextVar[Principal | None] = ContextVar("claw_speaker", default=None)
@@ -1110,6 +1114,8 @@ def verify_assertion(
         # Only a visitor gets connected tools.
         tools=tools if kind == PUBLIC_KIND else frozenset(),
         captain=kind == PUBLIC_KIND and payload.get("captain") is True,
+        # Only a visitor's socket may be a check-in (never an AI agent's).
+        checkin=kind == PUBLIC_KIND and via != VIA_AGENT and payload.get("checkin") is True,
     )
 
 

@@ -86,6 +86,12 @@ OWNER_MESSAGE_WAIT_S = 60.0
 OWNER_MESSAGE_VISITORS_ONLY = "Only a public page's visitor gets the owner's messages this way"
 OWNER_MESSAGE_EMPTY = "Write a message first (4,000 characters at most)"
 OWNER_MESSAGE_BUSY = "They're in the middle of a reply. Try again in a minute."
+CHECKIN_MESSAGE_PATH = "/api/speaker/checkin_message"
+CHECKIN_MESSAGE_MAX = 1200
+CHECKIN_KINDS = frozenset({"question", "finding"})
+CHECKIN_VISITORS_ONLY = "Only a public page's visitor gets check-ins"
+CHECKIN_BAD = "A check-in is a question or a finding, in a few sentences"
+CHECKIN_BUSY = "They're in the middle of a reply."
 NO_TABLE_MESSAGE = "No such table"
 UNKNOWN_COLUMN_MESSAGE = "Unknown column"
 BAD_PAGE_MESSAGE = "Invalid limit, offset or order"
@@ -961,6 +967,77 @@ def make_owner_message_handler(server: Any):
     return owner_message
 
 
+# ── a check-in, into the visitor's chat ──────────────────────────────
+
+
+async def add_checkin_message(server: Any, p: speaker.Principal, text: str, kind: str, *,
+                              wait_s: float = OWNER_MESSAGE_WAIT_S) -> dict | None:
+    """Put the agent's check-in (Flight Deck kept it: checkin_turn) in visitor
+    *p*'s conversation on *p*'s lane, as the agent's own message — they reply
+    to it as to any — and show it at once on any page of theirs that is open.
+    Never mid-turn (as :func:`add_owner_message`); None when their reply
+    didn't end within *wait_s*."""
+    from captain_claw.session import get_session_manager
+
+    key = (p.speaker_id, p.lane)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(0.0, wait_s)
+    while True:
+        agent = server._speaker_agents.get(key)
+        if agent is None or not getattr(agent, "_lane_busy", False):
+            async with server._speaker_locks.setdefault(key, asyncio.Lock()):
+                agent = server._speaker_agents.get(key)
+                if agent is None or not getattr(agent, "_lane_busy", False):
+                    session = agent.session if agent is not None else await server._speaker_session(p)
+                    mid = session.add_message("assistant", text, origin="model", origin_detail="checkin")
+                    stored = session.messages[-1]
+                    stored["checkin"] = {"kind": kind}
+                    await get_session_manager().save_session(session)
+                    break
+        if loop.time() >= deadline:
+            return None
+        await asyncio.sleep(0.5)
+    live = any(not ws.closed for ws in server._speaker_sockets.get(key, ()))
+    server._speaker_send(key)({
+        "type": "chat_message", "role": "assistant", "content": text,
+        "timestamp": stored.get("timestamp") or datetime.now(UTC).isoformat(),
+        "checkin": {"kind": kind}, "id": mid,
+    })
+    return {"id": mid, "session_id": session.id, "live": live,
+            "timestamp": stored.get("timestamp") or ""}
+
+
+def make_checkin_message_handler(server: Any):
+    async def checkin_message(request: web.Request) -> web.Response:
+        """``POST /api/speaker/checkin_message`` ``{"text", "kind"}``: Flight
+        Deck keeps a check-in the agent wrote for this visitor."""
+        p = _principal(request)
+        if p is None:
+            return _error(ONLY_MEMBERS_MESSAGE, 403)
+        if not speaker.is_public_principal(p):
+            return _error(CHECKIN_VISITORS_ONLY, 403)
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeDecodeError):
+            body = None
+        body = body if isinstance(body, dict) else {}
+        text = str(body.get("text") or "").strip()
+        kind = str(body.get("kind") or "")
+        if not text or len(text) > CHECKIN_MESSAGE_MAX or kind not in CHECKIN_KINDS:
+            return _error(CHECKIN_BAD, 400)
+        tok = speaker.bind(None)  # Flight Deck's own delivery, not a turn of the visitor's
+        try:
+            out = await add_checkin_message(server, p, text, kind)
+        finally:
+            speaker.reset(tok)
+        if out is None:
+            return _error(CHECKIN_BUSY, 409)
+        log.info("A check-in went to a public page's visitor", lane=p.lane, live=out["live"], kind=kind)
+        return web.json_response({"ok": True, **out})
+
+    return checkin_message
+
+
 # ── wiring ───────────────────────────────────────────────────────────
 
 
@@ -986,3 +1063,4 @@ def register_speaker_routes(app: web.Application, server: Any) -> None:
     app.router.add_post(PURGE_PATH, make_purge_handler(server))
     app.router.add_post(EXPIRE_PATH, make_expire_handler(server))
     app.router.add_post(OWNER_MESSAGE_PATH, make_owner_message_handler(server))
+    app.router.add_post(CHECKIN_MESSAGE_PATH, make_checkin_message_handler(server))

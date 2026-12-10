@@ -385,6 +385,12 @@ def _build_replay_batch(session) -> list[dict]:
                 payload["owner_note"] = {"name": str(note.get("name") or "")}
                 payload["content"] = str(note.get("text") or "")
                 payload["id"] = str(msg.get("message_id") or "")
+            if role == "assistant" and isinstance(msg.get("checkin"), dict):
+                # A check-in the agent sent a public page's visitor on its own
+                # (checkin_turn): the page marks it as one.
+                kind = str(msg["checkin"].get("kind") or "")
+                payload["checkin"] = {"kind": kind if kind in ("question", "finding") else "question"}
+                payload["id"] = str(msg.get("message_id") or "")
             if msg.get("feedback"):
                 payload["feedback"] = msg["feedback"]
             # Where the message came from (human, corrective, fleet notice…),

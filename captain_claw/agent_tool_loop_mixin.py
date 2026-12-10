@@ -13,7 +13,7 @@ import os
 import re
 from typing import Any
 
-from captain_claw import exam_turn, jev_block_review, loop_guards, mail_authority, turn_register
+from captain_claw import checkin_turn, exam_turn, jev_block_review, loop_guards, mail_authority, turn_register
 from captain_claw.config import get_config
 from captain_claw.context_spill import SPILL_TOOLS as _SPILL_TOOLS
 from captain_claw.context_spill import governor_enabled as _governor_enabled
@@ -2342,7 +2342,8 @@ class AgentToolLoopMixin:
                         log.warning("Auto-capture APIs failed", tool=tc.name, error=str(_ac_err))
 
                 # Auto-extract insights from key tool results.
-                if (result.success and not member_privacy.private_turn(self) and not exam_turn.active(self)
+                if (result.success and not member_privacy.private_turn(self)
+                        and not checkin_turn.keeps_nothing(self)
                         and hasattr(self, "_maybe_extract_insights_from_tool")):
                     try:
                         await self._maybe_extract_insights_from_tool(

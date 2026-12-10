@@ -74,6 +74,9 @@ export interface Msg {
   /** The reply to the visitor's last message never came, or stopped part
    *  way (a restart stopped the agent): what came of it, with "Ask again". */
   cut?: boolean
+  /** The agent wrote first (a check-in): a quick question, or something it
+   *  looked into. Not a reply to their last message. */
+  checkin?: 'question' | 'finding'
 }
 
 export interface Step { label: string; action: string }
@@ -483,6 +486,14 @@ export async function chooseAgent(slug: string): Promise<void> {
   }
 }
 
+/** The visitor lets (or stops) the agent writing to them first. */
+export async function setCheckins(on: boolean): Promise<void> {
+  const got = await withToken((t) => api.setCheckins(t, on))
+  const me = get().me
+  if (me) set({ me: { ...me, checkins: got.on } })
+  flash(got.on ? 'Check-ins are on.' : 'Check-ins are off. The agent won’t write to you first.')
+}
+
 export async function renameMe(name: string): Promise<void> {
   const me = keepCode(await api.setName(token, name))
   set({ me, quota: me.quota ?? get().quota })
@@ -827,11 +838,12 @@ function markUnanswered(): void {
   const msgs = get().messages
   let at = msgs.length - 1
   // The turn's own rows (its steps, its files) carry no reply; the owner's
-  // messages aren't one either.
-  while (at >= 0 && ((msgs[at].role === 'assistant' && !msgs[at].text) || msgs[at].role === 'owner')) at--
+  // messages and the agent's check-ins aren't one either.
+  const aside = (m: Msg) => m.role === 'owner' || !!m.checkin
+  while (at >= 0 && ((msgs[at].role === 'assistant' && !msgs[at].text) || aside(msgs[at]))) at--
   if (at < 0 || msgs[at].role !== 'user') return
   const tail = msgs.slice(at + 1)
-  const owners = tail.filter((m) => m.role === 'owner')
+  const owners = tail.filter(aside)
   const steps = [...tail.flatMap((m) => m.steps || []), ...(cut?.steps || [])]
   const made = mergeFiles(tail.flatMap((m) => m.made || []), cut?.made || [])
   set({
@@ -997,6 +1009,8 @@ function replayRow(o: Data): Msg | null {
   const ts = toMs(o.timestamp)
   const owner = ownerRow(o)
   if (owner) return owner
+  const checkin = checkinRow(o)
+  if (checkin) return checkin
   if (role === 'assistant') {
     if (origin === 'rejected' || o.step) return null
     const text = cleanReply(o.content)
@@ -1026,6 +1040,26 @@ function ownerRow(o: Data): Msg | null {
   if (!text) return null
   const id = str(o.id)
   return { id: id ? `o-${id}` : localId('o'), role: 'owner', text, ts: toMs(o.timestamp) || Date.now(), by: str(note ? note.name : o.name) }
+}
+
+/** The agent wrote to the visitor first (a check-in: Flight Deck's
+ *  public_checkins): its own row, labelled — never the reply to a message. */
+function checkinRow(o: Data): Msg | null {
+  const mark = o.checkin && typeof o.checkin === 'object' ? (o.checkin as Data) : null
+  if (!mark || o.role !== 'assistant') return null
+  const text = cleanReply(o.content)
+  if (!text) return null
+  const id = str(o.id)
+  return { id: id ? `k-${id}` : localId('k'), role: 'assistant', text, ts: toMs(o.timestamp) || Date.now(),
+           checkin: str(mark.kind) === 'finding' ? 'finding' : 'question' }
+}
+
+function onCheckin(d: Data): void {
+  const row = checkinRow(d)
+  if (!row || get().messages.some((m) => m.id === row.id)) return
+  // Kept between turns (the agent waits for a reply to end): it never
+  // touches a turn's steps, files or busy state.
+  appendMsg(row)
 }
 
 function onOwnerMessage(d: Data): void {
@@ -1197,6 +1231,7 @@ function onChatMessage(d: Data): void {
   }
   if (d.role === 'user') return onEcho(d) // our own message, taken: already shown
   if (d.role !== 'assistant') return
+  if (d.checkin && typeof d.checkin === 'object') return onCheckin(d)
   const sideline = !!d.automation_lane || d.notification === true || d.proactive === true
   const text = cleanReply(d.content)
   streamDraft = ''
