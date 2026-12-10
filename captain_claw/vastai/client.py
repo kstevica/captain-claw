@@ -41,6 +41,8 @@ class VastAIClient:
     def __init__(self, api_key: str, *, base_url: str = VAST_API_BASE):
         self._api_key = api_key
         self._base_url = base_url.rstrip("/")
+        # Instance listing lives under /api/v1; /api/v0/instances/ returns 410.
+        self._v1_base_url = self._base_url.removesuffix("/v0") + "/v1"
         self._http = httpx.AsyncClient(
             timeout=httpx.Timeout(30.0, read=60.0),
             headers={
@@ -60,8 +62,9 @@ class VastAIClient:
         *,
         json: dict | list | None = None,
         params: dict | None = None,
+        base_url: str | None = None,
     ) -> Any:
-        url = f"{self._base_url}{path}"
+        url = f"{base_url or self._base_url}{path}"
         try:
             resp = await self._http.request(method, url, json=json, params=params)
         except httpx.HTTPError as exc:
@@ -207,7 +210,9 @@ class VastAIClient:
     async def get_instance(self, instance_id: int) -> dict[str, Any]:
         """Get full details for a single instance."""
         data = await self._get(f"/instances/{instance_id}/")
-        # The API may return {"instances": [obj]} or the object directly.
+        # The API returns {"instances": obj}; older responses used {"instances": [obj]}.
+        if isinstance(data.get("instances"), dict):
+            return data["instances"]
         if "instances" in data and isinstance(data["instances"], list):
             for inst in data["instances"]:
                 if inst.get("id") == instance_id:
@@ -215,11 +220,19 @@ class VastAIClient:
         return data
 
     async def list_instances(self) -> list[dict[str, Any]]:
-        """List all instances on the account."""
-        data = await self._get("/instances/")
-        if isinstance(data, list):
-            return data
-        return data.get("instances", [])
+        """List all instances on the account.
+
+        Follows ``next_token`` across pages (the API returns at most 25 per page).
+        """
+        instances: list[dict[str, Any]] = []
+        params: dict[str, Any] = {"limit": 25}
+        while True:
+            data = await self._get("/instances/", params=params, base_url=self._v1_base_url)
+            instances.extend(data.get("instances") or [])
+            next_token = data.get("next_token")
+            if not next_token:
+                return instances
+            params = {"limit": 25, "after_token": next_token}
 
     async def stop_instance(self, instance_id: int) -> None:
         """Stop a running instance (GPU billing stops, storage continues)."""
