@@ -1,5 +1,5 @@
-"""The team's tiers pick a non-admin's model: an agent on them keeps the model an
-admin gave it.
+"""The team's tiers pick a non-admin's model: an agent on them runs one of the
+models those tiers run.
 
 A kiosk user switched their agent from the team's cheap model to the pricey one
 with the chat box's model picker (cohort001, 2026-11). The team pays for its
@@ -9,8 +9,14 @@ agent on them:
 * the agent is told the only model it may run (``limit`` in
   ``/fd/model-switch/agent/models``) — the one its config names;
 * Agent settings (``PUT /fd/agent-model``) and the raw config editor
-  (``PUT /fd/agent-config``) refuse any other model, a team one too, unless
-  the owner gives a key of their own; the config read says it is locked;
+  (``PUT /fd/agent-config``) refuse a model the team's published tiers don't
+  run there, unless the owner gives a key or a server of their own; the config
+  read says it is held;
+* …but take any model the published tiers run — after an admin publishes new
+  tiers, a creator's agent left on a model they dropped moves onto them
+  (2026-12). ``team_tier`` takes one as a spawn would: the team's key in
+  place of the owner's, the tier's context sizes and vision, and the deck's
+  daily limits again (no "own" key source);
 * nor can an agent move onto the team's key with a model the tiers don't run;
 * an admin's agent, an admin editing one, and an agent on its owner's own key
   are free as before.
@@ -63,10 +69,12 @@ async def deck(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     await db._db.commit()
     await db.set_system_setting("fd:endpoint-keys", json.dumps({f"openai|{BASE}": TEAM_KEY}))
     tier = {"provider": "openai", "model": "deepseek-flash", "base_url": BASE, "api_key": "@system"}
-    local = {"provider": "openai", "model": "qwen-flash", "base_url": LOCAL, "api_key": ""}
+    local = {"provider": "openai", "model": "qwen-flash", "base_url": LOCAL, "api_key": "",
+             "vision": True}
     await db.set_system_setting("fd:shared-tier-sets", json.dumps({
         "sets": [{"id": "s1", "name": "Team", "tiers": {
-            "fast": tier, "reason": {**tier, "model": "deepseek-chat"}, "local": local}}],
+            "fast": tier, "reason": {**tier, "model": "deepseek-chat", "input_ctx": 65536, "output_ctx": 8192},
+            "local": local}}],
         "defaultSetId": "s1"}))
 
     data = tmp_path / "fd-data"
@@ -188,14 +196,20 @@ async def test_the_agent_is_told_its_limit(deck, monkeypatch):
 
 async def test_agent_settings_keep_the_model_on_the_team_s_tiers(deck):
     async with _client() as c:
-        for other in ("deepseek-v4-pro", "deepseek-chat"):  # a team model is another model too
-            r = await c.put("/fd/agent-model/process/bob-agent", headers=_hdr(BOB),
-                            json={"provider": "openai", "model": other})
-            assert r.status_code == 403, r.text
-            assert "team's tiers" in r.json()["detail"] and _model("bob-agent") == "deepseek-flash"
+        r = await c.put("/fd/agent-model/process/bob-agent", headers=_hdr(BOB),
+                        json={"provider": "openai", "model": "deepseek-v4-pro"})
+        assert r.status_code == 403, r.text
+        assert "isn't one of your team's models" in r.json()["detail"]
+        assert "deepseek-flash, deepseek-chat" in r.json()["detail"] and _model("bob-agent") == "deepseek-flash"
+        # Another model the team's tiers run is theirs to pick…
+        r = await c.put("/fd/agent-model/process/bob-agent", headers=_hdr(BOB),
+                        json={"provider": "openai", "model": "deepseek-chat"})
+        assert r.status_code == 200, r.text
+        assert _model("bob-agent") == "deepseek-chat"
+        assert await server.team_model_limit("bob-agent", BOB) == ["deepseek-chat"]
         # Saving the model it has is fine (a vision change rides along)…
         r = await c.put("/fd/agent-model/process/bob-agent", headers=_hdr(BOB),
-                        json={"provider": "openai", "model": "deepseek-flash", "vision": "off"})
+                        json={"provider": "openai", "model": "deepseek-chat", "vision": "off"})
         assert r.status_code == 200, r.text
         # …so is any model on a key of their own.
         r = await c.put("/fd/agent-model/process/bob-agent", headers=_hdr(BOB),
@@ -244,3 +258,123 @@ async def test_the_config_editor_holds_a_changed_model_only(deck):
         r = await c.put("/fd/agent-config/process/bob-agent", headers=_hdr(BOB),
                         json={"config_yaml": _config("deepseek-v4-pro") + "context:\n  max_tokens: 120000\n"})
         assert r.status_code == 200, r.text
+
+
+async def test_the_config_editor_takes_a_team_model(deck):
+    async with _client() as c:
+        r = await c.put("/fd/agent-config/process/bob-agent", headers=_hdr(BOB),
+                        json={"config_yaml": _config("deepseek-chat")})
+    assert r.status_code == 200, r.text
+    assert _model("bob-agent") == "deepseek-chat"
+
+
+# ── Moving onto the team's tiers when an admin publishes new ones ──────
+
+def _env(slug: str) -> str:
+    return (server.DATA_DIR / slug / ".env").read_text()
+
+
+def _section(slug: str) -> dict:
+    return yaml.safe_load((server.DATA_DIR / slug / "config.yaml").read_text())
+
+
+async def _publish(db, tiers: dict) -> None:
+    await db.set_system_setting("fd:shared-tier-sets", json.dumps({
+        "sets": [{"id": "s2", "name": "New team", "tiers": tiers}], "defaultSetId": "s2"}))
+
+
+async def test_an_agent_left_on_a_dropped_model_moves_onto_the_new_tiers(deck):
+    # An admin published new tiers: the model bob's agent runs is no longer one.
+    await _publish(deck, {"fast": {"provider": "openai", "model": "qwen-flash", "base_url": LOCAL, "api_key": "",
+                                   "vision": True}})
+    (server.DATA_DIR / "bob-agent" / "config.yaml").write_text(_config("deepseek-flash"))
+    async with _client() as c:
+        held = await c.get("/fd/agent-config/process/bob-agent", headers=_hdr(BOB))
+        assert "team's tiers" in held.json()["model_locked"]  # still the team's key
+        r = await c.put("/fd/agent-model/process/bob-agent", headers=_hdr(BOB), json={
+            "provider": "openai", "model": "qwen-flash", "base_url": LOCAL, "team_tier": True})
+    assert r.status_code == 200, r.text
+    section = _section("bob-agent")["model"]
+    assert (section["model"], section["base_url"], section["api_key"]) == ("qwen-flash", LOCAL, "")
+    # The team's server needs no key: the team's key for the old endpoint doesn't follow it.
+    assert TEAM_KEY not in _env("bob-agent") and "OPENAI_API_KEY" not in _env("bob-agent")
+    assert section["vision"] is True
+    assert await server.team_model_limit("bob-agent", BOB) == ["qwen-flash"]
+
+
+async def test_a_team_tier_replaces_the_owner_s_key_and_the_caps_apply_again(deck):
+    from captain_claw.flight_deck import usage_quota
+
+    (server.DATA_DIR / "bob-agent" / "config.yaml").write_text(
+        _config("deepseek-v4-pro").replace("api_key: ''", f"api_key: {OWN_KEY}")
+        + f"provider_keys:\n  openai: {OWN_KEY}\n")
+    (server.DATA_DIR / "bob-agent" / ".env").write_text(f"OPENAI_API_KEY={OWN_KEY}\nOTHER=1\n")
+    await server.mark_key_source("bob-agent")
+    assert usage_quota.agent_on_own_keys(slug="bob-agent")  # its own key: no deck limits
+    async with _client() as c:
+        r = await c.put("/fd/agent-model/process/bob-agent", headers=_hdr(BOB), json={
+            "provider": "openai", "model": "deepseek-chat", "base_url": BASE, "team_tier": True})
+    assert r.status_code == 200, r.text
+    data = _section("bob-agent")
+    assert data["model"]["model"] == "deepseek-chat" and data["model"]["api_key"] == ""
+    assert "openai" not in (data.get("provider_keys") or {})
+    assert _env("bob-agent").splitlines() == ["OTHER=1", f"OPENAI_API_KEY={TEAM_KEY}"]
+    # The tier's sizes, as a spawn on it gets them.
+    assert data["model"]["max_tokens"] == 8192 and data["context"]["max_tokens"] == 65536
+    assert "key_source" not in server._load_process_registry()["bob-agent"]
+    assert not usage_quota.agent_on_own_keys(slug="bob-agent")
+    assert await server.team_model_limit("bob-agent", BOB) == ["deepseek-chat"]
+
+
+async def test_a_typed_model_keeps_the_owner_s_key(deck):
+    # Without team_tier nothing moves it off the key its owner gave it.
+    (server.DATA_DIR / "bob-agent" / ".env").write_text(f"OPENAI_API_KEY={OWN_KEY}\n")
+    async with _client() as c:
+        r = await c.put("/fd/agent-model/process/bob-agent", headers=_hdr(BOB),
+                        json={"provider": "openai", "model": "deepseek-chat"})
+    assert r.status_code == 200, r.text
+    assert _env("bob-agent") == f"OPENAI_API_KEY={OWN_KEY}\n"
+
+
+async def test_a_team_tier_save_names_a_published_tier(deck):
+    async with _client() as c:
+        gone = await c.put("/fd/agent-model/process/bob-agent", headers=_hdr(BOB), json={
+            "provider": "openai", "model": "deepseek-v4-pro", "base_url": BASE, "team_tier": True})
+        elsewhere = await c.put("/fd/agent-model/process/bob-agent", headers=_hdr(BOB), json={
+            "provider": "openai", "model": "qwen-flash", "base_url": OWN_SERVER, "team_tier": True})
+        await _publish(deck, {"fast": {"provider": "anthropic", "model": "claude-haiku", "base_url": "",
+                                       "api_key": "@system"}})
+        no_key = await c.put("/fd/agent-model/process/bob-agent", headers=_hdr(BOB), json={
+            "provider": "anthropic", "model": "claude-haiku", "base_url": "", "team_tier": True})
+    assert gone.status_code == 409 and "isn't on your team's tiers any more" in gone.json()["detail"]
+    assert elsewhere.status_code == 409
+    assert no_key.status_code == 409 and "no key for claude-haiku" in no_key.json()["detail"]
+    assert _model("bob-agent") == "deepseek-flash" and _env("bob-agent") == f"OPENAI_API_KEY={TEAM_KEY}\n"
+
+
+async def test_an_admin_s_agent_takes_a_team_tier_too(deck):
+    (server.DATA_DIR / "admin-agent" / ".env").write_text("")
+    async with _client() as c:
+        r = await c.put("/fd/agent-model/process/admin-agent", headers=_hdr(ADMIN), json={
+            "provider": "openai", "model": "deepseek-chat", "base_url": BASE, "team_tier": True})
+    assert r.status_code == 200, r.text
+    assert _env("admin-agent") == f"OPENAI_API_KEY={TEAM_KEY}\n"
+
+
+async def test_on_their_own_api_keys_a_team_tier_is_refused(deck, monkeypatch):
+    from captain_claw.flight_deck import byok
+
+    async def on(_db, uid):
+        return uid == BOB
+
+    async def keys(_db, uid):
+        return {"openai": OWN_KEY} if uid == BOB else {}
+
+    monkeypatch.setattr(byok, "active", on)
+    monkeypatch.setattr(byok, "read_keys", keys)
+    async with _client() as c:
+        # …though a key of theirs for the provider would take any model.
+        r = await c.put("/fd/agent-model/process/bob-agent", headers=_hdr(BOB), json={
+            "provider": "openai", "model": "deepseek-chat", "base_url": BASE, "team_tier": True})
+    assert r.status_code == 409 and "to run it on your team's models" in r.json()["detail"]
+    assert _model("bob-agent") == "deepseek-flash" and _env("bob-agent") == f"OPENAI_API_KEY={TEAM_KEY}\n"

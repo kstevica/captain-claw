@@ -3531,11 +3531,13 @@ def _team_key_refusal(blockers: list[str]) -> HTTPException:
 
 # ── The team's tiers pick a non-admin's model ───────────────────────────
 # A non-admin's agent on the team's tiers — the team's key, or a model the
-# team's published tier sets run at a keyless endpoint (a team server) — keeps
-# the model an admin gave it: the team pays (in money or in its own hardware).
-# Agent settings, the config editor, the chat box's picker and the agent
-# itself all hold to it. With a key of their own (BYOK, or one they type) the
-# model is the owner's choice — they pay.
+# team's published tier sets run at a keyless endpoint (a team server) — runs
+# one of the models those tiers run: the team pays (in money or in its own
+# hardware), within the deck's daily limits. Agent settings and the config
+# editor let its owner move it to another of them (a newly published tier
+# too); the chat box's picker and the agent itself keep the one it has. With a
+# key of their own (BYOK, or one they type) or a server of their own the model
+# is the owner's choice — they pay.
 
 def _agent_model_key(model: dict, env: dict[str, str], provider_keys: dict | None = None) -> str:
     """The key an agent's model calls carry, as the agent picks it: the
@@ -3582,22 +3584,35 @@ async def _runs_on_own_key(model: dict, env: dict[str, str], provider_keys: dict
     return key not in await _org_keys()
 
 
+async def _published_tiers() -> list[dict]:
+    """Every tier of the team's published tier sets that names a model."""
+    sets = (await _system_json("fd:shared-tier-sets")).get("sets")
+    return [tier for st in (sets if isinstance(sets, list) else []) if isinstance(st, dict)
+            for tier in (st["tiers"].values() if isinstance(st.get("tiers"), dict) else [])
+            if isinstance(tier, dict) and str(tier.get("model") or "").strip()]
+
+
 async def _team_tier_models(provider: str, base_url: str) -> list[str]:
     """The models the team's published tier sets run at this endpoint."""
     from captain_claw.flight_deck.endpoints import same_endpoint
 
-    sets = (await _system_json("fd:shared-tier-sets")).get("sets")
     out: list[str] = []
-    for st in sets if isinstance(sets, list) else []:
-        tiers = st.get("tiers") if isinstance(st, dict) else None
-        for tier in (tiers.values() if isinstance(tiers, dict) else []):
-            if not isinstance(tier, dict):
-                continue
-            name = str(tier.get("model") or "").strip()
-            if name and name not in out and same_endpoint(
-                    tier.get("provider"), tier.get("base_url") or "", provider, base_url):
-                out.append(name)
+    for tier in await _published_tiers():
+        name = str(tier.get("model") or "").strip()
+        if name not in out and same_endpoint(tier.get("provider"), tier.get("base_url") or "", provider, base_url):
+            out.append(name)
     return out
+
+
+async def _published_tier(provider: str, model_name: str, base_url: str) -> dict | None:
+    """The team's published tier that runs this model at this endpoint."""
+    from captain_claw.flight_deck.endpoints import same_endpoint
+
+    for tier in await _published_tiers():
+        if _is_team_model(model_name, [str(tier.get("model") or "")]) and same_endpoint(
+                tier.get("provider"), tier.get("base_url") or "", provider, base_url):
+            return tier
+    return None
 
 
 def _is_team_model(model_name: str, team_models: list[str]) -> bool:
@@ -3611,14 +3626,8 @@ async def _team_tier_endpoint(provider: str, base_url: str) -> bool:
     """Whether one of the team's published tiers runs at this endpoint."""
     from captain_claw.flight_deck.endpoints import same_endpoint
 
-    sets = (await _system_json("fd:shared-tier-sets")).get("sets")
-    for st in sets if isinstance(sets, list) else []:
-        tiers = st.get("tiers") if isinstance(st, dict) else None
-        for tier in (tiers.values() if isinstance(tiers, dict) else []):
-            if isinstance(tier, dict) and same_endpoint(
-                    tier.get("provider"), tier.get("base_url") or "", provider, base_url):
-                return True
-    return False
+    return any(same_endpoint(tier.get("provider"), tier.get("base_url") or "", provider, base_url)
+               for tier in await _published_tiers())
 
 
 async def _on_team_tiers(model: dict, env: dict[str, str], provider_keys: dict | None = None) -> bool:
@@ -3651,20 +3660,18 @@ def _model_changed(was: dict, now: dict) -> bool:
 
 
 _TEAM_MODEL_LOCKED = (
-    "This agent runs on your team's tiers, so your team's admin picks its model. Ask an admin to "
-    "change it, or give your own API key to run another model.")
+    "This agent runs on your team's tiers, so it runs one of the models your team's admin put on "
+    "them. Pick another of those, or give your own API key or server to run another model.")
 
 
 async def _team_model_refusal(was: dict, was_env: dict[str, str],
                               now: dict, now_env: dict[str, str]) -> HTTPException | None:
-    """403 when a non-admin's change runs another model on the team's tiers:
-    an agent on them keeps the one it has (it leaves them with a key of its
-    owner's, or for a server of their own), and one moving onto them takes a
-    model the tiers run there. None when it's fine."""
+    """403 when a non-admin's change runs a model on the team's tiers that they
+    don't run there — whether the agent was on them or is moving onto them (it
+    leaves them with a key of its owner's, or for a server of their own). None
+    when it's fine: no other model, or one the team's published tiers run."""
     if not _model_changed(was, now) or not await _on_team_tiers(now, now_env):
         return None
-    if await _on_team_tiers(was, was_env):
-        return HTTPException(403, f"Not saved: {_TEAM_MODEL_LOCKED}")
     name = str(now.get("model") or "").strip()
     provider = str(now.get("provider") or "").strip().lower()
     team = await _team_tier_models(provider, str(now.get("base_url") or "").strip())
@@ -3673,8 +3680,8 @@ async def _team_model_refusal(was: dict, was_env: dict[str, str],
     offer = (f"the team's tiers run {', '.join(team)} here" if team
              else "the team's tiers don't run any model here")
     return HTTPException(403, (
-        f"Not saved: {name} isn't one of your team's models — {offer}. Ask an admin, or add "
-        "your own API key for it."))
+        f"Not saved: {name} isn't one of your team's models — {offer}. Pick one of your team's "
+        "models, or give your own API key for it."))
 
 
 def _agent_dotenv(slug: str) -> dict[str, str]:
@@ -5928,6 +5935,10 @@ class AgentModelUpdate(BaseModel):
     api_key: str | None = None
     base_url: str | None = None
     vision: str | None = None  # auto | on | off; None leaves it as it is
+    # One of the team's published tiers (provider, model and endpoint name it):
+    # it runs as a spawn on that tier would — on the team's key, never a key
+    # of the owner's, with the tier's context sizes and vision.
+    team_tier: bool = False
 
 
 def _agent_config_paths(agent_dir: Path) -> list[Path]:
@@ -5945,6 +5956,56 @@ def _agent_config_paths(agent_dir: Path) -> list[Path]:
 def _default_base_url(provider: str) -> str:
     """A provider's endpoint when nobody names one — as spawn writes it."""
     return "http://127.0.0.1:11434" if provider == "ollama" else ""
+
+
+async def _team_tier_choice(body: AgentModelUpdate) -> dict:
+    """The published tier an Agent settings save names (``team_tier``): its
+    endpoint, the team's key for it ("" for a team server that needs none),
+    its output / input context sizes and vision. 409 when the tiers no longer
+    run it, or the team has no key for it."""
+    provider, name = body.provider.strip(), body.model.strip()
+    if not (provider and name):
+        raise HTTPException(400, "Give the team model's provider and model")
+    tier = await _published_tier(provider, name, (body.base_url or "").strip())
+    if tier is None:
+        raise HTTPException(409, (
+            f"{name} isn't on your team's tiers any more. Close Agent settings and open them again "
+            "to see the models they run now."))
+    base_url = str(tier.get("base_url") or "").strip()
+    keyed = bool(_provider_key_env_names(provider)) and str(tier.get("api_key") or "").strip() == "@system"
+    team_key = await _team_key(provider, base_url) if keyed else ""
+    if keyed and not team_key:
+        raise HTTPException(409, f"Your team has no key for {name} yet. Ask an admin.")
+
+    def size(field: str) -> int:
+        try:
+            return max(0, int(tier.get(field) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    return {"base_url": base_url, "team_key": team_key, "output_ctx": size("output_ctx"),
+            "input_ctx": size("input_ctx"), "vision": _vision_switch(tier.get("vision"))}
+
+
+def _take_tier(section: dict, tier: dict, provider: str) -> None:
+    """A model section on a published tier: its endpoint, no key of its own
+    (the team's goes in .env), its output size and — when it says — vision."""
+    section["api_key"] = ""
+    section["base_url"] = tier["base_url"] or _default_base_url(provider)
+    if tier["output_ctx"] > 0:
+        section["max_tokens"] = tier["output_ctx"]
+    if tier["vision"] is not None:
+        section["vision"] = tier["vision"]
+
+
+def _with_team_model_key(dotenv: dict[str, str], provider: str, team_key: str) -> dict[str, str]:
+    """``dotenv`` with the provider's model key the team's (none at all for a
+    team server that needs none) — as a team tier save leaves it."""
+    names = _provider_key_env_names(provider)
+    out = {k: v for k, v in dotenv.items() if k not in names}
+    if team_key and names:
+        out[names[0]] = team_key
+    return out
 
 
 @app.put("/fd/agent-model/{kind}/{identifier}")
@@ -5970,6 +6031,7 @@ async def update_agent_model(
     user_id = getattr(request.state, "user_id", "")
     agent_dir = _resolve_agent_dir(identifier, kind, user_id)
     provider, model_name = body.provider.strip(), body.model.strip()
+    tier = await _team_tier_choice(body) if body.team_tier else None
 
     def change(section: dict) -> None:
         switched = str(section.get("provider") or "") != provider
@@ -5978,6 +6040,9 @@ async def update_agent_model(
         if provider in {"antigravity-cli", "antigravity", "google-subscription"}:
             section.pop("api_key", None)
             section.pop("base_url", None)
+            return
+        if tier is not None:
+            _take_tier(section, tier, provider)
             return
         if body.api_key is not None:
             section["api_key"] = body.api_key.strip()
@@ -5998,6 +6063,10 @@ async def update_agent_model(
 
         owner = str((_load_process_registry().get(identifier) or {}).get("owner") or "")
         if owner and await byok.active(get_db(), owner):
+            if tier is not None:
+                raise HTTPException(409, (
+                    "You're running on your own API keys, so this agent stays on them. Turn them "
+                    "off in Settings → Your own AI keys to run it on your team's models."))
             own_keys = await byok.read_keys(get_db(), owner)
             if provider not in own_keys and provider not in byok.LOCAL_PROVIDERS:
                 raise HTTPException(409, (
@@ -6020,6 +6089,8 @@ async def update_agent_model(
         was_env = dict(dotenv)
         if provider in own_keys:  # …which the owner's own key replaces below
             dotenv[_PROVIDER_KEY_ENV[provider]] = own_keys[provider]
+        if tier is not None:  # …and a team tier's key is the team's (below)
+            dotenv = _with_team_model_key(dotenv, provider, tier["team_key"])
         was = dict((_agent_config_model(agent_dir.name) or ({}, {}))[0])
         after = dict(was)
         change(after)
@@ -6054,6 +6125,15 @@ async def update_agent_model(
             data["model"] = {}
         if changes_model:
             change(data["model"])
+        if tier is not None:
+            # Its key is the team's, so none of the owner's for the provider
+            # stays behind to win over it; and the tier's input context.
+            if isinstance(data.get("provider_keys"), dict):
+                data["provider_keys"].pop(provider, None)
+            if tier["input_ctx"] > 0:
+                context = data["context"] if isinstance(data.get("context"), dict) else {}
+                context["max_tokens"] = tier["input_ctx"]
+                data["context"] = context
         if body.vision is not None:
             switch = _vision_switch(body.vision)
             if switch is None:
@@ -6080,6 +6160,10 @@ async def update_agent_model(
             _save_process_registry(registry)
     for name, key in rekey.items():
         _upsert_dotenv_var(agent_dir / ".env", name, key)
+    if tier is not None:
+        _drop_dotenv_values(agent_dir / ".env", set(_provider_key_env_names(provider)))
+        if tier["team_key"]:
+            _upsert_dotenv_var(agent_dir / ".env", _provider_key_env_names(provider)[0], tier["team_key"])
     if owner_only and kind == "process" and not own_keys:
         # A model left with no key gets the team's for its endpoint, if it has one.
         await _heal_agent_model_key(identifier)

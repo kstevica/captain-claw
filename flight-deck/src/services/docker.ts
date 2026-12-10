@@ -397,7 +397,8 @@ export const getAgentConfig = (kind: 'process' | 'docker', id: string) =>
  *  copy of its config and the agent list. Read at start-up. */
 export const setAgentModel = (
   kind: 'process' | 'docker', id: string,
-  change: { provider: string; model: string; api_key?: string; base_url?: string },
+  // team_tier: one of the team's published tiers — the deck gives it the team's key.
+  change: { provider: string; model: string; api_key?: string; base_url?: string; team_tier?: boolean },
 ) =>
   fdFetch<{ ok: boolean }>(`/agent-model/${kind}/${id}`, {
     method: 'PUT',
