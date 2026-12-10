@@ -67,7 +67,7 @@ _TOOL_RISK: dict[str, str] = {
     "vatra": "exec", "basna": "exec", "bat": "exec", "crew": "exec", "captain_swarm": "exec", "first_mate": "exec",
     # out
     "send_mail": "send", "google_mail": "write", "microsoft_mail": "write", "imap_mail": "write",
-    "whatsapp_send_file": "send", "whatsapp_web": "send", "linked_system": "send",
+    "whatsapp_send_file": "send", "whatsapp_web": "send", "linked_system": "send", "a2a": "send",
     "botport": "send", "consult_peer": "send", "flight_deck": "send", "twitter": "send",
     "hosting": "write", "public_link": "send", "direct_api": "send", "jev": "send",
     "ask_human": "send",

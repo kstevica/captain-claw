@@ -122,6 +122,7 @@ PATH_RULES: dict[str, tuple[tuple[str, str], ...]] = {
     "image_vision": (("path", "read"),),
     "video_vision": (("path", "read"),),
     "linked_system": (("files", "read"),),
+    "a2a": (("files", "read"),),
     "pocket_tts": (("output_path", "write"),),
     "public_link": (("path", "read"),),
     "anonymize": (("path", "read"), ("output_path", "write")),

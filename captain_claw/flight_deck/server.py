@@ -2711,6 +2711,13 @@ app.include_router(agent_apps_routes.frame_router)
 from captain_claw.flight_deck import public_agent_mcp  # noqa: E402
 
 app.include_router(public_agent_mcp.router)
+# …and its A2A door and Agent Card, /a/<slug>/a2a; an owner's own agents'
+# cards and doors under /fd/a2a/agents (a personal access token).
+from captain_claw.flight_deck import a2a_remotes, agent_a2a, public_agent_a2a  # noqa: E402
+
+app.include_router(public_agent_a2a.router)
+app.include_router(agent_a2a.router)
+app.include_router(a2a_remotes.router)
 # Public file links: owner API (port-addressed → the ownership guard above
 # covers it) + the account-free /s/{token} viewer. Before spa_catch_all.
 public_file_shares.configure(

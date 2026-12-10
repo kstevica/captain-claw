@@ -299,6 +299,7 @@ export function SettingsView({ st, busy, apply }: {
           : d.agentsOn && hourBad ? `At most ${lim.max_agent_messages_per_hour.toLocaleString()} agent messages an hour`
             : countTools(d.conn) > MAX_CONNECTED_TOOLS ? `Visitors may use at most ${MAX_CONNECTED_TOOLS} connected tools` : ''
   const mcpUrl = pageUrl(pub.mcp_path)
+  const a2aCardUrl = pageUrl(pub.a2a_card_path || `/a/${pub.slug}/.well-known/agent-card.json`)
   const noCaps = !num(d.msgCap) && !num(d.tokCap)
   const autoLeft = st.codes.filter((c) => c.origin === 'auto' && c.status === 'active').length
   const activeCodes = st.codes.filter((c) => c.status === 'active').length
@@ -439,7 +440,7 @@ export function SettingsView({ st, busy, apply }: {
       </Card>
 
       <Card icon={Bot} title="Other AI agents"
-        hint="Let a visitor’s own AI assistant (Claude, ChatGPT, Cursor…) or your software chat with this agent over MCP, with a visitor’s code. Its messages count against that code’s limits and show as the agent’s.">
+        hint="Let a visitor’s own AI assistant (Claude, ChatGPT, Cursor…), another company’s agent or your software chat with this agent over MCP or A2A, with a visitor’s code. Its messages count against that code’s limits and show as the agent’s.">
         <div className="-my-3 divide-y divide-zinc-800">
           <Row label="AI agents can connect"
             hint={d.agentsOn ? undefined : 'Off: the MCP address answers that this page doesn’t take agents.'}>
@@ -459,6 +460,16 @@ export function SettingsView({ st, busy, apply }: {
                   <CopyButton text={mcpUrl} compact label="Copy MCP address" />
                 </div>
                 {!pub.agents.on && <p className="mt-1.5 text-[11px] text-zinc-500">It works once you save.</p>}
+              </div>
+              <div className="py-3">
+                <span className="text-sm font-medium text-zinc-200">A2A Agent Card</span>
+                <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">
+                  For agents that speak A2A (Agent2Agent): the card says what {title} does and how to sign in — with a visitor’s code as a bearer key, or OAuth.
+                </p>
+                <div className="mt-2 flex items-center gap-1 rounded-xl border border-zinc-700 bg-zinc-950 py-1 pl-3 pr-1">
+                  <code className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-200">{a2aCardUrl}</code>
+                  <CopyButton text={a2aCardUrl} compact label="Copy Agent Card address" />
+                </div>
               </div>
               <Row id="pub-agent-hour" label="Agent messages an hour" hint="For each code: how often its agents may ask."
                 note={hourBad ? <Problem>At most {lim.max_agent_messages_per_hour.toLocaleString()}</Problem> : undefined}>

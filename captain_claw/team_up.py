@@ -2471,7 +2471,7 @@ async def transcript(lane: str, team_id: str, helper_ref: str) -> dict[str, Any]
 _HELPER_REFUSED_TOOLS = frozenset({
     "basna", "vatra", "bat", "crew", "captain_swarm", "first_mate", "colleagues", "consult_peer",
     "botport", "flight_deck", "terminal", "desktop_action", "hosting", "public_link", "app_runner",
-    "synthesize_flow", "custom_tools", "linked_system", "direct_api", "termux",
+    "synthesize_flow", "custom_tools", "linked_system", "a2a", "direct_api", "termux",
 })
 # The agent's memory and its own settings: the lead's, not a copy's.
 _HELPER_KEEP_TOOLS = frozenset({

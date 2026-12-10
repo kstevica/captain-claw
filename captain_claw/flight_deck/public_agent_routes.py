@@ -335,6 +335,8 @@ def _agent_view(row: dict | None, owner: dict | None = None) -> dict | None:
         # Other AI agents over MCP (public_agent_mcp), at this address.
         "agents": pa.load_agents(row.get("agents")),
         "mcp_path": f"/a/{row['slug']}/mcp",
+        # …and over A2A: its Agent Card (public_agent_a2a).
+        "a2a_card_path": f"/a/{row['slug']}/.well-known/agent-card.json",
         # The connected systems' tools its visitors may use (plan §5.14).
         "connections": pa.load_connections(row.get("connections")),
         "listed": bool(row.get("listed", 1)),

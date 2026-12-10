@@ -66,7 +66,7 @@ def is_model_hidden_tool(msg: Any) -> bool:
 # role=user, opening a turn.
 USER_OPENER_ORIGINS = frozenset({
     "human", "cron", "autonomy", "flow", "peer", "delegated_result", "mcp_task",
-    "life_tick", "worker_task", "automated",
+    "a2a_task", "life_tick", "worker_task", "automated",
 })
 # role=user, injected mid-turn or outside any turn.
 USER_INJECTED_ORIGINS = frozenset({"corrective", "fleet_notice", "notification"})
@@ -87,6 +87,7 @@ _AUTOMATION_ORIGIN = {
     "sister": "worker_task", "fd_worker": "worker_task", "bat": "worker_task",
     "being": "life_tick",
     "mcp_task": "mcp_task",
+    "a2a_task": "a2a_task",
     "unknown": "automated",
 }
 

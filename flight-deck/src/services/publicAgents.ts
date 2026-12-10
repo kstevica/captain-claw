@@ -84,6 +84,7 @@ export interface PublicView {
   agents: AgentAccess
   /** Where other agents connect (prefix the deck's address). */
   mcp_path: string
+  a2a_card_path: string // the A2A Agent Card, /a/<slug>/.well-known/agent-card.json
   /** Shown on the deck's sign-in page. */
   listed: boolean
   /** Its visitors' replies at once in the visitor line; 0: the deck's limit for one agent. */

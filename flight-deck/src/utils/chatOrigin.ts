@@ -50,6 +50,7 @@ const NOTE_LABELS: Record<string, string> = {
   life_tick: 'Automatic check',
   worker_task: 'Task for the agent',
   mcp_task: 'Task from a connected app',
+  a2a_task: 'Task from another agent (A2A)',
   automated: 'Automatic message',
 }
 

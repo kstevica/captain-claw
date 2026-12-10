@@ -1355,6 +1355,31 @@ class FlightDeckDB:
                 ON agent_links(key_hash);
             CREATE INDEX IF NOT EXISTS idx_agent_links_user
                 ON agent_links(user_id);
+            -- Other people's agents someone's agents may call over A2A
+            -- (a2a_remotes.py): the card as fetched, where to call, and the
+            -- key the owner gave (sealed; key_hint its last 4 characters).
+            -- agent_slugs: a JSON list of the owner's agents that may call
+            -- it ('[]': all of them).
+            CREATE TABLE IF NOT EXISTS a2a_remotes (
+                id              TEXT PRIMARY KEY,
+                user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                name            TEXT NOT NULL DEFAULT '',
+                card_url        TEXT NOT NULL,
+                card            TEXT NOT NULL DEFAULT '{}',
+                endpoint_url    TEXT NOT NULL DEFAULT '',
+                version         TEXT NOT NULL DEFAULT '',
+                key_kind        TEXT NOT NULL DEFAULT '',
+                key_header      TEXT NOT NULL DEFAULT '',
+                key             TEXT NOT NULL DEFAULT '',
+                key_hint        TEXT NOT NULL DEFAULT '',
+                agent_slugs     TEXT NOT NULL DEFAULT '[]',
+                created_at      TEXT NOT NULL,
+                updated_at      TEXT NOT NULL,
+                card_fetched_at TEXT,
+                last_used_at    TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_a2a_remotes_user
+                ON a2a_remotes(user_id);
             -- Serving decks (serving_deck.py): an external system's user of one
             -- served agent, as a deck user of its own. Keyed by the agent's
             -- manager, the agent and the system's own user id; the deck user's
@@ -2340,6 +2365,65 @@ class FlightDeckDB:
     async def touch_agent_link(self, link_id: str) -> None:
         assert self._db is not None
         await self._db.execute("UPDATE agent_links SET last_used_at = ? WHERE id = ?", (_utcnow(), link_id))
+        await self._db.commit()
+
+    # ── Remote A2A agents (a2a_remotes.py) ───────────────────────────
+
+    _A2A_REMOTE_FIELDS = ("name", "card_url", "card", "endpoint_url", "version", "key_kind", "key_header",
+                          "key", "key_hint", "agent_slugs", "card_fetched_at")
+
+    async def create_a2a_remote(self, user_id: str, **fields: str) -> dict:
+        assert self._db is not None
+        now = _utcnow()
+        row = {"id": _uuid(), "user_id": user_id, "name": "", "card_url": "", "card": "{}", "endpoint_url": "",
+               "version": "", "key_kind": "", "key_header": "", "key": "", "key_hint": "", "agent_slugs": "[]",
+               "created_at": now, "updated_at": now, "card_fetched_at": now, "last_used_at": None}
+        row.update({k: v for k, v in fields.items() if k in self._A2A_REMOTE_FIELDS})
+        cols = [k for k in row if k != "last_used_at"]
+        await self._db.execute(
+            f"INSERT INTO a2a_remotes ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+            tuple(row[c] for c in cols),
+        )
+        await self._db.commit()
+        return row
+
+    async def get_a2a_remote(self, remote_id: str) -> dict | None:
+        assert self._db is not None
+        async with self._db.execute("SELECT * FROM a2a_remotes WHERE id = ?", (remote_id,)) as cur:
+            row = await cur.fetchone()
+            return dict(row) if row else None
+
+    async def list_a2a_remotes(self, user_id: str) -> list[dict]:
+        assert self._db is not None
+        rows = await self._db.execute_fetchall(
+            "SELECT * FROM a2a_remotes WHERE user_id = ? ORDER BY created_at", (user_id,),
+        )
+        return [dict(r) for r in rows]
+
+    async def update_a2a_remote(self, remote_id: str, user_id: str, **fields: str) -> bool:
+        assert self._db is not None
+        cols = [k for k in fields if k in self._A2A_REMOTE_FIELDS]
+        if not cols:
+            return False
+        sets = ", ".join(f"{c} = ?" for c in cols)
+        async with self._db.execute(
+            f"UPDATE a2a_remotes SET {sets}, updated_at = ? WHERE id = ? AND user_id = ?",
+            (*[fields[c] for c in cols], _utcnow(), remote_id, user_id),
+        ) as cur:
+            await self._db.commit()
+            return (cur.rowcount or 0) > 0
+
+    async def delete_a2a_remote(self, remote_id: str, user_id: str) -> bool:
+        assert self._db is not None
+        async with self._db.execute(
+            "DELETE FROM a2a_remotes WHERE id = ? AND user_id = ?", (remote_id, user_id),
+        ) as cur:
+            await self._db.commit()
+            return (cur.rowcount or 0) > 0
+
+    async def touch_a2a_remote(self, remote_id: str) -> None:
+        assert self._db is not None
+        await self._db.execute("UPDATE a2a_remotes SET last_used_at = ? WHERE id = ?", (_utcnow(), remote_id))
         await self._db.commit()
 
     # ── Serving users (serving_deck.py) ──────────────────────────────
