@@ -156,6 +156,9 @@ class Caller:
     agents: dict               # public_agents.load_agents
     client: str = ""           # the calling agent's name ("" when unknown)
     oauth_client: str = ""
+    # Another of the visitor's agents asking for them (visitor_agents): the
+    # turn may not ask on.
+    peer: bool = False
 
     @property
     def slug(self) -> str:
@@ -426,6 +429,7 @@ async def _drive(turn: _Turn, caller: Caller, content: str, new: bool) -> None:
     conn.public = True
     conn.line_pinned = True           # the visitor's chat, never their page's place in line
     conn.via_agent = caller.client or DEFAULT_AGENT_NAME
+    conn.via_peer = caller.peer
     conn.jwt_exp = int(time.time() + TURN_MAX_S + 120)
     conn.speaker_name = pa.guest_display_name(caller.guest)
     conn.profile = guest_profile(conn.speaker_name)
@@ -579,11 +583,15 @@ async def _drive(turn: _Turn, caller: Caller, content: str, new: bool) -> None:
                 serve.cancel()
 
 
-def _start(caller: Caller, chat: str, content: str, new: bool) -> _Turn:
+def _start(caller: Caller, chat: str, content: str, new: bool, *, track: bool = True) -> _Turn:
+    """The message on its way; ``track``: the code's one agent turn at a time
+    (this door's and the A2A door's — not another of the visitor's agents
+    asking for them, visitor_agents, which keeps its own)."""
     _prune_turns()
     turn = _Turn(id="t" + secrets.token_hex(10), code_id=caller.code_id, chat=chat)
     _TURNS[turn.id] = turn
-    _RUNNING[caller.code_id] = turn.id
+    if track:
+        _RUNNING[caller.code_id] = turn.id
     turn.task = asyncio.create_task(_drive(turn, caller, content, new))
     return turn
 

@@ -2729,6 +2729,11 @@ from captain_claw.flight_deck import a2a_remotes, agent_a2a, public_agent_a2a  #
 app.include_router(public_agent_a2a.router)
 app.include_router(agent_a2a.router)
 app.include_router(a2a_remotes.router)
+
+# A visitor's agents ask each other for them (the a2a tool on a visitor's turn).
+from captain_claw.flight_deck import visitor_agents  # noqa: E402
+
+app.include_router(visitor_agents.router)
 # Public file links: owner API (port-addressed → the ownership guard above
 # covers it) + the account-free /s/{token} viewer. Before spa_catch_all.
 public_file_shares.configure(

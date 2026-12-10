@@ -90,6 +90,9 @@ export interface AgentAccess {
   /** Daily limits of codes made for agents (0: none). */
   messages_per_day: number
   tokens_per_day: number
+  /** This agent and the owner's other agents a visitor's code opens ask each
+   *  other for that visitor (visitor_agents.py). On unless turned off. */
+  peers?: boolean
 }
 
 export type CodeKind = 'person' | 'agent'

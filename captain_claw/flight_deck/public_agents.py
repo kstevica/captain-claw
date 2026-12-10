@@ -290,9 +290,11 @@ def clean_auto(value: object, *, base: dict | None = None) -> dict:
 # connect at all (``on``, off until the owner turns it on), how many messages
 # one code's agents may send an hour (``per_hour``, 0: no limit), and the
 # daily limits of codes made for agents — by the owner, or at an agent's
-# sign-in when the page makes codes for new visitors.
+# sign-in when the page makes codes for new visitors. ``peers``: this agent
+# and the owner's other agents a visitor's code opens ask each other for that
+# visitor (visitor_agents) — on until the owner turns it off.
 AGENT_DEFAULTS: dict = {"on": False, "per_hour": 30, "messages_per_day": 20,
-                        "tokens_per_day": 200_000}
+                        "tokens_per_day": 200_000, "peers": True}
 AGENT_PER_HOUR_MAX = 1000
 CODE_KINDS = ("person", "agent")
 
@@ -306,6 +308,7 @@ def load_agents(raw: object) -> dict:
     out = dict(AGENT_DEFAULTS)
     if isinstance(data, dict):
         out["on"] = bool(data.get("on", False))
+        out["peers"] = data.get("peers", True) is not False
         for key in ("per_hour", "messages_per_day", "tokens_per_day"):
             value = data.get(key)
             if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
@@ -319,10 +322,11 @@ def clean_agents(value: object, *, base: dict | None = None) -> dict:
     out = load_agents(base or {})
     if not isinstance(value, dict):
         raise ValueError("Invalid settings for AI agents")
-    if "on" in value:
-        if not isinstance(value["on"], bool):
-            raise ValueError("Invalid settings for AI agents")
-        out["on"] = value["on"]
+    for key in ("on", "peers"):
+        if key in value:
+            if not isinstance(value[key], bool):
+                raise ValueError("Invalid settings for AI agents")
+            out[key] = value[key]
     if "per_hour" in value:
         per_hour = value["per_hour"]
         if isinstance(per_hour, bool) or not isinstance(per_hour, int) or not (
