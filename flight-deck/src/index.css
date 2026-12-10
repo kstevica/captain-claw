@@ -701,3 +701,19 @@ html.light .bg-violet-500\/5 { background-color: rgba(139,92,246,0.06) !importan
   cursor: grab;
 }
 .fd-dual-range input[type="range"]:focus-visible::-webkit-slider-thumb { outline: 2px solid #10b981; outline-offset: 2px; }
+
+/* ── Exam progress charts (examCharts.tsx) ──
+   The categorical slots, gridline, axis and chart surface per theme. The
+   five slots pass colour-blind separation on both surfaces (adjacent pairs
+   ΔE ≥ 11); the light ones sit under 3:1 on the day surface, so every chart
+   has a table view. A series keeps its slot whatever else is shown. */
+.fd-viz {
+  --viz-1: #338ced; --viz-2: #e76624; --viz-3: #00a888; --viz-4: #d28e05; --viz-5: #e24d8b;
+  --viz-grid: #2c2c30; --viz-axis: #47474d; --viz-surface: #18181b;
+  --viz-ink: #efefef; --viz-ink-soft: #9c9c9c;
+}
+html.light .fd-viz {
+  --viz-1: #257de0; --viz-2: #f47230; --viz-3: #00b894; --viz-4: #f2a600; --viz-5: #ee7fac;
+  --viz-grid: #e6e0d7; --viz-axis: #c9c1b6; --viz-surface: #f6f3ee;
+  --viz-ink: #1a1714; --viz-ink-soft: #776f66;
+}

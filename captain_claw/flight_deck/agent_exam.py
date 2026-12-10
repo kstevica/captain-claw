@@ -26,6 +26,9 @@ An exam is kept per agent (``exams/`` in its folder, outside its workspace)
 and can be run again — the same questions, the model it has now — so a new
 document, a fact taught, or a model switch shows in the score. Each answer
 the exam wanted can be taught to it: the answer as a fact from that section.
+A finished exam leaves its numbers in the agent's progress log
+(agent_exam_progress), and exams can run one after another, taught between
+them (agent_exam_loop).
 
     GET    /fd/agent-exam/{slug}                 its exams, the running one, what one costs
     POST   /fd/agent-exam/{slug}                 start one (size, focus, docs) or run one again (again)
@@ -53,6 +56,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from captain_claw.flight_deck import agent_exam_progress as progress
 from captain_claw.flight_deck import agent_idle, agent_lessons, usage_quota
 from captain_claw.flight_deck import agent_knowledge as ak
 from captain_claw.flight_deck import agent_preset as ap
@@ -73,6 +77,7 @@ _GRADE_PROMPT = Path(__file__).parent.parent / "instructions" / "agent_exam_grad
 # How many questions an exam asks: the person picks one.
 SIZES = {"quick": 10, "standard": 25, "deep": 60, "marathon": 120}
 DEFAULT_SIZE = "quick"
+MAX_COUNT = SIZES["marathon"]   # the most questions an exam asks, when the person names a number
 KINDS = ("ask", "situation")
 VERDICTS = ("right", "partly", "wrong", "no_answer")
 CAUSES = ("didnt_look", "wrong_place", "got_wrong", "made_up")
@@ -85,12 +90,13 @@ _READ_SHARE = 0.3          # a document read in part: at least this share of its
 _SITUATIONS = 0.4          # about this share are situations, from the sections with the most rules
 _RULE_MIN = 2.0            # a section this instructive, at least, has a rule to apply
 _NEAR = 0.4                # a section next to one picked is this much less likely to be picked too
+_ASKED = 0.15              # a section an earlier exam asked about is this much less likely (avoid)
 _ANSWER_CHARS = 6000       # of the agent's reply, what is kept and graded
 _LOOKUP_CHARS = 1200       # of a lookup's result, what is kept to show
 _MAX_TOKENS = 10_000       # a writing or grading call's answer, thinking included
 _ASK_TIMEOUT = 300.0       # a question unanswered this long is stopped
 _DRAIN_S = 60.0            # a stopped question: how long its turn is waited out
-_KEEP = 20                 # exams kept per agent
+_KEEP = 40                 # exams kept whole per agent (their numbers stay in the progress log)
 _DETAILS_MAX = 8           # details of one reply the grader lists as not in its passage
 _DETAIL_NEAR = 3500        # … found elsewhere when its figures and names are this close (an exhibit and its text)
 _DETAIL_TRIES = 400        # places a detail's rarest part is looked at, per text
@@ -208,11 +214,13 @@ def _pick_in(cands: list[dict], k: int, rng: random.Random) -> list[dict]:
     return sorted(_draw(read, k_read, rng) + _draw(unread, k_unread, rng), key=lambda c: c["start"])
 
 
-def sample(sources: list[Source], n: int, focus: str = "", seed: int = 0) -> list[dict]:
+def sample(sources: list[Source], n: int, focus: str = "", seed: int = 0, avoid: set[str] | None = None) -> list[dict]:
     """About *n* sections to ask about (a few more: the writer leaves some
     out), every document getting a share — each weighted by how much it
     tells the agent to do and, with a *focus*, how close it is to it — and
-    the most instructive of them marked ``situation``."""
+    the most instructive of them marked ``situation``. A section in *avoid*
+    (progress.section_id: asked about before) is less likely, so exams one
+    after another spread over the documents."""
     rng = random.Random(seed)
     per_doc = [candidates(s) for s in sources]
     if focus.strip():
@@ -228,6 +236,8 @@ def sample(sources: list[Source], n: int, focus: str = "", seed: int = 0) -> lis
             w = 0.25 + ranks[i]
             if focus_ranks is not None:
                 w = (1 - psel.FOCUS_WEIGHT) * w + psel.FOCUS_WEIGHT * (0.1 + 1.5 * focus_ranks[i])
+            if avoid and progress.section_id(c) in avoid:
+                w *= _ASKED
             c["w"] = w
     want = n + max(1, math.ceil(n * _SPARE))
     picks = [p for cs, k in zip(per_doc, shares([len(cs) for cs in per_doc], want), strict=True)
@@ -713,7 +723,10 @@ class ExamJob:
     size: str = DEFAULT_SIZE
     focus: str = ""
     docs: list[str] = field(default_factory=list)   # the documents (files) it is examined on; [] — all of them
+    count: int = 0                  # how many questions, when the person named a number (else its size's)
     again: str = ""                 # the exam whose questions it asks again
+    loop: str = ""                  # the exam loop it is a round of (agent_exam_loop)
+    round: int = 0                  # … which round
     state: str = "running"          # running | done | stopped | error
     phase: str = "writing"          # writing | asking | grading
     step: int = 0
@@ -730,9 +743,11 @@ class ExamJob:
     questions: list[dict] = field(default_factory=list)
     summary: dict | None = None
     task: asyncio.Task | None = None
+    avoid: set[str] = field(default_factory=set)   # sections asked about before, less likely now (not kept)
 
-    _KEPT = ("id", "agent", "owner_id", "owner", "agent_name", "size", "focus", "docs", "again", "state", "phase", "step",
-             "steps", "model", "via", "tokens", "started", "finished", "error", "notes", "questions", "summary")
+    _KEPT = ("id", "agent", "owner_id", "owner", "agent_name", "size", "focus", "docs", "count", "again", "loop",
+             "round", "state", "phase", "step", "steps", "model", "via", "tokens", "started", "finished", "error",
+             "notes", "questions", "summary")
 
     def view(self, questions: bool = False) -> dict:
         out = {k: getattr(self, k) for k in self._KEPT if k not in ("questions", "owner_id", "owner")}
@@ -837,15 +852,26 @@ def spent_per_question(jobs: list[ExamJob]) -> int:
 # ── Running it ────────────────────────────────────────────────────────
 
 
+def questions_of(job: ExamJob) -> int:
+    """How many questions *job* asks: the number named, else its size's."""
+    count = int(job.count or 0)
+    return min(MAX_COUNT, count) if count > 0 else SIZES.get(job.size, SIZES[DEFAULT_SIZE])
+
+
+def size_for(count: int) -> str:
+    """The size a number of questions falls in (the smallest that holds it)."""
+    return next((k for k, n in SIZES.items() if count <= n), "marathon")
+
+
 async def _write(job: ExamJob, reader: dict, srcs: list[Source]) -> None:
     """The questions: sampled sections, a writing call for each few."""
-    n = SIZES.get(job.size, SIZES[DEFAULT_SIZE])
+    n = questions_of(job)
     seed = int(job.id[:8], 16) if re.fullmatch(r"[0-9a-f]{8}.*", job.id) else 0
     if job.docs:
         srcs = [s for s in srcs if s.file in job.docs]
         if not srcs:
             raise _ExamError("The documents picked for this exam aren't in its knowledge any more.")
-    picks = await asyncio.to_thread(sample, srcs, n, job.focus, seed)
+    picks = await asyncio.to_thread(sample, srcs, n, job.focus, seed, job.avoid)
     if not picks:
         raise _ExamError("Its documents have no sections long enough to ask about.")
     text_of = {s.file: s.text for s in srcs}
@@ -1045,6 +1071,11 @@ async def run_exam(job: ExamJob, reader: dict, workspace: Path) -> None:
             _prune(job.agent)
         except OSError:
             log.warning("agent exam: couldn't keep the exam", agent=job.agent, exc_info=True)
+        if job.state == "done":
+            try:
+                await asyncio.to_thread(progress.record, job)
+            except Exception:
+                log.warning("agent exam: couldn't keep its progress", agent=job.agent, exc_info=True)
         if _RUNNING.get(job.agent) is job:
             _RUNNING.pop(job.agent, None)
         await _tell(job)
@@ -1055,8 +1086,9 @@ class _ExamError(Exception):
 
 
 async def _tell(job: ExamJob) -> None:
-    """The bell when an exam ends. Never raises."""
-    if job.state not in ("done", "error"):
+    """The bell when an exam ends — not for a loop's rounds: the loop rings
+    once, when it ends. Never raises."""
+    if job.state not in ("done", "error") or job.loop:
         return
     name = job.agent_name or job.agent
     s = job.summary or {}
@@ -1110,11 +1142,14 @@ def _exam(slug: str, exam_id: str) -> ExamJob:
 async def overview(slug: str, user: dict = Depends(get_managed_user)) -> dict:
     """The agent's exams (newest first, without their questions), the one
     under way, and what it would be examined on and what that costs."""
+    from captain_claw.flight_deck import agent_exam_loop
+
     owner_id, entry, workspace = _place(slug, user)
     srcs = await sources(slug, workspace)
     sections = sum(len(candidates(s)) for s in srcs)
     reader = ap.agent_reader(slug, entry) or {}
     running = _RUNNING.get(slug)
+    loop = agent_exam_loop._RUNNING.get(slug)
     jobs = await asyncio.to_thread(history, slug)
     per_question = spent_per_question(jobs)
     return {
@@ -1126,11 +1161,15 @@ async def overview(slug: str, user: dict = Depends(get_managed_user)) -> dict:
         # Each document it can be examined on, to pick from; what one question costs, for the picked.
         "materials": [{"file": s.file, "title": s.title, "sections": len(candidates(s))} for s in srcs],
         "per_question": cost(1, per_question),
+        # The exam loop under way (its exam is ``running`` while it asks).
+        "loop": {"id": loop.id, "round": loop.round, "rounds": loop.rounds, "stage": loop.stage} if loop else None,
+        "max_count": MAX_COUNT,
     }
 
 
 class StartBody(BaseModel):
     size: str = Field(DEFAULT_SIZE, max_length=20)
+    count: int = Field(0, ge=0, le=MAX_COUNT)    # how many questions, instead of a size's (0: the size's)
     focus: str = Field("", max_length=300)
     docs: list[str] = Field(default_factory=list, max_length=500)   # the files to be examined on; [] — all
     again: str = Field("", max_length=40)    # an earlier exam's id: its questions again
@@ -1141,12 +1180,11 @@ async def start(slug: str, body: StartBody, user: dict = Depends(get_managed_use
     """Start an exam in the background — new questions, or an earlier
     exam's again — and return it; ``GET /{slug}/{id}`` follows it."""
     owner_id, entry, workspace = _place(slug, user)
-    if slug in _RUNNING:
-        raise HTTPException(409, "An exam is already under way for this agent.")
+    _refuse_if_busy(slug)
     if await ap._training_spent(owner_id, slug):
         raise HTTPException(429, f"{await usage_quota.training_spent_lead(owner_id)}. Try the exam again tomorrow.")
     reader = await _reader(owner_id, slug, entry)
-    size = body.size if body.size in SIZES else DEFAULT_SIZE
+    size = size_for(body.count) if body.count else body.size if body.size in SIZES else DEFAULT_SIZE
     picked: list[str] = []
     if body.docs and not body.again:
         _, _, docs = await ak._docs(workspace)
@@ -1158,18 +1196,14 @@ async def start(slug: str, body: StartBody, user: dict = Depends(get_managed_use
             picked = []   # every one of them: all, as an exam without a pick is
     job = ExamJob(id=secrets.token_hex(8), agent=slug, owner_id=owner_id, owner=ap.owner_key(owner_id),
                   agent_name=str(entry.get("name") or slug), size=size, focus=body.focus.strip(), docs=picked,
-                  model=str(reader.get("model") or ""), via="agent")
+                  count=body.count, model=str(reader.get("model") or ""), via="agent")
     if body.again:
         earlier = _exam(slug, body.again)
         if not earlier.questions:
             raise HTTPException(409, "That exam has no questions to ask again.")
-        job.size, job.focus, job.docs = earlier.size, earlier.focus, list(earlier.docs or [])
+        job.size, job.focus, job.docs, job.count = earlier.size, earlier.focus, list(earlier.docs or []), earlier.count
         job.again = earlier.again or earlier.id
-        keep = ("id", "kind", "question", "expected", "points", "doc", "doc_title", "doc_name", "title", "path", "key",
-                "read", "language")
-        # Each with how it went last time, for "better" or "worse" now.
-        job.questions = [{**{k: q[k] for k in keep if k in q}, **({"before": q["verdict"]} if q.get("verdict") else {})}
-                         for q in earlier.questions]
+        job.questions = again_questions(earlier)
     _RUNNING[slug] = job
     save(job)
     job.task = asyncio.get_running_loop().create_task(usage_quota.as_training(slug, run_exam(job, reader, workspace)))
@@ -1190,7 +1224,10 @@ async def stop_or_forget(slug: str, exam_id: str, user: dict = Depends(get_manag
     if _RUNNING.get(slug) is job and job.task is not None and not job.task.done():
         job.task.cancel()
         return {"ok": True, "stopped": True}
+    if _RUNNING.get(slug) is job:
+        raise HTTPException(409, "That exam is a round of the exam loop under way: stop the loop instead.")
     (_folder(slug) / f"{job.id}.json").unlink(missing_ok=True)
+    await asyncio.to_thread(progress.forget, slug, job.id)
     return {"ok": True, "stopped": False}
 
 
@@ -1199,8 +1236,7 @@ async def resume(slug: str, exam_id: str, user: dict = Depends(get_managed_user)
     """Go on with an exam that stopped (a restart, a stop, the model busy):
     the questions not asked yet, then the answers not graded."""
     owner_id, entry, workspace = _place(slug, user)
-    if slug in _RUNNING:
-        raise HTTPException(409, "An exam is already under way for this agent.")
+    _refuse_if_busy(slug)
     job = _exam(slug, exam_id)
     if job.state == "done" or not job.questions:
         raise HTTPException(409, "There's nothing left to do in that exam. Run it again instead.")
@@ -1227,26 +1263,61 @@ async def teach(slug: str, exam_id: str, body: TeachBody, user: dict = Depends(g
     """Teach the agent the answer a question wanted: a lesson from that
     section (agent_lessons), which reaches it with the messages it bears on
     — from its next one, running or not."""
-    from captain_claw.flight_deck import server as srv
     _, _, workspace = _place(slug, user)
     job = _exam(slug, exam_id)
-    q = next((q for q in job.questions if q.get("id") == body.question), None)
-    if q is None:
+    if not any(q.get("id") == body.question for q in job.questions):
         raise HTTPException(404, "That question isn't in the exam.")
-    agent_dir = srv.DATA_DIR / slug
-
-    def _add() -> bool:
-        # An agent set up before setups kept a record: its record from its files, so nothing of it is lost.
-        record = ap.earlier_setup(agent_dir, workspace)
-        record, added = agent_lessons.taught(record, "fact", q["expected"], {"doc": q["doc"], "section": q["title"]},
-                                             taught_by="exam")
-        if added:
-            (agent_dir / ap._RECORD).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-            agent_lessons.write(agent_dir, record)
-        return added
-
-    added = await asyncio.to_thread(_add)
-    q["taught"] = True
+    added = await asyncio.to_thread(teach_questions, job, workspace, {body.question})
     if _RUNNING.get(slug) is not job:
         save(job)
-    return {"ok": True, "taught": added}
+    return {"ok": True, "taught": bool(added)}
+
+
+def teach_questions(job: ExamJob, workspace: Path, qids: set[str]) -> int:
+    """Teach the agent the answers the questions *qids* of *job* wanted —
+    each a lesson from its section (agent_lessons) — marking them taught,
+    in the exam and in its progress entry; how many lessons are new (one it
+    already has isn't added twice)."""
+    from captain_claw.flight_deck import server as srv
+
+    agent_dir = srv.DATA_DIR / job.agent
+    # An agent set up before setups kept a record: its record from its files, so nothing of it is lost.
+    record = ap.earlier_setup(agent_dir, workspace)
+    added = 0
+    marked: set[str] = set()
+    for q in job.questions:
+        if q.get("id") not in qids:
+            continue
+        record, new = agent_lessons.taught(record, "fact", q["expected"], {"doc": q["doc"], "section": q["title"]},
+                                           taught_by="exam")
+        added += new
+        q["taught"] = True
+        marked.add(q["id"])
+    if added:
+        (agent_dir / ap._RECORD).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        agent_lessons.write(agent_dir, record)
+    if marked:
+        progress.mark_taught(job.agent, job.id, marked)
+    return added
+
+
+def again_questions(earlier: ExamJob, only: set[str] | None = None) -> list[dict]:
+    """*earlier*'s questions to ask again (with *only*, those of them): each
+    with how it went last time (``before``) and whether its answer was
+    taught since (``taught_before``) — for better or worse now, and for what
+    the teaching baked in."""
+    keep = ("id", "kind", "question", "expected", "points", "doc", "doc_title", "doc_name", "title", "path", "key",
+            "at", "read", "language")
+    return [{**{k: q[k] for k in keep if k in q}, **({"before": q["verdict"]} if q.get("verdict") else {}),
+             **({"taught_before": True} if q.get("taught") else {})}
+            for q in earlier.questions if only is None or q.get("id") in only]
+
+
+def _refuse_if_busy(slug: str) -> None:
+    """409 while an exam, or an exam loop, is under way for the agent."""
+    from captain_claw.flight_deck import agent_exam_loop
+
+    if slug in agent_exam_loop._RUNNING:
+        raise HTTPException(409, "An exam loop is under way for this agent. Stop it first, or wait for it to end.")
+    if slug in _RUNNING:
+        raise HTTPException(409, "An exam is already under way for this agent.")

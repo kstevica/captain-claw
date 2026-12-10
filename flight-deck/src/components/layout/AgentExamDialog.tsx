@@ -1,17 +1,23 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
   AlertTriangle, ArrowLeft, BookOpen, CalendarDays, Check, ChevronDown, CircleDashed, Clock, Cpu, Equal, FileText,
-  GraduationCap, Info, Lightbulb, List, ListTree, Loader2, MessageSquareText, Play, RotateCcw, Search, Square, Target, Timer,
-  Trash2, TrendingDown, TrendingUp, Wrench, X, Zap,
+  GraduationCap, Info, Lightbulb, LineChart as LineChartIcon, List, ListTree, Loader2, MessageSquareText, Play, Repeat, RotateCcw,
+  Search, Square, Target, Timer, Trash2, TrendingDown, TrendingUp, Wrench, X, Zap,
 } from 'lucide-react'
 import {
-  agentExamApi, type Cause, type Exam, type ExamOverview, type ExamQuestion, type ExamSize, type Lookup, type Score,
-  type Verdict,
+  agentExamApi, examLoopApi, type Cause, type Exam, type ExamLoop, type ExamOverview, type ExamQuestion, type ExamSize,
+  type LoopOverview, type Lookup, type Score, type Verdict,
 } from '../../services/agentExam'
 import { selectStudio, useAuthStore } from '../../stores/authStore'
+import { kTokens, message, plural, scoreBar, scoreTone, when } from './examFormat'
+import { Centered, Meta, ScoreRing } from './examParts'
+import { ExamProgress } from './ExamProgress'
+import { LoopForm, LoopPanel, LoopRow, type LoopSettings } from './ExamLoop'
+
+export { ScoreRing }
 
 // ── An agent's onboarding exam ───────────────────────────────────────
 //
@@ -29,7 +35,9 @@ import { selectStudio, useAuthStore } from '../../stores/authStore'
 //              by whether the setup read that part; each question with its
 //              answer, the answer its document gives, what it looked up, why
 //              it went wrong — and the fix: teach it the answer, or read the
-//              part it was never read.
+//              part it was never read;
+//   loop     — exams one after another, taught between them (ExamLoop);
+//   progress — every exam over time, read like training curves (ExamProgress).
 
 const POLL_MS = 2000
 
@@ -71,23 +79,14 @@ const PHASES: { id: Exam['phase']; label: string }[] = [
 
 type Filter = 'all' | 'wrong' | 'right' | Cause
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
-const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`
-const kTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`)
-const when = (epoch: number) => new Date(epoch * 1000).toLocaleString(undefined, {
-  month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
-})
 const took = (e: Exam) => {
   const s = Math.max(0, Math.round((e.finished ?? Date.now() / 1000) - e.started))
   return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : s >= 60 ? `${Math.round(s / 60)} min` : `${s} s`
 }
-const scoreTone = (pct: number | null) =>
-  pct === null ? 'text-zinc-500' : pct >= 80 ? 'text-emerald-600 dark:text-emerald-400'
-    : pct >= 50 ? 'text-amber-600 dark:text-amber-400' : 'text-red-600 dark:text-red-400'
-const scoreBar = (pct: number | null) =>
-  pct === null ? 'bg-zinc-600' : pct >= 80 ? 'bg-emerald-500' : pct >= 50 ? 'bg-amber-500' : 'bg-red-500'
 const wentWrong = (q: ExamQuestion) => !!q.verdict && q.verdict !== 'right'
 const sizeLabel = (s: ExamSize) => SIZES.find((x) => x.id === s)?.label ?? s
+/** What an exam is called by its size: its number of questions when one was picked. */
+const examSize = (e: Exam) => (e.count ? plural(e.count, 'question') : sizeLabel(e.size))
 
 const MD: Components = {
   a: ({ href, children }) => (
@@ -117,6 +116,8 @@ export function AgentExamDialog({ agent, onClose, onReadDocs }: {
   )
 }
 
+type View = 'start' | 'exam' | 'loop' | 'progress'
+
 /** The exam itself — in its own dialog (with *onClose*: a header with a close button), or a tab of
  *  the Onboarding page (a slim bar of its own). */
 export function AgentExamPanel({ agent, onClose, onReadDocs }: {
@@ -125,23 +126,47 @@ export function AgentExamPanel({ agent, onClose, onReadDocs }: {
   onReadDocs?: (docs: string[]) => void
 }) {
   const [overview, setOverview] = useState<ExamOverview | null>(null)
+  const [loops, setLoops] = useState<LoopOverview | null>(null)
   const [loadErr, setLoadErr] = useState('')
   const [exam, setExam] = useState<Exam | null>(null)
-  const [view, setView] = useState<'start' | 'exam'>('start')
+  const [loop, setLoop] = useState<ExamLoop | null>(null)
+  const [view, setView] = useState<View>('start')
+  // Where the back arrow goes: the views opened before this one.
+  const [trail, setTrail] = useState<View[]>([])
+  const [mode, setMode] = useState<'one' | 'loop'>('one')
   const [size, setSize] = useState<ExamSize>('quick')
   const [focus, setFocus] = useState('')
   // The documents picked to be examined on (their files) — null: all of them.
   const [picked, setPicked] = useState<string[] | null>(null)
+  const [settings, setSettings] = useState<LoopSettings>({ rounds: 5, count: 10, teach: true, retest: 'taught', target: 0 })
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [tries, setTries] = useState(0)
 
-  // What it would be examined on, and its exams: open on the one under way, else the latest.
+  const go = (next: View) => {
+    setErr('')
+    if (next !== view) setTrail((t) => [...t.filter((v) => v !== next), view].slice(-6))
+    setView(next)
+  }
+  const back = () => {
+    setErr('')
+    const prev = trail[trail.length - 1]
+    setTrail((t) => t.slice(0, -1))
+    setView(prev ?? (exam ? 'exam' : 'start'))
+  }
+
+  // What it would be examined on, its exams and loops: open on the loop or exam under way, else the latest exam.
   useEffect(() => {
     let live = true
-    agentExamApi.overview(agent.slug).then((o) => {
+    Promise.all([agentExamApi.overview(agent.slug), examLoopApi.overview(agent.slug).catch(() => null)]).then(([o, l]) => {
       if (!live) return
       setOverview(o)
+      setLoops(l)
+      if (l?.running) {
+        setLoop(l.running)
+        setView('loop')
+        return
+      }
       const first = o.running ?? o.exams[0]
       if (first) {
         setView('exam')
@@ -150,6 +175,11 @@ export function AgentExamPanel({ agent, onClose, onReadDocs }: {
     }).catch((e) => { if (live) setLoadErr(message(e)) })
     return () => { live = false }
   }, [agent.slug, tries])
+
+  const refresh = () => {
+    agentExamApi.overview(agent.slug).then(setOverview).catch(() => undefined)
+    examLoopApi.overview(agent.slug).then(setLoops).catch(() => undefined)
+  }
 
   // Follow an exam under way.
   const runningId = exam?.state === 'running' ? exam.id : ''
@@ -166,13 +196,42 @@ export function AgentExamPanel({ agent, onClose, onReadDocs }: {
     return () => { live = false; clearTimeout(t) }
   }, [agent.slug, runningId, exam])
 
+  // Follow a loop under way.
+  const loopId = loop?.state === 'running' ? loop.id : ''
+  useEffect(() => {
+    if (!loopId) return
+    let live = true
+    const t = setTimeout(() => {
+      examLoopApi.get(agent.slug, loopId).then((next) => {
+        if (!live) return
+        setLoop(next)
+        if (next.state !== 'running') refresh()
+      }).catch(() => undefined)
+    }, POLL_MS)
+    return () => { live = false; clearTimeout(t) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agent.slug, loopId, loop])
+
   const act = async (fn: () => Promise<Exam>) => {
     setBusy(true)
     setErr('')
     try {
       const started = await fn()
       setExam(started)
-      setView('exam')
+      go('exam')
+    } catch (e) {
+      setErr(message(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const actLoop = async (fn: () => Promise<ExamLoop>) => {
+    setBusy(true)
+    setErr('')
+    try {
+      const started = await fn()
+      setLoop(started)
+      go('loop')
     } catch (e) {
       setErr(message(e))
     } finally {
@@ -180,24 +239,46 @@ export function AgentExamPanel({ agent, onClose, onReadDocs }: {
     }
   }
   const start = () => act(() => agentExamApi.start(agent.slug, { size, focus: focus.trim(), docs: picked ?? [] }))
+  const startLoop = () => actLoop(() => examLoopApi.start(agent.slug, { ...settings, focus: focus.trim(), docs: picked ?? [] }))
   const again = (id: string) => act(() => agentExamApi.start(agent.slug, { again: id }))
   const resume = (id: string) => act(() => agentExamApi.resume(agent.slug, id))
-  const stop = async (id: string) => {
+  const stop = async (e: Exam) => {
     setBusy(true)
     try {
-      await agentExamApi.stop(agent.slug, id)
-      setExam(await agentExamApi.get(agent.slug, id))
-    } catch (e) {
-      setErr(message(e))
+      // A loop's exam stops with its loop.
+      if (e.loop && loop?.id === e.loop && loop.state === 'running') {
+        await examLoopApi.stop(agent.slug, e.loop)
+        setLoop(await examLoopApi.get(agent.slug, e.loop))
+      } else {
+        await agentExamApi.stop(agent.slug, e.id)
+      }
+      setExam(await agentExamApi.get(agent.slug, e.id))
+    } catch (x) {
+      setErr(message(x))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const stopLoop = async (id: string) => {
+    setBusy(true)
+    try {
+      await examLoopApi.stop(agent.slug, id)
+      setLoop(await examLoopApi.get(agent.slug, id))
+      refresh()
+    } catch (x) {
+      setErr(message(x))
     } finally {
       setBusy(false)
     }
   }
   const open = (id: string) => {
-    setErr('')
-    setView('exam')
+    go('exam')
     setExam(null)
     agentExamApi.get(agent.slug, id).then(setExam).catch((e) => setErr(message(e)))
+  }
+  const openLoop = (id: string) => {
+    go('loop')
+    examLoopApi.get(agent.slug, id).then(setLoop).catch((e) => setErr(message(e)))
   }
   const forget = async (id: string) => {
     await agentExamApi.stop(agent.slug, id).catch(() => undefined)
@@ -207,15 +288,20 @@ export function AgentExamPanel({ agent, onClose, onReadDocs }: {
     ? { ...e, questions: e.questions.map((q) => (q.id === qid ? { ...q, taught: true } : q)) } : e))
 
   const running = exam?.state === 'running'
+  const looping = loop?.state === 'running' || !!loops?.running
   const subtitle = overview
     ? `${plural(overview.docs, 'document')} · answered by ${overview.model || 'its model'}`
     : 'Does it really know its documents?'
+  const title = view === 'start' ? (mode === 'loop' ? 'A loop of exams' : 'A new exam') : view === 'loop' ? 'Exam loop'
+    : view === 'progress' ? 'Progress' : 'Exams'
+  const canBack = trail.length > 0 || (view !== 'exam' && !!exam)
+  const hasExams = !!overview && (overview.exams.length > 0 || !!overview.running)
 
   return (
     <div className="flex h-full min-h-0 flex-col">
         <div className={`flex shrink-0 items-center gap-3 border-b border-zinc-800 ${onClose ? 'px-4 py-3 wide:px-5' : 'px-4 py-2 wide:px-5'}`}>
-          {view === 'start' && exam ? (
-            <button onClick={() => setView('exam')} aria-label="Back to the exam"
+          {canBack ? (
+            <button onClick={back} aria-label="Back"
               className="-ml-2 rounded-lg p-2 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200">
               <ArrowLeft className="h-5 w-5" />
             </button>
@@ -226,13 +312,25 @@ export function AgentExamPanel({ agent, onClose, onReadDocs }: {
           )}
           <div className="min-w-0">
             {onClose
-              ? <h3 className="truncate text-base font-semibold text-zinc-100">{agent.name}'s onboarding exam</h3>
-              : <h3 className="truncate text-sm font-semibold text-zinc-200">{view === 'start' ? 'A new exam' : 'Exams'}</h3>}
+              ? <h3 className="truncate text-base font-semibold text-zinc-100">{agent.name}'s onboarding exam{view === 'progress' ? ': progress' : ''}</h3>
+              : <h3 className="truncate text-sm font-semibold text-zinc-200">{title}</h3>}
             <p className="truncate text-xs text-zinc-500">{subtitle}</p>
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1">
-            {view === 'exam' && !running && overview && (
-              <button onClick={() => { setErr(''); setView('start') }}
+            {looping && view !== 'loop' && loop && (
+              <button onClick={() => go('loop')}
+                className="flex items-center gap-1.5 rounded-lg border border-violet-500/40 px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-500/10 dark:text-violet-300">
+                <Repeat className="h-3.5 w-3.5" /> Loop: round {loop.round} of {loop.rounds}
+              </button>
+            )}
+            {hasExams && view !== 'progress' && (
+              <button onClick={() => go('progress')} title="Every exam over time, like training curves"
+                className="flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800">
+                <LineChartIcon className="h-3.5 w-3.5" /><span className="hidden sm:inline">Progress</span>
+              </button>
+            )}
+            {view !== 'start' && !running && !looping && overview && (
+              <button onClick={() => go('start')}
                 className="hidden items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800 sm:flex">
                 <Play className="h-3.5 w-3.5" /> New exam
               </button>
@@ -256,20 +354,31 @@ export function AgentExamPanel({ agent, onClose, onReadDocs }: {
             </Centered>
           ) : !overview ? (
             <Centered><Loader2 className="h-6 w-6 animate-spin text-zinc-500" /></Centered>
+          ) : view === 'progress' ? (
+            <ExamProgress slug={agent.slug} onOpenExam={open} />
+          ) : view === 'loop' ? (
+            loop ? (
+              <LoopPanel loop={loop} busy={busy} err={err} onStop={() => void stopLoop(loop.id)}
+                onResume={() => void actLoop(() => examLoopApi.resume(agent.slug, loop.id))}
+                onNew={() => { setMode('loop'); go('start') }} onOpenExam={open} onProgress={() => go('progress')} />
+            ) : err ? <Centered><p className="text-sm text-red-500">{err}</p></Centered>
+              : <Centered><Loader2 className="h-6 w-6 animate-spin text-zinc-500" /></Centered>
           ) : view === 'start' || (!exam && !err) ? (
             view === 'start' ? (
               <StartPanel overview={overview} size={size} setSize={setSize} focus={focus} setFocus={setFocus}
-                picked={picked} setPicked={setPicked} busy={busy} err={err} onStart={start} onOpen={open} onForget={forget} />
+                picked={picked} setPicked={setPicked} busy={busy} err={err} onStart={start} onOpen={open} onForget={forget}
+                mode={mode} setMode={setMode} settings={settings} setSettings={setSettings} loops={loops}
+                onStartLoop={startLoop} onOpenLoop={openLoop} />
             ) : <Centered><Loader2 className="h-6 w-6 animate-spin text-zinc-500" /></Centered>
           ) : !exam ? (
             <Centered><p className="text-sm text-red-500">{err}</p></Centered>
           ) : exam.state === 'running' ? (
-            <RunningPanel exam={exam} busy={busy} onStop={() => void stop(exam.id)} />
+            <RunningPanel exam={exam} busy={busy} onStop={() => void stop(exam)} />
           ) : (
             <ResultsPanel
               key={exam.id} exam={exam} busy={busy} err={err}
               onAgain={() => void again(exam.id)} onResume={() => void resume(exam.id)}
-              onNew={() => { setErr(''); setView('start') }}
+              onNew={() => go('start')}
               onTeach={async (q) => {
                 await agentExamApi.teach(agent.slug, exam.id, q.id)
                 taught(q.id)
@@ -282,13 +391,10 @@ export function AgentExamPanel({ agent, onClose, onReadDocs }: {
   )
 }
 
-function Centered({ children }: { children: ReactNode }) {
-  return <div className="flex h-full min-h-[16rem] flex-col items-center justify-center gap-3 p-6 text-center">{children}</div>
-}
-
 // ── Start ─────────────────────────────────────────────────────────────
 
-function StartPanel({ overview, size, setSize, focus, setFocus, picked, setPicked, busy, err, onStart, onOpen, onForget }: {
+function StartPanel({ overview, size, setSize, focus, setFocus, picked, setPicked, busy, err, onStart, onOpen, onForget,
+  mode, setMode, settings, setSettings, loops, onStartLoop, onOpenLoop }: {
   overview: ExamOverview
   size: ExamSize
   setSize: (s: ExamSize) => void
@@ -301,6 +407,13 @@ function StartPanel({ overview, size, setSize, focus, setFocus, picked, setPicke
   onStart: () => void
   onOpen: (id: string) => void
   onForget: (id: string) => void
+  mode: 'one' | 'loop'
+  setMode: (m: 'one' | 'loop') => void
+  settings: LoopSettings
+  setSettings: (s: LoopSettings) => void
+  loops: LoopOverview | null
+  onStartLoop: () => void
+  onOpenLoop: (id: string) => void
 }) {
   const studio = useAuthStore(selectStudio)
   const nothing = overview.docs === 0 || overview.sections === 0
@@ -310,9 +423,26 @@ function StartPanel({ overview, size, setSize, focus, setFocus, picked, setPicke
   const sections = picked === null ? overview.sections : chosen.reduce((n, m) => n + m.sections, 0)
   const costOf = (s: ExamSize) => (overview.per_question
     ? Math.min(overview.sizes[s], sections) * overview.per_question : overview.cost[s])
+  const loop = mode === 'loop'
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-6 p-4 wide:p-6">
-      <div className="rounded-xl border border-violet-500/20 bg-violet-500/5 p-4">
+      <div className="inline-flex self-start gap-0.5 rounded-xl bg-zinc-800/60 p-1" role="tablist" aria-label="Kind of exam">
+        {([['one', 'One exam', GraduationCap], ['loop', 'A loop of exams', Repeat]] as const).map(([id, label, Icon]) => (
+          <button key={id} role="tab" aria-selected={mode === id} onClick={() => setMode(id)}
+            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${mode === id
+              ? 'bg-zinc-900 text-zinc-100 shadow-sm ring-1 ring-zinc-700' : 'text-zinc-400 hover:text-zinc-200'}`}>
+            <Icon className="h-3.5 w-3.5" />{label}
+          </button>
+        ))}
+      </div>
+      {loop && (
+        <p className="-mt-3 text-sm leading-relaxed text-zinc-400">
+          Exams one after another, like rounds of training: after each, what it got wrong can be taught to it and asked
+          again, to see whether the corrections stick. Progress shows how it does over them — score, loss and the topics
+          getting better or worse.
+        </p>
+      )}
+      <div className={`rounded-xl border border-violet-500/20 bg-violet-500/5 p-4 ${loop ? 'hidden' : ''}`}>
         <p className="text-sm leading-relaxed text-zinc-300">
           Questions are written from its documents and asked the way your users would ask them — some plain questions,
           some situations where a rule decides what to do. Each answer is checked against the part of the document it
@@ -335,6 +465,9 @@ function StartPanel({ overview, size, setSize, focus, setFocus, picked, setPicke
         <>
           {materials.length > 1 && <MaterialsPick materials={materials} picked={picked} setPicked={setPicked} />}
 
+          {loop ? (
+            <LoopForm settings={settings} setSettings={setSettings} sections={sections} overview={overview} loops={loops} />
+          ) : (
           <div>
             <div className="mb-2 flex items-baseline justify-between gap-2">
               <h4 className="text-sm font-semibold text-zinc-200">How many questions</h4>
@@ -360,6 +493,7 @@ function StartPanel({ overview, size, setSize, focus, setFocus, picked, setPicke
               })}
             </div>
           </div>
+          )}
 
           <label className="block">
             <span className="mb-1.5 block text-sm font-semibold text-zinc-200">
@@ -379,12 +513,22 @@ function StartPanel({ overview, size, setSize, focus, setFocus, picked, setPicke
                 {chosen.length === 0 ? 'Pick at least one document.' : 'The picked documents have nothing long enough to ask about.'}
               </span>
             )}
-            <button onClick={onStart} disabled={busy || sections === 0}
+            <button onClick={loop ? onStartLoop : onStart} disabled={busy || sections === 0}
               className="flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-500 disabled:opacity-60">
-              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} Start the exam
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : loop ? <Repeat className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+              {loop ? `Start ${settings.rounds} exams` : 'Start the exam'}
             </button>
           </div>
         </>
+      )}
+
+      {(loops?.loops.length ?? 0) > 0 && (
+        <div>
+          <h4 className="mb-2 text-sm font-semibold text-zinc-200">Earlier loops</h4>
+          <ul className="divide-y divide-zinc-800 overflow-hidden rounded-2xl border border-zinc-800">
+            {loops!.loops.map((l) => <li key={l.id}><LoopRow loop={l} onOpen={() => onOpenLoop(l.id)} /></li>)}
+          </ul>
+        </div>
       )}
 
       {overview.exams.length > 0 && (
@@ -397,7 +541,7 @@ function StartPanel({ overview, size, setSize, focus, setFocus, picked, setPicke
                   <ScoreRing pct={e.summary?.pct ?? null} size={44} />
                   <span className="min-w-0">
                     <span className="block truncate text-sm text-zinc-200">
-                      {sizeLabel(e.size)}{e.again ? ' · asked again' : ''}{e.docs?.length ? ` · ${plural(e.docs.length, 'document')}` : ''}
+                      {examSize(e)}{e.again ? ' · asked again' : ''}{e.loop ? ` · loop round ${e.round}` : ''}{e.docs?.length ? ` · ${plural(e.docs.length, 'document')}` : ''}
                       {e.focus ? ` · ${e.focus}` : ''}
                     </span>
                     <span className="block truncate text-xs text-zinc-500">
@@ -496,14 +640,6 @@ function KindTag({ kind }: { kind: ExamQuestion['kind'] }) {
     <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${kind === 'situation'
       ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300' : 'bg-zinc-800 text-zinc-400'}`}>
       {kind === 'situation' ? 'Situation' : 'Question'}
-    </span>
-  )
-}
-
-function Meta({ icon: Icon, children }: { icon: typeof Clock; children: ReactNode }) {
-  return (
-    <span className="inline-flex max-w-full items-center gap-1 rounded-md bg-zinc-800/70 px-2 py-0.5 text-[11px] text-zinc-400">
-      <Icon className="h-3 w-3 shrink-0 text-zinc-500" /><span className="truncate">{children}</span>
     </span>
   )
 }
@@ -768,7 +904,7 @@ function ResultsPanel({ exam, busy, err, onAgain, onResume, onNew, onTeach, onRe
                 {s.right} of {s.questions} right
               </h4>
               <div className="mt-2.5 flex flex-wrap gap-1.5">
-                <Meta icon={GraduationCap}>{sizeLabel(exam.size)} exam{exam.again ? ', asked again' : ''}</Meta>
+                <Meta icon={GraduationCap}>{examSize(exam)}{exam.count ? '' : ' exam'}{exam.again ? ', asked again' : ''}{exam.loop ? ` · loop round ${exam.round}` : ''}</Meta>
                 {picks.length > 0 && (
                   <span title={picks.join('\n')} className="contents">
                     <Meta icon={FileText}>{picks.length === 1 ? picks[0] : `${picks.length} documents`}</Meta>
@@ -867,39 +1003,6 @@ function ResultsPanel({ exam, busy, err, onAgain, onResume, onNew, onTeach, onRe
           )}
         </section>
       )}
-    </div>
-  )
-}
-
-/** An exam score as a ring, drawn in on arrival and coloured by how good it is. */
-export function ScoreRing({ pct, size = 96 }: { pct: number | null; size?: number }) {
-  const gradient = `fd-ring-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
-  const [drawn, setDrawn] = useState(0)
-  useEffect(() => {
-    const f = requestAnimationFrame(() => setDrawn(pct ?? 0))
-    return () => cancelAnimationFrame(f)
-  }, [pct])
-  const r = 34
-  const c = 2 * Math.PI * r
-  const [from, to] = pct === null ? ['#71717a', '#52525b'] : pct >= 80 ? ['#34d399', '#059669']
-    : pct >= 50 ? ['#fbbf24', '#d97706'] : ['#f87171', '#dc2626']
-  return (
-    <div className="relative shrink-0 self-center" style={{ width: size, height: size }}>
-      <svg viewBox="0 0 80 80" className="h-full w-full -rotate-90" aria-hidden>
-        <defs>
-          <linearGradient id={gradient} x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" stopColor={from} />
-            <stop offset="1" stopColor={to} />
-          </linearGradient>
-        </defs>
-        <circle cx="40" cy="40" r={r} className="fill-none stroke-zinc-800" strokeWidth="6" />
-        <circle cx="40" cy="40" r={r} fill="none" stroke={`url(#${gradient})`} strokeWidth="6" strokeLinecap="round"
-          strokeDasharray={`${(c * drawn) / 100} ${c}`} style={{ transition: 'stroke-dasharray 900ms cubic-bezier(.2,.8,.2,1)' }} />
-      </svg>
-      <span className={`absolute inset-0 flex items-center justify-center font-bold tabular-nums tracking-tight ${scoreTone(pct)}`}
-        style={{ fontSize: Math.round(size * 0.25) }}>
-        {pct === null ? '—' : <>{pct}<span className="font-semibold opacity-70" style={{ fontSize: Math.round(size * 0.13) }}>%</span></>}
-      </span>
     </div>
   )
 }

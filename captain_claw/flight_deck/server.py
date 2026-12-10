@@ -2479,6 +2479,7 @@ from captain_claw.flight_deck.external_tools_routes import router as external_to
 from captain_claw.flight_deck.agent_skills import router as agent_skills_router
 from captain_claw.flight_deck import (
     agent_exam,
+    agent_exam_loop,
     agent_knowledge,
     agent_lessons,
     agent_onboarding,
@@ -2673,6 +2674,7 @@ app.include_router(agent_skills_router)
 app.include_router(agent_preset.router)
 app.include_router(agent_knowledge.router)
 app.include_router(agent_exam.router)
+app.include_router(agent_exam_loop.router)
 app.include_router(agent_onboarding.router)
 app.include_router(lesson_proposals.router)
 app.include_router(agent_package.router)
