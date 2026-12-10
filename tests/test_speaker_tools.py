@@ -1091,6 +1091,25 @@ def test_a_visitors_tools_are_always_sent_in_eco_mode():
         "podsjeti me svaki dan u 10 da popijem kavu")
 
 
+@pytest.mark.parametrize("message", [
+    "Napravi mi osobni plan prelaska na eRačune u Wordu — korak po korak, s rokovima.",
+    "pošalji mi to kao Word", "treba mi verzija Worda", "uredi to u Wordom", "wordov dokument",
+    "make it a Word file",
+])
+def test_word_in_croatian_brings_the_docx_tool(message):
+    from captain_claw.agent_orchestration_mixin import _eco_select_tools_by_intent
+
+    assert "docx" in _eco_select_tools_by_intent(message)
+
+
+def test_eco_trims_only_the_owners_tools():
+    from captain_claw.agent_orchestration_mixin import _eco_trims_tools
+
+    assert _eco_trims_tools(types.SimpleNamespace()) is True
+    assert _eco_trims_tools(types.SimpleNamespace(_speaker_scoped=False)) is True
+    assert _eco_trims_tools(types.SimpleNamespace(_speaker_scoped=True)) is False
+
+
 # ── image_vision: a picture the speaker sent, while the agent can see ──
 
 

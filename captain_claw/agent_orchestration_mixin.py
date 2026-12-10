@@ -326,7 +326,8 @@ _ECO_INTENT_PATTERNS: list[tuple[_re.Pattern[str], frozenset[str]]] = [
      frozenset({"docx_extract", "docx", "summarize_files"})),
     # Word documents to make or change (EN / HR): redlines, tracked changes,
     # contracts, "a Word file".
-    (_re.compile(r"\bword\b|redline|track\w*\s+change|\bcontract|\bugovor\w*|\bdokument\w*"
+    # "Word" as Croatian says it too: u Wordu, Worda, Wordom, wordov dokument.
+    (_re.compile(r"\bword(?:u|a|om|ov\w*)?\b|redline|track\w*\s+change|\bcontract|\bugovor\w*|\bdokument\w*"
                  r"|pra[ćc]enj\w*\s+promjen\w*|\brevizij\w*", _re.I),
      frozenset({"docx", "docx_extract"})),
     # Self-assessment / status (EN / HR): what's connected, is it working.
@@ -457,6 +458,15 @@ _ECO_INTENT_PATTERNS: list[tuple[_re.Pattern[str], frozenset[str]]] = [
     (_re.compile(r"\btermux\b|\bandroid\b|\bphone\b|\btorch\b|\bbattery\b|\bgps\b", _re.I),
      frozenset({"termux"})),
 ]
+
+
+def _eco_trims_tools(agent: Any) -> bool:
+    """Whether Eco mode cuts this turn's tool definitions to its core set and
+    keyword matches. Not on a visitor's or member's turn: their tools are
+    already cut to what they may use (a visitor's ~27), and they write in any
+    language — "napravi mi plan u Wordu" matched nothing, the docx schema was
+    left out, and a public agent told its visitor it had no Word tool."""
+    return getattr(agent, "_speaker_scoped", False) is not True
 
 
 def _eco_select_tools_by_intent(user_input: str) -> frozenset[str]:
@@ -3290,7 +3300,8 @@ class AgentOrchestrationMixin:
             # exist but we save ~1K tokens per call on schema overhead.
             # The tools remain executable — the registry still has them.
             _eco_active = getattr(self, "instructions", None) and self.instructions.use_micro
-            if _eco_active and tool_defs and not _force_script and not _nano_active:
+            if (_eco_active and tool_defs and not _force_script and not _nano_active
+                    and _eco_trims_tools(self)):
                 _intent_tools = _eco_select_tools_by_intent(effective_user_input or "")
                 # Also include tools already used in this turn or recent
                 # session history (the LLM may want to call them again).

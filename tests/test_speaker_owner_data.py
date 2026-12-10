@@ -238,6 +238,58 @@ async def test_member_tool_calls_skip_the_capture_hooks(monkeypatch, tmp_path, s
     assert called == [] and sm.writes == []
 
 
+# ── Eco mode leaves a speaker's tools whole ─────────────────────────
+
+
+class _ToolsSeen(_Provider):
+    """Records the tool names each call was sent."""
+
+    def __init__(self):
+        super().__init__()
+        self.tools_per_call: list[set[str]] = []
+
+    async def complete(self, messages, tools=None, temperature=None, max_tokens=None):
+        self.tools_per_call.append({t["name"] if isinstance(t, dict) else t.name for t in (tools or [])})
+        return await super().complete(messages, tools, temperature, max_tokens)
+
+
+async def test_eco_mode_sends_a_speaker_every_tool_they_may_use(monkeypatch, tmp_path, sm):
+    """A public agent on Eco told its visitor "I have no Word tool here": the
+    visitor asked "u Wordu", Eco's keywords matched nothing and the docx
+    schema was left out. A visitor's or member's tools are already cut to
+    their allowlist and come in any language, so Eco doesn't trim them; the
+    owner's turn still gets only its core set and keyword matches."""
+    office = ("docx", "xlsx", "pptx")
+    ask = "make me the plan as a file I can open and print"
+
+    def build(provider):
+        agent = _agent(monkeypatch, tmp_path, provider)
+        agent.instructions.use_micro = True
+        for name in (*sorted(SPEAKER_TOOL_ALLOWLIST), *office):
+            agent.tools.register(_Rec(name))
+        agent.session_manager = sm
+        return agent
+
+    owner_seen = _ToolsSeen()
+    owner = build(owner_seen)
+    owner.session = await sm.create_session(name="default")
+    await owner.complete(ask)
+    assert not set(office) & owner_seen.tools_per_call[0]
+
+    member_seen = _ToolsSeen()
+    member = _make_member(build(member_seen))
+    member.session = await sm.create_session(name="spk-ana-A", metadata=dict(MEMBER_META))
+    member.tools.register_speaker_session(member.session.id)
+    from captain_claw import speaker
+
+    tok = speaker.bind(PRINCIPAL)  # as the deck binds a member's turn
+    try:
+        await member.complete(ask)
+    finally:
+        speaker.reset(tok)
+    assert set(office) <= member_seen.tools_per_call[0]
+
+
 # ── the member prompt shows only what a member can use ───────────────
 
 OWNER_TOOLS = ("shell", "google_mail", "mcp_fric_list_fund_investments", "my_plugin_tool")
