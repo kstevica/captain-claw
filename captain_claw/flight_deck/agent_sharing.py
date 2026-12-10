@@ -472,6 +472,10 @@ SPEAKER_TOOLS_MAX = 32
 # A public guest on a deck whose pages say "Powered by Captain" (the admin's
 # Branding switch): ``captain`` lets the agent tell them what it runs on. An
 # agent that doesn't know the field says nothing about it, as before.
+# A public guest whose code opens more of the owner's agents that may be asked
+# now (visitor_agents): ``peers`` gives the agent its a2a tool, which asks them
+# as this visitor. Never on a turn one of them asked for (no asking on). An
+# agent that doesn't know the field offers no such tool.
 # A public guest's check-in socket (public_checkins): Flight Deck asks the agent
 # whether it has one short thing worth sending the visitor now. ``checkin``
 # makes the agent run it apart from the visitor's chat, keeping nothing; an
@@ -482,7 +486,7 @@ SPEAKER_TOOLS_MAX = 32
 def speaker_payload(*, speaker_id: str, name: str, owner: str, owner_name: str, ref: str,
                     lane: str, conn: str, now: int | None = None, kind: str = "",
                     via: str = "", via_name: str = "", tools: list[str] | None = None,
-                    captain: bool = False, checkin: bool = False) -> dict:
+                    captain: bool = False, checkin: bool = False, peers: bool = False) -> dict:
     iat = int(time.time()) if now is None else int(now)
     payload = {
         "v": 1, "sub": speaker_id, "name": name, "owner": owner, "owner_name": owner_name,
@@ -501,6 +505,8 @@ def speaker_payload(*, speaker_id: str, name: str, owner: str, owner_name: str, 
             payload["captain"] = True
         if checkin and via != SPEAKER_VIA_AGENT:
             payload["checkin"] = True
+        if peers:
+            payload["peers"] = True
     return payload
 
 

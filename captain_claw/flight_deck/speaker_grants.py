@@ -87,6 +87,8 @@ GRANT_AWARE_PATHS = frozenset({
     # (browser_hands.GRANT_AWARE; a member gets nothing there).
     "/fd/browser-hands/agent/act", "/fd/browser-hands/agent/status",
     "/fd/browser-hands/agent/turn-over",
+    # ... and their other agents, asked as them (visitor_agents.GRANT_AWARE).
+    "/fd/visitor-agents/agent",
     # Anonymization and the privacy gate: the member's own vaults and gate
     # setting (anonymize_routes.GRANT_AWARE).
     "/fd/anonymize/agent/run", "/fd/anonymize/agent/restore",
@@ -111,6 +113,7 @@ GUEST_GRANT_PATHS = frozenset({
     "/fd/mcp/agent/calls",
     "/fd/browser-hands/agent/act", "/fd/browser-hands/agent/status",
     "/fd/browser-hands/agent/turn-over",
+    "/fd/visitor-agents/agent",
 })
 GUEST_REFUSED_DETAIL = "Not available to a public agent's visitors"
 
@@ -147,6 +150,9 @@ class Grant:
     expires_at: float   # issued_at + GRANT_TTL_S, may be cut by conn_dropped
     closed: bool = False
     public: bool = False  # the speaker is a public agent's guest (GUEST_GRANT_PATHS)
+    # The turn is one that another of the visitor's agents asked for
+    # (visitor_agents): it may not ask on.
+    peer: bool = False
 
 
 _GRANTS: dict[str, Grant] = {}
@@ -180,7 +186,7 @@ def valid_token_format(token: object) -> bool:
 
 
 def mint(*, agent_ref: str, owner: str, speaker: str, lane: str, turn: str, conn_id: str,
-         now: float | None = None, public: bool = False) -> str:
+         now: float | None = None, public: bool = False, peer: bool = False) -> str:
     """A fresh grant token for one member turn, or "" when a cap is reached (or
     an identifier is missing). Never evicts: an evicted grant could belong to a
     running turn."""
@@ -212,7 +218,8 @@ def mint(*, agent_ref: str, owner: str, speaker: str, lane: str, turn: str, conn
         key = grant_key(token)
     _GRANTS[key] = Grant(key=key, agent_ref=agent_ref, owner=owner, speaker=speaker,
                          lane=lane, turn=turn, conn_id=conn_id, issued_at=t,
-                         expires_at=t + GRANT_TTL_S, public=bool(public))
+                         expires_at=t + GRANT_TTL_S, public=bool(public),
+                         peer=bool(public and peer))
     return token
 
 
@@ -333,6 +340,7 @@ class ActingMember:
     slug: str
     name: str
     public: bool = False
+    peer: bool = False   # a turn another of the visitor's agents asked for
 
 
 def _header_names(request) -> list[str]:
@@ -454,7 +462,8 @@ async def acting_member(request: Request, *, google: bool = False) -> ActingMemb
     log.info("Shared-agent member request", route=_route(request), agent=rec.slug,
              owner=g.owner, member=g.speaker)
     return ActingMember(user_id=g.speaker, owner=g.owner, agent_ref=ref, lane=g.lane,
-                        turn=g.turn, slug=rec.slug, name=rec.name, public=g.public)
+                        turn=g.turn, slug=rec.slug, name=rec.name, public=g.public,
+                        peer=g.peer)
 
 
 # ── Middleware ────────────────────────────────────────────────────────────

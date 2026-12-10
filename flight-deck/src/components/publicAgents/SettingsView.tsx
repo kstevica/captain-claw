@@ -50,6 +50,8 @@ interface Draft {
   line: string
   slug: string
   agentsOn: boolean
+  /** This agent and the visitor's other agents of yours ask each other for them. */
+  peersOn: boolean
   agentHour: string
   agentMsgs: string
   agentToks: string
@@ -73,7 +75,7 @@ function draftOf(st: PublicState): Draft {
     anyone: a.on, msgs: box(a.messages_per_day), toks: box(a.tokens_per_day), perDay: box(a.per_day),
     days: box(a.expires_days), listed: pub.listed, msgCap: box(pub.daily_message_cap),
     tokCap: box(pub.daily_token_cap), line: box(pub.line_limit), slug: pub.slug,
-    agentsOn: pub.agents.on, agentHour: box(pub.agents.per_hour),
+    agentsOn: pub.agents.on, peersOn: pub.agents.peers !== false, agentHour: box(pub.agents.per_hour),
     agentMsgs: box(pub.agents.messages_per_day), agentToks: box(pub.agents.tokens_per_day),
     conn: pub.connections || {},
     embedOn: !!pub.settings.embed?.on,
@@ -111,6 +113,7 @@ function changeOf(st: PublicState, d: Draft): PublicChange {
   const ag = pub.agents
   const agents: Partial<AgentAccess> = {}
   if (d.agentsOn !== ag.on) agents.on = d.agentsOn
+  if (d.peersOn !== (ag.peers !== false)) agents.peers = d.peersOn
   if (num(d.agentHour) !== ag.per_hour) agents.per_hour = num(d.agentHour)
   if (num(d.agentMsgs) !== ag.messages_per_day) agents.messages_per_day = num(d.agentMsgs)
   if (num(d.agentToks) !== ag.tokens_per_day) agents.tokens_per_day = num(d.agentToks)
@@ -475,8 +478,16 @@ export function SettingsView({ st, busy, apply }: {
       </Card>
 
       <Card icon={Bot} title="Other AI agents"
-        hint="Let a visitor’s own AI assistant (Claude, ChatGPT, Cursor…), another company’s agent or your software chat with this agent over MCP or A2A, with a visitor’s code. Its messages count against that code’s limits and show as the agent’s.">
+        hint="Who besides a visitor may message this agent for them: your other public agents that the visitor also uses, and — when you let them connect — a visitor’s own AI assistant (Claude, ChatGPT, Cursor…), another company’s agent or your software, over MCP or A2A with a visitor’s code. Their messages count against that code’s limits and show as the agent’s.">
         <div className="-my-3 divide-y divide-zinc-800">
+          <Row label="Your other agents can ask it"
+            hint={d.peersOn
+              ? 'When a visitor’s code opens more of your public agents, they ask each other for that visitor, in the visitor’s own chat, which they see. Each ask counts toward the visitor’s allowance.'
+              : 'Off: this agent doesn’t ask the visitor’s other agents, and they don’t ask it.'}>
+            <div className="flex sm:justify-end sm:pt-2">
+              <Switch on={d.peersOn} label="Your other agents can ask it" onChange={(peersOn) => set({ peersOn })} />
+            </div>
+          </Row>
           <Row label="AI agents can connect"
             hint={d.agentsOn ? undefined : 'Off: the MCP address answers that this page doesn’t take agents.'}>
             <div className="flex sm:justify-end sm:pt-2">

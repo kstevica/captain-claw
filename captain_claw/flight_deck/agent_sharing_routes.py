@@ -342,6 +342,9 @@ class _MemberConn:
         # behind it): the name it gave, signed into the speaker assertion so
         # the agent records its messages as the agent's. "" for a person.
         self.via_agent = ""
+        # A turn another of the visitor's agents asked for (visitor_agents):
+        # its grants are marked so, and it gets no a2a tool — no asking on.
+        self.via_peer = False
         # A visitor's check-in (public_checkins: Flight Deck asking, on the
         # agent's behalf, whether it has one short thing for them), signed into
         # the speaker assertion: the agent runs it apart from their chat. Its
@@ -558,6 +561,8 @@ async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRec
     import websockets
     from websockets.exceptions import ConnectionClosed
 
+    from captain_claw.flight_deck import visitor_agents
+
     sub = str(user["id"])
     display = (conn.speaker_name or str(user.get("display_name") or "").strip()
                or _email_local(user.get("email", "")))
@@ -565,6 +570,12 @@ async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRec
     # name would push the X-FD-Speaker header past the agent's header limit.
     display = " ".join(display.split())[:_SPEAKER_NAME_MAX]
     owner_name = await tenant_profile.owner_name(db, rec.owner)
+    # The visitor's other agents this one may ask (visitor_agents): a process
+    # agent's (the ask needs the turn's grant), never on a turn one of them
+    # asked for, nor a check-in.
+    peers = (await visitor_agents.peers_of_guest(db, user, ref)
+             if conn.public and not conn.via_peer and not conn.checkin and rec.runtime == "process"
+             else [])
     header = sharing.sign_speaker_assertion(rec.web_auth, sharing.speaker_payload(
         speaker_id=sub, name=display, owner=rec.owner, owner_name=owner_name,
         ref=ref, lane=lane, conn=conn_id,
@@ -573,7 +584,8 @@ async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRec
         via_name=conn.via_agent if conn.public else "",
         tools=await _visitor_tools(db, rec) if conn.public else None,
         captain=conn.public and await _powered_by(db),
-        checkin=conn.public and conn.checkin))
+        checkin=conn.public and conn.checkin,
+        peers=bool(peers)))
     expected_ack = sharing.speaker_ack_for(header)
     url = f"ws://localhost:{int(rec.port)}/ws?token={quote(rec.web_auth, safe='')}"
 
@@ -635,6 +647,9 @@ async def _serve_member(conn: _MemberConn, db, user: dict, rec: sharing.AgentRec
     conn.notes_live = welcome.get("speaker_notes") is True
     if conn.notes and not conn.notes_live:
         full = f"{full}\n\n{conn.notes}" if full else conn.notes
+    if peers:
+        block = visitor_agents.peers_block(peers)
+        full = f"{full}\n\n{block}" if full else block
     try:
         await upstream.send(json.dumps(
             {"type": "fd_speaker_context", "profile_full": full, "profile_compact": compact,
@@ -853,7 +868,7 @@ def _mint_grant(conn: _MemberConn, frame: dict, rec: sharing.AgentRecord,
         return ""
     token = speaker_grants.mint(agent_ref=ref, owner=rec.owner, speaker=sub,
                                 lane=conn.lane, turn=frame["_fd_turn"], conn_id=conn.conn_id,
-                                public=conn.public)
+                                public=conn.public, peer=conn.via_peer)
     if token:
         frame[speaker_grants.CHAT_GRANT_FIELD] = token
     return token or ""
