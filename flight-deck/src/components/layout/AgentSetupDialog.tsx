@@ -1,16 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  ArrowLeft, BookA, BookOpen, Check, CheckCircle2, FolderOpen, Hand, LayoutTemplate, Library, Lightbulb,
-  ListChecks, Loader2, Plus, ScrollText, Search, Sparkles, Table2, Target, Trash2, Upload, Wand2, X,
+  ArrowLeft, BookA, BookOpen, Check, CheckCircle2, Hand, LayoutTemplate, Lightbulb,
+  ListChecks, Loader2, Plus, ScrollText, Search, Sparkles, Table2, Target, Upload, Wand2, X,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import {
   READ_BUDGETS, applyAgentPreset, cancelRead, getCurrentSetup, getLatestRead, getRead, getReader, stageDocument,
   stageKnowledge, startRead,
-  type AppliedPreset, type ApplyMode, type CurrentSetup, type DocUsage, type ReadBudget, type ReadJob, type ReadState,
-  type Reader, type SetupCounts, type StagedDoc,
+  type AppliedPreset, type ApplyMode, type CurrentSetup, type ReadBudget, type ReadJob,
+  type Reader, type SetupCounts,
 } from '../../services/agentPreset'
 import { fileLibraryApi, type LibraryItem } from '../../services/fileLibraryApi'
 import type { QuotaStatus } from '../../services/profile'
@@ -19,9 +19,11 @@ import { useChatStore } from '../../stores/chatStore'
 import { useProcessStore } from '../../stores/processStore'
 import { quotaLimited, useQuotaStore } from '../../stores/quotaStore'
 import { PresetReview } from './AgentSetupReview'
+import { DocList } from './SetupDocList'
+import { ReadingView } from './SetupReading'
 import {
-  SETUP_ACCEPT, SETUP_EXTS, USAGE_LOOKS, USAGE_ORDER, extOf, fileLook, fmtBytes, keptCount, reviewedPreset, startReview,
-  stripOwnerBlock, type Review,
+  SETUP_ACCEPT, SETUP_EXTS, extOf, fileLook, fmtBytes, kTokens, keptCount, plural, readLine, reviewedPreset,
+  startReview, stripOwnerBlock, type Doc, type Review,
 } from './agentSetup'
 
 // ── "Your way of working" — set up right after the agent is created ───
@@ -59,31 +61,11 @@ const MAX_FILES = 500
 const STUDIO_MAX_FILES = 100
 const BUDGET_ORDER: ReadBudget[] = ['quick', 'standard', 'deep']
 const BUDGET_LABELS: Record<ReadBudget, string> = { quick: 'Quick', standard: 'Standard', deep: 'Deep' }
-// The backend's agent_preset._MAP_MIN_CHARS: this long, with a few headings, a document gets a section map.
-const MAP_MIN_CHARS = 20_000
-const mapped = (st: StagedDoc) => (st.sections ?? 0) >= 3 && st.chars >= MAP_MIN_CHARS
 // The backend's: a step's prompt and answer around its material — what the estimate counts.
 const STEP_OVERHEAD = 3000 + 4000
 const POLL_MS = 1500
-
-interface Doc {
-  key: string
-  name: string
-  size: number
-  description: string
-  usage: DocUsage
-  /** Read it for rules, skills and facts — or keep it as knowledge only. */
-  read: boolean
-  status: 'staging' | 'ready' | 'error'
-  staged?: StagedDoc
-  error?: string
-  /** An upload… */
-  file?: File
-  /** …or a File library file… */
-  pick?: LibraryItem
-  /** …or one the agent already keeps, not read (or partly): only the rest is read. */
-  known?: boolean
-}
+/** Documents read on the server at once while they are added. */
+const STAGE_AT_ONCE = 4
 
 type Step = 'material' | 'reading' | 'review' | 'done'
 
@@ -104,8 +86,6 @@ function estimateRead(docs: Doc[], instructions: string, stepTokens: number, bud
   return { steps, tokens: material + steps * STEP_OVERHEAD + merging }
 }
 
-const kTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : `${Math.max(1, Math.round(n / 1000))}k`)
-const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** Starting points for the instructions: the bracketed part is selected for typing over. */
@@ -230,16 +210,39 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
   const editInstructions = (v: string) => { setInstructions(v); setReview(null) }
   const pickBudget = (b: ReadBudget) => { setBudgetPick(b); setReview(null) }
   const editFocus = (v: string) => { setFocus(v); setReview(null) }
-  const patchDoc = (key: string, patch: Partial<Doc>) => updateDocs((prev) => prev.map((d) => (d.key === key ? { ...d, ...patch } : d)))
+  const patchDocs = useCallback((keys: string[], patch: Partial<Doc>) => {
+    const ks = new Set(keys)
+    setDocs((prev) => prev.map((d) => (ks.has(d.key) ? { ...d, ...patch } : d)))
+    setReview(null)
+  }, [])
+  const patchDoc = (key: string, patch: Partial<Doc>) => patchDocs([key], patch)
+  const removeDocs = useCallback((keys: string[]) => {
+    keys.forEach((k) => gone.current.add(k))
+    const ks = new Set(keys)
+    setDocs((prev) => prev.filter((d) => !ks.has(d.key)))
+    setReview(null)
+  }, [])
 
-  /** Read a document in full on the server: its pages and what reading it costs. */
-  const stage = (doc: Doc) => {
-    stageDocument(doc.file ? { file: doc.file } : { libraryId: doc.pick!.id }, asUser)
-      .then(({ docs: got, warnings }) => patchDoc(doc.key, got[0]
-        ? { status: 'ready', staged: got[0] }
-        : { status: 'error', error: warnings.join(' ') || 'It could not be read.' }))
-      .catch((e) => patchDoc(doc.key, { status: 'error', error: message(e) }))
+  // Each document is read in full on the server — its pages, what reading it
+  // costs — a few at a time: a folder of hundreds doesn't send hundreds at once.
+  const queue = useRef<Doc[]>([])
+  const active = useRef(0)
+  /** Removed while they waited their turn: not sent. */
+  const gone = useRef(new Set<string>())
+  const pump = () => {
+    while (active.current < STAGE_AT_ONCE && queue.current.length) {
+      const doc = queue.current.shift()!
+      if (gone.current.has(doc.key)) continue
+      active.current += 1
+      stageDocument(doc.file ? { file: doc.file } : { libraryId: doc.pick!.id }, asUser)
+        .then(({ docs: got, warnings }) => patchDoc(doc.key, got[0]
+          ? { status: 'ready', staged: got[0] }
+          : { status: 'error', error: warnings.join(' ') || 'It could not be read.' }))
+        .catch((e) => patchDoc(doc.key, { status: 'error', error: message(e) }))
+        .finally(() => { active.current -= 1; pump() })
+    }
   }
+  const stage = (added: Doc[]) => { queue.current.push(...added); pump() }
 
   const addFiles = (list: FileList | File[] | null) => {
     if (!list) return
@@ -259,7 +262,7 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
         key: nextKey(), name: file.name, size: file.size, description: '', usage: 'auto', read: true, status: 'staging', file,
       }))
       updateDocs((prev) => [...prev, ...added])
-      added.forEach(stage)
+      stage(added)
     }
   }
 
@@ -274,7 +277,7 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
         description: pick.status === 'done' && pick.title ? pick.title : '',
       }))
       updateDocs((prev) => [...prev, ...added])
-      added.forEach(stage)
+      stage(added)
     }
     setPicking(false)
   }
@@ -509,57 +512,11 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto wide:flex-row wide:overflow-hidden">
               {/* Documents */}
               <section className="order-2 shrink-0 px-4 py-4 wide:order-1 wide:min-h-0 wide:flex-1 wide:shrink wide:overflow-y-auto wide:px-6">
-                <div className="mb-3 flex flex-col gap-2 wide:flex-row wide:items-center">
-                  <div className="min-w-0 flex-1">
-                    <h4 className="text-sm font-semibold text-zinc-100">
-                      Documents {docs.length > 0 && <span className="font-normal text-zinc-500">· {docs.length} of {maxFiles}</span>}
-                    </h4>
-                    <p className="text-xs text-zinc-500">Policies, FAQs, procedures, price lists, templates — whatever {name} should go by.</p>
-                  </div>
-                  <div className="flex gap-1.5">
-                    <button onClick={() => fileRef.current?.click()} disabled={docs.length >= maxFiles}
-                      className="flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50">
-                      <Upload className="h-3.5 w-3.5" /> Upload
-                    </button>
-                    {!asUser && (
-                      <button onClick={() => setPicking(true)} disabled={docs.length >= maxFiles}
-                        className="flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50">
-                        <Library className="h-3.5 w-3.5" /> From your library
-                      </button>
-                    )}
-                  </div>
-                </div>
+                <DocList docs={docs} maxFiles={maxFiles} agentName={name} stepTokens={stepTokens} budgeted={budgeted}
+                  notice={notice} onUpload={() => fileRef.current?.click()} onLibrary={asUser ? undefined : () => setPicking(true)}
+                  onPatch={patchDocs} onRemove={removeDocs} />
                 <input ref={fileRef} type="file" multiple accept={SETUP_ACCEPT} className="hidden"
                   onChange={(e) => { addFiles(e.target.files); e.target.value = '' }} />
-
-                {docs.length === 0 ? (
-                  <button onClick={() => fileRef.current?.click()}
-                    className="flex w-full flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-zinc-700 bg-zinc-950/40 px-6 py-10 text-center transition-colors hover:border-violet-500/50 hover:bg-zinc-900">
-                    <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-violet-500/10 text-violet-600 dark:text-violet-300">
-                      <FolderOpen className="h-6 w-6" />
-                    </span>
-                    <span className="text-sm font-medium text-zinc-200">Drop your documents here, or choose them</span>
-                    <span className="text-xs text-zinc-500">PDF, Word, Excel, PowerPoint, text, Markdown, CSV, HTML · up to 25 MB each · up to {maxFiles}</span>
-                    <span className="mt-1 text-[11px] text-zinc-600">Then say what each one is and how {name} should use it.</span>
-                  </button>
-                ) : (
-                  <>
-                    <ul className="space-y-2.5">
-                      {docs.map((d) => (
-                        <DocCard key={d.key} doc={d} agentName={name} stepTokens={stepTokens} budgeted={budgeted}
-                          onChange={(patch) => patchDoc(d.key, patch)}
-                          onRemove={() => updateDocs((prev) => prev.filter((x) => x.key !== d.key))} />
-                      ))}
-                    </ul>
-                    {docs.length < maxFiles && (
-                      <button onClick={() => fileRef.current?.click()}
-                        className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-700 px-3 py-2.5 text-xs text-zinc-500 transition-colors hover:border-violet-500/50 hover:text-zinc-300">
-                        <Plus className="h-3.5 w-3.5" /> Drop more files here, or click to add
-                      </button>
-                    )}
-                  </>
-                )}
-                {notice && <p className="mt-2 text-[11px] text-amber-600 dark:text-amber-400">{notice}</p>}
               </section>
 
               {/* On a phone, after the documents: they come first there. */}
@@ -686,161 +643,7 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
   )
 }
 
-function clock(ms: number): string {
-  const s = Math.max(0, Math.floor(ms / 1000))
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-}
-
 // ── Pieces ───────────────────────────────────────────────────────────
-
-function DocCard({ doc, agentName, stepTokens, budgeted, onChange, onRemove }: {
-  doc: Doc
-  agentName: string
-  /** How much one reading step takes (0 until known). */
-  stepTokens: number
-  /** The documents to read are more than the budget: their best sections are read. */
-  budgeted: boolean
-  onChange: (patch: Partial<Doc>) => void
-  onRemove: () => void
-}) {
-  const look = fileLook(doc.name)
-  const Icon = look.icon
-  const st = doc.staged
-  const steps = st && stepTokens ? Math.max(1, Math.ceil(st.tokens / stepTokens)) : 0
-  return (
-    <li className={`rounded-xl border bg-zinc-900/60 p-3 ${doc.status === 'error' ? 'border-red-500/40' : 'border-zinc-800'}`}>
-      <div className="flex items-start gap-3">
-        <span className={`flex h-10 w-10 shrink-0 flex-col items-center justify-center rounded-lg ${look.tone}`}>
-          <Icon className="h-4 w-4" />
-          <span className="mt-0.5 text-[8px] font-semibold uppercase tracking-wide">{look.tag}</span>
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium text-zinc-100" title={doc.name}>{doc.name}</p>
-          <p className="flex min-w-0 items-center gap-1 text-[11px] text-zinc-500">
-            {doc.known
-              ? <><BookOpen className="h-3 w-3 shrink-0" /><span className="truncate">In {agentName}'s knowledge</span></>
-              : doc.pick
-                ? <><Library className="h-3 w-3 shrink-0" /><span className="truncate">From your library · {doc.pick.agent_name}</span></>
-                : <><Upload className="h-3 w-3 shrink-0" /><span>Uploaded</span></>}
-            <span className="shrink-0">· {fmtBytes(doc.size)}</span>
-          </p>
-          {doc.status === 'staging' && (
-            <p className="mt-0.5 flex items-center gap-1 text-[11px] text-zinc-500">
-              <Loader2 className="h-3 w-3 animate-spin" /> Reading its pages…
-            </p>
-          )}
-          {doc.status === 'error' && <p className="mt-0.5 text-[11px] text-red-600 dark:text-red-400">{doc.error}</p>}
-          {st && doc.known && (
-            <p className="mt-0.5 text-[11px] text-zinc-400">
-              {readLine(st.read)}{' · '}~{kTokens(st.tokens)} tokens left to read
-            </p>
-          )}
-          {st && !doc.known && (
-            <p className="mt-0.5 text-[11px] text-zinc-400">
-              {st.pages_exact ? plural(st.pages, 'page') : `about ${plural(st.pages, 'page')}`}
-              {' · '}{kTokens(st.tokens)} tokens to read in full
-              {st.truncated && <span className="text-amber-600 dark:text-amber-400"> · only its first {kTokens(st.chars)} characters are kept</span>}
-            </p>
-          )}
-          {st && (
-            <p className="mt-0.5 flex items-center gap-1 text-[11px] text-sky-700 dark:text-sky-400">
-              <Search className="h-3 w-3 shrink-0" />
-              {doc.known
-                ? `Searchable already, with ${mapped(st) ? 'its section map' : 'all of it'}`
-                : mapped(st)
-                  ? `All of it searchable, with a map of its ${st.sections!.toLocaleString()} sections`
-                  : 'All of it searchable'}
-              <span className="text-zinc-500">· no tokens</span>
-            </p>
-          )}
-          {!!st?.tables && (
-            <p className="mt-0.5 flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-400">
-              <Table2 className="h-3 w-3 shrink-0" />
-              {st.tables === 1
-                ? `Also a table ${agentName} can query`
-                : `Also ${st.tables} tables ${agentName} can query, one per sheet`}
-              <span className="text-zinc-500">· exact values, no tokens</span>
-            </p>
-          )}
-        </div>
-        <button onClick={onRemove} aria-label={`Remove ${doc.name}`} title="Remove"
-          className="rounded-lg p-1.5 text-zinc-600 hover:bg-zinc-800 hover:text-red-600 dark:hover:text-red-400">
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
-      </div>
-      {doc.status !== 'error' && (
-        <div className="mt-3 space-y-2.5 wide:pl-[3.25rem]">
-          <label className="block">
-            <span className="mb-1 block text-[11px] font-medium text-zinc-500">What is it?</span>
-            <input
-              value={doc.description}
-              maxLength={500}
-              onChange={(e) => onChange({ description: e.target.value })}
-              placeholder="e.g. Our refund policy for EU customers, updated March 2026"
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-base text-zinc-200 placeholder-zinc-600 focus:border-violet-500/60 focus:outline-none wide:text-sm"
-            />
-          </label>
-          <div>
-            <span className="mb-1 block text-[11px] font-medium text-zinc-500">How should {agentName} use it?</span>
-            <div role="radiogroup" aria-label={`How ${agentName} should use ${doc.name}`} className="flex flex-wrap gap-1.5">
-              {USAGE_ORDER.map((u) => {
-                const { icon: UIcon, label } = USAGE_LOOKS[u]
-                const on = doc.usage === u
-                return (
-                  // Reference material is looked up, not read for rules: knowledge only by default.
-                  <button key={u} role="radio" aria-checked={on} onClick={() => onChange({ usage: u, read: u !== 'reference' })}
-                    className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors ${
-                      on
-                        ? 'border-violet-500/50 bg-violet-500/15 text-violet-700 dark:text-violet-200'
-                        : 'border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
-                    }`}>
-                    <UIcon className="h-3 w-3" /> {label}
-                  </button>
-                )
-              })}
-            </div>
-            <p className="mt-1 text-[11px] text-zinc-500">{USAGE_LOOKS[doc.usage].blurb}</p>
-          </div>
-          <button
-            role="switch"
-            aria-checked={doc.read}
-            onClick={() => onChange({ read: !doc.read })}
-            className="flex w-full items-start gap-2.5 rounded-lg border border-zinc-800 px-2.5 py-2 text-left hover:border-zinc-700"
-          >
-            <span className={`mt-0.5 flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors ${doc.read ? 'bg-violet-600' : 'bg-zinc-700'}`}>
-              <span className={`h-3 w-3 rounded-full bg-white transition-transform ${doc.read ? 'translate-x-3' : ''}`} />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="flex flex-wrap items-baseline gap-x-2 text-xs text-zinc-200">
-                {doc.read ? (doc.known ? 'Read the rest for rules, skills and facts' : 'Read it for rules, skills and facts') : 'Knowledge only'}
-                <span className="text-[11px] text-zinc-500">
-                  {!doc.read ? 'no tokens'
-                    : budgeted ? 'its key sections, within your budget'
-                      : st ? `~${kTokens(st.tokens)} tokens${steps > 1 ? ` · ${steps} steps` : ''}` : ''}
-                </span>
-              </span>
-              <span className="block text-[11px] leading-snug text-zinc-500">
-                {doc.read && doc.known
-                  ? 'Only what wasn’t read before is read; the rest of its setup stays as it is.'
-                  : doc.read
-                  ? `${agentName} also keeps the whole document to look things up in.`
-                  : `Nothing is read now: ${agentName} keeps the whole document and finds any part of it by search${st && mapped(st) ? ' and its section map' : ''}.`}
-              </span>
-            </span>
-          </button>
-        </div>
-      )}
-    </li>
-  )
-}
-
-/** How much of a document the agent keeps is read, in a few words. */
-function readLine(read?: ReadState): string {
-  if (!read || read.state === 'unknown') return 'Kept before reads were tracked'
-  if (read.state === 'none') return 'Only kept — not read'
-  if (read.state === 'full') return 'All of it read'
-  return `${read.sections.toLocaleString()} of ${plural(read.of, 'section')} read`
-}
 
 /** "6 rules, 1 skill, 3 documents" — the groups a setup gave, those it has. */
 function setupSummary(c: Pick<SetupCounts, 'rules' | 'escalation' | 'templates' | 'glossary' | 'intents' | 'facts' | 'knowledge' | 'tables'>): string {
@@ -1106,87 +909,6 @@ function UsageNote({ estimate, reader, name, quota, knowledgeOnly, searchable }:
         </p>
       )}
       {reader?.note && reader.model && <p className="mt-1 text-[11px] text-zinc-500">{reader.note}</p>}
-    </div>
-  )
-}
-
-/** The read under way: which part, how far, what it has spent. */
-function ReadingView({ job, docs, name, now, elapsed, onStop }: {
-  job: ReadJob | null
-  /** The documents, read or kept as knowledge only. */
-  docs: { key: string; name: string; read: boolean }[]
-  /** The agent being set up. */
-  name: string
-  now: number
-  elapsed: number
-  onStop: () => void
-}) {
-  const wait = job?.waiting
-  const left = wait && 'until' in wait ? Math.max(0, Math.ceil(wait.until - now / 1000)) : 0
-  const waitLine = !wait || (wait.why === 'pacing' && left < 3) ? ''
-    : wait.why === 'waking' ? `Waking ${wait.name}…`
-      : wait.why === 'pacing' ? `Taking it slowly so the provider's limits aren't hit — next part in ${left} s`
-        : `${wait.model} is busy (a rate limit, or overloaded) — trying again in ${left} s`
-  const by = job?.model ? `By ${job.model}${job.via === 'agent' ? `, ${name}'s own model` : ''}` : ''
-  const merging = job?.phase === 'merging'
-  const steps = job?.steps || 0
-  const pct = steps ? Math.round(((merging ? steps : Math.max(0, (job?.step || 1) - 1)) / steps) * 100) : 0
-  const reading = docs.filter((d) => d.read)
-  const kept = docs.filter((d) => !d.read)
-  return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-10 text-center">
-      <div className="relative mb-5 flex h-16 w-16 items-center justify-center">
-        <span className="absolute inset-0 animate-ping rounded-2xl bg-violet-500/15" />
-        <span className="relative flex h-16 w-16 items-center justify-center rounded-2xl bg-violet-500/15 text-violet-600 dark:text-violet-300">
-          <Sparkles className="h-7 w-7" />
-        </span>
-      </div>
-      <h4 className="text-base font-semibold text-zinc-100">{merging ? 'Putting the parts together' : 'Reading your material'}</h4>
-      <p className="mt-1 max-w-md text-sm leading-relaxed text-zinc-500">
-        {!job ? 'Starting…'
-          : merging ? 'Merging what each part found into one setup — duplicates out, conflicts flagged.'
-            : steps > 1 ? <>Part <span className="text-zinc-300">{job.step}</span> of {steps}: {job.current}</>
-              : 'Pulling out rules, procedures, facts and terms.'}
-      </p>
-      <div className="mt-4 h-1.5 w-full max-w-sm overflow-hidden rounded-full bg-zinc-800" role="progressbar"
-        aria-valuemin={0} aria-valuemax={100} aria-valuenow={steps > 1 && !merging ? pct : undefined}>
-        {steps > 1 && !merging
-          ? <span className="block h-full rounded-full bg-violet-500 transition-all" style={{ width: `${Math.max(4, pct)}%` }} />
-          : <span className="block h-full w-1/3 animate-pulse rounded-full bg-violet-500/70" />}
-      </div>
-      <p className="mt-2 font-mono text-xs tabular-nums text-zinc-500">
-        {clock(elapsed)}{job && job.tokens > 0 ? ` · ${kTokens(job.tokens)} tokens so far` : ''}
-      </p>
-      {by && <p className="mt-1 text-[11px] text-zinc-500">{by}</p>}
-      {waitLine && (
-        <p className={`mt-2 max-w-sm text-[11px] ${wait?.why === 'busy' ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-500'}`}
-          role="status">{waitLine}</p>
-      )}
-      {job && (
-        <p className="mt-3 max-w-sm text-[11px] text-zinc-500">
-          You can close this: it keeps reading, and the bell tells you when it’s ready to review.
-        </p>
-      )}
-      {(reading.length > 0 || kept.length > 0) && (
-        <ul className="mt-5 w-full max-w-sm space-y-1.5 text-left">
-          {[...reading, ...kept].map((d) => {
-            const look = fileLook(d.name)
-            const Icon = look.icon
-            return (
-              <li key={d.key} className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/60 px-2.5 py-1.5">
-                <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded ${look.tone}`}><Icon className="h-3 w-3" /></span>
-                <span className="min-w-0 flex-1 truncate text-xs text-zinc-300">{d.name}</span>
-                {d.read
-                  ? <Loader2 className="h-3 w-3 shrink-0 animate-spin text-zinc-500" />
-                  : <span className="shrink-0 text-[10px] text-zinc-500">knowledge only</span>}
-              </li>
-            )
-          })}
-        </ul>
-      )}
-      <button onClick={onStop} className="mt-6 rounded-xl border border-zinc-700 px-4 py-2 text-sm text-zinc-300 hover:bg-zinc-800">
-        Stop reading
-      </button>
     </div>
   )
 }

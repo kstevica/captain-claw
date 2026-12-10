@@ -3,7 +3,10 @@ import {
   Sparkles,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import type { AgentPreset, DocUsage, PreparedPreset, ReviewedPreset } from '../../services/agentPreset'
+import type {
+  AgentPreset, DocUsage, PreparedPreset, ReadState, ReviewedPreset, StagedDoc,
+} from '../../services/agentPreset'
+import type { LibraryItem } from '../../services/fileLibraryApi'
 
 // What AgentSetupDialog and its review share: how a document is to be used
 // (the person's pick, which the backend's USAGES tells the model), what kind
@@ -44,6 +47,43 @@ export function fileLook(name: string): { icon: LucideIcon; tag: string; tone: s
 
 export function fmtBytes(n: number): string {
   return n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`
+}
+
+// ── The documents of a setup ─────────────────────────────────────────
+
+/** A document of the setup, as the dialog holds it. */
+export interface Doc {
+  key: string
+  name: string
+  size: number
+  description: string
+  usage: DocUsage
+  /** Read it for rules, skills and facts — or keep it as knowledge only. */
+  read: boolean
+  status: 'staging' | 'ready' | 'error'
+  staged?: StagedDoc
+  error?: string
+  /** An upload… */
+  file?: File
+  /** …or a File library file… */
+  pick?: LibraryItem
+  /** …or one the agent already keeps, not read (or partly): only the rest is read. */
+  known?: boolean
+}
+
+// The backend's agent_preset._MAP_MIN_CHARS: this long, with a few headings, a document gets a section map.
+const MAP_MIN_CHARS = 20_000
+export const mapped = (st: StagedDoc) => (st.sections ?? 0) >= 3 && st.chars >= MAP_MIN_CHARS
+
+export const kTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : `${Math.max(1, Math.round(n / 1000))}k`)
+export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`
+
+/** How much of a document the agent keeps is read, in a few words. */
+export function readLine(read?: ReadState): string {
+  if (!read || read.state === 'unknown') return 'Kept before reads were tracked'
+  if (read.state === 'none') return 'Only kept — not read'
+  if (read.state === 'full') return 'All of it read'
+  return `${read.sections.toLocaleString()} of ${plural(read.of, 'section')} read`
 }
 
 // ── The review ───────────────────────────────────────────────────────
