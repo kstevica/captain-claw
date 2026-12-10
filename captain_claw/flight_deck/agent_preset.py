@@ -121,9 +121,17 @@ _MAP_MIN_CHARS = 20_000                # a document this long, with a few headin
 _JOB_KEEP = 3600                       # a finished read stays in memory this long (on disk, a day)
 _WATCHED_S = 10.0                      # the dialog asked after a read this recently: no bell when it ends
 _TIERS = ("balanced", "reason", "fast")  # when the agent can't read: a careful read beats a quick one
-_MAX_TOKENS = 8000
-_RETRY_TOKENS = 16000
-_CALL_TIMEOUT = 300.0
+# How long a step's answer may run (``out_tokens``): all the room the model's
+# window leaves after the step, up to what the model may write in one answer —
+# its tier's output_ctx, the agent's own model.max_tokens, or what its server
+# said when it refused more (``_OUT_LEARNED``). A step that finds a lot (60
+# terms, 40 facts, templates written out whole) needs far more than 8k.
+_OUT_FLOOR = 8000                      # at least this, where the window is small (the LLM layer shrinks it)
+_OUT_UNKNOWN = 32000                   # a model that doesn't say how much it may write
+_OUT_CEILING = 65536                   # the most one step asks for, whatever the model allows
+_CALL_TIMEOUT = 300.0                  # one call, before a long answer's time (``call_timeout``)
+_CALL_TIMEOUT_MAX = 1800.0
+_SLOW_TPS = 30                         # tokens a second a slow server writes an answer at
 _WAITS = (15, 30, 60, 60, 60, 60)      # seconds between tries while the model's server says "not now" (~5 min)
 _WAIT_CAP = 120.0                      # the longest one retry-after is honoured for
 _AGENT_READY_S = 90.0                  # an agent just created, or being woken, starting up
@@ -510,9 +518,71 @@ def step_tokens(tier: dict) -> int:
     return max(_STEP_MIN, min(_STEP_MAX, ctx // 2 - _PROMPT_TOKENS))
 
 
-def _retry_tokens(tier: dict) -> int:
+# What a model's server said it may write at most, when it refused a longer
+# answer: (provider, model, base_url) → tokens. Until Flight Deck restarts.
+_OUT_LEARNED: dict[tuple[str, str, str], int] = {}
+
+
+def _model_key(tier: dict) -> tuple[str, str, str]:
+    return (str(tier.get("provider") or ""), str(tier.get("model") or ""), str(tier.get("base_url") or ""))
+
+
+def out_tokens(tier: dict) -> int:
+    """How long one step's answer may run: the room the window leaves after a
+    step's material and its prompt (at least _OUT_FLOOR: a small window's
+    overflow is healed by the LLM layer), within what the model may write in
+    one answer — its output_ctx (not under _OUT_FLOOR), else _OUT_UNKNOWN;
+    what its server allows when it has refused more — up to _OUT_CEILING."""
     ctx = int(tier.get("input_ctx") or 0) or (32768 if tier.get("provider") == "ollama" else 128000)
-    return min(_RETRY_TOKENS, max(_MAX_TOKENS, ctx - step_tokens(tier) - _PROMPT_TOKENS))
+    room = ctx - step_tokens(tier) - _PROMPT_TOKENS
+    try:
+        said = int(tier.get("output_ctx") or 0)
+    except (TypeError, ValueError):
+        said = 0
+    # A setting under the old 8k is a preference, not the model's limit; its
+    # server's own refusal (learned) is.
+    allowed = max(said, _OUT_FLOOR) if said > 0 else _OUT_UNKNOWN
+    learned = _OUT_LEARNED.get(_model_key(tier), 0)
+    if learned > 0:
+        allowed = min(allowed, learned)
+    return max(1, min(allowed, _OUT_CEILING, max(room, _OUT_FLOOR)))
+
+
+def call_timeout(max_tokens: int) -> float:
+    """How long a call may take: its own time, and an answer of *max_tokens*
+    written slowly — a long answer on a slow server isn't a hung one."""
+    return min(_CALL_TIMEOUT_MAX, _CALL_TIMEOUT + max(0, max_tokens) / _SLOW_TPS)
+
+
+# A server refusing an answer that long, in the words providers use; the
+# number, when it gives one, is the most it allows. A context window that's
+# too small is not this: the LLM layer heals that itself.
+_OUT_REFUSALS = (
+    re.compile(r"max_tokens:\s*\d+\s*>\s*(\d+)"),                                  # Anthropic
+    re.compile(r"supports at most (\d+) (?:completion|output) tokens"),                 # OpenAI
+    re.compile(r"valid range of max_tokens is \[\s*\d+\s*,\s*(\d+)\s*\]"),            # DeepSeek
+    re.compile(r"max_(?:output_|completion_|new_)?tokens\b[^.\n]{0,80}?(?:<=|less than or equal to|at most"
+               r"|cannot exceed|must not exceed|exceeds? (?:the )?(?:maximum|limit)(?: of)?|maximum(?: value)? is)"
+               r"\s*(\d+)"),
+)
+_OUT_WORDS = ("max_tokens", "max_completion_tokens", "max_output_tokens", "max_new_tokens", "output tokens")
+_OUT_TOO_MANY = ("too large", "too high", "exceed", "maximum", "must be", "valid range", "at most")
+_WINDOW_WORDS = ("context length", "context window", "context size", "n_ctx", "context capacity",
+                 "max_model_len", "input tokens")
+
+
+def output_limit(exc: BaseException) -> int | None:
+    """The most a model's server says it will write, when *exc* is it refusing
+    a longer answer: that number, or 0 when it didn't say one. None when the
+    error is anything else."""
+    msg = " ".join(str(exc).lower().split())
+    for rx in _OUT_REFUSALS:
+        if m := rx.search(msg):
+            return int(m.group(1))
+    if (any(w in msg for w in _OUT_WORDS) and any(w in msg for w in _OUT_TOO_MANY)
+            and not any(w in msg for w in _WINDOW_WORDS)):
+        return 0
+    return None
 
 
 def _chapters(text: str) -> str:
@@ -785,6 +855,8 @@ class ReadJob:
     cpt: float = 0.0                # the material's characters a token, as the steps are cut
     seen_chars: int = 0             # prompts the model counted (_learn) …
     seen_tokens: int = 0            # … and its count of them
+    room: int = 0                   # the answer's max_tokens on the last call
+    cut: int = 0                    # the last step's answer ran past this many tokens (0: it ended itself)
     started: float = field(default_factory=time.time)
     finished: float | None = None
     error: str = ""
@@ -1039,8 +1111,12 @@ def agent_reader(slug: str, entry: dict) -> dict | None:
         ctx = 0
     if provider == "ollama" and not model.lower().endswith((":cloud", "-cloud")):
         ctx = min(ctx or 32768, 32768)  # where the agent's local Ollama window is clamped
+    try:
+        out = int(model_cfg.get("max_tokens") or 0)   # what the agent lets its model write in one answer
+    except (TypeError, ValueError):
+        out = 0
     return {"agent": slug, "name": str(entry.get("name") or slug), "provider": provider, "model": model,
-            "base_url": str(model_cfg.get("base_url") or ""), "input_ctx": ctx,
+            "base_url": str(model_cfg.get("base_url") or ""), "input_ctx": ctx, "output_ctx": out,
             "byok": on_own_keys(entry)}
 
 
@@ -1217,13 +1293,14 @@ async def _agent_complete(reader: dict, system: str, prompt: str, owner_id: str,
     agent_idle.touch(slug)
     effort = read_effort()
     defer = {"defer": True, "defer_max_s": defer_s} if defer_s > 0 else {}
+    timeout = call_timeout(max_tokens)
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(2 * _CALL_TIMEOUT + 30 + defer_s, connect=5.0),
+        async with httpx.AsyncClient(timeout=httpx.Timeout(2 * timeout + 30 + defer_s, connect=5.0),
                                      trust_env=False) as client:
             resp = await client.post(
                 f"http://127.0.0.1:{port}/api/llm/complete", params={"token": token} if token else {},
                 json={"messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-                      "temperature": 0.2, "max_tokens": max_tokens, "timeout": _CALL_TIMEOUT,
+                      "temperature": 0.2, "max_tokens": max_tokens, "timeout": timeout,
                       **({"reasoning_effort": effort} if effort else {}), **defer})
     except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
         raise _AgentGoneError("not answering") from exc
@@ -1255,6 +1332,7 @@ async def _call(reader: dict, system: str, prompt: str, owner_id: str, job: Read
     Either thinks as hard as ``read_effort`` says."""
     waits = iter(_WAITS)
     tokens_in = int((len(system) + len(prompt)) / (job.cpt or pdocs.CHARS_PER_TOKEN))
+    shrunk = False
     while True:
         await _pace(reader, job, tokens_in + min(max_tokens, 2000))  # the reply, as one usually runs
         try:
@@ -1264,8 +1342,9 @@ async def _call(reader: dict, system: str, prompt: str, owner_id: str, job: Read
                 from captain_claw.llm import reasoning
                 with reasoning.call_effort(read_effort()):
                     reply = await model_reply(reader, system, prompt, owner_id, max_tokens=max_tokens,
-                                              request_timeout=_CALL_TIMEOUT)
+                                              request_timeout=call_timeout(max_tokens))
             job.tokens += int(reply.tokens or 0)
+            job.room = max_tokens
             return reply
         except asyncio.CancelledError:
             raise
@@ -1273,7 +1352,21 @@ async def _call(reader: dict, system: str, prompt: str, owner_id: str, job: Read
             if not (await _may_fall_back(reader, owner_id)
                     and _fall_back(reader, job, "{name} stopped answering, so {model} read the rest.")):
                 raise _UnreadableError(f"{reader.get('name') or 'The agent'} stopped answering ({exc}).") from exc
+            max_tokens = min(max_tokens, out_tokens(reader))   # the owner's model may write less
         except Exception as exc:
+            limit = None if is_busy(exc) or shrunk else output_limit(exc)
+            if limit is not None:
+                # The server won't write that much: what it allows (or the
+                # old 8k, when it didn't say), for this call and the next.
+                allowed = limit if 0 < limit < max_tokens else min(_OUT_FLOOR, max_tokens - 1)
+                if allowed < 1:
+                    raise
+                _OUT_LEARNED[_model_key(reader)] = allowed
+                shrunk = True
+                log.info("agent preset: the model allows a shorter answer", model=reader.get("model"),
+                         asked=max_tokens, allowed=allowed)
+                max_tokens = allowed
+                continue
             if not is_busy(exc):
                 raise
             pause = next(waits, None)
@@ -1331,20 +1424,21 @@ async def _ask(reader: dict, system: str, prompt: str, owner_id: str, job: ReadJ
     it). None when it never is; :class:`_CutOffError` when that's because
     the answer was cut off. The first call's prompt, in the model's count,
     teaches the read its tokens (``_learn``)."""
+    job.cut = 0
     for attempt in range(2):
-        max_tokens = _MAX_TOKENS if attempt == 0 else _retry_tokens(reader)
         reply = await _call(reader, system, prompt if attempt == 0 else f"{prompt}\n\n{_RETRY_NUDGE}",
-                            owner_id, job, max_tokens)
+                            owner_id, job, out_tokens(reader))
         if attempt == 0:
             _learn(job, len(system) + len(prompt), reply.prompt_tokens)
         got = _parse_part(reply.text)
-        if got is not None:
-            return got
         if cut_off(reply):
-            log.warning("agent preset: the answer was cut off", model=reader.get("model"), max_tokens=max_tokens,
-                        answer_chars=len(reply.text), thinking_chars=len(reply.reasoning))
+            log.warning("agent preset: the answer was cut off", model=reader.get("model"), max_tokens=job.room,
+                        answer_chars=len(reply.text), thinking_chars=len(reply.reasoning), kept=got is not None)
+        if got is not None:
+            job.cut = job.room if cut_off(reply) else 0   # whole items before the cut were kept
+            return got
     if cut_off(reply):
-        raise _CutOffError(_cut_why(reply, max_tokens))
+        raise _CutOffError(_cut_why(reply, job.room))
     return None
 
 
@@ -1720,6 +1814,10 @@ async def run_read(job: ReadJob, reader: dict | None, arch: dict | None, instruc
                 warnings.append(f"Part {n} of {len(steps)} ({step['label']}) couldn't be read"
                                 f"{': ' + why if why else ' by the model'}, so nothing was taken from it.")
                 continue
+            if job.cut:
+                warnings.append(f"Part {n} of {len(steps)} ({step['label']}): the model's answer ran past "
+                                f"{job.cut:,} tokens and was cut off, so the last things it found in that part "
+                                "may be missing.")
             parts.append(got)
             read.add(n)
         if steps and not parts and not stopped:
