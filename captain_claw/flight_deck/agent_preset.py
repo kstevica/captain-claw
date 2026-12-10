@@ -103,15 +103,17 @@ FACT_CATEGORIES = ("contact", "decision", "preference", "fact", "deadline", "pro
 # (``limits_for``: as GROWTH's power of how many steps' worth it read, else
 # their square root), up to CEILINGS. TOTALS: what an agent keeps from all
 # its setups together — a book read in passes, several books.
+_MAX_FILES = 500                       # documents one knowledge build reads …
+STUDIO_MAX_FILES = 100                 # … for a creator working in Studio (max_files)
+# "knowledge" is one entry per document: as many as a build may read.
 LIMITS = {"rules": 30, "intents": 12, "facts": 40, "escalation": 15, "templates": 8,
-          "glossary": 60, "knowledge": 12}
+          "glossary": 60, "knowledge": _MAX_FILES}
 CEILINGS = {"rules": 150, "intents": 30, "facts": 1000, "escalation": 30, "templates": 20,
-            "glossary": 400, "knowledge": 12}
+            "glossary": 400, "knowledge": _MAX_FILES}
 GROWTH = {"facts": 0.75, "glossary": 0.75}  # each section has facts and terms of its own; rules repeat
 TOTALS = {g: n * 3 for g, n in CEILINGS.items()}
 _BLOCK_NAMES = 30                      # skills or templates the block names; the rest are in their folders
 
-_MAX_FILES = 12
 _MAX_INSTRUCTIONS = 20000
 _CHAPTERS_CHARS = 1500                 # a selectively read document's chapters, as the model is told them
 _STEP_MIN, _STEP_MAX = 4000, 16_000    # tokens of material in one step: with its prompt, a call stays under ~20k
@@ -1927,17 +1929,39 @@ def _owner(user: dict) -> str:
     return str(user.get("id") or "") if _auth_enabled() else ""
 
 
+async def max_files(user: dict) -> int:
+    """How many documents one knowledge build of *user*'s may read: fewer
+    for a creator working in Studio."""
+    from captain_claw.flight_deck import creators
+    from captain_claw.flight_deck.auth import get_db
+
+    try:
+        studio = bool((await creators.studio_state(get_db(), user)).get("on"))
+    except Exception:  # noqa: BLE001 — no deck database: no Studio either (as studio_state)
+        studio = False
+    return STUDIO_MAX_FILES if studio else _MAX_FILES
+
+
+async def _refuse_too_many(user: dict, count: int) -> None:
+    most = await max_files(user)
+    if count > most:
+        where = " in Studio" if most < _MAX_FILES else ""
+        raise HTTPException(400, f"A knowledge build reads at most {most} documents{where}. Leave some out.")
+
+
 @router.get("/reader")
 async def reader(agent: str = "", user: dict = Depends(get_managed_user)) -> dict:
     """The model that would read the material — the agent's own, else the
     owner's — and how much of it one step takes: what the dialog estimates
     steps and tokens from (and, with ``pace_tpm``, how long it takes).
-    ``note``: why it isn't the agent's model."""
+    ``note``: why it isn't the agent's model. ``max_files``: how many
+    documents one build may read."""
+    most = await max_files(user)
     who, note = await choose_reader(_owner(user), agent)
     if not who:
-        return {"model": "", "step_tokens": 0, "pace_tpm": 0, "via": "", "note": note}
+        return {"model": "", "step_tokens": 0, "pace_tpm": 0, "via": "", "note": note, "max_files": most}
     return {"model": str(who.get("model") or ""), "step_tokens": step_tokens(who), "pace_tpm": pace_tpm(who),
-            "via": "agent" if who.get("agent") else "tiers", "note": note}
+            "via": "agent" if who.get("agent") else "tiers", "note": note, "max_files": most}
 
 
 @router.post("/documents")
@@ -1999,6 +2023,7 @@ async def prepare(body: PrepareBody, user: dict = Depends(get_managed_user)) -> 
     instructions = body.instructions.strip()[:_MAX_INSTRUCTIONS]
     if not instructions and not body.docs:
         raise HTTPException(400, "Add some instructions or at least one document first.")
+    await _refuse_too_many(user, len(body.docs))
     archetype = body.archetype
     if body.agent:
         archetype = archetype or str(_own_process(body.agent, owner_id).get("archetype") or "")
@@ -2891,6 +2916,7 @@ async def stage_knowledge(slug: str, body: KnowledgeStage, user: dict = Depends(
     from captain_claw.flight_deck import server as srv
     owner_id = _owner(user)
     entry = _own_process(slug, owner_id)
+    await _refuse_too_many(user, len(body.docs))
     agent_dir = srv.DATA_DIR / slug
     workspace = Path(entry["workspace"]) if entry.get("workspace") else agent_dir / "data" / "workspace"
     record = await asyncio.to_thread(earlier_setup, agent_dir, workspace)

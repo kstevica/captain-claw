@@ -867,7 +867,33 @@ async def test_the_reader_says_its_model_and_step(deck):
     async with _client() as c:
         r = await c.get("/fd/agent-preset/reader", headers=_auth(BOB))
     assert r.json() == {"model": "test-model", "step_tokens": ap.step_tokens(_TIER), "pace_tpm": 0,
-                        "via": "tiers", "note": ""}
+                        "via": "tiers", "note": "", "max_files": ap._MAX_FILES}
+
+
+async def test_a_knowledge_build_reads_up_to_500_documents_100_in_studio(deck, monkeypatch):
+    from captain_claw.flight_deck import creators
+
+    studio = {"on": False}
+
+    async def state(db, user):
+        return dict(studio)
+
+    monkeypatch.setattr(creators, "studio_state", state)
+    docs = [{"id": f"d{i}"} for i in range(ap.STUDIO_MAX_FILES + 1)]
+    async with _client() as c:
+        assert (await c.get("/fd/agent-preset/reader", headers=_auth(BOB))).json()["max_files"] == 500
+        # Past 500 the request itself is refused; 101 are read (here: all gone, so nothing to read).
+        r = await c.post("/fd/agent-preset/prepare", headers=_auth(BOB), json={"docs": [{"id": "x"}] * 501})
+        assert r.status_code == 422
+        r = await c.post("/fd/agent-preset/prepare", headers=_auth(BOB), json={"docs": docs})
+        assert r.status_code == 400 and "gone" in r.json()["detail"]
+        studio["on"] = True
+        assert (await c.get("/fd/agent-preset/reader", headers=_auth(BOB))).json()["max_files"] == 100
+        r = await c.post("/fd/agent-preset/prepare", headers=_auth(BOB), json={"docs": docs})
+        assert r.status_code == 400 and "at most 100 documents in Studio" in r.json()["detail"]
+    # One knowledge entry per document, as many as a build reads: none is dropped past 12.
+    many = ap.normalise({"knowledge": [{"doc": f"doc{i}.md", "title": f"Doc {i}"} for i in range(300)]}, ap.CEILINGS)
+    assert len(many["knowledge"]) == 300
 
 
 # ── The agent's own model reads ───────────────────────────────────────
@@ -920,7 +946,8 @@ async def test_the_agent_reads_with_its_own_model(deck, monkeypatch):
     async with _client() as c:
         r = await c.get("/fd/agent-preset/reader", params={"agent": slug}, headers=_auth(BOB))
     assert r.json() == {"model": "claude-haiku-4-5", "via": "agent", "note": "", "pace_tpm": 0,
-                        "step_tokens": ap.step_tokens({"provider": "anthropic", "input_ctx": 200000})}
+                        "step_tokens": ap.step_tokens({"provider": "anthropic", "input_ctx": 200000}),
+                        "max_files": ap._MAX_FILES}
 
     job = await _prepare(BOB, [("p.txt", b"Refunds within 14 days.")], archetype="", agent=slug)
     assert job["state"] == "done" and job["model"] == "claude-haiku-4-5" and job["via"] == "agent"
