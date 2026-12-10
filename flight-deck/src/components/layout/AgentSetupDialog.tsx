@@ -14,6 +14,7 @@ import {
 } from '../../services/agentPreset'
 import { fileLibraryApi, type LibraryItem } from '../../services/fileLibraryApi'
 import type { QuotaStatus } from '../../services/profile'
+import { useAuthStore } from '../../stores/authStore'
 import { useChatStore } from '../../stores/chatStore'
 import { useProcessStore } from '../../stores/processStore'
 import { quotaLimited, useQuotaStore } from '../../stores/quotaStore'
@@ -53,7 +54,9 @@ import {
 // says what it has).
 
 const MAX_FILE_BYTES = 25 * 1024 * 1024
-const MAX_FILES = 12
+// How many documents one build may read — what the deck says (getReader), else by whether they work in Studio.
+const MAX_FILES = 500
+const STUDIO_MAX_FILES = 100
 const BUDGET_ORDER: ReadBudget[] = ['quick', 'standard', 'deep']
 const BUDGET_LABELS: Record<ReadBudget, string> = { quick: 'Quick', standard: 'Standard', deep: 'Deep' }
 // The backend's agent_preset._MAP_MIN_CHARS: this long, with a few headings, a document gets a section map.
@@ -135,6 +138,8 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
   const [notice, setNotice] = useState('')
   const [picking, setPicking] = useState(false)
   const [reader, setReader] = useState<Reader | null>(null)
+  const inStudio = useAuthStore((s) => s.user?.studio?.on === true && s.user?.role !== 'admin')
+  const maxFiles = reader?.max_files ?? (inStudio ? STUDIO_MAX_FILES : MAX_FILES)
   const [current, setCurrent] = useState<CurrentSetup | null>(null)
   const [mode, setMode] = useState<ApplyMode>('add')
   const [job, setJob] = useState<ReadJob | null>(null)
@@ -243,11 +248,11 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
     const tooBig = incoming.filter((f) => SETUP_EXTS.has(extOf(f.name)) && f.size > MAX_FILE_BYTES)
     const seen = new Set(docs.filter((d) => d.file).map((d) => `${d.name}:${d.size}`))
     const fresh = incoming.filter((f) => SETUP_EXTS.has(extOf(f.name)) && f.size <= MAX_FILE_BYTES && !seen.has(`${f.name}:${f.size}`))
-    const room = MAX_FILES - docs.length
+    const room = maxFiles - docs.length
     setNotice([
       unreadable.length ? `Left out ${unreadable.map((f) => f.name).join(', ')} — not a document it can read.` : '',
       tooBig.length ? `Left out ${tooBig.length} file${tooBig.length === 1 ? '' : 's'} over 25 MB.` : '',
-      fresh.length > room ? `Up to ${MAX_FILES} documents.` : '',
+      fresh.length > room ? `Up to ${maxFiles} documents.` : '',
     ].filter(Boolean).join(' '))
     if (fresh.length && room > 0) {
       const added: Doc[] = fresh.slice(0, room).map((file) => ({
@@ -260,7 +265,7 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
 
   const addPicks = (items: LibraryItem[]) => {
     const have = new Set(docs.filter((d) => d.pick).map((d) => d.pick!.id))
-    const fresh = items.filter((i) => !have.has(i.id)).slice(0, MAX_FILES - docs.length)
+    const fresh = items.filter((i) => !have.has(i.id)).slice(0, maxFiles - docs.length)
     setNotice('')
     if (fresh.length) {
       const added: Doc[] = fresh.map((pick) => ({
@@ -278,10 +283,10 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
   const [addingKnown, setAddingKnown] = useState(false)
   const addKnown = async (names: string[]) => {
     const have = new Set(docs.filter((d) => d.known).map((d) => d.name))
-    const wanted = names.filter((n) => !have.has(n)).slice(0, MAX_FILES - docs.length)
+    const wanted = names.filter((n) => !have.has(n)).slice(0, maxFiles - docs.length)
     if (!wanted.length || addingKnown) return
     setAddingKnown(true)
-    setNotice(names.length > wanted.length + have.size ? `Up to ${MAX_FILES} documents.` : '')
+    setNotice(names.length > wanted.length + have.size ? `Up to ${maxFiles} documents.` : '')
     try {
       const { docs: got, warnings } = await stageKnowledge(agent.slug, wanted, asUser)
       updateDocs((prev) => [...prev, ...got.map((st): Doc => ({
@@ -499,7 +504,7 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
             {current?.has && (
               <EarlierSetup name={name} current={current} mode={mode} onMode={(m) => { setMode(m); setReview(null) }}
                 added={new Set(docs.filter((d) => d.known).map((d) => d.name))} adding={addingKnown}
-                room={MAX_FILES - docs.length} onRead={(names) => void addKnown(names)} />
+                room={maxFiles - docs.length} onRead={(names) => void addKnown(names)} />
             )}
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto wide:flex-row wide:overflow-hidden">
               {/* Documents */}
@@ -507,17 +512,17 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
                 <div className="mb-3 flex flex-col gap-2 wide:flex-row wide:items-center">
                   <div className="min-w-0 flex-1">
                     <h4 className="text-sm font-semibold text-zinc-100">
-                      Documents {docs.length > 0 && <span className="font-normal text-zinc-500">· {docs.length} of {MAX_FILES}</span>}
+                      Documents {docs.length > 0 && <span className="font-normal text-zinc-500">· {docs.length} of {maxFiles}</span>}
                     </h4>
                     <p className="text-xs text-zinc-500">Policies, FAQs, procedures, price lists, templates — whatever {name} should go by.</p>
                   </div>
                   <div className="flex gap-1.5">
-                    <button onClick={() => fileRef.current?.click()} disabled={docs.length >= MAX_FILES}
+                    <button onClick={() => fileRef.current?.click()} disabled={docs.length >= maxFiles}
                       className="flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50">
                       <Upload className="h-3.5 w-3.5" /> Upload
                     </button>
                     {!asUser && (
-                      <button onClick={() => setPicking(true)} disabled={docs.length >= MAX_FILES}
+                      <button onClick={() => setPicking(true)} disabled={docs.length >= maxFiles}
                         className="flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50">
                         <Library className="h-3.5 w-3.5" /> From your library
                       </button>
@@ -534,7 +539,7 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
                       <FolderOpen className="h-6 w-6" />
                     </span>
                     <span className="text-sm font-medium text-zinc-200">Drop your documents here, or choose them</span>
-                    <span className="text-xs text-zinc-500">PDF, Word, Excel, PowerPoint, text, Markdown, CSV, HTML · up to 25 MB each · up to {MAX_FILES}</span>
+                    <span className="text-xs text-zinc-500">PDF, Word, Excel, PowerPoint, text, Markdown, CSV, HTML · up to 25 MB each · up to {maxFiles}</span>
                     <span className="mt-1 text-[11px] text-zinc-600">Then say what each one is and how {name} should use it.</span>
                   </button>
                 ) : (
@@ -546,7 +551,7 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
                           onRemove={() => updateDocs((prev) => prev.filter((x) => x.key !== d.key))} />
                       ))}
                     </ul>
-                    {docs.length < MAX_FILES && (
+                    {docs.length < maxFiles && (
                       <button onClick={() => fileRef.current?.click()}
                         className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-700 px-3 py-2.5 text-xs text-zinc-500 transition-colors hover:border-violet-500/50 hover:text-zinc-300">
                         <Plus className="h-3.5 w-3.5" /> Drop more files here, or click to add
@@ -670,7 +675,7 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
         {picking && (
           <LibraryPicker
             have={new Set(docs.filter((d) => d.pick).map((d) => d.pick!.id))}
-            room={MAX_FILES - docs.length}
+            room={maxFiles - docs.length}
             onCancel={() => setPicking(false)}
             onAdd={addPicks}
           />

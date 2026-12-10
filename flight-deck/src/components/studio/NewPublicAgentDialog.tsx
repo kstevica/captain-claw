@@ -61,8 +61,8 @@ const MAX_DESCRIPTION = 8000
 // The kiosk's providers that take an API key (not the sign-in or in-browser ones).
 const KEY_PROVIDERS = LLM_PROVIDERS.filter((p) => !['antigravity-cli', 'litert', 'browser'].includes(p.value))
 const NO_KEY_PROVIDERS = new Set(['ollama'])
-// Way of working's: up to this many documents, of up to this size each.
-const MAX_DOCS = 12
+// Way of working's: up to this many documents (Studio's cap on a knowledge build), of up to this size each.
+const MAX_DOCS = 100
 const MAX_DOC_BYTES = 25 * 1024 * 1024
 const fmtTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
   : n >= 1_000 ? `${Math.round(n / 1_000)}k` : String(n))

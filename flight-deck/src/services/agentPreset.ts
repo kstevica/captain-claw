@@ -138,7 +138,11 @@ export type ReadWait =
 /** The model that reads — the agent's own, else the person's — how much
  *  material one step gives it, the tokens a minute the read keeps to
  *  (`pace_tpm`, 0: unpaced), and why it isn't the agent's (`note`). */
-export interface Reader { model: string; step_tokens: number; pace_tpm?: number; via?: ReaderVia; note?: string }
+export interface Reader {
+  model: string; step_tokens: number; pace_tpm?: number; via?: ReaderVia; note?: string
+  /** How many documents one build may read: 500, 100 in Studio. */
+  max_files?: number
+}
 
 /** What Apply takes: the prepared id and the items the person kept. */
 export type ReviewedPreset = Omit<AgentPreset, 'conflicts' | 'warnings'> & { id: string }
