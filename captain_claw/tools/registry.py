@@ -1158,6 +1158,12 @@ class ToolRegistry:
             arguments, rule_error = _speaker.apply_tool_rules(name, arguments, agent)
             if rule_error:
                 raise ToolBlockedError(name, rule_error)
+            # A visitor's check-in only reads: nothing is saved, sent or changed.
+            from captain_claw import checkin_turn as _checkin_turn
+
+            checkin_error = _checkin_turn.tool_block(name, arguments or {}, agent)
+            if checkin_error:
+                raise ToolBlockedError(name, checkin_error)
             # The turn's grant: the contextvar when the principal is bound,
             # else the one recorded on the member's own instance.
             if bound is not None:

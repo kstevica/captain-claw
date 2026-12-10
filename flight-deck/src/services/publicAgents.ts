@@ -19,7 +19,28 @@ export interface PageSettings {
   theme?: PageTheme
   /** A chat bubble on the owner's own website (embed.js). */
   embed?: EmbedSetting
+  /** The agent writes to a visitor first now and then (public_checkins). */
+  checkins?: CheckinsSetting
 }
+
+/** Check-ins: off until the owner turns them on; at most one per visitor
+ *  every ``every_hours`` (the deck never allows fewer than 12). */
+export interface CheckinsSetting {
+  on: boolean
+  every_hours: number
+}
+
+export const CHECKINS_DEFAULT_HOURS = 24
+/** How often, as the owner picks it: hours between two check-ins to one visitor. */
+export const CHECKINS_EVERY: { hours: number; label: string }[] = [
+  { hours: 12, label: 'Twice a day at most' },
+  { hours: 24, label: 'Once a day at most' },
+  { hours: 48, label: 'Every 2 days at most' },
+  { hours: 72, label: 'Every 3 days at most' },
+  { hours: 168, label: 'Once a week at most' },
+  { hours: 336, label: 'Every 2 weeks at most' },
+  { hours: 720, label: 'Once a month at most' },
+]
 
 /** Other websites may show the page in a chat bubble: off until the owner
  *  turns it on; no sites = any website. */
@@ -549,7 +570,8 @@ export type TranscriptItem =
   /** ``agent``: their AI agent sent it, by the name it gave. */
   | { kind: 'user'; ts: string; text: string; files: string[]; scheduled: boolean; agent?: string }
   | { kind: 'step'; ts: string; text: string; tools: TranscriptTool[] }
-  | { kind: 'reply'; ts: string; text: string; files: string[] }
+  /** ``checkin``: the agent wrote first (a check-in), not in answer to a message. */
+  | { kind: 'reply'; ts: string; text: string; files: string[]; checkin?: 'question' | 'finding' }
   /** The owner wrote to them (Owner chat): shown in their chat as from the owner. */
   | { kind: 'owner'; ts: string; text: string; name: string }
 

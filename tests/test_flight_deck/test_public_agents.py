@@ -357,7 +357,8 @@ class TestPublish:
                             "accent": "#112233", "picture": None, "theme": "light", "disclaimer": "",
                             "status": "open", "files": True, "auto": False, "schedules": True,
                             "mcp": "", "made_by": None, "trusted": True,  # an admin's page: the deck's own
-                            "powered_by": True, "telegram": ""}
+                            "powered_by": True, "telegram": "",
+                            "checkins": False}  # off until the owner turns them on
             for secret in (HELPER_TOK, REF, ADMIN, "24987"):
                 assert secret not in r.text
             # Only the keys sent change.

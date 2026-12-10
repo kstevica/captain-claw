@@ -1707,6 +1707,15 @@ async def lifespan(app: FastAPI):
         _idle_pause_stop = asyncio.Event()
         app.state.idle_pause_stop = _idle_pause_stop
         app.state.idle_pause_task = asyncio.create_task(_idle_pause.loop(_fd_db, _idle_pause_stop))
+        # ── Check-ins: a public agent writes to a visitor first, now and then,
+        # on the pages whose owners turned it on (public_checkins). Off with
+        # the scheduler (FD_SCHEDULER_DISABLED). ──
+        if os.environ.get("FD_SCHEDULER_DISABLED", "").lower() not in ("true", "1", "yes"):
+            from captain_claw.flight_deck import public_checkins as _checkins
+
+            app.state.public_checkins_stop = asyncio.Event()
+            app.state.public_checkins_task = asyncio.create_task(
+                _checkins.loop(_fd_db, app.state.public_checkins_stop))
         # ── Browser: can Chromium start on this host? Admins told once if not. ──
         from captain_claw.flight_deck import browser_health
 
@@ -2105,6 +2114,8 @@ async def lifespan(app: FastAPI):
             pass
     if hasattr(app.state, "idle_pause_stop"):
         app.state.idle_pause_stop.set()
+    if hasattr(app.state, "public_checkins_stop"):
+        app.state.public_checkins_stop.set()
     if hasattr(app.state, "external_memory_stop"):
         app.state.external_memory_stop.set()
         try:

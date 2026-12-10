@@ -10,7 +10,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
-  ArrowLeft, BadgeCheck, Bot, CalendarClock, Check, ChevronRight, FileText, Loader2, MessageSquareText, MessagesSquare, Paperclip, RotateCcw,
+  ArrowLeft, BadgeCheck, Bot, CalendarClock, Check, ChevronRight, FileText, Loader2, MessageCircleQuestion, MessageSquareText, MessagesSquare, Paperclip, RotateCcw,
   Search, UserRound, Wrench, X,
 } from 'lucide-react'
 import {
@@ -210,6 +210,12 @@ export function TranscriptTurns({ items, agent, ownerLabel = 'You wrote to them'
                 {turn.steps.length > 0 && <Steps steps={turn.steps} />}
                 {turn.replies.map((r, j) => (
                   <div key={j} className={j ? 'mt-3' : ''}>
+                    {r.checkin && (
+                      <p className="mb-1 flex items-center gap-1 text-[11px] font-medium text-violet-600 dark:text-violet-300" data-testid="checkin-mark">
+                        <MessageCircleQuestion className="h-3 w-3" />
+                        {r.checkin === 'question' ? 'Check-in · a question' : 'Check-in · a finding'}
+                      </p>
+                    )}
                     {r.text && (
                       <div className="fd-markdown break-words text-[14.5px] leading-relaxed text-zinc-200 [&_ol]:list-decimal [&_ul]:list-disc">
                         <Markdown remarkPlugins={[remarkGfm]}>{r.text}</Markdown>

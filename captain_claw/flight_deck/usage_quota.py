@@ -626,6 +626,48 @@ async def admit_message(user_or_id: dict | str, content: Any = "", *,
         return True, None
 
 
+async def admit_checkin(user_or_id: dict | str, *, agent_owner: str = "",
+                        agent_ref: str = "") -> tuple[bool, dict | None]:
+    """May a check-in run for this public page's visitor now (public_checkins)?
+    The same limits as their own message — their code's, the agent's caps,
+    its owner's visitor pot, the deck breaker — counting nothing: only a
+    check-in that goes out is counted (:func:`count_checkin`). A check that
+    can't read the counters doesn't run (nobody asked for it)."""
+    try:
+        db = get_db()
+        user = await _user(db, user_or_id)
+        if user is None or not is_public_guest(user):
+            return False, None
+        st = await guest_status(db, user, agent_owner=agent_owner, agent_ref=agent_ref)
+        if st.get("blocked"):
+            st["message"] = guest_limit_text(st)
+            return False, st
+        return True, st
+    except Exception as exc:
+        log.warning("Check-in allowance check failed; not running it", error=type(exc).__name__)
+        return False, None
+
+
+async def count_checkin(user_or_id: dict | str, *, agent_owner: str = "") -> None:
+    """A check-in went out to a public page's visitor: one of their messages
+    today, and one on its owner's visitor pot (as :func:`admit_message`
+    counts theirs). Never raises."""
+    try:
+        db = get_db()
+        user = await _user(db, user_or_id)
+        if user is None or not is_public_guest(user):
+            return
+        from captain_claw.flight_deck import public_agents
+
+        day = today()
+        await db.add_daily_usage(str(user["id"]), day, messages=1)
+        owner = str(public_agents.guest_info(user).get("owner") or agent_owner or "")
+        if owner:
+            await db.add_visitor_usage(owner, day, messages=1)
+    except Exception as exc:
+        log.warning("A check-in wasn't counted", error=type(exc).__name__)
+
+
 async def give_back_message(user_id: str, day: str) -> None:
     """Uncount a message :func:`admit_message` counted on ``day`` that never
     reached the agent (a public agent's visitor left the line). Never raises."""

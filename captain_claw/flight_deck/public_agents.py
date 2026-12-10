@@ -499,8 +499,8 @@ def suggest_slug(name: str) -> str:
 def clean_settings(value: object, *, base: dict | None = None) -> dict:
     """The page's look, validated: ``title``, ``tagline``, ``welcome``,
     ``starters`` (up to 4), ``accent`` (#rrggbb) and ``theme``; and
-    ``schedules`` (visitors may schedule tasks). Keys not sent keep
-    ``base``'s values."""
+    ``schedules`` (visitors may schedule tasks), ``checkins`` (the agent may
+    write to visitors first). Keys not sent keep ``base``'s values."""
     out = dict(base or {})
     if value is None:
         return out
@@ -530,9 +530,49 @@ def clean_settings(value: object, *, base: dict | None = None) -> dict:
         out["theme"] = value["theme"]
     if "schedules" in value:  # visitors may have the agent schedule tasks (public_schedules)
         out["schedules"] = bool(value["schedules"])
+    if "checkins" in value:  # the agent may write to visitors first (public_checkins)
+        out["checkins"] = clean_checkins(value["checkins"])
     if "embed" in value:  # a chat bubble on the owner's own website (public_embed)
         out["embed"] = clean_embed(value["embed"])
     return out
+
+
+# Check-ins (public_checkins): now and then the agent writes to a visitor first
+# — a short question or something it checked — when there is something worth
+# saying. Off until its owner turns them on; at most one per visitor every
+# ``every_hours`` (never more often than CHECKINS_MIN_HOURS).
+CHECKINS_DEFAULT_HOURS = 24
+CHECKINS_MIN_HOURS = 12
+CHECKINS_MAX_HOURS = 30 * 24
+
+
+def clean_checkins(value: object) -> dict:
+    """``{on, every_hours}``, validated: ValueError when it isn't that shape
+    or the gap is out of range."""
+    if not isinstance(value, dict):
+        raise ValueError("Invalid check-in settings")
+    hours = value.get("every_hours", CHECKINS_DEFAULT_HOURS)
+    if isinstance(hours, bool) or not isinstance(hours, (int, float)):
+        raise ValueError("How often is a number of hours")
+    hours = int(hours)
+    if not CHECKINS_MIN_HOURS <= hours <= CHECKINS_MAX_HOURS:
+        raise ValueError(f"A check-in goes at most once every {CHECKINS_MIN_HOURS} hours, "
+                         f"and at least once every {CHECKINS_MAX_HOURS // 24} days")
+    return {"on": value.get("on") is True, "every_hours": hours}
+
+
+def load_checkins(settings: dict) -> dict:
+    """The page's check-ins as stored, read leniently: off, and the default
+    gap, unless its owner set them (an out-of-range gap reads as the floor or
+    the ceiling, never more often)."""
+    raw = settings.get("checkins") if isinstance(settings, dict) else None
+    raw = raw if isinstance(raw, dict) else {}
+    try:
+        hours = int(raw.get("every_hours", CHECKINS_DEFAULT_HOURS))
+    except (TypeError, ValueError):
+        hours = CHECKINS_DEFAULT_HOURS
+    return {"on": raw.get("on") is True,
+            "every_hours": max(CHECKINS_MIN_HOURS, min(CHECKINS_MAX_HOURS, hours))}
 
 
 # The page in a chat bubble on other websites (embed.js): off until its owner
@@ -714,6 +754,8 @@ def page_view(row: dict, rec: sharing.AgentRecord | None, *, disclaimer: str = "
         "picture": picture,
         "theme": settings.get("theme") or "auto",
         "schedules": settings.get("schedules", True) is not False,
+        # The agent may write to them first (public_checkins): the menu's switch.
+        "checkins": load_checkins(settings)["on"],
         "disclaimer": disclaimer,
         "status": page_status(row, rec),
         "files": bool(rec is not None and rec.runtime == "process"),

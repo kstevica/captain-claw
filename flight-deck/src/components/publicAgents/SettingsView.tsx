@@ -10,10 +10,10 @@
 
 import { useState, type ReactNode } from 'react'
 import {
-  Bot, DoorOpen, Gauge, Globe, KeyRound, Link2, Plug, Send, ShieldAlert, Sparkles, TriangleAlert, Users,
+  Bot, DoorOpen, Gauge, Globe, KeyRound, Link2, MessageCircleQuestion, Plug, Send, ShieldAlert, Sparkles, TriangleAlert, Users,
 } from 'lucide-react'
 import {
-  embedSnippet, pageUrl, type AgentAccess, type AutoCodes, type Connections, type PublicChange, type PublicState, type VisitorPot,
+  CHECKINS_DEFAULT_HOURS, CHECKINS_EVERY, embedSnippet, pageUrl, type AgentAccess, type AutoCodes, type Connections, type PublicChange, type PublicState, type VisitorPot,
 } from '../../services/publicAgents'
 import { ConnectionsList } from './ConnectionsCard'
 import { MAX_CONNECTED_TOOLS, connectionsKey, countTools } from './connections'
@@ -57,6 +57,9 @@ interface Draft {
   embedOn: boolean
   /** Websites allowed to show the bubble, one per line ('' = any). */
   embedSites: string
+  checkinsOn: boolean
+  /** Hours between two check-ins to one visitor. */
+  checkinsEvery: number
 }
 
 const box = (n: number) => (n ? String(n) : '')
@@ -75,6 +78,8 @@ function draftOf(st: PublicState): Draft {
     conn: pub.connections || {},
     embedOn: !!pub.settings.embed?.on,
     embedSites: (pub.settings.embed?.sites || []).join('\n'),
+    checkinsOn: !!pub.settings.checkins?.on,
+    checkinsEvery: pub.settings.checkins?.every_hours || CHECKINS_DEFAULT_HOURS,
   }
 }
 
@@ -120,6 +125,10 @@ function changeOf(st: PublicState, d: Draft): PublicChange {
   const was = pub.settings.embed || { on: false, sites: [] }
   if (d.embedOn !== !!was.on || sites.join(' ') !== (was.sites || []).join(' ')) {
     out.settings = { embed: { on: d.embedOn, sites } }
+  }
+  const ci = pub.settings.checkins || { on: false, every_hours: CHECKINS_DEFAULT_HOURS }
+  if (d.checkinsOn !== !!ci.on || d.checkinsEvery !== (ci.every_hours || CHECKINS_DEFAULT_HOURS)) {
+    out.settings = { ...(out.settings || {}), checkins: { on: d.checkinsOn, every_hours: d.checkinsEvery } }
   }
   return out
 }
@@ -327,6 +336,9 @@ export function SettingsView({ st, busy, apply }: {
     if (change.settings?.embed?.on && !pub.settings.embed?.on) {
       asks.push(`${change.settings.embed.sites.length ? `These websites` : 'Any website'} can show ${title} in a chat bubble: their visitors chat with it as your page’s visitors, under the same limits.`)
     }
+    if (change.settings?.checkins?.on && !pub.settings.checkins?.on) {
+      asks.push(`${title} will now and then write first to visitors it can reach (an open page, notifications, or Telegram): a quick question or something it looked into from their own chats, never at night. Each check costs AI tokens from their allowance and your visitor pot; a check-in that goes out counts as one of their messages. Visitors can turn it off.`)
+    }
     if (change.slug) asks.push('The address changes: links you’ve sent stop working, and visitors sign in again with their code.')
     void apply(change, 'settings', asks.length ? `${asks.join('\n\n')}\n\nSave?` : undefined)
   }
@@ -437,6 +449,29 @@ export function SettingsView({ st, busy, apply }: {
       <Card icon={Send} title="Telegram"
         hint={`${title} answers on Telegram through a bot of your own. Everyone who writes to it is a visitor of this page, with the same limits; you see their conversations here.`}>
         <TelegramCard agentRef={st.agent_ref} anyone={pub.auto_codes.on} title={title} />
+      </Card>
+
+      <Card icon={MessageCircleQuestion} title="Check-ins"
+        hint={`Now and then ${title} writes to a visitor first: a quick question it still needs answered, or something it looked into, from that visitor’s own chats. Only when there’s something worth saying, never in the middle of a conversation or at night in their time zone, and never again before they answer.`}>
+        <div className="-my-3 divide-y divide-zinc-800">
+          <Row label="Write to visitors first"
+            hint={d.checkinsOn ? 'Visitors it can reach: a page or chat bubble open, notifications on, or Telegram linked. Each can turn it off in the page’s menu or with /quiet.' : 'Off: it only answers.'}>
+            <div className="flex sm:justify-end sm:pt-2">
+              <Switch on={d.checkinsOn} label="Write to visitors first" onChange={(checkinsOn) => set({ checkinsOn })} />
+            </div>
+          </Row>
+          {d.checkinsOn && (
+            <Row id="pub-checkins-every" label="How often" hint="To one visitor. Most checks find nothing worth saying and send nothing.">
+              <select id="pub-checkins-every" value={d.checkinsEvery}
+                onChange={(e) => set({ checkinsEvery: Number(e.target.value) })}
+                className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-violet-500/60 focus:outline-none focus:ring-2 focus:ring-violet-500/15">
+                {CHECKINS_EVERY.some((o) => o.hours === d.checkinsEvery) ? null
+                  : <option value={d.checkinsEvery}>Every {d.checkinsEvery} hours at most</option>}
+                {CHECKINS_EVERY.map((o) => <option key={o.hours} value={o.hours}>{o.label}</option>)}
+              </select>
+            </Row>
+          )}
+        </div>
       </Card>
 
       <Card icon={Bot} title="Other AI agents"
