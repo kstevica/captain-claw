@@ -75,7 +75,7 @@ _AUTOMATION_SOURCES = {
     "peer": "agent", "peer_relay": "agent", "sister": "agent", "botport": "agent",
     "fd_worker": "agent", "being": "agent",
     "autonomy": "autonomy", "autonomy_tool": "autonomy", "plan": "autonomy", "bat": "autonomy",
-    "mcp_task": "api",
+    "mcp_task": "api", "a2a_task": "api",
     "link": "link",
     "exam": "exam",
     "taskboard": "taskboard",

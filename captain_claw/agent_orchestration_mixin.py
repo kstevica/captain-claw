@@ -431,6 +431,10 @@ _ECO_INTENT_PATTERNS: list[tuple[_re.Pattern[str], frozenset[str]]] = [
     # (EN / HR "sustav").
     (_re.compile(r"\blinked\s+system|\bsystems?\b|\bcrm\b|\bwebhook\b|\bsustav\w*", _re.I),
      frozenset({"linked_system"})),
+    # Other people's agents over A2A (EN / HR "drugi agent", "vanjski agent").
+    (_re.compile(r"\ba2a\b|\bagent\s*cards?\b|\b(?:other|their|remote|external|partner|outside)\s+(?:ai\s+)?agents?\b"
+                 r"|\b(?:drug\w*|vanjsk\w*|partnersk\w*)\s+agent\w*", _re.I),
+     frozenset({"a2a"})),
     # The watch's background picture (EN / HR "pozadina").
     (_re.compile(r"\bwallpaper\b|\bbackground\b|\bpozadin\w*|\bstopwatch\b", _re.I),
      frozenset({"watch_background"})),

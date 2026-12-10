@@ -203,7 +203,7 @@ const TOOL_ACTIVITY: Record<string, string | ((args: Args) => string)> = {
   sessions: 'switching topics', topics: 'switching topics', clipboard: 'using the clipboard',
   hosting: 'publishing a page', public_link: 'making a share link',
   custom_tools: 'using one of your tools', apis: 'using a connected service', direct_api: 'using a connected service',
-  linked_system: 'using a connected service', anonymize: 'hiding personal details',
+  linked_system: 'using a connected service', a2a: 'asking another AI agent', anonymize: 'hiding personal details',
   watch_background: 'keeping an eye on a background job', self_check: 'double-checking its work',
   flight_deck: 'checking Flight Deck', course: 'checking the course', desktop_action: 'working on your desktop',
   ocr: 'reading text in a picture',

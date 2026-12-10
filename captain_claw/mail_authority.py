@@ -60,8 +60,8 @@ from typing import Any
 
 AUTOMATION_KINDS = frozenset({
     "autonomy", "autonomy_tool", "plan", "fd_scheduler", "flow", "flow_tool", "cron",
-    "peer", "peer_relay", "sister", "botport", "fd_worker", "being", "mcp_task", "bat", "link",
-    "exam", "taskboard", "line", "colleague", "inbox", "custom_tool", "unknown",
+    "peer", "peer_relay", "sister", "botport", "fd_worker", "being", "mcp_task", "a2a_task", "bat",
+    "link", "exam", "taskboard", "line", "colleague", "inbox", "custom_tool", "unknown",
 })
 MAIL_WRITE_ACTIONS = frozenset({"create_draft", "update_draft", "send", "send_draft"})
 # google_mail / microsoft_mail / imap_mail actions that change the mailbox without
@@ -91,6 +91,7 @@ KIND_LABELS: dict[str, str] = {
     "fd_worker": "a multi-agent run",
     "being": "a being tick",
     "mcp_task": "a task sent over MCP",
+    "a2a_task": "a task sent over A2A",
     "bat": "a Bat run",
     "link": "a connected system",
     "exam": "an onboarding exam",
@@ -1175,7 +1176,7 @@ def _label(kind: str) -> str:
 
 # Kinds whose text is a job the user wrote (or can edit): a refusal tells
 # them how to make it write email, not who is waiting for a reply.
-_JOB_KINDS = frozenset({"cron", "fd_scheduler", "flow", "flow_tool", "plan", "mcp_task"})
+_JOB_KINDS = frozenset({"cron", "fd_scheduler", "flow", "flow_tool", "plan", "mcp_task", "a2a_task"})
 _PEER_KINDS = frozenset({"peer", "peer_relay"})
 _TRIAGE_KINDS = frozenset({"autonomy", "autonomy_tool"})
 # A connected system (agent link): its owner wrote the link's instructions in

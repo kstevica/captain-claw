@@ -77,6 +77,7 @@ const SYNTHETIC_LABELS: Record<string, string> = {
   peer: 'Task from another agent',
   delegated_result: 'Result from another agent',
   mcp_task: 'MCP task',
+  a2a_task: 'A2A task',
   life_tick: 'Life tick',
   worker_task: 'Worker task',
   automated: 'Automated turn',

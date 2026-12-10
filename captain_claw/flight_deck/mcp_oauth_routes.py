@@ -122,13 +122,13 @@ def protected_resource(request: Request) -> JSONResponse:
 def protected_resource_variant(rest: str, request: Request) -> JSONResponse:
     # RFC 9728 clients insert the well-known path BEFORE the resource path, e.g.
     # /.well-known/oauth-protected-resource/fd/mcp-server. The room connector
-    # and each public agent's door (/a/<slug>/mcp) have their own; anything
+    # and each public agent's doors (/a/<slug>/mcp, /a/<slug>/a2a) have their own; anything
     # else answers as the fleet endpoint, as before.
     from captain_claw.flight_deck import public_agent_mcp as pam
 
     asked = "/" + rest.strip("/")
     slug = pam.slug_of_resource(asked)
-    path = (pam.resource_path(slug) if slug else ROOMS_PATH if asked == ROOMS_PATH
+    path = (f"/a/{slug}/{asked.rsplit('/', 1)[1]}" if slug else ROOMS_PATH if asked == ROOMS_PATH
             else RESOURCE_PATH)
     return _json_no_store(_protected_resource(request, path))
 

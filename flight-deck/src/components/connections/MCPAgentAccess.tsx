@@ -11,6 +11,14 @@ interface PAT {
   last_used_at: string | null
 }
 
+interface A2AAgent {
+  name: string
+  slug: string
+  status: string
+  card: string
+  endpoint: string
+}
+
 interface Grant {
   client_id: string
   client_name: string
@@ -34,21 +42,23 @@ export default function MCPAgentAccess() {
   const [collapsed, setCollapsed] = useState(true)
   const [tokens, setTokens] = useState<PAT[]>([])
   const [grants, setGrants] = useState<Grant[]>([])
+  const [a2a, setA2a] = useState<A2AAgent[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [newName, setNewName] = useState('')
   const [creating, setCreating] = useState(false)
   const [freshToken, setFreshToken] = useState<string | null>(null)
-  const [copied, setCopied] = useState<'token' | 'cmd' | 'url' | null>(null)
+  const [copied, setCopied] = useState<string | null>(null)
 
   const endpoint = `${window.location.origin}/fd/mcp-server`
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [tr, gr] = await Promise.all([
+      const [tr, gr, ar] = await Promise.all([
         fetch('/fd/mcp-tokens', { headers: authHeaders(), credentials: 'include' }),
         fetch('/fd/oauth-grants', { headers: authHeaders(), credentials: 'include' }),
+        fetch('/fd/a2a/agents', { headers: authHeaders(), credentials: 'include' }).catch(() => null),
       ])
       if (!tr.ok) throw new Error(`HTTP ${tr.status}`)
       const td = await tr.json()
@@ -56,6 +66,10 @@ export default function MCPAgentAccess() {
       if (gr.ok) {
         const gd = await gr.json()
         setGrants(Array.isArray(gd?.grants) ? gd.grants : [])
+      }
+      if (ar && ar.ok) {
+        const ad = await ar.json()
+        setA2a(Array.isArray(ad?.agents) ? ad.agents : [])
       }
       setError('')
     } catch (e) {
@@ -100,7 +114,7 @@ export default function MCPAgentAccess() {
     } catch { /* ignore */ }
   }
 
-  const copy = (text: string, which: 'token' | 'cmd' | 'url') => {
+  const copy = (text: string, which: string) => {
     navigator.clipboard?.writeText(text).then(() => {
       setCopied(which)
       setTimeout(() => setCopied(null), 1500)
@@ -178,6 +192,24 @@ export default function MCPAgentAccess() {
               </button>
             </div>
             <p className="text-[11px] text-zinc-600">Tools exposed: <span className="text-zinc-400">list_agents</span>, <span className="text-zinc-400">send_task</span>, <span className="text-zinc-400">get_result</span>, <span className="text-zinc-400">cancel_task</span>.</p>
+          </div>
+
+          {/* Each agent's A2A Agent Card (same tokens) */}
+          <div className="rounded-md border border-zinc-800 bg-zinc-950/60 p-3 space-y-2">
+            <p className="text-xs font-medium text-zinc-300">Your agents over A2A</p>
+            <p className="text-[11px] text-zinc-500">
+              Each agent has an A2A Agent Card, for your own systems and agents that speak A2A (Agent2Agent). They send a token from below as <span className="font-mono text-zinc-400">Authorization: Bearer</span>, for the card and every task. Only you can use them.
+            </p>
+            {a2a.length === 0 && !loading && <p className="text-[11px] text-zinc-600">No agents yet.</p>}
+            {a2a.map((a) => (
+              <div key={a.slug} className="flex items-center gap-2 rounded border border-zinc-800 bg-zinc-900/60 px-2.5 py-1.5">
+                <span className="text-xs text-zinc-300 shrink-0 max-w-[30%] truncate" title={a.name}>{a.name}</span>
+                <code className="min-w-0 flex-1 truncate text-[11px] text-zinc-400 font-mono" title={a.card}>{a.card}</code>
+                <button onClick={() => copy(a.card, `a2a:${a.slug}`)} className="shrink-0 rounded p-1 text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800" title="Copy Agent Card address">
+                  {copied === `a2a:${a.slug}` ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+            ))}
           </div>
 
           {/* Freshly-minted token (shown once) */}

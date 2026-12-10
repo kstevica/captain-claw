@@ -175,7 +175,11 @@ def _resolve_agent(user_id: str, selector: str) -> dict | None:
 
 # ── Task runner: consult the agent over its /ws and collect the reply ─
 
-async def _run_agent_task(t: _MCPTask, host: str, auth: str, timeout: float) -> None:
+async def _run_agent_task(t: _MCPTask, host: str, auth: str, timeout: float, *,
+                          kind: str = "mcp_task", extra: dict | None = None) -> None:
+    """Run task *t* on the agent and collect its reply. ``kind``: the turn's
+    automation kind (``a2a_task`` for the A2A door, agent_a2a.py); ``extra``:
+    more fields for the chat frame (files the task brought)."""
     import websockets
 
     def _emit(ev_type: str, data: dict) -> None:
@@ -205,7 +209,8 @@ async def _run_agent_task(t: _MCPTask, host: str, auth: str, timeout: float) -> 
             # An MCP task can be sent unattended (a scheduled Claude routine): an
             # automated turn that may write email only when the task text asks.
             payload = {"type": "chat", "content": t.task, "no_broadcast": True,
-                       "automation": {"kind": "mcp_task", "job_text": str(t.task or "")[:4000],
+                       **(extra or {}),
+                       "automation": {"kind": kind, "job_text": str(t.task or "")[:4000],
                                       "mail_write": "intent"}}
             await ws.send(json.dumps(payload))
             _emit("status", {"status": "sent"})

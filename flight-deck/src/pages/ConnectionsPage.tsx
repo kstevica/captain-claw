@@ -1,5 +1,5 @@
 import { useState, type ComponentType, type ReactNode } from 'react'
-import { Plug, Mail, LayoutGrid, Sparkles, MessageCircle, Database, Scale, Send, Mic, Cable, Smartphone, Bell, Globe, AtSign, Brain } from 'lucide-react'
+import { Plug, Mail, LayoutGrid, Sparkles, MessageCircle, Database, Scale, Send, Mic, Cable, Smartphone, Bell, Globe, AtSign, Brain, Network } from 'lucide-react'
 import GoogleConnection from '../components/connections/GoogleConnection'
 import MicrosoftConnection from '../components/connections/MicrosoftConnection'
 import ImapConnection from '../components/connections/ImapConnection'
@@ -8,6 +8,7 @@ import AntigravityConnection from '../components/connections/AntigravityConnecti
 import MCPConnection from '../components/connections/MCPConnection'
 import MCPAgentAccess from '../components/connections/MCPAgentAccess'
 import AgentLinksConnection, { type LinksStatus } from '../components/connections/AgentLinksConnection'
+import A2AAgentsConnection, { type A2AStatus } from '../components/connections/A2AAgentsConnection'
 import BrowserConnection, { type BrowsersStatus } from '../components/connections/BrowserConnection'
 import TypesenseConnection from '../components/connections/TypesenseConnection'
 import WhatsAppNudgeConnection from '../components/connections/WhatsAppNudgeConnection'
@@ -27,7 +28,7 @@ import { useJevStore } from '../stores/jevStore'
 import { useSonioxStore } from '../stores/sonioxStore'
 import { useExternalMemoryStore } from '../stores/externalMemoryStore'
 
-export type TabId = 'google' | 'microsoft' | 'email' | 'telegram' | 'whatsapp_web' | 'codex' | 'antigravity' | 'mcp' | 'systems' | 'browser' | 'jev' | 'soniox' | 'memory' | 'notify' | 'whatsapp' | 'typesense'
+export type TabId = 'google' | 'microsoft' | 'email' | 'telegram' | 'whatsapp_web' | 'codex' | 'antigravity' | 'mcp' | 'systems' | 'a2a' | 'browser' | 'jev' | 'soniox' | 'memory' | 'notify' | 'whatsapp' | 'typesense'
 
 interface TabDef {
   id: TabId
@@ -51,6 +52,8 @@ const TABS: TabDef[] = [
   { id: 'mcp', label: 'MCP Servers', icon: Plug },
   // Other systems linked to the person's own agents (agent links), each with its own key.
   { id: 'systems', label: 'Systems', icon: Cable },
+  // Other people's agents the person's agents may call over A2A, by their Agent Card.
+  { id: 'a2a', label: 'A2A agents', icon: Network },
   // Captain for Chrome: the person's own browsers, each with a token of its own.
   { id: 'browser', label: 'Browser', icon: Globe },
   // The user's own Jev key (the deck's when sign-in is off) — kiosk users add theirs too.
@@ -80,7 +83,7 @@ function saveTab(id: TabId): void {
 // A small dot on the tab for the connections whose state is already loaded:
 // green connected, amber configured but not connected (Google / Microsoft) or
 // a Jev / Soniox key saved but not verified; green for Systems while one is connected.
-function useTabDots(telegram: MyTelegram | null, systemsConnected: number, browsers: number): Partial<Record<TabId, 'on' | 'pending'>> {
+function useTabDots(telegram: MyTelegram | null, systemsConnected: number, browsers: number, a2aRemotes: number): Partial<Record<TabId, 'on' | 'pending'>> {
   const google = useGoogleAuthStore((s) => s.status)
   const microsoft = useMicrosoftAuthStore((s) => s.status)
   const imapInboxes = useImapMailStore((s) => s.accounts?.length ?? 0)
@@ -98,6 +101,7 @@ function useTabDots(telegram: MyTelegram | null, systemsConnected: number, brows
     codex: codex?.connected && !codex.stale ? 'on' : undefined,
     mcp: mcpServers > 0 ? 'on' : undefined,
     systems: systemsConnected > 0 ? 'on' : undefined,
+    a2a: a2aRemotes > 0 ? 'on' : undefined,
     browser: browsers > 0 ? 'on' : undefined,
     jev: jev?.key_set ? (jev.verified === false ? 'pending' : 'on') : undefined,
     soniox: soniox?.key_set ? (soniox.verified === false ? 'pending' : 'on') : undefined,
@@ -128,7 +132,8 @@ export default function ConnectionsPage({ kiosk = false, initialTab }: { kiosk?:
   const [telegram, setTelegram] = useState<MyTelegram | null>(null)
   const [systems, setSystems] = useState<LinksStatus | null>(null)
   const [browsers, setBrowsers] = useState<BrowsersStatus | null>(null)
-  const dots = useTabDots(telegram, systems?.connected ?? 0, browsers?.connected ?? 0)
+  const [a2a, setA2a] = useState<A2AStatus | null>(null)
+  const dots = useTabDots(telegram, systems?.connected ?? 0, browsers?.connected ?? 0, a2a?.remotes ?? 0)
 
   const select = (id: TabId) => {
     setActive(id)
@@ -211,6 +216,7 @@ export default function ConnectionsPage({ kiosk = false, initialTab }: { kiosk?:
         {panel('antigravity', <AntigravityConnection />)}
         {panel('mcp', <><MCPConnection /><MCPAgentAccess /></>)}
         {panel('systems', <AgentLinksConnection active={active === 'systems'} onStatus={setSystems} />)}
+        {panel('a2a', <A2AAgentsConnection active={active === 'a2a'} onStatus={setA2a} />)}
         {panel('browser', <BrowserConnection active={active === 'browser'} onStatus={setBrowsers} />)}
         {panel('jev', <JevConnection />)}
         {panel('soniox', <SonioxConnection />)}

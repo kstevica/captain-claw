@@ -232,8 +232,8 @@ async def _generate_task_name(
 # chat. Delegated results and flow consults stay where they are: they carry
 # on a conversation (or a flow step) that lives in the main chat.
 REROUTED_AUTOMATION_KINDS = frozenset({
-    "fd_scheduler", "cron", "autonomy", "autonomy_tool", "plan", "peer", "botport", "mcp_task", "link", "taskboard",
-    "line", "colleague", "inbox",
+    "fd_scheduler", "cron", "autonomy", "autonomy_tool", "plan", "peer", "botport", "mcp_task", "a2a_task", "link",
+    "taskboard", "line", "colleague", "inbox",
 })
 MIRRORED_AUTOMATION_KINDS = frozenset({"fd_scheduler", "cron", "autonomy", "autonomy_tool", "plan", "taskboard", "line"})
 

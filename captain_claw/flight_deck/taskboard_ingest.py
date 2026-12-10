@@ -124,7 +124,8 @@ _RULE_EFFECTS = ("not_task", "mute", "always_task")
 _NOT_DELIVERIES = frozenset({"jev"})
 # Where a send went, by its tool.
 _SEND_CHANNELS = {"google_mail": "gmail", "send_mail": "email", "microsoft_mail": "email", "imap_mail": "email",
-                  "whatsapp_send_file": "whatsapp", "whatsapp_web": "waweb", "linked_system": "link"}
+                  "whatsapp_send_file": "whatsapp", "whatsapp_web": "waweb", "linked_system": "link",
+                  "a2a": "a2a"}
 _CALL_OUTCOMES = {"ok": "ok", "error": "failed", "blocked": "blocked", "timeout": "timed out",
                   "aborted": "stopped", "interrupted": "interrupted"}
 _ACTION_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,40}$")

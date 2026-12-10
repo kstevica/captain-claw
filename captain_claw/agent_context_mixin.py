@@ -3113,6 +3113,11 @@ class AgentContextMixin:
             # error when this agent wasn't spawned by a Flight Deck).
             from captain_claw.tools.linked_system import LinkedSystemTool
             self.tools.register(LinkedSystemTool())
+            # A2A agents — other people's agents the owner added in Flight
+            # Deck by their Agent Card; Flight Deck makes every call (clear
+            # error when this agent wasn't spawned by a Flight Deck).
+            from captain_claw.tools.a2a import A2ATool
+            self.tools.register(A2ATool())
             # The StopWatch's background picture — Flight Deck crops, darkens
             # and sends it (clear error when not spawned by a Flight Deck).
             from captain_claw.tools.watch_background import WatchBackgroundTool

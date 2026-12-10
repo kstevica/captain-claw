@@ -79,8 +79,8 @@ GMAIL_REPLIES = ("off", "me", "verified")
 # mail_authority's kinds and modes, mirrored by string (that module never imports Flight Deck).
 _KINDS = frozenset({
     "autonomy", "autonomy_tool", "plan", "fd_scheduler", "flow", "flow_tool", "cron", "peer", "peer_relay",
-    "sister", "botport", "fd_worker", "being", "mcp_task", "bat", "link", "exam", "taskboard", "line",
-    "colleague", "inbox",
+    "sister", "botport", "fd_worker", "being", "mcp_task", "a2a_task", "bat", "link", "exam", "taskboard",
+    "line", "colleague", "inbox",
 })
 _MODES = frozenset({"intent", "allow", "deny", "draft"})
 _JOB_TEXT_MAX = 4000

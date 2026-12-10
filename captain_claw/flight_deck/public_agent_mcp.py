@@ -96,7 +96,8 @@ SIGN_IN_MESSAGE = "Sign in with this page's access code"
 AGENTS_OFF_MESSAGE = "This page doesn't take AI agents. Its owner can turn that on."
 WRONG_CODES_MESSAGE = "Too many wrong codes from your network. Try again later."
 
-_SLUG_IN_RESOURCE = re.compile(r"/a/([a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?)/mcp$")
+# A page's doors for other agents: this MCP one, and A2A's (public_agent_a2a).
+_SLUG_IN_RESOURCE = re.compile(r"/a/([a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?)/(?:mcp|a2a)$")
 
 
 # ── Scope and resource (mcp_oauth_routes uses these) ──────────────────────
@@ -113,7 +114,7 @@ def slug_of_scope(scope: object) -> str:
 
 
 def slug_of_resource(resource: object) -> str:
-    """The page whose MCP door *resource* names ("" for any other resource)."""
+    """The page whose MCP or A2A door *resource* names ("" for any other resource)."""
     path = str(resource or "").split("?", 1)[0].split("#", 1)[0].rstrip("/")
     if "://" in path:
         path = "/" + path.split("://", 1)[1].partition("/")[2]
