@@ -939,7 +939,9 @@ def test_an_agents_reader_follows_its_config(deck, tmp_path, monkeypatch):
     cfg.write_text("model:\n  provider: ollama\n  model: qwen3:8b\ncontext:\n  max_tokens: 160000\n")
     local = ap.agent_reader("a", {"name": "A", "key_source": "byok"})
     assert local == {"agent": "a", "name": "A", "provider": "ollama", "model": "qwen3:8b", "base_url": "",
-                     "input_ctx": 32768, "byok": True}   # a local Ollama window is clamped
+                     "input_ctx": 32768, "output_ctx": 0, "byok": True}   # a local Ollama window is clamped
+    cfg.write_text("model:\n  provider: openai\n  model: q\n  max_tokens: 49152\ncontext:\n  max_tokens: 262144\n")
+    assert ap.agent_reader("a", {})["output_ctx"] == 49152    # what the agent lets its model write
     cfg.write_text("model:\n  provider: ollama\n  model: glm-5:cloud\n")
     assert ap.agent_reader("a", {})["input_ctx"] == 0      # unknown: step_tokens' default
     cfg.write_text("model:\n  provider: ollama\n  model: gemma4:31b-cloud\ncontext:\n  max_tokens: 160000\n")
@@ -1031,7 +1033,7 @@ async def test_an_agents_rest_call_carries_its_model_and_counts_its_tokens(deck,
     assert seen[0].url.path == "/api/llm/complete" and seen[0].url.params["token"] == "tok-1"
     assert seen[0].url.port == 24307
     assert body["messages"] == [{"role": "system", "content": "sys"}, {"role": "user", "content": "material"}]
-    assert body["max_tokens"] == 8000 and body["timeout"] == ap._CALL_TIMEOUT
+    assert body["max_tokens"] == 8000 and body["timeout"] == ap.call_timeout(8000)
     assert body["reasoning_effort"] == "off"     # a step needn't think: its thoughts would eat the answer
     assert counted == [(BOB, 75, True)]
 
@@ -1268,8 +1270,9 @@ async def test_reading_asks_a_thinking_model_not_to_think(deck, monkeypatch):
 
 async def test_an_answer_cut_off_by_thinking_says_so(deck, monkeypatch):
     """A model that spends all its max_tokens thinking (one that can't stop,
-    or an agent from before it could be asked) gets more room once; cut off
-    again, the review says what happened instead of "couldn't be read"."""
+    or an agent from before it could be asked) is asked once more, told not
+    to; cut off again, the review says what happened instead of "couldn't be
+    read"."""
     tier = _small_tier(monkeypatch)
     thinking = ModelReply("", 8000, 9000, "length", "Let me think about the refund rules first…")
     good = ModelReply(json.dumps({"rules": [{"text": "Kept."}]}), 100)
@@ -1282,8 +1285,8 @@ async def test_an_answer_cut_off_by_thinking_says_so(deck, monkeypatch):
 
     monkeypatch.setattr(ap, "model_reply", fake_reply)
     job = await _prepare(BOB, [("big.md", _pdf_text(40).encode())])
-    room = ap._retry_tokens(tier)
-    assert job["state"] == "done" and calls[:2] == [ap._MAX_TOKENS, room] and room > ap._MAX_TOKENS
+    room = ap.out_tokens(tier)
+    assert job["state"] == "done" and calls[:2] == [room, room] and room > 8000
     [cut] = [w for w in job["result"]["preset"]["warnings"] if w.startswith("Part 1 of 3")]
     assert f"couldn't be read: test-model used up its {room:,} tokens thinking before it finished answering" in cut
     assert [r["text"] for r in job["result"]["preset"]["rules"]] == ["Kept."]
@@ -1293,6 +1296,83 @@ async def test_an_answer_cut_off_by_thinking_says_so(deck, monkeypatch):
     assert job["state"] == "error"
     assert job["error"] == (f"Couldn't read the material with test-model: it used up its {room:,} tokens "
                             "thinking before it finished answering.")
+
+
+def test_a_step_answer_gets_all_the_room_its_model_allows(monkeypatch):
+    """Not a fixed 8k: the window's room after the step, within what the
+    model may write in one answer, up to the ceiling."""
+    monkeypatch.setattr(ap, "_OUT_LEARNED", {})
+    own = {"agent": "a", "provider": "openai", "model": "q", "input_ctx": 262144, "output_ctx": 49152}
+    assert ap.out_tokens(own) == 49152                       # the agent's own model.max_tokens
+    assert ap.out_tokens({"provider": "anthropic", "model": "m"}) == ap._OUT_UNKNOWN   # 128k window, says nothing
+    assert ap.out_tokens({"provider": "ollama", "model": "m"}) == 32768 - ap.step_tokens(
+        {"provider": "ollama"}) - ap._PROMPT_TOKENS          # a 32k window: what's left after the step
+    assert ap.out_tokens({**own, "output_ctx": 200000}) == ap._OUT_CEILING
+    assert ap.out_tokens({**own, "output_ctx": 16384}) == 16384   # the tier's own limit stands …
+    assert ap.out_tokens({**own, "output_ctx": 4096}) == ap._OUT_FLOOR   # … but not under the old 8k
+    assert ap.out_tokens({"model": "m", "input_ctx": 9000}) == ap._OUT_FLOOR   # a tiny window: as before
+    ap._OUT_LEARNED[ap._model_key(own)] = 4096
+    assert ap.out_tokens(own) == 4096                        # unless its server said so
+    assert ap.call_timeout(0) == ap._CALL_TIMEOUT
+    assert ap._CALL_TIMEOUT < ap.call_timeout(8000) < ap.call_timeout(32000) <= ap._CALL_TIMEOUT_MAX
+    assert ap.call_timeout(10**6) == ap._CALL_TIMEOUT_MAX
+
+
+def test_a_servers_refusal_of_a_long_answer_is_read():
+    said = {
+        "litellm.BadRequestError: AnthropicException - {\"type\":\"error\",\"error\":{\"type\":"
+        "\"invalid_request_error\",\"message\":\"max_tokens: 65536 > 64000, which is the maximum allowed "
+        "number of output tokens for claude-haiku-4-5\"}}": 64000,
+        "max_tokens is too large: 49152. This model supports at most 16384 completion tokens, whereas you "
+        "provided 49152.": 16384,
+        "Invalid max_tokens value, the valid range of max_tokens is [1, 8192]": 8192,
+        "Parameter max_output_tokens must be less than or equal to 32768": 32768,
+        "max_tokens is too large for this model": 0,
+    }
+    for text, limit in said.items():
+        assert ap.output_limit(Exception(text)) == limit, text
+    for other in ("This model's maximum context length is 32768 tokens. However, you requested 49152 output "
+                  "tokens and your prompt contains 20000 input tokens",
+                  "litellm.RateLimitError: rate_limit_error", "connection refused", ""):
+        assert ap.output_limit(Exception(other)) is None, other
+
+
+async def test_a_model_that_writes_less_is_asked_for_what_it_allows(deck, monkeypatch):
+    """A server that refuses the answer's length gets what it says it
+    allows, on that call and every one after — the read goes on."""
+    tier = _small_tier(monkeypatch)
+    monkeypatch.setattr(ap, "_OUT_LEARNED", {})
+    calls: list[int] = []
+
+    async def fake_reply(tier, system, user, owner_id, max_tokens=0, request_timeout=None, images=None):
+        calls.append(max_tokens)
+        if max_tokens > 8192:
+            raise RuntimeError("Invalid max_tokens value, the valid range of max_tokens is [1, 8192]")
+        return ModelReply(json.dumps({"rules": [{"text": "Kept."}]}), 100)
+
+    monkeypatch.setattr(ap, "model_reply", fake_reply)
+    job = await _prepare(BOB, [("p.txt", b"Refunds within 14 days.")])
+    assert job["state"] == "done" and calls == [ap.out_tokens({**tier, "model": "other"}), 8192]
+    assert ap.out_tokens(tier) == 8192
+    job = await _prepare(BOB, [("p.txt", b"Refunds within 14 days.")])
+    assert job["state"] == "done" and calls[2:] == [8192]     # learned: no second refusal
+
+
+async def test_a_part_whose_answer_was_cut_off_says_so(deck, monkeypatch):
+    """The whole items before the cut are kept, and the review says the part
+    may be missing what came after — not silently."""
+    _small_tier(monkeypatch)
+    cut = ModelReply('{"rules": [{"text": "Kept."}, {"text": "Refunds wit', 11000, 9000, "length")
+
+    async def fake_reply(tier, system, user, owner_id, max_tokens=0, request_timeout=None, images=None):
+        return cut
+
+    monkeypatch.setattr(ap, "model_reply", fake_reply)
+    job = await _prepare(BOB, [("p.txt", b"Refunds within 14 days.")])
+    assert job["state"] == "done"
+    assert [r["text"] for r in job["result"]["preset"]["rules"]] == ["Kept."]
+    [said] = [w for w in job["result"]["preset"]["warnings"] if "was cut off" in w]
+    assert said.startswith("Part 1 of 1") and "may be missing" in said
 
 
 def test_a_cut_off_answer_is_told_apart_from_thinking():
