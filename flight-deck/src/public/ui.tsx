@@ -1,6 +1,6 @@
 // Small shared pieces of the public page.
 
-import { useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react'
 import { EMBED, type AgentPicture } from './api'
 import { accentStyle } from './look'
 import { Loader2, ShieldCheck } from 'lucide-react'
@@ -93,12 +93,20 @@ export function PoweredBy() {
   )
 }
 
-/** The page's promise to its visitor, shown wherever they sign in or type. */
-export function PrivacyLine({ className = '' }: { className?: string }) {
+/** The page's promise to its visitor, shown wherever they sign in or type. With
+ *  `hideAfter` (ms) it folds away once that time has passed: under the chat it
+ *  takes room on a phone, and the menu keeps the same promise. */
+export function PrivacyLine({ className = '', hideAfter }: { className?: string; hideAfter?: number }) {
   const disclaimer = useStore((s) => s.page?.disclaimer || '')
   const madeBy = useStore((s) => s.page?.made_by)
   const poweredBy = useStore((s) => !!s.page && s.page.powered_by !== false)
-  return (
+  const [hidden, setHidden] = useState(false)
+  useEffect(() => {
+    if (!hideAfter) return
+    const timer = window.setTimeout(() => setHidden(true), hideAfter)
+    return () => window.clearTimeout(timer)
+  }, [hideAfter])
+  const line = (
     <p className={`flex items-start justify-center gap-1.5 text-center text-xs leading-relaxed text-pub-faint ${className}`}>
       <ShieldCheck size={13} className="mt-[2px] shrink-0" aria-hidden="true" />
       <span>
@@ -116,6 +124,13 @@ export function PrivacyLine({ className = '' }: { className?: string }) {
         {poweredBy && <> <span aria-hidden="true">·</span> <PoweredBy /></>}
       </span>
     </p>
+  )
+  if (!hideAfter) return line
+  return (
+    <div data-testid="privacy-line" data-hidden={hidden || undefined} inert={hidden} aria-hidden={hidden || undefined}
+      className={`grid transition-[grid-template-rows,opacity] duration-500 ease-out motion-reduce:transition-none ${hidden ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr] opacity-100'}`}>
+      <div className="min-h-0 overflow-hidden">{line}</div>
+    </div>
   )
 }
 

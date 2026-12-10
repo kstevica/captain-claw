@@ -953,6 +953,8 @@ function ContinueInTelegram() {
 export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const title = useStore((s) => s.page?.title || 'Agent')
   const madeBy = useStore((s) => s.page?.made_by)
+  // The owner's own note under the chat folds away after a while; it stays here.
+  const disclaimer = useStore((s) => s.page?.disclaimer || '')
   const panel = useRef<HTMLDivElement | null>(null)
   const [reporting, setReporting] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -1017,7 +1019,7 @@ export function Drawer({ open, onClose }: { open: boolean; onClose: () => void }
             <Trash2 size={16} aria-hidden="true" /> Delete my data
           </button>
           <p className="mt-2 px-3 text-[11px] leading-relaxed text-pub-faint">
-            {watcher(madeBy)} can see your conversations.
+            {watcher(madeBy)} can see your conversations.{disclaimer && <> {disclaimer}</>}
           </p>
         </div>
       </div>
