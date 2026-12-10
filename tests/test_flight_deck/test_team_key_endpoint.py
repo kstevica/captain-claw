@@ -258,7 +258,7 @@ class TestModelChange:
         assert r.status_code == 200, r.text
         assert (_model()["base_url"], _model()["api_key"]) == (EVIL, "sk-bobs-own")
 
-    # An agent on the team's tiers keeps its model (test_team_model_limit.py),
+    # An agent on the team's tiers runs a model they run (test_team_model_limit.py),
     # so these start on the owner's own key — with the team's still in .env —
     # and move onto a tier the team runs, leaving the key blank.
     async def test_the_teams_gateway_gets_its_own_key(self, deck):
@@ -267,9 +267,15 @@ class TestModelChange:
         assert r.status_code == 200, r.text
         env = _files()[1]
         assert f"OPENAI_API_KEY={GW_KEY}" in env and ORG_OPENAI not in env
-        r = await _set_model({"model": "m", "base_url": ""})   # …and on the tiers now, it stays
-        assert r.status_code == 403 and "team's tiers" in r.json()["detail"]
+        # …on the tiers now: off to a model they don't run, it stays…
+        r = await _set_model({"model": "other", "base_url": ""})
+        assert r.status_code == 403 and "isn't one of your team's models" in r.json()["detail"]
         assert _model()["base_url"] == GW
+        # …to another tier, with the team's key for that endpoint, not the gateway's.
+        r = await _set_model({"model": "m", "base_url": ""})
+        assert r.status_code == 200, r.text
+        env = _files()[1]
+        assert f"OPENAI_API_KEY={ORG_OPENAI}" in env and GW_KEY not in env
 
     async def test_a_new_provider_gets_the_teams_key_for_it(self, deck):
         await deck.set_system_setting("fd:shared-tier-sets", _published(

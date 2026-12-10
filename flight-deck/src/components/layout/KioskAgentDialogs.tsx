@@ -46,6 +46,8 @@ import {
   setAgentCourseCheck, setAgentDrive, setAgentDriveInitiative, setAgentEcoMode, setAgentTaskRephrase, setAgentVision,
 } from '../../services/docker'
 import { LLM_PROVIDERS } from '../../services/tierConfig'
+import { fetchSharedTierSets } from '../../services/sharedTierSets'
+import { endpointHost, endpointOf, sameTeamModel, teamModelsFrom, type TeamModel } from '../../services/teamModels'
 import { VISION_OPTIONS, parseModelFromYaml } from '../../services/agentModel'
 import { MODES } from '../../services/cognitiveModes'
 import { DRIVE_LABEL, DRIVE_LEVELS, parseDrive, suggestedDriveFor, type DrivePick } from '../../services/driveLevels'
@@ -320,6 +322,9 @@ const VISION_CHOICES = VISION_OPTIONS.map((o) => {
 // Providers that sign in on their own — no key, no endpoint.
 const SIGN_IN_PROVIDERS = new Set(['antigravity-cli', 'antigravity', 'google-subscription'])
 
+// Providers on the owner's own machine: no key to give.
+const LOCAL_PROVIDERS = new Set(['ollama', 'litert'])
+
 /** The endpoint a provider gets when nobody names one — as the server writes it. */
 function defaultEndpoint(provider: string): string {
   return provider === 'ollama' ? 'http://127.0.0.1:11434' : ''
@@ -364,10 +369,16 @@ export function KioskAgentSettingsDialog({ agent, restarting, onRestart, onClose
   const [model, setModel] = useState<ModelSetting>({ provider: '', model: '', baseUrl: '' })
   const [draft, setDraft] = useState({ provider: '', model: '', baseUrl: '' })
   const [apiKey, setApiKey] = useState('')
-  // On the team's tiers a non-admin can't change its model (the deck says
-  // why); a key of their own frees it — `ownKey` while they're giving one.
+  // On the team's tiers a non-admin runs one of the team's models (the deck
+  // says so); a key or server of their own frees it — `ownKey` while they're
+  // giving one.
   const [locked, setLocked] = useState('')
   const [ownKey, setOwnKey] = useState(false)
+  // The models the team's published tiers run: any of them is a pick, on the
+  // team's key and within the deck's daily limits.
+  const [teamModels, setTeamModels] = useState<TeamModel[]>([])
+  // The one picked from that list (typing a model of their own drops it).
+  const [teamChoice, setTeamChoice] = useState<TeamModel | null>(null)
   // The endpoint follows the provider until it is typed in.
   const [urlTouched, setUrlTouched] = useState(false)
   const [modelSaved, setModelSaved] = useState(false)
@@ -388,9 +399,11 @@ export function KioskAgentSettingsDialog({ agent, restarting, onRestart, onClose
       getAgentEcoMode(kind, key).catch(() => null),
       getAgentDrive(kind, key).catch(() => null),
       getAgentCourseCheck(kind, key).catch(() => null),
+      fetchSharedTierSets(),
     ])
-      .then(([m, cfg, tr, ms, ec, dr, cc]) => {
+      .then(([m, cfg, tr, ms, ec, dr, cc, team]) => {
         if (!live) return
+        setTeamModels(teamModelsFrom(team.sets))
         setCourse(cc ? { enabled: cc.enabled, jevConnected: cc.jev_connected } : null)
         setDrive(dr ? parseDrive(dr.default) : null)
         setDriveExtra(dr ? dr.initiative !== false : true)
@@ -414,29 +427,43 @@ export function KioskAgentSettingsDialog({ agent, restarting, onRestart, onClose
   const modelDirty = switched || draft.model.trim() !== model.model || draft.baseUrl.trim() !== model.baseUrl || !!apiKey.trim()
   const signIn = SIGN_IN_PROVIDERS.has(provider)
   const fieldsLocked = !!locked && !ownKey
-  // Off the team's tiers only on a key of their own.
-  const needsKey = !!locked && ownKey && !signIn
+  // The team model the change picks: chosen from the list, never typed.
+  const teamPick = teamChoice && !ownKey && sameTeamModel({ provider, model: draft.model, baseUrl: draft.baseUrl }, teamChoice)
+    ? teamChoice : undefined
+  const onTeamModel = teamModels.some((t) => sameTeamModel(model, t))
+  // A server of their own (one the team's tiers don't use) may need no key.
+  const ownServer = LOCAL_PROVIDERS.has(provider) || (!!draft.baseUrl.trim()
+    && !teamModels.some((t) => endpointOf(t.provider, t.baseUrl) === endpointOf(provider, draft.baseUrl)))
+  // Off the team's tiers only on a key or a server of their own.
+  const needsKey = !!locked && ownKey && !signIn && !ownServer
 
   const pickProvider = (next: string) => {
+    setTeamChoice(null)
     setDraft((d) => ({ ...d, provider: next, baseUrl: urlTouched ? d.baseUrl : next.trim() === model.provider ? model.baseUrl : defaultEndpoint(next.trim()) }))
   }
 
   const saveModel = async () => {
-    if (!modelDirty || !provider || !draft.model.trim() || saving || fieldsLocked || (needsKey && !apiKey.trim())) return
+    if (!modelDirty || !provider || !draft.model.trim() || saving || (fieldsLocked && !teamPick) || (needsKey && !apiKey.trim())) return
     setSaving('model'); setError(''); setModelSaved(false)
-    const next = { provider, model: draft.model.trim(), baseUrl: signIn ? '' : draft.baseUrl.trim() }
+    const next = teamPick
+      ? { provider: teamPick.provider, model: teamPick.model, baseUrl: teamPick.baseUrl || defaultEndpoint(teamPick.provider) }
+      : { provider, model: draft.model.trim(), baseUrl: signIn ? '' : draft.baseUrl.trim() }
     try {
-      await setAgentModel(kind, key, {
-        provider: next.provider, model: next.model,
-        ...(signIn ? {} : { base_url: next.baseUrl, ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}) }),
-      })
+      await setAgentModel(kind, key, teamPick
+        ? { provider: teamPick.provider, model: teamPick.model, base_url: teamPick.baseUrl, team_tier: true }
+        : {
+            provider: next.provider, model: next.model,
+            ...(signIn ? {} : { base_url: next.baseUrl, ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}) }),
+          })
       // The agent list shows the new model at once (and no older label of it hides it).
       if (kind === 'process') useProcessStore.getState().setModelOverride(key, next.provider, next.model)
       setModel(next)
       setDraft(next)
       setModelRev((n) => n + 1)
-      setApiKey(''); setUrlTouched(false)
-      if (needsKey) { setLocked(''); setOwnKey(false) }  // on their own key now
+      setApiKey(''); setUrlTouched(false); setTeamChoice(null)
+      if (ownKey) { setLocked(''); setOwnKey(false) }  // on their own key or server now
+      // Onto the team's tiers: held to them again, as the deck says.
+      if (teamPick) getAgentConfig(kind, key).then((cfg) => setLocked(cfg.model_locked || '')).catch(() => {})
       setPendingRestart(true); setRestarted(false)
       setModelSaved(true)
       setTimeout(() => setModelSaved(false), 2000)
@@ -449,7 +476,12 @@ export function KioskAgentSettingsDialog({ agent, restarting, onRestart, onClose
 
   const undoModel = () => {
     setDraft({ provider: model.provider, model: model.model, baseUrl: model.baseUrl })
-    setApiKey(''); setUrlTouched(false); setOwnKey(false)
+    setApiKey(''); setUrlTouched(false); setOwnKey(false); setTeamChoice(null)
+  }
+
+  const pickTeamModel = (t: TeamModel) => {
+    setDraft({ provider: t.provider, model: t.model, baseUrl: t.baseUrl || defaultEndpoint(t.provider) })
+    setApiKey(''); setUrlTouched(false); setOwnKey(false); setTeamChoice(t)
   }
 
   // The mode applies on its next reply — no restart.
@@ -607,7 +639,9 @@ export function KioskAgentSettingsDialog({ agent, restarting, onRestart, onClose
   const providerLabel = LLM_PROVIDERS.find((p) => p.value === provider)?.label || provider || 'the new provider'
   const keyHint = needsKey
     ? `Your own key for ${providerLabel} — the agent leaves your team's tiers and runs on it.`
-    : switched
+    : locked && ownKey
+      ? 'Your own server: a key only if it needs one.'
+      : switched
       ? `The key for ${providerLabel}. Leave it empty to use your team's key, if your deck has one.`
       : 'Leave it empty to keep the key it uses now.'
 
@@ -642,18 +676,57 @@ export function KioskAgentSettingsDialog({ agent, restarting, onRestart, onClose
                     <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-500" />
                     <div className="min-w-0 text-xs leading-relaxed text-zinc-400">
                       {ownKey
-                        ? 'With your own API key below, you pick the model and pay for it.'
-                        : 'Your team\'s admin picks this agent\'s model, because it runs on your team\'s tiers. Ask an admin to change it.'}
+                        ? 'With your own API key or server below, you pick the model and pay for it.'
+                        : !teamModels.length
+                          ? 'Your team\'s admin picks this agent\'s model, because it runs on your team\'s tiers. Ask an admin to change it.'
+                          : onTeamModel
+                            ? 'It runs on your team\'s tiers, so it runs one of your team\'s models — pick another below.'
+                            : `Your team's tiers have changed: ${model.model || 'its model'} isn't one of them any more. Pick one of your team's models below.`}
                       {!ownKey && !signIn && (
                         <button
                           type="button"
                           onClick={() => setOwnKey(true)}
                           className="mt-1 block text-xs font-medium text-violet-400 transition-colors hover:text-violet-300"
                         >
-                          Use my own API key instead
+                          Use my own API key or server instead
                         </button>
                       )}
                     </div>
+                  </div>
+                )}
+                {teamModels.length > 0 && !ownKey && (
+                  <div className="mb-3">
+                    <span className="mb-1 block text-[11px] font-medium text-zinc-400">Your team's models</span>
+                    <div className="space-y-1" role="radiogroup" aria-label="Your team's models">
+                      {teamModels.map((t) => {
+                        const picked = !!teamPick && sameTeamModel(teamPick, t)
+                        const inUse = sameTeamModel(model, t)
+                        const host = t.baseUrl ? endpointHost(t.baseUrl) : ''
+                        return (
+                          <button
+                            key={`${endpointOf(t.provider, t.baseUrl)}|${t.model}`}
+                            type="button" role="radio" aria-checked={picked || (inUse && !modelDirty)}
+                            onClick={() => pickTeamModel(t)}
+                            className={`flex w-full items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors ${
+                              picked || (inUse && !modelDirty)
+                                ? 'border-violet-500/60 bg-violet-500/10'
+                                : 'border-zinc-800 bg-zinc-900/40 hover:border-zinc-700 hover:bg-zinc-900'}`}
+                          >
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-sm text-zinc-200">{t.model}</span>
+                              <span className="block truncate text-[11px] text-zinc-500">
+                                {LLM_PROVIDERS.find((p) => p.value === t.provider)?.label || t.provider}
+                                {host ? ` at ${host}` : ''} · {t.where}
+                              </span>
+                            </span>
+                            {inUse && <span className="shrink-0 text-[11px] font-medium text-zinc-500">In use</span>}
+                          </button>
+                        )
+                      })}
+                    </div>
+                    <p className="mt-1.5 text-[11px] text-zinc-500">
+                      Your team pays for these, so your daily limits apply. A model your admin publishes later shows up here too.
+                    </p>
                   </div>
                 )}
                 <div className="grid grid-cols-1 gap-2 wide:grid-cols-[2fr_3fr]">
@@ -672,7 +745,7 @@ export function KioskAgentSettingsDialog({ agent, restarting, onRestart, onClose
                       {LLM_PROVIDERS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
                     </select>
                   </label>
-                  <TextField label="Model" value={draft.model} onChange={(v) => setDraft((d) => ({ ...d, model: v }))} placeholder="e.g. gpt-4.1-mini" disabled={fieldsLocked} />
+                  <TextField label="Model" value={draft.model} onChange={(v) => { setTeamChoice(null); setDraft((d) => ({ ...d, model: v })) }} placeholder="e.g. gpt-4.1-mini" disabled={fieldsLocked} />
                 </div>
                 {signIn ? (
                   <p className="mt-2 text-[11px] text-zinc-500">Local Google sign-in — no API key or endpoint.</p>
@@ -680,13 +753,13 @@ export function KioskAgentSettingsDialog({ agent, restarting, onRestart, onClose
                   <div className="mt-2 space-y-2">
                     {!fieldsLocked && (
                       <TextField
-                        label="API key" type="password" value={apiKey} onChange={setApiKey}
+                        label="API key" type="password" value={apiKey} onChange={(v) => { setTeamChoice(null); setApiKey(v) }}
                         placeholder={switched || needsKey ? 'sk-…' : 'Unchanged'} hint={keyHint}
                       />
                     )}
                     <TextField
                       label="Endpoint (optional)" value={draft.baseUrl}
-                      onChange={(v) => { setUrlTouched(true); setDraft((d) => ({ ...d, baseUrl: v })) }}
+                      onChange={(v) => { setTeamChoice(null); setUrlTouched(true); setDraft((d) => ({ ...d, baseUrl: v })) }}
                       placeholder="The provider's own" disabled={fieldsLocked}
                       hint={fieldsLocked ? undefined : 'Only for a self-hosted or local server, e.g. http://127.0.0.1:8000/v1'}
                     />
@@ -703,7 +776,7 @@ export function KioskAgentSettingsDialog({ agent, restarting, onRestart, onClose
                     </button>
                     <button
                       onClick={saveModel}
-                      disabled={!!saving || !modelDirty || !provider || !draft.model.trim() || (needsKey && !apiKey.trim())}
+                      disabled={!!saving || !modelDirty || !provider || !draft.model.trim() || (fieldsLocked && !teamPick) || (needsKey && !apiKey.trim())}
                       className="flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-violet-500 disabled:opacity-50"
                     >
                       {saving === 'model' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
