@@ -29,6 +29,8 @@ function mapServerType(t: string): NotificationType {
   // A Forge agents plan went on with the dialog closed: ready for its next step, or stopped.
   if (t === 'agent_forge') return 'success'
   if (t === 'agent_forge_error') return 'error'
+  // The memory guard restarted or stopped an agent (agent_memory_guard.py).
+  if (t === 'agent_memory') return 'warning'
   // The profile researcher finished with the Profile closed: drafts ready, or why it stopped.
   if (t === 'profile_research') return 'success'
   if (t === 'profile_research_error') return 'error'

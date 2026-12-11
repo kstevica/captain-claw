@@ -92,6 +92,11 @@ export interface SystemConfig {
   show_powered_by: boolean
   // A process agent idle this many minutes is put to sleep (0 = never).
   agent_idle_stop_minutes: number
+  // The memory guard: an agent past this many MB is restarted (0 = automatic, -1 = off).
+  agent_memory_limit_mb: number
+  // Read only: what automatic comes to on this server; whether FD_AGENT_MEMORY_LIMIT_MB decides.
+  agent_memory_auto_mb?: number
+  agent_memory_from_env?: boolean
   // A person away this many days (no sign-in, no message to their agents) has
   // their scheduled tasks paused (0 = never; decks with accounts).
   scheduled_idle_pause_days: number
@@ -127,7 +132,7 @@ export const CONFIG_DEFAULTS: SystemConfig = {
   signup_verify_email: false, signup_verify_via: '',
   waitlist_enabled: true, waitlist_cohort: '',
   instance_name: 'Captain', instance_description: 'Agent Management Console',
-  show_powered_by: true, agent_idle_stop_minutes: 0, scheduled_idle_pause_days: 7,
+  show_powered_by: true, agent_idle_stop_minutes: 0, agent_memory_limit_mb: 0, scheduled_idle_pause_days: 7,
   external_tools_enabled: false, external_tools_everybody_approval: true, external_tools_require_sandbox: false,
   llm_relay_enabled: false,
 }

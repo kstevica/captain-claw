@@ -6,6 +6,7 @@ import { useConsoleStore } from '../../stores/consoleStore'
 import { BrandingAdmin } from '../admin/BrandingAdmin'
 import { Switch } from '../admin/Switch'
 import { IdleAgentsSetting, IDLE_AGENTS_HINT, IDLE_AGENTS_TITLE } from '../admin/IdleAgentsSetting'
+import { AgentMemorySetting, AGENT_MEMORY_HINT, AGENT_MEMORY_TITLE } from '../admin/AgentMemorySetting'
 import { IdlePauseSetting, IDLE_PAUSE_HINT, IDLE_PAUSE_TITLE } from '../admin/IdlePauseSetting'
 import { ModelRelayLine, ModelRelaySetting, MODEL_RELAY_HINT, MODEL_RELAY_TITLE } from '../admin/ModelRelaySetting'
 import { DeckProfileDefaults } from '../profile/DeckProfileDefaults'
@@ -504,6 +505,15 @@ export function SettingsConsole() {
             minutes={config.agent_idle_stop_minutes}
             busy={busy === 'idle'}
             onSave={(m) => save('idle', { agent_idle_stop_minutes: m })}
+          />
+        </SettingRow>
+        <SettingRow title={AGENT_MEMORY_TITLE} hint={AGENT_MEMORY_HINT}>
+          <AgentMemorySetting
+            limitMb={config.agent_memory_limit_mb}
+            autoMb={config.agent_memory_auto_mb}
+            fromEnv={config.agent_memory_from_env}
+            busy={busy === 'memory'}
+            onSave={(mb) => save('memory', { agent_memory_limit_mb: mb })}
           />
         </SettingRow>
         {accounts && <SettingRow title={IDLE_PAUSE_TITLE} hint={IDLE_PAUSE_HINT}>
