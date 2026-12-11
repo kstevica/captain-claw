@@ -74,6 +74,15 @@ _CACHE_MAX_BYTES = 40 * 1024 * 1024
 _cache: dict[str, tuple[dict[str, str], bytes]] = {}
 # Each render is its own Chromium; a few at once is plenty.
 _renders = asyncio.Semaphore(2)
+# No browser to render with (Playwright or Chromium missing, or Chromium can't
+# start on this host): the visual is still wanted, so it comes as an SVG —
+# a picture any browser opens, which needs no browser to make.
+_SVG_FALLBACK = (
+    "Make the visual as an SVG instead — it needs no browser: write one self-contained .svg "
+    "file with `write` (an <svg> with xmlns, width, height and viewBox; shapes and text with "
+    "inline attributes or a <style>; the data drawn in; no <script>, no external fonts or "
+    "images). An SVG opens as a picture in any browser and goes into a .docx or .md as "
+    "![caption](path). Name that file in your reply. Don't install anything yourself.")
 
 _DROP_RESPONSE_HEADERS = frozenset({
     "content-encoding", "content-length", "transfer-encoding", "connection",
@@ -336,7 +345,32 @@ async def _launch(playwright: Any) -> Any:
         "--disable-background-networking",
         "--no-first-run",
     ]
-    return await launch_chromium(playwright.chromium, headless=True, args=args)
+    # Never an install inside the call: it can outlast the tool's timeout.
+    # A missing Chromium is installed in the background instead (_no_browser).
+    return await launch_chromium(playwright.chromium, headless=True, auto_install=False, args=args)
+
+
+def _no_browser(exc: BaseException) -> str:
+    """Why nothing can be rendered on this host when *exc* means there's no
+    browser to render with (else ""): Chromium can't start here (system
+    libraries), or it isn't installed — then a one-time install starts in
+    the background, for the next render."""
+    from captain_claw.tools.browser_session import BrowserUnavailable, _is_missing_browser_error
+
+    if isinstance(exc, BrowserUnavailable):
+        return "The browser can't start on this server (system libraries missing), so nothing can be rendered."
+    if not _is_missing_browser_error(exc):
+        return ""
+    from captain_claw.tools import web_fetch
+
+    task = web_fetch._browser_install_task
+    if task is not None and task.done() and not web_fetch._browser_install_done:
+        return ("The browser isn't installed on this server and installing it failed, so nothing "
+                "can be rendered (the server's admin has to run `playwright install chromium`).")
+    if web_fetch._kick_browser_install():
+        return ("The browser isn't installed on this server yet, so nothing can be rendered now; a "
+                "one-time install has started in the background (visualize works again in a few minutes).")
+    return "The browser isn't installed on this server, so nothing can be rendered."
 
 
 class VisualizeTool(Tool):
@@ -443,8 +477,8 @@ class VisualizeTool(Tool):
             from playwright.async_api import async_playwright  # noqa: F401
         except ImportError:
             return ToolResult(success=False, error=(
-                "Playwright isn't installed on this host, so nothing can be rendered. "
-                "Install it with `pip install playwright && playwright install chromium`."))
+                "There's no browser on this server to render HTML (Playwright isn't installed). "
+                + _SVG_FALLBACK))
 
         title = " ".join(str(title or "").split())[:120]
         names, unknown = _libraries(libraries)
@@ -481,6 +515,10 @@ class VisualizeTool(Tool):
                 )
         except Exception as exc:
             log.warning("visualize render failed", error=str(exc)[:300])
+            no_browser = _no_browser(exc)
+            if no_browser:
+                return ToolResult(success=False, error=(
+                    f"{no_browser} {_SVG_FALLBACK}\nThe HTML page is saved too: {html_path}"))
             reason = (str(exc).strip().splitlines() or [type(exc).__name__])[0][:300]
             return ToolResult(success=False, error=(
                 f"The page couldn't be rendered: {reason}\nThe page as sent: {html_path}"

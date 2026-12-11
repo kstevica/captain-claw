@@ -9,6 +9,7 @@ one is refused with its script error, and that the page can't reach the host.
 from __future__ import annotations
 
 import asyncio
+import types
 
 import pytest
 
@@ -169,3 +170,93 @@ def test_an_agent_that_does_not_see_gets_no_picture(tmp_path):
     assert result.success, result.error
     assert result.images == []
     assert "Done — don't render it again" in result.content
+
+
+# ── No browser to render with: the visual comes as an SVG ─────────────
+
+
+def _failing_render(exc: BaseException):
+    async def render(self, document, render, **kw):
+        raise exc
+    return render
+
+
+def test_no_chromium_installed_asks_for_an_svg_and_installs_in_the_background(tmp_path, monkeypatch):
+    from captain_claw.tools import web_fetch
+
+    kicked = []
+    monkeypatch.setattr(web_fetch, "_browser_install_task", None)
+    monkeypatch.setattr(web_fetch, "_kick_browser_install", lambda: kicked.append(1) or True)
+    monkeypatch.setattr(VisualizeTool, "_render", _failing_render(RuntimeError(
+        "Chromium browser binary is not installed. Run `playwright install chromium`.")))
+    result = _run(VisualizeTool(), tmp_path, html="<p>chart</p>", title="Chart")
+    assert not result.success and kicked
+    assert "SVG" in result.error and "`write`" in result.error and "no <script>" in result.error
+    assert "install has started in the background" in result.error
+    assert str(tmp_path / "saved" / "showcase" / "s1" / "chart.html") in result.error
+
+
+def test_a_browser_that_cannot_start_asks_for_an_svg(tmp_path, monkeypatch):
+    from captain_claw.tools.browser_session import BrowserUnavailable
+
+    monkeypatch.setattr(VisualizeTool, "_render", _failing_render(
+        BrowserUnavailable("libs missing", ["libnss3.so"])))
+    result = _run(VisualizeTool(), tmp_path, html="<p>chart</p>")
+    assert not result.success
+    assert "can't start on this server" in result.error and "SVG" in result.error
+
+
+def test_a_failed_install_says_so_and_still_asks_for_an_svg(tmp_path, monkeypatch):
+    from captain_claw.tools import web_fetch
+
+    done = types.SimpleNamespace(done=lambda: True)
+    monkeypatch.setattr(web_fetch, "_browser_install_task", done)
+    monkeypatch.setattr(web_fetch, "_browser_install_done", False)
+    monkeypatch.setattr(VisualizeTool, "_render", _failing_render(RuntimeError(
+        "Executable doesn't exist at /x/chrome-headless-shell")))
+    result = _run(VisualizeTool(), tmp_path, html="<p>chart</p>")
+    assert "installing it failed" in result.error and "SVG" in result.error
+
+
+def test_without_playwright_it_asks_for_an_svg(tmp_path, monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_playwright(name, *args, **kwargs):
+        if name.startswith("playwright"):
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_playwright)
+    result = _run(VisualizeTool(), tmp_path, html="<p>chart</p>")
+    assert not result.success and "SVG" in result.error and "no browser" in result.error
+
+
+def test_a_page_error_is_not_mistaken_for_no_browser(tmp_path, monkeypatch):
+    monkeypatch.setattr(VisualizeTool, "_render", _failing_render(RuntimeError("Timeout 30000ms exceeded")))
+    result = _run(VisualizeTool(), tmp_path, html="<p>chart</p>")
+    assert "couldn't be rendered: Timeout" in result.error and "SVG" not in result.error
+
+
+def test_renders_never_install_inside_the_call(monkeypatch):
+    """The install outlasted the tool's 120 s: launch without one."""
+    seen = {}
+
+    async def fake_launch(browser_type, **kw):
+        seen.update(kw)
+        return "browser"
+
+    monkeypatch.setattr("captain_claw.tools.browser_session.launch_chromium", fake_launch)
+    assert asyncio.run(viz._launch(types.SimpleNamespace(chromium=object()))) == "browser"
+    assert seen["auto_install"] is False
+
+
+def test_the_prompts_say_svg_when_there_is_no_browser():
+    from pathlib import Path
+
+    import captain_claw
+
+    folder = Path(captain_claw.__file__).parent / "instructions"
+    assert "self-contained SVG file with `write`" in (folder / "system_prompt.md").read_text()
+    assert "SVG file instead" in (folder / "micro_system_prompt.md").read_text()

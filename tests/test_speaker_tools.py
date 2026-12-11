@@ -148,6 +148,7 @@ def test_allowlist_is_exactly_the_contract():
         "pptx_extract", "ocr_pdf", "ocr_image", "datastore", "docx", "xlsx", "pptx", "custom_tools",
         "ask_user", "request_secret",
         "anonymize", "visitor_memory", "visitor_schedule", "image_vision", "knowledge", "apps",
+        "visualize",
     }
 
 

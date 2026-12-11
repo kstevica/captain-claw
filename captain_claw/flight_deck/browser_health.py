@@ -6,8 +6,10 @@ browser call, web page render and HTML→PDF export, and only the host's admin
 can fix it (``playwright install-deps`` needs root). This puts that in front
 of the admins, once per set of missing libraries, instead of in agents' logs.
 
-It never downloads a browser: with no Chromium installed yet there is
-nothing to check, and the agents' first browser call installs it.
+A Chromium missing for this Playwright (a fresh host, or a venv whose
+Playwright is newer than the browsers on disk — another deck's, say) is
+installed here, once, into the cache the agents use: left to an agent's first
+render, the download outlasted the tool call and a visitor's chart failed.
 """
 
 from __future__ import annotations
@@ -22,6 +24,8 @@ from captain_claw.logging import get_logger
 log = get_logger(__name__)
 
 _MARKER = ".browser-health.json"
+# Chromium and its headless shell are a few hundred MB.
+_INSTALL_TIMEOUT_S = 900
 _TITLE = "The browser can't start on this server"
 
 
@@ -37,7 +41,8 @@ async def probe() -> list[str] | None:
 
     try:
         async with async_playwright() as pw:
-            browser = await launch_chromium(pw.chromium, headless=True, auto_install=False)
+            browser = await launch_chromium(pw.chromium, headless=True, auto_install=True,
+                                            install_timeout=_INSTALL_TIMEOUT_S)
             await browser.close()
         return []
     except BrowserUnavailable as exc:

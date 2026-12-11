@@ -1317,3 +1317,52 @@ async def test_a_member_can_only_put_in_pictures_they_may_read(pptx_world):
                                     "slides": [{"title": "x", "image": str(secret)}]})
     assert not result.success and "Can't read the picture" in result.error
     _no_host_paths(result.error, w)
+
+
+# ── visualize: a visitor's render lands in their own saved/ files ─────
+
+
+@pytest.fixture
+def renders(world, monkeypatch):
+    """visualize without a Chromium: a fake PNG for every render."""
+    from captain_claw.tools import visualize as viz
+
+    async def fake_render(self, document, render, **kw):
+        return b"\x89PNG\r\n\x1a\nnot-blank", (400, 300, 800, 600)
+
+    monkeypatch.setattr(viz.VisualizeTool, "_render", fake_render)
+    monkeypatch.setattr(viz, "_is_blank", lambda png: False)
+    world.reg.register(viz.VisualizeTool())
+    return world
+
+
+async def test_a_visitor_renders_a_visual_into_their_own_files(renders):
+    world = renders
+    svg = "<svg width='40' height='20'><rect width='40' height='20' fill='#2f6fed'/></svg>"
+    result = await call(world, "visualize", {"html": svg, "title": "Timeline"}, p=VISITOR)
+    assert result.success, result.error
+    png = world.saved / "showcase" / SLUG / "timeline.png"
+    assert png.read_bytes().startswith(b"\x89PNG") and png.with_suffix(".html").is_file()
+
+    result = await call(world, "visualize", {"html": svg, "output_path": "Plan.html"}, p=VISITOR)
+    assert result.success, result.error
+    assert (world.saved / "tmp" / SLUG / "Plan.png").is_file()
+
+
+@pytest.mark.parametrize("output_path", ["../notes.html", "vfs:p/chart.html"])
+async def test_a_visitors_render_never_lands_outside_their_files(renders, output_path):
+    world = renders
+    reason = await refused(world, "visualize", {"html": "<p>x</p>", "output_path": output_path}, p=VISITOR)
+    assert reason.startswith(PATH_REFUSED_PREFIX) or reason == speaker.PUBLIC_VFS_MESSAGE
+    assert not (world.ws / "notes.html").exists()
+
+
+async def test_another_sessions_folder_is_refiled_under_the_visitors_own(renders):
+    """As the write tool does: the path is kept, inside their own folder."""
+    world = renders
+    result = await call(world, "visualize", {"html": "<p>x</p>", "output_path": "saved/tmp/other-session/x.html"},
+                        p=VISITOR)
+    assert result.success, result.error
+    other = world.saved / "tmp" / "other-session"
+    assert not (other / "x.html").exists() and not (other / "x.png").exists()
+    assert (world.saved / "tmp" / SLUG / "other-session" / "x.png").is_file()
