@@ -400,6 +400,9 @@ box gets two more buttons.
   done, so the visitor hears the start of a long answer at once. Only the agent's answer is read: not its
   steps, code blocks or links, and not a reply from before the switch went on. Sending a message, **Stop**,
   or turning the switch off stops the reading. A very long answer is read up to about 4,000 characters.
+  Each answer is read once: with the chat open in more than one tab or device, it's read on the one the
+  visitor last wrote from (or last turned the switch on in, while in front). A page that reconnects
+  while an answer is being read doesn't start it over.
 - **Record a voice message** (the mic, where **Send** is while the box is empty): the recording shows a
   timer, **Cancel** (or Esc) and **Send**. Sent, it's turned into text and goes as the visitor's own
   message, so the agent and the conversation see the words, never the audio. Up to 2 minutes each. The
