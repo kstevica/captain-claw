@@ -444,3 +444,24 @@ def test_a_visitor_is_offered_their_own_chrome_and_what_the_rule_lets_through():
             assert (err is None) == (action in enum), (action, err)
     finally:
         speaker.reset(tok)
+
+
+# ── visualize: a visitor's picture of the HTML visual the agent made ──
+
+
+def test_a_visitor_is_offered_visualize_with_their_own_output_path():
+    """A visitor asked for a picture of an HTML timeline; with no visualize the
+    agent tried the browser (their own Chrome) and asked them to connect it
+    (Studio, 2026-12-11). Now it is theirs, writing to their saved/ files."""
+    from captain_claw.tools.visualize import VisualizeTool
+
+    assert "visualize" in speaker.allowed_tools(VISITOR)
+    assert "visualize" in speaker.allowed_tools(MEMBER)
+    d = _offered(VisualizeTool, VISITOR)
+    assert "this visitor's earlier render" in _props(d)["output_path"]["description"]
+    assert {"html", "title", "libraries", "output_path"} <= set(_props(d))
+    # The owner's definition is the tool's own.
+    assert speaker.offered_definitions([_definition(VisualizeTool)], None)[0] == _definition(VisualizeTool)
+    # The visitor's browser points picture-making at visualize.
+    assert "visualize, not this" in speaker._VISITOR_DESCRIPTIONS["browser"]
+    assert "SVG" in speaker._VISITOR_PROMPT_LINES["visualize"]

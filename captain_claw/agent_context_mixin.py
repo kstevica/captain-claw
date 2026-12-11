@@ -3582,6 +3582,13 @@ class AgentContextMixin:
     def _page_look_way(self) -> str:
         """How this agent gets a picture of a web page it wrote, or ""."""
         offered = self._offered_tools(("browser", "visualize"))
+        if "browser" in offered and getattr(self, "_speaker_scoped", False) is True:
+            # A visitor's browser is their own Chrome, there only when they
+            # connect it: it can't open a file of this computer.
+            from captain_claw.speaker import is_public_principal, principal_for
+
+            if is_public_principal(principal_for(self)):
+                offered.discard("browser")
         if "browser" in offered and "visualize" in offered:
             return ("open it with `browser` and take a screenshot — where the browser can't "
                     "open the file, render a one-file page's HTML with `visualize`")
