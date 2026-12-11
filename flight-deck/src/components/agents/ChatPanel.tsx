@@ -1334,12 +1334,7 @@ function ChatContent({
           onClose={() => setSkillAsking(null)}
         />
       )}
-      {disclaimer && (
-        <p role="note" data-fd-agent-disclaimer className="mx-auto w-full max-w-4xl px-3 pt-2 text-center text-[11px] leading-snug text-zinc-500 wide:px-6">
-          <Info className="mr-1 inline h-3 w-3 -translate-y-px" />
-          {disclaimer}
-        </p>
-      )}
+      {disclaimer && <AgentDisclaimer key={`${session.containerId}|${disclaimer}`} text={disclaimer} />}
       {simple ? (
         /* The simple layout's composer: the box, and under the text its row
            of attach · paste · "What can I do?" … send. */
@@ -3519,6 +3514,31 @@ const ActivityToolRow = memo(function ActivityToolRow({ message }: { message: Ch
     </div>
   )
 })
+
+/** How long a legal or health agent's line shows under its chat before it folds away. */
+const DISCLAIMER_SHOWN_MS = 10_000
+
+/** A legal or health agent's line under its chat: shown for a while each time
+ *  its chat opens, then folded away so the room goes to the conversation (on a
+ *  phone it takes two or three lines). The agent says it in its answers too. */
+function AgentDisclaimer({ text }: { text: string }) {
+  const [hidden, setHidden] = useState(false)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setHidden(true), DISCLAIMER_SHOWN_MS)
+    return () => window.clearTimeout(timer)
+  }, [])
+  return (
+    <div data-fd-agent-disclaimer data-hidden={hidden || undefined} inert={hidden} aria-hidden={hidden || undefined}
+      className={`grid transition-[grid-template-rows,opacity] duration-500 ease-out motion-reduce:transition-none ${hidden ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr] opacity-100'}`}>
+      <div className="min-h-0 overflow-hidden">
+        <p role="note" className="mx-auto w-full max-w-4xl px-3 pt-2 text-center text-[11px] leading-snug text-zinc-500 wide:px-6">
+          <Info className="mr-1 inline h-3 w-3 -translate-y-px" />
+          {text}
+        </p>
+      </div>
+    </div>
+  )
+}
 
 const ActivityNarration = memo(function ActivityNarration({ message }: { message: ChatMessage }) {
   if (message.jev) {
