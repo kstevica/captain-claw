@@ -1,14 +1,17 @@
-// The visitor's files on the page: a chip in a reply or a message, and the
-// viewer it opens (pictures, audio, video; text files in fileViews.tsx). See
+// The visitor's files on the page: a chip in a reply or a message, the
+// pictures a reply made (shown as pictures too, under its text), and the
+// viewer they open (pictures, audio, video; text files in fileViews.tsx). See
 // fileActions.ts for what may show here and why. On a phone or tablet each
 // also shares the file itself (share.ts).
 
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Code2, Download, FileText, Loader2, Share, Share2, X } from 'lucide-react'
-import { closeViewer, downloadFile, formattedKind, openFile, textKind, toggleSource, useViewer } from './fileActions'
+import { fetchFile } from './api'
+import { closeViewer, downloadFile, fileKind, formattedKind, openFile, textKind, toggleSource, useViewer } from './fileActions'
 import { TextFile } from './fileViews'
 import { SHARE, appleDevice, shareFile, useFileShares } from './share'
-import { uploadName } from './text'
+import { freshToken } from './store'
+import { baseName, uploadName, type SentFile } from './text'
 
 const APPLE = appleDevice()
 
@@ -44,6 +47,75 @@ export function FileChip({ rel, label }: { rel: string; label?: string }) {
       {chip}
       <FileShareButton rel={rel} name={name} className="pub-chip-share" />
     </span>
+  )
+}
+
+// A reply's pictures, fetched once each (with the guest token, as the viewer
+// fetches them) and kept for the page's life: a chat scrolled back and forth
+// doesn't fetch them again. Keyed by the reply too, so a later reply that
+// replaced the same file shows the new one. The oldest go past PICTURES_KEPT.
+const PICTURES_KEPT = 60
+const pictures = new Map<string, Promise<string>>()
+
+function pictureUrl(rel: string, reply: string): Promise<string> {
+  const key = `${reply}\u0000${rel}`
+  let url = pictures.get(key)
+  if (!url) {
+    url = (async () => {
+      const blob = await fetchFile(await freshToken(), rel, 'view')
+      // An SVG shows in an <img> only with its own type (and never runs a script there).
+      return URL.createObjectURL(/\.svg$/i.test(rel) ? new Blob([blob], { type: 'image/svg+xml' }) : blob)
+    })()
+    url.catch(() => pictures.delete(key))
+    pictures.set(key, url)
+    while (pictures.size > PICTURES_KEPT) {
+      const [oldest, gone] = pictures.entries().next().value as [string, Promise<string>]
+      pictures.delete(oldest)
+      void gone.then((u) => URL.revokeObjectURL(u), () => {})
+    }
+  }
+  return url
+}
+
+/** The pictures among the files a reply made, shown as pictures (their chips
+ *  stay too). Each loads as it nears the screen; a tap opens it in the viewer. */
+export function MadePictures({ files, reply }: { files: SentFile[]; reply: string }) {
+  const shown = files.filter((f) => f.rel && fileKind(baseName(f.rel)) === 'image')
+  if (!shown.length) return null
+  return (
+    <div className="mt-2 flex flex-col items-start gap-2" aria-label="Pictures from this reply">
+      {shown.map((f) => <MadePicture key={f.rel} rel={f.rel} name={f.name?.trim() || uploadName(f.rel)} reply={reply} />)}
+    </div>
+  )
+}
+
+function MadePicture({ rel, name, reply }: { rel: string; name: string; reply: string }) {
+  const box = useRef<HTMLButtonElement>(null)
+  const [url, setUrl] = useState('')
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let live = true
+    const load = () => pictureUrl(rel, reply).then((u) => { if (live) setUrl(u) }, () => { if (live) setFailed(true) })
+    const el = box.current
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      void load()
+      return () => { live = false }
+    }
+    const seen = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) { seen.disconnect(); void load() }
+    }, { rootMargin: '600px 0px' })
+    seen.observe(el)
+    return () => { live = false; seen.disconnect() }
+  }, [rel, reply])
+  // The chip is still there: a picture that won't load just isn't shown.
+  if (failed) return null
+  return (
+    <button ref={box} type="button" className="pub-picture" data-loaded={url ? '' : undefined}
+      onClick={() => void openFile(rel, name)} title={name} aria-label={`View ${name}`}>
+      {url
+        ? <img src={url} alt={name} onError={() => setFailed(true)} />
+        : <Loader2 size={20} className="animate-spin" aria-hidden="true" />}
+    </button>
   )
 }
 

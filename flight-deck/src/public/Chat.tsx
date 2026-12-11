@@ -14,7 +14,7 @@ import { AskDock } from './asks'
 import { Composer } from './Composer'
 import { addFiles } from './uploads'
 import { Drawer } from './Drawer'
-import { FileChip, ShareIcon } from './files'
+import { FileChip, MadePictures, ShareIcon } from './files'
 import { InstallCard } from './InstallCard'
 import { SHARE, shareText, useSharePage } from './share'
 import { PublicMarkdown } from './Markdown'
@@ -284,6 +284,7 @@ function Message({ m, fresh }: { m: Msg; fresh: boolean }) {
         {m.checkin && <CheckinLabel kind={m.checkin} />}
         {m.steps && m.steps.length > 0 && <Steps steps={m.steps} open={!m.text} />}
         {text && <PublicMarkdown text={text} />}
+        {m.made && m.made.length > 0 && <MadePictures files={m.made} reply={m.id} />}
         {made.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Files from this reply">
             {made.map((f) => <FileChip key={f.rel} rel={f.rel} label={f.name} />)}

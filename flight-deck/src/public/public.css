@@ -141,6 +141,19 @@ body {
 /* Fetched, and the browser wanted a fresh tap: the next one shares. */
 .pub-chip-share[data-ready] { background: var(--pub-accent); border-color: var(--pub-accent); color: var(--pub-accent-ink); }
 
+/* A picture a reply made (files.tsx MadePictures): the picture itself, a tap
+   opens it in the viewer. A quiet box holds its place while it loads. */
+.pub-picture {
+  display: flex; align-items: center; justify-content: center; max-width: 100%;
+  overflow: hidden; border-radius: 1rem;
+  background: var(--pub-raised); border: 1px solid var(--pub-line);
+  color: var(--pub-faint); cursor: zoom-in;
+  transition: border-color .15s;
+}
+.pub-picture:not([data-loaded]) { width: min(100%, 22rem); height: 10rem; }
+.pub-picture:hover { border-color: color-mix(in oklab, var(--pub-accent) 40%, var(--pub-line)); }
+.pub-picture img { display: block; max-width: 100%; max-height: 28rem; height: auto; object-fit: contain; }
+
 /* ── Markdown ── */
 .pub-md { font-size: 1rem; line-height: 1.7; overflow-wrap: anywhere; }
 .pub-md > :first-child { margin-top: 0; }

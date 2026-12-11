@@ -3126,7 +3126,8 @@ function fileKind(group: string, ext: string): string {
 }
 
 /** A picture the turn made (image_gen, visualize, a chart the reply hands
- *  over) shown in the chat, a page it wrote (`html_file`), or any other file
+ *  over, an SVG it wrote — `html_file`, but a picture to look at) shown in
+ *  the chat, a page it wrote (`html_file`), or any other file
  *  it made (`file`: a script's output, a document, a spreadsheet) — named,
  *  never by its path on the server, with Open (a picture, a page or a PDF in
  *  a new tab, text in the viewer) and Download. A picture that won't load
@@ -3159,7 +3160,8 @@ const ChatFileCard = memo(function ChatFileCard({ message, conn, agentId, large 
     source: sharedRef ? 'shared' : 'chat',
   }), [rel, name, path, ext, message.fileSize, sharedRef])
   const group = getFileTypeGroup(file)
-  const picture = message.role === 'image'
+  // An SVG shows as a picture too: in an <img> it never runs a script.
+  const picture = message.role === 'image' || ext === '.svg'
   const url = urls?.view ?? ''
   if (picture && url && !failed) {
     return (

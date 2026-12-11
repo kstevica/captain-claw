@@ -490,8 +490,9 @@ function EmbeddedMessage({ message, agentHost, agentPort, agentAuth }: { message
     )
   }
 
-  // A picture the turn made: a small preview that opens in the viewer.
-  if (message.role === 'image' && agentPort) {
+  // A picture the turn made (an SVG it wrote too): a small preview that opens in the viewer.
+  const svgCard = (message.role === 'html_file' || message.role === 'file') && /\.svg$/i.test(message.content.trim())
+  if ((message.role === 'image' || svgCard) && agentPort) {
     const path = message.content.trim()
     const name = path.split(/[\\/]/).pop() || path
     return (
