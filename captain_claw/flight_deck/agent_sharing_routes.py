@@ -348,8 +348,12 @@ class _MemberConn:
         # one under way, and the title a scheduled run gives it.
         self.push_on = False
         self.seen = True
-        # A visitor's answers read aloud (public_voice.Reader), while they ask for it.
+        # A visitor's answers read aloud (public_voice.Reader): whether they ask
+        # for it here, the reader while this page is the one reading, and the
+        # answers it counted (a later reader on this socket counts on).
+        self.wants_reading = False
         self.reader = None
+        self.speech_answers = 0
         self.sent: set[str] = set()
         self.push_reply = ""
         self.push_title = ""

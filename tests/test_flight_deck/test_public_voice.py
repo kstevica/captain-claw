@@ -134,9 +134,17 @@ async def _until(cond, timeout: float = 3.0) -> None:
         await asyncio.sleep(0.01)
 
 
-def _reader(conn: FakeConn, db: FakeDB | None = None) -> pv.Reader:
+def _reader(conn: FakeConn, db: FakeDB | None = None, heard: pv._Heard | None = None) -> pv.Reader:
     return pv.Reader(conn, db or FakeDB(), owner="owner-1", ref=REF, slug="ana", key="sk-owner",
-                     language="hr", voice="Emma")
+                     language="hr", voice="Emma", heard=heard)
+
+
+@pytest.fixture(autouse=True)
+def _nothing_heard():
+    """What visitors heard is kept per chat for the deck's life: not between tests."""
+    pv._HEARD.clear()
+    yield
+    pv._HEARD.clear()
 
 
 # ── The setting and the text ─────────────────────────────────────────────
@@ -272,6 +280,215 @@ async def test_a_long_answer_is_cut(soniox, monkeypatch):
     await _until(lambda: ("fd_speech_end", 1) in conn.kinds())
     assert sum(len(t) for t in soniox.texts()) <= 41
     r.close()
+
+
+# ── Each answer read once ─────────────────────────────────────────────────
+
+
+def _said(sock: FakeSoniox) -> str:
+    return " ".join(sock.texts())
+
+
+async def test_a_final_message_spaced_otherwise_isnt_read_again(soniox):
+    conn = FakeConn()
+    r = _reader(conn)
+    # Streamed after a blank line, final without it (and spaced otherwise).
+    r.frame(_stream("\n\nHello there. How are you"))
+    await _until(lambda: ("fd_speech", 1) in conn.kinds())
+    r.frame(_answer("Hello there.  How are *you*?"))
+    await _until(lambda: ("fd_speech_end", 1) in conn.kinds())
+    assert _said(soniox) == "Hello there. How are you?"
+    r.close()
+
+
+async def test_a_final_message_with_the_words_before_a_tool_reads_only_the_rest(soniox):
+    conn = FakeConn()
+    r = _reader(conn)
+    r.frame(_stream("Let me check that. "))
+    await _until(lambda: ("fd_speech", 1) in conn.kinds())
+    r.frame(_frame("thinking", text="Searching", tool="web_search", phase="start"))
+    r.frame(_stream("It is sunny today. Enjoy"))
+    r.frame(_answer("Let me check that.\n\nIt is **sunny** today. Enjoy!"))
+    await _until(lambda: ("fd_speech_end", 1) in conn.kinds())
+    assert _said(soniox) == "Let me check that. It is sunny today. Enjoy!"
+    r.close()
+
+
+async def test_a_reworded_final_message_isnt_read_again(soniox):
+    conn = FakeConn()
+    r = _reader(conn)
+    # What was read is in it: its words after that are read.
+    r.frame(_stream("Your report is ready. Open it from the list"))
+    r.frame(_answer("All set: your [report](saved/r.docx) is ready to open from the files list."))
+    await _until(lambda: ("fd_speech_end", 1) in conn.kinds())
+    assert _said(soniox) == "Your report is ready. to open from the files list."
+    # It isn't: only what streamed and wasn't read yet.
+    r.frame(_frame("chat_message", role="user", content="And the other one?"))
+    r.frame(_stream("The other one is ready too. Open it the same way"))
+    r.frame(_answer("Done: the second document can be opened from your files as well."))
+    await _until(lambda: ("fd_speech_end", 2) in conn.kinds())
+    assert soniox.texts()[-2:] == ["The other one is ready too.", "Open it the same way."] or \
+        soniox.texts()[-1] == "The other one is ready too. Open it the same way."
+    r.close()
+
+
+async def test_a_sentence_repeated_in_the_stream_is_read_once(soniox):
+    conn = FakeConn()
+    r = _reader(conn)
+    # The model wrote it, was asked again, and started with the same sentence.
+    r.frame(_stream("The shop opens at nine tomorrow. "))
+    r.frame(_frame("status", status="Calling LLM (model)..."))
+    r.frame(_stream("The shop opens at nine tomorrow. Bring the receipt"))
+    r.frame(_answer("The shop opens at nine tomorrow. Bring the receipt."))
+    await _until(lambda: ("fd_speech_end", 1) in conn.kinds())
+    assert _said(soniox) == "The shop opens at nine tomorrow. Bring the receipt."
+    r.close()
+
+
+async def test_the_same_message_twice_is_read_once_in_a_turn(soniox):
+    conn = FakeConn()
+    r = _reader(conn)
+    r.frame(_answer("The shop opens at nine."))
+    await _until(lambda: ("fd_speech_end", 1) in conn.kinds())
+    r.frame(_answer("The shop opens at nine."))
+    await asyncio.sleep(0.1)
+    assert soniox.texts() == ["The shop opens at nine."]
+    # Another message in the turn is read; so is the same answer after the visitor writes again.
+    r.frame(_answer("Saturdays it opens at ten."))
+    await _until(lambda: ("fd_speech_end", 2) in conn.kinds())
+    r.frame(_frame("chat_message", role="user", content="And today?"))
+    r.frame(_answer("The shop opens at nine."))
+    await _until(lambda: ("fd_speech_end", 3) in conn.kinds())
+    assert soniox.texts() == ["The shop opens at nine.", "Saturdays it opens at ten.",
+                              "The shop opens at nine."]
+    r.close()
+
+
+async def test_a_page_reconnecting_mid_answer_doesnt_hear_the_start_again(soniox):
+    heard = pv._Heard()
+    first = FakeConn()
+    r1 = _reader(first, heard=heard)
+    r1.frame(_stream("One fine day. Two birds sang. Thr"))
+    await _until(lambda: "Two birds sang." in _said(soniox))
+    r1.close()  # the page's socket went; its next one reads on
+    second = FakeConn()
+    r2 = _reader(second, heard=heard)
+    r2.frame(_stream(" Three cats slept. Four"))
+    r2.frame(_answer("One fine day. Two birds sang. Three cats slept. Four dogs ran."))
+    await _until(lambda: ("fd_speech_end", 1) in second.kinds())
+    assert _said(soniox) == "One fine day. Two birds sang. Three cats slept. Four dogs ran."
+    r2.close()
+
+
+async def test_a_page_reconnecting_before_the_final_message_hears_nothing_again(soniox):
+    heard = pv._Heard()
+    r1 = _reader(FakeConn(), heard=heard)
+    r1.frame(_stream("All done here. "))
+    await _until(lambda: soniox.texts() == ["All done here."])
+    r1.close()
+    second = FakeConn()
+    r2 = _reader(second, heard=heard)
+    r2.frame(_answer("All done here."))
+    r2.frame(_frame("status", status="ready", turn_end="t1"))
+    await asyncio.sleep(0.1)
+    assert soniox.texts() == ["All done here."] and second.frames == []
+    r2.close()
+
+
+async def test_a_new_reader_on_the_socket_counts_on(soniox):
+    conn = FakeConn()
+    r1 = _reader(conn)
+    r1.frame(_answer("First."))
+    await _until(lambda: ("fd_speech_end", 1) in conn.kinds())
+    r1.close()  # reading off and on again: the page dropped answer 1 already
+    r2 = _reader(conn)
+    r2.frame(_answer("Second."))
+    await _until(lambda: ("fd_speech_end", 2) in conn.kinds())
+    assert [f["id"] for f in conn.frames if f["type"] == "fd_speech"][-1] == 2
+    r2.close()
+
+
+async def test_a_sentence_while_the_socket_closes_is_still_read(monkeypatch):
+    class SlowClose(FakeSoniox):
+        closing = False
+
+        async def close(self):
+            self.closing = True
+            await asyncio.sleep(0.2)
+            self.closed = True
+
+    sock = SlowClose()
+
+    async def _open(key):
+        return sock
+
+    async def _key(db, owner):
+        return "sk-owner"
+
+    monkeypatch.setattr(pv, "_open_soniox", _open)
+    monkeypatch.setattr(pv, "page_key", _key)
+    monkeypatch.setattr(pv, "KEEPALIVE_S", 0.05)
+    monkeypatch.setattr(pv, "IDLE_CLOSE_S", 0.05)
+    conn = FakeConn()
+    r = _reader(conn)
+    r.frame(_answer("First."))
+    await _until(lambda: ("fd_speech_end", 1) in conn.kinds())
+    await _until(lambda: sock.closing)
+    r.frame(_answer("Second."))
+    await _until(lambda: ("fd_speech_end", 2) in conn.kinds())
+    assert sock.texts() == ["First.", "Second."]
+    r.close()
+
+
+class Page(FakeConn):
+    """One of a visitor's pages of a chat (visitor_push's list)."""
+
+    def __init__(self, seen: bool = True):
+        super().__init__()
+        self.sub, self.lane, self.seen = "guest-1", "A", seen
+
+
+async def test_one_page_of_a_visitor_reads_aloud(soniox):
+    from captain_claw.flight_deck import visitor_push
+
+    front, behind = Page(), Page(seen=False)
+    db = FakeDB()
+    for p in (front, behind):
+        visitor_push.attach(p.sub, p)
+    try:
+        await pv.set_reading(front, db, {"type": "fd_voice", "read": True})
+        assert front.reader is not None
+        # A page behind turning reading on (a tab waking) doesn't take it.
+        await pv.set_reading(behind, db, {"type": "fd_voice", "read": True})
+        assert behind.reader is None and front.reader is not None
+        # The visitor writes from it: it reads from now on, the other stops.
+        await pv.set_reading(behind, db, {"type": "fd_voice", "stop": True})
+        assert behind.reader is not None and front.reader is None
+        for p in (front, behind):  # both pages get the answer; one reads it
+            if p.reader is not None:
+                p.reader.frame(_answer("Only once, please."))
+        await _until(lambda: ("fd_speech_end", 1) in behind.kinds())
+        assert soniox.texts() == ["Only once, please."] and front.frames == []
+        # A page in front turning reading on takes it back.
+        await pv.set_reading(front, db, {"type": "fd_voice", "read": True})
+        assert front.reader is not None and behind.reader is None
+        # Off there: nothing reads; a stop from a page not reading does nothing.
+        await pv.set_reading(front, db, {"type": "fd_voice", "read": False})
+        await pv.set_reading(front, db, {"type": "fd_voice", "stop": True})
+        assert front.reader is None and behind.reader is None
+        # Another visitor's page, or another lane, is apart.
+        other = Page()
+        other.lane = "B"
+        visitor_push.attach(other.sub, other)
+        await pv.set_reading(behind, db, {"type": "fd_voice", "stop": True})
+        await pv.set_reading(other, db, {"type": "fd_voice", "read": True})
+        assert behind.reader is not None and other.reader is not None
+        visitor_push.detach(other.sub, other)
+        pv._drop(other)
+    finally:
+        for p in (front, behind):
+            visitor_push.detach(p.sub, p)
+            pv._drop(p)
 
 
 # ── Which key pays ────────────────────────────────────────────────────────
@@ -414,6 +631,44 @@ class TestVisitorSocket:
             assert len(sock.texts()) == n
         finally:
             cm.__exit__(None, None, None)
+
+    def test_two_pages_of_a_visitor_read_an_answer_once(self, pws, monkeypatch):
+        sock = FakeSoniox()
+
+        async def _open(key):
+            return sock
+
+        async def _key(db, owner):
+            return "sk-owner"
+
+        monkeypatch.setattr(pv, "_open_soniox", _open)
+        monkeypatch.setattr(pv, "page_key", _key)
+        r = pws.client.put(f"{HTTP_FD}/fd/public-agents",
+                           json={"ref": REF, "settings": {"voice": {"on": True, "language": "de"}}},
+                           headers=_hdr(ADMIN))
+        assert r.status_code == 200, r.text
+        token = _visitor_token(pws)
+        cm1, s1, _ = _open_visitor(pws, token)
+        cm2, s2, _ = _open_visitor(pws, token)
+        try:
+            for s in (s1, s2):  # both pages have reading on; the later one reads
+                s.send_text(json.dumps({"type": "fd_voice", "read": True}))
+                s.send_text(json.dumps({"type": "fd_ping"}))
+                assert _recv_json(s)["type"] == "fd_pong"
+            answer = {"type": "chat_message", "role": "assistant", "content": "Nur einmal, bitte."}
+            for i in (0, 1):  # the agent sends the answer to both
+                pws.agent.push(i, answer)
+            got: list[dict] = []
+            while not any(f.get("type") == "fd_speech_end" for f in got):
+                got.append(_recv_json(s2))
+            assert any(f["type"] == "fd_speech" for f in got)
+            assert _recv_json(s1)["type"] == "chat_message"
+            s1.send_text(json.dumps({"type": "fd_ping"}))
+            assert _recv_json(s1)["type"] == "fd_pong"  # nothing read aloud on the first
+            assert sock.texts() == ["Nur einmal, bitte."]
+        finally:
+            cm2.__exit__(None, None, None)
+            cm1.__exit__(None, None, None)
 
     def test_reading_needs_the_page_voice_on(self, pws):
         cm, s, _ = _open_visitor(pws, _visitor_token(pws))

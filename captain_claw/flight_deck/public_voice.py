@@ -17,6 +17,12 @@ as Soniox makes it: the first sentence plays while the model still writes
 the rest. ``fd_speech_end`` closes an answer; ``fd_speech_error`` says
 reading stopped (``code`` ``off`` when its owner turned voice off).
 
+Soniox reads each answer once. One of a visitor's pages of a chat reads it
+aloud (the one they last wrote from, or that turned reading on while in
+front); and what they heard this turn is kept across their sockets
+(:class:`_Heard`), so neither the final message nor a page that reconnects
+mid-answer reads again what was already read.
+
 A voice message is recorded in the browser and sent whole
 (``POST /fd/public/a/<slug>/voice``); :func:`transcribe` turns it into the
 text the page then sends as the visitor's message.
@@ -68,6 +74,13 @@ KEEPALIVE_S = 20.0
 IDLE_CLOSE_S = 60.0
 # How long one stream may take to finish (its audio is a few seconds of speech).
 STREAM_TIMEOUT_S = 30.0
+# Where a final message picks up after what was read: the last ANCHOR letters
+# read, found in it. Fewer than ANCHOR_MIN letters could match anywhere; a
+# sentence that short is also read again rather than taken for a repeat.
+ANCHOR = 48
+ANCHOR_MIN = 12
+# What a visitor heard this turn, kept this long for their next socket.
+HEARD_KEEP_S = 600.0
 
 # A voice message: what Flight Deck takes (a couple of minutes of speech).
 VOICE_MESSAGE_MAX_BYTES = 4 * 1024 * 1024
@@ -196,12 +209,55 @@ def speakable(text: str) -> str:
     return re.sub(r"\s{2,}", " ", out).strip()
 
 
-def _common_prefix(a: str, b: str) -> int:
-    n = min(len(a), len(b))
-    i = 0
-    while i < n and a[i] == b[i]:
-        i += 1
-    return i
+def _letters(text: str) -> tuple[str, list[int]]:
+    """*text*'s letters and digits, lowercased, and where each is in *text*:
+    two versions of an answer compare through spacing, punctuation and
+    markdown (a reply streams with a blank line the final message lacks)."""
+    out: list[str] = []
+    where: list[int] = []
+    for i, ch in enumerate(text):
+        if ch.isalnum():
+            low = ch.lower()
+            out.append(low if len(low) == 1 else ch)
+            where.append(i)
+    return "".join(out), where
+
+
+_LEAD = " \t\r\n.,;:!?…。！？-–—)]}\"'”’»"
+
+
+class _Heard:
+    """What one visitor heard read aloud this turn, as :func:`_letters`: kept
+    for the chat (page, visitor, lane), not the socket, so a page that
+    reconnects mid-answer, or the final message after it, doesn't read again
+    what the socket before it read."""
+
+    __slots__ = ("said", "at")
+
+    def __init__(self) -> None:
+        self.said = ""
+        self.at = time.monotonic()
+
+
+_HEARD: dict[tuple[str, str, str], _Heard] = {}
+
+
+def _chat(conn) -> tuple[str, str, str]:
+    """A visitor's chat: the page (agent ref), the visitor, the lane."""
+    return (str(getattr(conn, "ref", "") or ""), str(getattr(conn, "sub", "") or ""),
+            str(getattr(conn, "lane", "") or ""))
+
+
+def heard_for(chat: tuple[str, str, str]) -> _Heard:
+    """What the visitor of *chat* heard this turn (forgotten after
+    :data:`HEARD_KEEP_S` without anything read)."""
+    now = time.monotonic()
+    for k in [k for k, h in _HEARD.items() if now - h.at > HEARD_KEEP_S]:
+        _HEARD.pop(k, None)
+    h = _HEARD.get(chat)
+    if h is None:
+        h = _HEARD[chat] = _Heard()
+    return h
 
 
 # ── Reading aloud ─────────────────────────────────────────────────────────
@@ -226,24 +282,29 @@ class Reader:
     sentence of an answer to a worker that streams it through Soniox and
     sends the audio on. Text written before a tool call is forgotten (it
     wasn't the answer); the final message's text that wasn't read yet is
-    read last."""
+    read last. Nothing the visitor heard this turn (*heard*, shared with the
+    reader of their socket before) is read again."""
 
     def __init__(self, conn, db, *, owner: str, ref: str, slug: str, key: str,
-                 language: str, voice: str) -> None:
+                 language: str, voice: str, heard: _Heard | None = None) -> None:
         self.conn, self.db = conn, db
         self.owner, self.ref, self.slug = owner, ref, slug
         self.key, self.language, self.voice = key, language, voice
+        self.heard = heard if heard is not None else _Heard()
         # ("text" | "end", answer, text) for the worker, in order.
         self.items: deque[tuple[str, int, str]] = deque()
         self.wake = asyncio.Event()
         self.worker: asyncio.Task | None = None
         self.closed = False
-        self.answer = 0          # the answer being read (frames carry it)
+        # The answer being read (frames carry it): counted on for the socket,
+        # so a reader after another on it never reuses an id the page dropped.
+        self.answer = int(getattr(conn, "speech_answers", 0) or 0)
         self.active = False      # an answer has started and not ended
         self.raw = ""            # its text as streamed since the last tool call
         self.upto = 0            # characters of visible(raw) handed to the voice
+        self.seg = ""            # letters of it read since the last tool call
         self.spoken = 0          # characters of this answer read aloud
-        self.stopped = 0         # answers up to this one aren't read on
+        self.stopped = self.answer  # answers up to this one aren't read on
         self.failed = 0          # this answer failed: the rest of it isn't read
 
     # ── fed from the relay (agent_sharing_routes._agent_to_client) ──
@@ -251,7 +312,7 @@ class Reader:
     def frame(self, text: str) -> None:
         """A frame the agent sent the visitor (already as they get it)."""
         if self.closed or not any(t in text for t in (
-                '"response_stream"', '"chat_message"', '"thinking"', '"turn_end"')):
+                '"response_stream"', '"chat_message"', '"thinking"', '"narration"', '"turn_end"')):
             return
         try:
             data = json.loads(text)
@@ -267,9 +328,14 @@ class Reader:
         elif kind == "thinking":
             tool = str(data.get("tool") or "")
             if tool and tool != "progress" and data.get("phase") != "done":
-                self.raw, self.upto = "", 0  # what came before a tool call wasn't the answer
+                self._step()  # what came before a tool call wasn't the answer
+        elif kind == "narration":
+            if data.get("source") != "jev":
+                self._step()  # what streamed was this line: a step, not the answer
         elif kind == "chat_message":
-            if data.get("role") == "assistant" and not (
+            if data.get("role") == "user":
+                self.heard.said = ""  # the visitor wrote: a new turn
+            elif data.get("role") == "assistant" and not (
                     data.get("automation_lane") or data.get("notification") is True
                     or data.get("proactive") is True or data.get("checkin")):
                 self._finish(str(data.get("content") or ""))
@@ -281,10 +347,14 @@ class Reader:
         being read goes no further, nor what of it is still to stream."""
         self.stopped = self.answer
         self.items.clear()
+        self.heard.said = ""
 
     def close(self) -> None:
+        """The socket went, reading went off, or another of the visitor's pages
+        reads now: nothing more is read here. What they heard is kept for it."""
         self.closed = True
-        self.stop()
+        self.stopped = self.answer
+        self.items.clear()
         if self.worker is not None and not self.worker.done():
             self.worker.cancel()
 
@@ -299,18 +369,41 @@ class Reader:
             piece, self.upto = shown[self.upto:m.end()], m.end()
             self._say(piece)
 
+    def _step(self) -> None:
+        self.raw, self.upto, self.seg = "", 0, ""
+
     def _finish(self, content: str | None) -> None:
-        if content is not None:
-            final = visible(content)
-            read = visible(self.raw)[:self.upto]
-            tail = final[len(read):] if final.startswith(read) else final[_common_prefix(final, read):]
-        else:
-            tail = visible(self.raw)[self.upto:]
+        tail = self._unread(content) if content is not None else visible(self.raw)[self.upto:]
         if tail.strip():
             self._say(tail)
         if self.active:
             self._put(("end", self.answer, ""))
-        self.raw, self.upto, self.active = "", 0, False
+        self.raw, self.upto, self.seg, self.active = "", 0, "", False
+
+    def _unread(self, content: str) -> str:
+        """What of the final message *content* the visitor hasn't heard: after
+        where what was read this turn ends in it (spacing, punctuation and
+        markdown aside). Words that differ from what streamed (the final
+        message reworded) read only what streamed and wasn't read yet."""
+        final = speakable(visible(content))
+        letters, where = _letters(final)
+        said = self.heard.said
+        if not said or not letters:
+            return final
+        cut = len(said) if letters.startswith(said) else -1
+        if cut < 0:
+            for part in (self.seg, said):  # since the last tool call, then the turn
+                if len(part) >= ANCHOR_MIN:
+                    anchor = part[-ANCHOR:]
+                    pos = letters.rfind(anchor)
+                    if pos >= 0:
+                        cut = pos + len(anchor)
+                        break
+        if cut < 0:
+            return visible(self.raw)[self.upto:] if self.seg else final
+        if cut >= len(letters):
+            return ""
+        return final[where[cut - 1] + 1:].lstrip(_LEAD)
 
     def _say(self, piece: str) -> None:
         text = speakable(piece)
@@ -319,6 +412,10 @@ class Reader:
         if not self.active:
             self.answer += 1
             self.active, self.spoken = True, 0
+            try:
+                self.conn.speech_answers = self.answer
+            except AttributeError:
+                pass
         if self.answer <= self.stopped or self.answer == self.failed:
             return
         room = SPOKEN_MAX - self.spoken
@@ -326,6 +423,12 @@ class Reader:
             return
         if len(text) > room:
             text = text[:room].rsplit(" ", 1)[0] + "…"
+        letters = _letters(text)[0]
+        if len(letters) >= ANCHOR_MIN and letters in self.heard.said:
+            return  # heard already this turn (a reconnect, a repeat): Soniox reads it once
+        self.seg += letters
+        self.heard.said += letters
+        self.heard.at = time.monotonic()
         self.spoken += len(text)
         self._put(("text", self.answer, text))
 
@@ -405,6 +508,13 @@ class Reader:
         finally:
             if sock is not None:
                 await _quiet_close(sock)
+            # A sentence that came while this worker was closing its socket
+            # found it still running: a new one reads it.
+            if self.items and not self.closed:
+                try:
+                    self.worker = asyncio.get_running_loop().create_task(self._work())
+                except RuntimeError:  # the deck is shutting down
+                    pass
 
     def _batch(self, answer: int, text: str) -> tuple[str, list[int]]:
         """``text`` and the sentences of the same answer that waited behind
@@ -489,29 +599,66 @@ async def _quiet_close(sock) -> None:
         pass
 
 
+def _drop(conn) -> None:
+    if conn.reader is not None:
+        conn.reader.close()
+        conn.reader = None
+
+
+def _other_pages(conn) -> list:
+    """The visitor's other pages of this chat (visitor_push's list)."""
+    from captain_claw.flight_deck import visitor_push
+
+    ref, sub, lane = _chat(conn)
+    return [c for c in visitor_push.pages_of(sub, ref, lane) if c is not conn]
+
+
 async def set_reading(conn, db, data: dict) -> None:
     """A visitor's ``fd_voice`` frame: ``read`` turns reading their answers
-    aloud on or off, ``stop`` stops the answer being read now."""
-    from captain_claw.flight_deck import public_agents as pa
+    aloud on or off, ``stop`` stops the answer being read now (the page also
+    sends it as the visitor writes).
 
+    One page of a visitor's chat reads its answers aloud, so Soniox reads
+    each once: the page they write from (``stop``), or one turning reading on
+    — except a page behind others while one in front reads (a tab waking in
+    the background doesn't take it away)."""
     read = data.get("read")
     if read is False:
-        if conn.reader is not None:
-            conn.reader.close()
-            conn.reader = None
+        conn.wants_reading = False
+        _drop(conn)
         return
-    if data.get("stop") is True and conn.reader is not None:
+    if read is True:
+        conn.wants_reading = True
+    elif not getattr(conn, "wants_reading", conn.reader is not None):
+        return
+    if conn.reader is None:
+        if data.get("stop") is not True and not getattr(conn, "seen", True) and any(
+                c.reader is not None and getattr(c, "seen", True) for c in _other_pages(conn)):
+            return
+        reader = await _new_reader(conn, db)
+        if reader is None:
+            return
+        for other in _other_pages(conn):
+            _drop(other)  # this page reads aloud from now on; another of the visitor's stops
+        conn.reader = reader
+    if data.get("stop") is True:
         conn.reader.stop()
-    if read is not True or conn.reader is not None:
-        return
+
+
+async def _new_reader(conn, db) -> Reader | None:
+    """A reader for *conn*'s chat, or None (and the page told) when its owner
+    turned voice off or has no key for it."""
+    from captain_claw.flight_deck import public_agents as pa
+
     row = await db.get_public_agent(conn.ref)
     voice = load_voice(pa.load_settings((row or {}).get("settings")))
     key = await page_key(db, str(row.get("owner_id") or "")) if row and voice["on"] else ""
     if not key:
         await conn.send({"type": "fd_speech_error", "code": "off", "message": OFF_TEXT})
-        return
-    conn.reader = Reader(conn, db, owner=str(row["owner_id"]), ref=conn.ref, slug=str(row["slug"]),
-                         key=key, language=voice["language"], voice=voice["voice"])
+        return None
+    return Reader(conn, db, owner=str(row["owner_id"]), ref=conn.ref, slug=str(row["slug"]),
+                  key=key, language=voice["language"], voice=voice["voice"],
+                  heard=heard_for(_chat(conn)))
 
 
 # ── Voice messages ────────────────────────────────────────────────────────

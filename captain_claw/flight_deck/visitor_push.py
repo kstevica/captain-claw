@@ -431,6 +431,11 @@ def someone_sees(sub: str, ref: str, lane: str) -> bool:
                for c in _PAGES.get(sub, ()))
 
 
+def pages_of(sub: str, ref: str, lane: str) -> list[Any]:
+    """This visitor's pages connected to this chat now."""
+    return [c for c in list(_PAGES.get(sub, ())) if not c.closed and c.ref == ref and c.lane == lane]
+
+
 def _first(tid: str) -> bool:
     if tid in _DECIDED:
         return False
