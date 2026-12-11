@@ -348,6 +348,9 @@ export function PublicPanel({ agentRef, onClose, onChange, readAgainOn = '' }: {
   const title = pub.settings.title || st.page.defaults.title
   const accent = HEX.test(pub.settings.accent || '') ? pub.settings.accent! : st.page.defaults.accent
   const status = STATUS[st.page.status || 'open'] || STATUS.open
+  // Paused by its owner with words of their own (Settings → While it's paused).
+  const statusHint = st.page.status === 'paused' && pub.paused && !held && pub.settings.paused_message
+    ? 'Visitors see your message' : status.hint
   // New pages start where the work is: making codes; then what visitors do.
   const section: Section = picked ?? (st.codes.length ? 'overview' : 'visitors')
   const here = SECTIONS.find((s) => s.value === section)!
@@ -360,7 +363,7 @@ export function PublicPanel({ agentRef, onClose, onChange, readAgainOn = '' }: {
     </span>
   )
   const statusPill = (
-    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-zinc-800/80 px-2 py-0.5 text-[11px] font-medium text-zinc-300" title={status.hint}>
+    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-zinc-800/80 px-2 py-0.5 text-[11px] font-medium text-zinc-300" title={statusHint}>
       <span className={`h-1.5 w-1.5 rounded-full ${status.dot} ${st.page.status === 'open' ? 'animate-pulse' : ''}`} />
       {status.text}
     </span>

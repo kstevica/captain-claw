@@ -276,7 +276,7 @@ function renew(): Promise<boolean> {
 function onRefused(err: api.ApiError): void {
   const code = err.code
   if (code === 'gone' || code === 'off') return block('gone', err.message)
-  if (code === 'paused') return block('paused', err.message)
+  if (code === 'paused') return pausedNow(err.message)
   if (code === 'revoked' || code === 'expired') {
     closeSocket()
     token = ''
@@ -289,6 +289,15 @@ function onRefused(err: api.ApiError): void {
 function block(kind: BlockedKind, message = ''): void {
   closeSocket()
   set({ phase: 'blocked', blocked: { kind, message }, busy: false, draft: '', activity: '', steps: [] })
+}
+
+/** Paused while the visitor is here: the screen at once, then the page again
+ *  for its owner's own words (they may have written them just now). */
+function pausedNow(message = ''): void {
+  block('paused', message)
+  void api.getPage().then((page) => {
+    if (get().blocked?.kind === 'paused') set({ page })
+  }).catch(() => {})
 }
 
 function toGate(notice = ''): void {
@@ -770,7 +779,7 @@ function onClosed(code: number, reason: string): void {
       token = ''
       return block(/expired/i.test(reason) ? 'expired' : 'revoked')
     case 4404: return block('gone')
-    case 4423: return block('paused')
+    case 4423: return pausedNow()
     case 4503: return block('off')
     // Stopped for a deck update: it comes back by itself.
     case 4409: return waitingOutUpdate() ? scheduleReconnect() : block('stopped')

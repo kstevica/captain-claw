@@ -359,7 +359,8 @@ class TestPublish:
                             "mcp": "", "made_by": None, "trusted": True,  # an admin's page: the deck's own
                             "powered_by": True, "telegram": "",
                             "checkins": False,  # off until the owner turns them on
-                            "share": True}  # the Share button: on until the owner turns it off
+                            "share": True,  # the Share button: on until the owner turns it off
+                            "paused_message": ""}  # only while its owner pauses it
             for secret in (HELPER_TOK, REF, ADMIN, "24987"):
                 assert secret not in r.text
             # Only the keys sent change.
@@ -382,6 +383,54 @@ class TestPublish:
             assert (await c.get(f"/fd/public/a/{SLUG}")).json()["share"] is False
             await _set(c, settings={"share": True})
             assert (await c.get(f"/fd/public/a/{SLUG}")).json()["share"] is True
+
+    async def test_paused_message(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            (code,) = await _codes(c)
+            token = await _guest_token(c, code["code"])
+            r = await _set(c, settings={"paused_message": "  Back on Monday.  \n\nThanks for waiting!  "})
+            said = "Back on Monday.\n\nThanks for waiting!"
+            assert r.status_code == 200 and r.json()["public"]["settings"]["paused_message"] == said
+            # Open: the page doesn't carry it.
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["paused_message"] == ""
+            await _set(c, paused=True)
+            page = (await c.get(f"/fd/public/a/{SLUG}")).json()
+            assert page["status"] == "paused" and page["paused_message"] == said
+            # Every refusal says it: a code typed now, and a visitor already in.
+            r = await _redeem(c, code["code"])
+            assert r.status_code == 503 and r.json()["detail"] == {"code": "paused", "message": said}
+            r = await c.get(f"/fd/public/a/{SLUG}/me", headers=_bearer(token))
+            assert r.status_code == 503 and r.json()["detail"]["message"] == said
+            # Too long: refused, the saved one kept.
+            r = await _set(c, settings={"paused_message": "x" * 301})
+            assert r.status_code == 400
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["paused_message"] == said
+            # Emptied: the standard words again.
+            await _set(c, settings={"paused_message": ""})
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["paused_message"] == ""
+            assert (await _redeem(c, code["code"])).json()["detail"]["message"] == pa.PAUSED_REASON
+            await _set(c, paused=False, settings={"paused_message": said})
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["paused_message"] == ""
+            assert (await c.get(f"/fd/public/a/{SLUG}/me", headers=_bearer(token))).status_code == 200
+
+    def test_paused_message_is_the_owners_only(self):
+        settings = json.dumps({"paused_message": "Back on Monday."})
+        assert pa.paused_message({"paused": 1, "held": "", "settings": settings}) == "Back on Monday."
+        # The deck holds the page (creators.py): its own words, not the owner's.
+        assert pa.paused_message({"paused": 1, "held": "not_creator", "settings": settings}) == ""
+        assert pa.paused_reason({"paused": 0, "held": "not_creator", "settings": settings}) == pa.PAUSED_REASON
+        assert pa.paused_message({"paused": 0, "held": "", "settings": settings}) == ""
+        assert pa.paused_reason({"paused": 1, "held": "", "settings": "{}"}) == pa.PAUSED_REASON
+
+    def test_close_reason_fits_a_close_frame(self):
+        from captain_claw.flight_deck.agent_sharing_routes import close_reason
+
+        assert close_reason("Access removed") == "Access removed"
+        assert close_reason("") == ""
+        assert close_reason("a" * 123) == "a" * 123
+        cut = close_reason("ž" * 100)  # 200 bytes: never cut inside a character
+        assert len(cut.encode()) <= 123 and cut == "ž" * 60 + "…"
 
     async def test_page_status(self, pdeck):
         async with _client() as c:
@@ -2222,6 +2271,30 @@ class TestVisitorSocket:
             pws.portal.call(_expire)
             frames = _expect_close(s, 4403, timeout=3)
             assert frames[-1]["reason"] == "This code has expired"
+        finally:
+            cm.__exit__(None, None, None)
+
+    def test_pause_closes_with_the_owners_message(self, pws, monkeypatch):
+        """A long message in other scripts: the fd_close frame carries all of
+        it, the socket's own close reason what fits a close frame."""
+        monkeypatch.setattr(sharing, "RECHECK_INTERVAL_S", 0.1)
+        said = ("Zatvoreno do ponedjeljka — hvala na strpljenju! " * 7).strip()[:300]
+        r = pws.client.put(f"{HTTP_FD}/fd/public-agents",
+                           json={"ref": REF, "settings": {"paused_message": said}}, headers=_hdr(ADMIN))
+        assert r.status_code == 200, r.text
+        cm, s, _ = _open_visitor(pws, _visitor_token(pws))
+        try:
+            pws.portal.call(functools.partial(pws.db.update_public_agent, REF, ADMIN, paused=1))
+            frames: list[dict] = []
+            while True:
+                msg = _recv(s, 3)
+                if msg["type"] == "websocket.close":
+                    break
+                frames.append(json.loads(msg["text"]))
+            assert msg["code"] == 4423
+            assert frames[-1] == {"type": "fd_close", "code": 4423, "reason": said}
+            assert len(msg["reason"].encode()) <= 123 and msg["reason"].endswith("…")
+            assert said.startswith(msg["reason"][:-1])
         finally:
             cm.__exit__(None, None, None)
 

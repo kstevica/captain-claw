@@ -1,6 +1,7 @@
 // The Public console's Settings, as one form with one Save: who can come in
 // (people with a code, or anyone with the link, and what each new visitor
-// gets), showing the page on the sign-in page, its Share button, in search
+// gets), what visitors are told while it's paused, showing the page on the
+// sign-in page, its Share button, in search
 // engines (public_search), a chat bubble on the owner's
 // website (embed.js), its own Telegram bot (saved apart: TelegramCard),
 // other AI agents (over MCP),
@@ -11,10 +12,10 @@
 
 import { useState, type ReactNode } from 'react'
 import {
-  Bot, DoorOpen, Gauge, Globe, KeyRound, Link2, MessageCircleQuestion, Plug, Search, Send, Share2, ShieldAlert, Sparkles, TriangleAlert, Users,
+  Bot, DoorOpen, Gauge, Globe, KeyRound, Link2, MessageCircleQuestion, PauseCircle, Plug, Search, Send, Share2, ShieldAlert, Sparkles, TriangleAlert, Users,
 } from 'lucide-react'
 import {
-  CHECKINS_DEFAULT_HOURS, CHECKINS_EVERY, embedSnippet, pageUrl, type AgentAccess, type AutoCodes, type Connections, type PublicChange, type PublicState, type VisitorPot,
+  CHECKINS_DEFAULT_HOURS, CHECKINS_EVERY, PAUSED_MESSAGE_MAX, PAUSED_STANDARD, embedSnippet, pageUrl, type AgentAccess, type AutoCodes, type Connections, type PublicChange, type PublicState, type VisitorPot,
 } from '../../services/publicAgents'
 import { ConnectionsList } from './ConnectionsCard'
 import { MAX_CONNECTED_TOOLS, connectionsKey, countTools } from './connections'
@@ -67,6 +68,8 @@ interface Draft {
   searchOn: boolean
   /** The page's Share button (on unless turned off). */
   shareOn: boolean
+  /** What visitors are told while it's paused ('' for the standard words). */
+  pausedMsg: string
 }
 
 const box = (n: number) => (n ? String(n) : '')
@@ -89,8 +92,12 @@ function draftOf(st: PublicState): Draft {
     checkinsEvery: pub.settings.checkins?.every_hours || CHECKINS_DEFAULT_HOURS,
     searchOn: !!pub.settings.search,
     shareOn: pub.settings.share !== false,
+    pausedMsg: pub.settings.paused_message || '',
   }
 }
+
+/** The message as the server keeps it: trimmed, no spaces at line ends. */
+const pausedText = (v: string) => v.trim().split('\n').map((l) => l.trimEnd()).join('\n')
 
 const siteList = (text: string) => text.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean)
 
@@ -142,6 +149,9 @@ function changeOf(st: PublicState, d: Draft): PublicChange {
   }
   if (d.searchOn !== !!pub.settings.search) out.settings = { ...(out.settings || {}), search: d.searchOn }
   if (d.shareOn !== (pub.settings.share !== false)) out.settings = { ...(out.settings || {}), share: d.shareOn }
+  if (pausedText(d.pausedMsg) !== (pub.settings.paused_message || '')) {
+    out.settings = { ...(out.settings || {}), paused_message: pausedText(d.pausedMsg) }
+  }
   return out
 }
 
@@ -420,6 +430,28 @@ export function SettingsView({ st, busy, apply }: {
               </div>
             </Row>
           )}
+        </div>
+      </Card>
+
+      <Card icon={PauseCircle} title="While it’s paused"
+        hint={`What visitors are told while you pause ${title}: on its page, in its Telegram bot and by other AI agents asking it.`}>
+        <div className="-my-3">
+          <div className="py-3">
+            <label htmlFor="pub-paused-message" className="text-sm font-medium text-zinc-200">Message for visitors</label>
+            <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">
+              Say why, or when you’ll be back. Leave it empty for the standard message.
+            </p>
+            <textarea id="pub-paused-message" rows={3} maxLength={PAUSED_MESSAGE_MAX} value={d.pausedMsg}
+              onChange={(e) => set({ pausedMsg: e.target.value })} placeholder={PAUSED_STANDARD}
+              className="mt-2 w-full resize-y rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm leading-relaxed text-zinc-100 placeholder-zinc-500 focus:border-violet-500/60 focus:outline-none focus:ring-2 focus:ring-violet-500/15" />
+            <div className="mt-1.5 flex items-start justify-between gap-3">
+              <Note>{pub.held
+                ? 'The deck paused the page: visitors see the deck’s message, not yours.'
+                : pub.paused ? 'The page is paused now: visitors see this once you save.'
+                  : 'Shown only while the page is paused.'}</Note>
+              <Note>{d.pausedMsg.length}/{PAUSED_MESSAGE_MAX}</Note>
+            </div>
+          </div>
         </div>
       </Card>
 

@@ -121,7 +121,7 @@ The page lives at `https://deck.example.com/a/front-desk`. The console's sidebar
   |---|---|
   | **Live** | Visitors can chat. An agent that sleeps when idle wakes up when a visitor starts. |
   | **Offline** | The agent isn't running. Start it so visitors can chat. |
-  | **Paused** | You switched **Open to visitors** off. Visitors see "Taking a short break". |
+  | **Paused** | You switched **Open to visitors** off. Visitors see "Taking a short break", with your own message when you wrote one (**Settings → While it's paused**). |
   | **Unavailable** | Flight Deck can't reach the agent. |
 
 - the link, with **Copy the page's link**, **QR code** and **Open the page**. The page's QR opens the page;
@@ -584,6 +584,7 @@ first**, turning on **AI agents can connect**, newly ticked connected tools, and
 | Card | What's in it |
 |---|---|
 | **Who can come in** | **People with a code** or **Anyone with the link** (with each new visitor's limits), and **Show on the sign-in page** |
+| **While it's paused** | **Message for visitors**: up to 300 characters visitors see while you pause the page, in place of the standard words; the page, its Telegram bot and other AI agents all say it. Empty: the standard message |
 | **Sharing** | **Share button**: visitors pass the page's link on ([above](#the-share-button)) |
 | **In search engines** | **Let search engines find it**, with the page's `llms.txt` once saved on ([above](#in-search-engines)) |
 | **Check-ins** | **Write to visitors first** and **How often**: at most one check-in per visitor in that time ([above](#check-ins)) |
@@ -911,6 +912,8 @@ visitors." or "This agent can't answer questions here (it may need an update)."
 shows "Resting — wakes up when you start" instead, and wakes on its own.
 
 **Visitors see "Taking a short break".** The page is paused, by you (**Open to visitors**) or by an admin.
+Your **Message for visitors** (**Settings → While it's paused**) shows under it; a page the deck paused shows
+the deck's words instead.
 
 **iPhone visitors can't turn on notifications.** On iPhone and iPad they work only from the Home Screen: add
 the page there and open it from the icon. It may ask for the code once.

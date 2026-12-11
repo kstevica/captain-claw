@@ -44,6 +44,8 @@ export interface PageView {
   checkins?: boolean
   /** The Share button: false when its owner turned it off. */
   share?: boolean
+  /** Its owner's own words while they pause it ('' or absent: the standard ones). */
+  paused_message?: string
 }
 
 /** A creator's page (not an admin's): who made it and where; ``path`` leads to
