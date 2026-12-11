@@ -1,6 +1,7 @@
 // The Public console's Settings, as one form with one Save: who can come in
 // (people with a code, or anyone with the link, and what each new visitor
-// gets), showing the page on the sign-in page, a chat bubble on the owner's
+// gets), showing the page on the sign-in page, in search engines
+// (public_search), a chat bubble on the owner's
 // website (embed.js), its own Telegram bot (saved apart: TelegramCard),
 // other AI agents (over MCP),
 // connected systems' tools visitors may use (plan §5.14),
@@ -10,7 +11,7 @@
 
 import { useState, type ReactNode } from 'react'
 import {
-  Bot, DoorOpen, Gauge, Globe, KeyRound, Link2, MessageCircleQuestion, Plug, Send, ShieldAlert, Sparkles, TriangleAlert, Users,
+  Bot, DoorOpen, Gauge, Globe, KeyRound, Link2, MessageCircleQuestion, Plug, Search, Send, ShieldAlert, Sparkles, TriangleAlert, Users,
 } from 'lucide-react'
 import {
   CHECKINS_DEFAULT_HOURS, CHECKINS_EVERY, embedSnippet, pageUrl, type AgentAccess, type AutoCodes, type Connections, type PublicChange, type PublicState, type VisitorPot,
@@ -62,6 +63,8 @@ interface Draft {
   checkinsOn: boolean
   /** Hours between two check-ins to one visitor. */
   checkinsEvery: number
+  /** Search engines may find the page (public_search). */
+  searchOn: boolean
 }
 
 const box = (n: number) => (n ? String(n) : '')
@@ -82,6 +85,7 @@ function draftOf(st: PublicState): Draft {
     embedSites: (pub.settings.embed?.sites || []).join('\n'),
     checkinsOn: !!pub.settings.checkins?.on,
     checkinsEvery: pub.settings.checkins?.every_hours || CHECKINS_DEFAULT_HOURS,
+    searchOn: !!pub.settings.search,
   }
 }
 
@@ -133,6 +137,7 @@ function changeOf(st: PublicState, d: Draft): PublicChange {
   if (d.checkinsOn !== !!ci.on || d.checkinsEvery !== (ci.every_hours || CHECKINS_DEFAULT_HOURS)) {
     out.settings = { ...(out.settings || {}), checkins: { on: d.checkinsOn, every_hours: d.checkinsEvery } }
   }
+  if (d.searchOn !== !!pub.settings.search) out.settings = { ...(out.settings || {}), search: d.searchOn }
   return out
 }
 
@@ -311,6 +316,8 @@ export function SettingsView({ st, busy, apply }: {
           : d.agentsOn && hourBad ? `At most ${lim.max_agent_messages_per_hour.toLocaleString()} agent messages an hour`
             : countTools(d.conn) > MAX_CONNECTED_TOOLS ? `Visitors may use at most ${MAX_CONNECTED_TOOLS} connected tools` : ''
   const mcpUrl = pageUrl(pub.mcp_path)
+  // An admin always; a creator when the deck lets creators (public_search).
+  const mayFind = !!st.publishing?.search
   const a2aCardUrl = pageUrl(pub.a2a_card_path || `/a/${pub.slug}/.well-known/agent-card.json`)
   const noCaps = !num(d.msgCap) && !num(d.tokCap)
   const autoLeft = st.codes.filter((c) => c.origin === 'auto' && c.status === 'active').length
@@ -341,6 +348,9 @@ export function SettingsView({ st, busy, apply }: {
     }
     if (change.settings?.checkins?.on && !pub.settings.checkins?.on) {
       asks.push(`${title} will now and then write first to visitors it can reach (an open page, notifications, or Telegram): a quick question or something it looked into from their own chats, never at night. Each check costs AI tokens from their allowance and your visitor pot; a check-in that goes out counts as one of their messages. Visitors can turn it off.`)
+    }
+    if (change.settings?.search && !pub.settings.search) {
+      asks.push(`Search engines and AI assistants will be able to find ${title} and read what anyone sees on its page: its name, line, welcome and starter questions, never what visitors say. Showing up in results can take days, and leaving them can take a while after you turn this off. Visitors who come from search chat within the page’s limits and your allowance.`)
     }
     if (change.slug) asks.push('The address changes: links you’ve sent stop working, and visitors sign in again with their code.')
     void apply(change, 'settings', asks.length ? `${asks.join('\n\n')}\n\nSave?` : undefined)
@@ -406,6 +416,30 @@ export function SettingsView({ st, busy, apply }: {
               </div>
             </Row>
           )}
+        </div>
+      </Card>
+
+      <Card icon={Search} title="In search engines"
+        hint={`Whether people can find ${title} by searching for it. Off, search engines are asked to leave the page out.`}>
+        <div className="-my-3 divide-y divide-zinc-800">
+          <Row label="Let search engines find it"
+            hint={!mayFind
+              ? (d.searchOn
+                ? 'Your deck’s admin doesn’t let creators show pages in search engines now, so it stays out of search until they do.'
+                : 'Your deck’s admin hasn’t let creators show their pages in search engines.')
+              : d.searchOn
+                ? 'Search engines and AI assistants can find it and read its name, line, welcome and starter questions, never what visitors say. It’s in the deck’s sitemap and llms.txt.'
+                : 'Off: search engines are asked not to list it.'}
+            note={d.searchOn && mayFind
+              ? (pub.settings.search
+                ? <Note>For AI assistants: <a href={pageUrl(`/a/${pub.slug}/llms.txt`)} target="_blank" rel="noreferrer" className="font-mono underline-offset-2 hover:underline">/a/{pub.slug}/llms.txt</a>{d.anyone ? '' : '. Visitors who find it still need a code from you.'}</Note>
+                : (d.anyone ? undefined : <Note>Visitors who find it still need a code from you.</Note>))
+              : undefined}>
+            <div className="flex sm:justify-end sm:pt-2">
+              <Switch on={d.searchOn} busy={!mayFind && !d.searchOn} label="Let search engines find it"
+                onChange={(searchOn) => set({ searchOn })} />
+            </div>
+          </Row>
         </div>
       </Card>
 

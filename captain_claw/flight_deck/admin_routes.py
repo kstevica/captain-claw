@@ -535,6 +535,9 @@ class UpdateConfigRequest(BaseModel):
     # Creators who aren't admins work in Studio (creators.studio_state); on, they
     # may also open the full Captain from there.
     creators_full_captain: bool | None = None
+    # Creators who aren't admins may let search engines find their pages
+    # (public_search.py); admins always may.
+    creators_search: bool | None = None
     # The most days any public page keeps its visitors' conversations
     # (visitor_retention.CHOICES; 0 = no maximum). Creators may choose shorter.
     creators_retention_days: int | None = None
@@ -597,6 +600,9 @@ SYSTEM_CONFIG_DEFAULTS = {
     # Creators who aren't admins land in Studio (/studio, only their agents and
     # pages); on, Studio also offers "Open full Captain" (the kiosk).
     "creators_full_captain": False,
+    # Creators who aren't admins may let search engines find their pages
+    # (public_search.py: robots tag, sitemap.xml, llms.txt). Admins always may.
+    "creators_search": False,
     # Visitors' conversations on every public page go after this many days
     # (visitor_retention.py); 0 = kept until the visitor or the owner deletes them.
     "creators_retention_days": 0,
@@ -952,6 +958,10 @@ async def update_config(body: UpdateConfigRequest, admin: dict = Depends(require
         studio_guard.forget()
     if "creators_mode" in updates:
         await creators.resync(db)
+    if {"creators_mode", "creators_search", "instance_name"} & set(updates):
+        from captain_claw.flight_deck import public_search
+
+        public_search.forget()  # which pages search engines may find, and the deck's name there
     if was.get("llm_relay_enabled") != now.get("llm_relay_enabled"):
         # Started (or stopped) now, not at its next watch; agents started from
         # then on get it. Starting can take a while: not in this request.

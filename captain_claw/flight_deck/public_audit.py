@@ -79,7 +79,7 @@ CREATOR_LIMITS = ("max_public_agents", "replies_at_once", "visitor_messages_per_
                   "visitor_tokens_per_day")
 # The deck's settings for creators (admin_routes system config).
 DECK_SETTINGS = ("creators_mode", "creators_new_users", "creators_reserved",
-                 "creators_visitor_tokens_per_day", "creators_full_captain",
+                 "creators_visitor_tokens_per_day", "creators_full_captain", "creators_search",
                  "creators_retention_days", "creators_own_tokens_per_day",
                  "creators_training_tokens_per_day", "creators_max_agents",
                  "registration_open", "signup_daily_cap", "signup_block_disposable",

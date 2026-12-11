@@ -36,6 +36,8 @@ export interface SystemConfig {
   creators_visitor_tokens_today?: number
   // Creators who aren't admins work in Studio; on, they may also open the full Captain.
   creators_full_captain: boolean
+  // Creators who aren't admins may let search engines find their pages (admins always may).
+  creators_search: boolean
   // Deck-wide caps on creators who aren't admins, all of them together
   // (creator_caps.py; 0 = no cap): their own AI tokens a day, their agents'
   // training tokens a day and their agents on the deck. Today's counts are read
@@ -119,7 +121,7 @@ export interface ModelRelayStatus {
 export const CONFIG_DEFAULTS: SystemConfig = {
   docker_spawn_enabled: true, kiosk_mode: 'off', kiosk_new_users: false,
   creators_mode: 'off', creators_new_users: false, creators_reserved: '', creators_visitor_tokens_per_day: 0,
-  creators_full_captain: false, creators_retention_days: 0,
+  creators_full_captain: false, creators_search: false, creators_retention_days: 0,
   creators_own_tokens_per_day: 0, creators_training_tokens_per_day: 0, creators_max_agents: 0,
   registration_open: false, signup_daily_cap: 100, signup_block_disposable: true, signup_blocked_domains: '',
   signup_verify_email: false, signup_verify_via: '',

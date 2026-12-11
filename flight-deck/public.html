@@ -23,6 +23,17 @@
         opacity: .08; animation: pub-boot 1.4s ease-in-out infinite; }
       @keyframes pub-boot { 50% { opacity: .18; transform: scale(.94); } }
       @media (prefers-reduced-motion: reduce) { .pub-boot span { animation: none; } }
+      /* A page made to be found (public_search.py): what anyone sees on it, as
+         text, until the page's script takes over. */
+      .pub-static { box-sizing: border-box; max-width: 34rem; margin: 0 auto; padding: 14vh 1.5rem 2rem;
+        font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+      .pub-static h1 { font-size: 1.6rem; line-height: 1.25; margin: 0 0 .4rem; }
+      .pub-static h2 { font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; opacity: .6; margin: 1.75rem 0 .5rem; }
+      .pub-static p, .pub-static ul { margin: .5rem 0; opacity: .85; }
+      .pub-static ul { padding-left: 1.2rem; }
+      .pub-static a { color: inherit; }
+      .pub-static .pub-static-line { font-size: 1.05rem; opacity: .7; }
+      .pub-static .pub-static-note { font-size: .75rem; opacity: .55; margin-top: 2rem; }
     </style>
   </head>
   <body>
