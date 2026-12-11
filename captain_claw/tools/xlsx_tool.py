@@ -350,6 +350,7 @@ class XlsxTool(Tool):
         DocxTool._register(path, target, kwargs)
         lines = [f"Created {_show(target)} ({size:,} bytes)."]
         lines += X.overview(book)
+        book.close()
         lines += self._calculated_lines(report)
         return ToolResult(
             success=True, content="\n".join(lines),
@@ -387,6 +388,12 @@ class XlsxTool(Tool):
 
     def _read(self, source: Path, kwargs: dict[str, Any]) -> ToolResult:
         book = X.Book(source.read_bytes())
+        try:
+            return self._read_book(book, source, kwargs)
+        finally:
+            book.close()
+
+    def _read_book(self, book: X.Book, source: Path, kwargs: dict[str, Any]) -> ToolResult:
         view = str(kwargs.get("view") or "both").lower()
         if view not in ("both", "values", "formulas"):
             view = "both"
@@ -436,7 +443,10 @@ class XlsxTool(Tool):
 
     def _check(self, source: Path) -> ToolResult:
         book = X.Book(source.read_bytes())
-        issues, stats = X.check_book(book)
+        try:
+            issues, stats = X.check_book(book)
+        finally:
+            book.close()
         counts = {level: sum(1 for i in issues if i.level == level) for level in ("error", "warn", "info")}
         head = (f"{source.name}: checked {stats['sheets']} sheet(s) and {stats['formulas']:,} formula(s) — "
                 f"{counts['error']} error(s), {counts['warn']} warning(s), {counts['info']} note(s).")
@@ -480,8 +490,11 @@ class XlsxTool(Tool):
         def run() -> tuple[bytes, bytes, X.Report]:
             original = source.read_bytes()
             book = X.Book(original)
-            report = X.Editor(book, author=author, default_sheet=default_sheet).apply(edits)
-            return original, book.to_bytes(), report
+            try:
+                report = X.Editor(book, author=author, default_sheet=default_sheet).apply(edits)
+                return original, book.to_bytes(), report
+            finally:
+                book.close()
 
         original, data, report = await asyncio.to_thread(run)
         backup = ""

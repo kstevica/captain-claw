@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+import io
 import math
 from pathlib import Path
 import posixpath
@@ -403,6 +404,20 @@ def _xlsx_part(target: str) -> str:
     return posixpath.normpath(posixpath.join("xl", target))
 
 
+def _xlsx_rows(data: bytes, main: str) -> Iterator[ET.Element]:
+    """A sheet's rows one at a time, each let go once read: a sheet that hides
+    every row below its table would otherwise sit in memory as a million elements."""
+    row_tag, data_tag = f"{{{main}}}row", f"{{{main}}}sheetData"
+    sheet_data = None
+    for event, el in ET.iterparse(io.BytesIO(data), events=("start", "end")):
+        if event == "start":
+            if el.tag == data_tag:
+                sheet_data = el
+        elif el.tag == row_tag and sheet_data is not None:
+            yield el
+            sheet_data.remove(el)
+
+
 def _extract_xlsx_markdown(path: Path, max_rows: int) -> str:
     """Extract XLSX sheets as markdown tables."""
     ns_main = {"x": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
@@ -444,10 +459,9 @@ def _extract_xlsx_markdown(path: Path, max_rows: int) -> str:
             if sheet_path not in archive.namelist():
                 continue
 
-            sheet_root = ET.fromstring(archive.read(sheet_path))
             rows: list[list[str]] = []
             max_col = 0
-            for row_el in sheet_root.findall(".//x:sheetData/x:row", ns_main):
+            for row_el in _xlsx_rows(archive.read(sheet_path), ns_main["x"]):
                 if len(rows) >= max_rows:
                     break
                 row_values: dict[int, str] = {}
