@@ -348,6 +348,8 @@ class _MemberConn:
         # one under way, and the title a scheduled run gives it.
         self.push_on = False
         self.seen = True
+        # A visitor's answers read aloud (public_voice.Reader), while they ask for it.
+        self.reader = None
         self.sent: set[str] = set()
         self.push_reply = ""
         self.push_title = ""
@@ -373,6 +375,7 @@ class _MemberConn:
             return
         self.closed = True
         self.close_code = code
+        self.stop_reading()
         try:
             try:
                 await self.send({"type": "fd_close", "code": code, "reason": reason})
@@ -409,10 +412,16 @@ class _MemberConn:
         self.browser_gone()
         await self._close_upstream()
 
+    def stop_reading(self) -> None:
+        if self.reader is not None:
+            self.reader.close()
+            self.reader = None
+
     def browser_gone(self) -> None:
         """The browser went away: nothing more goes to it. The upstream stays
         for the socket's end (serve_member_socket), which keeps it to hear a
         visitor's reply end (visitor_push.may_watch)."""
+        self.stop_reading()
         self.closed = True
         self.client_closed.set()
         self.done.set()
@@ -733,6 +742,12 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
         if ftype == "fd_presence":  # the page in front or not (visitor_push); never forwarded
             visitor_push.set_seen(conn, data.get("seen"))
             continue
+        if ftype == "fd_voice":  # a visitor's answers read aloud (public_voice); never forwarded
+            if conn.public:
+                from captain_claw.flight_deck import public_voice
+
+                await public_voice.set_reading(conn, db, data)
+            continue
         agent_idle.touch(rec.slug)  # a member at work keeps it up
 
         if ftype == "fd_auth":  # a rotated FD token; consumed here, never forwarded
@@ -977,6 +992,8 @@ async def _agent_to_client(conn: _MemberConn) -> None:
             text = msg if isinstance(msg, str) else bytes(msg).decode("utf-8", "replace")
             text = await restorer.frame(text)
             visitor_push.note(conn, text)  # before the turn's end is forgotten below
+            if conn.reader is not None:
+                conn.reader.frame(text)  # read aloud as it streams (public_voice)
             if '"turn_end"' in text:
                 try:
                     data = json.loads(text)

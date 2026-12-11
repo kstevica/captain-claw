@@ -1,6 +1,7 @@
 // The Public console's Settings, as one form with one Save: who can come in
 // (people with a code, or anyone with the link, and what each new visitor
-// gets), what visitors are told while it's paused, showing the page on the
+// gets), what visitors are told while it's paused, voice (answers read aloud
+// and voice messages, on the owner's Soniox key), showing the page on the
 // sign-in page, its Share button, in search
 // engines (public_search), a chat bubble on the owner's
 // website (embed.js), its own Telegram bot (saved apart: TelegramCard),
@@ -12,7 +13,7 @@
 
 import { useState, type ReactNode } from 'react'
 import {
-  Bot, DoorOpen, Gauge, Globe, KeyRound, Link2, MessageCircleQuestion, PauseCircle, Plug, Search, Send, Share2, ShieldAlert, Sparkles, TriangleAlert, Users,
+  AudioLines, Bot, DoorOpen, Gauge, Globe, KeyRound, Link2, MessageCircleQuestion, PauseCircle, Plug, Search, Send, Share2, ShieldAlert, Sparkles, TriangleAlert, Users,
 } from 'lucide-react'
 import {
   CHECKINS_DEFAULT_HOURS, CHECKINS_EVERY, PAUSED_MESSAGE_MAX, PAUSED_STANDARD, embedSnippet, pageUrl, type AgentAccess, type AutoCodes, type Connections, type PublicChange, type PublicState, type VisitorPot,
@@ -70,6 +71,10 @@ interface Draft {
   shareOn: boolean
   /** What visitors are told while it's paused ('' for the standard words). */
   pausedMsg: string
+  /** Voice for visitors: on, the main language, the voice reading answers. */
+  voiceOn: boolean
+  voiceLang: string
+  voiceName: string
 }
 
 const box = (n: number) => (n ? String(n) : '')
@@ -93,6 +98,9 @@ function draftOf(st: PublicState): Draft {
     searchOn: !!pub.settings.search,
     shareOn: pub.settings.share !== false,
     pausedMsg: pub.settings.paused_message || '',
+    voiceOn: !!pub.settings.voice?.on,
+    voiceLang: pub.settings.voice?.language || 'en',
+    voiceName: pub.settings.voice?.voice || st.voice?.default_voice || 'Adrian',
   }
 }
 
@@ -151,6 +159,10 @@ function changeOf(st: PublicState, d: Draft): PublicChange {
   if (d.shareOn !== (pub.settings.share !== false)) out.settings = { ...(out.settings || {}), share: d.shareOn }
   if (pausedText(d.pausedMsg) !== (pub.settings.paused_message || '')) {
     out.settings = { ...(out.settings || {}), paused_message: pausedText(d.pausedMsg) }
+  }
+  const v = draftOf(st)
+  if (d.voiceOn !== v.voiceOn || d.voiceLang !== v.voiceLang || d.voiceName !== v.voiceName) {
+    out.settings = { ...(out.settings || {}), voice: { on: d.voiceOn, language: d.voiceLang, voice: d.voiceName } }
   }
   return out
 }
@@ -299,6 +311,59 @@ function Choice({ on, icon: Icon, title, text, onPick }: {
 
 // ── The form ──
 
+const selectCls = 'w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-violet-500/60 focus:outline-none focus:ring-2 focus:ring-violet-500/15'
+const ACCENTS: Record<string, string> = {
+  neutral: 'Neutral', british: 'British', spanish: 'Spanish accent', australian: 'Australian', indian: 'Indian',
+}
+
+/** Voice for visitors (public_voice): answers read aloud as they're written,
+ *  voice messages turned into text — on the owner's Soniox key. */
+function VoiceCard({ st, title, d, set }: {
+  st: PublicState; title: string; d: Draft; set: (patch: Partial<Draft>) => void
+}) {
+  const opts = st.voice
+  const ready = !!opts?.ready
+  const saved = !!st.public!.settings.voice?.on
+  const groups = opts?.voice_groups?.length ? opts.voice_groups : [{ accent: '', voices: opts?.voices || [] }]
+  const keyNote = opts?.own_key_needed
+    ? 'Your visitors’ voice runs on your own Soniox key: add it in Connections → Soniox.'
+    : 'Connect Soniox in Connections to turn this on.'
+  return (
+    <Card icon={AudioLines} title="Voice"
+      hint={`Visitors can hear ${title}’s answers read aloud while they’re still being written, and talk instead of typing: a voice message turns into text and goes as their message.`}>
+      <div className="-my-3 divide-y divide-zinc-800">
+        <Row label="Voice for visitors"
+          hint={!ready ? keyNote
+            : d.voiceOn ? 'A speaker switch and a mic in the chat box. Each visitor turns reading aloud on for themselves.'
+              : 'Off: visitors type and read.'}
+          note={!ready && saved ? <Note>It’s on, but stays off for visitors until there’s a key.</Note> : undefined}>
+          <div className="flex sm:justify-end sm:pt-2">
+            <Switch on={d.voiceOn} busy={!ready && !d.voiceOn} label="Voice for visitors"
+              onChange={(voiceOn) => set({ voiceOn })} />
+          </div>
+        </Row>
+        {d.voiceOn && opts && (
+          <>
+            <Row id="pub-voice-language" label="Main language"
+              hint="What visitors mostly speak. Voice messages are heard in it first (others still work), and answers are read in it.">
+              <select id="pub-voice-language" value={d.voiceLang} onChange={(e) => set({ voiceLang: e.target.value })} className={selectCls}>
+                {opts.languages.map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
+              </select>
+            </Row>
+            <Row id="pub-voice-name" label="Voice" hint="Who reads the answers.">
+              <select id="pub-voice-name" value={d.voiceName} onChange={(e) => set({ voiceName: e.target.value })} className={selectCls}>
+                {groups.map((g) => g.accent
+                  ? <optgroup key={g.accent} label={ACCENTS[g.accent] || g.accent}>{g.voices.map((v) => <option key={v} value={v}>{v}</option>)}</optgroup>
+                  : g.voices.map((v) => <option key={v} value={v}>{v}</option>))}
+              </select>
+            </Row>
+          </>
+        )}
+      </div>
+    </Card>
+  )
+}
+
 export function SettingsView({ st, busy, apply }: {
   st: PublicState
   busy: string
@@ -365,6 +430,9 @@ export function SettingsView({ st, busy, apply }: {
     }
     if (change.settings?.search && !pub.settings.search) {
       asks.push(`Search engines and AI assistants will be able to find ${title} and read what anyone sees on its page: its name, line, welcome and starter questions, never what visitors say. Showing up in results can take days, and leaving them can take a while after you turn this off. Visitors who come from search chat within the page’s limits and your allowance.`)
+    }
+    if (change.settings?.voice?.on && !pub.settings.voice?.on) {
+      asks.push(`Visitors can hear ${title}’s answers read aloud and send voice messages. Both run on your Soniox account: reading costs by the character, voice messages by the minute.`)
     }
     if (change.slug) asks.push('The address changes: links you’ve sent stop working, and visitors sign in again with their code.')
     void apply(change, 'settings', asks.length ? `${asks.join('\n\n')}\n\nSave?` : undefined)
@@ -454,6 +522,8 @@ export function SettingsView({ st, busy, apply }: {
           </div>
         </div>
       </Card>
+
+      <VoiceCard st={st} title={title} d={d} set={set} />
 
       <Card icon={Share2} title="Sharing"
         hint={`Visitors pass ${title} on to others with its link.`}>

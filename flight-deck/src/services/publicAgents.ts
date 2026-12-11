@@ -27,6 +27,27 @@ export interface PageSettings {
   share?: boolean
   /** What visitors are told while its owner pauses it; '' or absent: the standard words. */
   paused_message?: string
+  /** Answers read aloud and voice messages (public_voice); absent means off. */
+  voice?: VoiceSetting
+}
+
+/** Voice for visitors: the page's main language (an ISO code) and the voice reading answers. */
+export interface VoiceSetting {
+  on: boolean
+  language: string
+  voice: string
+}
+
+/** What the owner's Voice card offers (public_agent_routes._voice_view). */
+export interface VoiceOptions {
+  /** A Soniox key this owner's visitors may use (their own; the deck's for an admin). */
+  ready: boolean
+  /** The deck has a key, but a creator's visitors need the creator's own. */
+  own_key_needed: boolean
+  languages: { code: string; name: string }[]
+  voices: string[]
+  default_voice: string
+  voice_groups?: { accent: string; voices: string[] }[]
 }
 
 /** The longest message for visitors while paused (public_agents.SETTINGS_LIMITS). */
@@ -279,6 +300,8 @@ export interface PublicState {
   /** Codes new visitors got from the page today. */
   new_visitors_today: number
   line: AgentLine
+  /** Voice for visitors: whether there's a Soniox key for it, and what to pick from. */
+  voice?: VoiceOptions
   publishing?: Publishing
   /** An admin took this agent's page down (C6): it can't go public again until an admin allows it. */
   taken_down?: { reason: string; at: string } | null

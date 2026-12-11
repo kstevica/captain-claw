@@ -183,14 +183,16 @@ async def temporary_key(
 async def transcribe(
     api_key: str, audio: bytes, *, mime: str = "audio/ogg", filename: str = "audio",
     language_hints: list[str] | None = None, language_identification: bool = True,
-    poll_max: int = 60, timeout: float = 120.0,
+    poll_max: int = 60, poll_every: float = 1.0, timeout: float = 120.0,
 ) -> Transcript:
     """Transcribe *audio* with Soniox's async API.
 
     Returns the :class:`Transcript` (``text`` may be "" — Soniox heard no
     speech). Raises :class:`SonioxError` with a short user-facing reason for
     every failure; each one is also logged with Soniox's real answer. The
-    uploaded file and the job are deleted on every exit path.
+    uploaded file and the job are deleted on every exit path. The job is
+    asked about every *poll_every* seconds, at most *poll_max* times (a short
+    recording is done in well under a second).
     """
     if not api_key:
         raise SonioxError(0, "no Soniox API key")
@@ -245,10 +247,11 @@ async def transcribe(
                         err = str(pj.get("error_message") or pj.get("error") or "").strip()
                         log.warning("soniox STT job errored: %s", err or "(no error_message)")
                         raise SonioxError(200, f"Soniox couldn't process the audio{(': ' + err) if err else ''}")
-                    await asyncio.sleep(1)
+                    await asyncio.sleep(poll_every)
                 if status != "completed":
-                    log.warning("soniox STT timed out after %ss (last status=%r)", poll_max, status)
-                    raise SonioxError(0, f"Soniox timed out after {poll_max}s")
+                    waited = round(poll_max * poll_every)
+                    log.warning("soniox STT timed out after %ss (last status=%r)", waited, status)
+                    raise SonioxError(0, f"Soniox timed out after {waited}s")
 
                 tr = await client.get(f"{base}/v1/transcriptions/{transcription_id}/transcript", headers=headers)
                 if tr.status_code >= 400:

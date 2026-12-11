@@ -454,6 +454,9 @@ async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
         if row is not None else 0,
         # The visitor line now (public_line): the deck's limits and this agent's place in it.
         "line": await _agent_line(db, rec.ref, uid),
+        # Voice for visitors (public_voice): whether the owner has a Soniox key
+        # their visitors may use, and the languages and voices to pick from.
+        "voice": await _voice_view(db, uid),
         "limits": {"max_codes": pa.MAX_CODES_PER_AGENT, "max_per_request": pa.MAX_CODES_PER_REQUEST,
                    "default_messages_per_day": pa.DEFAULT_MESSAGES_PER_DAY,
                    "default_tokens_per_day": pa.DEFAULT_TOKENS_PER_DAY,
@@ -462,6 +465,16 @@ async def _owner_state(db, user: dict, rec: sharing.AgentRecord) -> dict:
                    "max_expiry_days": pa.EXPIRY_MAX_DAYS,
                    "max_agent_messages_per_hour": pa.AGENT_PER_HOUR_MAX},
     }
+
+
+async def _voice_view(db, owner: str) -> dict:
+    """``ready``: a Soniox key the owner's visitors may use; ``own_key_needed``:
+    the deck has one, but a creator's visitors need the creator's own."""
+    from captain_claw.flight_deck import public_voice, soniox_routes
+
+    ready = bool(await public_voice.page_key(db, owner))
+    has_some = bool((await soniox_routes.resolve_key(owner))[0])
+    return {"ready": ready, "own_key_needed": has_some and not ready, **public_voice.options()}
 
 
 async def _visitor_pot_view(db, owner: str) -> dict:
@@ -1570,7 +1583,7 @@ async def _shown(db, slug: str) -> tuple[dict, sharing.AgentRecord | None]:
 
 @visitor_router.get("/{slug}")
 async def public_page(slug: str) -> dict:
-    from captain_claw.flight_deck import public_telegram
+    from captain_claw.flight_deck import public_telegram, public_voice
 
     _require_on()
     db = get_db()
@@ -1582,7 +1595,9 @@ async def public_page(slug: str) -> dict:
             # "Powered by Captain" under the chat, as on the deck's sign-in page.
             "powered_by": await pa.powered_by(db),
             # The page's own Telegram bot, when it answers: "Continue in Telegram".
-            "telegram": public_telegram.bot_for_page(row)}
+            "telegram": public_telegram.bot_for_page(row),
+            # Answers read aloud and voice messages (public_voice): its owner's switch and key.
+            "voice": await public_voice.page_voice(db, row)}
 
 
 @visitor_router.get("/{slug}/picture")
@@ -1852,6 +1867,66 @@ async def set_me(slug: str, request: Request, body: NameBody = Body(...)) -> dic
     db = get_db()
     await db.set_guest_name(str(guest["id"]), name)
     return await _me(db, {**guest, "display_name": name}, rec, code)
+
+
+# Voice messages: per visitor, a minute and an hour (each costs the owner a transcription).
+VOICE_LIMIT = (12, 60.0)
+VOICE_HOURLY_LIMIT = (90, 3600.0)
+VOICE_FAILED = "Couldn't turn that into text right now. Try again, or type it."
+VOICE_NOTHING = "Couldn't hear anything in that. Try again a little closer to the mic."
+_voice_minute = None
+_voice_hourly = None
+
+
+@visitor_router.post("/{slug}/voice")
+async def voice_message(slug: str, request: Request) -> dict:
+    """A visitor's voice message (the recording's bytes): its text, which
+    their page then sends as their message (public_voice)."""
+    from captain_claw import soniox_api
+    from captain_claw.flight_deck import public_voice, soniox_routes
+
+    global _voice_minute, _voice_hourly
+    guest, row, rec, _code = await _guest(request, slug)
+    db = get_db()
+    voice = public_voice.load_voice(pa.load_settings(row.get("settings")))
+    if not voice["on"] or not await public_voice.page_key(db, str(row["owner_id"])):
+        raise HTTPException(403, {"code": "voice_off", "message": "Voice messages aren't on for this page."})
+    mime, ext = public_voice.voice_mime(request.headers.get("content-type") or "")
+    if not mime:
+        raise HTTPException(415, {"code": "invalid", "message": "That recording's format isn't one this page takes."})
+    size = request.headers.get("content-length") or ""
+    if size.isdigit() and int(size) > public_voice.VOICE_MESSAGE_MAX_BYTES:
+        raise HTTPException(413, {"code": "too_large", "message": "That recording is too long."})
+    ar = _limiters()
+    if _voice_minute is None:
+        _voice_minute, _voice_hourly = ar._PairLimiter(), ar._PairLimiter()
+    try:
+        ar._rate_limit(_voice_minute, str(guest["id"]), VOICE_LIMIT)
+        ar._rate_limit(_voice_hourly, str(guest["id"]), VOICE_HOURLY_LIMIT)
+    except HTTPException:
+        raise HTTPException(429, {"code": "rate_limited",
+                                  "message": "That's a lot of voice messages. Wait a moment, or type."}) from None
+    # Nothing left to send today: no transcription it couldn't go with.
+    st = await usage_quota.guest_status(db, guest, agent_owner=rec.owner, agent_ref=rec.ref)
+    if st.get("blocked"):
+        raise HTTPException(429, {"code": "quota", "message": "You've used today's messages."})
+    audio = bytearray()
+    async for chunk in request.stream():
+        audio.extend(chunk)
+        if len(audio) > public_voice.VOICE_MESSAGE_MAX_BYTES:
+            raise HTTPException(413, {"code": "too_large", "message": "That recording is too long."})
+    if len(audio) < 200:
+        raise HTTPException(422, {"code": "no_speech", "message": VOICE_NOTHING})
+    try:
+        text = await public_voice.transcribe(
+            str(row["owner_id"]), bytes(audio), mime=mime, ext=ext, language=voice["language"],
+            slug=str(row["slug"]))
+    except (soniox_routes.SonioxNotConnected, soniox_api.SonioxError) as exc:
+        log.info("A visitor's voice message wasn't transcribed", error=type(exc).__name__)
+        raise HTTPException(502, {"code": "voice_failed", "message": VOICE_FAILED}) from None
+    if not text:
+        raise HTTPException(422, {"code": "no_speech", "message": VOICE_NOTHING})
+    return {"text": text}
 
 
 async def _own_code(request: Request, slug: str) -> tuple[dict, dict | None]:

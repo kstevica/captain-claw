@@ -34,6 +34,7 @@
 import { create } from 'zustand'
 import * as api from './api'
 import * as notify from './notify'
+import * as voice from './voice'
 import { forgetVisit, noteVisit } from './visits'
 import type { AgentChoice, FileList, JoinableAgent, Me, PageView, Quota, Session, VisitorNote } from './api'
 import {
@@ -325,6 +326,7 @@ export async function boot(): Promise<void> {
     return block(err.code === 'network' ? 'unreachable' : 'gone', err.message)
   }
   set({ page })
+  voice.useVoice.setState({ reading: !!page.voice?.on && voice.savedReading(api.SLUG) })
   if (page.status === 'paused') return block('paused')
 
   const linkCode = readLinkCode()
@@ -1130,6 +1132,9 @@ function onFrame(d: Data): void {
     }
     case 'fd_memory': return onMemory(d)
     case 'fd_account_needed': return onAccountNeeded(d)
+    case 'fd_speech': return voice.play(Number(d.id) || 0, str(d.pcm), Number(d.rate) || 24000)
+    case 'fd_speech_end': return
+    case 'fd_speech_error': return onSpeechError(d)
     case 'error': return onError(d)
     case 'session_info': return onSessionInfo(d)
     default:
@@ -1152,6 +1157,9 @@ function onWelcome(d: Data): void {
   welcomed = true
   retries = 0
   presenceChanged()
+  // Reading aloud is the socket's: asked for again on each one.
+  voice.newSocket()
+  if (voice.useVoice.getState().reading && get().page?.voice?.on) sendRaw({ type: 'fd_voice', read: true })
   const s = d.session && typeof d.session === 'object' ? (d.session as Data) : {}
   const id = str(s.id)
   const lane = get().lane
@@ -1431,6 +1439,12 @@ export function send(text: string, files: SentFile[] = [], app = ''): boolean {
   const body = text.trim()
   if (!body && !files.length) return false
   if (get().busy) return false
+  if (voice.useVoice.getState().reading) {
+    // A tap: the sound may start; the last answer still playing stops.
+    voice.unlock()
+    voice.silence()
+    sendRaw({ type: 'fd_voice', stop: true })
+  }
   const content = [body, files.length ? attachmentLines(files) : '', app ? appLine(app) : '']
     .filter(Boolean).join('\n\n')
   lastSent = content
@@ -1475,6 +1489,10 @@ export function stop(): void {
   const p = pending
   keepPending(null)
   waitsForTurn = false
+  if (voice.useVoice.getState().speaking) {
+    voice.silence()
+    sendRaw({ type: 'fd_voice', stop: true })
+  }
   if (!sendRaw({ type: 'cancel' })) {
     // Not connected: nothing running to stop; a message that never went
     // goes back in the box.
@@ -1849,4 +1867,60 @@ function syncNotify(): void {
 export async function freshToken(): Promise<string> {
   if (token && tokenExpAt - Date.now() < 60_000) await renew()
   return token
+}
+
+// ── Voice (public_voice): answers read aloud, voice messages ──
+
+/** The visitor's switch: answers read aloud from now on, or not. Runs in a
+ *  tap, so the sound may start. */
+export function setReadAloud(on: boolean): void {
+  voice.saveReading(api.SLUG, on)
+  voice.useVoice.setState({ reading: on })
+  if (on) {
+    voice.unlock()
+    sendRaw({ type: 'fd_voice', read: true })
+  } else {
+    voice.silence()
+    sendRaw({ type: 'fd_voice', read: false })
+  }
+}
+
+/** Reading stopped on Flight Deck: its owner turned voice off (the switch
+ *  and the mic go), or this answer couldn't be read. */
+function onSpeechError(d: Data): void {
+  const reading = voice.useVoice.getState().reading
+  if (d.code === 'off') {
+    const page = get().page
+    if (page?.voice) set({ page: { ...page, voice: { ...page.voice, on: false } } })
+    voice.silence()
+    voice.useVoice.setState({ reading: false })
+  }
+  if (reading && str(d.message)) flash(str(d.message))
+}
+
+/** A recorded voice message: its text goes as the visitor's message. */
+export async function sendVoice(audio: Blob): Promise<boolean> {
+  if (api.PREVIEW) {
+    flash(api.PREVIEW_MESSAGE)
+    return false
+  }
+  voice.useVoice.setState({ transcribing: true })
+  try {
+    let text: string
+    try {
+      text = await api.transcribeVoice(token, audio)
+    } catch (e) {
+      if ((e as api.ApiError).status !== 401 || !await renew()) throw e
+      text = await api.transcribeVoice(token, audio)
+    }
+    if (send(text)) return true
+    // Couldn't go now (an answer still running): the words wait in the box.
+    set({ returned: { text, at: Date.now() } })
+    return false
+  } catch (e) {
+    flash((e as api.ApiError).message || 'Couldn’t turn that into text. Try again, or type it.')
+    return false
+  } finally {
+    voice.useVoice.setState({ transcribing: false })
+  }
 }
