@@ -776,7 +776,11 @@ async def _client_to_agent(conn: _MemberConn, db, rec: sharing.AgentRecord,
             # A public agent's visitor waits for a place among every public
             # agent's visitors (public_line), or among this agent's when only
             # it has a limit. A full line refuses before the message is counted.
-            in_line = (conn.public and public_line.LINE.on_for(ref)
+            # Not a turn another of the visitor's agents asked for
+            # (visitor_agents): it is part of that agent's reply, which holds
+            # the visitor's place and waits idle for it, so in the line it
+            # would wait for itself. One ask per code at a time, one hop.
+            in_line = (conn.public and not conn.via_peer and public_line.LINE.on_for(ref)
                        and public_line.needs_place(content))
             if in_line and public_line.LINE.full():
                 await conn.send({"type": "error", "code": public_line.FULL_CODE,
