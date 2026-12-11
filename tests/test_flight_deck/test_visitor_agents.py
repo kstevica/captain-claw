@@ -15,6 +15,8 @@ Pinned here:
   agent; its answer comes back with ``check``. One ask at a time per code.
 * **One hop.** The asked agent's turn has a ``peer`` grant: the route refuses
   it, and its socket gets no ``peers``.
+* **Not in the line.** The asked turn skips the visitors' line: the asking
+  reply holds the visitor's one place there while it waits for it.
 * **The owner's switch.** ``agents.peers`` (on by default) on either page
   stops it both ways.
 """
@@ -32,7 +34,7 @@ from captain_claw import speaker
 from captain_claw.exceptions import ToolBlockedError
 from captain_claw.flight_deck import agent_sharing as sharing
 from captain_claw.flight_deck import public_agents as pa
-from captain_claw.flight_deck import server
+from captain_claw.flight_deck import public_line, server
 from captain_claw.flight_deck import speaker_grants as sg
 from captain_claw.flight_deck import visitor_agents as va
 from captain_claw.speaker import Principal
@@ -392,6 +394,45 @@ class TestAnAsk:
                 assert r.status_code == 400
         finally:
             sleepy.stop()
+
+    async def test_the_ask_never_waits_in_the_visitors_line(self, pdeck):
+        """The asking agent's own reply holds the visitor's place in the line
+        (one running reply per visitor) while it waits for the answer: the
+        asked turn goes straight to the other agent, or each waits for the
+        other until the asking agent gives up."""
+        public_line.reset()
+        sleepy = FakeAgent(SLEEPY_TOK)
+        try:
+            async with _client() as c:
+                await _publish_both(c)
+                (code,) = await _codes(c, also=[SLEEPY_REF])
+            _wake_sleepy(pdeck, sleepy)
+            guest = await _guest_id(pdeck.db, code["id"])
+            line = public_line.LINE
+            await line.load(pdeck.db)
+            assert line.on_for(SLEEPY_REF)
+            now = time.monotonic()
+            line.running["t-asking"] = public_line.Entry(
+                seq=999, tid="t-asking", ref=REF, sub=guest, lane="B", conn=object(), text="Ask Sleepy desk",
+                joined=now, outcome=asyncio.get_running_loop().create_future(), state="running", since=now)
+            h, params = await _grant(pdeck.db, code["id"], lane="B")
+            async with _agent_client() as ac:
+                r = await _ask(ac, h, params, action="send", agent="Sleepy desk", text="What's on tonight?",
+                               wait_seconds=0)
+                assert r.status_code == 200, r.text
+                conn, chat = await _chat_on(sleepy)
+                assert chat["content"] == "What's on tonight?"
+                assert not line.waiting and list(line.running) == ["t-asking"]
+                sleepy.push(conn, {"type": "chat_message", "role": "user", "content": chat["content"],
+                                   "via_agent": {"name": "Ask Ana"}})
+                sleepy.push(conn, {"type": "chat_message", "role": "assistant", "content": "Tonight: jazz."})
+                sleepy.push(conn, {"type": "status", "status": "ready", "turn_end": chat["_fd_turn"]})
+                r = await _ask(ac, h, params, action="check", task_id=r.json()["task_id"], wait_seconds=5)
+                assert (r.json()["state"], r.json()["reply"]) == ("completed", "Tonight: jazz.")
+                assert list(line.running) == ["t-asking"]   # the asking reply's place, untouched
+        finally:
+            sleepy.stop()
+            public_line.reset()
 
     async def test_the_owners_switch_stops_it_both_ways(self, pdeck):
         async with _client() as c:

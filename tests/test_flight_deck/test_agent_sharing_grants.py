@@ -109,6 +109,8 @@ assert {p for _, p in ALL_ROUTES} | {"/fd/context-packs/agent/vfs",
                                      "/fd/browser-hands/agent/act",
                                      "/fd/browser-hands/agent/status",
                                      "/fd/browser-hands/agent/turn-over",
+                                     # a visitor's other agents (pinned in test_visitor_agents.py)
+                                     "/fd/visitor-agents/agent",
                                      "/fd/anonymize/agent/run", "/fd/anonymize/agent/restore",
                                      "/fd/anonymize/agent/file", "/fd/anonymize/agent/file/restore",
                                      "/fd/anonymize/agent/status", "/fd/anonymize/agent/gate",

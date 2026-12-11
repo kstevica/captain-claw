@@ -145,7 +145,7 @@ def test_the_dispatch_marker_is_unchanged():
 def test_the_automation_kinds_are_unchanged():
     assert mail_authority.AUTOMATION_KINDS == frozenset({
         "autonomy", "autonomy_tool", "plan", "fd_scheduler", "flow", "flow_tool", "cron",
-        "peer", "peer_relay", "sister", "botport", "fd_worker", "being", "mcp_task", "bat",
+        "peer", "peer_relay", "sister", "botport", "fd_worker", "being", "mcp_task", "a2a_task", "bat",
         "link", "exam", "taskboard", "line", "colleague", "inbox", "custom_tool", "unknown",
     })
     assert not any("reply" in kind for kind in mail_authority.AUTOMATION_KINDS)

@@ -9,7 +9,9 @@ ONE line for the visitors of every public agent on this deck:
   taking every place; an agent's own limit (``public_agents.line_limit``, set
   on its page's settings) replaces it for that agent, and holds even when the
   deck-wide cap is off. Members and owners are never in the line, and neither
-  are slash commands (bookkeeping), except ``/compact`` (a model call).
+  are slash commands (bookkeeping), except ``/compact`` (a model call), nor a
+  turn another of the visitor's agents asked for (visitor_agents): the asking
+  reply holds the visitor's place while it waits for that turn.
 * **Per creator.** Every public agent of one owner shares that owner's number:
   their plan's ``replies_at_once`` (creators.py; it holds even with the
   deck-wide cap off), or for admins the deck's ``per_owner`` (off with the
