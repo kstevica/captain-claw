@@ -42,6 +42,8 @@ export interface PageView {
   telegram?: string
   /** Its owner lets the agent write to visitors first, now and then (check-ins). */
   checkins?: boolean
+  /** The Share button: false when its owner turned it off. */
+  share?: boolean
 }
 
 /** A creator's page (not an admin's): who made it and where; ``path`` leads to

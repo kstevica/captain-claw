@@ -23,6 +23,8 @@ export interface PageSettings {
   checkins?: CheckinsSetting
   /** Search engines may find the page; it's in the deck's sitemap and llms.txt (public_search). */
   search?: boolean
+  /** The page's Share button; absent means on. */
+  share?: boolean
 }
 
 /** Check-ins: off until the owner turns them on; at most one per visitor

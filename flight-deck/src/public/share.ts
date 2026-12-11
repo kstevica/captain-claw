@@ -1,25 +1,37 @@
-// The phone's own share sheet, on phones and tablets: a reply's words, or a
-// file itself (not a link to it: the visitor's files open only with their code).
+// The phone's own share sheet, on phones and tablets: a reply's words, a
+// file itself (not a link to it: the visitor's files open only with their code),
+// or the page's own link (the Share button, which a computer copies instead).
 //
-// Only where the main input is touch and the browser has a share sheet; a
-// computer keeps Copy and Download. The sheet opens only straight from a tap
+// Only on a phone or tablet whose browser has a share sheet; a computer
+// keeps Copy and Download. The sheet opens only straight from a tap
 // (iOS refuses it after a network wait), so a file not fetched yet is fetched
 // on the first tap and shared at once where the browser still allows it.
 // Where it doesn't, the file is kept ready and the next tap shares it.
 
+import { useEffect, useState } from 'react'
 import { create } from 'zustand'
 import { mimeFor } from '../utils/fileMime'
-import { fetchFile } from './api'
+import { EMBED, PREVIEW, PREVIEW_MESSAGE, fetchFile } from './api'
 import { fileError } from './fileActions'
-import { flash, freshToken } from './store'
+import { androidDevice, appleDevice } from './install'
+import { flash, freshToken, useStore } from './store'
 
 const touchFirst = (): boolean =>
   typeof window !== 'undefined' && typeof window.matchMedia === 'function'
   && window.matchMedia('(hover: none) and (pointer: coarse)').matches
 
+/** A phone or tablet, by what it says it is: also an iPad with a keyboard or
+ *  trackpad, a phone with a stylus, or one asking for desktop sites, where
+ *  the screen alone (touchFirst) looks like a computer's. */
+export const mobileDevice = (): boolean => {
+  if (typeof navigator === 'undefined') return false
+  const hints = (navigator as Navigator & { userAgentData?: { mobile?: boolean } }).userAgentData
+  return !!hints?.mobile || appleDevice() || androidDevice() || /Mobi|Tablet|Silk|Kindle/i.test(navigator.userAgent)
+}
+
 /** A phone or tablet with a share sheet. */
 export const canShare = (): boolean =>
-  typeof navigator !== 'undefined' && typeof navigator.share === 'function' && touchFirst()
+  typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (touchFirst() || mobileDevice())
 
 /** Decided once, when the page loads. */
 export const SHARE = canShare()
@@ -59,6 +71,56 @@ export function shareText(md: string, title = ''): void {
   navigator.share(title ? { title, text } : { text }).catch((e: unknown) => {
     if (failed(e) !== 'closed') flash('Couldn’t open sharing. Copy it instead.')
   })
+}
+
+/** The page's own address, to pass on: built from its slug, never from the
+ *  address bar (which may still hold a code or another visitor's link). */
+export function pageLink(slug: string): string {
+  return `${window.location.origin}/a/${encodeURIComponent(slug)}`
+}
+
+/** The Share button: the phone's share sheet with the page's link, name and
+ *  line; on a computer, the link copied. True once it's copied (a computer). */
+export async function sharePage(slug: string, title: string, tagline = ''): Promise<boolean> {
+  if (PREVIEW) {
+    flash(PREVIEW_MESSAGE)
+    return false
+  }
+  const url = pageLink(slug)
+  if (SHARE) {
+    navigator.share(tagline ? { title, text: tagline, url } : { title, url }).catch((e: unknown) => {
+      if (failed(e) !== 'closed') flash('Couldn’t open sharing. Copy the address instead.')
+    })
+    return false
+  }
+  try {
+    await navigator.clipboard.writeText(url)
+    flash('Link copied: send it to anyone you like.')
+    return true
+  } catch {
+    flash(url) // the browser didn't let us copy: the link to copy by hand
+    return false
+  }
+}
+
+/** The Share button's state: hidden when the owner turned it off, and in a
+ *  bubble on another website (that website is where people come from).
+ *  ``copied``: for two seconds after a computer copied the link. */
+export function useSharePage(): { show: boolean; copied: boolean; label: string; share: () => void } {
+  const page = useStore((s) => s.page)
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const t = setTimeout(() => setCopied(false), 2000)
+    return () => clearTimeout(t)
+  }, [copied])
+  const title = page?.title || 'this agent'
+  return {
+    show: !!page && page.share !== false && !EMBED,
+    copied,
+    label: SHARE ? `Share ${title}` : `Copy the link to ${title}`,
+    share: () => { if (page) void sharePage(page.slug, page.title, page.tagline).then(setCopied) },
+  }
 }
 
 // Files: per rel, fetching or fetched. The last few fetched ones are kept (up

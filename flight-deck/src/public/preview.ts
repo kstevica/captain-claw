@@ -49,6 +49,7 @@ function pageFrom(raw: Record<string, unknown>): PageView {
     picture: pictureFrom(raw.picture),
     made_by: madeByFrom(raw.made_by),
     trusted: raw.trusted !== false,
+    share: raw.share !== false,
   }
 }
 

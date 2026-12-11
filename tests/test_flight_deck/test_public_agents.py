@@ -358,7 +358,8 @@ class TestPublish:
                             "status": "open", "files": True, "auto": False, "schedules": True,
                             "mcp": "", "made_by": None, "trusted": True,  # an admin's page: the deck's own
                             "powered_by": True, "telegram": "",
-                            "checkins": False}  # off until the owner turns them on
+                            "checkins": False,  # off until the owner turns them on
+                            "share": True}  # the Share button: on until the owner turns it off
             for secret in (HELPER_TOK, REF, ADMIN, "24987"):
                 assert secret not in r.text
             # Only the keys sent change.
@@ -368,6 +369,19 @@ class TestPublish:
             assert r.status_code == 400
             r = await _set(c, daily_message_cap=-1)
             assert r.status_code == 400
+
+    async def test_share_button(self, pdeck):
+        async with _client() as c:
+            await _publish(c)
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["share"] is True
+            r = await _set(c, settings={"share": False})
+            assert r.status_code == 200 and r.json()["public"]["settings"]["share"] is False
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["share"] is False
+            # Other settings keep it as it is.
+            await _set(c, settings={"tagline": "New"})
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["share"] is False
+            await _set(c, settings={"share": True})
+            assert (await c.get(f"/fd/public/a/{SLUG}")).json()["share"] is True
 
     async def test_page_status(self, pdeck):
         async with _client() as c:

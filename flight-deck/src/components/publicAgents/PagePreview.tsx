@@ -22,6 +22,8 @@ export interface PreviewPage {
   picture: { emoji: string } | { image: string } | null
   /** A creator's page names them and the deck in its footer. */
   made_by?: { name: string; deck: string } | null
+  /** The page's Share button (Settings). */
+  share?: boolean
 }
 
 export type PreviewScreen = 'gate' | 'chat'

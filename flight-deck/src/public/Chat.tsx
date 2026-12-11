@@ -16,7 +16,7 @@ import { addFiles } from './uploads'
 import { Drawer } from './Drawer'
 import { FileChip, ShareIcon } from './files'
 import { InstallCard } from './InstallCard'
-import { SHARE, shareText } from './share'
+import { SHARE, shareText, useSharePage } from './share'
 import { PublicMarkdown } from './Markdown'
 import { fullest, level, spentLine } from './quota'
 import {
@@ -87,6 +87,19 @@ function NewChatButton() {
   )
 }
 
+/** The page's own link, to pass on (share.ts). */
+function SharePageButton() {
+  const s = useSharePage()
+  if (!s.show) return null
+  return (
+    <button type="button" onClick={s.share} data-testid="share-page"
+      className="pub-icon-btn text-pub-soft hover:bg-pub-hover hover:text-pub-ink"
+      aria-label={s.copied ? 'Link copied' : s.label} title={s.label}>
+      {s.copied ? <Check size={19} aria-hidden="true" /> : <ShareIcon size={19} />}
+    </button>
+  )
+}
+
 function Header({ onMenu }: { onMenu: () => void }) {
   const title = useStore((s) => s.page?.title || 'Agent')
   const many = useStore((s) => canSwitch(s.me))
@@ -123,6 +136,7 @@ function Header({ onMenu }: { onMenu: () => void }) {
         <AgentMenu open={switcher} onClose={closeSwitcher} />
         <QuotaRing onClick={onMenu} />
         <AppsButton />
+        <SharePageButton />
         <NewChatButton />
         <button type="button" onClick={onMenu} className="pub-icon-btn text-pub-soft hover:bg-pub-hover hover:text-pub-ink" aria-label="Menu" title="Menu">
           <Menu size={20} />
