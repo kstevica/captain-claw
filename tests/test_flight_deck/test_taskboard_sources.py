@@ -568,10 +568,12 @@ async def test_what_a_link_message_said_stays_off_the_board(env):
     task = _one(env, env.alice, f"link:{link['id']}:m-1")
     assert task["result_text"] == "Answered Shop"
     board = env.board._conn
-    assert board.execute("SELECT COUNT(*) FROM tasks WHERE search_text LIKE '%4411%' "
-                         "OR result_text LIKE '%4411%'").fetchone()[0] == 0
-    assert board.execute("SELECT COUNT(*) FROM task_events WHERE summary LIKE '%4411%' "
-                         "OR refs LIKE '%4411%'").fetchone()[0] == 0
+    # The board names the link by its id, a random hex uuid that holds "4411"
+    # about once in 1,200 links: what the messages said is anything else.
+    kept = [str(v or "").replace(link["id"], "").lower()
+            for q in ("SELECT search_text, result_text FROM tasks", "SELECT summary, refs FROM task_events")
+            for row in board.execute(q).fetchall() for v in row]
+    assert kept and [s for s in kept if "4411" in s or "kovac" in s or "kovač" in s] == []
 
 
 # ── The sweep ─────────────────────────────────────────────────────────
