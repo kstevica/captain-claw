@@ -28,12 +28,14 @@ import io
 import math
 import posixpath
 import re
+import secrets
 import time
 import warnings
 import zipfile
 from bisect import bisect_left, insort
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Iterator
+from xml.sax.saxutils import quoteattr
 
 from lxml import etree
 from openpyxl.styles.numbers import BUILTIN_FORMATS
@@ -327,6 +329,93 @@ class TableInfo:
         return Box(self.sheet, self.r1, self.c1, self.r2, self.c2)
 
 
+# A sheet that hides every row below its table carries a million empty
+# <row hidden="1"/> elements: as an XML tree with its lookups that is well over
+# a gigabyte, for no cell at all. Long runs of empty rows that differ only in
+# their number are kept out of the tree as one Fold each, and written back
+# byte for byte when the sheet is saved.
+FOLD_MIN_ROWS = 256
+FOLD_SCAN_BYTES = 512 * 1024
+_EMPTY_ROW = re.compile(rb"<row(\s[^<>]*?)/>")
+_ROW_NUMBER = re.compile(rb'(?<=\s)r="(\d+)"')
+_SPANS = re.compile(rb'\sspans="[^"]*"')
+
+
+@dataclass(slots=True)
+class Fold:
+    """Rows *first*..*last*, each written `<row{pre}r="N"{post}/>`: no cells."""
+    first: int
+    last: int
+    pre: bytes
+    post: bytes
+    _attrs: dict[str, str] | None = None
+
+    def __len__(self) -> int:
+        return self.last - self.first + 1
+
+    def xml(self, row: int) -> bytes:
+        return b"<row" + self.pre + b'r="%d"' % row + self.post + b"/>"
+
+    def element(self, row: int, nsmap: dict[str | None, str]) -> Any:
+        """Row *row* as an element, its attributes read with the sheet's prefixes."""
+        declarations = "".join(f" xmlns{':' + p if p else ''}={quoteattr(uri)}" for p, uri in nsmap.items())
+        holder = etree.fromstring(f"<fold{declarations}>".encode() + self.xml(row) + b"</fold>", _PARSER)
+        return holder[0]
+
+    def attrs(self, nsmap: dict[str | None, str]) -> dict[str, str]:
+        if self._attrs is None:
+            found = self.element(self.first, nsmap).attrib
+            self._attrs = {k: v for k, v in found.items() if k != "r"}
+        return self._attrs
+
+    def drop_spans(self) -> None:
+        self.pre, self.post = _SPANS.sub(b"", self.pre), _SPANS.sub(b"", self.post)
+        self._attrs = None
+
+
+def fold_empty_rows(raw: bytes) -> tuple[bytes, list[Fold]]:
+    """*raw* sheet XML without its long runs of empty rows, and those runs."""
+    start = raw.find(b"<sheetData>")
+    end = raw.rfind(b"</sheetData>")
+    if start < 0 or end < start:
+        return raw, []
+    folds: list[Fold] = []
+    spans: list[tuple[int, int]] = []
+    run: Fold | None = None
+    run_start = run_end = -1
+
+    def close() -> None:
+        if run is not None and len(run) >= FOLD_MIN_ROWS:
+            folds.append(run)
+            spans.append((run_start, run_end))
+
+    for match in _EMPTY_ROW.finditer(raw, start, end):
+        attrs = match.group(1)
+        if (run is not None and match.start() == run_end
+                and attrs == run.pre + b'r="%d"' % (run.last + 1) + run.post):
+            run.last += 1
+            run_end = match.end()
+            continue
+        close()
+        number = _ROW_NUMBER.search(attrs)
+        if number is None:
+            run = None
+            continue
+        row = int(number.group(1))
+        run = Fold(row, row, attrs[:number.start()], attrs[number.end():])
+        run_start, run_end = match.start(), match.end()
+    close()
+    if not folds:
+        return raw, []
+    pieces: list[bytes] = []
+    at = 0
+    for first, last in spans:
+        pieces.append(raw[at:first])
+        at = last
+    pieces.append(raw[at:])
+    return b"".join(pieces), folds
+
+
 class Sheet:
     """One worksheet, parsed on first use."""
 
@@ -359,9 +448,47 @@ class Sheet:
     def rels(self) -> _Rels:
         return _Rels(self.book, self.path)
 
+    @property
+    def folds(self) -> list[Fold]:
+        """Runs of empty rows kept out of the tree, in row order."""
+        return self.book._folds.get(self.path, [])
+
+    @folds.setter
+    def folds(self, value: list[Fold]) -> None:
+        kept = [f for f in value if f.first <= f.last]
+        if kept:
+            self.book._folds[self.path] = kept
+        else:
+            self.book._folds.pop(self.path, None)
+
+    def _parse(self) -> Any:
+        book = self.book
+        raw = book._raw.get(self.path)
+        if self.path in book._parsed or raw is None or len(raw) < FOLD_SCAN_BYTES:
+            return book.part(self.path)
+        reduced, folds = fold_empty_rows(raw)
+        if not folds:
+            return book.part(self.path)
+        try:
+            root = etree.fromstring(reduced, _PARSER)
+        except etree.XMLSyntaxError:
+            return book.part(self.path)  # says what's damaged
+        if root.nsmap.get(None) != MAIN or root.find(_q("sheetData")) is None:
+            return book.part(self.path)
+        try:
+            # Each run must read back as rows with the right numbers (prefixes declared, no odd quoting).
+            exact = all(f.element(f.first, root.nsmap).get("r") == str(f.first) for f in folds)
+        except etree.XMLSyntaxError:
+            exact = False
+        if not exact:
+            return book.part(self.path)
+        book._parsed[self.path] = root
+        book._folds[self.path] = folds
+        return root
+
     def load(self) -> "Sheet":
         if self.root is None:
-            self.root = self.book.part(self.path)
+            self.root = self._parse()
             self.data = self.root.find(_q("sheetData"))
             if self.data is None:
                 self.data = _insert_ordered(self.root, etree.Element(_q("sheetData")), _SHEET_ORDER)
@@ -481,9 +608,8 @@ class Sheet:
         cell = self.cell_el(row, col)
         if cell is not None and cell.get("s"):
             return int(cell.get("s"))
-        row_el = self.row_els.get(row)
-        if row_el is not None and row_el.get("customFormat") == "1" and row_el.get("s"):
-            return int(row_el.get("s"))
+        if self.row_attr(row, "customFormat") == "1" and self.row_attr(row, "s"):
+            return int(self.row_attr(row, "s"))
         cols = self.root.find(_q("cols"))
         if cols is not None:
             for col_el in cols:
@@ -501,7 +627,46 @@ class Sheet:
         return None
 
     def hidden_rows(self) -> list[int]:
+        """Hidden rows that have an element of their own (folded rows hold nothing)."""
         return [n for n, el in self.row_els.items() if el.get("hidden") == "1"]
+
+    def hidden_row_count(self) -> int:
+        nsmap = self.root.nsmap
+        return len(self.hidden_rows()) + sum(len(f) for f in self.folds if f.attrs(nsmap).get("hidden") == "1")
+
+    def fold_at(self, row: int) -> int | None:
+        """Index of the fold holding *row*, if one does."""
+        folds = self.folds
+        index = bisect_left(folds, row, key=lambda f: f.last)
+        return index if index < len(folds) and folds[index].first <= row else None
+
+    def row_attr(self, row: int, name: str) -> str | None:
+        """An attribute of row *row*, folded or not."""
+        row_el = self.row_els.get(row)
+        if row_el is not None:
+            return row_el.get(name)
+        index = self.fold_at(row)
+        return None if index is None else self.folds[index].attrs(self.root.nsmap).get(name)
+
+    def shift_folds(self, at: int, count: int) -> None:
+        """Folded rows follow rows inserted (*count* > 0) or deleted at *at*;
+        empty rows pushed off the bottom of the sheet are dropped."""
+        moved: list[Fold] = []
+        for fold in self.folds:
+            if count > 0:
+                pieces = [(fold.first, min(fold.last, at - 1), 0), (max(fold.first, at), fold.last, count)]
+            else:
+                gone = at - count - 1
+                pieces = [(fold.first, min(fold.last, at - 1), 0), (max(fold.first, gone + 1), fold.last, count)]
+            for first, last, by in pieces:
+                first, last = first + by, min(last + by, F.MAX_ROW)
+                if first > last:
+                    continue
+                if moved and moved[-1].last + 1 == first and (moved[-1].pre, moved[-1].post) == (fold.pre, fold.post):
+                    moved[-1].last = last
+                else:
+                    moved.append(Fold(first, last, fold.pre, fold.post))
+        self.folds = moved
 
     def hidden_columns(self) -> list[tuple[int, int]]:
         cols = self.root.find(_q("cols"))
@@ -523,7 +688,17 @@ class Sheet:
         existing = self.row_els.get(row)
         if existing is not None:
             return existing
-        el = etree.Element(ROW, r=str(row))
+        index = self.fold_at(row)
+        if index is None:
+            el = etree.Element(ROW, r=str(row))
+        else:
+            # Out of its fold, keeping its height, format and hidden state.
+            folds = list(self.folds)
+            fold = folds[index]
+            el = fold.element(row, self.root.nsmap)
+            folds[index:index + 1] = [Fold(fold.first, row - 1, fold.pre, fold.post),
+                                      Fold(row + 1, fold.last, fold.pre, fold.post)]
+            self.folds = folds
         position = bisect_left(self.row_numbers, row)
         if position == len(self.row_numbers):
             self.data.append(el)
@@ -808,6 +983,7 @@ class Book:
             self._raw[info.filename] = archive.read(info.filename)
             self._order.append(info.filename)
         self._parsed: dict[str, Any] = {}
+        self._folds: dict[str, list[Fold]] = {}
         self._dirty: set[str] = set()
         self._new_types: dict[str, str] = {}
         self._parse_workbook()
@@ -858,6 +1034,7 @@ class Book:
     def remove_part(self, name: str) -> None:
         self._raw.pop(name, None)
         self._parsed.pop(name, None)
+        self._folds.pop(name, None)
         self._dirty.discard(name)
         if name in self._order:
             self._order.remove(name)
@@ -1130,7 +1307,8 @@ class Book:
             dimension = sheet.root.find(_q("dimension"))
             if dimension is None:
                 dimension = _insert_ordered(sheet.root, etree.Element(_q("dimension")), _SHEET_ORDER)
-            first_row = sheet.row_numbers[0] if sheet.row_numbers else 1
+            firsts = sheet.row_numbers[:1] + [f.first for f in sheet.folds[:1]]
+            first_row = min(firsts) if firsts else 1
             first_col = min((min(c) for c in sheet.grid.values() if c), default=1)
             dimension.set("ref", f"{addr(first_row, first_col)}:{addr(max(rows, 1), max(cols, 1))}"
                           if rows and cols else "A1")
@@ -1154,14 +1332,59 @@ class Book:
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as out:
             for name in self._order:
                 if name in self._dirty and name in self._parsed:
-                    data = etree.tostring(self._parsed[name], xml_declaration=True, encoding="UTF-8",
-                                          standalone=True)
+                    data = self._serialize(name)
                 else:
                     data = self._raw.get(name)
                     if data is None:
                         continue
                 out.writestr(name, data)
         return buffer.getvalue()
+
+    def _serialize(self, name: str) -> bytes:
+        root = self._parsed[name]
+        folds = self._folds.get(name)
+        if not folds:
+            return etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        # Each fold goes back where it was: a marker in the tree, swapped for its rows.
+        data = root.find(_q("sheetData"))
+        rows = [(int(el.get("r") or 0), el) for el in data if el.tag == ROW]
+        token = f"captain-fold-{secrets.token_hex(8)}"
+        markers = []
+        for index, fold in enumerate(folds):
+            marker = etree.Comment(f"{token}-{index}")
+            after = next((el for number, el in rows if number > fold.last), None)
+            if after is None:
+                data.append(marker)
+            else:
+                after.addprevious(marker)
+            markers.append(marker)
+        try:
+            text = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        finally:
+            for marker in markers:
+                marker.getparent().remove(marker)
+        out = io.BytesIO()
+        pieces = re.split(rb"<!--" + token.encode() + rb"-(\d+)-->", text)
+        out.write(pieces[0])
+        for index in range(1, len(pieces), 2):
+            fold = folds[int(pieces[index])]
+            for start in range(fold.first, fold.last + 1, 4096):
+                out.write(b"".join(fold.xml(row) for row in range(start, min(start + 4096, fold.last + 1))))
+            out.write(pieces[index + 1])
+        return out.getvalue()
+
+    def close(self) -> None:
+        """Let go of the parsed parts now: sheets and the book point at each
+        other, so otherwise they wait for the garbage collector."""
+        for sheet in self.sheets:
+            sheet.root = sheet.data = None
+            sheet.grid, sheet.row_els, sheet.formula_els = {}, {}, {}
+            sheet.row_numbers = []
+            sheet.shared, sheet.array_masters, sheet.array_owner, sheet._translated = {}, {}, {}, {}
+        self.sheets, self._by_name = [], {}
+        self._parsed, self._raw, self._folds = {}, {}, {}
+        self._strings, self._string_index, self._strings_root = None, None, None
+        self._styles, self._tables = None, None
 
 
 # ── Calculating ──────────────────────────────────────────────────────
@@ -1248,8 +1471,7 @@ class Calc:
 
     def row_hidden(self, sheet: str, row: int) -> bool:
         target = self.sheets.get(sheet)
-        row_el = target.row_els.get(row) if target is not None else None
-        return row_el is not None and row_el.get("hidden") == "1"
+        return target is not None and target.row_attr(row, "hidden") == "1"
 
     # What a formula depends on
 
@@ -2138,10 +2360,14 @@ class Editor:
                     continue
                 if moved != number:
                     if moved > F.MAX_ROW:
-                        raise XlsxError("That would push data off the bottom of the sheet.")
+                        if sheet.grid[number]:
+                            raise XlsxError("That would push data off the bottom of the sheet.")
+                        sheet.data.remove(row_el)  # an empty row falls off, as in Excel
+                        continue
                     row_el.set("r", str(moved))
                     for col, cell in sheet.grid[number].items():
                         cell.set("r", addr(moved, col))
+            sheet.shift_folds(at, count)
         else:
             for number, cells in sheet.grid.items():
                 for col in sorted(cells, reverse=count > 0):
@@ -2156,6 +2382,8 @@ class Editor:
                             raise XlsxError("That would push data off the right of the sheet.")
                         cell.set("r", addr(number, moved))
                 sheet.row_els[number].attrib.pop("spans", None)
+            for fold in sheet.folds:
+                fold.drop_spans()
             self._shift_cols(sheet, at, count)
         sheet.touch()
         sheet.reindex()
@@ -2408,15 +2636,15 @@ class Editor:
         if at <= 1:
             return
         if axis == "row":
-            source = sheet.row_els.get(at - 1)
-            if source is None:
+            if sheet.row_els.get(at - 1) is None and sheet.fold_at(at - 1) is None:
                 return
             for offset in range(count):
                 row = at + offset
                 el = sheet.row_el(row)
                 for attribute in ("ht", "customHeight", "s", "customFormat"):
-                    if source.get(attribute):
-                        el.set(attribute, source.get(attribute))
+                    value = sheet.row_attr(at - 1, attribute)
+                    if value:
+                        el.set(attribute, value)
                 for col, cell in sorted(sheet.grid.get(at - 1, {}).items()):
                     if cell.get("s"):
                         sheet.cell(row, col).set("s", cell.get("s"))
@@ -3624,9 +3852,14 @@ def _openpyxl_problem(data: bytes) -> Exception | None:
     from openpyxl import load_workbook
 
     try:
+        # Read-only for a big workbook, and for one big only once unpacked: a
+        # sheet hiding a million empty rows zips to 2 MB and loads as ~800 MB.
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            unpacked = sum(info.file_size for info in archive.infolist())
+        read_only = len(data) > 4 * 1024 * 1024 or unpacked > 16 * 1024 * 1024
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            load_workbook(io.BytesIO(data), read_only=len(data) > 4 * 1024 * 1024).close()
+            load_workbook(io.BytesIO(data), read_only=read_only).close()
     except Exception as exc:
         return exc
     return None
@@ -3636,7 +3869,11 @@ def verify_saved(data: bytes, original: bytes | None = None) -> None:
     """The bytes must open again before they replace a file: in our reader, and in
     openpyxl's unless it couldn't read the *original* either (Excel reads more than
     openpyxl does, and a file it never could read isn't this edit's fault)."""
-    Book(data).all_sheets()
+    book = Book(data)
+    try:
+        book.all_sheets()
+    finally:
+        book.close()
     if len(data) > 30 * 1024 * 1024:
         return
     problem = _openpyxl_problem(data)
@@ -3712,9 +3949,9 @@ def overview(book: Book) -> list[str]:
             parts.append("pivot table")
         if sheet.is_protected():
             parts.append("protected")
-        hidden = sheet.hidden_rows()
+        hidden = sheet.hidden_row_count()
         if hidden:
-            parts.append(f"{len(hidden)} hidden rows")
+            parts.append(f"{hidden:,} hidden rows")
         hidden_cols = sheet.hidden_columns()
         if hidden_cols:
             parts.append("hidden columns " + ", ".join(
