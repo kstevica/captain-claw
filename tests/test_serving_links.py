@@ -79,6 +79,16 @@ async def _settle(n: int = 40):
         await asyncio.sleep(0.005)
 
 
+async def _until(check, timeout: float = 5.0) -> None:
+    """Until *check()* holds (or *timeout* s), for what takes longer than
+    _settle(): a user made on the spot hashes their password with bcrypt
+    (~0.25 s) in a worker thread, while the loop keeps going."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while not check() and loop.time() < end:
+        await asyncio.sleep(0.005)
+
+
 async def _add_user(db, uid: str, role: str = "user") -> None:
     await db._db.execute(
         "INSERT INTO users (id, email, password_hash, display_name, role, created_at, updated_at)"
@@ -263,6 +273,7 @@ async def test_an_unknown_user_is_refused_unless_the_link_makes_users(fleet):
 
     await fleet.db.update_agent_link(fleet.link["id"], "mgr", create_users=1)
     sock.say(type="message", id="m2", text="Hello", user="ghost")
+    await _until(lambda: sock.of("ghost", "accepted"))  # made on the spot: a bcrypt hash, off the loop
     await _settle()
     row = await fleet.db.get_serving_user("mgr", "helper", "ghost")
     assert row is not None
