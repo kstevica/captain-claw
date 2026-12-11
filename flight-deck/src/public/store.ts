@@ -1898,6 +1898,19 @@ function onSpeechError(d: Data): void {
   if (reading && str(d.message)) flash(str(d.message))
 }
 
+/** Start a voice message (in the mic's tap): what's being read aloud stops,
+ *  since the visitor talks now. */
+export async function startVoiceMessage(): Promise<void> {
+  const v = voice.useVoice.getState()
+  if (v.speaking) {
+    voice.silence()
+    sendRaw({ type: 'fd_voice', stop: true })
+  }
+  if (v.reading) voice.unlock()
+  const why = await voice.startRecording()
+  if (why) flash(why)
+}
+
 /** A recorded voice message: its text goes as the visitor's message. */
 export async function sendVoice(audio: Blob): Promise<boolean> {
   if (api.PREVIEW) {

@@ -54,18 +54,30 @@ let lastId = 0
 /** A byte of a sample split between two pieces. */
 let carry: { id: number; byte: number } | null = null
 
+type SessionType = 'auto' | 'playback' | 'play-and-record'
+
+/** How the page's sound sits with the phone's (Safari's navigator.audioSession,
+ *  iPhone and iPad): 'playback' plays like a media app, even with the ring
+ *  switch off, but can't record — Safari keeps the page's choice even when the
+ *  microphone starts — so a recording switches to 'play-and-record' and back. */
+function audioSession(type: SessionType): void {
+  try {
+    const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession
+    if (session && session.type !== type) session.type = type
+  } catch { /* not this browser */ }
+}
+
 /** In a tap or a key press: the sound may start from now on. */
 export function unlock(): void {
   try {
-    // iPhone: play like a media app, even with the ring switch off.
-    const nav = navigator as Navigator & { audioSession?: { type: string } }
-    if (nav.audioSession) nav.audioSession.type = 'playback'
+    audioSession(recorder ? 'play-and-record' : 'playback')
     if (!ctx) {
       const Ctor = (window.AudioContext || (window as unknown as { webkitAudioContext?: AudioCtor }).webkitAudioContext)
       if (!Ctor) return
       ctx = new Ctor()
     }
-    if (ctx.state === 'suspended') void ctx.resume()
+    // 'suspended', or iPhone's 'interrupted' after the microphone or a call.
+    if (ctx.state !== 'running') void ctx.resume()
   } catch { /* no sound on this browser */ }
 }
 
@@ -142,29 +154,57 @@ function release(): void {
   stream = null
   recorder = null
   useVoice.setState({ recordingSince: 0 })
+  audioSession(useVoice.getState().reading ? 'playback' : 'auto')
+}
+
+const errorName = (e: unknown) => String((e as { name?: string } | null)?.name || '')
+const refused = (name: string) => name === 'NotAllowedError' || name === 'SecurityError'
+
+/** The microphone, with echo cancelling; plain, when a phone won't do that. */
+async function openMic(): Promise<MediaStream> {
+  try {
+    return await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
+  } catch (e) {
+    if (refused(errorName(e))) throw e
+    return navigator.mediaDevices.getUserMedia({ audio: true })
+  }
+}
+
+/** Why the microphone didn't start, for the visitor (and its real name in the console). */
+function micProblem(e: unknown): string {
+  const name = errorName(e)
+  console.warn('Voice message: the microphone did not start', name, (e as Error | null)?.message || '')
+  if (refused(name)) {
+    return 'Allow the microphone for this page to send voice messages. If it doesn’t ask, allow it in your browser’s or phone’s settings.'
+  }
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'No microphone found.'
+  if (name === 'NotReadableError' || name === 'AbortError') {
+    return 'The microphone didn’t start: another app or a call may be using it. Close that and try again.'
+  }
+  return `The microphone didn’t start${name ? ` (${name})` : ''}. Try again.`
 }
 
 /** Start recording: '' when it started, else why not (for the visitor). */
 export async function startRecording(): Promise<string> {
   if (recorder) return ''
+  audioSession('play-and-record')
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
+    stream = await openMic()
   } catch (e) {
-    const name = (e as { name?: string }).name
-    return name === 'NotAllowedError' || name === 'SecurityError'
-      ? 'Allow the microphone in your browser to send voice messages.'
-      : 'No microphone found.'
+    release()
+    return micProblem(e)
   }
   const type = TYPES.find((t) => MediaRecorder.isTypeSupported?.(t)) || ''
   try {
     recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined)
-  } catch {
+    chunks = []
+    recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }
+    recorder.start(250)
+  } catch (e) {
+    console.warn('Voice message: recording did not start', errorName(e), type)
     release()
     return 'This browser can’t record voice messages.'
   }
-  chunks = []
-  recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }
-  recorder.start(250)
   useVoice.setState({ recordingSince: Date.now() })
   return ''
 }
