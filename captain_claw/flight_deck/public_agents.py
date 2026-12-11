@@ -504,7 +504,8 @@ def clean_settings(value: object, *, base: dict | None = None) -> dict:
     """The page's look, validated: ``title``, ``tagline``, ``welcome``,
     ``starters`` (up to 4), ``accent`` (#rrggbb) and ``theme``; and
     ``schedules`` (visitors may schedule tasks), ``checkins`` (the agent may
-    write to visitors first). Keys not sent keep ``base``'s values."""
+    write to visitors first), ``search`` (search engines may find the page,
+    public_search). Keys not sent keep ``base``'s values."""
     out = dict(base or {})
     if value is None:
         return out
@@ -538,6 +539,8 @@ def clean_settings(value: object, *, base: dict | None = None) -> dict:
         out["checkins"] = clean_checkins(value["checkins"])
     if "embed" in value:  # a chat bubble on the owner's own website (public_embed)
         out["embed"] = clean_embed(value["embed"])
+    if "search" in value:  # search engines may find the page (public_search)
+        out["search"] = value["search"] is True
     return out
 
 

@@ -248,6 +248,32 @@ grid of four, with **Show all N**.
 **Show on the sign-in page** (in **Settings**, under **Who can come in**) is on for every new page. Switch it
 off to keep a page unlisted. A paused page is never listed.
 
+### In search engines
+
+A public page asks search engines not to list it, and so does a creator's page. To let people find a page by
+searching, turn on **Settings → In search engines → Let search engines find it**. An admin may always; a
+creator may when an admin turns on **Settings → Creators → Creators may show their pages in search engines**
+(off by default). If an admin turns that off again, creators' pages go back out of search, and the switch on
+each page stays as its owner left it.
+
+While the page is public, a page made to be found:
+
+- drops the "don't index" tag, and names its address and a short description (its line, else its welcome);
+- carries what anyone sees on it as plain text (name, line, welcome, starter questions, who made it and the
+  agent's note), for search engines and AI readers that never run the page's script;
+- is listed in the deck's `/sitemap.xml`, with its creator's page (which is found while one of their pages
+  is);
+- is listed in the deck's `/llms.txt`, and has its own `/a/<address>/llms.txt`: what it does, how a person
+  starts (**Start**, or a code from you), and, while **AI agents can connect** is on, its MCP address and
+  A2A agent card.
+
+A paused page stays findable and says it's taking a break. A page made private, held by the deck or taken
+down by an admin is out of all of it. None of it ever holds what a visitor said or has. A visitor who
+comes from search still needs a code unless the page lets **Anyone with the link** in.
+
+The deck's `/robots.txt` lets crawlers in, as having none did, and names the sitemap while it has pages.
+Showing up in search results takes as long as the search engine takes, often days; so does leaving them.
+
 ### Signing in, and remembering the device
 
 On the page, a visitor types **Your access code** and presses **Continue**, or on an open page presses
@@ -541,12 +567,13 @@ for it (up to a minute) and then reports busy.
 
 One form, one **Save changes** (and **Discard**). An empty number box means no limit. A problem shows by its
 field, and **Save changes** stays off until it's fixed. These changes ask once before they're saved: turning
-on **Anyone with the link**, turning on **Write to visitors first**, turning on **AI agents can connect**,
-newly ticked connected tools, and a new address.
+on **Anyone with the link**, turning on **Let search engines find it**, turning on **Write to visitors
+first**, turning on **AI agents can connect**, newly ticked connected tools, and a new address.
 
 | Card | What's in it |
 |---|---|
 | **Who can come in** | **People with a code** or **Anyone with the link** (with each new visitor's limits), and **Show on the sign-in page** |
+| **In search engines** | **Let search engines find it**, with the page's `llms.txt` once saved on ([above](#in-search-engines)) |
 | **Check-ins** | **Write to visitors first** and **How often**: at most one check-in per visitor in that time ([above](#check-ins)) |
 | **Other AI agents** | **AI agents can connect**, the **MCP address** and agents' limits ([below](#other-ai-agents-over-mcp)) |
 | **Connected systems** | The tools from your MCP servers and APIs that visitors may have the agent use ([below](#connected-systems-for-visitors)) |

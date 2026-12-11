@@ -416,6 +416,17 @@ export function SettingsConsole() {
             onToggle={() => save('creators-captain', { creators_full_captain: !config.creators_full_captain })}
           />
         </SettingRow>
+        <SettingRow
+          title="Creators may show their pages in search engines"
+          hint="On, a creator can turn on “Let search engines find it” for a page: search engines and AI assistants can then find it and read what anyone sees on it (never what visitors say), and it’s in the deck’s sitemap and llms.txt. Off, their pages stay out of search. Admins’ pages may always."
+        >
+          <Switch
+            on={config.creators_search}
+            disabled={busy === 'creators-search'}
+            label="Creators may show their pages in search engines"
+            onToggle={() => save('creators-search', { creators_search: !config.creators_search })}
+          />
+        </SettingRow>
         <div className="py-4 last:pb-0">
           <div className="text-sm font-medium text-zinc-200">Addresses kept for the deck</div>
           <div className="mt-0.5 text-xs text-zinc-500">

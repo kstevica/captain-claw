@@ -107,6 +107,7 @@ from captain_claw.flight_deck import (
     public_checkins,
     public_line,
     public_owner,
+    public_search,
     speaker_grants,
     usage_quota,
     visitor_push,
@@ -376,8 +377,11 @@ async def _publishing(db, user: dict) -> dict:
     fresh = await db.get_user_by_id(str(user["id"])) or user
     live = sum(1 for r in await db.list_public_agents(str(user["id"])) if r.get("enabled"))
     suspended = creators.suspension(fresh)
-    return {"may": creators.is_creator(fresh, await creators.deck_config(db)),
+    cfg = await creators.deck_config(db)
+    return {"may": creators.is_creator(fresh, cfg),
             "admin": creators.is_admin(fresh), "trusted": creators.is_trusted(fresh),
+            # They may let search engines find their pages (public_search).
+            "search": creators.is_admin(fresh) or public_search.creators_may(cfg),
             "cap": creators.page_cap(fresh), "live": live,
             # Their own page's handle (C5): listed pages are shown there.
             "handle": await db.current_creator_handle(str(user["id"])),
@@ -613,6 +617,8 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
     cfg = await creators.deck_config(db) if not admin else {}
     if slug is not None and not admin and creators.refused_slug(slug, cfg):
         raise HTTPException(400, creators.RESERVED_DETAIL)
+    if settings and settings.get("search") is True and not admin and not public_search.creators_may(cfg):
+        raise HTTPException(403, public_search.SEARCH_DETAIL)
     _forget_listing()
 
     row = await db.get_public_agent(rec.ref)
@@ -626,6 +632,7 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
             await _telegram_follows(db, rec.ref)
             log.info("Agent made private", agent=rec.slug, guests=len(gone))
             await audit.record(db, user, "unpublish", ref=rec.ref, slug=row["slug"], owner_id=uid)
+            _forget_listing()
         return await _owner_state(db, user, rec)
 
     if body.on is True and not live:
@@ -710,6 +717,7 @@ async def set_public_agent(body: PublicAgentBody, user: dict = Depends(get_curre
         # A new address: tokens and cookies name the old one.
         await _close_guests(rec.ref, 4001, "This page moved. Open the new link.")
     await _refresh_members(db, rec.ref)  # the owner's agent's note on its page
+    _forget_listing()  # what search engines may find reads the saved page
     return await _owner_state(db, user, rec)
 
 
@@ -2678,6 +2686,7 @@ def _forget_listing() -> None:
     global _listing
     _listing = None
     _creator_pages.clear()
+    public_search.forget()
 
 
 @listing_router.get("/agents")
@@ -2940,6 +2949,13 @@ async def _dressed(body: bytes, slug: str, base: str = "") -> bytes:
         base=base, path=f"/a/{slug}", site=await _deck_name(db), title=view["title"],
         description=pa.one_line(view.get("tagline"), SHARE_DESCRIPTION_MAX),
         image=icon.format(size=SHARE_IMAGE_SIZE) if icon else ""))
+    try:
+        if await public_search.indexable(db, row, rec):
+            made_by, _trusted = await pa.provenance(db, row)
+            text = public_search.dress_page(text, base=base, view=view, made_by=made_by,
+                                            disclaimer=await _page_disclaimer(rec))
+    except Exception:  # noqa: BLE001 — the page as it was rather than none
+        log.debug("Public page shell: not dressed for search", slug=slug, exc_info=True)
     return text.encode("utf-8")
 
 
@@ -3079,6 +3095,11 @@ async def _dressed_creator(body: bytes, handle: str, base: str = "") -> bytes:
         title=f"{view['name']} · {view['deck']}",
         description=pa.one_line(view.get("bio"), SHARE_DESCRIPTION_MAX),
         image=icon.format(size=SHARE_IMAGE_SIZE) if icon else ""))
+    try:
+        if await public_search.creator_indexable(get_db(), view.get("path") or ""):
+            text = public_search.dress_creator(text, base=base, view=view)
+    except Exception:  # noqa: BLE001 — the page as it was rather than none
+        log.debug("Creator page shell: not dressed for search", exc_info=True)
     return text.encode("utf-8")
 
 

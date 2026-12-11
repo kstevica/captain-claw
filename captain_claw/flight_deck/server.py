@@ -2705,6 +2705,11 @@ app.include_router(public_agent_routes.creators_router)
 app.include_router(public_agent_routes.studio_router)
 app.include_router(studio_draft.router)  # Describe it, in New public agent
 app.include_router(public_agent_routes.visitor_router)
+# Pages made to be found (public_search.py): /robots.txt, /sitemap.xml, /llms.txt
+# and /a/<slug>/llms.txt. Before spa_catch_all.
+from captain_claw.flight_deck import public_search  # noqa: E402
+
+app.include_router(public_search.router)
 app.include_router(public_agent_routes.page_router)
 app.include_router(public_agent_routes.listing_router)
 # A public agent's own Telegram bot, for its owner (public_telegram_routes.py).

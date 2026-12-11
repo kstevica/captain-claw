@@ -246,7 +246,7 @@ class TestPublishing:
             assert r.status_code == 403 and r.json()["detail"] == creators.NOT_CREATOR_DETAIL
             st = await _owner_state(c)
             assert st["public"] is None
-            assert st["publishing"] == {"may": False, "admin": False, "trusted": False,
+            assert st["publishing"] == {"may": False, "admin": False, "trusted": False, "search": False,
                                         "cap": 1, "live": 0, "suspended": None, "handle": "",
                                         "terms": {"version": 1, "accepted": None, "needed": False}}
             r = await c.get("/fd/shared-agents", headers=_hdr(OWNER))

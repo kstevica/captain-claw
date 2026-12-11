@@ -21,6 +21,8 @@ export interface PageSettings {
   embed?: EmbedSetting
   /** The agent writes to a visitor first now and then (public_checkins). */
   checkins?: CheckinsSetting
+  /** Search engines may find the page; it's in the deck's sitemap and llms.txt (public_search). */
+  search?: boolean
 }
 
 /** Check-ins: off until the owner turns them on; at most one per visitor
@@ -226,6 +228,8 @@ export interface Publishing {
   suspended?: { reason: string; at: string } | null
   /** Their own page's handle (/u/<handle>), where their listed pages are shown; '' none. */
   handle?: string
+  /** They may let search engines find their pages: an admin, or a creator when the deck lets them. */
+  search?: boolean
   /** The deck's terms for creators (C7): the version now, the one they accepted, and
    *  whether publishing waits for them (never for an admin). */
   terms?: { version: number; accepted: { version: number; at: string } | null; needed: boolean }
