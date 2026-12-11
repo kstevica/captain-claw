@@ -284,10 +284,12 @@ tools:
     api_key: ''
     # Optional: set to 'tavily' (uses tavily_api_key) or 'youcom' (uses
     # youcom_api_key / YDC_API_KEY) instead of Brave, or 'keenable' (no key
-    # needed; optional keenable_api_key / KEENABLE_API_KEY for higher limits).
+    # needed; optional keenable_api_key / KEENABLE_API_KEY for higher limits),
+    # or 'tapline' (Brave results; tapline_api_key / TAPLINE_API_KEY).
     tavily_api_key: ''
     youcom_api_key: ''
     keenable_api_key: ''
+    tapline_api_key: ''
     base_url: https://api.search.brave.com/res/v1/web/search
     max_results: 10        # when a call names no count (never below 10)
     max_results_cap: 50    # most one call may ask for (Tavily stops at 20)
@@ -297,7 +299,7 @@ tools:
     # Enriched search: passages from the top pages that match the query.
     # Agents ask for it per call (enrich=true); true here makes it every search.
     enrich: false
-    enrich_pages: 5        # top results whose pages are read (Brave/Keenable)
+    enrich_pages: 5        # top results whose pages are read (Brave/Keenable/Tapline)
     enrich_chars: 2000     # page text kept per enriched result
     enrich_timeout: 8      # seconds for one page read (when read here)
     brave_llm_context: true  # Brave enrich via its LLM Context endpoint (same key)

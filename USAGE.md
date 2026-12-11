@@ -787,7 +787,7 @@ Fetch a URL and return raw HTML source. Use only when you need the actual HTML m
 
 ### web_search
 
-Search the web via Brave Search (default), Tavily, You.com (NEW in 0.8.0), or Keenable — pick with `tools.web_search.provider: brave | tavily | youcom | keenable`.
+Search the web via Brave Search (default), Tavily, You.com (NEW in 0.8.0), Keenable, or Tapline — pick with `tools.web_search.provider: brave | tavily | youcom | keenable | tapline`.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -800,7 +800,7 @@ Search the web via Brave Search (default), Tavily, You.com (NEW in 0.8.0), or Ke
 | `freshness` | string | no | Time filter: `pd` (past day), `pw` (past week), `pm` (past month), `py` (past year) |
 | `safesearch` | string | no | `off`, `moderate` (default), `strict` |
 
-Brave requires `BRAVE_API_KEY` or `tools.web_search.api_key`; Tavily uses `tools.web_search.tavily_api_key`; You.com uses `tools.web_search.youcom_api_key` or `YDC_API_KEY` (web and news results merged, count clamped to 20); Keenable needs no key (optional `tools.web_search.keenable_api_key` or `KEENABLE_API_KEY` uses the keyed endpoint for higher limits).
+Brave requires `BRAVE_API_KEY` or `tools.web_search.api_key`; Tavily uses `tools.web_search.tavily_api_key`; You.com uses `tools.web_search.youcom_api_key` or `YDC_API_KEY` (web and news results merged, count clamped to 20); Keenable needs no key (optional `tools.web_search.keenable_api_key` or `KEENABLE_API_KEY` uses the keyed endpoint for higher limits); Tapline returns Brave results through [Tapline](https://tapline.sh) and uses `tools.web_search.tapline_api_key` or `TAPLINE_API_KEY` (country limited to Brave's list, `search_lang` to en, de, es, fr, it, ja, pt, zh).
 
 **In the person's own Chrome (0.9.2).** Under Flight Deck, when the owner picked an engine in **Profile → Personal → Web searches** (see [Web in Your Chrome](#web-in-your-chrome--new-in-092)), the search runs on Google, Bing, DuckDuckGo, Yahoo or Qwant in their Chrome, in a background tab, instead of the provider above: up to 50 results a search on Google and Bing, 35 on Yahoo, 10 on DuckDuckGo and Qwant. Language, country, freshness and safe-search pass through to the engine. Anything short of results (the setting off, Chrome closed or asleep, the engine not allowed in the extension) falls back to `tools.web_search.provider`. Since 0.9.3 a robot check is handed to the person: the tab comes to the front, the chat says the agent is waiting, and the search goes on in that tab once they answer it (up to 5 minutes in a chat, 2 minutes for a run that started on its own); unanswered, the search falls back to the provider. A cookie question still falls back, with a note asking the person to answer it once in Chrome. The agent remembers "off" for 60 s. With `enrich=true` the passages are still read on the deck. Never on a shared agent's member turn. `tools.web_search.via_chrome: false` keeps one agent out.
 
