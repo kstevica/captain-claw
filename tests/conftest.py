@@ -39,6 +39,9 @@ os.environ["HOME"] = _TEST_HOME
 _TEST_FD_DATA = tempfile.mkdtemp(prefix="captain-claw-test-fd-data-")
 os.environ["FD_DATA_DIR"] = _TEST_FD_DATA
 os.environ.pop("CAPTAIN_CLAW_FD_HOME", None)
+# The deck's memory guard restarts agents over a limit: in a test run the
+# "agents" in a registry can be the test process itself. Off; its own tests set it.
+os.environ["FD_AGENT_MEMORY_LIMIT_MB"] = "-1"
 
 # The deck's server calls load_dotenv() when it is imported, and that walks up
 # from the code to the first .env it finds: a checkout's own .env (or, for a

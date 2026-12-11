@@ -565,6 +565,8 @@ class UpdateConfigRequest(BaseModel):
     show_powered_by: bool | None = None
     # Idle process agents are put to sleep after this many minutes (0 = never).
     agent_idle_stop_minutes: int | None = None
+    # An agent using more memory than this (MB) is restarted: 0 = automatic, -1 = off.
+    agent_memory_limit_mb: int | None = None
     # A person away this many days has their scheduled tasks paused (0 = never).
     scheduled_idle_pause_days: int | None = None
     # Custom tools (external_tools.py): on for this deck, and whether sharing one
@@ -630,6 +632,10 @@ SYSTEM_CONFIG_DEFAULTS = {
     # Agent controller (agent_idle): a process agent idle this many minutes is
     # put to sleep to free its memory, and wakes when needed. 0 = never.
     "agent_idle_stop_minutes": 0,
+    # Memory guard (agent_memory_guard): an agent whose memory goes past this
+    # many MB is restarted and its owner told. 0 = automatic (a quarter of the
+    # server's memory, at least 1 GB), -1 = off.
+    "agent_memory_limit_mb": 0,
     # Scheduled tasks pause for a person away this many days — no sign-in, no
     # message to their agents (idle_pause.py; decks with accounts). 0 = never.
     "scheduled_idle_pause_days": 7,
@@ -803,6 +809,8 @@ async def _config_view(db, cfg: dict) -> dict:
     except Exception:  # noqa: BLE001
         signups_today = 0
     sender = await signup.sender(db, cfg)
+    from captain_claw.flight_deck import agent_memory_guard
+
     relay = llm_relay.get()
     relay_env = llm_relay.env_switch()
     relay_ok, relay_why = llm_relay.can_run_here()
@@ -813,6 +821,10 @@ async def _config_view(db, cfg: dict) -> dict:
             "llm_relay_from_env": relay_env is not None,
             "llm_relay_env_on": relay_env,
             "llm_relay_unavailable": "" if relay_ok else relay_why,
+            # The memory guard: what "automatic" comes to on this server, and
+            # whether FD_AGENT_MEMORY_LIMIT_MB decides instead.
+            "agent_memory_auto_mb": agent_memory_guard.auto_limit_mb(),
+            "agent_memory_from_env": agent_memory_guard._env_setting() is not None,
             "creators_visitor_tokens_today": breaker_today,
             **caps_today,
             "signup_today": signups_today,
@@ -828,7 +840,7 @@ _VIEW_ONLY = ("kiosk_mode_from_env", "public_agents_on", "creators_visitor_token
               "signup_verify_sender_name",
               "creators_terms", "creators_terms_version", "creators_terms_custom",
               "creators_terms_at", "llm_relay_status", "llm_relay_from_env", "llm_relay_env_on",
-              "llm_relay_unavailable")
+              "llm_relay_unavailable", "agent_memory_auto_mb", "agent_memory_from_env")
 
 
 async def _signup_sender(db, admin: dict, updates: dict) -> None:
@@ -892,6 +904,13 @@ async def update_config(body: UpdateConfigRequest, admin: dict = Depends(require
         if minutes != 0 and not MIN_IDLE_MINUTES <= minutes <= MAX_IDLE_MINUTES:
             raise HTTPException(
                 400, f"Idle agents sleep after {MIN_IDLE_MINUTES} to {MAX_IDLE_MINUTES} minutes (0 = never)")
+    if "agent_memory_limit_mb" in updates:
+        from captain_claw.flight_deck import agent_memory_guard as guard
+
+        mb = updates["agent_memory_limit_mb"]
+        if mb not in (guard.AUTO, guard.OFF) and not guard.MIN_LIMIT_MB <= mb <= guard.MAX_LIMIT_MB:
+            raise HTTPException(400, f"An agent's memory limit is {guard.MIN_LIMIT_MB} MB or more "
+                                     "(0 = automatic, -1 = off)")
     if "scheduled_idle_pause_days" in updates:
         from captain_claw.flight_deck.idle_pause import MAX_DAYS
 

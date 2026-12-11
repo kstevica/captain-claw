@@ -121,6 +121,8 @@ _TYPES: dict[str, tuple[str, bool]] = {
     "agent_setup_error": ("agent", True),
     "agent_forge": ("agent", True),
     "agent_forge_error": ("agent", True),
+    # The memory guard restarted (or stopped) an agent: its last job was cut off.
+    "agent_memory": ("agent", True),
     "profile_research": ("agent", True),
     "profile_research_error": ("agent", True),
     # Course: a goal came due for review ("Still on course?").

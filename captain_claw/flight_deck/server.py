@@ -1663,6 +1663,12 @@ async def lifespan(app: FastAPI):
     _idle_stop = asyncio.Event()
     app.state.agent_idle_stop = _idle_stop
     app.state.agent_idle_task = asyncio.create_task(agent_idle.controller_loop(_idle_stop))
+    # ── Memory guard: an agent whose memory climbs past the limit is restarted
+    # and its owner told (agent_memory_guard.py; Settings → Agents). ──
+    from captain_claw.flight_deck import agent_memory_guard
+    _memory_guard_stop = asyncio.Event()
+    app.state.memory_guard_stop = _memory_guard_stop
+    app.state.memory_guard_task = asyncio.create_task(agent_memory_guard.guard_loop(_memory_guard_stop))
     # ── Tool-call register: rows past the retention are pruned (6-hourly). ──
     _audit_stop = asyncio.Event()
     app.state.tool_audit_stop = _audit_stop
@@ -2028,6 +2034,12 @@ async def lifespan(app: FastAPI):
         try:
             await asyncio.wait_for(app.state.agent_idle_task, timeout=5.0)
         except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+            pass
+    if hasattr(app.state, "memory_guard_stop"):
+        app.state.memory_guard_stop.set()
+        try:
+            await asyncio.wait_for(app.state.memory_guard_task, timeout=5.0)
+        except (TimeoutError, asyncio.CancelledError, Exception):
             pass
     if hasattr(app.state, "payments_stop"):
         app.state.payments_stop.set()

@@ -22,6 +22,7 @@ import { SharedCredentialsAdmin } from '../components/admin/SharedCredentialsAdm
 import { BrandingAdmin } from '../components/admin/BrandingAdmin'
 import { Switch } from '../components/admin/Switch'
 import { IdleAgentsSetting, IDLE_AGENTS_HINT, IDLE_AGENTS_TITLE } from '../components/admin/IdleAgentsSetting'
+import { AgentMemorySetting, AGENT_MEMORY_HINT, AGENT_MEMORY_TITLE } from '../components/admin/AgentMemorySetting'
 import { IdlePauseSetting, IDLE_PAUSE_HINT, IDLE_PAUSE_TITLE } from '../components/admin/IdlePauseSetting'
 import { ModelRelayLine, ModelRelaySetting, MODEL_RELAY_HINT, MODEL_RELAY_TITLE } from '../components/admin/ModelRelaySetting'
 import { ByokSetting } from '../components/admin/ByokSetting'
@@ -233,6 +234,7 @@ export function AdminPage() {
   const [plans, setPlans] = useState<Record<string, PlanLimits>>({})
   const [config, setConfig] = useState<SystemConfig>({ ...CONFIG_DEFAULTS })
   const [idleSaving, setIdleSaving] = useState(false)
+  const [memorySaving, setMemorySaving] = useState(false)
   const [idlePauseSaving, setIdlePauseSaving] = useState(false)
   const [relaySaving, setRelaySaving] = useState(false)
   const [providerKeys, setProviderKeys] = useState<Record<string, string>>({})
@@ -531,6 +533,28 @@ export function AdminPage() {
                       setError(e instanceof Error ? e.message : 'Failed to save config')
                     } finally {
                       setIdleSaving(false)
+                    }
+                  }}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm text-zinc-300">{AGENT_MEMORY_TITLE}</div>
+                  <div className="text-xs text-zinc-500 mt-0.5">{AGENT_MEMORY_HINT}</div>
+                </div>
+                <AgentMemorySetting
+                  limitMb={config.agent_memory_limit_mb}
+                  autoMb={config.agent_memory_auto_mb}
+                  fromEnv={config.agent_memory_from_env}
+                  busy={memorySaving}
+                  onSave={async (mb) => {
+                    setMemorySaving(true)
+                    try {
+                      setConfig(await saveConfig({ agent_memory_limit_mb: mb }))
+                    } catch (e) {
+                      setError(e instanceof Error ? e.message : 'Failed to save config')
+                    } finally {
+                      setMemorySaving(false)
                     }
                   }}
                 />
