@@ -1,7 +1,7 @@
 // The Public console's Settings, as one form with one Save: who can come in
 // (people with a code, or anyone with the link, and what each new visitor
-// gets), showing the page on the sign-in page, in search engines
-// (public_search), a chat bubble on the owner's
+// gets), showing the page on the sign-in page, its Share button, in search
+// engines (public_search), a chat bubble on the owner's
 // website (embed.js), its own Telegram bot (saved apart: TelegramCard),
 // other AI agents (over MCP),
 // connected systems' tools visitors may use (plan §5.14),
@@ -11,7 +11,7 @@
 
 import { useState, type ReactNode } from 'react'
 import {
-  Bot, DoorOpen, Gauge, Globe, KeyRound, Link2, MessageCircleQuestion, Plug, Search, Send, ShieldAlert, Sparkles, TriangleAlert, Users,
+  Bot, DoorOpen, Gauge, Globe, KeyRound, Link2, MessageCircleQuestion, Plug, Search, Send, Share2, ShieldAlert, Sparkles, TriangleAlert, Users,
 } from 'lucide-react'
 import {
   CHECKINS_DEFAULT_HOURS, CHECKINS_EVERY, embedSnippet, pageUrl, type AgentAccess, type AutoCodes, type Connections, type PublicChange, type PublicState, type VisitorPot,
@@ -65,6 +65,8 @@ interface Draft {
   checkinsEvery: number
   /** Search engines may find the page (public_search). */
   searchOn: boolean
+  /** The page's Share button (on unless turned off). */
+  shareOn: boolean
 }
 
 const box = (n: number) => (n ? String(n) : '')
@@ -86,6 +88,7 @@ function draftOf(st: PublicState): Draft {
     checkinsOn: !!pub.settings.checkins?.on,
     checkinsEvery: pub.settings.checkins?.every_hours || CHECKINS_DEFAULT_HOURS,
     searchOn: !!pub.settings.search,
+    shareOn: pub.settings.share !== false,
   }
 }
 
@@ -138,6 +141,7 @@ function changeOf(st: PublicState, d: Draft): PublicChange {
     out.settings = { ...(out.settings || {}), checkins: { on: d.checkinsOn, every_hours: d.checkinsEvery } }
   }
   if (d.searchOn !== !!pub.settings.search) out.settings = { ...(out.settings || {}), search: d.searchOn }
+  if (d.shareOn !== (pub.settings.share !== false)) out.settings = { ...(out.settings || {}), share: d.shareOn }
   return out
 }
 
@@ -416,6 +420,21 @@ export function SettingsView({ st, busy, apply }: {
               </div>
             </Row>
           )}
+        </div>
+      </Card>
+
+      <Card icon={Share2} title="Sharing"
+        hint={`Visitors pass ${title} on to others with its link.`}>
+        <div className="-my-3 divide-y divide-zinc-800">
+          <Row label="Share button"
+            hint={d.shareOn
+              ? `A Share button at the top of the page sends a link to ${title}: on a phone it opens the share sheet, on a computer it copies the link. Never the visitor’s code or conversations.`
+              : 'Off: the page has no Share button. Visitors can still copy the address from their browser.'}
+            note={d.shareOn && !d.anyone ? <Note>People who open the link still need a code from you.</Note> : undefined}>
+            <div className="flex sm:justify-end sm:pt-2">
+              <Switch on={d.shareOn} label="Share button" onChange={(shareOn) => set({ shareOn })} />
+            </div>
+          </Row>
         </div>
       </Card>
 

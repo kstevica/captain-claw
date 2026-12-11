@@ -505,7 +505,8 @@ def clean_settings(value: object, *, base: dict | None = None) -> dict:
     ``starters`` (up to 4), ``accent`` (#rrggbb) and ``theme``; and
     ``schedules`` (visitors may schedule tasks), ``checkins`` (the agent may
     write to visitors first), ``search`` (search engines may find the page,
-    public_search). Keys not sent keep ``base``'s values."""
+    public_search), ``share`` (the page's Share button, on unless turned
+    off). Keys not sent keep ``base``'s values."""
     out = dict(base or {})
     if value is None:
         return out
@@ -541,6 +542,8 @@ def clean_settings(value: object, *, base: dict | None = None) -> dict:
         out["embed"] = clean_embed(value["embed"])
     if "search" in value:  # search engines may find the page (public_search)
         out["search"] = value["search"] is True
+    if "share" in value:  # visitors may share the page's link from it
+        out["share"] = value["share"] is not False
     return out
 
 
@@ -763,6 +766,8 @@ def page_view(row: dict, rec: sharing.AgentRecord | None, *, disclaimer: str = "
         "schedules": settings.get("schedules", True) is not False,
         # The agent may write to them first (public_checkins): the menu's switch.
         "checkins": load_checkins(settings)["on"],
+        # A Share button sends the page's own link (never a code); on unless its owner turned it off.
+        "share": settings.get("share", True) is not False,
         "disclaimer": disclaimer,
         "status": page_status(row, rec),
         "files": bool(rec is not None and rec.runtime == "process"),

@@ -248,6 +248,17 @@ grid of four, with **Show all N**.
 **Show on the sign-in page** (in **Settings**, under **Who can come in**) is on for every new page. Switch it
 off to keep a page unlisted. A paused page is never listed.
 
+### The Share button
+
+Visitors can pass the page on. A **Share** button sits at the top of the chat, and under the card where
+a visitor starts or types their code. On a phone or tablet it opens the share sheet with the page's link,
+name and tagline. On a computer it copies the link. The link is always the page's own address,
+`/a/<address>`: never the visitor's code, and never anything from their chats. Someone who opens it still
+needs a code unless the page lets **Anyone with the link** in.
+
+The button is on for every page. Turn it off in **Settings → Sharing → Share button**. Visitors can still
+copy the address from their browser. A chat bubble on your own website never shows it.
+
 ### In search engines
 
 A public page asks search engines not to list it, and so does a creator's page. To let people find a page by
@@ -573,6 +584,7 @@ first**, turning on **AI agents can connect**, newly ticked connected tools, and
 | Card | What's in it |
 |---|---|
 | **Who can come in** | **People with a code** or **Anyone with the link** (with each new visitor's limits), and **Show on the sign-in page** |
+| **Sharing** | **Share button**: visitors pass the page's link on ([above](#the-share-button)) |
 | **In search engines** | **Let search engines find it**, with the page's `llms.txt` once saved on ([above](#in-search-engines)) |
 | **Check-ins** | **Write to visitors first** and **How often**: at most one check-in per visitor in that time ([above](#check-ins)) |
 | **Other AI agents** | **AI agents can connect**, the **MCP address** and agents' limits ([below](#other-ai-agents-over-mcp)) |

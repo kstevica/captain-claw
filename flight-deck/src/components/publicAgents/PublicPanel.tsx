@@ -295,6 +295,7 @@ export function PublicPanel({ agentRef, onClose, onChange, readAgainOn = '' }: {
       auto: !!st.public?.auto_codes?.on,
       picture: avatar && 'emoji' in avatar ? { emoji: avatar.emoji } : avatarImage ? { image: avatarImage } : null,
       made_by: st.page.made_by ?? null,
+      share: st.public?.settings?.share !== false,
     }
   }, [st, draft, avatar, avatarImage])
 

@@ -6,6 +6,8 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
 import { ArrowRight, Check, Copy, Info, KeyRound } from 'lucide-react'
 import type { ApiError, PageStatus } from './api'
+import { ShareIcon } from './files'
+import { useSharePage } from './share'
 import { enterCode, saveName, startNew, useStore } from './store'
 import { Avatar, PrimaryButton, PrivacyLine, Stage } from './ui'
 
@@ -189,6 +191,19 @@ function StatusPill({ status }: { status: PageStatus }) {
 }
 
 /** A text link inside the arrival card (Start ↔ the code field). */
+/** Under the card: the page's own link, to pass on (share.ts). */
+function ShareLink() {
+  const s = useSharePage()
+  if (!s.show) return null
+  return (
+    <button type="button" onClick={s.share} data-testid="share-page" aria-label={s.copied ? 'Link copied' : s.label}
+      className="pub-fade mt-5 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium text-pub-soft transition hover:bg-pub-hover hover:text-pub-ink">
+      {s.copied ? <Check size={15} aria-hidden="true" /> : <ShareIcon size={15} />}
+      {s.copied ? 'Link copied' : 'Share'}
+    </button>
+  )
+}
+
 function SwapLink({ onClick, disabled, children }: { onClick: () => void; disabled?: boolean; children: string }) {
   return (
     <button type="button" onClick={onClick} disabled={disabled}
@@ -319,6 +334,7 @@ export function Arrival() {
         )}
       </form>
 
+      <ShareLink />
       <PrivacyLine className="pub-fade mt-6 max-w-xs" />
     </Stage>
   )
