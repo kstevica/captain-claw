@@ -46,6 +46,9 @@ export interface PageView {
   share?: boolean
   /** Its owner's own words while they pause it ('' or absent: the standard ones). */
   paused_message?: string
+  /** Answers read aloud and voice messages (public_voice): on when its owner
+   *  turned voice on and has a Soniox key for it; the page's main language. */
+  voice?: { on: boolean; language: string }
 }
 
 /** A creator's page (not an admin's): who made it and where; ``path`` leads to
@@ -341,6 +344,11 @@ export const joinAgent = (token: string, to: string) =>
   call<{ slug: string; path: string }>('/join', { method: 'POST', body: JSON.stringify({ to }) }, token).then((b) => adoptKept(b, b.slug))
 
 export const getMe = (token: string) => call<Me>('/me', {}, token)
+
+/** A voice message's text (Flight Deck turns the recording into it). */
+export const transcribeVoice = (token: string, audio: Blob) =>
+  call<{ text: string }>('/voice', { method: 'POST', body: audio, headers: { 'Content-Type': audio.type || 'audio/webm' } }, token)
+    .then((b) => b.text)
 
 /** A one-time link to the page's bot that brings this visitor there: their
  *  Telegram account then speaks as them, in the same conversation. */

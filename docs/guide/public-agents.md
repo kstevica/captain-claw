@@ -390,6 +390,28 @@ they answer it as any message, from the page, the chat bubble or Telegram.
 - An agent that doesn't run check-ins apart from the visitor's chat (one from an older release) is never
   asked.
 
+### Voice
+
+When the owner turns voice on (**Settings → Voice**, off by default) and has a Soniox key for it, the chat
+box gets two more buttons.
+
+- **Read answers aloud** (the speaker): each visitor turns it on for themselves; the page remembers it on
+  that device. Answers are read while they're still being written: the first sentence plays as soon as it's
+  done, so the visitor hears the start of a long answer at once. Only the agent's answer is read: not its
+  steps, code blocks or links, and not a reply from before the switch went on. Sending a message, **Stop**,
+  or turning the switch off stops the reading. A very long answer is read up to about 4,000 characters.
+- **Record a voice message** (the mic, where **Send** is while the box is empty): the recording shows a
+  timer, **Cancel** (or Esc) and **Send**. Sent, it's turned into text and goes as the visitor's own
+  message, so the agent and the conversation see the words, never the audio. Up to 2 minutes each. The
+  browser asks for the microphone the first time, and offers it only on a page served over HTTPS
+  ([above](#https-and-a-public-address)); without HTTPS, or in a browser that can't record, there's no mic.
+- The owner's **main language** is the one voice messages are heard in first (another language still works)
+  and the one answers are read in.
+- Voice messages count against the visitor's limits like any message; a visitor with nothing left today
+  can't send one. Flight Deck also limits how many a visitor sends in a minute and an hour.
+- In the chat bubble on the owner's website, the mic needs the site to allow it; the bubble's own snippet
+  asks for it.
+
 ### On a phone
 
 - **Add Front Desk to your Home Screen**: a card after the agent's first reply, unless the page is already
@@ -579,12 +601,14 @@ for it (up to a minute) and then reports busy.
 One form, one **Save changes** (and **Discard**). An empty number box means no limit. A problem shows by its
 field, and **Save changes** stays off until it's fixed. These changes ask once before they're saved: turning
 on **Anyone with the link**, turning on **Let search engines find it**, turning on **Write to visitors
-first**, turning on **AI agents can connect**, newly ticked connected tools, and a new address.
+first**, turning on **Voice for visitors**, turning on **AI agents can connect**, newly ticked connected
+tools, and a new address.
 
 | Card | What's in it |
 |---|---|
 | **Who can come in** | **People with a code** or **Anyone with the link** (with each new visitor's limits), and **Show on the sign-in page** |
 | **While it's paused** | **Message for visitors**: up to 300 characters visitors see while you pause the page, in place of the standard words; the page, its Telegram bot and other AI agents all say it. Empty: the standard message |
+| **Voice** | **Voice for visitors**, the **Main language** and the **Voice** reading answers ([above](#voice)). It needs a Soniox key: your own from **Connections → Soniox**; an admin's page may use the deck's. Reading costs your Soniox account by the character, voice messages by the minute |
 | **Sharing** | **Share button**: visitors pass the page's link on ([above](#the-share-button)) |
 | **In search engines** | **Let search engines find it**, with the page's `llms.txt` once saved on ([above](#in-search-engines)) |
 | **Check-ins** | **Write to visitors first** and **How often**: at most one check-in per visitor in that time ([above](#check-ins)) |

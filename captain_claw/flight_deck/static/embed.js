@@ -151,9 +151,11 @@
     frame = document.createElement("iframe");
     frame.title = title;
     frame.src = CONFIG.url;
-    // Files and photos come in through the page's own pickers; copying an
-    // answer and sharing a link are the only extras the page asks for.
-    frame.setAttribute("allow", "clipboard-write; web-share");
+    // Files and photos come in through the page's own pickers. Extras the
+    // page asks for: copying an answer, sharing a link, and — when its owner
+    // turned voice on — the microphone for voice messages and sound for
+    // answers read aloud (the browser still asks the visitor for the mic).
+    frame.setAttribute("allow", "clipboard-write; web-share; microphone; autoplay");
     frame.setAttribute("referrerpolicy", "no-referrer");
     panel.appendChild(frame);
   }

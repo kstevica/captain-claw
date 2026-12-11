@@ -360,7 +360,8 @@ class TestPublish:
                             "powered_by": True, "telegram": "",
                             "checkins": False,  # off until the owner turns them on
                             "share": True,  # the Share button: on until the owner turns it off
-                            "paused_message": ""}  # only while its owner pauses it
+                            "paused_message": "",  # only while its owner pauses it
+                            "voice": {"on": False, "language": "en"}}  # off until the owner turns it on
             for secret in (HELPER_TOK, REF, ADMIN, "24987"):
                 assert secret not in r.text
             # Only the keys sent change.

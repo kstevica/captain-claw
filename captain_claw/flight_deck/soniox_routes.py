@@ -164,6 +164,12 @@ async def _resolve(owner: str | None) -> tuple[str, str]:
     return "", ""
 
 
+async def resolve_key(owner: str | None) -> tuple[str, str]:
+    """``(key, source)`` as :func:`key_for` takes it: ``own``, ``shared``
+    (the team key) or ``env`` — for Flight Deck's own use only."""
+    return await _resolve(owner)
+
+
 async def key_for(owner: str | None) -> str:
     """The Soniox key a use on *owner*'s behalf takes (None: the deck's), or
     "" — for Flight Deck's own use only (never to a browser or an agent)."""
@@ -270,10 +276,24 @@ async def _log_call(owner: str | None, **detail: Any) -> None:
         log.warning("Soniox usage log failed: %s", type(exc).__name__)
 
 
+async def log_use(owner: str | None, **detail: Any) -> None:
+    """One Soniox use on *owner*'s usage log, from another surface (a public
+    page's voice). Never fails."""
+    await _log_call(owner, **detail)
+
+
+async def mark_refused(owner: str | None) -> None:
+    """Soniox refused the key *owner* uses (their Connections card says so)."""
+    try:
+        await _mark_refused(owner)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Soniox key state not saved: %s", type(exc).__name__)
+
+
 async def transcribe_for(
     owner: str | None, audio: bytes, *, mime: str = "audio/ogg", filename: str = "audio",
     language_hints: list[str] | None = None, language_identification: bool = True,
-    poll_max: int = 60, source: str = "", agent: str = "",
+    poll_max: int = 60, poll_every: float = 1.0, source: str = "", agent: str = "",
 ) -> Transcript:
     """Transcribe *audio* with the key *owner* uses (None: the deck's).
 
@@ -287,6 +307,7 @@ async def transcribe_for(
         out = await soniox_api.transcribe(
             key, audio, mime=mime, filename=filename, language_hints=language_hints,
             language_identification=language_identification, poll_max=poll_max,
+            poll_every=poll_every,
         )
         ok, status = True, 200
     except SonioxError as exc:

@@ -507,7 +507,8 @@ def clean_settings(value: object, *, base: dict | None = None) -> dict:
     write to visitors first), ``search`` (search engines may find the page,
     public_search), ``share`` (the page's Share button, on unless turned
     off), ``paused_message`` (what visitors are told while its owner pauses
-    it; "" for the standard words). Keys not sent keep ``base``'s values."""
+    it; "" for the standard words), ``voice`` (answers read aloud and voice
+    messages, public_voice). Keys not sent keep ``base``'s values."""
     out = dict(base or {})
     if value is None:
         return out
@@ -550,6 +551,10 @@ def clean_settings(value: object, *, base: dict | None = None) -> dict:
         if len(text) > SETTINGS_LIMITS["paused_message"]:
             raise ValueError(f"The message while paused has at most {SETTINGS_LIMITS['paused_message']} characters")
         out["paused_message"] = text
+    if "voice" in value:  # answers read aloud, voice messages (public_voice)
+        from captain_claw.flight_deck import public_voice
+
+        out["voice"] = public_voice.clean_voice(value["voice"])
     return out
 
 
