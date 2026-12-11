@@ -65,7 +65,7 @@ export interface Msg {
   /** A user row one of the page's apps sent (captain.send), by the app's name. */
   app?: string
   files?: SentFile[]
-  /** Files the agent made in the turn this reply ends: chips under it. */
+  /** Files the agent made in the turn this reply ends: chips under it (and the pictures as pictures). */
   made?: SentFile[]
   /** What the agent said between its steps in the turn this reply ends
    *  (narration): folded above it. */

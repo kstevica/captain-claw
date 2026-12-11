@@ -218,17 +218,29 @@ const MADE_LINES = [
   /^Written \d+ chars \(\d+ lines?\) to (.+?)(?: \(requested: .*\))?$/,
 ]
 const DOCUMENT_TOOLS = new Set(['docx', 'xlsx', 'pptx'])
-const WRITTEN_DOCUMENT = /\.(md|markdown|txt|csv|tsv|html?)$/i
+const WRITTEN_DOCUMENT = /\.(md|markdown|txt|csv|tsv|html?|svg)$/i
+// The pictures a picture tool made for the person, each on a "Path:" line
+// (image_manipulation lists a few, then "… and N more"), and the page
+// visualize made with its picture ("HTML:") — what the agent's chat cards
+// show live (web_server), so a reloaded chat shows them too.
+const PICTURE_TOOLS = new Set(['image_gen', 'image_manipulation', 'visualize'])
+const PICTURE_LINE = /^Path:\s*(.+?)(?: \(requested: .*\))?$/
+const PAGE_LINE = /^HTML:\s*(\S+\.html?)$/i
+const PICTURE_FILE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i
 
 /** The files a tool's output says it made below saved/ (none for an error). */
 export function madeByTool(tool: string, output: string): SentFile[] {
   const name = tool.trim().toLowerCase()
-  if ((!DOCUMENT_TOOLS.has(name) && name !== 'write') || /^\s*error/i.test(output)) return []
+  const pictures = PICTURE_TOOLS.has(name)
+  if ((!DOCUMENT_TOOLS.has(name) && name !== 'write' && !pictures) || /^\s*error/i.test(output)) return []
   const made: SentFile[] = []
-  for (const line of output.split('\n').slice(0, 3)) {
-    const m = MADE_LINES.map((re) => line.trim().match(re)).find(Boolean)
+  for (const line of output.split('\n').slice(0, pictures ? 40 : 3)) {
+    const m = pictures
+      ? line.trim().match(PICTURE_LINE) ?? (name === 'visualize' ? line.trim().match(PAGE_LINE) : null)
+      : MADE_LINES.map((re) => line.trim().match(re)).find(Boolean)
     const rel = m ? savedRel(m[1].trim()) : null
     if (!rel || (name === 'write' && !WRITTEN_DOCUMENT.test(rel))) continue
+    if (pictures && !PICTURE_FILE.test(rel) && !/\.html?$/i.test(rel)) continue
     if (!made.some((f) => f.rel === rel)) made.push({ name: uploadName(rel), rel })
   }
   return made
