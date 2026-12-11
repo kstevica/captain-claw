@@ -161,6 +161,11 @@ MAX_NOTE_SECONDS = 120
 # whitespace (so "3.5" and "e.g." hold), or a line break. The last one comes
 # with the complete answer.
 _SENTENCE_END = re.compile(r"[.!?…](?=\s)|\n")
+# Where the final answer picks up after what was read as it streamed: the
+# last ANCHOR letters read, found in it. Fewer than ANCHOR_MIN letters could
+# match anywhere.
+ANCHOR = 48
+ANCHOR_MIN = 12
 # "New topic" said with nothing after it: no answer follows the new session.
 NEW_TOPIC_REPLY = "New topic — go ahead."
 RESUME_GRACE_S = 1.5             # a reconnect's talk-from-sleep recording starts within this
@@ -247,12 +252,52 @@ def _blen(s: str) -> int:
     return len(s.encode("utf-8"))
 
 
-def _common_prefix(a: str, b: str) -> int:
-    n = min(len(a), len(b))
-    i = 0
-    while i < n and a[i] == b[i]:
-        i += 1
-    return i
+def _letters(text: str) -> tuple[str, list[int]]:
+    """*text*'s letters and digits, lowercased, and where each is in *text*:
+    the streamed answer and the final one compare through spacing,
+    punctuation and markdown (a reply streams with a blank line the final
+    message lacks)."""
+    out: list[str] = []
+    where: list[int] = []
+    for i, ch in enumerate(text):
+        if ch.isalnum():
+            low = ch.lower()
+            out.append(low if len(low) == 1 else ch)
+            where.append(i)
+    return "".join(out), where
+
+
+# What may sit between the last word read and the rest of the answer: not
+# read again as the rest's first word.
+_LEAD = " \t\r\n.,;:!?…。！？–—)]}\"'”’»"  # not "-": "-5 °C" keeps its sign
+
+
+def _unread_from(text: str, said: str, seg: str) -> int:
+    """Where in the final answer *text* the voice picks up, or -1 when it
+    can't tell: after what was read this turn (*said*, as :func:`_letters`)
+    when *text* starts with it, else after the last :data:`ANCHOR` letters of
+    what was read since the last tool call (*seg*), then of *said*, found in
+    *text*. ``len(text)``: all of it was read."""
+    if not said:
+        return 0
+    letters, where = _letters(text)
+    cut = len(said) if letters.startswith(said) else -1
+    if cut < 0:
+        for part in (seg, said):
+            if len(part) >= ANCHOR_MIN:
+                anchor = part[-ANCHOR:]
+                pos = letters.rfind(anchor)
+                if pos >= 0:
+                    cut = pos + len(anchor)
+                    break
+    if cut < 0:
+        return -1
+    if cut >= len(letters):
+        return len(text)
+    at = where[cut - 1] + 1
+    while at < len(text) and text[at] in _LEAD:
+        at += 1
+    return at
 
 
 # Spoken sound commands: the whole recording is the command (a "please"
@@ -543,6 +588,8 @@ class _DeviceConn(BusClient):
         self.spoken_total = 0    # chars spoken of this answer so far
         self.streamed = False    # some of this answer went out as it came
         self.last_part = ""      # the text last shown as a part
+        self.said_before = ""    # letters read aloud this answer before a tool call (what went out)
+        self._sounds: list[tuple[tuple, int]] = []  # (sound queued, where its sentence starts in partial)
         self.speech_parts = 0    # sounds sent for this answer: the first gets the cue, the rest carry on
         self.recording = False
         self.rec_rate = 16000
@@ -624,17 +671,27 @@ class _DeviceConn(BusClient):
         self.last_reply_at = time.monotonic()
         has_dj = self.round_screen or self.paper
         shown = screen_text(text, has_dj=has_dj)
-        if self.streamed:
-            # Spoken as it came: only what follows the last sentence read is left.
-            read = self.partial[:self.spoken_upto]
-            tail = text[len(read):] if text.startswith(read) else text[_common_prefix(text, read):]
-            spoken = speakable(tail) if self.speak else ""
-            total = self.spoken_total + _blen(spoken)
-            span = (_blen(screen_text(read, has_dj=has_dj)), _blen(shown))
+        # Spoken as it came (and before a tool call): only what follows where
+        # that ends in the answer is left. The final message may differ from
+        # what streamed in spacing, markdown, a preamble or its words; it is
+        # never read over.
+        read = self.partial[:self.spoken_upto] if self.streamed else ""
+        seg = _letters(read)[0]
+        at = _unread_from(text, self.said_before + seg, seg)
+        if at < 0 and seg:
+            # Reworded: what was read isn't in it. Only what streamed and wasn't read yet.
+            tail = self.partial[self.spoken_upto:]
+            start = min(_blen(screen_text(read, has_dj=has_dj)), _blen(shown))
         else:
-            spoken = speakable(text) if self.speak else ""
+            at = max(at, 0)  # what was read before a tool call isn't in it: all of it
+            tail = text[at:]
+            start = _blen(screen_text(text[:at], has_dj=has_dj))
+        spoken = speakable(tail) if self.speak else ""
+        span = (start, _blen(shown))
+        if self.streamed:
+            total = self.spoken_total + _blen(spoken)
+        else:
             total = _blen(spoken)
-            span = (0, _blen(shown))
             _answers[self.channel_id] = []  # a new answer
             self.speech_parts = 0
         # Round screens (the StopWatch) and e-paper use Inter, which has Đ.
@@ -681,19 +738,27 @@ class _DeviceConn(BusClient):
             has_dj = self.round_screen or self.paper
             span = (_blen(screen_text(self.partial[:start], has_dj=has_dj)),
                     _blen(screen_text(self.partial[:end], has_dj=has_dj)))
-            _answers.setdefault(self.channel_id, []).append(("tts", spoken, span))
+            sound = ("tts", spoken, span)
+            _answers.setdefault(self.channel_id, []).append(sound)
+            self._sounds.append((sound, start))
             self.spoken_total += _blen(spoken)
-            await self._audio_q.put(("tts", spoken, span))
+            await self._audio_q.put(sound)
 
     async def _reset_stream(self) -> None:
         """Text that came before a tool call wasn't the answer: forgotten, and
         the device starts the answer's sound afresh (what of it was already
-        sent plays out)."""
+        sent plays out, so the final answer doesn't read it again)."""
+        said = self.said_before
         if self.streamed:
+            dropped = []
             while not self._audio_q.empty():  # not yet sent: dropped
-                self._audio_q.get_nowait()
+                dropped.append(self._audio_q.get_nowait())
+            upto = min((start for sound, start in self._sounds if any(sound is d for d in dropped)),
+                       default=self.spoken_upto)
+            said += _letters(self.partial[:upto])[0]
             await self.send_json({"type": "speech_reset"})
         self._forget_stream()
+        self.said_before = said
         self.speech_parts = 0
 
     def _forget_stream(self) -> None:
@@ -701,6 +766,8 @@ class _DeviceConn(BusClient):
         self.spoken_upto = self.spoken_total = 0
         self.streamed = False
         self.last_part = ""
+        self.said_before = ""
+        self._sounds = []
 
     async def stop_output(self) -> None:
         await self.stop_audio()  # the device's stop button: what was queued to be spoken is dropped

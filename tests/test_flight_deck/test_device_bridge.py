@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import re
 import time
 import wave
 
@@ -1176,6 +1177,127 @@ async def test_text_before_a_tool_call_is_not_the_answer():
     reply = [m for m in conn.ws.sent if m["type"] == "reply"][0]
     assert reply["spoken"] == len("Three meetings tomorrow.")
     assert conn._audio_q.get_nowait() == ("end", None) and conn._audio_q.empty()
+
+
+def _drain(conn) -> list[tuple[str, tuple]]:
+    """The sounds queued so far, as (text, span): what the device reads aloud
+    (the audio worker sends them in this order)."""
+    out = []
+    while not conn._audio_q.empty():
+        item = conn._audio_q.get_nowait()
+        if item[0] == "tts":
+            out.append((item[1], item[2]))
+    return out
+
+
+def _read_once(sounds) -> list[str]:
+    """The texts of *sounds*, after checking no sentence is read twice."""
+    texts = [t for t, _ in sounds]
+    sentences = [s for t in texts for s in re.split(r"(?<=[.!?])\s+", t) if s]
+    heard = db._letters(" ".join(texts))[0]
+    for s in sentences:
+        assert heard.count(db._letters(s)[0]) == 1, f"read twice: {s!r} in {texts}"
+    return texts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deltas, final, read", [
+    # The stream opens with a blank line the final message lacks.
+    (["\n\nSunny today, 24 °C. Tomorrow ", "rain. Take"], "Sunny today, 24 °C. Tomorrow rain. Take a coat.",
+     ["Sunny today, 24 °C.", "Tomorrow rain.", "Take a coat."]),
+    # Markdown and spacing differ.
+    (["Today is **sunny**, 24 °C.  Tomorrow  rain. "], "Today is sunny, 24 °C.\nTomorrow rain.\n\nTake a coat.",
+     ["Today is sunny, 24 °C.", "Tomorrow rain.", "Take a coat."]),
+])
+async def test_a_final_that_streamed_differently_is_not_read_twice(deltas, final, read):
+    conn = _conn(speak=True)
+    conn.pending = True
+    for d in deltas:
+        await conn.on_bus({"type": "agent_delta", "text": d})
+    await conn.on_bus({"type": "agent", "text": final})
+    sounds = _drain(conn)
+    assert _read_once(sounds) == read
+    # The rest's place on the screen starts where what was read ends in the final text.
+    before = final[:final.index("Take")].rstrip()
+    assert sounds[-1][1] == (len(before.encode()), len(final.encode()))
+    reply = [m for m in conn.ws.sent if m["type"] == "reply"][0]
+    assert reply["text"] == db.screen_text(final)
+    assert reply["spoken"] == sum(len(t.encode()) for t in read)
+
+
+@pytest.mark.asyncio
+async def test_a_final_with_a_preamble_reads_only_what_follows_what_was_read():
+    # Said before a tool call, then the answer streamed: the final message joins them.
+    conn = _conn(speak=True)
+    conn.pending = True
+    await conn.on_bus({"type": "agent_delta", "text": "Let me check the calendar. "})
+    sounds = _drain(conn)  # sent: it plays out
+    await conn.on_bus({"type": "activity", "text": "Reading the calendar", "tool": "google_calendar", "phase": "tool"})
+    await conn.on_bus({"type": "agent_delta", "text": "Three meetings tomorrow. The first is at nine. "})
+    final = "Let me check the calendar.\n\nThree meetings tomorrow. The first is at nine. The last ends at five."
+    await conn.on_bus({"type": "agent", "text": final})
+    sounds += _drain(conn)
+    assert _read_once(sounds) == ["Let me check the calendar.", "Three meetings tomorrow.",
+                                  "The first is at nine.", "The last ends at five."]
+    assert sounds[-1][1] == (len(final[:final.index(" The last")].encode()), len(final.encode()))
+
+    # A preamble that never streamed: picked up after the last words read.
+    conn = _conn(speak=True)
+    conn.pending = True
+    await conn.on_bus({"type": "agent_delta", "text": "Three meetings tomorrow. The first is at nine. "})
+    final = "Here is what I found.\n\nThree meetings tomorrow. The first is at nine. The last ends at five."
+    await conn.on_bus({"type": "agent", "text": final})
+    sounds = _drain(conn)
+    assert _read_once(sounds) == ["Three meetings tomorrow.", "The first is at nine.", "The last ends at five."]
+    assert sounds[-1][1] == (len(final[:final.index(" The last")].encode()), len(final.encode()))
+
+
+@pytest.mark.asyncio
+async def test_what_was_read_before_a_tool_call_is_not_read_again():
+    # Nothing streams after the tool call; the final message opens with what was read before it.
+    conn = _conn(speak=True)
+    conn.pending = True
+    await conn.on_bus({"type": "agent_delta", "text": "Let me check the calendar. "})
+    sounds = _drain(conn)
+    await conn.on_bus({"type": "activity", "text": "Reading the calendar", "tool": "google_calendar", "phase": "tool"})
+    await conn.on_bus({"type": "agent", "text": "Let me check the calendar. Three meetings tomorrow."})
+    sounds += _drain(conn)
+    assert _read_once(sounds) == ["Let me check the calendar.", "Three meetings tomorrow."]
+    reply = [m for m in conn.ws.sent if m["type"] == "reply"][0]
+    assert reply["spoken"] == len("Three meetings tomorrow.")
+
+    # A sentence still queued at the tool call was dropped, never heard: the final message reads it.
+    conn = _conn(speak=True)
+    conn.pending = True
+    await conn.on_bus({"type": "agent_delta", "text": "Let me check the calendar. One moment please. "})
+    first = conn._audio_q.get_nowait()  # the first went out; the second still waited
+    sounds = [(first[1], first[2])]
+    await conn.on_bus({"type": "activity", "text": "Reading the calendar", "tool": "google_calendar", "phase": "tool"})
+    assert conn._audio_q.empty()
+    await conn.on_bus({"type": "agent", "text": "Let me check the calendar. One moment please. Three meetings tomorrow."})
+    sounds += _drain(conn)
+    assert _read_once(sounds) == ["Let me check the calendar.", "One moment please. Three meetings tomorrow."]
+
+
+@pytest.mark.asyncio
+async def test_a_reworded_final_reads_only_what_streamed_and_was_not_read():
+    conn = _conn(speak=True)
+    conn.pending = True
+    await conn.on_bus({"type": "agent_delta", "text": "Tomorrow brings three meetings. The first one starts at nine."})
+    final = "You have three meetings tomorrow; the earliest begins at 9:00."
+    await conn.on_bus({"type": "agent", "text": final})
+    sounds = _drain(conn)
+    assert _read_once(sounds) == ["Tomorrow brings three meetings.", "The first one starts at nine."]
+    reply = [m for m in conn.ws.sent if m["type"] == "reply"][0]
+    assert reply["text"] == final
+    assert reply["spoken"] == len("Tomorrow brings three meetings.") + len("The first one starts at nine.")
+    assert sounds[-1][1] == (len("Tomorrow brings three meetings."), len(final))
+
+
+def test_the_rest_keeps_a_minus_sign():
+    text = "Mild today. -5 °C tomorrow."
+    said = db._letters("Mild today.")[0]
+    assert text[db._unread_from(text, said, said):] == "-5 °C tomorrow."
 
 
 @pytest.mark.asyncio
