@@ -292,6 +292,19 @@ def _jwt_exp(payload: dict) -> int:
         return 0
 
 
+
+CLOSE_REASON_MAX = 123  # bytes: a websocket close frame holds no more
+
+
+def close_reason(text: str) -> str:
+    """``text`` cut to fit a close frame (UTF-8, never mid-character); the
+    ``fd_close`` frame before it carries all of it (an owner's pause message)."""
+    raw = (text or "").encode()
+    if len(raw) <= CLOSE_REASON_MAX:
+        return text or ""
+    return raw[: CLOSE_REASON_MAX - 3].decode(errors="ignore").rstrip() + "…"
+
+
 class _MemberConn:
     """One member socket: the browser side, the upstream agent socket, and the
     single close path every rejection and revocation goes through."""
@@ -366,7 +379,7 @@ class _MemberConn:
             except Exception:
                 pass
             try:
-                await self.ws.close(code=code, reason=reason)
+                await self.ws.close(code=code, reason=close_reason(reason))
             except Exception:
                 pass
         finally:

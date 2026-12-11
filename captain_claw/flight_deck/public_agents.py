@@ -477,7 +477,7 @@ def guest_info(user: dict | None) -> dict:
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$")
 RESERVED_SLUGS = frozenset({"api", "fd", "ws", "assets", "admin", "console", "static", "new"})
 
-SETTINGS_LIMITS = {"title": 80, "tagline": 160, "welcome": 2000, "starter": 160}
+SETTINGS_LIMITS = {"title": 80, "tagline": 160, "welcome": 2000, "starter": 160, "paused_message": 300}
 MAX_STARTERS = 4
 THEMES = ("auto", "light", "dark")
 _ACCENT_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -506,7 +506,8 @@ def clean_settings(value: object, *, base: dict | None = None) -> dict:
     ``schedules`` (visitors may schedule tasks), ``checkins`` (the agent may
     write to visitors first), ``search`` (search engines may find the page,
     public_search), ``share`` (the page's Share button, on unless turned
-    off). Keys not sent keep ``base``'s values."""
+    off), ``paused_message`` (what visitors are told while its owner pauses
+    it; "" for the standard words). Keys not sent keep ``base``'s values."""
     out = dict(base or {})
     if value is None:
         return out
@@ -544,6 +545,11 @@ def clean_settings(value: object, *, base: dict | None = None) -> dict:
         out["search"] = value["search"] is True
     if "share" in value:  # visitors may share the page's link from it
         out["share"] = value["share"] is not False
+    if "paused_message" in value:  # what visitors are told while it's paused
+        text = "\n".join(ln.rstrip() for ln in str(value["paused_message"] or "").strip().splitlines())
+        if len(text) > SETTINGS_LIMITS["paused_message"]:
+            raise ValueError(f"The message while paused has at most {SETTINGS_LIMITS['paused_message']} characters")
+        out["paused_message"] = text
     return out
 
 
@@ -768,6 +774,8 @@ def page_view(row: dict, rec: sharing.AgentRecord | None, *, disclaimer: str = "
         "checkins": load_checkins(settings)["on"],
         # A Share button sends the page's own link (never a code); on unless its owner turned it off.
         "share": settings.get("share", True) is not False,
+        # Its owner's own words while they pause it ("" for the standard ones).
+        "paused_message": paused_message(row),
         "disclaimer": disclaimer,
         "status": page_status(row, rec),
         "files": bool(rec is not None and rec.runtime == "process"),
@@ -862,6 +870,25 @@ def greeting_of(welcome: str) -> str:
 def closed(row: dict) -> bool:
     """Paused: by its owner, or held by the deck (creators.py)."""
     return bool(row.get("paused")) or bool(row.get("held"))
+
+
+PAUSED_REASON = "This agent is taking a break. Try again later."
+
+
+def paused_message(row: dict) -> str:
+    """What its owner tells visitors while they pause the page, "" when they
+    wrote nothing or it isn't paused by them (the deck's hold has its own
+    words: the owner's "back on Monday" might not be true then)."""
+    if not row.get("paused") or row.get("held"):
+        return ""
+    return str(load_settings(row.get("settings")).get("paused_message") or "").strip()[
+        :SETTINGS_LIMITS["paused_message"]]
+
+
+def paused_reason(row: dict) -> str:
+    """Why a paused page refuses: its owner's words, else the standard ones.
+    The page, Telegram and other agents (MCP, A2A) all say this."""
+    return paused_message(row) or PAUSED_REASON
 
 
 def taken_down(row: dict | None) -> dict | None:
@@ -961,7 +988,7 @@ async def resolve_public(db, slug: str) -> tuple[dict, sharing.AgentRecord]:
     if status == "gone" or rec is None:
         raise GuestRefused("gone", 404, "This page isn't available")
     if status == "paused":
-        raise GuestRefused("paused", 503, "This agent is taking a break. Try again later.")
+        raise GuestRefused("paused", 503, paused_reason(row))
     return row, rec
 
 
@@ -1030,7 +1057,7 @@ async def recheck_guest(db, slug: str, ref: str, code_id: str, guest_id: str) ->
     if row is None or not row.get("enabled") or row["agent_ref"] != ref:
         raise GuestRefused("gone", 404, "This page isn't available")
     if closed(row):
-        raise GuestRefused("paused", 503, "This agent is taking a break. Try again later.")
+        raise GuestRefused("paused", 503, paused_reason(row))
     code = await db.get_public_code(code_id)
     if code is None or code["user_id"] != guest_id or ref not in code_refs(code):
         raise GuestRefused("signed_out", 401, "Enter your code again")

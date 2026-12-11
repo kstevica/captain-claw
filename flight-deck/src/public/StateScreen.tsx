@@ -116,9 +116,12 @@ export function StateScreen() {
   }, [screen.again])
 
   const Icon = screen.icon
+  // Paused: its owner's own words, when they wrote some, say it all.
+  const owners = kind === 'paused' ? (page?.paused_message || '').trim() : ''
+  const body = owners || screen.body
   // Flight Deck's own words (from the visitor API) when it has something
   // more specific to say: a sentence, not a code.
-  const said = (blocked?.message || '').trim()
+  const said = owners ? '' : (blocked?.message || '').trim()
   const detail = said.split(/\s+/).length >= 3 && said.length < 200 ? said : ''
   return (
     <Stage>
@@ -136,8 +139,8 @@ export function StateScreen() {
           </span>
         )}
         <h1 className="mt-7 text-2xl font-semibold tracking-tight text-balance">{screen.title}</h1>
-        <p className="mt-2 max-w-sm text-[15px] leading-relaxed text-pub-soft text-balance">{screen.body}</p>
-        {detail && detail !== screen.body && <p className="mt-2 max-w-sm text-sm text-pub-faint">{detail}</p>}
+        <p data-testid="state-body" className={`mt-2 max-w-sm text-[15px] leading-relaxed text-pub-soft ${owners ? 'whitespace-pre-line break-words' : 'text-balance'}`}>{body}</p>
+        {detail && detail !== body && <p className="mt-2 max-w-sm text-sm text-pub-faint">{detail}</p>}
 
         <div className="mt-8 flex w-full max-w-xs flex-col gap-2.5">
           {screen.again && (

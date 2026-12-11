@@ -25,7 +25,14 @@ export interface PageSettings {
   search?: boolean
   /** The page's Share button; absent means on. */
   share?: boolean
+  /** What visitors are told while its owner pauses it; '' or absent: the standard words. */
+  paused_message?: string
 }
+
+/** The longest message for visitors while paused (public_agents.SETTINGS_LIMITS). */
+export const PAUSED_MESSAGE_MAX = 300
+/** What a paused page says when its owner wrote nothing (the visitor page's StateScreen). */
+export const PAUSED_STANDARD = 'The owner has paused this agent for now. Please come back a little later.'
 
 /** Check-ins: off until the owner turns them on; at most one per visitor
  *  every ``every_hours`` (the deck never allows fewer than 12). */
