@@ -8,11 +8,11 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { ArrowUp, Clock, FileText, Loader2, Mic, Paperclip, Square, Volume2, VolumeX, X } from 'lucide-react'
-import { clearAsk, flash, peekAsk, send, sendVoice, setReadAloud, stop, takePendingDraft, useStore } from './store'
+import { clearAsk, peekAsk, send, sendVoice, setReadAloud, startVoiceMessage, stop, takePendingDraft, useStore } from './store'
 import { formatBytes } from './text'
 import { spentLine } from './quota'
 import { addFiles, removePending, uploadRules, usePending, type Pending } from './uploads'
-import { RECORD_MAX_S, cancelRecording, canRecord, startRecording, stopRecording, unlock, useVoice } from './voice'
+import { RECORD_MAX_S, cancelRecording, canRecord, stopRecording, useVoice } from './voice'
 
 function Ring({ value }: { value: number }) {
   const r = 9
@@ -124,11 +124,6 @@ export function Composer() {
   // An empty box: the mic where Send is.
   const micHere = voiceOn && recordable && !busy && !text.trim() && !items.length
 
-  const record = async () => {
-    if (useVoice.getState().reading) unlock()  // a tap: the answer's sound may start
-    const why = await startRecording()
-    if (why) flash(why)
-  }
   const sendRecording = async () => {
     const audio = await stopRecording()
     if (audio) await sendVoice(audio)
@@ -250,7 +245,7 @@ export function Composer() {
             <Square size={14} fill="currentColor" />
           </button>
         ) : micHere ? (
-          <button type="button" onClick={() => void record()} data-testid="voice-record"
+          <button type="button" onClick={() => void startVoiceMessage()} data-testid="voice-record"
             className="pub-icon-btn h-10 w-10 shrink-0 bg-pub-accent text-pub-accent-ink shadow-[0_6px_16px_-8px_var(--pub-accent)] hover:brightness-110"
             aria-label="Record a voice message" title="Record a voice message">
             <Mic size={19} strokeWidth={2.2} />
