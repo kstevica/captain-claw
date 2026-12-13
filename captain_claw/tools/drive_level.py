@@ -83,6 +83,11 @@ def _report(agent: Any, here: str) -> str:
                  f"{_label(own) if own else 'not set — ' + _fallback_text(agent)}.")
     lines.append("Extra work at Ambitious (one obvious next step nobody asked for, reading and "
                  f"writing files only): {'on' if drive.initiative_enabled() else 'off'}.")
+    from captain_claw import step_budget
+
+    steps_line = step_budget.status_line(agent)
+    if steps_line:
+        lines.append(steps_line)
     lines.append("You can change these from any channel, this one included: drive_level set with a "
                  "level (where: chat = the chat box's picker, default = your own default), or with "
                  "extra_work on/off. Flight Deck shows the same in the chat box and under the "
@@ -110,15 +115,32 @@ class DriveLevelTool(Tool):
         "later messages. On your own, when a task plainly needs much more or much less than "
         "your current level, use scope 'turn' and tell the user; higher levels cost more. "
         "extra_work on/off turns the Ambitious extra step on or off. 'get' shows the level in "
-        "effect, every level, your default and the extra-work switch."
+        "effect, every level, your default, the extra-work switch and this turn's steps. "
+        "more_steps: when this turn's work needs more steps than it has left (a 'Step budget' "
+        "note shows when it is getting close), ask for them with steps (how many more) and "
+        "left (what is still to do, with numbers). They are granted while your recent steps "
+        "make progress, up to the most a turn may take, and the user sees the raise with "
+        "your reason."
     )
     parameters = {
         "type": "object",
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["get", "set"],
-                "description": "get: the level in effect, the levels and the settings. set: change them.",
+                "enum": ["get", "set", "more_steps"],
+                "description": "get: the level in effect, the levels, the settings and this "
+                               "turn's steps. set: change them. more_steps: ask for more steps "
+                               "for this turn (give steps and left).",
+            },
+            "steps": {
+                "type": "integer",
+                "description": "For more_steps: how many more steps this turn needs.",
+            },
+            "left": {
+                "type": "string",
+                "description": "For more_steps: what is still to do, with numbers (e.g. "
+                               "'1,800 of 4,000 rows left, about 8 steps per 100'). The user "
+                               "sees it.",
             },
             "level": {
                 "type": "string",
@@ -153,7 +175,8 @@ class DriveLevelTool(Tool):
 
     async def execute(self, action: str = "get", level: str | None = None,
                       scope: str | None = None, where: str | None = None,
-                      extra_work: str | None = None, **kwargs: Any) -> ToolResult:
+                      extra_work: str | None = None, steps: Any = None,
+                      left: str | None = None, **kwargs: Any) -> ToolResult:
         agent = kwargs.get("_agent")
         if agent is None:
             return ToolResult(success=False, error="drive_level needs a running agent.")
@@ -173,8 +196,14 @@ class DriveLevelTool(Tool):
             return ToolResult(content=f"{note}\n\n{_report(agent, here)}")
         if act == "get":
             return ToolResult(content=_report(agent, here))
+        if act in ("more_steps", "more", "steps"):
+            from captain_claw import step_budget
+
+            granted, answer = step_budget.ask(agent, steps, left)
+            return ToolResult(content=answer) if granted else ToolResult(success=False, error=answer)
         if act != "set":
-            return ToolResult(success=False, error=f"Unknown action {action!r} — use get or set.")
+            return ToolResult(success=False, error=(
+                f"Unknown action {action!r} — use get, set or more_steps."))
 
         said: list[str] = []
         switch_text = str(extra_work or "").strip().lower()

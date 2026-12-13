@@ -8,6 +8,7 @@ validation have been moved to ``AgentCompletionMixin``.
 """
 
 import asyncio
+import itertools
 import json
 from datetime import UTC, datetime
 from typing import Any, AsyncIterator, Callable
@@ -2029,6 +2030,9 @@ class AgentOrchestrationMixin:
         self._turn_context_notes = None
         # The in-turn context governor's cut point belongs to one turn.
         self._reset_turn_window()
+        # So is the step state (step_budget.py): none until the loop starts.
+        self._turn_steps = None
+        self._turn_steps_grant = None
         # Reset per-turn coverage-gate valve counters (no-net-progress
         # streak, best missing seen, total blocks, turn key).
         self._coverage_gate_streak: int = 0
@@ -2186,6 +2190,8 @@ class AgentOrchestrationMixin:
             self._course_finish(text, success, turn_usage)
             self._emit_thinking("", phase="done")
             self._turn_request_messages = None   # held for the made-up ID check only
+            self._turn_steps = None              # no step limit to raise once it ends
+            self._turn_steps_grant = None
             if planning_pipeline is not None:
                 self._finalize_pipeline(planning_pipeline, success=success)
             self._finalize_turn_usage(turn_usage)
@@ -2893,7 +2899,24 @@ class AgentOrchestrationMixin:
         # iteration's tool list is built.
         _offered_tools: frozenset[str] = frozenset()
 
-        for iteration in range(hard_turn_iterations):
+        # The step state the agent can see and ask to raise (step_budget.py).
+        _step_state: dict[str, Any] = {"used": 0, "hard": hard_turn_iterations, "progress": False}
+        self._turn_steps = _step_state
+        self._turn_steps_grant = None
+        # Not range(hard_turn_iterations): the ceiling moves during a turn (the
+        # agent asked for more steps, a glob found a list to work through), and
+        # a range fixed at the start never ran the steps those raises added.
+        for iteration in itertools.count():
+            _grant = getattr(self, "_turn_steps_grant", None)
+            if isinstance(_grant, int) and _grant > hard_turn_iterations:
+                hard_turn_iterations = _grant
+                # Asked for with what is left: progress alone extends to it.
+                free_extension_limit = max(free_extension_limit, _grant)
+            self._turn_steps_grant = None
+            if iteration >= hard_turn_iterations:
+                break
+            _step_state.update(used=iteration, hard=hard_turn_iterations,
+                               progress=any(progress_window[-4:]))
             _continuing_answer, _continue_answer_next = _continue_answer_next, False
             # ── External cancellation check ───────────────────────
             cancel_ev: asyncio.Event | None = getattr(self, "cancel_event", None)
@@ -3043,6 +3066,7 @@ class AgentOrchestrationMixin:
                         ),
                     )
                     self._set_runtime_status("waiting")
+                    self._turn_steps = None      # the closing summary can't take more steps
                     _partial_budget = await _salvage_partial_result(
                         "Iteration budget exhausted", fresh_summary=True,
                     )
@@ -4768,6 +4792,7 @@ class AgentOrchestrationMixin:
         # so the budget check above never stopped the turn): ship what the
         # turn has, as the budget stop does.
         self._set_runtime_status("waiting")
+        self._turn_steps = None              # the closing summary can't take more steps
         _partial_hard = await _salvage_partial_result("Iteration budget exhausted", fresh_summary=True)
         if _partial_hard:
             return finish(budget_partial(_partial_hard, hard_turn_iterations), success=False)

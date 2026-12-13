@@ -75,6 +75,7 @@ _FLEET_NOTICE_RE = re.compile(
 # Order of the live task-state notes inside their block.
 _LIVE_NOTE_ORDER = (
     "team_status", "task_course", "planning_context", "list_task_memory", "scale_progress", "context_pressure",
+    "step_budget",
 )
 # Block markers quoted inside a note body (e.g. a snippet of an earlier prompt).
 _NESTED_BLOCK_MARKER_RE = re.compile(r"\[((?:END )?INTERNAL CONTEXT)", re.IGNORECASE)
@@ -6008,6 +6009,22 @@ class AgentContextMixin:
                 "role": "user",
                 "content": _pressure_note,
                 "_live_notes": [("context_pressure", _pressure_note)],
+            })
+            candidate_sidx.append(None)
+        # Past 70% of the turn's step limit: where it stands and how to ask
+        # for more (step_budget.py). Small, and the turn ends without it.
+        try:
+            from captain_claw import step_budget as _step_budget
+
+            _steps_note = _step_budget.note(self)
+        except Exception:  # noqa: BLE001 — a note must never break a call
+            _steps_note = ""
+        if _steps_note:
+            must_include.add(len(candidate_messages))
+            candidate_messages.append({
+                "role": "user",
+                "content": _steps_note,
+                "_live_notes": [("step_budget", _steps_note)],
             })
             candidate_sidx.append(None)
         if scale_note:

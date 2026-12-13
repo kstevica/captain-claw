@@ -460,9 +460,11 @@ class Agent(
             pass
         return True
 
-    def _emit_jev_narration(self, text: str) -> bool:
+    def _emit_jev_narration(self, text: str, source: str = "jev") -> bool:
         """Jev's decision as a narration line for the chat's step list
-        (jev_narration), marked ``source="jev"``. Only a narration callback
+        (jev_narration), marked ``source="jev"`` — or another deck decision
+        marked with its own *source* ("steps": a raised step limit, which the
+        chat shows as a plain line). Only a narration callback
         that takes a ``source`` gets it — the web UI's; Telegram's doesn't —
         and the channel relay and Basna/Vatra's board skip it. Never saved
         into the session, never folded into the answer."""
@@ -479,7 +481,7 @@ class Agent(
         if not takes:
             return False
         try:
-            cb(str(text).strip(), 0, source="jev")
+            cb(str(text).strip(), 0, source=source or "jev")
         except Exception:
             return False
         return True

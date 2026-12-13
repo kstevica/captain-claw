@@ -1576,6 +1576,10 @@ class DriveConfig(BaseModel):
     # unless turned off here or in the agent's settings; with it off,
     # Ambitious behaves as Persistent.
     initiative: bool = True
+    # The most steps one turn may grow to when the agent asks for more
+    # (drive_level more_steps, step_budget.py). 0 = agents can't raise their
+    # turn's step limit.
+    max_turn_steps: int = 1000
 
 
 class ScaleConfig(BaseModel):
