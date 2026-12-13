@@ -68,6 +68,7 @@ from captain_claw.flight_deck import speaker_grants
 from captain_claw.flight_deck import shared_workspace
 from captain_claw.flight_deck import usage_quota, usage_spend
 from captain_claw.flight_deck import agent_idle
+from captain_claw.flight_deck import agent_busy
 
 
 # ── Console logging: timestamps + ANSI colors ──────────────────────────
@@ -11512,6 +11513,9 @@ class ProcessInfo(BaseModel):
     # Stopped for being idle (agent_idle), not by its owner: still on, and it
     # wakes when its chat is opened or something needs it. status is "stopped".
     asleep: bool = False
+    # In a turn right now, by its own account (agent_busy): the list shows it
+    # working even when no chat with it is open (its parent set it to work).
+    busy: bool = False
     # The agent group the deck asks for it ("First Mate" for a factory's
     # workers): the page puts it there once, and never again if it's moved out.
     group: str = ""
@@ -11557,11 +11561,15 @@ async def list_processes(request: Request, user: dict | None = _agent_manager_de
     expose_auth = (origin_guard.may_expose_agent_secrets(request.headers)
                    and not getattr(request.state, "acting_admin_id", ""))
     instructions = await _owner_agent_instructions(user_id, "process")
+    mine = {slug: entry for slug, entry in registry.items()
+            if not (AUTH_ENABLED and user_id and entry.get("owner", "") != user_id)}
+    running = {slug for slug in mine if _process_is_alive(slug)}
+    # Served users' processes aren't the owner's agents to watch (and may be thousands).
+    busy = await agent_busy.busy_slugs({slug: mine[slug] for slug in running
+                                        if not serving_deck.is_serving_entry(mine[slug])})
     result = []
-    for slug, entry in registry.items():
-        if AUTH_ENABLED and user_id and entry.get("owner", "") != user_id:
-            continue
-        alive = _process_is_alive(slug)
+    for slug, entry in mine.items():
+        alive = slug in running
         result.append(ProcessInfo(
             slug=slug,
             name=entry.get("name", slug),
@@ -11577,6 +11585,7 @@ async def list_processes(request: Request, user: dict | None = _agent_manager_de
             freebie=bool(entry.get("freebie", False)),
             agent_ref=agent_sharing.process_ref(slug, entry),
             asleep=not alive and bool(entry.get("asleep")) and not entry.get("stopped"),
+            busy=slug in busy,
             group=str(entry.get("group") or "")[:60],
             **agent_family.view(registry, slug),
         ))
