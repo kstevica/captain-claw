@@ -389,3 +389,68 @@ async def test_looking_again_with_nothing_done_is_still_a_repeat(agent):
     await _call(agent, "browser", action="click", ref="ref_1", target="chrome")
     assert not _blocked(await _call(agent, "browser", **look))
 
+
+
+# ── The fleet: a spawn makes the next agent list new ──────────────────
+
+
+class _Fleet(Tool):
+    """The deck's agents: a spawn adds one (up a moment later), a list lists them."""
+
+    name = "flight_deck"
+    description = "fleet"
+    parameters = {"type": "object", "properties": {"action": {"type": "string"},
+                                                   "agent_name": {"type": "string"}}}
+
+    def __init__(self) -> None:
+        self.agents: list[str] = ["Maker"]
+
+    async def execute(self, action: str = "", agent_name: str = "", **kwargs) -> ToolResult:
+        if action == "spawn_agent":
+            if agent_name == "Taken":
+                return ToolResult(success=False, error="already exists")
+            self.agents.append(agent_name)
+            return ToolResult(success=True, content=f"{agent_name} spawned")
+        if action == "list_agents":
+            return ToolResult(success=True, content=", ".join(self.agents))
+        return ToolResult(success=True, content=f"{action} ok")
+
+
+async def test_listing_the_agents_after_spawning_them_is_new(agent):
+    """An agent that spawned seven helpers and then listed them, to see them
+    running, was told list_agents "already ran"."""
+    agent.tools.register(_Fleet())
+    first = await _call(agent, "flight_deck", action="list_agents")
+    assert first[0]["content"] == "Maker"
+    for i in range(1, 3):
+        await _call(agent, "flight_deck", action="spawn_agent", agent_name=f"Helper-{i}")
+    after = await _call(agent, "flight_deck", action="list_agents")
+    assert not _blocked(after) and after[0]["content"] == "Maker, Helper-1, Helper-2"
+    # Handing out work changes the list too (asleep agents wake).
+    await _call(agent, "flight_deck", action="task", agent_name="")
+    assert not _blocked(await _call(agent, "flight_deck", action="list_agents"))
+
+
+async def test_listing_again_with_nothing_done_is_still_a_repeat(agent):
+    agent.tools.register(_Fleet())
+    await _call(agent, "flight_deck", action="list_agents")
+    assert _blocked(await _call(agent, "flight_deck", action="list_agents"))
+    # A spawn that failed changed nothing; a report doesn't either.
+    await _call(agent, "flight_deck", action="spawn_agent", agent_name="Taken")
+    await _call(agent, "flight_deck", action="report", agent_name="")
+    assert _blocked(await _call(agent, "flight_deck", action="list_agents"))
+
+
+def test_what_a_fleet_change_forgets():
+    counts = {'flight_deck|{"action": "list_agents"}': 1,
+              'flight_deck|{"action": "list_agents", "agent_name": ""}': 1,
+              'colleagues|{"action": "list"}': 1,
+              'colleagues|{"action": "list_inbox"}': 1,
+              'flight_deck|{"action": "spawn_agent", "agent_name": "A"}': 1,
+              'shell|{"command": "ls"}': 1}
+    lg.forget_fleet_looks_after_change(counts, "list_agents")
+    assert len(counts) == 6
+    lg.forget_fleet_looks_after_change(counts, "spawn_agent")
+    assert sorted(counts) == ['colleagues|{"action": "list_inbox"}',
+                              'flight_deck|{"action": "spawn_agent", "agent_name": "A"}',
+                              'shell|{"command": "ls"}']
