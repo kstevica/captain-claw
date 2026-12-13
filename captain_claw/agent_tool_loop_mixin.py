@@ -10,6 +10,7 @@ This mixin handles:
 import asyncio
 import json
 import os
+import posixpath
 import re
 from typing import Any
 
@@ -28,6 +29,41 @@ log = get_logger(__name__)
 # the full arguments (see ``duplicate_signature``).
 PATH_TOOLS = frozenset({"read", "pdf_extract", "docx_extract", "xlsx_extract", "pptx_extract"})
 URL_TOOLS = frozenset({"web_fetch", "web_get"})
+
+
+
+def extract_target(tool_name: str, arguments: Any) -> str:
+    """What a content tool reads: its path (path tools) or its URL (URL tools)."""
+    if not isinstance(arguments, dict):
+        return ""
+    if tool_name in PATH_TOOLS:
+        return str(arguments.get("path") or arguments.get("file_path") or "").strip()
+    if tool_name in URL_TOOLS:
+        return str(arguments.get("url") or "").strip()
+    return ""
+
+
+def same_item(a: str, b: str) -> bool:
+    """Two reads of one item: the same path or URL, or one path the other's
+    tail (an agent names a file relative to its workspace, then in full)."""
+    if not a or not b:
+        return False
+    if "://" in a or "://" in b:
+        return a == b
+    a, b = posixpath.normpath(a), posixpath.normpath(b)
+    return a == b or a.endswith("/" + b) or b.endswith("/" + a)
+
+
+def scale_write_hint_due(progress: dict | None, tool_name: str, arguments: Any) -> bool:
+    """A large-scale task's soft write reminder: due when a content tool reads
+    a NEW item right after reading another, with nothing written between. The
+    next page of the same file (a read with an offset) is still that item."""
+    if progress is None or tool_name not in PATH_TOOLS | URL_TOOLS:
+        return False
+    if progress.get("_last_action") != "extract":
+        return False
+    return not same_item(str(progress.get("_last_target") or ""), extract_target(tool_name, arguments))
+
 
 # Files that draw a page or a picture: an agent that sees images is told
 # (once a turn) to look at what it wrote before calling it done.
@@ -1633,8 +1669,8 @@ class AgentToolLoopMixin:
             _scale_write_hint = False
             _content_tools = _PATH_TOOLS | _URL_TOOLS
             if sp is not None and _tool_lower in _content_tools:
-                if sp.get("_last_action") == "extract":
-                    _scale_write_hint = True  # will append hint after execution
+                # will append hint after execution
+                _scale_write_hint = scale_write_hint_due(sp, _tool_lower, arguments)
             elif sp is not None and _tool_lower == "write":
                 sp["_last_action"] = "write"
             elif sp is not None and _tool_lower == "typesense":
@@ -2075,10 +2111,9 @@ class AgentToolLoopMixin:
                 sp = getattr(self, "_scale_progress", None)
                 if result.success and sp is not None:
                     tool_lower = str(tc.name or "").strip().lower()
-                    if tool_lower in _PATH_TOOLS:
+                    if tool_lower in _PATH_TOOLS or tool_lower in _URL_TOOLS:
                         sp["_last_action"] = "extract"
-                    if tool_lower in _URL_TOOLS:
-                        sp["_last_action"] = "extract"
+                        sp["_last_target"] = extract_target(tool_lower, arguments)
                     if tool_lower == "glob" and result.content:
                         # Count lines in glob output to determine total items
                         # AND store the full list so we can inject a progress
