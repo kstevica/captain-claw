@@ -263,6 +263,26 @@ BROWSER_LOOK_ACTIONS = frozenset({
 })
 
 
+# Listing the deck's agents: flight_deck list_agents and the colleagues list
+# (tool prefix, action as the duplicate signature writes it).
+_FLEET_LOOKS = (("flight_deck|", '"action": "list_agents"'), ("colleagues|", '"action": "list"'))
+# flight_deck actions that only look (or talk to the owner) — anything else
+# spawns an agent or sets one to work, waking it.
+_FLEET_QUIET_ACTIONS = frozenset({"list_agents", "report"})
+
+
+def forget_fleet_looks_after_change(counts: dict[str, int], action: str) -> None:
+    """After a flight_deck call that changed the fleet (an agent spawned, work
+    handed out), listing the agents again is a new look: a spawned agent comes
+    up seconds later, and the list is how its maker sees it running. An agent
+    that made seven and then listed them was told the call "already ran".
+    Back-to-back lists with nothing done in between still count up."""
+    if str(action or "").strip().lower() in _FLEET_QUIET_ACTIONS:
+        return
+    for key in [k for k in counts if any(k.startswith(tool) and act in k for tool, act in _FLEET_LOOKS)]:
+        counts.pop(key, None)
+
+
 def forget_browser_looks_after_act(counts: dict[str, int], action: str) -> None:
     """After a browser call that acted on the page, the looks counted so far
     this turn are forgotten: read → click → read again is how a page is

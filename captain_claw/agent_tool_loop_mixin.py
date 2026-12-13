@@ -2056,6 +2056,10 @@ class AgentToolLoopMixin:
                 if _tool_lower == "browser" and result.success and isinstance(arguments, dict):
                     loop_guards.forget_browser_looks_after_act(
                         getattr(self, "_turn_tool_call_counts", {}), str(arguments.get("action", "")))
+                # …and a spawn (or work handed out) makes the next agent list new.
+                if _tool_lower == "flight_deck" and result.success and isinstance(arguments, dict):
+                    loop_guards.forget_fleet_looks_after_change(
+                        getattr(self, "_turn_tool_call_counts", {}), str(arguments.get("action", "")))
 
                 # ── A file change makes the re-run and the re-read new ──
                 # edit → run again is how a fix gets tested; blocking the
