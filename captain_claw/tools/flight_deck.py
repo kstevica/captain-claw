@@ -136,6 +136,10 @@ class FlightDeckTool(Tool):
                     "'ask' — ask the agents in `to` the question in `message`, all at once, and wait for their "
                     "answers (they come back together). 'task' — give the agents in `to` the task in `message`; "
                     "you're free at once, and their results come back to you together when all are done. "
+                    "At most TWO asks/tasks can be going at once, however many agents each reaches; a third is "
+                    "refused until one is back. So to set several agents to work, send ONE task to 'children' "
+                    "(or a group) and name each one's part in the message ('Helper-1: part 1. Helper-2: part 2.'), "
+                    "not one task per agent. "
                     "'report' — send your parent (the agent you sit under, named in your family block) a report "
                     "in `message`: when you finish work it asked for, or it should know something. It reaches "
                     "your parent even when it's asleep. "
@@ -167,7 +171,8 @@ class FlightDeckTool(Tool):
                 "type": "string",
                 "description": (
                     "For 'ask' and 'task': who — 'parent', 'children', 'siblings', 'family' (all of them), "
-                    "'group:<name>' (one of your owner's agent groups), or one agent's name. At most 12 agents."
+                    "'group:<name>' (one of your owner's agent groups), or one agent's name. At most 12 agents; "
+                    "one ask/task reaches them all and counts once toward the two that can be going."
                 ),
             },
             "made_for": {

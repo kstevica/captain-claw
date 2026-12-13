@@ -202,6 +202,40 @@ class TestTask:
         assert "It gives you this task." in family["seen"][0]["message"]
         assert server._fanout_active.get("bob-agent") == 0
 
+    async def test_given_to_several_each_knows_its_own_name(self, family):
+        r = await _send("bob-agent-token", to="siblings", message="Bob Sib: part 1. Bob Sib2: part 2.", mode="task")
+        assert r.status_code == 200, r.text
+        for _ in range(20):
+            await asyncio.sleep(0)
+            if len(family["seen"]) == 2:
+                break
+        by_port = {x["port"]: x["message"] for x in family["seen"]}
+        assert "It went to 2 agents; you are Bob Sib: where it names each one's part, do yours." in by_port[24161]
+        assert "you are Bob Sib2:" in by_port[24162]
+        r = await _send("bob-agent-token", to="parent", message="One for you.", mode="task")
+        assert r.status_code == 200, r.text
+        for _ in range(20):
+            await asyncio.sleep(0)
+            if len(family["seen"]) == 3:
+                break
+        assert "It went to" not in family["seen"][-1]["message"]
+
+    async def test_a_third_going_is_told_how_to_reach_many(self, family):
+        server._fanout_active["bob-agent"] = 2
+        r = await _send("bob-agent-token", to="siblings", message="x", mode="task")
+        assert r.status_code == 429
+        detail = r.json()["detail"]
+        assert "two asks or tasks going" in detail and "come back to you by themselves" in detail
+        assert "send it to 'children' (or a group) and name each one's part" in detail
+
+    def test_the_tool_says_so_before_it_is_refused(self):
+        from captain_claw.tools.flight_deck import FlightDeckTool
+
+        action = FlightDeckTool.parameters["properties"]["action"]["description"]
+        assert "At most TWO asks/tasks can be going at once" in action
+        assert "send ONE task to 'children'" in action
+        assert "counts once toward the two" in FlightDeckTool.parameters["properties"]["to"]["description"]
+
 
 class TestGroups:
     async def test_a_group_on_a_deck_that_keeps_them(self, family, users):
