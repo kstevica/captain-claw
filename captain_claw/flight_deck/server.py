@@ -9808,7 +9808,9 @@ async def family_send(req: FamilySendRequest, request: Request, user: dict | Non
         raise HTTPException(409, f"{agent_family.name_of(reg, _being_asked[me])} is asking you something right now: "
                                  "answer it first (or hand work on with task, which doesn't wait).")
     if _fanout_active.get(me, 0) >= 2:
-        raise HTTPException(429, "You already have two asks or tasks going: wait for them first.")
+        raise HTTPException(429, "You already have two asks or tasks going: wait for their results, which come "
+                                 "back to you by themselves. One ask or task reaches many agents at once: send "
+                                 "it to 'children' (or a group) and name each one's part in the message.")
     now = _time.time()
     recent = [t for t in _fanout_times.get(me, []) if now - t < 3600]
     if len(recent) >= _FANOUTS_PER_HOUR:
@@ -9827,7 +9829,11 @@ async def family_send(req: FamilySendRequest, request: Request, user: dict | Non
         timeout = req.timeout or _FANOUT_TASK_DEFAULT_S
 
     def _text(target: str) -> str:
-        return f"{family_carrier.sender_line(reg, me, target)}\n{intro}\n\n{req.message}"
+        # Sent to several, it may give each its own part by name: each is told
+        # which name is its own.
+        among = (f" It went to {n} agents; you are {agent_family.name_of(reg, target)}: where it names "
+                 "each one's part, do yours.") if n > 1 and req.mode == "task" else ""
+        return f"{family_carrier.sender_line(reg, me, target)}\n{intro}{among}\n\n{req.message}"
 
     async def _all() -> list[dict[str, Any]]:
         if req.mode == "ask":
