@@ -170,8 +170,10 @@ def test_trace_reports_sections_and_tool_schemas():
     sections = window["sections"]
     assert sections["prior_history"] > 0
     assert sections["turn_message"] > 0
-    assert sections["reasoning_prior"] == 10
-    assert window["reasoning_tokens"] == 10
+    # An earlier turn's reasoning goes back as the short marker, and that is
+    # what is counted (a provider that needs it whole would get all 10 words).
+    assert sections["reasoning_prior"] == 3
+    assert window["reasoning_tokens"] == 3
     assert sections["env_note"] == 2
 
     tools = [{"name": "dummy", "description": "d", "parameters": {"type": "object"}}]

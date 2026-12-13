@@ -1141,6 +1141,12 @@ _CONTEXT_OVERFLOW_RES = (
         r"prompt \((?P<prompt>\d+) tokens\) plus output budget \((?P<req>\d+)\)"
         r" exceeds context capacity \((?P<cap>\d+)\)"
     ),
+    # lithos-metal, the prompt alone over the window ("request exceeds the
+    # context window: prompt (N tokens) leaves no room to answer in the context (C)")
+    re.compile(
+        r"prompt \((?P<prompt>\d+) tokens\) leaves no room to answer in the context"
+        r" \((?P<cap>\d+)\)"
+    ),
     # OpenAI and older vLLM; OpenAI splits the prompt into "x in the messages,
     # y in the functions", summed.
     re.compile(

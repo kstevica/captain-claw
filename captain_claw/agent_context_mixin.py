@@ -5537,16 +5537,23 @@ class AgentContextMixin:
         # real/estimated ratio, and the gate feedback appended after this
         # build — see agent_context_governor_mixin.
         _governed = tool_messages_from_index is not None and self._governor_on()
-        _ctx_ratio = 1.0
         _reserve = 0
+        # Every agent: a window learned from an overflow and a count an
+        # overflow showed to run low size the budget (neither exists before
+        # one, or before a governed worker measured its model).
+        _learned = self._learned_window()
+        if 0 < _learned < context_budget:
+            context_budget = _learned
+        _ctx_ratio = self._ctx_ratio()
         if _governed:
-            _learned = self._learned_window()
-            if 0 < _learned < context_budget:
-                context_budget = _learned
-            _ctx_ratio = self._ctx_ratio()
             _reserve = int(getattr(self, "_pending_feedback_tokens", 0) or 0)
-            history_budget = max(
-                0, int(context_budget / _ctx_ratio) - system_tokens - _tool_schema_tokens - _reserve)
+        history_budget = max(
+            0, int(context_budget / _ctx_ratio) - system_tokens - _tool_schema_tokens - _reserve)
+        # This turn's request overflowed the server by more than the count
+        # explains: what the next requests may weigh by our count.
+        _overflow_cap = int(getattr(self, "_turn_overflow_cap", 0) or 0)
+        if tool_messages_from_index is not None and _overflow_cap > 0:
+            history_budget = min(history_budget, max(0, _overflow_cap - system_tokens - _tool_schema_tokens))
 
         candidate_messages: list[dict[str, Any]] = []
         # Session index of each candidate (None for the notes built here) —
@@ -6093,17 +6100,18 @@ class AgentContextMixin:
             _chain_start = turn_anchor_pos + 1
         elif first_turn_pos is not None:
             _chain_start = first_turn_pos
-        # Governed: replayed reasoning is counted (it is sent — a thinking
-        # model's replayed chain was the largest uncounted part of the request)
-        # and bounded. Steps from the held echo floor on carry their full
+        # Every agent: replayed reasoning is counted (it is sent with every
+        # request, and servers that render it read a long-thinking model's
+        # chain as most of the prompt: an estimate a tenth of the server's) and
+        # bounded. Steps from the held echo floor on carry their full
         # reasoning; older ones carry a constant short marker (never an empty
         # field, which thinking servers that demand reasoning on every step
         # reject). The floor moves only at a cut, or when the echoed reasoning
-        # outgrows its share — in blocks, never one step per call, so earlier
+        # outgrows its share — in blocks while steps think briefly, so earlier
         # messages stay byte-identical between calls.
         _echo_pos: set[int] = set()
         _marker_pos: set[int] = set()
-        if _governed and not _replays_reasoning:
+        if not _replays_reasoning:
             _steps = [
                 _pos for _pos in range(len(candidate_messages))
                 if str(candidate_messages[_pos].get("role", "")).strip().lower() == "assistant"
@@ -6118,9 +6126,18 @@ class AgentContextMixin:
             _efloor = self._echo_floor()
             _echoed = _echoed_from(_efloor)
             _echo_tokens = sum(self._ensure_reasoning_token_count(candidate_messages[_pos]) for _pos in _echoed)
-            if (len(_echoed) > self._REASONING_ECHO_STEPS
-                    and _echo_tokens > self._REASONING_ECHO_SHARE * history_budget):
-                _keep = _echoed[-self._REASONING_ECHO_STEPS:]
+            _echo_share = self._REASONING_ECHO_SHARE * history_budget
+            if len(_echoed) > 1 and _echo_tokens > _echo_share:
+                # The newest few steps keep theirs while they fit the share —
+                # the newest always, however long it thought.
+                _keep: list[int] = []
+                _kept_tokens = 0
+                for _pos in reversed(_echoed[-self._REASONING_ECHO_STEPS:]):
+                    _step_tokens = self._ensure_reasoning_token_count(candidate_messages[_pos])
+                    if _keep and _kept_tokens + _step_tokens > _echo_share:
+                        break
+                    _keep.insert(0, _pos)
+                    _kept_tokens += _step_tokens
                 _efloor = candidate_sidx[_keep[0]]
                 _win = getattr(self, "_turn_window", None)
                 if not isinstance(_win, dict):
@@ -6132,7 +6149,7 @@ class AgentContextMixin:
                                           echo_tokens_before=_echo_tokens)
             _echo_pos = set(_echoed)
             _marker_pos = set(_steps) - _echo_pos
-        _marker_tokens = self._count_tokens(_REASONING_OMITTED) if _governed else 0
+        _marker_tokens = self._count_tokens(_REASONING_OMITTED)
 
         def _cost(pos: int) -> int:
             tokens = self._wire_token_count(candidate_messages[pos])
@@ -6317,7 +6334,7 @@ class AgentContextMixin:
             else:
                 current = turn_anchor_pos is not None and pos > turn_anchor_pos
                 sections["current_chain" if current else "prior_history"] += tokens
-                if _governed and not _replays_reasoning:
+                if not _replays_reasoning:
                     reasoning = (self._ensure_reasoning_token_count(msg) if pos in _echo_pos
                                  else _marker_tokens if pos in _marker_pos else 0)
                     sections["current_chain" if current else "prior_history"] += reasoning
@@ -6354,9 +6371,10 @@ class AgentContextMixin:
             "model_hidden_skipped": model_hidden_skipped,
             "synthetic_suppressed": synthetic_suppressed,
             "reasoning_tokens": reasoning_prior + reasoning_current,
-            # Replayed reasoning is inside history_tokens / prompt_tokens when
-            # the provider carries it (and then weighs on the budget).
-            "reasoning_in_budget": 1 if (_replays_reasoning or _governed) else 0,
+            # Replayed reasoning is inside history_tokens / prompt_tokens (and
+            # weighs on the budget): in full where the provider needs it, else
+            # the echoed steps' and the markers.
+            "reasoning_in_budget": 1,
             "governor": 1 if _governed else 0,
             "ctx_ratio": _ctx_ratio,
             "reasoning_echo_steps": len(_echo_pos),

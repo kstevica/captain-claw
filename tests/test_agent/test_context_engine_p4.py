@@ -131,21 +131,23 @@ async def test_a_cut_off_compaction_summary_is_retried_with_room():
 
 @pytest.mark.asyncio
 async def test_a_cut_off_answer_survives_a_failed_continuation():
-    # The continuation no longer fits the server's window: the call raises, and
-    # the answer so far is shipped instead of lost.
+    # The continuation no longer fits the server's window: it is cut and
+    # retried, and when every retry fails too the answer so far is shipped
+    # instead of lost.
+    overflow = (
+        "openai streaming callback failed: prompt (32700 tokens) plus output "
+        "budget (23097) exceeds context capacity (32768)"
+    )
     provider = _Stub([
         LLMResponse(content="The report covers revenue, ", finish_reason="length"),
-        LLMError(
-            "openai streaming callback failed: prompt (32700 tokens) plus output "
-            "budget (23097) exceeds context capacity (32768)"
-        ),
+        *[LLMError(overflow) for _ in range(5)],
     ])
     agent = _agent(provider)
 
     result = await agent.complete("write the report")
 
     assert result.startswith("The report covers revenue,")
-    assert len(provider.calls) == 2
+    assert len(provider.calls) == 1 + 5          # the continuation, then four retries
     assert agent.session.messages[-1]["content"].startswith("The report covers revenue,")
 
 
