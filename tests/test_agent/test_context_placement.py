@@ -326,6 +326,9 @@ def test_image_markers_quoted_in_notes_are_defused():
 
 def test_earlier_tool_steps_collapse_into_one_assistant_message():
     agent = _agent()
+    # A provider that needs every step's reasoning back (others get a short
+    # marker for earlier turns), so the merged message shows which it kept.
+    agent._replays_reasoning = lambda: True
     s = agent.session
     s.add_message("user", "q1")
     s.add_message("assistant", "", tool_calls=[_call("c1")], reasoning_content="think-1")
@@ -385,6 +388,7 @@ def test_a_lane_note_is_a_user_note_not_folded_into_the_reply():
     # system_note. Folded into the reply before it, the model read it as its
     # own words and started writing "[… — from the AUTO lane]" blocks itself.
     agent = _agent()
+    agent._replays_reasoning = lambda: True     # the reply's own reasoning shows (see above)
     s = agent.session
     s.add_message("user", "q1")
     s.add_message("assistant", "Let me check:", tool_calls=[_call("c1")], reasoning_content="think-1")

@@ -125,7 +125,7 @@ def test_reasoning_past_its_share_folds_to_constant_markers(governed, budget):
         [m.reasoning_content for m in steps]
 
 
-def test_ungoverned_keeps_every_steps_reasoning(monkeypatch, budget):
+def test_ungoverned_keeps_every_steps_reasoning_while_it_fits(monkeypatch, budget):
     monkeypatch.delenv("CLAW_CTX_GOVERNOR", raising=False)
     budget(100_000)
     agent = _agent()

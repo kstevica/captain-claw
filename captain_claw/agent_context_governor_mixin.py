@@ -13,14 +13,19 @@ With the governor on (see :func:`captain_claw.context_spill.governor_enabled`):
 
 * **Real tokens.** Replayed reasoning is counted, and the budget is divided by
   a ratio calibrated from what the provider reports it actually received.
-* **Reasoning echo.** Only the last few assistant steps carry their reasoning
-  back to the model (providers that demand it on every step keep it all).
+* **Reasoning echo** (every agent). Only the last few assistant steps carry
+  their reasoning back to the model, while it fits a quarter of the history
+  budget (the newest always), and it is counted (providers that demand it on
+  every step keep it all).
 * **Cut once and hold.** When the turn's chain no longer fits, its oldest steps
   are cut in one block down to ~60% of the budget, on an assistant-step
   boundary, and the cut point is kept so the following calls only append —
-  one cache miss per cut instead of one per call.
-* **Learned window / overflow recovery.** A context-overflow error teaches the
-  agent the server's real window and forces a re-cut instead of ending the turn.
+  one cache miss per cut instead of one per call. Agents without the governor
+  cut and hold the same way (``_plain_fill``).
+* **Learned window / overflow recovery** (every agent). A context-overflow
+  error teaches the agent the server's real window, holds the rest of the turn
+  under what the server's count implies, and forces a re-cut instead of ending
+  the turn.
 * **Fold (phase 2).** Before a call whose real input would pass ~80% of the
   window, older tool results are folded — in one batch, oldest and already
   noted first — into stable stubs (a short head + the file holding the full
@@ -185,12 +190,35 @@ class AgentContextGovernorMixin:
                     window=self._learned_window(), prompt_tokens=prompt_tokens or prompt_floor)
         self._emit_governor_event("window_learned", capacity=capacity, window=self._learned_window())
 
+    _OVERFLOW_FILL = 0.85      # after an overflow, aim the request at 85% of what the server takes
+
+    def _overflow_turn_cap(self, capacity: int, prompt_tokens: int | None) -> int:
+        """After an overflow that names the request's size: the most this turn's
+        requests may weigh by our own count, scaled by how far the count fell
+        short of the server's (a part of the request it doesn't see). Every
+        later request of the turn is held to it; 0 when the error can't tell."""
+        est = int((getattr(self, "last_context_window", {}) or {}).get("estimated_input_tokens", 0) or 0)
+        seen = int(prompt_tokens or 0)
+        if capacity <= 0 or est <= 0 or seen <= 0:
+            return 0
+        window = self._learned_window() or int(capacity)
+        cap = int(est * self._OVERFLOW_FILL * min(window, int(capacity)) / max(seen, est))
+        current = int(getattr(self, "_turn_overflow_cap", 0) or 0)
+        if cap > 0 and (current <= 0 or cap < current):
+            self._turn_overflow_cap = cap
+            log.warning("Turn held under the server's window after an overflow",
+                        estimated=est, server_prompt=seen, capacity=capacity, cap=cap)
+            self._emit_governor_event("overflow_cap", estimated=est, server_prompt=seen,
+                                      capacity=capacity, cap=cap)
+        return int(getattr(self, "_turn_overflow_cap", 0) or 0)
+
     # ── per-turn window state ────────────────────────────────────────
 
     def _reset_turn_window(self) -> None:
         """Forget the turn's cut point (new turn, or the session was rewritten)."""
         self._turn_window = None
         self._turn_force_recut = False
+        self._turn_overflow_cap = 0
         self._fold_nudged = False
         self._context_nudge_text = ""
         self._nudge_one_shot = False
@@ -381,11 +409,15 @@ class AgentContextGovernorMixin:
         window = getattr(self, "_turn_window", None)
         if not isinstance(window, dict):
             window = {"floor": None, "prior": None}
+        # The server refused the last request as too big: cut now, whatever
+        # the count says fits.
+        force = bool(getattr(self, "_turn_force_recut", False))
+        self._turn_force_recut = False
         # Once this turn was cut, the cut holds while its tail fits, even when
         # everything would fit again (a write's arguments were just compacted):
         # sending it all again and cutting on the next call cost two full
         # re-reads of the prompt instead of none.
-        if (window.get("plain_floor") is None
+        if (not force and window.get("plain_floor") is None
                 and used_tokens + sum(cost(p) for p in free) <= history_budget):
             selected.update(free)
             return used_tokens + sum(cost(p) for p in free), 0
@@ -413,7 +445,7 @@ class AgentContextGovernorMixin:
             return rest[start:]
 
         held = window.get("plain_floor")
-        if held is not None:
+        if held is not None and not force:
             kept = _tail(held)
             kept_cost = sum(cost(p) for p in kept)
             if kept_cost <= room:
@@ -462,7 +494,7 @@ class AgentContextGovernorMixin:
         left_out = [candidate_messages[p] for p in rest if p not in kept_set]
         log.info("Context window cut", dropped_messages=len(rest) - len(kept),
                  kept_messages=len(kept), history_after=used_tokens + acc,
-                 budget=history_budget, recut=held is not None,
+                 budget=history_budget, recut=held is not None, forced=force,
                  too_big=sum(len(g) for g in too_big))
         # The model can't see those results any more: asking again is not a
         # duplicate.

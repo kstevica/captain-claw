@@ -3500,21 +3500,30 @@ class AgentOrchestrationMixin:
                         if "timeout" in _lower or "timed out" in _lower or "overloaded" in _lower:
                             _is_transient = True
 
-                    # Governed: the request outgrew the server's window (the
+                    # Every agent: the request outgrew the server's window (the
                     # output-budget heal couldn't fix it) — learn the window,
                     # re-cut the turn's chain, and retry instead of ending it.
-                    if self._governor_on() and _llm_attempt < _max_llm_retries:
+                    if _llm_attempt < _max_llm_retries:
                         from captain_claw.llm import _context_overflow
 
                         _lower_err = error_str.lower()
                         _overflow = _context_overflow(_lower_err)
                         if _overflow is not None or _looks_like_context_overflow(_lower_err):
                             _overflows_seen += 1
+                            log.warning("Request over the model's context window; cutting and retrying",
+                                        attempt=_llm_attempt + 1,
+                                        capacity=_overflow.capacity if _overflow else None,
+                                        server_prompt=_overflow.prompt_tokens if _overflow else None)
                             if _overflow is not None:
                                 self._learn_ctx_window(
                                     _overflow.capacity, requested=_overflow.requested,
                                     prompt_tokens=_overflow.prompt_tokens,
                                     prompt_floor=_overflow.prompt_floor)
+                                # The count fell short of the server's: hold the
+                                # rest of the turn to what that implies.
+                                self._overflow_turn_cap(
+                                    _overflow.capacity,
+                                    _overflow.prompt_tokens or _overflow.prompt_floor or None)
                             if _overflow is None or _overflows_seen > 1:
                                 # No numbers, or the re-cut wasn't enough: the
                                 # count runs low — tighten before retrying.
