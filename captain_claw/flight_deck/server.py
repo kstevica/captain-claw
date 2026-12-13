@@ -62,6 +62,7 @@ from captain_claw.flight_deck import course_carrier
 from captain_claw.flight_deck import agent_sharing
 from captain_claw.flight_deck import agent_family
 from captain_claw.flight_deck import family_carrier
+from captain_claw.flight_deck import answer_files
 from captain_claw.flight_deck import archetypes as _archetypes
 from captain_claw.flight_deck import context_packs
 from captain_claw.flight_deck import speaker_grants
@@ -9570,6 +9571,13 @@ async def delegate_peer(req: DelegatePeerRequest, request: Request, user: dict |
 
         if not response_text:
             response_text = "(no response received)"
+        else:
+            # A file it says it made, or sent, that isn't there: the asker is told.
+            target_slug = next((slug for slug, entry in _load_process_registry().items()
+                                if int(entry.get("web_port") or 0) == target_port), "")
+            response_text = answer_files.note(
+                response_text, who=peer_display, data_dir=DATA_DIR,
+                workspace=_process_workspace(target_slug) if target_slug else None)
 
         # Phase 2: deliver the result back to the source agent
         await _deliver_delegate_result(req, source_port, source_auth, peer_display,
@@ -9762,10 +9770,20 @@ async def _fanout_one(reg: dict, caller: str, target: str, text: str, *, timeout
         return {"slug": target, "name": name, "relation": rel, "ok": False,
                 "error": str(final.get("error") or "no answer")[:300]}
     answer = str(final.get("response") or "")
+    # A file it says it made, or sent, that isn't there: the asker is told.
+    answer = answer_files.note(answer, who=name, data_dir=DATA_DIR,
+                               workspace=_process_workspace(target, e))
     lvl = final.get("member_private")
     if lvl in ("data", "content"):
         answer = _private_relay_header(lvl) + "\n" + answer
     return {"slug": target, "name": name, "relation": rel, "ok": True, "answer": answer}
+
+
+def _process_workspace(slug: str, entry: dict | None = None) -> Path:
+    """Where a process agent's own files are (its relative paths start here)."""
+    entry = entry if entry is not None else (_load_process_registry().get(slug) or {})
+    ws = str(entry.get("workspace") or "")
+    return Path(ws).expanduser() if ws else DATA_DIR / slug / "data" / "workspace"
 
 
 def _fanout_summary(to: str, results: list[dict[str, Any]], *, task: bool) -> str:
