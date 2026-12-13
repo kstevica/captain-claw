@@ -3211,6 +3211,10 @@ class AgentOrchestrationMixin:
                 except Exception:
                     pass
 
+            # Every agent: file pages read before the turn's latest write fold
+            # to one line each (their text is on disk). No course check after:
+            # nothing the agent decided went away.
+            self._fold_spent_pages(turn_start_idx)
             # Governed: fold older results before the request outgrows ~80%
             # of the real window (one batch, then append-only again).
             if self._governor_on():

@@ -63,6 +63,12 @@ class AgentContextGovernorMixin:
     _FOLD_HEAD_CHARS = 300
     _FOLD_MIN_GAIN = 0.05      # a fold must free ≥5% of the window, or it waits
     _NOTE_INLINE_CHARS = 4_000  # a notes write this short stays readable in context
+    # Spent pages (every agent, governor or not): file pages read before the
+    # turn's latest write fold to one line each.
+    _SPENT_READ_TOOLS = frozenset({"read"})
+    _SPENT_WRITE_TOOLS = frozenset({"write", "edit"})
+    _SPENT_MIN_CHARS = 4_000   # smaller reads stay: a re-read would cost more than they do
+    _SPENT_MIN_GAIN = 0.10     # fold only when it frees ≥10% of the window
 
     # ── switches ─────────────────────────────────────────────────────
 
@@ -372,7 +378,15 @@ class AgentContextGovernorMixin:
         cut and only append — one cache miss per cut."""
         free = [p for p in range(len(candidate_messages))
                 if p not in selected and p != background_pos]
-        if used_tokens + sum(cost(p) for p in free) <= history_budget:
+        window = getattr(self, "_turn_window", None)
+        if not isinstance(window, dict):
+            window = {"floor": None, "prior": None}
+        # Once this turn was cut, the cut holds while its tail fits, even when
+        # everything would fit again (a write's arguments were just compacted):
+        # sending it all again and cutting on the next call cost two full
+        # re-reads of the prompt instead of none.
+        if (window.get("plain_floor") is None
+                and used_tokens + sum(cost(p) for p in free) <= history_budget):
             selected.update(free)
             return used_tokens + sum(cost(p) for p in free), 0
         dropped = 0
@@ -385,9 +399,6 @@ class AgentContextGovernorMixin:
                     used_tokens += c
                 else:
                     dropped += 1
-        window = getattr(self, "_turn_window", None)
-        if not isinstance(window, dict):
-            window = {"floor": None, "prior": None}
         # Steps an earlier cut left out as bigger than the whole room: they
         # stay out, so the held tail doesn't outgrow the room on their account.
         skipped = set(window.get("plain_skip") or ())
@@ -760,6 +771,126 @@ class AgentContextGovernorMixin:
                 # Any section of it: `|offset=…`, `|limit=…` (loop_guards.range_signature).
                 for sig in [k for k in counts if k == base or k.startswith(base + "|")]:
                     counts.pop(sig, None)
+
+    # ── spent pages ──────────────────────────────────────────────────
+
+    _READ_HEADER = re.compile(r"^\[(?P<path>.+?) (?P<chars>\d+) chars\]")
+    _READ_LINES = re.compile(r"\[lines (?P<a>\d+)-(?P<b>\d+)")
+
+    @staticmethod
+    def _tool_ok(msg: dict[str, Any]) -> bool:
+        return not str(msg.get("content", "") or "").lstrip().lower().startswith("error")
+
+    def _spent_stub(self, msg: dict[str, Any], wrote: str) -> str:
+        """One line for a folded page: what it was and the exact read that
+        brings it back (the file is on disk; nothing is copied)."""
+        content = str(msg.get("content", "") or "")
+        first = content.partition("\n")[0]
+        args = msg.get("tool_arguments") or {}
+        path = str(args.get("path") or "").strip() if isinstance(args, dict) else ""
+        header = self._READ_HEADER.match(first)
+        if not path and header:
+            path = header.group("path")
+        lines = self._READ_LINES.search(first)
+        where = f" lines {lines.group('a')}-{lines.group('b')}" if lines else ""
+        again = f'read path="{path}"'
+        if lines:
+            a, b = int(lines.group("a")), int(lines.group("b"))
+            again += f" offset={a} limit={max(1, b - a + 1)}"
+        after = f"you wrote {wrote} after reading it" if wrote else "you wrote a file after reading it"
+        return (f"[folded read {path}{where} · {len(content)} chars — {after}, so its text "
+                f"left the context. To see it again: {again}]")
+
+    def _fold_spent_pages(self, turn_start_idx: int) -> int:
+        """Fold this turn's file pages that were read before its latest write.
+
+        An agent working through a long file reads it page by page and writes
+        what it made of the pages; the pages then sat in every following call
+        until the packer cut the whole history down. Once a later step wrote a
+        file, those pages fold to one line each with the read that brings them
+        back — in one batch, only when that frees ≥10% of the window. Only the
+        pages are rewritten, so a provider's prompt cache keeps everything
+        before them. Returns how many were folded."""
+        if not self.session:
+            return 0
+        from captain_claw.context_spill import real_context_budget
+        from captain_claw.msg_origin import is_model_hidden_tool
+
+        messages = self.session.messages
+        start = max(0, int(turn_start_idx or 0))
+
+        def _name(m: dict[str, Any]) -> str:
+            return str(m.get("tool_name", "") or "").strip().lower()
+
+        def _is_tool(m: dict[str, Any]) -> bool:
+            return str(m.get("role", "")) == "tool" and not is_model_hidden_tool(m)
+
+        write_i = next((i for i in range(len(messages) - 1, start - 1, -1)
+                        if _is_tool(messages[i]) and _name(messages[i]) in self._SPENT_WRITE_TOOLS
+                        and self._tool_ok(messages[i])), None)
+        if write_i is None:
+            return 0
+        # Pages before the step that made the write: the model had seen them.
+        write_step = next((j for j in range(write_i - 1, start - 1, -1)
+                           if str(messages[j].get("role", "")) == "assistant"), None)
+        if write_step is None:
+            return 0
+        pages = []
+        for i in range(start, write_step):
+            m = messages[i]
+            content = str(m.get("content", "") or "")
+            if (_is_tool(m) and _name(m) in self._SPENT_READ_TOOLS and self._tool_ok(m)
+                    and not m.get("_folded") and not content.startswith("[folded ")
+                    and len(content) >= self._SPENT_MIN_CHARS):
+                pages.append(i)
+        if not pages:
+            return 0
+        budget = real_context_budget(self)
+        ratio = self._ctx_ratio()
+        gain = sum(max(0, self._ensure_message_token_count(messages[i]) - 60) for i in pages)
+        if not budget or gain * ratio < self._SPENT_MIN_GAIN * budget:
+            return 0
+        wargs = messages[write_i].get("tool_arguments") or {}
+        wrote = str(wargs.get("path") or "").strip() if isinstance(wargs, dict) else ""
+        saved = 0
+        folded: list[dict[str, Any]] = []
+        read_paths: list[str] = []
+        for i in pages:
+            m = messages[i]
+            before = self._ensure_message_token_count(m)
+            header = self._READ_HEADER.match(str(m.get("content", "") or "").partition("\n")[0])
+            if header:
+                read_paths.append(header.group("path"))
+            m["content"] = self._spent_stub(m, wrote)
+            m["_folded"] = True
+            saved += max(0, before - self._recount_message_tokens(m))
+            folded.append(m)
+        # A re-read of a folded page is not a repeat.
+        self._drop_folded_read_guards(folded)
+        self._forget_served_reads(read_paths)
+        # The governed fold projects from the last build: it held the pages.
+        window = getattr(self, "last_context_window", None)
+        if isinstance(window, dict) and window.get("estimated_input_tokens"):
+            window["estimated_input_tokens"] = max(0, int(window["estimated_input_tokens"]) - saved)
+        log.info("Spent pages folded", folded=len(folded), saved_tokens=saved,
+                 after_write=wrote, budget=budget)
+        self._emit_governor_event("spent_fold", folded_results=len(folded),
+                                  saved_tokens=saved, after_write=wrote, budget=budget)
+        return len(folded)
+
+    def _forget_served_reads(self, paths: list[str]) -> None:
+        """Code agents' `read` answers an unchanged whole-file re-read with a
+        pointer instead of the text: not for a file whose text was folded."""
+        tools = getattr(self, "tools", None)
+        try:
+            read_tool = tools.get("read") if tools is not None else None
+        except Exception:  # noqa: BLE001 — no read tool, nothing to forget
+            return
+        served = getattr(read_tool, "_served_full", None)
+        if not isinstance(served, dict) or not served:
+            return
+        for path in paths:
+            served.pop(str(path), None)
 
     def _context_pressure_note(self) -> str:
         """The pending pre-fold notes nudge (a live note), if any."""
