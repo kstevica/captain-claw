@@ -62,13 +62,13 @@ from captain_claw.flight_deck import course_carrier
 from captain_claw.flight_deck import agent_sharing
 from captain_claw.flight_deck import agent_family
 from captain_claw.flight_deck import family_carrier
+from captain_claw.flight_deck import answer_files
 from captain_claw.flight_deck import archetypes as _archetypes
 from captain_claw.flight_deck import context_packs
 from captain_claw.flight_deck import speaker_grants
 from captain_claw.flight_deck import shared_workspace
 from captain_claw.flight_deck import usage_quota, usage_spend
 from captain_claw.flight_deck import agent_idle
-from captain_claw.flight_deck import answer_files
 
 
 # ── Console logging: timestamps + ANSI colors ──────────────────────────
