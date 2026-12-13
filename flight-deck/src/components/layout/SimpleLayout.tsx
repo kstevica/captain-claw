@@ -203,6 +203,8 @@ interface SimpleAgent {
   managed: boolean
   /** Stopped for being idle, not by the user: still on — opening its chat wakes it. */
   asleep?: boolean
+  /** In a turn by its own account (Flight Deck asks it), chat open here or not. */
+  busy?: boolean
   /** One of yours (process or Docker): the agent_ref you share it by ("⋯" → Share…). */
   agentRef?: string
   /** Shared with you: its agent_ref, and whose it is. */
@@ -629,7 +631,7 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
         state, reachable: (state === 'running' || !!p.asleep) && !!p.web_port,
         host: 'localhost', port: p.web_port, auth: p.web_auth || '',
         startKey: p.slug, managed: isManagedProcess(p),
-        asleep: !!p.asleep, agentRef: p.agent_ref || undefined,
+        asleep: !!p.asleep, busy: !!p.busy, agentRef: p.agent_ref || undefined,
         parent: p.parent ? `proc-${p.parent}` : undefined,
         role: p.role, madeFor: p.made_for || undefined, factory: p.factory || undefined, madeBy: p.made_by || undefined,
       })
@@ -726,7 +728,9 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
   }), [agents, familyListed, workersOf, fmLoose, moveUnder, familyMove, clearFamilyMove])
 
   // Per-agent chat state, folded across lanes: busy if any lane is, unread if
-  // any lane finished something while the user looked elsewhere.
+  // any lane finished something while the user looked elsewhere. An agent
+  // that says it is in a turn is busy too, with no chat open here (its parent
+  // gave it a task, a scheduled task runs): checked with the list's poll.
   const sessionInfo = useMemo(() => {
     const m = new Map<string, { busy: boolean; unread: boolean }>()
     for (const s of useChatStore.getState().sessions.values()) {
@@ -735,9 +739,14 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
       cur.unread = cur.unread || !!s.unread
       m.set(s.containerId, cur)
     }
+    for (const a of agents) {
+      if (!a.busy || !a.reachable) continue
+      const cur = m.get(a.id) ?? { busy: false, unread: false }
+      m.set(a.id, { ...cur, busy: true })
+    }
     return m
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionSig])
+  }, [sessionSig, agents])
 
   const activeAgentId = hasActiveSession ? parseLaneKey(activeChatId!).containerId : null
   const activeAgent = activeAgentId ? agents.find((a) => a.id === activeAgentId) ?? null : null
