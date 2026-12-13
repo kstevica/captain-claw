@@ -230,7 +230,10 @@ class EditTool(Tool):
             max_bytes = get_config().tools.edit.max_file_bytes
             file_size = file_path.stat().st_size
             if file_size > max_bytes and research_images.collapsed_size(file_path) > max_bytes:
-                return ToolResult(success=False, error=f"File too large: {file_size} bytes (max {max_bytes})")
+                return ToolResult(success=False, error=(
+                    f"File too large to edit: {file_size} bytes (edit takes up to {max_bytes}). "
+                    "Make the change with a short script run by the shell tool (python3 reading "
+                    "and rewriting the file), or keep the data in smaller files."))
 
             # Handle undo specially (doesn't need to read the file first)
             if action == "undo":

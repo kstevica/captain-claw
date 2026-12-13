@@ -497,7 +497,10 @@ class TypesenseToolConfig(BaseModel):
 class EditToolConfig(BaseModel):
     """Edit tool configuration."""
 
-    max_file_bytes: int = 500_000  # 500 KB max file size for editing
+    # An edit sends back a short summary, never the file, so a big file costs
+    # the model nothing; up to read's limit (500 KB sent agents to scripts
+    # for one changed row of a growing CSV).
+    max_file_bytes: int = 10_000_000  # 10 MB
     backup_enabled: bool = True
     backup_dir: str = ".captain-claw/backups"  # relative to runtime_base_path
     max_backups: int = 5

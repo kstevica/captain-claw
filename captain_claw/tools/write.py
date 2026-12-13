@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from captain_claw import research_images, saved_attribution, write_guard, written_by_agent
+from captain_claw import line_records, research_images, saved_attribution, write_guard, written_by_agent
 from captain_claw.logging import get_logger
 from captain_claw.tools.registry import Tool, ToolResult
 from captain_claw.vfs import is_vfs_path, project_is_readonly, resolve_vfs_path, split_scheme
@@ -523,6 +523,14 @@ class WriteTool(Tool):
                     ),
                 )
 
+            # A CSV or TSV whose rows don't all have the header's number of
+            # fields (an unquoted comma, two rows run together) is refused
+            # before anything is written: repairing it later took a script.
+            _rows_off = line_records.row_mismatch(file_path, content, append=append)
+            if _rows_off:
+                log.warning("WriteTool refused table rows", path=str(file_path), append=append)
+                return ToolResult(success=False, error="table_rows_mismatch", content=_rows_off)
+
             # Ensure parent directory exists
             file_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -681,6 +689,15 @@ class WriteTool(Tool):
             # mismatch and the model re-issued the same write, again and again.
             content = write_guard.to_eol(
                 content, write_guard.eol_for_write(file_path, exists=file_path.is_file()))
+
+            # One record per line (CSV, TSV, JSON Lines, logs): the text ends
+            # with a newline, and appended after a last line that has none it
+            # starts on a new one — it used to join the file's last row.
+            if suffix in line_records.RECORD_SUFFIXES:
+                content = line_records.on_own_lines(
+                    file_path, content, append=append,
+                    eol=write_guard.eol_of(content)
+                    or (write_guard.file_eol(file_path) if file_path.is_file() else None) or "\n")
 
             # Write file
             mode = "a" if append else "w"
