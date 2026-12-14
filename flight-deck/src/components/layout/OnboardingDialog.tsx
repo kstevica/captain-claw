@@ -107,6 +107,7 @@ export function OnboardingDialog({ agent, initialTab = 'overview', phone = false
   onboardingAs.set(asUser ?? '')
   useEffect(() => () => onboardingAs.set(''), [])
   const [tab, setTab] = useState<OnboardingTab>(initialTab)
+  const [shared, setShared] = useState(0)   // its knowledge moved into a knowledge base: Materials reads it again
   const [knowledge, setKnowledge] = useState<KnowledgeOverview | null>(null)
   const [lessons, setLessons] = useState<LessonsView | null>(null)
   const [exams, setExams] = useState<ExamOverview | null>(null)
@@ -190,9 +191,9 @@ export function OnboardingDialog({ agent, initialTab = 'overview', phone = false
             </button>
           </div>
           {/* Not in Studio: its agents keep their own documents only. */}
-          {words.onboarding !== 'training' && <AgentBases agent={agent} />}
+          {words.onboarding !== 'training' && <AgentBases agent={agent} onShared={() => { setShared((n) => n + 1); setKnowledge(null); setTick((n) => n + 1) }} />}
           <div className="min-h-0 flex-1">
-            <KnowledgeBrowser agent={agent} phone={phone} embedded onClose={inline ? () => {} : onClose} onSetup={() => onSetup()} />
+            <KnowledgeBrowser key={shared} agent={agent} phone={phone} embedded onClose={inline ? () => {} : onClose} onSetup={() => onSetup()} />
           </div>
         </div>
       )}

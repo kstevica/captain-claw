@@ -649,9 +649,12 @@ def reached(q: dict, lookups: list[dict], body: str | None) -> bool:
 
 
 def _in_doc(q: dict, doc: str) -> str:
-    """The document a lookup named, without its knowledge base ("<base>/<document>") when the question is from that base."""
+    """The document a lookup named, without its knowledge base ("<base>/<document>"): the question's
+    base, or — for a question from the agent's own document since moved into one (kb_from_agent) — any."""
     lead = f"{q.get('kb') or ''}/"
-    return doc[len(lead):] if q.get("kb") and doc.casefold().startswith(lead.casefold()) else doc
+    if q.get("kb"):
+        return doc[len(lead):] if doc.casefold().startswith(lead.casefold()) else doc
+    return doc.rsplit("/", 1)[-1] if "/" in doc else doc
 
 
 def settle(grade: dict, details: list[dict]) -> dict:
@@ -817,14 +820,15 @@ def _prune(slug: str) -> None:
 KB_FILE = "kb:"   # a knowledge base's document, as a question names it: "kb:<id>/<file>"
 
 
-def _bases(slug: str, owner_id: str) -> list[dict]:
-    """The knowledge bases attached to the agent (none without its owner)."""
+async def _bases(slug: str, owner_id: str) -> list[dict]:
+    """The knowledge bases attached to the agent — its owner's and those
+    shared with them — (none without its owner)."""
     if not owner_id:
         return []
     from captain_claw.flight_deck import knowledge_bases as kbs
 
     try:
-        return kbs.store().attached(slug, ap.owner_key(owner_id))
+        return await kbs.attached_to(slug, owner_id)
     except Exception:
         log.warning("agent exam: couldn't read its knowledge bases", agent=slug, exc_info=True)
         return []
@@ -853,7 +857,7 @@ async def sources(slug: str, workspace: Path, owner_id: str = "") -> list[Source
     folder, tool, docs = await ak._docs(workspace)
     by_file, _ = await asyncio.to_thread(ak._entries, srv.DATA_DIR / slug, workspace)
     out = await _read_sources(folder, tool, docs, by_file)
-    for b in await asyncio.to_thread(_bases, slug, owner_id):
+    for b in await _bases(slug, owner_id):
         kb_dir = kbs.folder_of(b["id"])
         folder, tool, docs = await ak._docs(kb_dir)
         by_file, _ = ak._record_entries(await asyncio.to_thread(kbs.read_record, kb_dir))
@@ -867,7 +871,7 @@ async def exam_files(slug: str, workspace: Path, owner_id: str) -> set[str]:
 
     _, _, docs = await ak._docs(workspace)
     files = {d.file for d in docs}
-    for b in await asyncio.to_thread(_bases, slug, owner_id):
+    for b in await _bases(slug, owner_id):
         _, _, docs = await ak._docs(kbs.folder_of(b["id"]))
         files |= {f"{KB_FILE}{b['id']}/{d.file}" for d in docs}
     return files
@@ -878,6 +882,9 @@ def section_text(srcs: list[Source], q: dict) -> str | None:
     agent's knowledge has it now — None when the document or the section is
     gone."""
     src = next((s for s in srcs if s.file == q["doc"]), None)
+    if src is None and not q.get("kb"):
+        # From the agent's own document since moved into a knowledge base (kb_from_agent): the same file there.
+        src = next((s for s in srcs if s.kb and s.file.endswith(f"/{q['doc']}")), None)
     if src is None:
         return None
     s = next((s for s in psel.spans(src.text) if s["key"] == q["key"]), None)

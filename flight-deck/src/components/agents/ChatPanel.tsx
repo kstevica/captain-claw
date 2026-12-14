@@ -2601,12 +2601,14 @@ const MessageBubble = memo(function MessageBubble({ message, sourceName, agentId
   const [revealed, setRevealed] = useState<string | null>(null)
   const [revealing, setRevealing] = useState(false)
   const [revealError, setRevealError] = useState('')
-  const hasTokens = message.role === 'assistant' && /⟦[A-Z][A-Z0-9_]*?_\d{1,6}(?::[a-z]{1,3})?⟧/.test(message.content || '')
+  const hasTokens = message.role === 'assistant' && /⟦[A-Z][A-Z0-9_]*?_\d{1,6}(?::[a-z0-9]{1,3})?⟧/.test(message.content || '')
   const toggleReveal = async () => {
     if (revealed !== null) { setRevealed(null); return }
     setRevealing(true); setRevealError('')
     try {
-      setRevealed((await anonymizeApi.reveal(stripSuggestions(message.content))).output ?? null)
+      // An agent's reply: the data room behind its knowledge base, if it searches one; else the privacy gate's.
+      const agent = agentId?.startsWith('proc-') ? agentId.slice(5) : undefined
+      setRevealed((await anonymizeApi.reveal(stripSuggestions(message.content), agent)).output ?? null)
     } catch (e) {
       setRevealError(e instanceof Error ? e.message : "Couldn't find the real names")
     } finally {
@@ -2954,7 +2956,7 @@ const MessageBubble = memo(function MessageBubble({ message, sourceName, agentId
             <button
               type="button"
               onClick={toggleReveal}
-              title={revealError || 'Show this reply with the real names from your privacy gate (only you see them)'}
+              title={revealError || 'Show this reply with the real names — from your privacy gate, or the data room its knowledge base came from. Only you see them, here; the agent never does.'}
               className={`rounded px-1 font-medium hover:underline ${revealError ? 'text-red-600 dark:text-red-400' : 'text-violet-600 dark:text-violet-400'}`}
             >
               {revealing ? '…' : revealed !== null ? 'Tokens' : revealError ? 'No real names found' : 'Real names'}

@@ -20,6 +20,7 @@ from captain_claw.datastore import (
     resolve_datastore_manager,
 )
 from captain_claw.logging import get_logger
+from captain_claw.tools import datastore_kb
 from captain_claw.tools.registry import Tool, ToolResult
 
 log = get_logger(__name__)
@@ -834,7 +835,9 @@ class DatastoreTool(Tool):
         "Actions: list_tables, describe, create_table, drop_table, rename_table, "
         "add_column, rename_column, drop_column, change_column_type, "
         "insert, upsert, update, update_column, delete, query, sql, import_file, export, "
-        "protect, unprotect, list_protections."
+        "protect, unprotect, list_protections. "
+        "Tables of the knowledge bases attached to you are named kb:<table> (list_tables shows "
+        "them) and are read-only: describe, query, or sql (SELECT ... FROM kb:<table>)."
     )
     timeout_seconds = 60.0
 
@@ -858,6 +861,13 @@ class DatastoreTool(Tool):
                     "Target table name. REQUIRED for every action except list_tables "
                     "and sql (and export, when sql_query is given). Send it on every "
                     "call — do not assume the previous call's table carries over."
+                ),
+            },
+            "kb": {
+                "type": "string",
+                "description": (
+                    "A knowledge base's name, only when a kb:<table> is in more than one "
+                    "attached to you."
                 ),
             },
             "project": {
@@ -1057,6 +1067,16 @@ class DatastoreTool(Tool):
             action = "sql"
             route_note = '(Ran this as action="sql" — `query` takes `where`/`columns`, not SQL.)'
 
+        # A knowledge base's table (``kb:<table>``, or ``kb`` named): read on
+        # Flight Deck, never this datastore (tools/datastore_kb).
+        if not project and datastore_kb.asks(action, kwargs):
+            result = await datastore_kb.run(action, kwargs)
+            head = "\n".join(n for n in (action_note, alias_note, where_note, route_note) if n)
+            if result.success and head:
+                result.content = f"{head}\n{result.content}"
+            log.info("Datastore tool result", action=action, success=result.success, kb=True)
+            return result
+
         table_note, table_error = await self._preflight_table(dm, action, kwargs, session_id)
         if table_error is not None:
             log.warning("Datastore tool result", action=action, success=False,
@@ -1147,6 +1167,16 @@ class DatastoreTool(Tool):
             elif isinstance(e, sqlite3.IntegrityError) and kwargs.get("table"):
                 msg = await _integrity_error(dm, str(kwargs["table"]), e, None)
             result = ToolResult(success=False, error=msg)
+        if not project and not result.success:
+            # A table the agent hasn't that a knowledge base attached to it has.
+            other = await datastore_kb.fall_through(action, kwargs, result.error)
+            if other is not None:
+                result = other
+        elif not project and result.success and action == "list_tables":
+            kb_tables = await datastore_kb.listing(kwargs)
+            if kb_tables:
+                own = "" if result.content == "No tables in the datastore." else result.content + "\n\n"
+                result.content = (own or "No tables of your own.\n\n") + kb_tables
         if member and not result.success and result.error:
             # Never a host path in a member's error (G-C4).
             result.error = _member_safe_text(result.error)
