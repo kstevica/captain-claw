@@ -1,0 +1,744 @@
+"""Knowledge bases: documents read once, kept in one place, searched by many
+agents.
+
+A knowledge base holds what is true: its documents (whole, in parts, with
+section maps — the layout ``agent_preset.write_knowledge`` gives an agent's
+knowledge), the facts and terms a read found in them, and its spreadsheets as
+tables. How to work stays with each agent: the rules, when-to-ask, templates
+and skills a read finds in a knowledge base's documents are kept as
+suggestions, for whoever attaches it to an agent to take or leave.
+
+On disk, under ``<deck data>/knowledge-bases/``:
+
+- ``kb.db``: ``knowledge_bases`` (owner, name, version, size: one row each)
+  and ``kb_attachments`` (which agents use which);
+- ``<id>/knowledge/``: the documents, ``INDEX.md``, ``glossary.md`` and
+  ``facts.md``;
+- ``<id>/tables.db``: the spreadsheets' tables, in the datastore's format;
+- ``<id>/index/``: its search index — one, however many agents search it;
+- ``<id>/kb.json``: what it holds — documents with how much of each was
+  read, facts, glossary, suggestions, tables — and its version.
+
+Reading into one is the agent setup's read (``POST /fd/agent-preset/prepare``
+with ``kb``), reviewed in the same dialog, and written here by ``apply``
+(``seed``). The deck searches it (``_Indexes``): at most ``_OPEN`` indexes
+loaded at once, each let go after ``_IDLE_S`` unused.
+
+Routes (``/fd/kb``), the owner's alone (or an admin's acting for them): the
+list, a new one, one, rename, delete; ``stage`` (read more of documents it
+keeps), ``apply`` (write a reviewed read into it) and ``search``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import threading
+import time
+import types
+from collections import OrderedDict
+from pathlib import Path
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from captain_claw.flight_deck import agent_preset as ap
+from captain_claw.flight_deck import agent_preset_docs as pdocs
+from captain_claw.flight_deck import agent_preset_select as psel
+from captain_claw.flight_deck import agent_preset_tables as ptables
+from captain_claw.flight_deck.auth import get_managed_user
+from captain_claw.logging import get_logger
+
+log = get_logger(__name__)
+router = APIRouter(prefix="/fd/kb", tags=["knowledge-bases"])
+
+MAX_DOCS = 5000                      # documents one knowledge base keeps
+STUDIO_MAX_DOCS = 500                # … a creator's, in Studio
+_NAME_MAX = 120
+_OPEN = 4                            # search indexes loaded at once
+_IDLE_S = 1800.0                     # an index unused this long is let go
+_KNOWLEDGE_FILES = 1_000_000         # the index takes every file (a long document is many parts)
+_ROW_BATCH = 2000
+_RECORD = "kb.json"
+FACTS_FILE = "facts.md"
+SUGGESTED = ("rules", "escalation", "templates", "intents")   # how to work: offered to agents, never forced
+_ID = re.compile(r"[0-9a-f]{24}")
+
+
+class TooManyError(ValueError):
+    """More documents than a knowledge base keeps."""
+
+
+# ── Store ─────────────────────────────────────────────────────────────
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS knowledge_bases (
+    id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, created REAL NOT NULL,
+    updated REAL NOT NULL, version INTEGER NOT NULL DEFAULT 0, docs INTEGER NOT NULL DEFAULT 0,
+    facts INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS kb_owner ON knowledge_bases (owner);
+CREATE TABLE IF NOT EXISTS kb_attachments (
+    agent TEXT NOT NULL, kb TEXT NOT NULL, owner TEXT NOT NULL, attached_by TEXT NOT NULL DEFAULT '',
+    attached_at REAL NOT NULL, PRIMARY KEY (agent, kb));
+CREATE INDEX IF NOT EXISTS kb_attached ON kb_attachments (kb);
+"""
+_FIELDS = ("id", "owner", "name", "created", "updated", "version", "docs", "facts", "bytes")
+
+
+class Store:
+    """``kb.db``: the knowledge bases and the agents they are attached to."""
+
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(str(path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.executescript(_SCHEMA)
+        self._conn.commit()
+
+    def get(self, kb_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM knowledge_bases WHERE id = ?", (kb_id,)).fetchone()
+        return dict(row) if row else None
+
+    def owned(self, owner: str) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM knowledge_bases WHERE owner = ? ORDER BY name COLLATE NOCASE",
+                                      (owner,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def named(self, owner: str, name: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM knowledge_bases WHERE owner = ? AND name = ? COLLATE NOCASE",
+                                     (owner, name)).fetchone()
+        return dict(row) if row else None
+
+    def create(self, owner: str, name: str) -> dict:
+        now = time.time()
+        row = {"id": secrets.token_hex(12), "owner": owner, "name": name, "created": now, "updated": now,
+               "version": 0, "docs": 0, "facts": 0, "bytes": 0}
+        with self._lock:
+            self._conn.execute(f"INSERT INTO knowledge_bases ({', '.join(_FIELDS)}) VALUES "
+                               f"({', '.join('?' for _ in _FIELDS)})", tuple(row[f] for f in _FIELDS))
+            self._conn.commit()
+        return row
+
+    def update(self, kb_id: str, **fields: Any) -> None:
+        fields = {k: v for k, v in fields.items() if k in _FIELDS and k not in ("id", "owner")}
+        if not fields:
+            return
+        with self._lock:
+            self._conn.execute(f"UPDATE knowledge_bases SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?",
+                               (*fields.values(), kb_id))
+            self._conn.commit()
+
+    def delete(self, kb_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM kb_attachments WHERE kb = ?", (kb_id,))
+            self._conn.execute("DELETE FROM knowledge_bases WHERE id = ?", (kb_id,))
+            self._conn.commit()
+
+    def users(self, kb_id: str) -> int:
+        """How many agents it is attached to."""
+        with self._lock:
+            return int(self._conn.execute("SELECT COUNT(*) FROM kb_attachments WHERE kb = ?", (kb_id,)).fetchone()[0])
+
+
+_STORES: dict[str, Store] = {}
+_STORES_LOCK = threading.Lock()
+
+
+def root() -> Path:
+    return ap._data_dir() / "knowledge-bases"
+
+
+def store() -> Store:
+    path = root() / "kb.db"
+    with _STORES_LOCK:
+        got = _STORES.get(str(path))
+        if got is None:
+            got = _STORES[str(path)] = Store(path)
+        return got
+
+
+def folder_of(kb_id: str) -> Path:
+    return root() / kb_id
+
+
+def read_record(kb_dir: Path) -> dict:
+    """What a knowledge base holds (``kb.json``) — {} for an empty one."""
+    try:
+        got = json.loads((kb_dir / _RECORD).read_text(encoding="utf-8"))
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_record(kb_dir: Path, record: dict) -> None:
+    kb_dir.mkdir(parents=True, exist_ok=True)
+    tmp = kb_dir / f".{_RECORD}.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(kb_dir / _RECORD)
+
+
+def clean_name(name: str) -> str:
+    return " ".join(str(name or "").split())[:_NAME_MAX]
+
+
+def mine(kb_id: str, user: dict) -> dict:
+    """The caller's knowledge base (404 for anyone else's, or none)."""
+    row = store().get(kb_id) if _ID.fullmatch(str(kb_id or "")) else None
+    if row is None or row["owner"] != ap.owner_key(ap._owner(user)):
+        raise HTTPException(404, "That knowledge base isn't here.")
+    return row
+
+
+async def max_docs(user: dict) -> int:
+    """How many documents a knowledge base of *user*'s keeps: fewer in Studio."""
+    from captain_claw.flight_deck import creators
+    from captain_claw.flight_deck.auth import get_db
+
+    try:
+        studio = bool((await creators.studio_state(get_db(), user)).get("on"))
+    except Exception:  # noqa: BLE001 — no deck database: no Studio either
+        studio = False
+    return STUDIO_MAX_DOCS if studio else MAX_DOCS
+
+
+def view(row: dict, record: dict | None = None) -> dict:
+    """A knowledge base for the person: what the list shows — and, given its
+    *record*, its documents (with how much of each was read), facts, terms,
+    suggestions and tables."""
+    out = {k: row[k] for k in ("id", "name", "created", "updated", "version", "docs", "facts", "bytes")}
+    out["users"] = store().users(row["id"])
+    if record is not None:
+        out["documents"] = [{"doc": e.get("doc"), "title": e.get("title"), "summary": e.get("summary") or "",
+                             "use": e.get("use") or "", "parts": int(e.get("parts") or 1),
+                             "sections": int(e.get("sections") or 0), "read": ap._read_state(e.get("read"))}
+                            for e in record.get("knowledge") or [] if isinstance(e, dict)]
+        out["glossary"] = len(record.get("glossary") or [])
+        out["suggestions"] = {g: len((record.get("suggestions") or {}).get(g) or []) for g in SUGGESTED}
+        out["tables"] = [t for t in record.get("tables") or [] if isinstance(t, dict)]
+        out["model"] = str(record.get("model") or "")
+    return out
+
+
+# ── Writing a read into a knowledge base ──────────────────────────────
+
+
+def _write_facts(folder: Path, facts: list[dict]) -> None:
+    ap._write_or_drop(folder / FACTS_FILE, facts and "\n".join([
+        "# Facts", "", "What the documents in this knowledge base state.", "",
+        *[f"- {f['content']}{ap._from(f.get('source') or {})}" for f in facts], ""]))
+
+
+def _retitle_index(folder: Path, name: str) -> None:
+    """INDEX.md as this knowledge base's, not one agent's."""
+    index = folder / "INDEX.md"
+    if not index.is_file():
+        return
+    text = index.read_text(encoding="utf-8")
+    text = text.replace("# Knowledge\n\nDocuments your owner gave you.",
+                        f"# Knowledge base: {name}\n\nThe documents in this knowledge base.", 1)
+    index.write_text(text, encoding="utf-8")
+
+
+def _table_room() -> int:
+    try:
+        from captain_claw.config import get_config
+
+        return int(get_config().datastore.max_tables)
+    except Exception:
+        return ptables.MAX_TABLES
+
+
+def _new_tables(preset: dict, docs: list[dict], kept: list[dict]) -> tuple[list[dict], list[str]]:
+    """The tables the kept spreadsheets give, one per sheet, each named so it
+    takes no name a table that stays has — within the room ``tables.db``
+    has; and what was left out, said for the person."""
+    doc_of = {d["name"]: d for d in docs}
+    sources = [(k["doc"], doc_of[k["doc"]]["source"]) for k in preset["knowledge"]
+               if k["doc"] in doc_of and doc_of[k["doc"]].get("source")]
+    taken = {t["name"] for t in kept}
+    most = _table_room()
+    room = most - len(kept)
+    out: list[dict] = []
+    warnings: list[str] = []
+    for doc, source in sources:
+        got, notes = ptables.read_tables(Path(source))
+        warnings += [f"{doc}: {n}." for n in notes]
+        left_out = 0
+        for t in got:
+            if room <= 0:
+                left_out += 1
+                continue
+            room -= 1
+            name = ptables.unique(ptables.table_name(doc, t["sheet"] if len(got) > 1 else None), taken)
+            if t["cut"]:
+                where = f", sheet “{t['sheet']}”" if t["sheet"] and len(got) > 1 else ""
+                warnings.append(f"{doc}{where}: only its first {ptables.MAX_ROWS:,} rows are in the table.")
+            out.append({**t, "name": name, "doc": doc})
+        if left_out:
+            warnings.append(f"{doc}: {left_out} sheet{'s' if left_out != 1 else ''} didn't become "
+                            f"table{'s' if left_out != 1 else ''} — a knowledge base holds at most {most}.")
+    return out, warnings
+
+
+def added(group: str, held: list[dict], found: list[dict]) -> list[dict]:
+    """*held* in its order, then each of *found* it doesn't hold yet; one it
+    holds in other words (``agent_preset._Alike``: a fact or rule reworded,
+    a term, template or skill by its name) is kept once, in the more
+    specific wording."""
+    key = ap._ITEM_KEY[group]
+    alike = ap._Alike(group)
+    out: list[dict] = []
+    for item in [*held, *found]:
+        text = str(item.get(key) or "")
+        hit = alike.find(text)
+        if hit is None:
+            alike.add(text)
+            out.append(item)
+        else:
+            out[hit] = ap._richer(group, out[hit], item)
+    return out
+
+
+def seed(kb_dir: Path, owner_id: str, body: Any, mode: str = "add", name: str = "",
+         most: int = MAX_DOCS, version: int = 0, model: str = "") -> dict:
+    """Write a reviewed read into a knowledge base — added to what it holds
+    (after it; a document given again replaces its earlier copy and its
+    tables; one read again from this knowledge base — staged by ``stage`` —
+    keeps its files, and what is read of it grows), or in its place
+    (``mode="replace"``).
+    Facts and terms are kept whole, repeats as one (``added``); the
+    rules, when-to-ask, templates and skills found are kept as suggestions.
+    Returns what was written (``knowledge``, ``counts``), what it now holds
+    (``totals``, ``record``), the ``tables`` to make and those to ``drop``
+    first, and ``warnings``. The read's documents are dropped afterwards.
+    *model*: who read them, kept with what it holds.
+    Raises ``TooManyError`` — before writing anything — past *most*
+    documents."""
+    data = body if isinstance(body, dict) else {}
+    preset = ap.normalise(data, ap.CEILINGS)
+    preset_id = str(data.get("id") or "")
+    docs = ap.load_docs(owner_id, preset_id) if preset_id else []
+    if preset["knowledge"] and not docs and preset_id:
+        log.warning("knowledge base: the read's documents are gone (expired?)", preset=preset_id)
+    folder = kb_dir / "knowledge"
+    earlier = read_record(kb_dir)
+    before = [e for e in earlier.get("knowledge") or [] if isinstance(e, dict) and e.get("file")]
+    earlier_tables = [t for t in earlier.get("tables") or [] if isinstance(t, dict) and isinstance(t.get("name"), str)]
+
+    # Read again from this knowledge base (not from an agent's knowledge, or another's: those are new to it).
+    prior = {e.get("doc"): e for e in before}
+    again = {d["name"]: d for d in docs if d.get("origin") == "knowledge" and d.get("agent") == f"kb:{kb_dir.name}"
+             and d["name"] in prior}
+    for doc_name, d in again.items():
+        d["coverage"] = ap._more_read(prior[doc_name].get("read"), d.get("coverage"))
+    given_again = set(again) if mode != "replace" else set()
+    names = {d["name"] for d in docs}
+    new_docs = [k for k in preset["knowledge"] if k["doc"] in names and k["doc"] not in given_again]
+    given = {k["doc"] for k in new_docs}
+    staying = [] if mode == "replace" else [e for e in before if e.get("doc") not in given]
+    if len(staying) + len(new_docs) > most:
+        raise TooManyError(f"A knowledge base keeps at most {most:,} documents: it has {len(staying):,}, "
+                           f"and this would add {len(new_docs):,}.")
+
+    if mode == "replace":
+        for e in before:
+            ap._unlink(folder, e.get("files") or [])
+        ap._unlink(folder, ["INDEX.md", "glossary.md", FACTS_FILE, "owner-rules.md"])
+    kept: list[dict] = []
+    for e in before if mode != "replace" else []:
+        if e.get("doc") in given:
+            ap._unlink(folder, e.get("files") or [])
+        elif (folder / e["file"]).is_file():
+            if e.get("doc") in given_again:
+                summary = next((k["summary"] for k in preset["knowledge"] if k["doc"] == e["doc"]), "")
+                e = {**e, "read": again[e["doc"]]["coverage"], "summary": e.get("summary") or summary}
+            kept.append(e)
+
+    # A document given again takes its tables with it; replacing drops them all — but not one read again.
+    gone = [t for t in earlier_tables if (mode == "replace" or t.get("doc") in given) and t.get("doc") not in again]
+    drop = list(dict.fromkeys(t["name"] for t in gone))
+    kept_tables = [t for t in earlier_tables if t["name"] not in drop]
+    tables, warnings = _new_tables(preset, docs, kept_tables)
+    all_tables = kept_tables + [ap._table_summary(t) for t in tables]
+
+    # What it held, then what this read found that it didn't: facts and terms, and the suggestions.
+    old = {} if mode == "replace" else earlier
+    held = ap.normalise({"facts": old.get("facts") or [], "glossary": old.get("glossary") or [],
+                         **{g: (old.get("suggestions") or {}).get(g) or [] for g in SUGGESTED}}, ap.CEILINGS)
+    merged = {g: added(g, held[g], preset[g]) for g in ("facts", "glossary", *SUGGESTED)}
+
+    written = ap.write_knowledge(folder, {**ap.normalise({}), "knowledge": [k for k in preset["knowledge"]
+                                                                          if k["doc"] not in given_again],
+                                          "glossary": merged["glossary"]}, docs, kept, all_tables)
+    _write_facts(folder, merged["facts"])
+    _retitle_index(folder, name or "this knowledge base")
+    knowledge = kept + written
+    record = {"updated": time.time(), "version": version or int(earlier.get("version") or 0) + 1,
+              "knowledge": knowledge,
+              "facts": merged["facts"], "glossary": merged["glossary"],
+              "suggestions": {g: merged[g] for g in SUGGESTED}, "tables": all_tables,
+              "model": model or str(earlier.get("model") or "")}
+    _write_record(kb_dir, record)
+    if preset_id:
+        ap.discard(owner_id, preset_id)
+        ap._JOBS.pop(preset_id, None)
+    return {
+        "record": record,
+        "knowledge": written,
+        "tables": tables,
+        "drop": drop,
+        "warnings": warnings,
+        "counts": {"knowledge": len(written), "facts": len(preset["facts"]), "glossary": len(preset["glossary"]),
+                   **{g: len(preset[g]) for g in SUGGESTED}, "tables": len(tables), "read_again": len(given_again)},
+        "totals": {"knowledge": len(knowledge), "facts": len(merged["facts"]), "glossary": len(merged["glossary"]),
+                   **{g: len(merged[g]) for g in SUGGESTED}, "tables": len(all_tables)},
+    }
+
+
+async def write_tables(kb_dir: Path, drop: list[str], tables: list[dict]) -> tuple[int, list[str]]:
+    """The spreadsheets' tables into ``tables.db`` (the datastore's format,
+    so an agent can query them as its own): *drop* first, then each of
+    *tables* afresh. How many were made, and what went wrong, for the person."""
+    from captain_claw.datastore import DatastoreManager
+
+    if not drop and not tables:
+        return 0, []
+    tables_db = DatastoreManager(kb_dir / "tables.db")
+    made = 0
+    warnings: list[str] = []
+    try:
+        existing = {t.name for t in await tables_db.list_tables()}
+        for name in [*drop, *(t["name"] for t in tables)]:
+            if name in existing:
+                await tables_db.drop_table(name)
+                existing.discard(name)
+        for t in tables:
+            try:
+                await tables_db.create_table(t["name"], t["columns"])
+                cols = [c["name"] for c in t["columns"]]
+                for i in range(0, len(t["rows"]), _ROW_BATCH):
+                    await tables_db.insert_rows(t["name"], [dict(zip(cols, row)) for row in t["rows"][i:i + _ROW_BATCH]])
+                made += 1
+            except Exception as exc:
+                log.warning("knowledge base: a table wasn't made", table=t["name"], error=str(exc))
+                warnings.append(f"{t['doc']}: its table {t['name']} couldn't be made ({exc}).")
+    finally:
+        await tables_db.close()
+    return made, warnings
+
+
+def _size(folder: Path) -> int:
+    return sum(p.stat().st_size for p in folder.glob("*.md") if p.is_file()) if folder.is_dir() else 0
+
+
+# ── Search: one index per knowledge base, held by the deck ────────────
+
+
+def _embeddings() -> Any:
+    """The deck's embedding models, as its agents' memory has them."""
+    from captain_claw.config import get_config
+    from captain_claw.semantic_memory import _build_embedding_chain
+
+    return _build_embedding_chain(get_config().memory)
+
+
+def _make_index(kb_dir: Path) -> Any:
+    """A knowledge base's search index: its documents alone, kept in
+    ``index/``, with the deck's embedding models; it syncs as it opens."""
+    from captain_claw.config import get_config
+    from captain_claw.semantic_memory import SemanticMemoryIndex
+
+    cfg = get_config().memory
+    search = getattr(cfg, "search", None)
+    index_dir = kb_dir / "index"
+    index_dir.mkdir(parents=True, exist_ok=True)
+    (index_dir / "sessions.db").touch()
+    return SemanticMemoryIndex(
+        db_path=index_dir / "memory.db", session_db_path=index_dir / "sessions.db", workspace_path=kb_dir,
+        index_workspace=True, index_sessions=False, auto_sync_on_search=False,
+        max_workspace_files=1, max_knowledge_files=_KNOWLEDGE_FILES,
+        max_file_bytes=int(getattr(cfg, "max_file_bytes", 262_144)),
+        max_knowledge_file_bytes=int(getattr(cfg, "max_knowledge_file_bytes", 10_000_000)),
+        include_extensions=[".md"], exclude_dirs=["index", ".git"],
+        chunk_chars=int(getattr(cfg, "chunk_chars", 1_400)),
+        chunk_overlap_chars=int(getattr(cfg, "chunk_overlap_chars", 200)),
+        candidate_limit=int(getattr(search, "candidate_limit", 80)) if search else 80,
+        min_score=float(getattr(search, "min_score", 0.1)) if search else 0.1,
+        vector_weight=float(getattr(search, "vector_weight", 0.65)) if search else 0.65,
+        text_weight=float(getattr(search, "text_weight", 0.35)) if search else 0.35,
+        temporal_decay_enabled=False, embedding_chain=_embeddings(), layered_summaries=False)
+
+
+class _Indexes:
+    """The knowledge bases' search indexes the deck has open: at most
+    ``_OPEN``, the least used let go first, and any unused for ``_IDLE_S``
+    (one still syncing is kept). Each comes with a knowledge tool reading
+    through it, as an agent's does."""
+
+    def __init__(self) -> None:
+        self._open: OrderedDict[str, list] = OrderedDict()   # folder → [index, tool, last used]
+        self._lock = threading.Lock()
+
+    def get(self, kb_dir: Path) -> tuple[Any, Any]:
+        from captain_claw.tools.knowledge import KnowledgeTool
+
+        key = str(kb_dir)
+        now = time.monotonic()
+        closing: list[Any] = []
+        with self._lock:
+            got = self._open.pop(key, None)
+            if got is None:
+                index = _make_index(kb_dir)
+                tool = KnowledgeTool()
+                tool._agent = types.SimpleNamespace(memory=types.SimpleNamespace(semantic=index),
+                                                    workspace_base_path=kb_dir)
+                got = [index, tool, now]
+            got[2] = now
+            self._open[key] = got
+            for other, (index, _tool, used) in list(self._open.items()):
+                over = len(self._open) > _OPEN
+                if other != key and (over or now - used > _IDLE_S) and not getattr(index, "_sync_running", False):
+                    closing.append(self._open.pop(other)[0])
+        for index in closing:
+            index.close()
+        return got[0], got[1]
+
+    def changed(self, kb_dir: Path) -> None:
+        """Its documents changed: read them into the index again (unchanged ones are skipped)."""
+        index, _tool = self.get(kb_dir)
+        index.schedule_sync("kb-changed")
+
+    def drop(self, kb_dir: Path) -> None:
+        with self._lock:
+            got = self._open.pop(str(kb_dir), None)
+        if got is not None:
+            got[0].close()
+
+    def loaded(self) -> list[str]:
+        with self._lock:
+            return list(self._open)
+
+
+INDEXES = _Indexes()
+
+
+async def search(kb_dir: Path, query: str, doc: str = "", limit: int = 5) -> list[dict] | None:
+    """The best passages for *query* in a knowledge base (one document's,
+    given *doc*): each with its document, section path (``where``), file
+    and lines — as the agent's knowledge tool finds them. None when *doc*
+    names no document of it."""
+    index, tool = await asyncio.to_thread(INDEXES.get, kb_dir)
+    folder = kb_dir / "knowledge"
+    if not folder.is_dir():
+        return []
+    docs = await asyncio.to_thread(tool.documents, folder)
+    only = tool._find_doc(docs, doc, folder) if doc else None
+    if doc and only is None:
+        return None
+    passages = await tool.find(folder, docs, query, only, limit)
+    return [{k: p.get(k) for k in ("doc", "where", "section", "ref", "file", "first", "last", "text", "score")}
+            for p in passages]
+
+
+# ── Routes ────────────────────────────────────────────────────────────
+
+_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _lock(kb_id: str) -> asyncio.Lock:
+    return _LOCKS.setdefault(kb_id, asyncio.Lock())
+
+
+class NewBase(BaseModel):
+    name: str = Field(min_length=1, max_length=_NAME_MAX * 2)
+
+
+class StageBody(BaseModel):
+    docs: list[str] = Field(default_factory=list, max_length=ap._MAX_FILES)
+
+
+class ApplyBody(BaseModel):
+    # The prepared read's id and the items the person kept, as they edited them.
+    preset: dict
+    # Added to what it holds, or in its place.
+    mode: Literal["add", "replace"] = "add"
+
+
+def _named(user: dict, name: str, but: str = "") -> str:
+    name = clean_name(name)
+    if not name:
+        raise HTTPException(400, "Give the knowledge base a name.")
+    other = store().named(ap.owner_key(ap._owner(user)), name)
+    if other is not None and other["id"] != but:
+        raise HTTPException(409, f"You already have a knowledge base called {other['name']}.")
+    return name
+
+
+@router.get("")
+async def list_bases(user: dict = Depends(get_managed_user)) -> dict:
+    """The caller's knowledge bases."""
+    rows = await asyncio.to_thread(store().owned, ap.owner_key(ap._owner(user)))
+    return {"bases": [view(r) for r in rows], "max_docs": await max_docs(user)}
+
+
+@router.post("")
+async def create(body: NewBase, user: dict = Depends(get_managed_user)) -> dict:
+    """A new, empty knowledge base; documents are read into it with the setup's read."""
+    name = _named(user, body.name)
+    row = await asyncio.to_thread(store().create, ap.owner_key(ap._owner(user)), name)
+    folder_of(row["id"]).mkdir(parents=True, exist_ok=True)
+    log.info("knowledge base: created", kb=row["id"])
+    return view(row, {})
+
+
+@router.get("/{kb_id}")
+async def one(kb_id: str, user: dict = Depends(get_managed_user)) -> dict:
+    row = mine(kb_id, user)
+    return view(row, await asyncio.to_thread(read_record, folder_of(kb_id)))
+
+
+@router.patch("/{kb_id}")
+async def rename(kb_id: str, body: NewBase, user: dict = Depends(get_managed_user)) -> dict:
+    mine(kb_id, user)
+    name = _named(user, body.name, but=kb_id)
+    async with _lock(kb_id):
+        row = mine(kb_id, user)
+        fields = {"name": name, "updated": time.time(), "version": int(row["version"]) + 1}
+        await asyncio.to_thread(store().update, kb_id, **fields)
+        await asyncio.to_thread(_retitle, folder_of(kb_id), row["name"], name, fields["version"])
+    return view({**row, **fields})
+
+
+def _retitle(kb_dir: Path, old: str, new: str, version: int) -> None:
+    index = kb_dir / "knowledge" / "INDEX.md"
+    if index.is_file():
+        text = index.read_text(encoding="utf-8")
+        index.write_text(text.replace(f"# Knowledge base: {old}\n", f"# Knowledge base: {new}\n", 1), encoding="utf-8")
+    record = read_record(kb_dir)
+    if record:
+        _write_record(kb_dir, {**record, "version": version})
+
+
+@router.delete("/{kb_id}")
+async def delete(kb_id: str, user: dict = Depends(get_managed_user)) -> dict:
+    """Delete a knowledge base: its documents, tables and index, and every
+    agent's attachment to it. A read into it still running stops; one
+    waiting for review goes."""
+    row = mine(kb_id, user)
+    owner_id = ap._owner(user)
+    async with _lock(kb_id):
+        for job in [j for j in ap._JOBS.values() if j.target == f"kb:{kb_id}"]:
+            ap._stop(job)
+        for preset_id in await asyncio.to_thread(ap._on_disk, ap.owner_key(owner_id), "", f"kb:{kb_id}"):
+            ap._JOBS.pop(preset_id, None)
+            await asyncio.to_thread(ap.discard, owner_id, preset_id)
+        kb_dir = folder_of(kb_id)
+        await asyncio.to_thread(INDEXES.drop, kb_dir)
+        await asyncio.to_thread(store().delete, kb_id)
+        await asyncio.to_thread(shutil.rmtree, kb_dir, True)
+    _LOCKS.pop(kb_id, None)
+    log.info("knowledge base: deleted", kb=kb_id)
+    return {"ok": True, "id": row["id"]}
+
+
+@router.post("/{kb_id}/stage")
+async def stage(kb_id: str, body: StageBody, user: dict = Depends(get_managed_user)) -> dict:
+    """Take documents it keeps — not read, or only partly — to read them
+    now: their text from its knowledge folder, with what of them was read
+    before (only the rest is read), their summary and how they are used.
+    Spends no tokens; Apply keeps their files and adds what the read finds."""
+    row = mine(kb_id, user)
+    owner_id = ap._owner(user)
+    kb_dir = folder_of(kb_id)
+    record = await asyncio.to_thread(read_record, kb_dir)
+    known = {e.get("doc"): e for e in record.get("knowledge") or [] if isinstance(e, dict) and e.get("doc")}
+    owner_root = ap.owner_root(owner_id)
+    out: list[dict] = []
+    warnings: list[str] = []
+    for name in dict.fromkeys(body.docs):
+        e = known.get(name)
+        if e is None:
+            warnings.append(f"{name}: {row['name']} doesn't keep it any more.")
+            continue
+        text = await asyncio.to_thread(ap.knowledge_text, kb_dir / "knowledge", e)
+        if not text.strip():
+            warnings.append(f"{e.get('title') or name}: its files are gone from the knowledge base.")
+            continue
+        state = e.get("read") if isinstance(e.get("read"), dict) else {}
+        done = set(state.get("keys") or [])
+        left, read, of = await asyncio.to_thread(psel.unread, text, done)
+        if state.get("all") or (of and read >= of):
+            warnings.append(f"{e.get('title') or name}: all of it is read already.")
+            continue
+        usage = ap._USAGE_OF_LABEL.get(str(e.get("use") or "").lower(), "auto")
+        staged = await asyncio.to_thread(
+            pdocs.stage, owner_root, name, text, "knowledge", f"kb:{kb_id}", None,
+            {"tokens": pdocs.tokens_of(left, pdocs.chars_per_token(text)), "read_keys": sorted(done),
+             "summary": str(e.get("summary") or "")})
+        out.append({**staged, "title": str(e.get("title") or name), "usage": usage,
+                    "read": {**ap._read_state(state or None), "sections": read, "of": of}})
+    return {"docs": out, "warnings": warnings}
+
+
+@router.post("/{kb_id}/apply")
+async def apply(kb_id: str, body: ApplyBody, user: dict = Depends(get_managed_user)) -> dict:
+    """Write a reviewed read into the knowledge base — added to what it
+    holds, or in its place — then its tables, and its index read again.
+    Every agent it is attached to sees the change at its next search."""
+    mine(kb_id, user)
+    owner_id = ap._owner(user)
+    kb_dir = folder_of(kb_id)
+    most = await max_docs(user)
+    async with _lock(kb_id):
+        row = mine(kb_id, user)                      # as it is now: another apply may have just finished
+        version = int(row["version"]) + 1
+        job = await asyncio.to_thread(ap._find, ap.owner_key(owner_id), str(body.preset.get("id") or ""))
+        try:
+            done = await asyncio.to_thread(seed, kb_dir, owner_id, body.preset, body.mode, row["name"], most, version,
+                                           job.model if job else "")
+        except TooManyError as exc:
+            raise HTTPException(400, str(exc)) from None
+        except Exception:
+            log.warning("knowledge base: could not write the read", kb=kb_id, exc_info=True)
+            raise HTTPException(500, "The read couldn't be written into the knowledge base.") from None
+        made, table_warnings = await write_tables(kb_dir, done["drop"], done["tables"])
+        record = done["record"]
+        fields = {"updated": record["updated"], "version": version,
+                  "docs": len(record["knowledge"]), "facts": len(record["facts"]),
+                  "bytes": await asyncio.to_thread(_size, kb_dir / "knowledge")}
+        await asyncio.to_thread(store().update, kb_id, **fields)
+        await asyncio.to_thread(INDEXES.changed, kb_dir)
+    log.info("knowledge base: applied", kb=kb_id, mode=body.mode, **done["counts"])
+    return {
+        "ok": True,
+        "mode": body.mode,
+        "counts": done["counts"],
+        "totals": done["totals"],
+        "knowledge": [k["title"] for k in done["knowledge"]],
+        "tables": [t["name"] for t in done["tables"]],
+        "tables_made": made,
+        "warnings": done["warnings"] + table_warnings,
+        "kb": view({**row, **fields}, record),
+    }
+
+
+@router.get("/{kb_id}/search")
+async def search_route(kb_id: str, q: str = Query(min_length=1, max_length=500), doc: str = "",
+                       limit: int = Query(default=5, ge=1, le=20), user: dict = Depends(get_managed_user)) -> dict:
+    """Try the knowledge base: the passages a search finds, as an agent's would."""
+    mine(kb_id, user)
+    passages = await search(folder_of(kb_id), q, doc, limit)
+    if passages is None:
+        raise HTTPException(404, f"No document in it matches {doc!r}.")
+    return {"passages": passages}

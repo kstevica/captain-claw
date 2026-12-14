@@ -490,7 +490,7 @@ def save_docs(owner_id: str, docs: list[dict], archetype: str) -> str:
         meta["docs"].append({"name": d["name"], "file": file, "chars": len(d["text"]),
                              "pages": d.get("pages") or 0, "read": bool(d.get("read", True)),
                              "origin": str(d.get("origin") or "upload"),
-                             **{k: d[k] for k in ("skip", "earlier_summary") if d.get(k)},
+                             **{k: d[k] for k in ("skip", "earlier_summary", "agent") if d.get(k)},
                              **({"source": kept} if kept else {}), **note(d)})
     (folder / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
     return preset_id
@@ -516,6 +516,7 @@ def load_docs(owner_id: str, preset_id: str) -> list[dict]:
                  "pages": int(d.get("pages") or 0), "read": bool(d.get("read", True)),
                  "origin": str(d.get("origin") or "upload"), "skip": list(d.get("skip") or []),
                  "earlier_summary": str(d.get("earlier_summary") or ""),
+                 **({"agent": str(d["agent"])} if d.get("agent") else {}),     # staged from: a slug, or "kb:<id>"
                  **({"coverage": d["coverage"]} if isinstance(d.get("coverage"), dict) else {}),
                  **source(d), **note(d)}
                 for d in meta.get("docs") or []
@@ -892,7 +893,8 @@ class ReadJob:
     owner: str                      # owner_key: the folder it is kept in
     owner_id: str = ""
     agent: str = ""                 # the agent being set up
-    agent_name: str = ""
+    agent_name: str = ""            # … or the knowledge base's name
+    target: str = ""                # "kb:<id>": read into a knowledge base (knowledge_bases), not an agent
     budget: str = psel.DEFAULT_BUDGET
     focus: str = ""
     docs: list[dict] = field(default_factory=list)  # each document's name and whether it is read
@@ -925,7 +927,8 @@ class ReadJob:
                "steps": self.steps, "current": self.current, "tokens": self.tokens,
                "started": self.started, "finished": self.finished, "error": self.error,
                "model": self.model, "via": self.via, "waiting": self.waiting, "agent": self.agent,
-               "agent_name": self.agent_name, "budget": self.budget, "focus": self.focus, "docs": self.docs}
+               "agent_name": self.agent_name, "target": self.target, "budget": self.budget, "focus": self.focus,
+               "docs": self.docs}
         if self.result is not None:
             out["result"] = self.result
         return out
@@ -933,7 +936,7 @@ class ReadJob:
 
 _JOBS: dict[str, ReadJob] = {}
 _JOB_FILE, _PLAN_FILE, _RESULT_FILE = "job.json", "plan.json", "result.json"
-_KEPT_FIELDS = ("id", "owner", "owner_id", "agent", "agent_name", "budget", "focus", "docs", "state", "phase",
+_KEPT_FIELDS = ("id", "owner", "owner_id", "agent", "agent_name", "target", "budget", "focus", "docs", "state", "phase",
                 "step", "steps", "current", "tokens", "started", "finished", "error", "model", "via", "notes", "spec")
 
 
@@ -1091,8 +1094,12 @@ async def _tell(job: ReadJob) -> None:
     closed): ready to review, or why it stopped. Never raises."""
     if job.state not in ("done", "error") or time.time() - job.watched < _WATCHED_S:
         return
-    name = job.agent_name or "your agent"
-    if job.state == "done":
+    name = job.agent_name or ("your knowledge base" if job.target else "your agent")
+    if job.state == "done" and job.target:
+        kind, title = "agent_setup", f"The documents for {name} are read and ready to review"
+        body = (f"Your material is read ({job.steps} part{'s' if job.steps != 1 else ''}, "
+                f"{job.tokens:,} tokens). Open the knowledge base to keep what's right and apply it — it waits a day.")
+    elif job.state == "done":
         kind, title = "agent_setup", f"{name}'s way of working is ready to review"
         body = (f"Your material is read ({job.steps} part{'s' if job.steps != 1 else ''}, "
                 f"{job.tokens:,} tokens). Open it to keep what's right and apply it — it waits a day.")
@@ -1102,8 +1109,10 @@ async def _tell(job: ReadJob) -> None:
         from captain_claw.flight_deck.auth import get_db
         from captain_claw.flight_deck.autonomy import _norm_user
 
+        ref_type, ref_id = (("knowledge_base", job.target[3:]) if job.target
+                            else ("agent_setup" if job.agent else "", job.agent))
         await get_db().add_notification(_norm_user(job.owner_id), kind, title[:200], body[:2000],
-                                        ref_type="agent_setup" if job.agent else "", ref_id=job.agent)
+                                        ref_type=ref_type, ref_id=ref_id)
     except Exception:
         log.debug("agent preset: bell notification failed", exc_info=True)
 
@@ -1205,6 +1214,13 @@ async def _pace(reader: dict, job: ReadJob, tokens: int) -> None:
         finally:
             job.waiting = None
     _NEXT_CALL[slot] = time.time() + max(_PACE_GAP, tokens * 60.0 / tpm)
+
+
+async def kb_reader(owner_id: str, tier: str = "") -> tuple[dict | None, str]:
+    """Who reads into a knowledge base: the person's *tier* (the model they
+    picked), else their main one — a knowledge base has no model of its own."""
+    who = await _resolve_tier(owner_id, prefer=(tier, *_TIERS) if tier else _TIERS)
+    return who, "" if who else "No model is set up to read the documents with. Ask your admin."
 
 
 async def choose_reader(owner_id: str, slug: str) -> tuple[dict | None, str]:
@@ -1932,7 +1948,8 @@ async def resume_reads(delay: float = 0.0) -> int:
                 job = _job_from(data)
                 docs = await asyncio.to_thread(load_docs, job.owner_id, job.id)
                 spec = job.spec or {}
-                who, why = await choose_reader(job.owner_id, job.agent)
+                who, why = await (kb_reader(job.owner_id, str(spec.get("tier") or "")) if job.target
+                                  else choose_reader(job.owner_id, job.agent))
                 _JOBS[job.id] = job
                 if not who:
                     job.state, job.error = "error", why or "No model is set up to read with any more."
@@ -2103,6 +2120,10 @@ class PrepareBody(BaseModel):
     # sections, closest to ``focus`` when one is given (agent_preset_select).
     budget: Literal["quick", "standard", "deep", "all"] = psel.DEFAULT_BUDGET
     focus: str = Field(default="", max_length=300)
+    # Read into this knowledge base (knowledge_bases), not an agent — with the
+    # person's ``tier``, a knowledge base having no model of its own.
+    kb: str = Field(default="", max_length=32)
+    tier: str = Field(default="", max_length=40)
 
 
 @router.post("/prepare")
@@ -2118,6 +2139,14 @@ async def prepare(body: PrepareBody, user: dict = Depends(get_managed_user)) -> 
         raise HTTPException(400, "Add some instructions or at least one document first.")
     await _refuse_too_many(user, len(body.docs))
     archetype = body.archetype
+    target, target_name = "", ""
+    if body.kb:
+        from captain_claw.flight_deck import knowledge_bases
+
+        if body.agent:
+            raise HTTPException(400, "Read into an agent or into a knowledge base, not both at once.")
+        base = knowledge_bases.mine(body.kb, user)
+        target, target_name, archetype = f"kb:{base['id']}", str(base["name"]), ""
     if body.agent:
         archetype = archetype or str(_own_process(body.agent, owner_id).get("archetype") or "")
     try:
@@ -2150,7 +2179,7 @@ async def prepare(body: PrepareBody, user: dict = Depends(get_managed_user)) -> 
         if await _training_spent(owner_id, body.agent):
             raise HTTPException(429, f"{await usage_quota.training_spent_lead(owner_id)}, so the documents can't be read now. "
                                      "Keep them as knowledge only, or try again tomorrow.")
-        who, why = await choose_reader(owner_id, body.agent)
+        who, why = await (kb_reader(owner_id, body.tier) if target else choose_reader(owner_id, body.agent))
         if not who:
             raise HTTPException(409, why or "No model is set up to read the documents with. Ask your admin.")
         if why:
@@ -2161,19 +2190,21 @@ async def prepare(body: PrepareBody, user: dict = Depends(get_managed_user)) -> 
     now = time.time()
     _forget_old_jobs(now)
     key = owner_key(owner_id)
-    # One read per agent: a new one replaces one still running, and an earlier one waiting for review.
-    for other in [j for j in _JOBS.values() if j.owner == key and j.agent == body.agent]:
+    # One read per agent (or knowledge base): a new one replaces one still running, and one waiting for review.
+    for other in [j for j in _JOBS.values() if j.owner == key and j.agent == body.agent and j.target == target]:
         _stop(other)
-    for other in await asyncio.to_thread(_on_disk, key, body.agent):
+    for other in await asyncio.to_thread(_on_disk, key, body.agent, target):
         if other != preset_id and other not in _JOBS:
             discard(owner_id, other)
     entry = _own_process(body.agent, owner_id) if body.agent else {}
-    job = ReadJob(id=preset_id, owner=key, owner_id=owner_id, agent=body.agent,
-                  agent_name=str(entry.get("name") or body.agent), budget=body.budget, focus=body.focus.strip(),
+    job = ReadJob(id=preset_id, owner=key, owner_id=owner_id, agent=body.agent, target=target,
+                  agent_name=target_name or str(entry.get("name") or body.agent), budget=body.budget,
+                  focus=body.focus.strip(),
                   docs=[{"name": d["name"], "read": bool(d["read"])} for d in docs],
                   model=str((who or {}).get("model") or ""),
                   via=("agent" if who.get("agent") else "tiers") if who else "",
-                  spec={"instructions": instructions, "archetype": archetype, "warnings": warnings},
+                  spec={"instructions": instructions, "archetype": archetype, "warnings": warnings,
+                        **({"tier": body.tier} if target and body.tier else {})},
                   watched=now)
     _JOBS[preset_id] = job
     save_job(job)
@@ -2195,14 +2226,15 @@ def _stop(job: ReadJob) -> None:
         _JOBS.pop(job.id, None)
 
 
-def _on_disk(key: str, agent: str) -> list[str]:
-    """The reads kept for *agent* in a person's folder — under way, or
-    waiting for review — newest first."""
+def _on_disk(key: str, agent: str, target: str = "") -> list[str]:
+    """The reads kept for *agent* (or knowledge base *target*) in a person's
+    folder — under way, or waiting for review — newest first."""
     found: list[tuple[float, str]] = []
     folder = _root() / key
     for sub in folder.iterdir() if folder.is_dir() else []:
         data = _read_json(sub / _JOB_FILE)
-        if isinstance(data, dict) and data.get("agent") == agent and data.get("state") in ("running", "done"):
+        if (isinstance(data, dict) and data.get("agent") == agent and str(data.get("target") or "") == target
+                and data.get("state") in ("running", "done")):
             found.append((float(data.get("started") or 0), sub.name))
     return [name for _, name in sorted(found, reverse=True)]
 
@@ -2215,13 +2247,15 @@ def _job(preset_id: str, user: dict) -> ReadJob:
 
 
 @router.get("/prepare")
-async def latest_read(agent: str = "", user: dict = Depends(get_managed_user)) -> dict:
-    """The read the setup dialog opens on for *agent*: the newest one still
-    under way, or done and waiting for its review — ``job`` None when there
-    is none, and the dialog starts from the material."""
+async def latest_read(agent: str = "", kb: str = "", user: dict = Depends(get_managed_user)) -> dict:
+    """The read the setup dialog opens on for *agent* (or knowledge base
+    *kb*): the newest one still under way, or done and waiting for its
+    review — ``job`` None when there is none, and the dialog starts from
+    the material."""
     key = owner_key(_owner(user))
     _forget_old_jobs(time.time())
-    for preset_id in await asyncio.to_thread(_on_disk, key, str(agent or "")):
+    target = f"kb:{kb}" if kb else ""
+    for preset_id in await asyncio.to_thread(_on_disk, key, "" if kb else str(agent or ""), target):
         job = _find(key, preset_id)
         if job is not None and job.state in ("running", "done"):
             job.watched = time.time()

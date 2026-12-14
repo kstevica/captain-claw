@@ -34,6 +34,7 @@ speaker's turn is refused.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -60,8 +61,9 @@ _WEAKEST = 0.5           # a hit under this share of the best one's score is lef
 # INDEX.md's lines (agent_preset.write_knowledge): "- [Title](file.md)", then " — summary", " (how it is
 # used)", " — N parts", " — section map: name.map.md", each when it has one.
 _INDEX_LINE = re.compile(r"^- \[(?P<title>.+?)\]\((?P<file>[^)\s]+\.md)\)(?P<rest>.*)$")
-_NOT_DOCS = {"INDEX.md", "glossary.md", "owner-rules.md"}
-_EXTRAS = ("glossary.md", "owner-rules.md")   # searched too, though not documents
+_NOT_DOCS = {"INDEX.md", "glossary.md", "owner-rules.md", "facts.md"}
+# Searched too, though not documents (facts.md: a knowledge base's facts — flight_deck/knowledge_bases).
+_EXTRAS = ("glossary.md", "owner-rules.md", "facts.md")
 _TEXT_EXTS = {".md", ".txt"}
 _QUOTED = re.compile(r"[\"“”']([^\"“”']{3,})[\"“”']")
 _ADDABLE = (".pdf", ".docx", ".xlsx", ".pptx", ".txt", ".md", ".csv", ".html", ".htm")
@@ -235,21 +237,32 @@ class KnowledgeTool(Tool):
             index = (folder / "INDEX.md").read_text(encoding="utf-8")
         except OSError:
             index = ""
+        try:
+            files = sorted(e.name for e in os.scandir(folder) if e.is_file())
+        except OSError:
+            files = []
+        # The folder is listed once (a knowledge base holds thousands of files):
+        # each document's parts by its stem — what ``<stem>-part-*.md`` matches.
+        parts_of: dict[str, list[str]] = {}
+        for name in files:
+            if name.endswith(".md"):
+                for at in (m.start() for m in re.finditer("-part-", name)):
+                    parts_of.setdefault(name[:at], []).append(name)
+        present = set(files)
         for line in index.splitlines():
             m = _INDEX_LINE.match(line.strip())
-            if not m or not (folder / m["file"]).is_file():
+            if not m or m["file"] not in present:
                 continue
-            stem = Path(m["file"]).stem
-            parts = sorted(folder.glob(f"{stem}-part-*.md"))
+            parts = parts_of.get(Path(m["file"]).stem) or []
             rest = re.sub(r" — section map: \S+$", "", m["rest"].rstrip())
             rest = re.sub(r" \([^()]*\)$", "", re.sub(r" — \d+ parts$", "", rest))
             listed.append(_Doc(title=m["title"], file=m["file"], summary=rest[3:] if rest.startswith(" — ") else "",
-                               files=[p.name for p in parts] or [m["file"]]))
+                               files=parts or [m["file"]]))
         owned = {f for d in listed for f in (d.file, *d.files)}
-        for p in sorted(folder.iterdir()):
-            if (p.suffix in _TEXT_EXTS and p.is_file() and p.name not in owned and p.name not in _NOT_DOCS
-                    and not p.name.endswith(".map.md") and not re.search(r"-part-\d+\.md$", p.name)):
-                listed.append(_Doc(title=p.stem, file=p.name, files=[p.name]))
+        for name in files:
+            if (Path(name).suffix in _TEXT_EXTS and name not in owned and name not in _NOT_DOCS
+                    and not name.endswith(".map.md") and not re.search(r"-part-\d+\.md$", name)):
+                listed.append(_Doc(title=Path(name).stem, file=name, files=[name]))
         return [self._cached(folder, d) for d in listed]
 
     def _cached(self, folder: Path, doc: _Doc) -> _Doc:
