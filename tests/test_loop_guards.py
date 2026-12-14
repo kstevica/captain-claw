@@ -75,6 +75,28 @@ def test_an_iteration_with_other_work_does_not_stop():
     assert lg.write_loop_paths(mixed, counts, loop_at=2) == []
 
 
+def test_writes_refused_before_the_file_was_ever_saved_do_not_count():
+    # A CSV fragment refused twice for 8-field rows: nothing is on disk, so the
+    # STOP's "the file is saved and complete" would be false.
+    counts: dict[str, int] = {}
+    write = [_tc("write", path="frag.tsv", content="rows")]
+    refused = {write[0].id}
+    assert lg.write_loop_paths(write, counts, loop_at=3, refused_ids=refused) == []
+    assert lg.write_loop_paths(write, counts, loop_at=3, refused_ids=refused) == []
+    assert counts == {}
+    assert lg.write_loop_paths(write, counts, loop_at=2) == []           # saved: the first write
+    assert counts == {"frag.tsv": 1}
+
+
+def test_a_refused_rewrite_of_a_saved_file_still_counts():
+    counts: dict[str, int] = {}
+    write = [_tc("write", path="report.md", content="# Report")]
+    assert lg.write_loop_paths(write, counts, loop_at=2) == []
+    refused = {write[0].id}
+    assert lg.write_loop_paths(write, counts, loop_at=3, refused_ids=refused) == []
+    assert lg.write_loop_paths(write, counts, loop_at=3, refused_ids=refused) == ["report.md"]
+
+
 # ── Duplicate signature: the read range ───────────────────────────────
 
 
@@ -454,3 +476,61 @@ def test_what_a_fleet_change_forgets():
     assert sorted(counts) == ['colleagues|{"action": "list_inbox"}',
                               'flight_deck|{"action": "spawn_agent", "agent_name": "A"}',
                               'shell|{"command": "ls"}']
+
+
+# ── In a whole turn: a write the tool refused ─────────────────────────
+
+ROW = "Company {i}\tCountry\t2026-01-0{d}\tr1\tr2\tr3\tr4\tr5\tnote {i}"
+
+
+def _fragment(*, short_row: int | None = None, start: int = 1) -> str:
+    rows = []
+    for i in range(start, start + 5):
+        row = ROW.format(i=i, d=i % 9 + 1)
+        if i == short_row:
+            row = row.rsplit("\t", 1)[0]                     # a dropped field: 8 of 9
+        rows.append(row)
+    return "\n".join(rows) + "\n"
+
+
+class _Fragments(LLMProvider):
+    """Writes a fragment the row check refuses twice, fixes it, writes the next."""
+
+    def __init__(self) -> None:
+        self.steps = [
+            ToolCall(id="w1", name="write", arguments={"path": "frag_028.tsv", "content": _fragment(short_row=3)}),
+            ToolCall(id="w2", name="write", arguments={"path": "frag_028.tsv", "content": _fragment(short_row=4)}),
+            ToolCall(id="w3", name="write", arguments={"path": "frag_028.tsv", "content": _fragment()}),
+            ToolCall(id="w4", name="write", arguments={"path": "frag_029.tsv", "content": _fragment(start=6)}),
+        ]
+        self.calls = 0
+
+    async def complete(self, messages, tools=None, temperature=None, max_tokens=None):
+        self.calls += 1
+        if self.steps:
+            return LLMResponse(content="", tool_calls=[self.steps.pop(0)])
+        return LLMResponse(content="Wrote fragments 028 and 029.")
+
+    async def complete_streaming(self, messages, tools=None, temperature=None, max_tokens=None):
+        if False:
+            yield ""
+
+    def count_tokens(self, text: str) -> int:
+        return len(text.split()) or 1
+
+
+async def test_rows_refused_twice_then_fixed_get_no_stop(agent, tmp_path, monkeypatch):
+    agent.workspace_base_path = agent.runtime_base_path = tmp_path  # the turn's workspace
+    agent.provider = _Fragments()
+    agent._build_env_now_text = lambda: ""
+
+    reply = await agent.complete("Write the judged fragments 028 and 029 as TSV.")
+
+    refusals = [m for m in agent.session.messages
+                if m.get("role") == "tool" and "table_rows_mismatch" in str(m.get("content", ""))]
+    assert len(refusals) == 2                                       # the real row check refused both
+    stops = [m for m in agent.session.messages if "STOP — you have already written" in str(m.get("content", ""))]
+    assert stops == []                                              # it came on the second refusal
+    assert "Wrote fragments 028 and 029." in reply
+    saved = {p.name: p.read_text() for p in tmp_path.rglob("frag_0*.tsv")}
+    assert saved == {"frag_028.tsv": _fragment(), "frag_029.tsv": _fragment(start=6)}

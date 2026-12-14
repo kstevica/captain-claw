@@ -81,18 +81,27 @@ def full_rewrite_path(tool_name: str, arguments: Any) -> str:
     return str(args.get("path", "") or args.get("file_path", "") or "").strip()
 
 
-def write_loop_paths(tool_calls: Iterable[Any], counts: dict[str, int], loop_at: int) -> list[str]:
+def write_loop_paths(tool_calls: Iterable[Any], counts: dict[str, int], loop_at: int,
+                     refused_ids: Iterable[str] = ()) -> list[str]:
     """Count this iteration's whole-file rewrites into ``counts``.
 
     Returns the rewritten paths when the STOP should fire: every call in the
     iteration rewrote a whole file that has now been written ``loop_at`` times
     or more this turn. Otherwise returns [].
+
+    A write refused (``refused_ids``) before the file was saved once this turn
+    doesn't count: nothing is on disk yet, and the STOP would tell the model
+    the file "is saved and complete" while it fixes what the refusal named
+    (a CSV's 8-field rows were refused twice; the STOP came on the second).
+    Refusals after a save still count, so re-sending a file already written
+    keeps stopping.
     """
     calls = list(tool_calls)
+    refused = {str(i) for i in refused_ids}
     paths: list[str] = []
     for tc in calls:
         path = full_rewrite_path(getattr(tc, "name", ""), getattr(tc, "arguments", None))
-        if path:
+        if path and not (str(getattr(tc, "id", "")) in refused and not counts.get(path)):
             paths.append(path)
     for path in paths:
         counts[path] = counts.get(path, 0) + 1

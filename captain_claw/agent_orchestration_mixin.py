@@ -3698,15 +3698,18 @@ class AgentOrchestrationMixin:
                 # to a script before running it is ordinary debugging — the
                 # STOP firing there made agents claim results they never ran.
                 if _tool_results and not _write_loop_nudged:
-                    # A rewrite the guards refused never touched the file, and
-                    # its refusal already says what to do: an iteration of
+                    # A rewrite refused (by these guards or by the write tool
+                    # itself: a CSV row check, a shrink) never touched the file,
+                    # and its refusal already says what to do: an iteration of
                     # refused rewrites only stops the turn on the second try.
                     # Stopping on the first ended turns before the share/send
-                    # steps the user asked for.
+                    # steps the user asked for. One refused before the file was
+                    # ever saved doesn't count at all (write_loop_paths).
                     _refused_ids = {
                         str(r.get("tool_call_id", ""))
                         for r in _tool_results
-                        if str(r.get("content", "")).startswith(
+                        if r.get("success") is False
+                        or str(r.get("content", "")).startswith(
                             ("BLIND REWRITE BLOCKED", "DUPLICATE CALL BLOCKED"))
                     }
                     _all_refused = bool(_refused_ids) and all(
@@ -3715,7 +3718,7 @@ class AgentOrchestrationMixin:
                     # If ALL tool calls this iteration rewrite whole files
                     # already written (2+ times), break the loop.
                     _write_tools_this_iter = loop_guards.write_loop_paths(
-                        response.tool_calls, _write_path_counts, _loop_at)
+                        response.tool_calls, _write_path_counts, _loop_at, _refused_ids)
                     if _write_tools_this_iter:
                         _write_loop_nudged = True
                         turn_register.note_check("write_loop", "sent_back")
