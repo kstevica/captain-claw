@@ -27,6 +27,12 @@ from captain_claw.logging import get_logger
 
 log = get_logger(__name__)
 
+# What the deferred re-extraction may write (still no more than the agent's own
+# model.max_tokens). It lists every member and then a context line for each one,
+# so a sitemap of 217 article URLs needs ~15k tokens: at 6000 the JSON was cut
+# off mid-list, nothing parsed, and the list setup was dropped.
+DEFERRED_EXTRACT_TOKENS = 32_000
+
 # ---------------------------------------------------------------------------
 # Pre-flight scale advisory — injected into the system/user context when the
 # orchestration layer detects a large-item-count task so the LLM chooses the
@@ -478,9 +484,9 @@ class AgentScaleDetectionMixin:
             context_excerpt=new_context,
             turn_usage=turn_usage,
             # Allow more tokens for deferred re-extraction: the context is
-            # much larger (full article) and may contain 20–100+ list members
-            # with URLs and per-member context.
-            max_tokens_override=min(6000, int(get_config().model.max_tokens)),
+            # much larger (full article or sitemap) and may hold hundreds of
+            # list members with URLs and per-member context.
+            max_tokens_override=min(DEFERRED_EXTRACT_TOKENS, int(get_config().model.max_tokens)),
         )
         new_members = new_plan.get("members", [])
         # Accept 2+ real members — the source-URL guard (below and in
