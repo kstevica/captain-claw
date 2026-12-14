@@ -116,6 +116,10 @@ export type ReadBudget = 'quick' | 'standard' | 'deep' | 'all'
 /** Tokens each budget reads at most; 'all' reads all of it, however much. */
 export const READ_BUDGETS: Record<ReadBudget, number> = { quick: 60_000, standard: 250_000, deep: 1_000_000, all: Infinity }
 
+/** The seconds a read may wait between its parts (the backend's agent_preset.PAUSES; 0: none). */
+export type ReadPause = 0 | 1 | 3 | 5 | 10 | 20
+export const READ_PAUSES: ReadPause[] = [0, 1, 3, 5, 10, 20]
+
 /** A read running in the background (GET /prepare/{id}). */
 export interface ReadJob {
   id: string
@@ -124,6 +128,8 @@ export interface ReadJob {
   agent_name: string
   budget: ReadBudget
   focus: string
+  /** The seconds it waits between parts, as the person chose (null: the reader's own). */
+  pause?: number | null
   /** Its documents, and whether each is read or kept as knowledge only. */
   docs: { name: string; read: boolean }[]
   state: 'running' | 'done' | 'error' | 'cancelled'
@@ -149,14 +155,15 @@ export type ReaderVia = 'agent' | 'tiers' | ''
 export type ReadWait =
   | { why: 'waking'; name: string }
   | { why: 'busy'; model: string; /** Unix seconds. */ until: number }
-  /** Calls spaced out so the provider's caps stay far off. */
+  /** The pause between parts, so the provider's caps stay far off. */
   | { why: 'pacing'; /** Unix seconds. */ until: number }
 
 /** The model that reads — the agent's own, else the person's — how much
- *  material one step gives it, the tokens a minute the read keeps to
- *  (`pace_tpm`, 0: unpaced), and why it isn't the agent's (`note`). */
+ *  material one step gives it, the seconds it waits between parts unless
+ *  the person picks another (`pause`, 0: none), and why it isn't the
+ *  agent's (`note`). */
 export interface Reader {
-  model: string; step_tokens: number; pace_tpm?: number; via?: ReaderVia; note?: string
+  model: string; step_tokens: number; pause?: number; via?: ReaderVia; note?: string
   /** How many documents one build may read: 500, 100 in Studio. */
   max_files?: number
 }
@@ -271,11 +278,13 @@ export async function startRead(opts: {
   budget: ReadBudget
   /** What to read first of material over the budget ("" — the most instructive). */
   focus: string
+  /** Seconds to wait between parts (left out: the reader's own). */
+  pause?: ReadPause
   asUser?: string
 }): Promise<ReadJob> {
   const res = await send('/fd/agent-preset/prepare', {
     method: 'POST',
-    body: JSON.stringify({ agent: opts.agent, instructions: opts.instructions, docs: opts.docs, budget: opts.budget, focus: opts.focus }),
+    body: JSON.stringify({ agent: opts.agent, instructions: opts.instructions, docs: opts.docs, budget: opts.budget, focus: opts.focus, pause: opts.pause }),
   }, opts.asUser)
   return res.json()
 }

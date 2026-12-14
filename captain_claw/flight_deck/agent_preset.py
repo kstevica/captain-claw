@@ -145,8 +145,8 @@ _SLOW_TPS = 30                         # tokens a second a slow server writes an
 _WAITS = (15, 30, 60, 60, 60, 60)      # seconds between tries while the model's server says "not now" (~5 min)
 _WAIT_CAP = 120.0                      # the longest one retry-after is honoured for
 _AGENT_READY_S = 90.0                  # an agent just created, or being woken, starting up
-_PACE_TPM = 40_000                     # a read's tokens a minute, at most (FD_SETUP_TOKENS_PER_MIN; 0: unpaced)
-_PACE_GAP = 3.0                        # seconds between two calls' starts, at least
+PAUSES = (0, 1, 3, 5, 10, 20)          # seconds between a read's parts a person may choose (0: none)
+_PAUSE = 5                             # … and what a read takes unasked (FD_SETUP_PAUSE_S)
 _RETRY_NUDGE = "Reply now with the JSON object only: no thinking aloud, no prose."
 _READ_EFFORT = "off"                   # a thinking model on a step (FD_SETUP_REASONING: a level, or auto)
 _LEARN_MIN_CHARS = 8000                # a prompt this long, at least, teaches the read the model's count
@@ -895,6 +895,7 @@ class ReadJob:
     agent_name: str = ""
     budget: str = psel.DEFAULT_BUDGET
     focus: str = ""
+    pause: int | None = None        # seconds between its parts, as the person chose (None: default_pause)
     docs: list[dict] = field(default_factory=list)  # each document's name and whether it is read
     state: str = "running"          # running | done | error | cancelled
     phase: str = "reading"          # reading | merging
@@ -925,7 +926,8 @@ class ReadJob:
                "steps": self.steps, "current": self.current, "tokens": self.tokens,
                "started": self.started, "finished": self.finished, "error": self.error,
                "model": self.model, "via": self.via, "waiting": self.waiting, "agent": self.agent,
-               "agent_name": self.agent_name, "budget": self.budget, "focus": self.focus, "docs": self.docs}
+               "agent_name": self.agent_name, "budget": self.budget, "focus": self.focus, "pause": self.pause,
+               "docs": self.docs}
         if self.result is not None:
             out["result"] = self.result
         return out
@@ -933,7 +935,7 @@ class ReadJob:
 
 _JOBS: dict[str, ReadJob] = {}
 _JOB_FILE, _PLAN_FILE, _RESULT_FILE = "job.json", "plan.json", "result.json"
-_KEPT_FIELDS = ("id", "owner", "owner_id", "agent", "agent_name", "budget", "focus", "docs", "state", "phase",
+_KEPT_FIELDS = ("id", "owner", "owner_id", "agent", "agent_name", "budget", "focus", "pause", "docs", "state", "phase",
                 "step", "steps", "current", "tokens", "started", "finished", "error", "model", "via", "notes", "spec")
 
 
@@ -1170,41 +1172,60 @@ def agent_reader(slug: str, entry: dict) -> dict | None:
             "byok": on_own_keys(entry)}
 
 
-def pace_tpm(reader: dict) -> int:
-    """The tokens a minute a read with *reader* keeps to — so a provider's
-    per-minute and hourly caps stay far off — or 0: unpaced (a model on
-    this machine has no provider cap to keep off)."""
+def default_pause(reader: dict) -> int:
+    """The seconds a read with *reader* waits between its parts when the
+    person didn't say — enough to keep a provider's per-minute caps off —
+    or 0: a model on this machine has no provider cap to keep off."""
     try:
-        tpm = int(os.getenv("FD_SETUP_TOKENS_PER_MIN") or _PACE_TPM)
+        pause = int(os.getenv("FD_SETUP_PAUSE_S") or _PAUSE)
     except ValueError:
-        tpm = _PACE_TPM
+        pause = _PAUSE
+    if not os.getenv("FD_SETUP_PAUSE_S") and (os.getenv("FD_SETUP_TOKENS_PER_MIN") or "").strip() == "0":
+        pause = 0   # the old switch for an unpaced read
     model, base = str(reader.get("model") or ""), str(reader.get("base_url") or "")
     # Ollama's cloud models go through the local daemon, to its hosted (and capped) servers.
     hosted = model.endswith((":cloud", "-cloud"))
     local = not hosted and (reader.get("provider") == "ollama" or bool(
         re.match(r"https?://(localhost|127\.0\.0\.1|\[::1\])[:/]", base)))
-    return 0 if local else max(0, tpm)
+    return 0 if local else max(0, pause)
+
+
+def pause_of(reader: dict, job: Any) -> float:
+    """The seconds between this read's parts: the person's choice, else the
+    reader's default (an exam has no choice of its own)."""
+    chosen = getattr(job, "pause", None)
+    return float(default_pause(reader) if chosen is None else max(0, chosen))
 
 
 _NEXT_CALL: dict[str, float] = {}   # a person's model: when its next call may start (_pace)
 
 
-async def _pace(reader: dict, job: ReadJob, tokens: int) -> None:
-    """Wait for this call's turn: calls start no faster than the read's
-    tokens a minute allow (``pace_tpm``), and never closer than 3 s — the
-    person's reads together, when two agents are set up at once with one
-    model."""
-    tpm = pace_tpm(reader)
-    if not tpm:
+def _slot(reader: dict, job: Any) -> str:
+    return f"{job.owner}|{reader.get('provider') or ''}|{reader.get('model') or ''}"
+
+
+async def _pace(reader: dict, job: Any) -> None:
+    """Wait for this call's turn: a part starts no sooner than the read's
+    pause after the one before it ended (``_paced``) — the person's reads
+    together, when two agents are set up at once with one model."""
+    pause = pause_of(reader, job)
+    if not pause:
         return
-    slot = f"{job.owner}|{reader.get('provider') or ''}|{reader.get('model') or ''}"
-    while (pause := _NEXT_CALL.get(slot, 0.0) - time.time()) > 0:
+    slot = _slot(reader, job)
+    while (left := _NEXT_CALL.get(slot, 0.0) - time.time()) > 0:
         job.waiting = {"why": "pacing", "until": _NEXT_CALL[slot]}
         try:
-            await asyncio.sleep(pause)
+            await asyncio.sleep(left)
         finally:
             job.waiting = None
-    _NEXT_CALL[slot] = time.time() + max(_PACE_GAP, tokens * 60.0 / tpm)
+    _NEXT_CALL[slot] = time.time() + pause   # … and not with another read's call either
+
+
+def _paced(reader: dict, job: Any) -> None:
+    """A call just ended: the next waits the read's pause from now."""
+    pause = pause_of(reader, job)
+    if pause:
+        _NEXT_CALL[_slot(reader, job)] = time.time() + pause
 
 
 async def choose_reader(owner_id: str, slug: str) -> tuple[dict | None, str]:
@@ -1381,10 +1402,9 @@ async def _call(reader: dict, system: str, prompt: str, owner_id: str, job: Read
     all; an agent that stops answering hands over to the owner's model.
     Either thinks as hard as ``read_effort`` says."""
     waits = iter(_WAITS)
-    tokens_in = int((len(system) + len(prompt)) / (job.cpt or pdocs.CHARS_PER_TOKEN))
     shrunk = False
     while True:
-        await _pace(reader, job, tokens_in + min(max_tokens, 2000))  # the reply, as one usually runs
+        await _pace(reader, job)
         try:
             if reader.get("agent"):
                 reply = await _agent_complete(reader, system, prompt, owner_id, max_tokens)
@@ -1395,6 +1415,7 @@ async def _call(reader: dict, system: str, prompt: str, owner_id: str, job: Read
                                               request_timeout=call_timeout(max_tokens))
             job.tokens += int(reply.tokens or 0)
             job.room = max_tokens
+            _paced(reader, job)
             return reply
         except asyncio.CancelledError:
             raise
@@ -2002,14 +2023,17 @@ async def _refuse_too_many(user: dict, count: int) -> None:
 async def reader(agent: str = "", user: dict = Depends(get_managed_user)) -> dict:
     """The model that would read the material — the agent's own, else the
     owner's — and how much of it one step takes: what the dialog estimates
-    steps and tokens from (and, with ``pace_tpm``, how long it takes).
+    steps and tokens from. ``pause``: the seconds it waits between parts
+    unless the person picks another of ``pauses``.
     ``note``: why it isn't the agent's model. ``max_files``: how many
     documents one build may read."""
     most = await max_files(user)
     who, note = await choose_reader(_owner(user), agent)
     if not who:
-        return {"model": "", "step_tokens": 0, "pace_tpm": 0, "via": "", "note": note, "max_files": most}
-    return {"model": str(who.get("model") or ""), "step_tokens": step_tokens(who), "pace_tpm": pace_tpm(who),
+        return {"model": "", "step_tokens": 0, "pause": 0, "pauses": list(PAUSES), "via": "", "note": note,
+                "max_files": most}
+    return {"model": str(who.get("model") or ""), "step_tokens": step_tokens(who),
+            "pause": default_pause(who), "pauses": list(PAUSES),
             "via": "agent" if who.get("agent") else "tiers", "note": note, "max_files": most}
 
 
@@ -2103,6 +2127,9 @@ class PrepareBody(BaseModel):
     # sections, closest to ``focus`` when one is given (agent_preset_select).
     budget: Literal["quick", "standard", "deep", "all"] = psel.DEFAULT_BUDGET
     focus: str = Field(default="", max_length=300)
+    # Seconds to wait between the read's parts (PAUSES; 0: none). Not given:
+    # what the reader takes unasked (``default_pause``).
+    pause: Literal[0, 1, 3, 5, 10, 20] | None = None
 
 
 @router.post("/prepare")
@@ -2170,6 +2197,7 @@ async def prepare(body: PrepareBody, user: dict = Depends(get_managed_user)) -> 
     entry = _own_process(body.agent, owner_id) if body.agent else {}
     job = ReadJob(id=preset_id, owner=key, owner_id=owner_id, agent=body.agent,
                   agent_name=str(entry.get("name") or body.agent), budget=body.budget, focus=body.focus.strip(),
+                  pause=body.pause,
                   docs=[{"name": d["name"], "read": bool(d["read"])} for d in docs],
                   model=str((who or {}).get("model") or ""),
                   via=("agent" if who.get("agent") else "tiers") if who else "",
