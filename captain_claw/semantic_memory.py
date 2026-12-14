@@ -18,7 +18,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from captain_claw import retrieval
+from captain_claw import retrieval, semantic_vectors
 from captain_claw.logging import get_logger
 
 log = get_logger(__name__)
@@ -118,15 +118,6 @@ def _normalize_embedding(values: Iterable[float]) -> list[float]:
     if norm <= 1e-12:
         return vector
     return [v / norm for v in vector]
-
-
-def _cosine_similarity(a: list[float], b: list[float]) -> float:
-    if not a or not b or len(a) != len(b):
-        return 0.0
-    score = sum(x * y for x, y in zip(a, b, strict=False))
-    if not math.isfinite(score):
-        return 0.0
-    return max(-1.0, min(1.0, score))
 
 
 def _tokenize_fts(text: str) -> list[str]:
@@ -442,6 +433,9 @@ class SemanticMemoryIndex:
         self._last_sync_started: float = 0.0
         self._last_sync_completed: float = 0.0
         self._cache: dict[str, tuple[float, list[SemanticMemoryResult]]] = {}
+        # The vectors as one matrix (semantic_vectors), and its copy on disk.
+        self._vectors: semantic_vectors.Vectors | None = None
+        self._vectors_path = semantic_vectors.copy_path(self.db_path)
         self._conn: sqlite3.Connection | None = None
         self._closed = False
         self.layered_summaries = bool(layered_summaries)
@@ -567,8 +561,9 @@ class SemanticMemoryIndex:
             text=str(text),
             updated_at=now_iso,
         )
+        prepared = self._prepare_document(doc)
         with self._db_lock:
-            self._upsert_document(doc)
+            self._upsert_document(doc, prepared)
             self._conn_or_raise().commit()
             self._clear_cache()
 
@@ -1061,10 +1056,9 @@ class SemanticMemoryIndex:
                     stats["chunks_inserted"] += len(rows_chunks)
             conn.commit()
 
-        # Re-embed outside the write lock section would be nice, but
-        # _upsert_embeddings_for_chunks takes the conn directly — it's
-        # still fine inside the same thread. Any embedding failure is
-        # logged and falls back to keyword-only retrieval for those rows.
+        # Embedded outside the write lock (_upsert_embeddings_for_chunks
+        # takes it only to write). Any embedding failure is logged and
+        # falls back to keyword-only retrieval for those rows.
         if can_embed and to_embed:
             before = len(to_embed)
             try:
@@ -1242,6 +1236,7 @@ class SemanticMemoryIndex:
             except Exception as exc:
                 log.warning("Semantic memory sync failed", error=str(exc))
                 self._last_sync_completed = time.time()
+            self._warm_vectors()
 
     def _ensure_db(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1321,6 +1316,7 @@ class SemanticMemoryIndex:
                 ON memory_embeddings(provider_key, dims)
                 """
             )
+            semantic_vectors.ensure_index(conn)
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS memory_sync_state (
@@ -1433,10 +1429,13 @@ class SemanticMemoryIndex:
                           if self.index_workspace else [])
         session_docs = self._collect_session_documents() if self.index_sessions else []
         history_docs = self._collect_history_documents() if self.index_sessions else []
+        # Each document is written and committed on its own (``_sync_documents``):
+        # a search waits for one document, not for the whole sync — hours, the
+        # first time an owner hands an agent hundreds of long documents.
+        self._sync_documents("workspace", workspace_docs)
+        self._sync_documents("session", session_docs)
+        self._sync_documents("session_history", history_docs)
         with self._db_lock:
-            self._sync_documents("workspace", workspace_docs)
-            self._sync_documents("session", session_docs)
-            self._sync_documents("session_history", history_docs)
             self._clear_cache()
         # After documents are indexed, make sure every chunk's embedding belongs
         # to the *active* provider. Switching providers (e.g. local_hash →
@@ -1886,11 +1885,17 @@ class SemanticMemoryIndex:
         }
 
     def _sync_documents(self, source: str, docs: list[_Document]) -> None:
-        conn = self._conn_or_raise()
-        existing_rows = conn.execute(
-            "SELECT doc_id, reference, signature FROM memory_documents WHERE source = ?",
-            (source,),
-        ).fetchall()
+        """Index *docs* as *source*'s documents now: each new or changed one
+        written and committed under ``_db_lock`` on its own, so searches go
+        on between documents and what was indexed stays indexed if the agent
+        stops half-way (its signature is kept with it, so the next sync goes
+        on from there); then those no longer there removed."""
+        with self._db_lock:
+            conn = self._conn_or_raise()
+            existing_rows = conn.execute(
+                "SELECT doc_id, reference, signature FROM memory_documents WHERE source = ?",
+                (source,),
+            ).fetchall()
         existing = {str(row[1]): (str(row[0]), str(row[2])) for row in existing_rows}
         seen_refs: set[str] = set()
 
@@ -1899,21 +1904,47 @@ class SemanticMemoryIndex:
             prev = existing.get(doc.reference)
             if prev and prev[1] == doc.signature:
                 continue
-            self._upsert_document(doc)
+            if self._closed:
+                return
+            prepared = self._prepare_document(doc)
+            with self._db_lock:
+                conn = self._conn_or_raise()
+                try:
+                    self._upsert_document(doc, prepared)
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
 
         stale_doc_ids = [
             doc_id
             for ref, (doc_id, _signature) in existing.items()
             if ref not in seen_refs
         ]
-        for doc_id in stale_doc_ids:
-            self._delete_document(doc_id)
+        if stale_doc_ids:
+            with self._db_lock:
+                conn = self._conn_or_raise()
+                for doc_id in stale_doc_ids:
+                    self._delete_document(doc_id)
+                conn.commit()
 
-        conn.commit()
-
-    def _upsert_document(self, doc: _Document) -> None:
-        conn = self._conn_or_raise()
+    def _prepare_document(self, doc: _Document) -> tuple[str, list[_Chunk], list[tuple]]:
+        """The slow part of indexing *doc* — its chunks, their summaries and
+        vectors (the embedding model; the summarizer's model) — which needs
+        no database, so it runs before ``_db_lock`` is taken: a search waits
+        for a document's few writes, not for its embedding."""
         doc_id = _hash_text(f"{doc.source}:{doc.reference}")
+        chunks = self._chunk_document(doc_id=doc_id, text=doc.text, updated_at=doc.updated_at)
+        if chunks and self.layered_summaries and self._summarizer is not None:
+            self._generate_summaries_for_chunks(chunks)
+        return doc_id, chunks, self._embedding_rows(chunks)
+
+    def _upsert_document(self, doc: _Document, prepared: tuple[str, list[_Chunk], list[tuple]] | None = None) -> None:
+        """Write *doc* (``prepared`` by ``_prepare_document``, or prepared
+        here): its row, its chunks in place of the old ones, their vectors.
+        Under ``_db_lock``; the caller commits."""
+        doc_id, chunks, vectors = prepared or self._prepare_document(doc)
+        conn = self._conn_or_raise()
         conn.execute(
             """
             INSERT INTO memory_documents (doc_id, source, reference, path, signature, updated_at)
@@ -1926,12 +1957,8 @@ class SemanticMemoryIndex:
             (doc_id, doc.source, doc.reference, doc.path, doc.signature, doc.updated_at),
         )
         self._delete_chunks_for_doc(doc_id)
-        chunks = self._chunk_document(doc_id=doc_id, text=doc.text, updated_at=doc.updated_at)
         if not chunks:
             return
-        # Generate L1/L2 summaries if a summarizer is available.
-        if self.layered_summaries and self._summarizer is not None:
-            self._generate_summaries_for_chunks(chunks)
         conn.executemany(
             """
             INSERT INTO memory_chunks (
@@ -1975,7 +2002,7 @@ class SemanticMemoryIndex:
                 for chunk in chunks
             ],
         )
-        self._upsert_embeddings_for_chunks(chunks)
+        self._write_embeddings(vectors)
 
     def _generate_summaries_for_chunks(self, chunks: list[_Chunk]) -> None:
         """Call the summarizer to populate text_l1/text_l2 on each chunk."""
@@ -2059,12 +2086,15 @@ class SemanticMemoryIndex:
             start = max(start + 1, end - overlap_lines) if overlap_lines else end
         return chunks
 
-    def _upsert_embeddings_for_chunks(self, chunks: list[_Chunk]) -> None:
+    def _embedding_rows(self, chunks: list[_Chunk]) -> list[tuple]:
+        """*chunks*' vectors as ``memory_embeddings`` rows — the embedding
+        model called here, outside ``_db_lock``. A batch that fails ends it:
+        the chunks after it keep the keyword index only."""
         if not chunks or not self.embedding_chain.enabled:
-            return
-        conn = self._conn_or_raise()
+            return []
         batch_size = 24
         now_iso = _utcnow_iso()
+        rows: list[tuple] = []
         for offset in range(0, len(chunks), batch_size):
             batch = chunks[offset : offset + batch_size]
             texts = [chunk.text for chunk in batch]
@@ -2072,13 +2102,12 @@ class SemanticMemoryIndex:
                 provider_key, vectors = self.embedding_chain.embed_batch(texts)
             except Exception as exc:
                 log.warning("Embedding batch failed; keeping keyword index only", error=str(exc))
-                return
+                break
             if len(vectors) != len(batch):
                 log.warning("Embedding provider returned mismatched batch size")
-                return
-            payload = []
+                break
             for chunk, vector in zip(batch, vectors, strict=False):
-                payload.append(
+                rows.append(
                     (
                         chunk.chunk_id,
                         provider_key,
@@ -2087,18 +2116,28 @@ class SemanticMemoryIndex:
                         now_iso,
                     )
                 )
-            conn.executemany(
-                """
-                INSERT INTO memory_embeddings (chunk_id, provider_key, dims, embedding, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(chunk_id) DO UPDATE SET
-                    provider_key=excluded.provider_key,
-                    dims=excluded.dims,
-                    embedding=excluded.embedding,
-                    updated_at=excluded.updated_at
-                """,
-                payload,
-            )
+        return rows
+
+    def _write_embeddings(self, rows: list[tuple]) -> None:
+        if not rows:
+            return
+        self._conn_or_raise().executemany(
+            """
+            INSERT INTO memory_embeddings (chunk_id, provider_key, dims, embedding, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(chunk_id) DO UPDATE SET
+                provider_key=excluded.provider_key,
+                dims=excluded.dims,
+                embedding=excluded.embedding,
+                updated_at=excluded.updated_at
+            """,
+            rows,
+        )
+
+    def _upsert_embeddings_for_chunks(self, chunks: list[_Chunk]) -> None:
+        rows = self._embedding_rows(chunks)
+        with self._db_lock:
+            self._write_embeddings(rows)
 
     def _keyword_search(
         self,
@@ -2278,28 +2317,13 @@ class SemanticMemoryIndex:
             params = (*params, exclude_session_reference)
         if scope is not None:
             extra_where, params = f"AND {scope[0]}", (provider_key, dims, *scope[1])
-        rows = conn.execute(
-            f"""
-            SELECT
-                e.chunk_id,
-                c.source,
-                c.reference,
-                c.path,
-                c.start_line,
-                c.end_line,
-                c.text,
-                c.updated_at,
-                e.embedding,
-                c.text_l1,
-                c.text_l2
-            FROM memory_embeddings e
-            JOIN memory_chunks c ON c.chunk_id = e.chunk_id
-            WHERE e.provider_key = ? AND e.dims = ?
-            {extra_where}
-            """,
-            params,
-        ).fetchall()
-        if not rows:
+        vectors = self._vectors_for(conn, (provider_key, dims))
+        # The chunks this search may return (the same filter, read off an
+        # index), each found in the matrix by its id.
+        pos = vectors.pos
+        allowed = [pos[str(r[0])] for r in conn.execute(
+            f"SELECT c.chunk_id FROM memory_chunks c WHERE 1 = 1 {extra_where}", params[2:]) if str(r[0]) in pos]
+        if not allowed:
             # Index may still be stale for the active provider — re-embed existing
             # chunks under the active provider on the next sync pass. (Not when
             # the live session was filtered out: on a fresh agent that leaves
@@ -2308,35 +2332,89 @@ class SemanticMemoryIndex:
                 self._reembed_checked = False
                 self.schedule_sync("vector_provider_mismatch")
             return []
-        scored: list[dict[str, Any]] = []
-        for row in rows:
-            try:
-                embedding = json.loads(str(row[8]))
-            except Exception:
-                continue
-            if not isinstance(embedding, list):
-                continue
-            vector = [float(v) for v in embedding]
-            score = _cosine_similarity(query_vec, vector)
-            if not math.isfinite(score):
-                continue
-            scored.append(
-                {
-                    "chunk_id": str(row[0]),
-                    "source": str(row[1]),
-                    "reference": str(row[2]),
-                    "path": str(row[3]),
-                    "start_line": int(row[4]),
-                    "end_line": int(row[5]),
-                    "snippet": str(row[6]),
-                    "updated_at": str(row[7]),
-                    "vector_score": max(0.0, score),
-                    "text_l1": str(row[9]) if len(row) > 9 else "",
-                    "text_l2": str(row[10]) if len(row) > 10 else "",
-                }
-            )
-        scored.sort(key=lambda item: item["vector_score"], reverse=True)
-        return scored[:limit]
+        import numpy as np
+        rows = np.fromiter(allowed, dtype=np.int64, count=len(allowed))
+        scores = semantic_vectors.scores(vectors, query_vec, rows)
+        k = min(int(limit), len(rows))
+        if k <= 0:
+            return []
+        top = np.argpartition(-scores, k - 1)[:k] if k < len(rows) else np.arange(len(rows))
+        top = top[np.argsort(-scores[top], kind="stable")]
+        best = {vectors.ids[int(rows[i])]: float(scores[i]) for i in top}
+        found = {str(r[0]): r for r in conn.execute(
+            f"""
+            SELECT chunk_id, source, reference, path, start_line, end_line, text, updated_at, text_l1, text_l2
+            FROM memory_chunks WHERE chunk_id IN ({",".join("?" * len(best))})
+            """,
+            tuple(best),
+        )}
+        return [
+            {
+                "chunk_id": cid,
+                "source": str(row[1]),
+                "reference": str(row[2]),
+                "path": str(row[3]),
+                "start_line": int(row[4]),
+                "end_line": int(row[5]),
+                "snippet": str(row[6]),
+                "updated_at": str(row[7]),
+                "vector_score": max(0.0, score),
+                "text_l1": str(row[8] or ""),
+                "text_l2": str(row[9] or ""),
+            }
+            for cid, score in best.items()
+            if (row := found.get(cid)) is not None
+        ]
+
+    def _vectors_for(self, conn: sqlite3.Connection, key: tuple[str, int]) -> semantic_vectors.Vectors:
+        """The vectors of *key*, current: the matrix as it is when nothing
+        was written since it was checked, else checked row by row against
+        the database (semantic_vectors.refresh) — first from the copy on
+        disk, when the matrix isn't built yet. Under ``_db_lock``."""
+        state = semantic_vectors.db_state(conn)
+        held = self._vectors
+        if held is not None and held.key == key and held.state == state:
+            return held
+        if held is None or held.key != key:
+            held = semantic_vectors.load(self._vectors_path, key)
+        fresh = semantic_vectors.refresh(conn, key, held)
+        fresh.state = state
+        self._vectors = fresh
+        return fresh
+
+    def _warm_vectors(self) -> None:
+        """After a sync, bring the matrix up to date off the search path —
+        on a connection of its own, so searches aren't held up by the parse —
+        and keep a copy on disk once enough was parsed. Never raises."""
+        if self._closed or not self.embedding_chain.enabled:
+            return
+        provider = self.embedding_chain.active_provider_key
+        try:
+            conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        except Exception:
+            return
+        try:
+            row = conn.execute(
+                "SELECT dims FROM memory_embeddings WHERE provider_key = ? GROUP BY dims ORDER BY COUNT(*) DESC LIMIT 1",
+                (provider,),
+            ).fetchone()
+            if not row:
+                return
+            key = (provider, int(row[0]))
+            held = self._vectors
+            if held is None or held.key != key:
+                held = semantic_vectors.load(self._vectors_path, key)
+            fresh = semantic_vectors.refresh(conn, key, held)
+            if fresh is not self._vectors:
+                fresh.state = None   # read on another connection: checked again before use
+                with self._db_lock:
+                    self._vectors = fresh
+            if semantic_vectors.worth_saving(fresh):
+                semantic_vectors.save(self._vectors_path, fresh)
+        except Exception as exc:
+            log.debug("Semantic memory: warming the vectors failed", error=str(exc))
+        finally:
+            conn.close()
 
     def _merge_hybrid(
         self,
@@ -2426,6 +2504,11 @@ class SemanticMemoryIndex:
             conn.execute("DELETE FROM memory_history")
             conn.commit()
             self._clear_cache()
+            self._vectors = None
+        try:
+            self._vectors_path.unlink(missing_ok=True)
+        except Exception:
+            pass
         return int(count)
 
 
