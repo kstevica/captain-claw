@@ -365,6 +365,74 @@ class AgentToolLoopMixin:
             return False
         return shutil.which(word) is not None
 
+    # Words a sentence opens with and a command never does.
+    _PROSE_OPENERS = frozenset({
+        "a", "an", "the", "this", "that", "these", "those", "my", "our",
+        "your", "its", "their", "his", "her", "some", "any", "each", "every",
+        "all", "both", "another", "it", "them", "we", "i", "you", "they",
+        "he", "she",
+    })
+    # Words that join the parts of a sentence; a shell joins with && or ;.
+    _PROSE_JOINERS = frozenset({"and", "then", "to"})
+
+    @classmethod
+    def _reads_as_prose(cls, text: str, *, in_backticks: bool) -> bool:
+        """Whether *text* taken from a reply's wording is a sentence.
+
+        "I'll run the converter and verify the output." names what the model
+        means to do next; it is no command.  Text in backticks is marked as
+        code by the model, so only its first word is checked there.
+        """
+        import re
+
+        words = text.split()
+        if not words:
+            return True
+        if words[0].strip("\"'`(").lower() in cls._PROSE_OPENERS:
+            return True
+        if in_backticks:
+            return False
+        # Ends like a sentence: a word, then a full stop ("cd .." does not).
+        if re.search(r"[A-Za-z0-9)\]\"']\.$", text):
+            return True
+        return any(
+            w.strip(",.;:!?").lower() in cls._PROSE_JOINERS for w in words[1:]
+        )
+
+    @staticmethod
+    def _phrase_commands(content: str) -> list[tuple[str, str]]:
+        """Commands a reply names in words, with how each was written.
+
+        Only explicit forms count:
+        - "I'll run `cmd`" / "I'll run: `cmd`" / "I'll run \\"cmd\\""
+        - "I'll run: cmd" (a colon, then the command)
+        - "execute `cmd`" / "exec: \\"cmd\\""
+
+        Each item is (command, form): form is ``backticks``, ``quotes`` or
+        ``bare``.  "I'll run the converter" (no colon, no quotes) is the
+        model saying what it will do, never a command.
+        """
+        import re
+
+        found: list[tuple[str, str]] = []
+        for m in re.finditer(
+            r"\bI'(?:ll| will) run\b(?P<colon>[ \t]*:)?[ \t]*(?P<rest>[^\n]*)",
+            content, re.IGNORECASE,
+        ):
+            rest = m.group("rest").strip()
+            quoted = re.match(r"([`\"])([^`\"\n]+?)\1", rest)
+            if quoted:
+                form = "backticks" if quoted.group(1) == "`" else "quotes"
+                found.append((quoted.group(2).strip(), form))
+            elif m.group("colon") and rest:
+                found.append((rest, "bare"))
+        for m in re.finditer(
+            r"\bexec(?:ute)?[: \t]+([`\"])([^`\"\n]+?)\1", content, re.IGNORECASE,
+        ):
+            form = "backticks" if m.group(1) == "`" else "quotes"
+            found.append((m.group(2).strip(), form))
+        return found
+
     def _extract_command_from_response(
         self, content: str, *, allow_fenced: bool = True,
     ) -> str | None:
@@ -373,8 +441,9 @@ class AgentToolLoopMixin:
         Looks for:
         - ```bash\\ncommand\\n``` or ```shell\\ncommand\\n```
         - an unlabelled ``` block that opens with a command word
-        - "I'll run: command"
-        - "Running: command"
+        - "I'll run: `command`" / "execute `command`" (see
+          ``_phrase_commands``); a command named in words without backticks
+          must open with a command word and must not read as a sentence
 
         ``allow_fenced=False`` skips the code-block forms: the caller passes
         it once the model has made real tool calls this turn, when a code
@@ -386,51 +455,59 @@ class AgentToolLoopMixin:
         if not content:
             return None
 
-        # Only match explicit shell/code blocks or explicit commands
-        # (pattern, is a code block, has no language label)
-        patterns = [
-            (r'```(?:bash|shell|sh)\s*\n(.*?)\n```', True, False),  # ```bash\ncommand\n```
-            (r'```\s*\n(.*?)\n```(?:\s|$)', True, True),  # ```\ncommand\n``` followed by whitespace or end
-            (r"I'(?:ll| will) run[:\s]+[`\"]?(.+?)[`\"]?(?:\n|$)", False, False),  # I'll run: `command`
-            (r"(?:exec|execute)[:\s]+[`\"](.+?)[`\"]", False, False),  # exec: `command`
-        ]
+        # Only match explicit shell/code blocks or explicit commands.
+        # Each candidate: (command, is a code block, how it was written)
+        candidates: list[tuple[str, bool, str]] = []
+        if allow_fenced:
+            for pattern, form in (
+                (r'```(?:bash|shell|sh)\s*\n(.*?)\n```', "labelled"),  # ```bash\ncommand\n```
+                (r'```\s*\n(.*?)\n```(?:\s|$)', "unlabelled"),  # ```\ncommand\n``` followed by whitespace or end
+            ):
+                match = re.search(pattern, content, re.DOTALL | re.IGNORECASE)
+                if match:
+                    candidates.append((match.group(1).strip(), True, form))
+        candidates.extend(
+            (cmd, False, form) for cmd, form in self._phrase_commands(content)
+        )
 
-        for pattern, fenced, unlabelled in patterns:
-            if fenced and not allow_fenced:
+        for cmd, fenced, form in candidates:
+            # An unlabelled block that does not open with a command is
+            # content being shown (file text, a table, output), never run.
+            if form == "unlabelled" and not self._starts_with_command_word(cmd):
                 continue
-            match = re.search(pattern, content, re.DOTALL | re.IGNORECASE)
-            if match:
-                cmd = match.group(1).strip()
-                # An unlabelled block that does not open with a command is
-                # content being shown (file text, a table, output), never run.
-                if unlabelled and not self._starts_with_command_word(cmd):
+            # A command named in the reply's wording: a sentence is the
+            # model saying what it will do next, never a command.
+            if not fenced:
+                if self._reads_as_prose(cmd, in_backticks=form == "backticks"):
                     continue
-                # Must look like a shell command (has spaces or special chars)
-                if cmd and len(cmd) > 2 and (' ' in cmd or '|' in cmd or '&' in cmd or '/' in cmd):
-                    # Reject tree-drawing characters and multi-line prose.
-                    if re.search(r'[└├│─┌┐┘┤┬┴┼╔╗╚╝║═]', cmd):
+                if form != "backticks" and not self._starts_with_command_word(cmd):
+                    continue
+            # Must look like a shell command (has spaces or special chars)
+            if cmd and len(cmd) > 2 and (' ' in cmd or '|' in cmd or '&' in cmd or '/' in cmd):
+                # Reject tree-drawing characters and multi-line prose.
+                if re.search(r'[└├│─┌┐┘┤┬┴┼╔╗╚╝║═]', cmd):
+                    continue
+                # Reject bare file paths (e.g. saved/foo/bar.md, /tmp/file.txt)
+                # These are not shell commands — just path references.
+                if re.match(r'^[\w./_~-]+\.\w{1,10}$', cmd):
+                    continue
+                # Reject paths that look like directory listings or references
+                # (no spaces, no shell operators, just slashes and names)
+                if re.match(r'^[\w./_~-]+$', cmd) and '/' in cmd and ' ' not in cmd:
+                    continue
+                # Reject prose, bullet lists, and formatted text that ended
+                # up inside a generic code block.  Real shell commands don't
+                # contain bullet markers, arrows, checkmarks, or emoji.
+                if re.search(r'[\-•→←✓✗❓❌✅🔗]', cmd):
+                    continue
+                # Multi-line content with list-like structure is prose,
+                # not a command (e.g. "Step 1:\n- do X\n- do Y").
+                cmd_lines = [ln for ln in cmd.splitlines() if ln.strip()]
+                if len(cmd_lines) > 1:
+                    bullet_lines = sum(1 for ln in cmd_lines if re.match(r'\s*[-*•→>]\s', ln))
+                    if bullet_lines >= 2:
                         continue
-                    # Reject bare file paths (e.g. saved/foo/bar.md, /tmp/file.txt)
-                    # These are not shell commands — just path references.
-                    if re.match(r'^[\w./_~-]+\.\w{1,10}$', cmd):
-                        continue
-                    # Reject paths that look like directory listings or references
-                    # (no spaces, no shell operators, just slashes and names)
-                    if re.match(r'^[\w./_~-]+$', cmd) and '/' in cmd and ' ' not in cmd:
-                        continue
-                    # Reject prose, bullet lists, and formatted text that ended
-                    # up inside a generic code block.  Real shell commands don't
-                    # contain bullet markers, arrows, checkmarks, or emoji.
-                    if re.search(r'[\-•→←✓✗❓❌✅🔗]', cmd):
-                        continue
-                    # Multi-line content with list-like structure is prose,
-                    # not a command (e.g. "Step 1:\n- do X\n- do Y").
-                    cmd_lines = [ln for ln in cmd.splitlines() if ln.strip()]
-                    if len(cmd_lines) > 1:
-                        bullet_lines = sum(1 for ln in cmd_lines if re.match(r'\s*[-*•→>]\s', ln))
-                        if bullet_lines >= 2:
-                            continue
-                    return cmd
+                return cmd
 
         return None
 
