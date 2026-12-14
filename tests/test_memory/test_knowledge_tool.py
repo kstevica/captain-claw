@@ -122,6 +122,33 @@ async def test_an_exact_code_comes_first_and_a_quoted_phrase_is_required(tmp_pat
         index.close()
 
 
+async def test_an_apostrophe_is_not_a_quote(tmp_path, workspace, monkeypatch):
+    """Two apostrophes far apart read as one quoted phrase asked every passage
+    for the forty characters between them, and nothing was found."""
+    from captain_claw.tools import knowledge as kn
+
+    monkeypatch.setattr(kn, "POINTER_MIN", 0.0)
+    assert kn._quoted("We've valued it, and she's sure the banks' beta holds.") == []
+    assert kn._quoted("it’s what we’ve got, isn’t it") == []
+    assert kn._quoted("the '90s rules and the '80s ones") == []
+    assert kn._quoted("what does 'beta of regulated peers' mean") == ["beta of regulated peers"]
+    assert kn._quoted("she said 'don't stop now' twice") == ["don't stop now"]
+    assert kn._quoted('the "Opposite Test" and “regulated peers”') == ["Opposite Test", "regulated peers"]
+    index = _index(tmp_path, workspace)
+    try:
+        tool = _tool(workspace, index)
+        out = (await tool.execute(action="search", query="we've got banks, what's the cost of equity they'd use")).content
+        assert not out.startswith("No passage has the exact words") and "Cost of equity for banks" in out
+        # A message that quotes someone still gets its note: the quote is theirs, not words to find exactly.
+        said = ("A colleague says 'the insurers have a lower hurdle' and she's asking what beta "
+                "we use for the cost of equity for banks. What do I tell her?")
+        assert (await tool.find(tool._folder(), tool._documents(tool._folder()), said)) == []   # a search requires it
+        got = await tool.pointers(said)
+        assert got and got[0]["section"] == "6.4 Cost of equity for banks"
+    finally:
+        index.close()
+
+
 async def test_without_the_index_the_files_are_read(workspace):
     out = (await _tool(workspace).execute(action="search", query="RMA-2291 approval")).content
     assert "6.4 Cost of equity for banks" in out.split("\n[2] ")[0]
@@ -383,3 +410,47 @@ async def test_the_turn_gets_the_note_only_with_the_knowledge_tool():
     bare = types.SimpleNamespace(tools=ToolRegistry())
     await AgentContextMixin._refresh_knowledge_context_cache(bare, "Does cutting R&D lift ROIC this year?")
     assert AgentContextMixin._build_knowledge_context_note(bare) == ""             # no knowledge tool, no note
+
+
+async def test_a_kept_documents_embedded_pictures_are_read_as_their_alt_text(tmp_path):
+    picture = "data:image/svg+xml;base64," + "PHN2Zy8+" * 2000
+    k = tmp_path / "ws" / "knowledge"
+    k.mkdir(parents=True)
+    (k / "INDEX.md").write_text("# Knowledge\n\n- [Payback period](payback-period.md) — how long\n")
+    (k / "payback-period.md").write_text("# Payback period\n\nHow long.\n\n---\n\n## The metric [](<#the-metric>)\n\n"
+                                  f"The cost is ![\\\\$840]({picture}) and the margin ![m = 70]({picture}).\n\n"
+                                  "## Later [](<#later>)\n\nThe months to pay it back follow from those two.\n")
+    tool = _tool(tmp_path / "ws")
+    read = (await tool.execute(action="section", doc="Payback period", section="The metric [](<#the-metric>)")).content
+    assert "The cost is \\$840 and the margin m = 70." in read and "base64" not in read and "page" not in read
+    assert read.startswith("Payback period › The metric — knowledge/payback-period.md, from line 7")   # its title, without the anchor
+    found = (await tool.execute(action="search", query="months to pay it back follow")).content
+    file, lines = found.split("\n[1] ", 1)[1].split("\n")[1].strip().split(", lines ")
+    a, b = (int(x) for x in lines.split("–"))
+    assert "Payback period › Later" in found                                                     # lines still the file's
+    assert any("months to pay it back" in x for x in (tmp_path / "ws" / file).read_text().splitlines()[a - 1:b])
+    assert "base64" not in (await tool.execute(action="search", query="cost margin")).content
+
+
+async def test_the_rules_and_the_glossary_never_take_the_documents_places(tmp_path, library):
+    """A setup that keeps every fact writes a list far longer than any
+    document: searched with them, its lines filled the results."""
+    k = library / "knowledge"
+    facts = [f"- Divest early, from strength: fact {n} about when to divest a business unit." for n in range(1, 400)]
+    (k / "owner-rules.md").write_text("# Your owner's rules\n\n## Facts\n" + "\n".join(facts) + "\n")
+    index = _index(tmp_path, library)
+    try:
+        tool = _tool(library, index)
+        from captain_claw.tools import knowledge as kn
+
+        docs = tool._documents(k)
+        got = await tool.find(k, docs, "when to divest early from strength", None, 3)
+        assert sum(1 for p in got if p["file"] == "owner-rules.md") == 1           # one passage of the list, not all
+        assert sum(1 for p in got if p["doc"]) >= 2                                # the documents kept theirs
+        assert all(p["file"] not in kn._EXTRAS for p in await tool.pointers("when to divest early from strength"))
+        only = (await tool.execute(action="search", query="divest early", doc="owner-rules")).content
+        assert "[1] owner-rules › Facts" in only                                   # asked for by name: searched as before
+    finally:
+        index.close()
+    scanned = await _tool(library).find(k, _tool(library)._documents(k), "divest early from strength", None, 3)
+    assert sum(1 for p in scanned if p["file"] == "owner-rules.md") <= 1 and any(p["doc"] for p in scanned)

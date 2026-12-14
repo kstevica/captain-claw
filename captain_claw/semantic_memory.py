@@ -28,6 +28,11 @@ log = get_logger(__name__)
 _BM25_SCALE = 4.0
 # Content words of a query searched at most (the longest; bm25 weighs them).
 _FTS_MAX_TERMS = 64
+# A keyword search ranks its matches in FTS alone, then reads this many times
+# the limit of the best from the chunks table (see _fts_rows).
+_FTS_WIDEN = 5
+_FTS_COLUMNS = ("c.chunk_id, c.source, c.reference, c.path, c.start_line, c.end_line, c.text, c.updated_at, "
+                "{rank} AS rank, c.text_l1, c.text_l2")
 
 _DEFAULT_TEXT_EXTENSIONS = {
     ".txt",
@@ -149,6 +154,50 @@ _STOPWORDS = {
     "were",
     "with",
 }
+
+
+def _fts_rows(conn: sqlite3.Connection, fts_query: str, where_clause: str, where_params: tuple[Any, ...],
+              limit: int) -> list[tuple[Any, ...]]:
+    """The best *limit* chunks matching *fts_query* that pass *where_clause*
+    (on ``c``), best first, as ``_FTS_COLUMNS``.
+
+    FTS5 ranks its matches on its own first, and only the best ``limit *
+    _FTS_WIDEN`` are read from memory_chunks and filtered. A common word in a
+    big index matches most of its chunks — 40-49k of 49k in a knowledge base of
+    400 documents — and joining each of them before the sort took ~80 ms of
+    a ~100 ms search. The answer is the same: when at least *limit* of the
+    best pass the filter, no chunk further down can beat them. When fewer
+    do and FTS had more matches, the whole query answers, as before."""
+    wide = limit * _FTS_WIDEN
+    best = conn.execute(
+        "SELECT chunk_id, bm25(memory_chunks_fts) AS rank FROM memory_chunks_fts "
+        "WHERE memory_chunks_fts MATCH ? ORDER BY rank ASC LIMIT ?",
+        (fts_query, wide),
+    ).fetchall()
+    rank_of = {str(chunk_id): rank for chunk_id, rank in best}
+    if rank_of:
+        found = conn.execute(
+            f"SELECT {_FTS_COLUMNS.format(rank='0.0')} FROM memory_chunks c "
+            f"WHERE c.chunk_id IN (SELECT value FROM json_each(?)) {where_clause}",
+            (json.dumps(list(rank_of)), *where_params),
+        ).fetchall()
+        rows = sorted(((*r[:8], rank_of[str(r[0])], *r[9:]) for r in found), key=lambda r: r[8])
+    else:
+        rows = []
+    if len(rows) >= limit or len(best) < wide:
+        return rows[:limit]
+    return conn.execute(
+        f"""
+        SELECT {_FTS_COLUMNS.format(rank='bm25(memory_chunks_fts)')}
+        FROM memory_chunks_fts
+        JOIN memory_chunks c ON c.chunk_id = memory_chunks_fts.chunk_id
+        WHERE memory_chunks_fts MATCH ?
+        {where_clause}
+        ORDER BY rank ASC
+        LIMIT ?
+        """,
+        (fts_query, *where_params, limit),
+    ).fetchall()
 
 
 def _build_fts_query(query: str) -> str | None:
@@ -689,12 +738,13 @@ class SemanticMemoryIndex:
         prefix: str,
         paths: list[str] | None = None,
         exclude_suffix: str = "",
+        exclude_paths: list[str] | None = None,
         max_results: int = 8,
     ) -> list[SemanticMemoryResult]:
         """Hybrid search over the workspace files under *prefix* alone (just
-        *paths*, when given; never those ending in *exclude_suffix*) — the
-        agent's knowledge, for the knowledge tool: no conversations mixed
-        in, no ageing, best first. Thread-safe."""
+        *paths*, when given; never those ending in *exclude_suffix* or among
+        *exclude_paths*) — the agent's knowledge, for the knowledge tool: no
+        conversations mixed in, no ageing, best first. Thread-safe."""
         cleaned = str(query or "").strip()
         if not cleaned or self._closed:
             return []
@@ -707,6 +757,9 @@ class SemanticMemoryIndex:
         if exclude_suffix:
             where += " AND c.path NOT LIKE ?"
             params = (*params, f"%{exclude_suffix}")
+        if exclude_paths:
+            where += f" AND c.path NOT IN ({','.join('?' for _ in exclude_paths)})"
+            params = (*params, *exclude_paths)
         kwargs: dict[str, Any] = {"active_session_reference": None, "include_all_sessions": False,
                                   "scope": (where, params)}
         with self._db_lock:
@@ -2189,29 +2242,7 @@ class SemanticMemoryIndex:
         if scope is not None:
             where_clause, params = f"AND {scope[0]}", (fts_query, *scope[1], limit)
         try:
-            rows = conn.execute(
-                f"""
-                SELECT
-                    c.chunk_id,
-                    c.source,
-                    c.reference,
-                    c.path,
-                    c.start_line,
-                    c.end_line,
-                    c.text,
-                    c.updated_at,
-                    bm25(memory_chunks_fts) AS rank,
-                    c.text_l1,
-                    c.text_l2
-                FROM memory_chunks_fts
-                JOIN memory_chunks c ON c.chunk_id = memory_chunks_fts.chunk_id
-                WHERE memory_chunks_fts MATCH ?
-                {where_clause}
-                ORDER BY rank ASC
-                LIMIT ?
-                """,
-                params,
-            ).fetchall()
+            rows = _fts_rows(conn, fts_query, where_clause, params[1:-1], limit)
         except Exception as exc:
             log.debug("FTS search failed; fallbacking to LIKE search", error=str(exc))
             like = f"%{query.strip()}%"

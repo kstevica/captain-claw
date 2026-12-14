@@ -11,6 +11,7 @@ import {
   agentExamApi, examLoopApi, type Cause, type Exam, type ExamLoop, type ExamOverview, type ExamQuestion, type ExamSize,
   type LoopOverview, type Lookup, type Score, type Verdict,
 } from '../../services/agentExam'
+import { DEFAULT_PAUSE, READ_PAUSES, nearestPause, type ReadPause } from '../../services/agentPreset'
 import { selectStudio, useAuthStore } from '../../stores/authStore'
 import { kTokens, message, plural, scoreBar, scoreTone, when, withinLimits } from './examFormat'
 import { Centered, Meta, ScoreRing } from './examParts'
@@ -138,6 +139,8 @@ export function AgentExamPanel({ agent, onClose, onReadDocs }: {
   const [focus, setFocus] = useState('')
   // The documents picked to be examined on (their files) — null: all of them.
   const [picked, setPicked] = useState<string[] | null>(null)
+  // How long an exam waits between its writing and grading calls (null: what its model takes unasked).
+  const [pausePick, setPausePick] = useState<ReadPause | null>(null)
   const [settings, setSettings] = useState<LoopSettings>({ rounds: 5, count: 10, teach: true, retest: 'taught', target: 0 })
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -238,9 +241,10 @@ export function AgentExamPanel({ agent, onClose, onReadDocs }: {
       setBusy(false)
     }
   }
-  const start = () => act(() => agentExamApi.start(agent.slug, { size, focus: focus.trim(), docs: picked ?? [] }))
+  const start = () => act(() => agentExamApi.start(agent.slug,
+    { size, focus: focus.trim(), docs: picked ?? [], pause: pausePick ?? undefined }))
   const startLoop = () => actLoop(() => examLoopApi.start(agent.slug,
-    { ...withinLimits(settings, loops?.limits), focus: focus.trim(), docs: picked ?? [] }))
+    { ...withinLimits(settings, loops?.limits), focus: focus.trim(), docs: picked ?? [], pause: pausePick ?? undefined }))
   const again = (id: string) => act(() => agentExamApi.start(agent.slug, { again: id }))
   const resume = (id: string) => act(() => agentExamApi.resume(agent.slug, id))
   const stop = async (e: Exam) => {
@@ -368,6 +372,7 @@ export function AgentExamPanel({ agent, onClose, onReadDocs }: {
             view === 'start' ? (
               <StartPanel overview={overview} size={size} setSize={setSize} focus={focus} setFocus={setFocus}
                 picked={picked} setPicked={setPicked} busy={busy} err={err} onStart={start} onOpen={open} onForget={forget}
+                pause={pausePick ?? nearestPause(overview.pause ?? DEFAULT_PAUSE)} setPause={setPausePick}
                 mode={mode} setMode={setMode} settings={settings} setSettings={setSettings} loops={loops}
                 onStartLoop={startLoop} onOpenLoop={openLoop} />
             ) : <Centered><Loader2 className="h-6 w-6 animate-spin text-zinc-500" /></Centered>
@@ -395,7 +400,7 @@ export function AgentExamPanel({ agent, onClose, onReadDocs }: {
 // ── Start ─────────────────────────────────────────────────────────────
 
 function StartPanel({ overview, size, setSize, focus, setFocus, picked, setPicked, busy, err, onStart, onOpen, onForget,
-  mode, setMode, settings, setSettings, loops, onStartLoop, onOpenLoop }: {
+  pause, setPause, mode, setMode, settings, setSettings, loops, onStartLoop, onOpenLoop }: {
   overview: ExamOverview
   size: ExamSize
   setSize: (s: ExamSize) => void
@@ -408,6 +413,9 @@ function StartPanel({ overview, size, setSize, focus, setFocus, picked, setPicke
   onStart: () => void
   onOpen: (id: string) => void
   onForget: (id: string) => void
+  /** The seconds the exam waits between its writing and grading calls. */
+  pause: ReadPause
+  setPause: (p: ReadPause) => void
   mode: 'one' | 'loop'
   setMode: (m: 'one' | 'loop') => void
   settings: LoopSettings
@@ -505,6 +513,25 @@ function StartPanel({ overview, size, setSize, focus, setFocus, picked, setPicke
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-violet-500 focus:outline-none" />
             <span className="mt-1 block text-xs text-zinc-500">Questions lean to the parts closest to it.</span>
           </label>
+
+          <div>
+            <h4 className="mb-2 text-sm font-semibold text-zinc-200">Pause between calls</h4>
+            <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Pause between calls">
+              {READ_PAUSES.map((p) => (
+                <button key={p} role="radio" aria-checked={pause === p} onClick={() => setPause(p)}
+                  className={`min-w-12 rounded-xl border px-2 py-2 text-sm font-semibold tabular-nums transition-colors sm:min-w-14 sm:px-3 ${pause === p
+                    ? 'border-violet-500 bg-violet-500/10 text-zinc-100 ring-1 ring-violet-500/40'
+                    : 'border-zinc-800 text-zinc-300 hover:border-zinc-700 hover:bg-zinc-800/50'}`}>
+                  {p === 0 ? 'None' : `${p} s`}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1.5 text-xs text-zinc-500">
+              {pause === 0
+                ? 'No waiting — fastest. A provider with tight limits may say it is busy; the exam waits that out.'
+                : `A short wait after each call that writes or grades the questions keeps the provider's limits far off. ${overview.name} answers at its own pace.`}
+            </p>
+          </div>
 
           {err && <p className="flex items-start gap-1.5 text-sm text-red-500"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />{err}</p>}
 
@@ -688,9 +715,18 @@ function RunningPanel({ exam, busy, onStop }: { exam: Exam; busy: boolean; onSto
   const now = exam.phase === 'asking' ? questions.find((q) => q.answer === undefined && !q.error) : undefined
   const lookups = asked.reduce((n, q) => n + (q.lookups?.length ?? 0), 0)
   const waiting = exam.waiting
-  const note = !waiting ? ''
-    : waiting.why === 'pacing' ? 'Pacing the calls, to keep well within the model’s limits…'
-      : waiting.why === 'busy' ? `${waiting.model || 'The model'} is busy — waiting and trying again…`
+  // While it waits, the seconds left count down between two looks at the exam.
+  const [, tick] = useState(0)
+  const until = waiting?.until
+  useEffect(() => {
+    if (!until) return
+    const t = setInterval(() => tick((n) => n + 1), 1000)
+    return () => clearInterval(t)
+  }, [until])
+  const left = until ? Math.max(0, Math.ceil(until - Date.now() / 1000)) : 0
+  const note = !waiting || (waiting.why === 'pacing' && left < 3) ? ''
+    : waiting.why === 'pacing' ? `Taking it slowly so the provider's limits aren't hit — next call in ${left} s`
+      : waiting.why === 'busy' ? `${waiting.model || 'The model'} is busy (a rate limit, or overloaded) — trying again${left ? ` in ${left} s` : ''}`
         : waiting.why === 'waking' ? `Waking ${waiting.name || 'the agent'}…` : ''
   const headline = exam.phase === 'writing' ? 'Writing the questions'
     : exam.phase === 'asking' ? `Question ${Math.min(exam.step + 1, exam.steps)} of ${exam.steps}`
@@ -747,7 +783,11 @@ function RunningPanel({ exam, busy, onStop }: { exam: Exam; busy: boolean; onSto
           {exam.model && <Meta icon={Cpu}>{exam.model}</Meta>}
           {lookups > 0 && <Meta icon={Search}>{plural(lookups, 'lookup')} so far</Meta>}
         </div>
-        {note && <p className="mt-3 flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-400"><Timer className="h-3.5 w-3.5" />{note}</p>}
+        {note && (
+          <p role="status" className={`mt-3 flex items-center gap-1.5 text-xs ${waiting?.why === 'busy' ? 'text-amber-700 dark:text-amber-400' : 'text-zinc-500'}`}>
+            <Timer className="h-3.5 w-3.5" />{note}
+          </p>
+        )}
         <p className="mt-3 text-xs text-zinc-500">You can close this — the exam goes on, and the bell tells you when it's done.</p>
       </section>
 

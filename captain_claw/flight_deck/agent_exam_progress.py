@@ -207,6 +207,23 @@ def mark_taught(slug: str, exam_id: str, qids: set[str] | list[str]) -> None:
         _write(slug, rows)
 
 
+def untaught(slug: str) -> None:
+    """No answer of its exams is taught any more (its lessons were reset)."""
+    with _LOCK:
+        rows = _read(slug)
+        changed = False
+        for e in rows:
+            for q in e.get("q") or []:
+                if q.get("t"):
+                    q["t"] = False
+                    changed = True
+            if (e.get("m") or {}).get("taught"):
+                e["m"]["taught"] = 0
+                changed = True
+        if changed:
+            _write(slug, rows)
+
+
 def forget(slug: str, exam_id: str) -> None:
     with _LOCK:
         rows = _read(slug)

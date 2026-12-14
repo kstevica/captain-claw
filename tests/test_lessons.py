@@ -185,3 +185,30 @@ def test_thousands_of_lessons_are_embedded_in_batches_and_scored_at_once(tmp_pat
 
     assert book.relevant("weekend?", embed=other_model)[0]["text"].startswith("The warehouse closes")
     assert calls[6:] == [1, 256, 256, 256, 232]
+
+
+def test_a_lesson_taught_as_an_answer_is_found_by_its_question(tmp_path):
+    """Among a setup's facts an answer alone shares too few words with what
+    was asked: the question it answers is matched too."""
+    answer = "Ring the depot before noon and ask for the night log."
+    filler = [{"id": f"f{n}", "kind": "fact", "text": f"Late parcels are refunded under note {n} of the carrier terms.",
+               "source": {}, "always": False, "taught_by": "setup"} for n in range(40)]
+    taught = {"id": "t1", "kind": "fact", "text": answer, "source": {}, "always": False, "taught_by": "exam"}
+    asked = "A parcel is three days late and the carrier terms say nothing: what do we do first?"
+    path = tmp_path / "lessons.json"
+    path.write_text(json.dumps({"version": 1, "lessons": [*filler, taught]}))
+    book = lessons.LessonBook(path)
+    assert answer not in [x["text"] for x in book.relevant(asked)]                 # buried under the setup's facts
+    path.write_text(json.dumps({"version": 1, "lessons": [*filler, {**taught, "asked": asked}]}))
+    os.utime(path, (time.time() + 5, time.time() + 5))
+    assert answer in [x["text"] for x in book.relevant(asked)]                     # asked again: what it was taught
+
+    seen: list[str] = []
+
+    def embed(texts):
+        seen.extend(texts)
+        return [[1.0, 0.0] for _ in texts]
+
+    book.relevant("anything about parcels at all", embed=embed)
+    assert f"{asked}\n{answer}" in seen                                            # its vector is of both
+    assert lessons.note([{**taught, "asked": asked}]).endswith(f"- [fact] {answer}")   # the note gives the lesson alone

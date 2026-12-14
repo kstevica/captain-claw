@@ -64,3 +64,8 @@ async def test_the_registry_runs_the_call_the_model_meant(monkeypatch):
     registry.register(tool)
     result = await registry.execute("knowledge", {"action": "search\n<parameter=query>\nvalue traps", "limit": 6})
     assert result.success and tool.calls[-1] == {"action": "search", "query": "value traps", "limit": 6}
+
+
+def test_an_exam_turn_is_sent_only_the_tools_it_may_run():
+    defs = [{"name": n} for n in ("knowledge", "read", "shell", "write", "web_search", "mcp_crm_find", "glob")]
+    assert [d["name"] for d in exam_turn.offered(defs)] == ["knowledge", "read", "glob"]

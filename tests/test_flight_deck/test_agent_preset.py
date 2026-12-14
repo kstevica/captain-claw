@@ -16,8 +16,8 @@
 * a read runs on with the dialog closed and rings the bell when it ends,
   then waits on disk for its review, which the dialog opens on; one that
   Flight Deck stopped mid-way goes on at its next start without reading a
-  step twice; Stop, or a new read for the same agent, drops it; one person's
-  reads share their pace;
+  step twice; Stop, or a new read for the same agent, drops it; a read waits
+  the pause its person chose between parts, and one person's reads share it;
 * the person's note on a document (what it is, how to use it) reaches the
   model and the agent's knowledge; the agent being set up frames the read
   with its archetype, and only its owner can name it;
@@ -137,7 +137,7 @@ async def deck(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("FD_SPAWN_SETTLE_S", "0")
     monkeypatch.delenv("FD_LOCKDOWN", raising=False)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "fd-env-key")
-    monkeypatch.setenv("FD_SETUP_TOKENS_PER_MIN", "0")       # unpaced; the pacing tests set their own
+    monkeypatch.setenv("FD_SETUP_PAUSE_S", "0")              # no pause between parts; the pacing tests set their own
 
     def _no_docker():
         raise RuntimeError("docker unavailable in tests")
@@ -557,39 +557,80 @@ def test_every_call_of_a_long_read_stays_under_20k_tokens():
     assert max(len(system) + len(p) for p in prompts) // pdocs.CHARS_PER_TOKEN <= 20_000
 
 
-def test_a_read_is_paced_unless_its_model_runs_here(monkeypatch):
+def test_a_read_pauses_between_parts_unless_its_model_runs_here(monkeypatch):
+    monkeypatch.delenv("FD_SETUP_PAUSE_S", raising=False)
     monkeypatch.delenv("FD_SETUP_TOKENS_PER_MIN", raising=False)
-    assert ap.pace_tpm({"provider": "anthropic", "model": "claude-haiku-4-5"}) == ap._PACE_TPM
-    assert ap.pace_tpm({"provider": "ollama", "model": "gemma4:31b-cloud"}) == ap._PACE_TPM
-    assert ap.pace_tpm({"provider": "ollama", "model": "glm-5:cloud"}) == ap._PACE_TPM
+    assert ap._PAUSE == 5 and ap.PAUSES == (0, 1, 3, 5, 10, 20)
+    assert ap.default_pause({"provider": "anthropic", "model": "claude-haiku-4-5"}) == 5
+    assert ap.default_pause({"provider": "ollama", "model": "gemma4:31b-cloud"}) == 5
+    assert ap.default_pause({"provider": "ollama", "model": "glm-5:cloud"}) == 5
     # … through the local daemon, as Ollama's cloud models are called:
-    assert ap.pace_tpm({"provider": "ollama", "model": "gemma4:31b-cloud",
-                        "base_url": "http://localhost:11434"}) == ap._PACE_TPM
-    assert ap.pace_tpm({"provider": "ollama", "model": "qwen3:8b"}) == 0              # local Ollama
-    assert ap.pace_tpm({"provider": "openai", "model": "m", "base_url": "http://localhost:1234/v1"}) == 0
-    monkeypatch.setenv("FD_SETUP_TOKENS_PER_MIN", "10000")
-    assert ap.pace_tpm({"provider": "anthropic", "model": "m"}) == 10_000
-    monkeypatch.setenv("FD_SETUP_TOKENS_PER_MIN", "0")
-    assert ap.pace_tpm({"provider": "anthropic", "model": "m"}) == 0
+    assert ap.default_pause({"provider": "ollama", "model": "gemma4:31b-cloud",
+                             "base_url": "http://localhost:11434"}) == 5
+    assert ap.default_pause({"provider": "ollama", "model": "qwen3:8b"}) == 0         # local Ollama
+    assert ap.default_pause({"provider": "openai", "model": "m", "base_url": "http://localhost:1234/v1"}) == 0
+    monkeypatch.setenv("FD_SETUP_PAUSE_S", "2")
+    assert ap.default_pause({"provider": "anthropic", "model": "m"}) == 2
+    monkeypatch.setenv("FD_SETUP_PAUSE_S", "0")
+    assert ap.default_pause({"provider": "anthropic", "model": "m"}) == 0
+    monkeypatch.delenv("FD_SETUP_PAUSE_S")
+    monkeypatch.setenv("FD_SETUP_TOKENS_PER_MIN", "0")           # the old switch still means "don't wait"
+    assert ap.default_pause({"provider": "anthropic", "model": "m"}) == 0
+    monkeypatch.setenv("FD_SETUP_TOKENS_PER_MIN", "40000")
+    assert ap.default_pause({"provider": "anthropic", "model": "m"}) == 5
 
 
-async def test_calls_are_spaced_by_the_pace_and_the_wait_shows(monkeypatch):
-    monkeypatch.setenv("FD_SETUP_TOKENS_PER_MIN", "60000")      # 1,000 tokens a second
-    monkeypatch.setattr(ap, "_PACE_GAP", 0.05)
-    job = ap.ReadJob(id="j", owner="o")
+def test_the_persons_pause_wins_over_the_readers(monkeypatch):
+    monkeypatch.delenv("FD_SETUP_PAUSE_S", raising=False)
+    cloud, local = {"provider": "anthropic", "model": "m"}, {"provider": "ollama", "model": "qwen3:8b"}
+    assert ap.pause_of(cloud, ap.ReadJob(id="j", owner="o")) == 5            # not chosen: the reader's
+    assert ap.pause_of(cloud, ap.ReadJob(id="j", owner="o", pause=0)) == 0   # "None" is a choice
+    assert ap.pause_of(cloud, ap.ReadJob(id="j", owner="o", pause=20)) == 20
+    assert ap.pause_of(local, ap.ReadJob(id="j", owner="o", pause=3)) == 3
+    assert ap.pause_of(cloud, object()) == 5                                 # an exam has no choice of its own
+
+
+async def test_a_part_waits_the_pause_after_the_one_before_ended_and_the_wait_shows(monkeypatch):
+    monkeypatch.setattr(ap, "_NEXT_CALL", {})
+    monkeypatch.setattr(ap, "pause_of", lambda _reader, job: job.pause)
     cloud = {"provider": "anthropic", "model": "m"}
+    job = ap.ReadJob(id="j", owner="o", pause=0.3)
     start = time.monotonic()
-    await ap._pace(cloud, job, 300)                              # the first goes at once …
+    await ap._pace(cloud, job)                                   # the first goes at once …
     assert time.monotonic() - start < 0.1 and job.waiting is None
-    second = asyncio.create_task(ap._pace(cloud, job, 300))     # … the next 0.3 s after it
+    await asyncio.sleep(0.2)                                     # … takes a while to answer …
+    ap._paced(cloud, job)
+    ended = time.monotonic()
+    second = asyncio.create_task(ap._pace(cloud, job))           # … and the next starts 0.3 s after it ended
     await asyncio.sleep(0.05)
     assert job.waiting and job.waiting["why"] == "pacing" and job.waiting["until"] > time.time()
     await second
-    assert time.monotonic() - start >= 0.25 and job.waiting is None
-    local = {"provider": "ollama", "model": "qwen3:8b"}
+    assert time.monotonic() - ended >= 0.25 and job.waiting is None
+    none = ap.ReadJob(id="n", owner="o", pause=0)
+    ap._paced(cloud, job)
     start = time.monotonic()
-    await ap._pace(local, job, 10**6)                            # a local model never waits
+    await ap._pace(cloud, none)                                  # a read with no pause never waits
     assert time.monotonic() - start < 0.05
+
+
+async def test_a_reads_calls_are_paused_and_its_pause_is_kept(deck, monkeypatch):
+    paced: list[float | None] = []
+    monkeypatch.setattr(ap, "_NEXT_CALL", {})
+    real = ap.pause_of
+
+    def quick(reader, job):
+        paced.append(job.pause)
+        return real(reader, job) and 0.01
+    monkeypatch.setattr(ap, "pause_of", quick)
+    _model(monkeypatch, json.dumps(_REPLY))
+    job = await _prepare(BOB, [("policy.txt", b"Refunds within 14 days.")], pause=10)
+    assert job["state"] == "done" and job["pause"] == 10 and paced and set(paced) == {10}
+    kept = json.loads((ap._folder(ap._JOBS[job["id"]]) / ap._JOB_FILE).read_text(encoding="utf-8"))
+    assert ap._job_from(kept).pause == 10                                   # a restart goes on with it
+    unsaid = await _prepare(BOB, [("policy.txt", b"Refunds within 14 days.")])
+    assert unsaid["pause"] is None
+    r = await _start(BOB, [], "Be brief.", pause=7)                         # not one of the choices
+    assert r.status_code == 422
 
 
 # ── Reading ───────────────────────────────────────────────────────────
@@ -886,16 +927,16 @@ async def test_stop_drops_a_read_and_a_new_one_replaces_the_agents_earlier(deck,
 
 
 async def test_one_persons_reads_share_their_pace(monkeypatch):
-    monkeypatch.setenv("FD_SETUP_TOKENS_PER_MIN", "60000")      # 1,000 tokens a second
-    monkeypatch.setattr(ap, "_PACE_GAP", 0.05)
     monkeypatch.setattr(ap, "_NEXT_CALL", {})
+    monkeypatch.setattr(ap, "pause_of", lambda _reader, job: job.pause)
     cloud = {"provider": "anthropic", "model": "m"}
-    a, b, c = ap.ReadJob(id="a", owner="o"), ap.ReadJob(id="b", owner="o"), ap.ReadJob(id="c", owner="p")
-    await ap._pace(cloud, a, 300)
+    a, b, c = (ap.ReadJob(id="a", owner="o", pause=0.3), ap.ReadJob(id="b", owner="o", pause=0.3),
+               ap.ReadJob(id="c", owner="p", pause=0.3))
+    await ap._pace(cloud, a)
     start = time.monotonic()
-    await ap._pace(cloud, c, 300)                                # someone else's: at once
+    await ap._pace(cloud, c)                                     # someone else's: at once
     assert time.monotonic() - start < 0.1
-    await ap._pace(cloud, b, 300)                                # the same person's other read waits its turn
+    await ap._pace(cloud, b)                                     # the same person's other read waits its turn
     assert time.monotonic() - start >= 0.25
 
 
@@ -940,8 +981,8 @@ async def test_the_agent_being_set_up_frames_the_read_and_must_be_ones_own(deck,
 async def test_the_reader_says_its_model_and_step(deck):
     async with _client() as c:
         r = await c.get("/fd/agent-preset/reader", headers=_auth(BOB))
-    assert r.json() == {"model": "test-model", "step_tokens": ap.step_tokens(_TIER), "pace_tpm": 0,
-                        "via": "tiers", "note": "", "max_files": ap._MAX_FILES}
+    assert r.json() == {"model": "test-model", "step_tokens": ap.step_tokens(_TIER), "pause": 0,
+                        "pauses": [0, 1, 3, 5, 10, 20], "via": "tiers", "note": "", "max_files": ap._MAX_FILES}
 
 
 async def test_a_knowledge_build_reads_up_to_500_documents_100_in_studio(deck, monkeypatch):
@@ -1019,7 +1060,7 @@ async def test_the_agent_reads_with_its_own_model(deck, monkeypatch):
     calls = _agent_model(monkeypatch, json.dumps(_REPLY))
     async with _client() as c:
         r = await c.get("/fd/agent-preset/reader", params={"agent": slug}, headers=_auth(BOB))
-    assert r.json() == {"model": "claude-haiku-4-5", "via": "agent", "note": "", "pace_tpm": 0,
+    assert r.json() == {"model": "claude-haiku-4-5", "via": "agent", "note": "", "pause": 0, "pauses": [0, 1, 3, 5, 10, 20],
                         "step_tokens": ap.step_tokens({"provider": "anthropic", "input_ctx": 200000}),
                         "max_files": ap._MAX_FILES}
 

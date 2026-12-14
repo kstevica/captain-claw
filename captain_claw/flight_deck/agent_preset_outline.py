@@ -25,6 +25,7 @@ the knowledge tool to leave out of what it shows.
 
 from __future__ import annotations
 
+import html
 import re
 from typing import Any
 
@@ -57,9 +58,40 @@ _BOLD_SPAN = re.compile(r"\*\*([^*\n]+)\*\*")
 _PAGE_NO = re.compile(r"\d{1,4}|[ivxlc]{1,7}")   # a page's number, the front matter's in roman numerals
 
 
+# What a page kept inside its own text as data, not words: a picture's bytes
+# (a formula drawn as an image: its alt text is the formula), any other file's,
+# and a heading's empty anchor link ("## Pricing [](<#pricing>)").
+_EMBEDDED_IMAGE = re.compile(r"!\[([^\]\n]*)\]\(\s*<?data:[^)\n]*\)")
+_EMBEDDED_DATA = re.compile(r"data:[\w.+-]+/[\w.+-]+(?:;[\w=.+-]+)*;base64,[A-Za-z0-9+/=]{64,}")
+_ANCHOR = re.compile(r"[ \t]*\[\]\(<?#[^)\n]*\)")
+_MD_ESCAPE = re.compile(r"\\([\\`*_{}\[\]()#+\-.!$<>|~])")
+
+
+def _alt_text(m: re.Match) -> str:
+    alt = " ".join(html.unescape(m[1]).split())
+    return _MD_ESCAPE.sub(r"\1", alt)
+
+
+def without_embedded(text: str, *, anchors: bool = False) -> str:
+    """*text* without the data a page kept inside it: an embedded picture
+    (``![alt](data:image/…;base64,…)``) becomes its alt text — a formula
+    drawn as a picture stays as the formula — and any other embedded file
+    goes. A document can be mostly such bytes: nothing a model can read,
+    and room a section's text should have. With *anchors*, a heading's
+    empty anchor link goes too (a document taken in; one already kept has
+    its sections recorded under the headings as written). Lines stay lines
+    — nothing is joined or split — so a line's number still names it."""
+    if "data:" in text:
+        text = _EMBEDDED_DATA.sub("", _EMBEDDED_IMAGE.sub(_alt_text, text))
+    if anchors and "[](" in text:
+        text = _ANCHOR.sub("", text)
+    return text
+
+
 def clean_title(title: str) -> str:
-    """A heading's title as a reader says it: no Markdown emphasis, one space."""
-    return re.sub(r"\s+", " ", _EMPHASIS.sub("", title)).strip(" *_#")
+    """A heading's title as a reader says it: no Markdown emphasis, no empty
+    anchor link, one space."""
+    return re.sub(r"\s+", " ", _EMPHASIS.sub("", _ANCHOR.sub("", title))).strip(" *_#")
 
 
 def tidy_path(path: list[str], title: str) -> tuple[list[str], str]:

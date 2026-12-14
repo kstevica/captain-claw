@@ -39,7 +39,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -78,6 +78,7 @@ class LoopJob:
     target: int = 0                 # stop once a round's exam scores this much (0: never)
     focus: str = ""
     docs: list[str] = field(default_factory=list)
+    pause: int | None = None        # seconds between its exams' writing and grading calls (ap.pause_of)
     state: str = "running"          # running | done | stopped | error
     stage: str = ""                 # exam | teaching | retest — where the round under way is
     round: int = 0                  # the round under way (or the last one)
@@ -92,7 +93,7 @@ class LoopJob:
     task: asyncio.Task | None = None
 
     _KEPT = ("id", "agent", "owner_id", "owner", "agent_name", "rounds", "count", "teach", "retest", "target", "focus",
-             "docs", "state", "stage", "round", "log", "model", "tokens", "started", "finished", "error", "ended",
+             "docs", "pause", "state", "stage", "round", "log", "model", "tokens", "started", "finished", "error", "ended",
              "notes")
 
     def view(self) -> dict:
@@ -218,7 +219,7 @@ async def _exam(loop: LoopJob, rnd: dict, which: str, reader: dict, workspace: P
 def _fresh(loop: LoopJob, r: int) -> ex.ExamJob:
     return ex.ExamJob(id=secrets.token_hex(8), agent=loop.agent, owner_id=loop.owner_id, owner=loop.owner,
                       agent_name=loop.agent_name, size=ex.size_for(loop.count), count=loop.count, focus=loop.focus,
-                      docs=list(loop.docs), via="agent", loop=loop.id, round=r)
+                      docs=list(loop.docs), via="agent", loop=loop.id, round=r, pause=loop.pause)
 
 
 def _again(loop: LoopJob, r: int, first: ex.ExamJob, only: set[str] | None) -> ex.ExamJob:
@@ -226,7 +227,7 @@ def _again(loop: LoopJob, r: int, first: ex.ExamJob, only: set[str] | None) -> e
     return ex.ExamJob(id=secrets.token_hex(8), agent=loop.agent, owner_id=loop.owner_id, owner=loop.owner,
                       agent_name=loop.agent_name, size=first.size, count=len(questions), focus=first.focus,
                       docs=list(first.docs or []), again=first.id, via="agent", loop=loop.id, round=r,
-                      phase="asking", questions=questions)
+                      pause=loop.pause, phase="asking", questions=questions)
 
 
 def to_teach(job: ex.ExamJob) -> set[str]:
@@ -411,6 +412,8 @@ class LoopBody(BaseModel):
     target: int = Field(0, ge=0, le=100)
     focus: str = Field("", max_length=300)
     docs: list[str] = Field(default_factory=list, max_length=500)
+    # Seconds its exams wait between the calls that write and grade (ap.PAUSES; not given: the model's own).
+    pause: Literal[0, 1, 3, 5, 10, 20] | None = None
 
 
 @router.post("/{slug}")
@@ -435,7 +438,7 @@ async def start(slug: str, body: LoopBody, user: dict = Depends(get_managed_user
             picked = []
     loop = LoopJob(id=secrets.token_hex(8), agent=slug, owner_id=owner_id, owner=ap.owner_key(owner_id),
                    agent_name=str(entry.get("name") or slug), rounds=body.rounds, count=body.count, teach=body.teach,
-                   retest=body.retest, target=body.target, focus=body.focus.strip(), docs=picked,
+                   retest=body.retest, target=body.target, focus=body.focus.strip(), docs=picked, pause=body.pause,
                    model=str(reader.get("model") or ""))
     _RUNNING[slug] = loop
     save(loop)

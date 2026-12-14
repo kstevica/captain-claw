@@ -277,6 +277,23 @@ async def test_a_loop_examines_teaches_and_asks_again(loop_env, monkeypatch):
     assert rows[0]["m"]["taught"] == 3                   # the teaching marked in its exam's entry
 
 
+async def test_a_loops_exams_wait_the_pause_its_person_chose(loop_env, monkeypatch):
+    agent = _Agent(right_in_round=lambda r: r)
+    pauses: list[int | None] = []
+
+    async def run_exam(job, reader, workspace):
+        pauses.append(job.pause)
+        await agent.run_exam(job, reader, workspace)
+
+    monkeypatch.setattr(ex, "run_exam", run_exam)
+    loop = _loop(rounds=2, pause=10)
+    await el.run_loop(loop, {"model": "m"}, Path("/nowhere"))
+    assert loop.state == "done" and pauses == [10, 10, 10, 10]      # each round's exam, and its asking again
+    assert loop.view()["pause"] == 10 and el._load("helpdesk", loop.id).pause == 10
+    with pytest.raises(ValueError):
+        el.LoopBody(pause=7)                                         # not one of the choices
+
+
 async def test_a_loop_asks_every_question_again_or_none(loop_env, monkeypatch):
     agent = _Agent()
     monkeypatch.setattr(ex, "run_exam", agent.run_exam)

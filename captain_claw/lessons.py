@@ -11,6 +11,12 @@ embedding model, when it has one), fused by rank. A lesson already in the
 instructions is never repeated — an agent set up before lessons keeps its
 rules there, and gains the ones its instructions had no room for.
 
+A lesson taught as the answer to a question (an exam's "Teach it this")
+keeps the question (``asked``) and is matched by it too: among a setup's
+thousands of facts, an answer alone often shares too few words with the
+question to make a turn's few — asked the same thing again, the agent
+wouldn't get what it was taught.
+
 The file is read again when it changes; the agent never writes it. While
 serving, a second file joins it: the lessons the agent's manager approved
 from users' chats (``serving.approved_lessons_file``), kept beside the
@@ -69,6 +75,15 @@ def _default_paths() -> list[Path]:
 def bases_folder() -> Path:
     """Where the attached knowledge bases' facts are kept, a file each."""
     return Path(PATH).expanduser().parent / BASES_FOLDER
+
+
+def _asked(x: dict[str, Any]) -> str:
+    return str(x.get("asked") or "").strip()
+
+
+def _vector_key(x: dict[str, Any]) -> str:
+    """What a lesson's vector is kept under: its id, and its question when it has one (the vector is of both)."""
+    return f"{x['id']}?{_asked(x)}" if _asked(x) else str(x["id"])
 
 
 def _read(path: Path) -> list[dict[str, Any]] | None:
@@ -137,15 +152,15 @@ class LessonBook:
                 own = len(lessons)
         self.lessons, self._own = lessons, own if self._own_paths else 0
         db = sqlite3.connect(":memory:", check_same_thread=False)
-        db.execute("CREATE VIRTUAL TABLE lx USING fts5(text, section, doc)")
-        db.executemany("INSERT INTO lx(rowid, text, section, doc) VALUES (?, ?, ?, ?)",
+        db.execute("CREATE VIRTUAL TABLE lx USING fts5(text, section, doc, asked)")
+        db.executemany("INSERT INTO lx(rowid, text, section, doc, asked) VALUES (?, ?, ?, ?, ?)",
                        [(n, x["text"], str((x.get("source") or {}).get("section") or ""),
-                         str((x.get("source") or {}).get("doc") or ""))
+                         str((x.get("source") or {}).get("doc") or ""), _asked(x))
                         for n, x in enumerate(self.lessons)])
         self._db = db
-        self._vectors = {k: v for k, v in self._vectors.items() if k in {x["id"] for x in self.lessons}}
+        self._vectors = {k: v for k, v in self._vectors.items() if k in {_vector_key(x) for x in self.lessons}}
         self._matrix = None
-        self._folded = [retrieval.fold(x["text"]) for x in self.lessons]
+        self._folded = [retrieval.fold(f"{x['text']} {_asked(x)}") for x in self.lessons]
         self._word_rows = {}
         self._sig = sig
         log.info("Lessons loaded", lessons=len(self.lessons), from_bases=len(self.lessons) - self._own)
@@ -156,15 +171,15 @@ class LessonBook:
             return []
         try:
             rows = self._db.execute(
-                "SELECT rowid, text, section FROM lx WHERE lx MATCH ? AND rowid < ? ORDER BY bm25(lx) LIMIT ?",
-                ("{text section} : (" + retrieval.fts_match(terms) + ")", upto, _CANDIDATES)).fetchall()
+                "SELECT rowid, text, section, asked FROM lx WHERE lx MATCH ? AND rowid < ? ORDER BY bm25(lx) LIMIT ?",
+                ("{text section asked} : (" + retrieval.fts_match(terms) + ")", upto, _CANDIDATES)).fetchall()
         except sqlite3.Error as exc:
             log.debug("Lessons word search failed", error=str(exc))
             return []
         rare = max(1, int(len(self.lessons) * 0.02))
         out: list[int] = []
-        for rowid, text, section in rows:
-            hits = retrieval.matched_terms(terms, text, section)
+        for rowid, text, section, asked in rows:
+            hits = retrieval.matched_terms(terms, text, section, asked)
             # Two words of the message, its only word, or one word few lessons have.
             if len(hits) >= 2 or (len(terms) == 1 and hits) or (len(hits) == 1 and self._rows_with(hits[0]) <= rare):
                 out.append(int(rowid))
@@ -185,13 +200,15 @@ class LessonBook:
 
         if any(len(v) != dims for v in self._vectors.values()):
             self._vectors, self._matrix = {}, None
-        todo = [x for x in self.lessons if x["id"] not in self._vectors]
+        todo = [x for x in self.lessons if _vector_key(x) not in self._vectors]
         for at in range(0, len(todo), _EMBED_BATCH):
             batch = todo[at:at + _EMBED_BATCH]
-            for x, vec in zip(batch, embed([x["text"] for x in batch]), strict=True):
-                self._vectors[x["id"]] = vec
+            # A lesson taught as an answer: its question with it, so the same thing asked again is close.
+            texts = [f"{_asked(x)}\n{x['text']}" if _asked(x) else x["text"] for x in batch]
+            for x, vec in zip(batch, embed(texts), strict=True):
+                self._vectors[_vector_key(x)] = vec
         if self._matrix is None or todo:
-            rows = np.asarray([self._vectors[x["id"]] for x in self.lessons], dtype=np.float32)
+            rows = np.asarray([self._vectors[_vector_key(x)] for x in self.lessons], dtype=np.float32)
             norms = np.linalg.norm(rows, axis=1, keepdims=True)
             self._matrix = rows / np.where(norms == 0, 1.0, norms)
         return self._matrix

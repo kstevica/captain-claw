@@ -63,3 +63,17 @@ def test_a_lesson_taught_again_is_not_added_twice():
     _, added = al.taught(_record(), "rule", "Refunds take 14 days.", taught_by="exam")
     assert not added                                                    # the record's own rule
     assert al.facts_as_lessons([{"content": "x", "importance": 9}, {"content": " "}, "junk"])[0]["importance"] == 9
+
+
+def test_a_lesson_taught_as_an_answer_keeps_its_question():
+    record, new = al.taught({}, "fact", "Refunds take 14 days.", {"doc": "faq.md", "section": "Refunds"},
+                            taught_by="exam", asked="How long   does a refund take?")
+    assert new and al.from_record(record)[0]["asked"] == "How long does a refund take?"
+    plain, _ = al.taught({}, "fact", "The warehouse closes at 15:00.", taught_by="you")
+    assert "asked" not in al.from_record(plain)[0]                                 # none: no key
+    # One taught before lessons kept their questions gains its own; others are left as they are.
+    old = {"lessons": [{"kind": "fact", "text": "Refunds take 14 days.", "taught_by": "exam"},
+                       {"kind": "fact", "text": "Zone B costs 11.40 EUR.", "taught_by": "setup"}]}
+    got, gained = al.with_asked(old, {al.lesson_text_id("fact", "Refunds  take 14 days."): "How long does a refund take?"})
+    assert gained == 1 and [x.get("asked") for x in got["lessons"]] == ["How long does a refund take?", None]
+    assert al.with_asked(got, {al.lesson_text_id("fact", "Refunds take 14 days."): "Another?"}) == (got, 0)
