@@ -490,9 +490,11 @@ function EmbeddedMessage({ message, agentHost, agentPort, agentAuth }: { message
     )
   }
 
-  // A picture the turn made (an SVG it wrote too): a small preview that opens in the viewer.
+  // A picture the turn made (an SVG it wrote too): a small preview that opens
+  // in the viewer. One in your folders (vfs:…) isn't the agent's to serve: its name.
   const svgCard = (message.role === 'html_file' || message.role === 'file') && /\.svg$/i.test(message.content.trim())
-  if ((message.role === 'image' || svgCard) && agentPort) {
+  const inFolders = /^vfs:/i.test(message.content.trim())
+  if ((message.role === 'image' || svgCard) && agentPort && !inFolders) {
     const path = message.content.trim()
     const name = path.split(/[\\/]/).pop() || path
     return (
