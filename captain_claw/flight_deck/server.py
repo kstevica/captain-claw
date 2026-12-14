@@ -2511,6 +2511,7 @@ from captain_claw.flight_deck import (
     agent_package,
     agent_practice,
     agent_preset,
+    agent_reset,
     lesson_proposals,
 )
 from captain_claw.flight_deck.agent_bundle.routes import router as agent_bundle_router
@@ -2697,6 +2698,7 @@ app.include_router(taskboard_backfill.router)
 app.include_router(colleagues_routes.router)
 app.include_router(agent_skills_router)
 app.include_router(agent_preset.router)
+app.include_router(agent_reset.router)
 app.include_router(agent_knowledge.router)
 app.include_router(agent_exam.router)
 app.include_router(agent_exam_loop.router)

@@ -324,6 +324,46 @@ export async function getCurrentSetup(agent: string, asUser?: string): Promise<C
   return (await send(`/fd/agent-preset/current/${encodeURIComponent(agent)}`, { method: 'GET' }, asUser)).json()
 }
 
+/** What an agent has, as a reset counts it (GET/POST /fd/agent-preset/reset/{slug}). */
+export interface ResetCounts {
+  documents: number
+  tables: number
+  skills: number
+  /** A setup's rules and when-to-ask, and its facts. */
+  rules: number
+  facts: number
+  glossary: number
+  templates: number
+  /** Taught since its setups: by its owner, a chat, a practice task or an exam. */
+  lessons: number
+  exams: number
+}
+
+export interface ResetDone {
+  had: ResetCounts
+  has: ResetCounts
+  /** As Apply: the instructions Flight Deck stored, or the block for the browser to put in. */
+  stored: boolean
+  instructions: string
+  block: string
+  running: boolean
+}
+
+/** What a reset would take from the agent; `busy` says why it can't be reset right now. */
+export async function getResettable(agent: string, asUser?: string): Promise<{ has: ResetCounts; busy: string }> {
+  return (await send(`/fd/agent-preset/reset/${encodeURIComponent(agent)}`, { method: 'GET' }, asUser)).json()
+}
+
+/** Take away what setups gave the agent — and, when asked, what it was taught and its exams. */
+export async function resetKnowledge(
+  agent: string, also: { lessons: boolean; exams: boolean }, asUser?: string,
+): Promise<ResetDone> {
+  const res = await send(`/fd/agent-preset/reset/${encodeURIComponent(agent)}`, {
+    method: 'POST', body: JSON.stringify(also),
+  }, asUser)
+  return res.json()
+}
+
 export async function applyAgentPreset(
   agent: string, preset: ReviewedPreset, mode: ApplyMode = 'add', asUser?: string,
 ): Promise<AppliedPreset> {
