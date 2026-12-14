@@ -88,3 +88,61 @@ def test_starts_with_command_word():
     assert not ok("grand total: 60")
     assert not ok("no-such-program-xyz123 --flag")
     assert not ok("")
+
+
+# A status reply that names its next step in words.  The loop once ran
+# "the converter and verify the output." through the shell.
+STATUS_REPLY = (
+    "Here's where things stand:\n\n"
+    "**Created so far**\n"
+    "- the download script\n"
+    "- the converter script\n\n"
+    "Next: I'll run the converter and verify the output."
+)
+
+
+def test_next_step_sentence_is_not_a_command():
+    assert _extract(STATUS_REPLY) is None
+    assert _extract(STATUS_REPLY, allow_fenced=False) is None
+    assert _extract("I'll run the converter and verify the output.") is None
+
+
+def test_sentences_after_run_or_execute_are_not_commands():
+    # A colon or quotes do not make a sentence a command.
+    assert _extract("I'll run: the converter and verify the output.") is None
+    assert _extract('I\'ll run "the full import" next.') is None
+    assert _extract("Next I'll execute `the import plan` for you.") is None
+    assert _extract('Then execute "a clean rebuild of the index".') is None
+    # Bare words after "I'll run:" that read as a sentence.
+    assert _extract("I'll run: echo hi and then check the log") is None
+    assert _extract("I'll run: echo hello world.") is None
+    # No colon and no quotes: the model says what it will do.
+    assert _extract("I'll run echo hello world") is None
+
+
+def test_explicit_phrase_forms_still_run():
+    assert _extract("I'll run `echo hello world` now.") == "echo hello world"
+    assert _extract('I\'ll run "echo hello world"') == "echo hello world"
+    assert _extract("I'll run: echo hello world") == "echo hello world"
+    assert _extract("I'll run: cd /tmp && ls") == "cd /tmp && ls"
+    assert _extract("Let me execute `echo hello world`.") == "echo hello world"
+    assert _extract('exec: "echo hello world"') == "echo hello world"
+    # Explicit forms are honoured after real tool calls too.
+    assert _extract("I'll run: echo hello world", allow_fenced=False) == "echo hello world"
+
+
+def test_later_explicit_command_found_after_a_sentence():
+    text = "I'll run the converter next.\nI'll run: `echo hello world`\n"
+    assert _extract(text) == "echo hello world"
+
+
+def test_reads_as_prose():
+    prose = _Loop._reads_as_prose
+    assert prose("the converter and verify the output.", in_backticks=False)
+    assert prose("the converter", in_backticks=True)
+    assert prose("echo done.", in_backticks=False)
+    assert prose("make and check", in_backticks=False)
+    assert not prose("cd ..", in_backticks=False)
+    assert not prose("ls .", in_backticks=False)
+    assert not prose("cd /tmp && ls", in_backticks=False)
+    assert not prose("echo done.", in_backticks=True)
