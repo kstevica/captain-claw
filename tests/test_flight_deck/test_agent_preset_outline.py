@@ -244,3 +244,30 @@ def test_a_sections_path_is_named_as_the_outline_names_it():
     assert ol.tidy_path(["**22**"], "Creating Value") == ([], "22 Creating Value")
     assert ol.tidy_path(["**VALUATION**", "**B**"], "Economic Profit") == (["VALUATION"], "B Economic Profit")
     assert ol.tidy_path(["Guide"], "**Returns**") == (["Guide"], "Returns")
+
+
+def test_what_a_page_embedded_as_data_is_left_out_and_lines_stay_lines():
+    from captain_claw.flight_deck.agent_preset_outline import clean_title, without_embedded
+
+    picture = "data:image/svg+xml;base64," + "PHN2Zy8+" * 40
+    text = "\n".join(["## Payback period [](<#payback-period>)", "",
+                      f"So the payback is ![\\\\frac{{\\\\$840}}{{\\\\$70}} = 12]({picture}), as charted.",
+                      f"![]({picture})", f'<img src="{picture}">', "Margin is 7&#37; a month."])
+    got = without_embedded(text)
+    assert got.count("\n") == text.count("\n") and "base64" not in got               # a line's number still names it
+    assert r"So the payback is \frac{\$840}{\$70} = 12, as charted." in got  # a formula stays, as its alt text
+    assert got.split("\n")[3] == "" and got.split("\n")[5] == "Margin is 7&#37; a month."
+    assert got.startswith("## Payback period [](<#payback-period>)")                                # a kept document's headings as written
+    assert without_embedded(text, anchors=True).startswith("## Payback period\n")           # one taken in: no anchor link
+    assert without_embedded("plain text, a data: point") == "plain text, a data: point"
+    assert clean_title("6\\. Collect **references** [](<#6-collect>)") == "6\\. Collect references"
+
+
+def test_a_staged_document_is_kept_without_its_embedded_pictures(tmp_path):
+    from captain_claw.flight_deck import agent_preset_docs as pdocs
+
+    picture = "data:image/png;base64," + "iVBORw0KGgo" * 400
+    meta = pdocs.stage(tmp_path, "pricing.md", f"# Pricing [](<#pricing>)\n\nThe fee is ![12\\\\%]({picture}) a year.\n",
+                       "upload")
+    kept = pdocs.load_staged(tmp_path, meta["id"])["text"]
+    assert kept == "# Pricing\n\nThe fee is 12\\% a year.\n" and meta["chars"] == len(kept)

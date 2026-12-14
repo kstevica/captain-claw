@@ -921,15 +921,25 @@ async def _resolve_tier(user_id: str, prefer: tuple[str, ...] = ("fast", "balanc
     return cfg if isinstance(cfg, dict) and cfg.get("model") else None
 
 
+# A backslash JSON has no escape for: a model quoting a formula ("\$1000", "\%"), a
+# Windows path or a pattern writes it as it read it.
+_BAD_ESCAPE = re.compile(r'(?<!\\)((?:\\\\)*)\\(?!["\\/bfnrt]|u[0-9a-fA-F]{4})')
+
+
 def reply_json(content: str) -> dict:
-    """The JSON object a model replied with (fenced or not), or raise."""
+    """The JSON object a model replied with (fenced or not), or raise. A
+    reply that is JSON but for backslashes it has no escape for is read with
+    them kept as written."""
     text = (content or "").strip()
     if text.startswith("```"):
         text = "\n".join(l for l in text.split("\n") if not l.strip().startswith("```"))
     m = re.search(r"\{.*\}", text, re.S)
     if not m:
         raise ValueError("the model did not answer with JSON")
-    data = json.loads(m.group(0))
+    try:
+        data = json.loads(m.group(0))
+    except json.JSONDecodeError:
+        data = json.loads(_BAD_ESCAPE.sub(r"\1\\\\", m.group(0)))
     if not isinstance(data, dict):
         raise ValueError("the model did not answer with a JSON object")
     return data

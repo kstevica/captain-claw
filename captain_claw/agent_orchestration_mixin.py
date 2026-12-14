@@ -3325,6 +3325,14 @@ class AgentOrchestrationMixin:
                     removed=_before - len(tool_defs),
                 )
 
+            # ── An onboarding exam's question: only what it may run ──
+            # Everything else is refused when called (exam_turn.tool_block), so its
+            # definition is tokens on every call of every question, and a tool a
+            # small model reaches for in place of its documents.
+            from captain_claw import exam_turn as _exam_turn
+            if tool_defs and _exam_turn.active(self):
+                tool_defs = _exam_turn.offered(tool_defs)
+
             # ── Eco mode: lazy tool definitions + intent preselection ──
             # When eco mode (micro instructions) is active, only send full
             # definitions for core tools + intent-matched tools.  The rest
