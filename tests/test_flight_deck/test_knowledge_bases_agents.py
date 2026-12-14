@@ -25,6 +25,7 @@ import httpx
 import pytest
 
 from captain_claw import fd_client, speaker
+from captain_claw.flight_deck import agent_preset as ap
 from captain_claw.flight_deck import knowledge_bases as kb
 from captain_claw.flight_deck import server
 from captain_claw.tools import knowledge as kn
@@ -253,6 +254,70 @@ async def test_a_public_pages_visitor_gets_no_knowledge_bases(deck, agents):
     finally:
         speaker.reset(token)
     assert await tool.pointers("When was the roof redone?", bases=False) == []     # the agent says so itself too
+
+
+# ── The person's page: browsing one, and the model that reads into it ─
+
+
+async def test_a_knowledge_base_is_browsed_as_an_agents_knowledge_is(deck):
+    base = await _new(BOB, "Falcon data room")
+    _seeded(base["id"], {"site.md": _SITE, "lease.md": _LEASE}, facts=["The service charge is 12 EUR per square metre."])
+    _synced(base["id"])
+    at = f"/fd/kb/{base['id']}/browse"
+    async with _client() as c:
+        got = (await c.get(at, headers=_auth(BOB))).json()
+        assert got["agent"] == "Falcon data room" and sorted(d["title"] for d in got["documents"]) == ["Lease", "Site"]
+        assert {"id": "facts.md", "title": "Facts"} in got["extras"]
+        site = next(d for d in got["documents"] if d["title"] == "Site")
+        doc = (await c.get(f"{at}/doc", headers=_auth(BOB), params={"id": site["id"]})).json()
+        roof = next(s for s in doc["sections"] if s["title"] == "Roof")
+        text = (await c.get(f"{at}/section", headers=_auth(BOB), params={"id": site["id"], "i": roof["i"]})).json()
+        assert "redone in 2019" in text["text"]
+        facts = (await c.get(f"{at}/extra", headers=_auth(BOB), params={"id": "facts.md"})).json()
+        assert "12 EUR per square metre" in facts["text"]
+        hits = (await c.get(f"{at}/search", headers=_auth(BOB), params={"q": "when was the roof redone"})).json()["results"]
+        assert hits and hits[0]["title"] == "Site" and hits[0]["section"] == "Roof"
+        for path, params in ((at, {}), (f"{at}/doc", {"id": site["id"]}), (f"{at}/search", {"q": "roof"})):
+            assert (await c.get(path, headers=_auth(CAROL), params=params)).status_code == 404   # Bob's alone
+        assert (await c.get(f"{at}/extra", headers=_auth(BOB), params={"id": "owner-rules.md"})).status_code == 404
+
+
+async def test_the_person_picks_the_model_that_reads_into_a_knowledge_base(deck, monkeypatch):
+    from captain_claw.flight_deck.agent_bundle import restore
+
+    theirs = {"balanced": "model-b", "fast": "model-f"}
+
+    async def tiers(owner_id):
+        return [{"tier": t, "provider": "p", "model": m} for t, m in theirs.items()]
+
+    async def resolve(owner_id, prefer=()):
+        return next(({"provider": "p", "model": theirs[t]} for t in prefer if t in theirs), None)
+
+    monkeypatch.setattr(restore, "tiers", tiers)
+    monkeypatch.setattr(ap, "_resolve_tier", resolve)
+    base = await _new(BOB, "Falcon data room")
+    async with _client() as c:
+        async def reader(**q):
+            return (await c.get("/fd/agent-preset/reader", headers=_auth(BOB), params={"kb": base["id"], **q})).json()
+
+        got = await reader()
+        assert got["tier"] == "balanced" and got["model"] == "model-b" and [t["tier"] for t in got["tiers"]] == ["balanced", "fast"]
+        got = await reader(tier="fast")
+        assert got["tier"] == "fast" and got["model"] == "model-f" and got["via"] == "tiers"
+        got = await reader(tier="nothing-like-it")
+        assert got["tier"] == "balanced" and got["model"] == "model-b"
+        r = await c.get("/fd/agent-preset/reader", headers=_auth(CAROL), params={"kb": base["id"]})
+        assert r.status_code == 404
+
+
+async def test_an_agent_called_search_still_has_its_knowledge_bases_listed(deck):
+    base = await _new(BOB, "Falcon data room")
+    slug = await _spawn(BOB, "search", 24310)
+    assert slug == "search"                                                           # the route it could be taken for
+    await _attach(BOB, base["id"], slug)
+    async with _client() as c:
+        r = await c.get(f"/fd/kb/for/{slug}", headers=_auth(BOB))
+    assert r.status_code == 200 and [b["name"] for b in r.json()["bases"]] == ["Falcon data room"]
 
 
 def test_a_document_is_read_once_however_many_searches_ask(tmp_path):

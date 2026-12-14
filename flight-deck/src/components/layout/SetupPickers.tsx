@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
-  ArrowLeft, Check, ChevronRight, Cloud, Folder, FolderCheck, FolderSymlink, Library, Loader2, Plus, Search, Share2, X,
+  ArrowLeft, BookMarked, Check, ChevronRight, Cloud, Folder, FolderCheck, FolderSymlink, Library, Loader2, Plus, Search, Share2, X,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { folderDocs, type FolderPick } from '../../services/agentPreset'
 import { fileLibraryApi, type LibraryItem } from '../../services/fileLibraryApi'
+import { kbApi, type KnowledgeBase } from '../../services/knowledgeBases'
 import { vfsApi, type FolderRef } from '../../services/vfsApi'
 import type { VFSEntry, VFSProject } from '../../stores/vfsStore'
 import { SETUP_EXTS, extOf, fileLook, fmtBytes, folderKey, plural } from './agentSetup'
@@ -18,6 +19,10 @@ import { SETUP_EXTS, extOf, fileLook, fmtBytes, folderKey, plural } from './agen
 // and mounted ones, and those shared with them), where a file or a whole
 // folder can be picked. A folder is opened up into its documents only when
 // it's added (GET /fd/agent-preset/folder-docs), so picking one is instant.
+//
+// A third, for an agent, attaches knowledge bases (KbPicker): documents read
+// once and kept by the person, which the agent then searches with its own.
+// It is also the agent's Materials' way to attach one.
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -29,7 +34,7 @@ const QUIET = 'inline-flex h-10 items-center justify-center gap-2 rounded-full b
 const FIELD = 'w-full rounded-full border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] py-2.5 pl-10 pr-9 text-base text-zinc-200 shadow-sm placeholder:text-zinc-500 focus:border-violet-500/60 focus:outline-none focus:ring-4 focus:ring-violet-500/10 wide:py-2 wide:text-sm'
 
 /** The frame both pickers share: a header with the way back, a search, the list, the footer. */
-function PickerShell({ icon: Icon, title, hint, onBack, search, children, footer }: {
+export function PickerShell({ icon: Icon, title, hint, onBack, search, children, footer }: {
   icon: LucideIcon
   title: string
   hint: ReactNode
@@ -530,6 +535,115 @@ export function FolderPicker({ have, room, onCancel, onAdd }: {
             ) : <Nothing icon={Folder} title="This folder is empty" />}
           </>
         )
+      )}
+    </PickerShell>
+  )
+}
+
+
+// ── Knowledge bases, attached to an agent ─────────────────────────────
+
+const ago = (epoch: number) => {
+  const s = Math.max(0, Date.now() / 1000 - epoch)
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`
+  return `${Math.round(s / 86400)} days ago`
+}
+
+/** The person's knowledge bases, each attached to the agent with a click (and detached again):
+ *  it searches them from its next reply. ``onChanged``: the names attached now. */
+export function KbPicker({ agent, onBack, onChanged }: {
+  agent: { slug: string; name: string }
+  onBack: () => void
+  onChanged?: (attached: string[]) => void
+}) {
+  const [bases, setBases] = useState<KnowledgeBase[] | null>(null)
+  const [on, setOn] = useState<Set<string>>(new Set())
+  const [busy, setBusy] = useState('')
+  const [err, setErr] = useState('')
+  const [q, setQ] = useState('')
+
+  useEffect(() => {
+    let live = true
+    Promise.all([kbApi.list(), kbApi.forAgent(agent.slug)])
+      .then(([all, mine]) => { if (live) { setBases(all.bases); setOn(new Set(mine.bases.map((b) => b.id))) } })
+      .catch((e) => { if (live) setErr(message(e)) })
+    return () => { live = false }
+  }, [agent.slug])
+
+  const toggle = async (b: KnowledgeBase) => {
+    if (busy) return
+    setBusy(b.id)
+    setErr('')
+    try {
+      const next = new Set(on)
+      if (on.has(b.id)) { await kbApi.detach(b.id, agent.slug); next.delete(b.id) }
+      else { await kbApi.attach(b.id, agent.slug); next.add(b.id) }
+      setOn(next)
+      onChanged?.((bases ?? []).filter((x) => next.has(x.id)).map((x) => x.name))
+    } catch (e) {
+      setErr(message(e))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const shown = useMemo(() => {
+    const words = q.trim().toLowerCase()
+    return (bases ?? []).filter((b) => !words || b.name.toLowerCase().includes(words))
+  }, [bases, q])
+
+  return (
+    <PickerShell icon={BookMarked} title="Knowledge bases" onBack={onBack}
+      hint={`Documents read once, kept for many agents — ${agent.name} searches the ones attached with its own`}
+      search={bases && bases.length > 6 ? <SearchField value={q} onChange={setQ} placeholder="Find a knowledge base…" label="Find a knowledge base" /> : undefined}
+      footer={(
+        <div className="flex flex-col-reverse gap-2 wide:flex-row wide:items-center">
+          <span className="text-xs text-zinc-500 wide:mr-auto">
+            {on.size ? `${plural(on.size, 'knowledge base')} attached to ${agent.name}` : 'Make one in Library → Knowledge bases'}
+          </span>
+          <button onClick={onBack} className={PRIMARY}><Check className="h-4 w-4" /> Done</button>
+        </div>
+      )}>
+      {err && <p role="alert" className="mb-3 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">{err}</p>}
+      {!err && bases === null && <Waiting />}
+      {bases && bases.length === 0 && (
+        <div className="flex flex-col items-center py-16 text-center">
+          <span className="fd-empty-mark"><BookMarked className="h-6 w-6" /></span>
+          <p className="fd-empty-title mt-4 text-base">No knowledge bases yet</p>
+          <p className="fd-empty-text mt-1 max-w-sm text-xs leading-relaxed">
+            A knowledge base keeps documents read once — a data room, your policies — for every agent you attach it to.
+            Make one in Library → Knowledge bases.
+          </p>
+        </div>
+      )}
+      {shown.length > 0 && (
+        <ul className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+          {shown.map((b) => {
+            const attached = on.has(b.id)
+            return (
+              <li key={b.id}>
+                <button onClick={() => void toggle(b)} disabled={!!busy} aria-pressed={attached}
+                  className={`group flex h-full w-full gap-3 rounded-2xl border p-3.5 text-left transition-all disabled:opacity-60 ${attached
+                    ? 'border-violet-500/60 bg-violet-500/[0.07] shadow-sm' : 'border-[var(--fd-line)] bg-[var(--fd-surface-raised)] hover:-translate-y-0.5 hover:border-violet-500/40 hover:shadow-md'}`}>
+                  <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${attached
+                    ? 'bg-violet-600 text-white' : 'bg-[var(--fd-accent-soft)] text-[var(--fd-accent-text)]'}`}>
+                    {busy === b.id ? <Loader2 className="h-[18px] w-[18px] animate-spin" /> : attached ? <Check className="h-[18px] w-[18px]" /> : <BookMarked className="h-[18px] w-[18px]" />}
+                  </span>
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate text-sm font-medium text-zinc-100">{b.name}</span>
+                    <span className="truncate text-[11px] text-zinc-500">
+                      {[plural(b.docs, 'document'), b.facts ? plural(b.facts, 'fact') : '', b.bytes ? fmtBytes(b.bytes) : '', `updated ${ago(b.updated)}`].filter(Boolean).join(' · ')}
+                    </span>
+                    <span className={`mt-1.5 text-[11px] font-medium ${attached ? 'text-violet-700 dark:text-violet-300' : 'text-zinc-500'}`}>
+                      {attached ? 'Attached — click to detach' : b.users ? `Used by ${plural(b.users, 'agent')} · click to attach` : 'Click to attach'}
+                    </span>
+                  </span>
+                </button>
+              </li>
+            )
+          })}
+        </ul>
       )}
     </PickerShell>
   )

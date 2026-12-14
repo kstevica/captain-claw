@@ -118,3 +118,23 @@ export const agentKnowledgeApi = {
   search: (slug: string, q: string, id = '') =>
     get<{ results: KnowledgeHit[] }>(`${base(slug)}/search?${qs(id ? { q, id } : { q })}`),
 }
+
+/** Where a knowledge browser reads: an agent's knowledge (its owner's setups),
+ *  or a knowledge base's (services/knowledgeBases). The same calls on each. */
+export interface KnowledgeSource {
+  kind: 'agent' | 'kb'
+  overview: () => Promise<KnowledgeOverview>
+  doc: (id: string) => Promise<KnowledgeDocDetail>
+  section: (id: string, i: number, page?: number) => Promise<KnowledgeSectionText>
+  extra: (id: string) => Promise<{ id: string; title: string; text: string }>
+  search: (q: string, id?: string) => Promise<{ results: KnowledgeHit[] }>
+}
+
+export const agentKnowledgeSource = (slug: string): KnowledgeSource => ({
+  kind: 'agent',
+  overview: () => agentKnowledgeApi.overview(slug),
+  doc: (id) => agentKnowledgeApi.doc(slug, id),
+  section: (id, i, page) => agentKnowledgeApi.section(slug, id, i, page),
+  extra: (id) => agentKnowledgeApi.extra(slug, id),
+  search: (q, id) => agentKnowledgeApi.search(slug, q, id),
+})

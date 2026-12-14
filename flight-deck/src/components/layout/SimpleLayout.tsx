@@ -6,6 +6,7 @@ import {
   ChevronRight,
   EyeOff,
   FolderLock,
+  BookMarked,
   Wrench,
   LayoutDashboard,
   Search,
@@ -94,7 +95,9 @@ import { CustomToolsPage } from '../customTools/CustomToolsPage'
 import { useAnonymizeStore } from '../../stores/anonymizeStore'
 import { AnonymizePage } from '../anonymize/AnonymizePage'
 import { useRoomsStore } from '../../stores/roomsStore'
+import { useKnowledgeBasesStore } from '../../stores/knowledgeBasesStore'
 import { RoomsPage } from '../rooms/RoomsPage'
+import { KnowledgeBasesPage } from '../library/KnowledgeBases'
 import { useCaptainSwarmStore, useCanSwarm } from '../../stores/captainSwarmStore'
 import { CaptainSwarmPage } from '../../pages/CaptainSwarmPage'
 import { FirstMatePage } from '../../pages/FirstMatePage'
@@ -524,6 +527,8 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
   const closeAnon = useAnonymizeStore((s) => s.close)
   const roomsOpen = useRoomsStore((s) => s.open)
   const closeRooms = useRoomsStore((s) => s.close)
+  const kbOpen = useKnowledgeBasesStore((s) => s.open)
+  const closeKb = useKnowledgeBasesStore((s) => s.close)
   const refreshCustomTools = useCustomToolsStore((s) => s.refreshStatus)
   useEffect(() => { refreshCustomTools() }, [refreshCustomTools])
   // Captain Swarm: many attempts at one task, documents and research, each checked by Captain.
@@ -1239,10 +1244,10 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
   }
   // What a phone's Back closes before it leaves a chat (or Flight Deck).
   const phoneOverlayOpen = libraryOpen || dataOpen || foldersOpen || activityOpen || taskboardOpen || crewOpen || swarmOpen || toolsOpen || firstMateOpen
-    || anonOpen || roomsOpen || !!teamWork || !!filesData || peopleOpen || playbooksOpen
+    || anonOpen || roomsOpen || kbOpen || !!teamWork || !!filesData || peopleOpen || playbooksOpen
   const closePhoneOverlays = () => {
     if (taskboardOpen && peopleOpen) { closeTaskboard(); return }
-    closeLibrary(); closeData(); closeActivity(); closeTaskboard(); setFoldersOpen(false); setFilesDataId(null); closeAnon(); closeRooms()
+    closeLibrary(); closeData(); closeActivity(); closeTaskboard(); setFoldersOpen(false); setFilesDataId(null); closeAnon(); closeRooms(); closeKb()
     closeTeamWork(); setPeopleOpen(false); closeFirstMate(); setPlaybooksOpen(false)
   }
 
@@ -1607,6 +1612,11 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
           <AnonymizePage phone={isMobile} onClose={closeAnon} />
         </KioskWideDialog>
       )}
+      {kbOpen && (
+        <KioskWideDialog label="Knowledge bases" phone={isMobile} onClose={closeKb} widest>
+          <KnowledgeBasesPage phone={isMobile} onClose={closeKb} />
+        </KioskWideDialog>
+      )}
       {roomsOpen && (
         <KioskWideDialog label="Data rooms" phone={isMobile} onClose={closeRooms} widest>
           <RoomsPage phone={isMobile} onClose={closeRooms} />
@@ -1963,6 +1973,7 @@ function KioskSettingsDialog({ phone, onAdmin, onClose, onRefresh, onConnections
   const firstMateVisible = useFirstMateVisible()
   const openAnonymize = useAnonymizeStore((s) => s.openAnonymize)
   const openRooms = useRoomsStore((s) => s.openRooms)
+  const openKnowledgeBases = useKnowledgeBasesStore((s) => s.openKnowledgeBases)
   const openTeamWork = useTeamWorkStore((s) => s.openTeamWork)
 
   // Closed without choosing: the focus goes back to the Settings button.
@@ -2003,6 +2014,7 @@ function KioskSettingsDialog({ phone, onAdmin, onClose, onRefresh, onConnections
         { icon: LibraryBig, label: 'File library', hint: 'Every file they made, easy to find', onSelect: onLibrary, tone: 'violet' },
         { icon: Database, label: 'Data library', hint: 'Every table they keep, easy to read', onSelect: onData, tone: 'cyan' },
         { icon: Folders, label: 'Shared folders', hint: 'The folders they work in together', onSelect: onFolders, tone: 'sky' },
+        { icon: BookMarked, label: 'Knowledge bases', hint: 'Documents read once, searched by many agents', onSelect: () => { onClose(); openKnowledgeBases() }, tone: 'violet' },
         { icon: EyeOff, label: 'Anonymize', hint: 'Names and numbers out of a file; the real ones kept for you', onSelect: () => { onClose(); openAnonymize() }, tone: 'fuchsia' },
         { icon: FolderLock, label: 'Data rooms', hint: 'A data room anonymized for Claude; results restored here', onSelect: () => { onClose(); openRooms() }, tone: 'fuchsia' },
       ],
@@ -2190,7 +2202,7 @@ function ToolTiles({ onLibrary, onData, onFolders }: { onLibrary?: () => void; o
         className={toolTile}
         aria-haspopup="dialog"
         aria-label="More tools"
-        title="More — Crew, Vatra, Basna, Council, Anonymize, Data rooms"
+        title="More — Crew, Vatra, Basna, Council, Knowledge bases, Anonymize, Data rooms"
       >
         <LayoutGrid className={toolIcon} />
         <span className="max-w-full truncate">More</span>
@@ -2225,6 +2237,7 @@ function MoreToolsDialog({ onLibrary, onData, onFolders, onPicked, onClose }: {
   const openFirstMate = useFirstMateStore((s) => s.openFirstMate)
   const openAnonymize = useAnonymizeStore((s) => s.openAnonymize)
   const openRooms = useRoomsStore((s) => s.openRooms)
+  const openKnowledgeBases = useKnowledgeBasesStore((s) => s.openKnowledgeBases)
   const openTeamWork = useTeamWorkStore((s) => s.openTeamWork)
   const pick = (open: () => void) => () => { onPicked(); open() }
 
@@ -2249,6 +2262,7 @@ function MoreToolsDialog({ onLibrary, onData, onFolders, onPicked, onClose }: {
         ...(onLibrary ? [{ icon: LibraryBig, label: 'File library', hint: 'Every file they made, easy to find', onSelect: pick(onLibrary), tone: 'violet' as const }] : []),
         ...(onData ? [{ icon: Database, label: 'Data library', hint: 'Every table they keep, easy to read', onSelect: pick(onData), tone: 'cyan' as const }] : []),
         ...(onFolders ? [{ icon: Folders, label: 'Shared folders', hint: 'The folders they work in together', onSelect: pick(onFolders), tone: 'sky' as const }] : []),
+        { icon: BookMarked, label: 'Knowledge bases', hint: 'Documents read once, searched by many agents', onSelect: pick(() => openKnowledgeBases()), tone: 'violet' },
         { icon: EyeOff, label: 'Anonymize', hint: 'Names and numbers out of a file; the real ones kept for you', onSelect: pick(() => openAnonymize()), tone: 'fuchsia' },
         { icon: FolderLock, label: 'Data rooms', hint: 'A data room anonymized for Claude; results restored here', onSelect: pick(() => openRooms()), tone: 'fuchsia' },
       ],

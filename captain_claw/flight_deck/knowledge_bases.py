@@ -821,6 +821,16 @@ async def create(body: NewBase, user: dict = Depends(get_managed_user)) -> dict:
     return view(row, {})
 
 
+# Before /{kb_id}/…: an agent may be called "search".
+@router.get("/for/{agent}")
+async def for_agent(agent: str, user: dict = Depends(get_managed_user)) -> dict:
+    """The knowledge bases attached to one of the caller's agents."""
+    owner_id = ap._owner(user)
+    ap._own_process(agent, owner_id)
+    rows = await asyncio.to_thread(store().attached, agent, ap.owner_key(owner_id))
+    return {"bases": [view(r) for r in rows]}
+
+
 @router.get("/{kb_id}")
 async def one(kb_id: str, user: dict = Depends(get_managed_user)) -> dict:
     row = mine(kb_id, user)
@@ -994,10 +1004,57 @@ async def detach(kb_id: str, agent: str, user: dict = Depends(get_managed_user))
     return {"ok": True, "detached": gone, "kb": view(row, await asyncio.to_thread(read_record, folder_of(kb_id)))}
 
 
-@router.get("/for/{agent}")
-async def for_agent(agent: str, user: dict = Depends(get_managed_user)) -> dict:
-    """The knowledge bases attached to one of the caller's agents."""
-    owner_id = ap._owner(user)
-    ap._own_process(agent, owner_id)
-    rows = await asyncio.to_thread(store().attached, agent, ap.owner_key(owner_id))
-    return {"bases": [view(r) for r in rows]}
+# ── Browsing one (the Library's knowledge base page) ──────────────────
+#
+# What the kiosk's knowledge browser shows of an agent's knowledge
+# (agent_knowledge), of a knowledge base: its documents with how much of each
+# was read, a document's sections, a section's text, its facts and glossary,
+# and search — through its own index.
+
+_PAGES = {"glossary.md": "Glossary", FACTS_FILE: "Facts"}
+
+
+def browse_place(kb_id: str, user: dict) -> Any:
+    from captain_claw.flight_deck import agent_knowledge as ak
+
+    row = mine(kb_id, user)
+    kb_dir = folder_of(kb_id)
+    return ak.Place(name=str(row["name"]), workspace=kb_dir, record=lambda: read_record(kb_dir),
+                    tool=lambda: INDEXES.get(kb_dir)[1], extras=_PAGES, where="the knowledge base")
+
+
+@router.get("/{kb_id}/browse")
+async def browse(kb_id: str, user: dict = Depends(get_managed_user)) -> dict:
+    from captain_claw.flight_deck import agent_knowledge as ak
+
+    return await ak.overview_of(browse_place(kb_id, user))
+
+
+@router.get("/{kb_id}/browse/doc")
+async def browse_doc(kb_id: str, id: str = Query(..., max_length=200), user: dict = Depends(get_managed_user)) -> dict:
+    from captain_claw.flight_deck import agent_knowledge as ak
+
+    return await ak.document_of(browse_place(kb_id, user), id)
+
+
+@router.get("/{kb_id}/browse/section")
+async def browse_section(kb_id: str, id: str = Query(..., max_length=200), i: int = Query(..., ge=0),
+                         page: int = Query(1, ge=1), user: dict = Depends(get_managed_user)) -> dict:
+    from captain_claw.flight_deck import agent_knowledge as ak
+
+    return await ak.section_of(browse_place(kb_id, user), id, i, page)
+
+
+@router.get("/{kb_id}/browse/extra")
+async def browse_extra(kb_id: str, id: str = Query(..., max_length=40), user: dict = Depends(get_managed_user)) -> dict:
+    from captain_claw.flight_deck import agent_knowledge as ak
+
+    return await ak.extra_of(browse_place(kb_id, user), id)
+
+
+@router.get("/{kb_id}/browse/search")
+async def browse_search(kb_id: str, q: str = Query(..., max_length=300), id: str = Query("", max_length=200),
+                        user: dict = Depends(get_managed_user)) -> dict:
+    from captain_claw.flight_deck import agent_knowledge as ak
+
+    return await ak.search_of(browse_place(kb_id, user), q, id)

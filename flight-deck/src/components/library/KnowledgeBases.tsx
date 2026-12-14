@@ -1,0 +1,553 @@
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  AlertTriangle, ArrowLeft, BookMarked, Bot, Check, FilePlus2, Layers, Lightbulb, Link2, Loader2, Pencil, Plus,
+  Table2, Trash2, Unlink, X,
+} from 'lucide-react'
+import { kbApi, kbSource, type KnowledgeBase } from '../../services/knowledgeBases'
+import { useProcessStore } from '../../stores/processStore'
+import { AgentSetupDialog } from '../layout/AgentSetupDialog'
+import { KbPicker } from '../layout/SetupPickers'
+import { fmtBytes } from '../layout/agentSetup'
+import { KnowledgeBrowser } from './KnowledgeBrowser'
+import { libraryIconBtn as iconBtn } from './libraryParts'
+
+// ── Library → Knowledge bases ─────────────────────────────────────────
+//
+// Documents read once and kept by the person — a data room, the firm's
+// policies — searched by every agent they attach them to (/fd/kb). The list,
+// then one knowledge base's page:
+//
+//   documents — the knowledge browser on it (how much of each was read, its
+//               sections, facts and glossary, search), and Add documents:
+//               the setup dialog reading into it (AgentSetupDialog, ``kb``);
+//   agents    — the agents it is attached to, detached with a click, and the
+//               person's other agents to attach it to;
+//   more      — its spreadsheets' tables, what it keeps as suggestions (how
+//               to work, found in its documents), and the model that read it.
+//
+// Rename and Delete are on its page; deleting says how many agents use it.
+//
+// AgentBases is the other way in: an agent's Materials list the knowledge
+// bases attached to it, each detached with a click, and attach more.
+
+type Tab = 'documents' | 'agents' | 'more'
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`
+const ago = (epoch: number) => {
+  const s = Math.max(0, Date.now() / 1000 - epoch)
+  if (s < 90) return 'just now'
+  if (s < 3600) return `${Math.round(s / 60)} min ago`
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`
+  return `${Math.round(s / 86400)} days ago`
+}
+
+const primaryBtn = 'inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-violet-600 px-4 text-sm font-medium text-white shadow-sm transition-colors hover:bg-violet-500 disabled:opacity-50'
+const quietBtn = 'inline-flex h-9 items-center justify-center gap-1.5 rounded-full border border-zinc-800 px-3.5 text-sm text-zinc-300 transition-colors hover:bg-zinc-800/60 hover:text-zinc-100 disabled:opacity-50'
+
+export function KnowledgeBasesPage({ phone = false, onClose }: { phone?: boolean; onClose: () => void }) {
+  const [bases, setBases] = useState<KnowledgeBase[] | null>(null)
+  const [maxDocs, setMaxDocs] = useState(0)
+  const [error, setError] = useState('')
+  const [openId, setOpenId] = useState<string | null>(null)
+  const [naming, setNaming] = useState<'new' | 'rename' | null>(null)
+  // The setup dialog, reading documents into one.
+  const [reading, setReading] = useState<{ id: string; name: string } | null>(null)
+  const [tick, setTick] = useState(0)
+
+  const reload = useCallback(() => setTick((n) => n + 1), [])
+  useEffect(() => {
+    let live = true
+    kbApi.list()
+      .then((r) => { if (live) { setBases(r.bases); setMaxDocs(r.max_docs); setError('') } })
+      .catch((e) => { if (live) setError(message(e)) })
+    return () => { live = false }
+  }, [tick])
+
+  // Escape: the dialog over it first (they close themselves), then its page, then this.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || reading || naming) return
+      if (openId) setOpenId(null)
+      else onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [reading, naming, openId, onClose])
+
+  const opened = bases?.find((b) => b.id === openId) ?? null
+
+  const made = async (name: string) => {
+    const kb = await kbApi.create(name)
+    setNaming(null)
+    setBases((prev) => [kb, ...(prev ?? [])])
+    setOpenId(kb.id)
+    setReading({ id: kb.id, name: kb.name })
+  }
+
+  return (
+    <div className="relative flex h-full flex-col bg-zinc-950">
+      {openId && opened ? (
+        <BasePage key={openId} base={opened} phone={phone} tick={tick} onBack={() => setOpenId(null)} onClose={onClose}
+          onRename={() => setNaming('rename')}
+          onRead={() => setReading({ id: opened.id, name: opened.name })}
+          onChanged={(kb) => setBases((prev) => (prev ?? []).map((b) => (b.id === kb.id ? { ...b, ...kb } : b)))}
+          onDeleted={() => { setOpenId(null); reload() }} />
+      ) : (
+        <>
+          <div className="flex items-center gap-3 border-b border-zinc-800 px-4 py-3 wide:px-5">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-500/15 text-violet-600 dark:text-violet-400">
+              <BookMarked className="h-[18px] w-[18px]" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <h2 className="truncate text-base font-semibold text-zinc-100">Knowledge bases</h2>
+              {!phone && <p className="truncate text-xs text-zinc-500">Documents read once, searched by every agent you attach them to.</p>}
+            </div>
+            {bases && bases.length > 0 && (
+              <button onClick={() => setNaming('new')} className={primaryBtn}>
+                <Plus className="h-4 w-4" /> {phone ? 'New' : 'New knowledge base'}
+              </button>
+            )}
+            <button onClick={onClose} className={iconBtn} aria-label="Close" title="Close (Esc)"><X className="h-4 w-4" /></button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {error ? (
+              <Centered>
+                <AlertTriangle className="h-6 w-6 text-amber-500" />
+                <p className="max-w-sm text-sm text-zinc-400">{error}</p>
+                <button onClick={reload} className={quietBtn}>Try again</button>
+              </Centered>
+            ) : bases === null ? (
+              <Centered><Loader2 className="h-6 w-6 animate-spin text-zinc-500" /></Centered>
+            ) : bases.length === 0 ? (
+              <Intro maxDocs={maxDocs} onNew={() => setNaming('new')} />
+            ) : (
+              <ul className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3 wide:p-5">
+                {bases.map((b) => <BaseCard key={b.id} base={b} onOpen={() => setOpenId(b.id)} />)}
+              </ul>
+            )}
+          </div>
+        </>
+      )}
+
+      {naming && (
+        <NameDialog
+          title={naming === 'new' ? 'New knowledge base' : 'Rename it'}
+          initial={naming === 'rename' ? opened?.name ?? '' : ''}
+          action={naming === 'new' ? 'Make it and add documents' : 'Rename'}
+          hint={naming === 'new' ? 'A name your agents will see it by — a client, a deal, a team: “Falcon data room”, “HR policies”.' : 'Agents it is attached to see the new name from their next reply.'}
+          onClose={() => setNaming(null)}
+          onSubmit={async (name) => {
+            if (naming === 'new') return made(name)
+            const kb = await kbApi.rename(opened!.id, name)
+            setBases((prev) => (prev ?? []).map((b) => (b.id === kb.id ? { ...b, ...kb } : b)))
+            setNaming(null)
+          }} />
+      )}
+      {reading && (
+        <AgentSetupDialog agent={{ slug: '', name: reading.name }} kb={reading.id}
+          onClose={() => { setReading(null); reload() }} />
+      )}
+    </div>
+  )
+}
+
+// ── The list ──────────────────────────────────────────────────────────
+
+function BaseCard({ base, onOpen }: { base: KnowledgeBase; onOpen: () => void }) {
+  return (
+    <li>
+      <button onClick={onOpen}
+        className="group flex h-full w-full flex-col gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/40 p-4 text-left transition-all hover:-translate-y-0.5 hover:border-violet-500/40 hover:shadow-md">
+        <span className="flex items-start gap-3">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 text-violet-600 transition-colors group-hover:bg-violet-600 group-hover:text-white dark:text-violet-400">
+            <BookMarked className="h-[18px] w-[18px]" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[15px] font-semibold text-zinc-100">{base.name}</span>
+            <span className="block truncate text-xs text-zinc-500">
+              {[plural(base.docs, 'document'), base.bytes ? fmtBytes(base.bytes) : ''].filter(Boolean).join(' · ')}
+            </span>
+          </span>
+        </span>
+        <span className="mt-auto flex flex-wrap items-center gap-1.5 text-[11px]">
+          {base.facts > 0 && <Chip icon={<Lightbulb className="h-3 w-3" />}>{plural(base.facts, 'fact')}</Chip>}
+          <Chip icon={<Bot className="h-3 w-3" />} tone={base.users ? 'on' : 'off'}>
+            {base.users ? `Used by ${plural(base.users, 'agent')}` : 'Not attached yet'}
+          </Chip>
+          <span className="ml-auto text-zinc-500">Updated {ago(base.updated)}</span>
+        </span>
+      </button>
+    </li>
+  )
+}
+
+function Chip({ icon, tone = 'off', children }: { icon: ReactNode; tone?: 'on' | 'off'; children: ReactNode }) {
+  return (
+    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${tone === 'on'
+      ? 'bg-violet-500/10 text-violet-700 dark:text-violet-300' : 'bg-zinc-800 text-zinc-400'}`}>
+      {icon}{children}
+    </span>
+  )
+}
+
+function Intro({ maxDocs, onNew }: { maxDocs: number; onNew: () => void }) {
+  const points: { icon: typeof BookMarked; title: string; text: string }[] = [
+    { icon: FilePlus2, title: 'Read once', text: `Add documents — up to ${maxDocs ? maxDocs.toLocaleString() : 'thousands of'} — and your model reads them a single time. Every one stays whole and searchable.` },
+    { icon: Link2, title: 'Attach to agents', text: 'Each agent you attach it to searches it with its own documents. Each passage says where it is from.' },
+    { icon: Layers, title: 'Kept in one place', text: 'Add or read more of it here, and every agent sees it from its next reply. Detach it, and it stops.' },
+  ]
+  return (
+    <div className="mx-auto flex max-w-2xl flex-col items-center px-5 py-12 text-center">
+      <span className="fd-empty-mark"><BookMarked className="h-6 w-6" /></span>
+      <p className="fd-empty-title mt-4 text-lg">One set of documents, many agents</p>
+      <p className="fd-empty-text mt-1 max-w-md text-sm leading-relaxed">
+        A knowledge base keeps documents — a data room, your policies, a client’s files — for every agent that needs them.
+      </p>
+      <ul className="mt-7 grid w-full gap-2.5 text-left sm:grid-cols-3">
+        {points.map(({ icon: Icon, title, text }) => (
+          <li key={title} className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-4">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-violet-500/10 text-violet-600 dark:text-violet-400"><Icon className="h-4 w-4" /></span>
+            <p className="mt-2.5 text-sm font-medium text-zinc-100">{title}</p>
+            <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">{text}</p>
+          </li>
+        ))}
+      </ul>
+      <button onClick={onNew} className={`${primaryBtn} mt-7 h-10 px-5`}><Plus className="h-4 w-4" /> New knowledge base</button>
+    </div>
+  )
+}
+
+// ── One knowledge base ────────────────────────────────────────────────
+
+function BasePage({ base, phone, tick, onBack, onClose, onRename, onRead, onChanged, onDeleted }: {
+  base: KnowledgeBase
+  phone: boolean
+  /** The list was read again (after a read into it): read this one again too. */
+  tick: number
+  onBack: () => void
+  onClose: () => void
+  onRename: () => void
+  onRead: () => void
+  onChanged: (kb: KnowledgeBase) => void
+  onDeleted: () => void
+}) {
+  const [full, setFull] = useState<KnowledgeBase | null>(null)
+  const [tab, setTab] = useState<Tab>('documents')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const source = useMemo(() => kbSource(base.id), [base.id])
+
+  useEffect(() => {
+    let live = true
+    kbApi.get(base.id)
+      .then((kb) => { if (live) { setFull(kb); setError('') } })
+      .catch((e) => { if (live) setError(message(e)) })
+    return () => { live = false }
+  }, [base.id, base.version, tick])
+
+  const kb = full ?? base
+  const changed = (next: KnowledgeBase) => { setFull(next); onChanged(next) }
+
+  const remove = async () => {
+    const users = kb.agents?.length ?? kb.users
+    const what = `Delete “${kb.name}”? Its ${plural(kb.docs, 'document')}, facts and tables go`
+      + `${users ? `, and the ${plural(users, 'agent')} it is attached to stop searching it` : ''}. This can't be undone.`
+    if (!confirm(what)) return
+    setBusy(true)
+    try {
+      await kbApi.remove(kb.id)
+      onDeleted()
+    } catch (e) {
+      setError(message(e))
+      setBusy(false)
+    }
+  }
+
+  const tabs: { id: Tab; label: string; count?: number }[] = [
+    { id: 'documents', label: 'Documents', count: kb.docs },
+    { id: 'agents', label: 'Agents', count: kb.agents?.length ?? kb.users },
+    { id: 'more', label: phone ? 'More' : 'Tables & suggestions' },
+  ]
+
+  return (
+    <>
+      <div className="flex items-center gap-2 border-b border-zinc-800 px-3 py-3 wide:gap-3 wide:px-5">
+        <button onClick={onBack} className={iconBtn} aria-label="All knowledge bases" title="All knowledge bases"><ArrowLeft className="h-4 w-4" /></button>
+        <span className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-500/15 text-violet-600 sm:flex dark:text-violet-400">
+          <BookMarked className="h-[18px] w-[18px]" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate text-base font-semibold text-zinc-100">{kb.name}</h2>
+          <p className="truncate text-xs text-zinc-500">
+            {[plural(kb.docs, 'document'), kb.facts ? plural(kb.facts, 'fact') : '', kb.bytes ? fmtBytes(kb.bytes) : '', `updated ${ago(kb.updated)}`]
+              .filter(Boolean).join(' · ')}
+          </p>
+        </div>
+        <button onClick={onRead} className={primaryBtn} title="Add documents, or read more of the ones it keeps">
+          <FilePlus2 className="h-4 w-4" />{!phone && ' Add documents'}
+        </button>
+        <button onClick={onRename} className={iconBtn} aria-label="Rename" title="Rename"><Pencil className="h-4 w-4" /></button>
+        <button onClick={() => void remove()} disabled={busy} className={`${iconBtn} hover:text-red-500`} aria-label="Delete" title="Delete">
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+        </button>
+        <button onClick={onClose} className={iconBtn} aria-label="Close" title="Close (Esc)"><X className="h-4 w-4" /></button>
+      </div>
+      <div role="tablist" aria-label={kb.name} className="flex shrink-0 gap-1 overflow-x-auto border-b border-zinc-800 px-3 pt-2 wide:px-4">
+        {tabs.map((t) => {
+          const on = tab === t.id
+          return (
+            <button key={t.id} role="tab" aria-selected={on} onClick={() => setTab(t.id)}
+              className={`-mb-px flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-sm transition-colors ${on
+                ? 'border-violet-500 font-medium text-zinc-100' : 'border-transparent text-zinc-500 hover:text-zinc-300'}`}>
+              {t.label}
+              {t.count ? <span className="rounded-full bg-zinc-800 px-1.5 text-[10px] tabular-nums text-zinc-400">{t.count}</span> : null}
+            </button>
+          )
+        })}
+      </div>
+      {error && <p role="alert" className="mx-4 mt-3 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">{error}</p>}
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {tab === 'documents' && (
+          <KnowledgeBrowser key={kb.version} agent={{ slug: `kb:${kb.id}`, name: kb.name }} source={source} phone={phone} embedded
+            onClose={() => {}} onSetup={onRead} />
+        )}
+        {tab === 'agents' && <div className="h-full overflow-y-auto"><Agents kb={kb} onChanged={changed} /></div>}
+        {tab === 'more' && <div className="h-full overflow-y-auto"><More kb={kb} /></div>}
+      </div>
+    </>
+  )
+}
+
+/** The agents it is attached to, and the person's others to attach it to. */
+function Agents({ kb, onChanged }: { kb: KnowledgeBase; onChanged: (kb: KnowledgeBase) => void }) {
+  const processes = useProcessStore((s) => s.processes)
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const attached = kb.agents ?? []
+  const on = new Set(attached.map((a) => a.slug))
+  // Not a run's passing worker: it's gone when the run ends.
+  const others = processes.filter((p) => !on.has(p.slug) && p.role !== 'worker')
+    .sort((a, b) => a.name.localeCompare(b.name))
+
+  const act = async (slug: string, attach: boolean) => {
+    setBusy(slug)
+    setError('')
+    try {
+      const res = attach ? await kbApi.attach(kb.id, slug) : await kbApi.detach(kb.id, slug)
+      onChanged(res.kb)
+    } catch (e) {
+      setError(message(e))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  return (
+    <div className="mx-auto max-w-3xl px-4 py-5 wide:px-6">
+      {error && <p role="alert" className="mb-3 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">{error}</p>}
+      <p className="fd-section-label mb-2">Attached to</p>
+      {attached.length === 0 ? (
+        <p className="rounded-2xl border border-dashed border-zinc-800 px-4 py-5 text-center text-sm text-zinc-500">
+          No agent searches it yet. Attach it to one below.
+        </p>
+      ) : (
+        <ul className="divide-y divide-zinc-800 rounded-2xl border border-zinc-800 bg-zinc-900/40">
+          {attached.map((a) => (
+            <li key={a.slug} className="flex items-center gap-3 px-4 py-2.5">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-violet-500/10 text-violet-600 dark:text-violet-400"><Bot className="h-4 w-4" /></span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-medium text-zinc-100">{a.name}</span>
+                <span className="block text-[11px] text-zinc-500">Attached {ago(a.attached_at)} · searches it with its own documents</span>
+              </span>
+              <button onClick={() => void act(a.slug, false)} disabled={!!busy} className={quietBtn} title={`${a.name} stops searching it from its next reply`}>
+                {busy === a.slug ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Unlink className="h-3.5 w-3.5" />} Detach
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="fd-section-label mt-6 mb-2">Your other agents</p>
+      {others.length === 0 ? (
+        <p className="text-xs text-zinc-500">{processes.length ? 'All your agents search it.' : 'You have no agents yet.'}</p>
+      ) : (
+        <ul className="divide-y divide-zinc-800 rounded-2xl border border-zinc-800">
+          {others.map((p) => (
+            <li key={p.slug} className="flex items-center gap-3 px-4 py-2">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-zinc-400"><Bot className="h-4 w-4" /></span>
+              <span className="min-w-0 flex-1 truncate text-sm text-zinc-200">{p.name}</span>
+              <button onClick={() => void act(p.slug, true)} disabled={!!busy} className={quietBtn}>
+                {busy === p.slug ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Link2 className="h-3.5 w-3.5" />} Attach
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-4 text-[11px] leading-relaxed text-zinc-500">
+        An agent searches what is attached to it from its next reply, and stops the moment it is detached. Its own documents and setup stay as they are.
+      </p>
+    </div>
+  )
+}
+
+/** Its tables, what it keeps as suggestions, and who read it. */
+function More({ kb }: { kb: KnowledgeBase }) {
+  const tables = kb.tables ?? []
+  const s = kb.suggestions
+  const suggested: [string, number][] = s ? [
+    ['rules', s.rules], ['skills', s.intents], ['ask-you-first items', s.escalation], ['templates', s.templates],
+  ] : []
+  const anySuggested = suggested.some(([, n]) => n > 0)
+  return (
+    <div className="mx-auto max-w-3xl space-y-6 px-4 py-5 wide:px-6">
+      <section>
+        <p className="fd-section-label mb-2 flex items-center gap-1.5"><Table2 className="h-3.5 w-3.5" /> Tables</p>
+        {tables.length === 0 ? (
+          <p className="text-xs text-zinc-500">None — its spreadsheets’ sheets become tables here.</p>
+        ) : (
+          <ul className="divide-y divide-zinc-800 rounded-2xl border border-zinc-800">
+            {tables.map((t) => (
+              <li key={t.name} className="flex items-center gap-3 px-4 py-2 text-sm">
+                <Table2 className="h-4 w-4 shrink-0 text-cyan-600 dark:text-cyan-400" />
+                <span className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-200">{t.name}</span>
+                <span className="hidden min-w-0 truncate text-xs text-zinc-500 sm:block">{t.doc}{t.sheet ? ` › ${t.sheet}` : ''}</span>
+                <span className="shrink-0 text-xs tabular-nums text-zinc-500">{plural(t.rows, 'row')}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      <section>
+        <p className="fd-section-label mb-2 flex items-center gap-1.5"><Check className="h-3.5 w-3.5" /> Suggestions</p>
+        <p className="text-xs leading-relaxed text-zinc-500">
+          {anySuggested
+            ? <>Found in its documents: {suggested.filter(([, n]) => n > 0).map(([w, n]) => `${n} ${w}`).join(', ')}. They are kept with it for the agents you attach it to — none is given to an agent on its own.</>
+            : 'How to work — rules, skills, templates — found in its documents is kept here as suggestions. None yet.'}
+        </p>
+      </section>
+      <section>
+        <p className="fd-section-label mb-2">Read by</p>
+        <p className="text-xs text-zinc-500">{kb.model ? `${kb.model}, the last time documents were read into it.` : 'Nothing read into it yet.'}</p>
+      </section>
+    </div>
+  )
+}
+
+// ── An agent's knowledge bases (its Materials) ────────────────────────
+
+/** The knowledge bases attached to an agent, as a row of chips: detach one, or attach more
+ *  (KbPicker, over the panel this sits in — which must be ``relative``). */
+export function AgentBases({ agent }: { agent: { slug: string; name: string } }) {
+  const [bases, setBases] = useState<KnowledgeBase[] | null>(null)
+  const [picking, setPicking] = useState(false)
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [tick, setTick] = useState(0)
+
+  useEffect(() => {
+    let live = true
+    kbApi.forAgent(agent.slug)
+      .then((r) => { if (live) { setBases(r.bases); setError('') } })
+      .catch((e) => { if (live) setError(message(e)) })
+    return () => { live = false }
+  }, [agent.slug, tick])
+
+  const detach = async (b: KnowledgeBase) => {
+    setBusy(b.id)
+    try {
+      await kbApi.detach(b.id, agent.slug)
+      setBases((prev) => (prev ?? []).filter((x) => x.id !== b.id))
+    } catch (e) {
+      setError(message(e))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  return (
+    <>
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-zinc-800 px-4 py-2 wide:px-5">
+        <span className="mr-1 flex items-center gap-1.5 text-xs text-zinc-500"><BookMarked className="h-3.5 w-3.5" /> Knowledge bases</span>
+        {bases === null && !error && <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-500" />}
+        {bases?.length === 0 && <span className="text-xs text-zinc-600">none attached</span>}
+        {bases?.map((b) => (
+          <span key={b.id} className="inline-flex max-w-[16rem] items-center gap-1 rounded-full bg-violet-500/10 py-0.5 pl-2.5 pr-1 text-xs text-violet-700 dark:text-violet-300"
+            title={`${b.name} — ${plural(b.docs, 'document')}; ${agent.name} searches it with its own`}>
+            <span className="truncate">{b.name}</span>
+            <span className="shrink-0 text-[10px] text-violet-600/70 dark:text-violet-300/60">{b.docs}</span>
+            <button onClick={() => void detach(b)} disabled={!!busy} aria-label={`Detach ${b.name}`} title={`Detach — ${agent.name} stops searching it`}
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full hover:bg-violet-500/20 disabled:opacity-50">
+              {busy === b.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <X className="h-3 w-3" />}
+            </button>
+          </span>
+        ))}
+        <button onClick={() => setPicking(true)}
+          className="inline-flex items-center gap-1 rounded-full border border-dashed border-zinc-700 px-2.5 py-0.5 text-xs text-zinc-400 transition-colors hover:border-violet-500/50 hover:text-zinc-100">
+          <Plus className="h-3 w-3" /> Attach
+        </button>
+        {error && <span role="alert" className="text-xs text-red-600 dark:text-red-400">{error}</span>}
+      </div>
+      {picking && <KbPicker agent={agent} onBack={() => { setPicking(false); setTick((n) => n + 1) }} />}
+    </>
+  )
+}
+
+// ── Small parts ───────────────────────────────────────────────────────
+
+function Centered({ children }: { children: ReactNode }) {
+  return <div className="flex h-full min-h-[16rem] flex-col items-center justify-center gap-3 px-6 text-center">{children}</div>
+}
+
+function NameDialog({ title, initial, action, hint, onSubmit, onClose }: {
+  title: string; initial: string; action: string; hint: string
+  onSubmit: (name: string) => Promise<void>
+  onClose: () => void
+}) {
+  const [name, setName] = useState(initial)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !busy) onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [busy, onClose])
+  const submit = async () => {
+    const clean = name.trim()
+    if (!clean || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await onSubmit(clean)
+    } catch (e) {
+      setError(message(e))
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/60 wide:items-center wide:p-4" onClick={() => !busy && onClose()}>
+      <div role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md rounded-t-2xl border border-zinc-800 bg-zinc-950 pb-[env(safe-area-inset-bottom)] shadow-2xl wide:rounded-2xl wide:pb-0">
+        <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3.5">
+          <h3 className="text-[15px] font-semibold text-zinc-100">{title}</h3>
+          <button onClick={onClose} disabled={busy} className={iconBtn} aria-label="Close"><X className="h-4 w-4" /></button>
+        </div>
+        <form className="flex flex-col gap-3 px-5 py-4" onSubmit={(e) => { e.preventDefault(); void submit() }}>
+          <label className="block">
+            <span className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500">Name</span>
+            <input autoFocus value={name} maxLength={120} onChange={(e) => setName(e.target.value)}
+              className="h-10 w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-base text-zinc-100 placeholder-zinc-600 focus:border-violet-500/60 focus:outline-none wide:text-sm"
+              placeholder="e.g. Falcon data room" />
+          </label>
+          <p className="text-xs leading-relaxed text-zinc-500">{hint}</p>
+          {error && <p role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">{error}</p>}
+          <div className="flex justify-end gap-2 pt-1">
+            <button type="button" onClick={onClose} disabled={busy} className={quietBtn}>Cancel</button>
+            <button type="submit" disabled={busy || !name.trim()} className={primaryBtn}>
+              {busy && <Loader2 className="h-4 w-4 animate-spin" />}{action}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  )
+}

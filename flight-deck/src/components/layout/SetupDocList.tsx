@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import {
-  AlertCircle, BookOpen, Check, ChevronDown, Folder, FolderOpen, Library, Loader2, Map as MapIcon, Minus, Plus, Search, Sparkles,
+  AlertCircle, BookMarked, BookOpen, Check, ChevronDown, Folder, FolderOpen, Library, Loader2, Map as MapIcon, Minus, Plus, Search, Sparkles,
   Table2, Trash2, UploadCloud, X,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
@@ -21,11 +21,14 @@ type Filter = 'all' | 'read' | 'search' | 'problems'
 /** Past this many documents: a search and filters. */
 const FIND_FROM = 7
 
-export function DocList({ docs, maxFiles, agentName, stepTokens, budgeted, notice, onUpload, onFolders, onLibrary, onPatch, onRemove }: {
+export function DocList({ docs, maxFiles, agentName, kb = false, stepTokens, budgeted, notice, onUpload, onFolders, onLibrary,
+  onKnowledgeBase, onPatch, onRemove }: {
   docs: Doc[]
   maxFiles: number
-  /** The agent being set up. */
+  /** The agent being set up (or the knowledge base read into). */
   agentName: string
+  /** Read into a knowledge base, not an agent. */
+  kb?: boolean
   /** How much one reading step takes (0 until known). */
   stepTokens: number
   /** The documents to read are more than the budget: their best sections are read. */
@@ -36,6 +39,8 @@ export function DocList({ docs, maxFiles, agentName, stepTokens, budgeted, notic
   onFolders?: () => void
   /** Pick from the File library (not when an admin sets up for someone). */
   onLibrary?: () => void
+  /** Attach a knowledge base to the agent, instead of adding documents. */
+  onKnowledgeBase?: () => void
   onPatch: (keys: string[], patch: Partial<Doc>) => void
   onRemove: (keys: string[]) => void
 }) {
@@ -114,6 +119,7 @@ export function DocList({ docs, maxFiles, agentName, stepTokens, budgeted, notic
     { id: 'upload', icon: UploadCloud, short: 'Upload', title: 'This computer', hint: 'Drop files here, or browse', run: onUpload },
     ...(onFolders ? [{ id: 'folders', icon: Folder, short: 'Folders', title: 'Shared folders', hint: 'Files, or whole folders, your agents work in', run: onFolders }] : []),
     ...(onLibrary ? [{ id: 'library', icon: Library, short: 'Library', title: 'File library', hint: 'What your agents made or were given', run: onLibrary }] : []),
+    ...(onKnowledgeBase ? [{ id: 'kb', icon: BookMarked, short: 'Knowledge base', title: 'Knowledge base', hint: 'Attach documents read once, kept for many agents', run: onKnowledgeBase }] : []),
   ]
 
   const FILTERS: { id: Filter; label: string }[] = [
@@ -136,12 +142,14 @@ export function DocList({ docs, maxFiles, agentName, stepTokens, budgeted, notic
                 </span>
               )}
             </h4>
-            <p className="mt-0.5 text-xs text-zinc-500">Policies, FAQs, procedures, price lists, templates — whatever {agentName} should go by.</p>
+            <p className="mt-0.5 text-xs text-zinc-500">{kb
+              ? 'Contracts, manuals, policies, reports — read once, searched by every agent you attach it to.'
+              : `Policies, FAQs, procedures, price lists, templates — whatever ${agentName} should go by.`}</p>
           </div>
           {docs.length > 0 && (
             <div className="flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] p-1 shadow-sm" role="group" aria-label="Add documents">
               {sources.map(({ id, icon: Icon, short, title, run }) => (
-                <button key={id} onClick={run} disabled={full} title={title}
+                <button key={id} onClick={run} disabled={full && id !== 'kb'} title={title}
                   className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors disabled:opacity-50 ${id === 'upload'
                     ? 'bg-violet-600 text-white shadow-sm hover:bg-violet-500' : 'text-zinc-400 hover:bg-[var(--fd-hover)] hover:text-zinc-100'}`}>
                   <Icon className="h-3.5 w-3.5" /> {short}
@@ -230,12 +238,14 @@ export function DocList({ docs, maxFiles, agentName, stepTokens, budgeted, notic
         <div className="mt-1 flex flex-1 flex-col justify-center rounded-[var(--fd-radius-card)] border-2 border-dashed border-[var(--fd-line)] bg-[var(--fd-shell)]/40 px-4 py-8 wide:min-h-[22rem] wide:px-8">
           <div className="flex flex-col items-center text-center">
             <span className="fd-empty-mark"><FolderOpen className="h-6 w-6" /></span>
-            <p className="fd-empty-title mt-4 text-base">Give {agentName} what it should go by</p>
+            <p className="fd-empty-title mt-4 text-base">{kb ? `Add documents to ${agentName}` : `Give ${agentName} what it should go by`}</p>
             <p className="fd-empty-text mt-1 max-w-md text-xs leading-relaxed">
-              Drop documents anywhere here, or add them from below. A whole folder’s worth is fine — say what they are and how to use them after.
+              {kb ? 'Drop documents anywhere here, or add them from below. Hundreds are fine — each is kept whole and searchable, read or not.'
+                : 'Drop documents anywhere here, or add them from below. A whole folder’s worth is fine — say what they are and how to use them after.'}
             </p>
           </div>
-          <div className={`mx-auto mt-6 grid w-full max-w-2xl gap-2.5 ${sources.length === 3 ? 'sm:grid-cols-3' : sources.length === 2 ? 'sm:grid-cols-2' : ''}`}>
+          <div className={`mx-auto mt-6 grid w-full gap-2.5 ${sources.length === 4 ? 'max-w-3xl sm:grid-cols-2 xl:grid-cols-4'
+            : sources.length === 3 ? 'max-w-2xl sm:grid-cols-3' : sources.length === 2 ? 'max-w-2xl sm:grid-cols-2' : 'max-w-2xl'}`}>
             {sources.map(({ id, icon: Icon, title, hint, run }) => (
               <button key={id} onClick={run}
                 className="group flex items-center gap-3 rounded-2xl border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] p-3.5 text-left shadow-sm transition-all hover:-translate-y-0.5 hover:border-violet-500/40 hover:shadow-md sm:flex-col sm:items-start sm:gap-3 sm:p-4">

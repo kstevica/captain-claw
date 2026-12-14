@@ -16,6 +16,7 @@ import { passOn, type PassedOn } from '../../services/agentPackage'
 import { agentPracticeApi, type PracticeTask } from '../../services/agentPractice'
 import { onboardingAs } from '../../services/onboardingAs'
 import { KnowledgeBrowser } from '../library/KnowledgeBrowser'
+import { AgentBases } from '../library/KnowledgeBases'
 import { AgentExamPanel, ScoreRing } from './AgentExamDialog'
 import { syncInstructions } from './lessonSync'
 import { ProposalCard } from '../lessons/LessonInbox'
@@ -177,7 +178,7 @@ export function OnboardingDialog({ agent, initialTab = 'overview', phone = false
         <div className="h-full overflow-y-auto"><PracticePanel slug={agent.slug} name={agent.name} /></div>
       )}
       {tab === 'materials' && (
-        <div className="flex h-full flex-col">
+        <div className="relative flex h-full flex-col">
           <div className="flex shrink-0 items-center gap-3 border-b border-zinc-800 px-4 py-2 wide:px-5">
             <p className="min-w-0 flex-1 truncate text-xs text-zinc-500">
               The documents it keeps, whole: it searches them when it answers. Reading one takes rules and facts from it.
@@ -187,6 +188,8 @@ export function OnboardingDialog({ agent, initialTab = 'overview', phone = false
               <FilePlus2 className="h-3.5 w-3.5" /> Add documents
             </button>
           </div>
+          {/* Not in Studio: its agents keep their own documents only. */}
+          {words.onboarding !== 'training' && <AgentBases agent={agent} />}
           <div className="min-h-0 flex-1">
             <KnowledgeBrowser agent={agent} phone={phone} embedded onClose={inline ? () => {} : onClose} onSetup={() => onSetup()} />
           </div>
