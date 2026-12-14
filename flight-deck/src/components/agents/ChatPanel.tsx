@@ -114,6 +114,7 @@ import { injectedAs, noteSummary, tidyServerPaths } from '../../utils/chatOrigin
 import { belowSaved } from '../../utils/chatFiles'
 import { formatSize, getDownloadUrl, getFileTypeGroup, isViewable, type AgentFile } from '../../services/fileTransfer'
 import { sharedFileUrl } from '../../services/sharedWorkspace'
+import { parseVfsPath, vfsApi } from '../../services/vfsApi'
 import { FileIcon } from './AgentFilesPanel'
 import { FileViewer } from './FileViewer'
 import { useQuotaStore } from '../../stores/quotaStore'
@@ -3132,7 +3133,8 @@ function fileKind(group: string, ext: string): string {
  *  never by its path on the server, with Open (a picture, a page or a PDF in
  *  a new tab, text in the viewer) and Download. A picture that won't load
  *  (the agent is off, the file is gone) falls back to its name, never an
- *  empty bubble. A shared agent's file opens through the member routes. */
+ *  empty bubble. A shared agent's file opens through the member routes, a
+ *  file in your folders (`vfs:<folder>/<path>`) through the folder routes. */
 const ChatFileCard = memo(function ChatFileCard({ message, conn, agentId, large }: {
   message: ChatMessage
   conn: { host: string; port: number; auth: string } | null
@@ -3145,20 +3147,27 @@ const ChatFileCard = memo(function ChatFileCard({ message, conn, agentId, large 
   const [zoom, setZoom] = useState(false)
   const path = message.content.trim()
   const name = path.split(/[\\/]/).pop() || path
-  const rel = belowSaved(path)
+  const vfs = useMemo(() => parseVfsPath(path), [path])
+  const rel = vfs ? null : belowSaved(path)
   const dot = name.lastIndexOf('.')
   const ext = dot > 0 ? name.slice(dot).toLowerCase() : ''
   const sharedRef = agentId?.startsWith('shared:') ? agentId.slice('shared:'.length) : ''
-  const urls = sharedRef
-    ? (rel ? { view: sharedFileUrl(sharedRef, rel, 'view'), download: sharedFileUrl(sharedRef, rel, 'download') } : null)
-    : conn?.port
-      ? { view: agentFileViewUrl(path, conn.host, conn.port, conn.auth), download: getDownloadUrl(conn.host, conn.port, path, conn.auth) }
-      : null
+  const urls = vfs
+    ? { view: vfsApi.viewUrl({ project: vfs.project, owner: '' }, vfs.path), download: vfsApi.downloadUrl({ project: vfs.project, owner: '' }, vfs.path) }
+    : sharedRef
+      ? (rel ? { view: sharedFileUrl(sharedRef, rel, 'view'), download: sharedFileUrl(sharedRef, rel, 'download') } : null)
+      : conn?.port
+        ? { view: agentFileViewUrl(path, conn.host, conn.port, conn.auth), download: getDownloadUrl(conn.host, conn.port, path, conn.auth) }
+        : null
   const file: AgentFile = useMemo(() => ({
-    logical: rel ?? name, physical: path, filename: name, extension: ext, exists: true,
+    logical: vfs ? path : rel ?? name, physical: path, filename: name, extension: ext, exists: true,
     size: message.fileSize ?? 0, modified: 0, mime_type: '', is_text: false,
-    source: sharedRef ? 'shared' : 'chat',
-  }), [rel, name, path, ext, message.fileSize, sharedRef])
+    source: vfs ? 'workspace' : sharedRef ? 'shared' : 'chat',
+  }), [vfs, rel, name, path, ext, message.fileSize, sharedRef])
+  // An edit of a folder's file saves through the folder routes.
+  const saveVfs = useCallback(async (text: string) => {
+    if (vfs) await vfsApi.write({ project: vfs.project, owner: '' }, vfs.path, text)
+  }, [vfs])
   const group = getFileTypeGroup(file)
   // An SVG shows as a picture too: in an <img> it never runs a script.
   const picture = message.role === 'image' || ext === '.svg'
@@ -3203,10 +3212,11 @@ const ChatFileCard = memo(function ChatFileCard({ message, conn, agentId, large 
           ? <FileIcon file={file} />
           : picture ? <ImageIcon className="h-4 w-4 shrink-0 text-zinc-500" /> : <Globe className="h-4 w-4 shrink-0 text-zinc-500" />}
         <div className="min-w-0 flex-1">
-          <div className={`truncate text-zinc-300 ${large ? 'text-[15px]' : 'text-sm'}`} title={rel ?? name}>{name}</div>
-          <div className="text-[10px] text-zinc-600">
+          <div className={`truncate text-zinc-300 ${large ? 'text-[15px]' : 'text-sm'}`} title={vfs ? path : rel ?? name}>{name}</div>
+          <div className="truncate text-[10px] text-zinc-600">
             {kind}
             {message.fileSize !== undefined && message.fileSize > 0 && <> · {formatSize(message.fileSize)}</>}
+            {vfs && <> · in {vfs.project}</>}
             {' · '}{formatTime(message.timestamp)}
           </div>
         </div>
@@ -3230,7 +3240,9 @@ const ChatFileCard = memo(function ChatFileCard({ message, conn, agentId, large 
           </a>
         )}
       </div>
-      {viewing && urls && (sharedRef ? (
+      {viewing && urls && (vfs ? (
+        <FileViewer file={file} urls={urls} onSave={saveVfs} onClose={() => setViewing(false)} />
+      ) : sharedRef ? (
         <FileViewer file={file} urls={urls} readOnly onClose={() => setViewing(false)} />
       ) : conn && (
         <FileViewer file={file} host={conn.host} port={conn.port} auth={conn.auth} onClose={() => setViewing(false)} />

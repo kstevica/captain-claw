@@ -332,15 +332,17 @@ def _resolved(path: Any, base: Path | None) -> str:
         return str(p)
 
 
-def file_card_frame(path: Path) -> dict[str, Any]:
+def file_card_frame(path: Path, *, shown_as: str = "") -> dict[str, Any]:
     """The web chat's card for a file a turn made: a picture, a page, or any
     other file (``role`` "file", with its name and size). ``content`` is the
     path on the agent — the client opens it through the file routes and shows
-    only the name."""
+    only the name — or *shown_as*: a file in the shared folders goes as
+    ``vfs:<folder>/<path>``, which Flight Deck opens through its folder
+    routes."""
     ext = path.suffix.lower()
     role = "image" if ext in _CARD_IMAGE_EXT else "html_file" if ext in _CARD_PAGE_EXT else "file"
     frame: dict[str, Any] = {
-        "type": "chat_message", "role": role, "content": str(path),
+        "type": "chat_message", "role": role, "content": shown_as or str(path),
         "timestamp": datetime.now(UTC).isoformat(),
     }
     if role == "file":
@@ -361,8 +363,10 @@ async def _send_reply_images(
     finds them; Jev decides when the reply names no file), then a card for
     every other file the turn made in ``saved/`` — by a script, a shell
     command, the docx/xlsx/pdf tools — so the person can open or download
-    it instead of reading a server path. *own_session_only*: a member's or a
-    public session's turn sees only its session's folders. Never raises."""
+    it instead of reading a server path, and for every file in the shared
+    folders (``vfs:``) it wrote, or named and changed. *own_session_only*: a
+    member's or a public session's turn sees only its session's folders, and
+    gets no shared-folder cards. Never raises."""
     from captain_claw import reply_images
     from captain_claw import turn_deliverables as _deliverables
     from captain_claw.platform_adapter import effective_turn_start_idx
@@ -401,6 +405,17 @@ async def _send_reply_images(
                 continue
             shown.add(key)
             send(file_card_frame(path))
+        # …and the files it wrote in the shared folders, which Flight Deck
+        # serves itself. The owner's turns only: a member's folders are their
+        # own, and a visitor has none.
+        if not own_session_only:
+            for shown_as, path in await asyncio.to_thread(
+                    _deliverables.vfs_files_this_turn, turn_messages, reply, started_at):
+                key = _resolved(path, base)
+                if key in shown:
+                    continue
+                shown.add(key)
+                send(file_card_frame(path, shown_as=shown_as))
     except Exception as exc:
         log.warning("Reply pictures and file cards not shown", error=str(exc))
 

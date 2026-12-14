@@ -38,6 +38,17 @@ const qs = (o: Record<string, string | number | undefined>) => {
 
 const json = (body: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(body) })
 
+/** A file in the caller's own folders as an agent names it,
+ *  `vfs:<folder>/<path>`: the folder and the path in it. Null for anything
+ *  else — a folder alone, a shared pack (`vfs:@…`), a path that climbs out. */
+export function parseVfsPath(text: string): { project: string; path: string } | null {
+  const m = /^vfs:\/*([^/@][^/]*)\/(.+)$/i.exec(text.trim())
+  if (!m) return null
+  const parts = m[2].split('/').filter((p) => p && p !== '.')
+  if (!parts.length || parts.includes('..')) return null
+  return { project: m[1], path: parts.join('/') }
+}
+
 /** A file URL a preview, the viewer or a link opens directly: the FD token
  *  rides along. `version` (its change time) gives each version its own URL. */
 function fileUrl(what: 'view' | 'download' | 'thumb', ref: FolderRef, path: string, version?: number): string {

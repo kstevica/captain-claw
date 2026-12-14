@@ -310,3 +310,120 @@ def new_files_this_turn(
                 break
     found.sort(key=lambda item: (item[0], str(item[1])))
     return [p for _m, p in found[-max(0, int(limit)):]] if limit else []
+
+
+# ── Shared folders (VFS) ──
+
+# A shared-folder file as a reply or a tool's result names it:
+# vfs:<folder>/<path to a file with an extension>. Never a shared pack
+# (vfs:@alias/…): those are read-only, nothing a turn makes.
+_VFS_FILE_RE = re.compile(
+    r"(?<![\w/])vfs:(?!/*@)/*[^\s`'\"()<>\[\]{}|,;*]+\.[A-Za-z0-9]{1,8}(?![\w/])", re.IGNORECASE)
+# What edit says of the file it changed ("File: <path>").
+_EDITED_LINE_RE = re.compile(r"^File: (.+)$")
+# The tools whose result names a file they wrote.
+VFS_CARD_TOOLS = DOCUMENT_TOOLS | {"write", "edit"}
+# A tool's result names its file near the top: never read past this.
+_VFS_TOOL_LINES = 40
+
+
+def vfs_display(path: Any) -> str | None:
+    """*path* as ``vfs:<folder>/<path>`` when it is a file in one of this
+    agent's shared folders (its own tree, a Drive mount, a linked folder),
+    else None. None too for anything hidden: a folder's bookkeeping."""
+    from captain_claw import vfs
+
+    real = Path(os.path.realpath(os.fspath(path)))
+    root = Path(os.path.realpath(vfs.user_root()))
+    project, rest = "", ()
+    if vfs.path_within(real, root):
+        try:
+            parts = real.relative_to(root).parts
+        except ValueError:
+            return None
+        # A Drive mount lives under .drive/<name>/: its folder is <name>.
+        if len(parts) >= 3 and parts[0] == ".drive":
+            project, rest = parts[1], parts[2:]
+        elif len(parts) >= 2:
+            project, rest = parts[0], parts[1:]
+    else:
+        for name in vfs.read_links_at(root):
+            tgt = vfs.safe_link_target_at(root, str(name))
+            if tgt is None:
+                continue
+            tgt = Path(os.path.realpath(tgt))
+            if not vfs.path_within(real, tgt):
+                continue
+            try:
+                project, rest = str(name), real.relative_to(tgt).parts
+            except ValueError:
+                continue
+            break
+    if not project or not rest or project.startswith(".") or any(p.startswith(".") for p in rest):
+        return None
+    return f"vfs:{project}/" + "/".join(rest)
+
+
+def _vfs_candidate(raw: str) -> Path | None:
+    """The file *raw* names: a ``vfs:`` path resolved in this agent's shared
+    folders, or an absolute path as it is. None for anything else, or when
+    the agent may not use its folders here."""
+    raw = str(raw or "").strip().strip("`*")
+    try:
+        from captain_claw import vfs
+
+        if vfs.is_vfs_path(raw):
+            return vfs.resolve_vfs_path(raw)
+        path = Path(raw)
+        return path if path.is_absolute() else None
+    except Exception:  # noqa: BLE001 — a member without folders, a bad path: no card
+        return None
+
+
+def vfs_files_this_turn(messages: list[dict], reply: str, since: float, *,
+                        limit: int = TURN_FILES_MAX) -> list[tuple[str, Path]]:
+    """The files in the agent's shared folders (VFS) that this turn made or
+    changed, as ``(vfs:<folder>/<path>, real path)``: those a file tool said
+    it wrote (write, edit, docx, xlsx, pptx) and those the reply names —
+    modified at or after *since*. A file the reply only mentions, unchanged,
+    gets none. Each file once, in the order named, at most *limit* (the last
+    named). Never raises.
+
+    *messages*: the turn's session messages (only ``role: tool`` ones are
+    read)."""
+    if since <= 0 or limit <= 0:
+        return []
+    named: list[str] = []
+    for msg in messages:
+        if str(msg.get("role", "")) != "tool":
+            continue
+        if str(msg.get("tool_name", "")).strip().lower() not in VFS_CARD_TOOLS:
+            continue
+        content = str(msg.get("content", "") or "")
+        if content.lstrip().lower().startswith("error"):
+            continue
+        for line in content.splitlines()[:_VFS_TOOL_LINES]:
+            line = line.strip()
+            m = next((m for rx in (*_MADE_LINE_RES, _EDITED_LINE_RE) if (m := rx.match(line))), None)
+            if m:
+                named.append(m.group(1).strip())
+    named.extend(m.group(0) for m in _VFS_FILE_RE.finditer(str(reply or "")))
+    found: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+    for raw in named:
+        path = _vfs_candidate(raw)
+        if path is None:
+            continue
+        try:
+            real = Path(os.path.realpath(path))
+            st = real.stat()
+            if not stat.S_ISREG(st.st_mode) or st.st_mtime < since or str(real) in seen:
+                continue
+            shown = vfs_display(real)
+        except Exception:  # noqa: BLE001 — unreadable, or folders not ours here
+            continue
+        if shown is None:
+            continue
+        seen.add(str(real))
+        found.append((shown, real))
+    return found[-limit:]
