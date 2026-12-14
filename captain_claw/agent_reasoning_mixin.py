@@ -1838,6 +1838,11 @@ class AgentReasoningMixin:
                 }
 
         if not has_list_work and not members:
+            # The extractor read the message and answered: no list here. The
+            # caller's link fallback then needs far more links to overrule it
+            # than when the extractor never answered (an error, a cut reply).
+            if isinstance(payload, dict) and "has_list_work" in payload:
+                return {**fallback, "no_list_work": True}
             return fallback
         strategy = self._choose_list_execution_strategy(
             user_input=user_input,

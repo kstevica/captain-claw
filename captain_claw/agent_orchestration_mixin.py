@@ -47,6 +47,70 @@ _STUCK_WARMUP_SCALE = 40
 # The links in a message that make it a list to work through (each link one
 # item), when the list extractor found fewer: below this they are references.
 _MIN_INPUT_URLS_FOR_LIST = 3
+# The list extractor read the message and answered "no list work": a handful
+# of links are then where to look ("search here", "the form is at …"), and
+# only a long paste of links still reads as a list it may have missed.
+_MIN_INPUT_URLS_AFTER_NO_LIST = 8
+# A link with one of these is a pattern to fill in ("…/search?q=...",
+# "…/users/{id}"), not a page to fetch.
+_URL_PLACEHOLDER_MARKS = ("...", "…", "{", "<")
+
+
+def _worklist_urls(urls: list[str]) -> list[str]:
+    """The links of a message that can be fetched as they stand.
+
+    Drops patterns to fill in and the sentence punctuation a link picked up
+    ("…&SIC=2851."), so three "where to look" links — one of them a search
+    pattern — no longer count as a three-item list.
+    """
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in urls or []:
+        url = str(raw or "").strip()
+        if not url or any(mark in url for mark in _URL_PLACEHOLDER_MARKS):
+            continue
+        url = url.rstrip(".,;:!?")
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        out.append(url)
+    return out
+
+
+def _min_input_urls_for_list(list_task_plan: dict[str, Any] | None) -> int:
+    """How many links make a message a list, given what the extractor said."""
+    if isinstance(list_task_plan, dict) and list_task_plan.get("no_list_work"):
+        return _MIN_INPUT_URLS_AFTER_NO_LIST
+    return _MIN_INPUT_URLS_FOR_LIST
+
+
+def _scale_done_note(micro_result: dict[str, Any] | None, output_file: str = "") -> str:
+    """What the model is told, once, when the scale loop hands the turn back."""
+    result = micro_result or {}
+    processed = int(result.get("processed", 0) or 0)
+    total = int(result.get("total", 0) or 0)
+    if result.get("skipped_unresolvable"):
+        return (
+            f"[Scale loop skipped] The {total} listed items are things to "
+            "create, not sources to read, so nothing was processed.\n\n"
+            "Carry on with the ORIGINAL user request yourself."
+        )
+    if processed <= 0:
+        return (
+            f"[Scale loop completed] None of the {total} items could be read, "
+            "so nothing was processed for them.\n\nCarry on with the ORIGINAL "
+            "user request yourself: those items may only be places to look, "
+            "not the work itself."
+        )
+    return (
+        f"[Scale loop completed] {processed} of {total} items processed."
+        + (f" Output file: {output_file}." if output_file else "")
+        + "\n\nNow review the ORIGINAL user request and continue "
+        "with any remaining steps not handled by the scale "
+        "processing (e.g. summarising the output, emailing, "
+        "analysing, charting). If all steps are already "
+        "complete, provide a concise final summary."
+    )
 
 
 # Context-overflow wordings that carry no parseable numbers (Anthropic, Gemini,
@@ -2339,6 +2403,28 @@ class AgentOrchestrationMixin:
             )
             return finalized, final_text, fin_success
 
+        # True once a scale loop handed the turn back: the steps after it
+        # (summarise, email, chart) are still work the turn owes.
+        scale_post_work = False
+
+        def post_scale_note(micro_result: dict[str, Any]) -> None:
+            """Tell the model, once, that the scale loop handed the turn back.
+
+            The note goes into the turn's history, where it is read once. Held
+            as gate feedback it was appended as the last word of every later
+            call of the turn, and the model answered it on every step ("The
+            scale loop only covered …") or took its "provide a final summary"
+            as an order to stop.
+            """
+            nonlocal completion_feedback, scale_post_work
+            _sp_note = getattr(self, "_scale_progress", None)
+            _out = str(_sp_note.get("_output_file", "") or "") if _sp_note else ""
+            self._add_session_message(
+                role="user", content=_scale_done_note(micro_result, _out),
+            )
+            completion_feedback = ""
+            scale_post_work = True
+
         turn_start_idx = len(self.session.messages) if self.session else 0
 
         # Compute a domain filter so that _collect_recent_source_urls only
@@ -2536,12 +2622,14 @@ class AgentOrchestrationMixin:
             and not self._scale_system_disabled()
         ):
             url_extraction_source = user_input if clarification_context_applied else effective_user_input
-            input_urls = self._extract_urls(url_extraction_source)
+            input_urls = _worklist_urls(self._extract_urls(url_extraction_source))
             # A list is several links. One or two are where to look ("the
             # database is at <url>"), not a worklist; read as one, a single
             # link made a one-member list whose "process every member" note
-            # rode on every later call of the turn.
-            if (len(input_urls) >= _MIN_INPUT_URLS_FOR_LIST
+            # rode on every later call of the turn. When the extractor read
+            # the message and said "no list work", it takes a long paste of
+            # links to overrule it.
+            if (len(input_urls) >= _min_input_urls_for_list(list_task_plan)
                     and len(input_urls) > len(list_task_plan.get("members", []))):
                 existing_members = set(
                     str(m).strip() for m in list_task_plan.get("members", [])
@@ -2811,18 +2899,7 @@ class AgentOrchestrationMixin:
                     total=micro_result.get("total", 0),
                 )
                 self._scale_progress = None
-            _sp_cont = getattr(self, "_scale_progress", None)
-            _cont_out = _sp_cont.get("_output_file", "") if _sp_cont else ""
-            completion_feedback = (
-                f"[Scale loop completed] {micro_result.get('processed', 0)} of "
-                f"{micro_result.get('total', 0)} items processed."
-                + (f" Output file: {_cont_out}." if _cont_out else "")
-                + "\n\nNow review the ORIGINAL user request and continue "
-                "with any remaining steps not handled by the scale "
-                "processing (e.g. summarising the output, emailing, "
-                "analysing, charting). If all steps are already "
-                "complete, provide a concise final summary."
-            )
+            post_scale_note(micro_result)
             log.info(
                 "Scale early takeover done — continuing main loop for post-processing",
                 processed=micro_result.get("processed", 0),
@@ -2970,6 +3047,7 @@ class AgentOrchestrationMixin:
                 remaining_work = (
                     self._pipeline_has_remaining_work(planning_pipeline)
                     or bool(completion_feedback)
+                    or scale_post_work
                     or bool(completion_requirements)
                 )
                 can_extend = soft_turn_iterations < hard_turn_iterations
@@ -3917,19 +3995,7 @@ class AgentOrchestrationMixin:
                                 return finish(final_text, success=finish_success)
                             continue
                         # Continue main loop for remaining steps.
-                        _sp_cont = getattr(self, "_scale_progress", None)
-                        _cont_out = _sp_cont.get("_output_file", "") if _sp_cont else ""
-                        completion_feedback = (
-                            f"[Scale loop completed] {micro_result.get('processed', 0)} of "
-                            f"{micro_result.get('total', 0)} items processed."
-                            + (f" Output file: {_cont_out}." if _cont_out else "")
-                            + "\n\nNow review the ORIGINAL user request and "
-                            "continue with any remaining steps not handled "
-                            "by the scale processing (e.g. summarising the "
-                            "output, emailing, analysing, charting). If all "
-                            "steps are already complete, provide a concise "
-                            "final summary."
-                        )
+                        post_scale_note(micro_result)
                         _post_budget = iteration + 10
                         if soft_turn_iterations < _post_budget:
                             soft_turn_iterations = _post_budget
@@ -3966,19 +4032,7 @@ class AgentOrchestrationMixin:
                             return finish(final_text, success=finish_success)
                         continue
                     # Continue main loop for remaining steps.
-                    _sp_cont = getattr(self, "_scale_progress", None)
-                    _cont_out = _sp_cont.get("_output_file", "") if _sp_cont else ""
-                    completion_feedback = (
-                        f"[Scale loop completed] {micro_result.get('processed', 0)} of "
-                        f"{micro_result.get('total', 0)} items processed."
-                        + (f" Output file: {_cont_out}." if _cont_out else "")
-                        + "\n\nNow review the ORIGINAL user request and "
-                        "continue with any remaining steps not handled "
-                        "by the scale processing (e.g. summarising the "
-                        "output, emailing, analysing, charting). If all "
-                        "steps are already complete, provide a concise "
-                        "final summary."
-                    )
+                    post_scale_note(micro_result)
                     _post_budget = iteration + 10
                     if soft_turn_iterations < _post_budget:
                         soft_turn_iterations = _post_budget
@@ -4001,6 +4055,8 @@ class AgentOrchestrationMixin:
                     _fa == "write_file"
                     and self._turn_has_successful_tool(turn_start_idx, "write")
                     and not completion_feedback
+                    # The scale loop's own writes are not the turn's last word.
+                    and not scale_post_work
                 ):
                     completion_feedback = (
                         "The output file has been written successfully. "
@@ -4129,19 +4185,7 @@ class AgentOrchestrationMixin:
                                 return finish(final_text, success=finish_success)
                             continue
                         # Continue main loop for remaining steps.
-                        _sp_cont = getattr(self, "_scale_progress", None)
-                        _cont_out = _sp_cont.get("_output_file", "") if _sp_cont else ""
-                        completion_feedback = (
-                            f"[Scale loop completed] {micro_result.get('processed', 0)} of "
-                            f"{micro_result.get('total', 0)} items processed."
-                            + (f" Output file: {_cont_out}." if _cont_out else "")
-                            + "\n\nNow review the ORIGINAL user request and "
-                            "continue with any remaining steps not handled "
-                            "by the scale processing (e.g. summarising the "
-                            "output, emailing, analysing, charting). If all "
-                            "steps are already complete, provide a concise "
-                            "final summary."
-                        )
+                        post_scale_note(micro_result)
                         _post_budget = iteration + 10
                         if soft_turn_iterations < _post_budget:
                             soft_turn_iterations = _post_budget
@@ -4178,19 +4222,7 @@ class AgentOrchestrationMixin:
                             return finish(final_text, success=finish_success)
                         continue
                     # Continue main loop for remaining steps.
-                    _sp_cont = getattr(self, "_scale_progress", None)
-                    _cont_out = _sp_cont.get("_output_file", "") if _sp_cont else ""
-                    completion_feedback = (
-                        f"[Scale loop completed] {micro_result.get('processed', 0)} of "
-                        f"{micro_result.get('total', 0)} items processed."
-                        + (f" Output file: {_cont_out}." if _cont_out else "")
-                        + "\n\nNow review the ORIGINAL user request and "
-                        "continue with any remaining steps not handled "
-                        "by the scale processing (e.g. summarising the "
-                        "output, emailing, analysing, charting). If all "
-                        "steps are already complete, provide a concise "
-                        "final summary."
-                    )
+                    post_scale_note(micro_result)
                     _post_budget = iteration + 10
                     if soft_turn_iterations < _post_budget:
                         soft_turn_iterations = _post_budget
@@ -4209,6 +4241,8 @@ class AgentOrchestrationMixin:
                     _fa_emb == "write_file"
                     and self._turn_has_successful_tool(turn_start_idx, "write")
                     and not completion_feedback
+                    # The scale loop's own writes are not the turn's last word.
+                    and not scale_post_work
                 ):
                     completion_feedback = (
                         "The output file has been written successfully. "

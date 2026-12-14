@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from captain_claw.config import get_config
+from captain_claw.context_spill import challenge_page
 from captain_claw.llm import Message, ToolCall
 from captain_claw.logging import get_logger
 
@@ -1891,6 +1892,27 @@ class AgentScaleLoopMixin:
                         continue
 
                     extracted_content = extract_result.content or ""
+
+                    # A site's bot check or rate-limit notice comes back as a
+                    # page (often status 200). Summarised, it filled the output
+                    # with "FAILED — no usable data" sections and the item
+                    # counted as processed; it is a failed read.
+                    if tool_name == "web_fetch" and challenge_page(extracted_content):
+                        log.warning("Scale micro-loop: blocked page", item=item_label)
+                        _blocked_error = (
+                            "the site answered with a bot check or rate-limit "
+                            "notice, not the page"
+                        )
+                        self._emit_tool_output(
+                            "scale_micro_loop",
+                            {"item": item_label, "step": "extract", "tool": tool_name},
+                            f"[{item_num}/{total}] BLOCKED PAGE: {item_label}\nError: {_blocked_error}",
+                        )
+                        errors.append({"item": item_label, "phase": "extract", "error": _blocked_error})
+                        failed += 1
+                        done_items.add(item)
+                        sp["done_items"] = done_items
+                        continue
 
             _t_extract_end = _time.monotonic()
             _extract_sec = round(_t_extract_end - _t_extract_start, 2)

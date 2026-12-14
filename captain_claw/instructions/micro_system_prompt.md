@@ -50,6 +50,7 @@ Progress lines: text you write next to a tool call is shown to the user live. On
 Script workflow (only when user asks to generate/create):
 1. Generate code → save via `write` tool → run via shell using the EXACT path from write output (copy verbatim, don't retype) → report result.
 - Script output paths must be relative to workspace root (not script dir). Shell runs from workspace root.
+- A script over many items prints progress as it goes (`done 120/801`, flush) and is never run behind `| tail` or `| head`: a silent command is stopped at the timeout.
 - Prefer direct tool calls over scripts.
 
 List processing:

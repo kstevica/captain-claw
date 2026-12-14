@@ -19,6 +19,7 @@ import { parseModelSwitch, type ModelSwitchInfo } from '../utils/modelSwitch'
 import { effortFor, useReasoningStore } from './reasoningStore'
 import { driveFor, useDriveStore } from './driveStore'
 import { parseDrive } from '../services/driveLevels'
+import { foldLiveOutput, type LiveOutput } from './liveOutput'
 
 // ── Chat persistence helpers ──
 
@@ -1354,6 +1355,36 @@ const _heardAt = new Map<string, number>()
 /** Busy refusals since the agent last said the lane is free. */
 const _holdRefusals = new Map<string, number>()
 
+// A chatty command prints hundreds of lines a second; the chat redraws its
+// live line at most this often, with the latest one.
+const LIVE_OUTPUT_EVERY_MS = 400
+const _liveNext = new Map<string, LiveOutput | null>()
+const _liveTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+/** Take in one streamed chunk of a running command's output. */
+function noteLiveOutput(key: string, chunk: string) {
+  const shown = _liveNext.has(key) ? _liveNext.get(key) : useChatStore.getState().sessions.get(key)?.liveOutput
+  const next = foldLiveOutput(shown, chunk)
+  if (next === (shown ?? null) || (next && shown && next.line === shown.line && next.note === shown.note)) return
+  _liveNext.set(key, next)
+  if (_liveTimers.has(key)) return
+  _liveTimers.set(key, setTimeout(() => {
+    _liveTimers.delete(key)
+    const latest = _liveNext.get(key)
+    _liveNext.delete(key)
+    // The command may have ended meanwhile: a free agent shows nothing.
+    if (latest && useChatStore.getState().sessions.get(key)?.busy) updateSession(key, { liveOutput: latest })
+  }, LIVE_OUTPUT_EVERY_MS))
+}
+
+/** Forget what was waiting to be shown (the step it belonged to is over). */
+function dropLiveOutput(key: string) {
+  const timer = _liveTimers.get(key)
+  if (timer) clearTimeout(timer)
+  _liveTimers.delete(key)
+  _liveNext.delete(key)
+}
+
 function heardFrom(key: string) {
   _heardAt.set(key, Date.now())
 }
@@ -1887,6 +1918,10 @@ interface ChatSession {
    *  both (or 30s without a sign of work). Never true while `busy` is false. */
   stopping: boolean
   statusText: string
+  /** Runtime only: what the command the agent is running last printed (and
+   *  how long it has been quiet), shown under the busy line. Null between
+   *  commands and whenever the agent is free. */
+  liveOutput?: LiveOutput | null
   models: AgentModelInfo[]
   personalities: AgentPersonalityInfo[]
   activeModel: string
@@ -2613,6 +2648,11 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       const s = useChatStore.getState().sessions.get(key)
       // After Stop the line keeps saying so until the turn ends.
       const patch: Partial<ChatSession> = { busy: !idle, statusText: idle ? '' : s?.stopping ? 'Stopping…' : text }
+      // A new step: what the last command printed no longer describes it.
+      if (idle || text !== s?.statusText) {
+        dropLiveOutput(key)
+        patch.liveOutput = null
+      }
       // Record when agent first becomes busy (for tok/s calculation)
       if (!idle && s && !s.busy) patch._busyStartedAt = Date.now()
       updateSession(key, patch)
@@ -2625,9 +2665,15 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     // The thinking console's lines, streamed text and tool output: the chat
     // doesn't show them, but they say a turn is at work (a stopped one too),
     // so the lane isn't counted free on a timer meanwhile.
-    for (const sign of ['thinking', 'response_stream', 'tool_stream']) {
+    for (const sign of ['thinking', 'response_stream']) {
       ws.on(sign, () => heardFrom(key))
     }
+    // A running command's output, line by line: the latest line goes under
+    // the busy line, so a script that reports its progress can be followed.
+    ws.on('tool_stream', (data) => {
+      heardFrom(key)
+      noteLiveOutput(key, String(data.chunk ?? ''))
+    })
 
     ws.on('narration', (data) => {
       // Live between-step narration — show it in the flow as a subtle blurb
@@ -4050,6 +4096,8 @@ function updateSession(containerId: string, patch: Partial<ChatSession>) {
     // Whatever frees the agent (the stopped turn's reply, "ready", a dropped
     // socket) also ends a Stop that was still landing.
     if (!updated.busy && updated.stopping) updated.stopping = false
+    // A free agent runs no command.
+    if (!updated.busy && updated.liveOutput) updated.liveOutput = null
     // The one place every "agent is free again" passes through (status idle,
     // a reply, an error, a stop that landed, a command result): the queue
     // may go on.

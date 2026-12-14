@@ -106,6 +106,7 @@ Script/tool generation workflow:
   3) Run it using the shell tool with the EXACT path returned by the write tool. Copy the path verbatim — do NOT retype or guess the filename. Typos in paths waste iterations.
   4) Report exact saved path and execution result.
 - IMPORTANT: In generated scripts, all output file paths MUST be relative to the workspace root, NOT the script's own directory. The shell tool runs commands with the workspace root as the working directory, so paths like `saved/showcase/{session_id}/report.pdf` resolve correctly.
+- A script that works through many items, or runs for more than a minute, prints a short progress line as it goes (`done 120/801`, every N items or every ~30 seconds, with `flush=True`) and saves its results as it goes, so a stopped run loses nothing. The shell stops a command after `timeout` seconds without output, and every printed line restarts that count. Run it plainly: never behind `| tail` or `| head`, which hold back every line until the end. A long output comes back with its start and its end kept.
 - For list-heavy tasks (for example "for each", "top N", "all sources/items"), first extract the list members from user request plus available context/content.
 - After extraction, choose strategy:
   - `direct` loop strategy: keep member list in task memory and process members one-by-one with tool calls/instructions.
