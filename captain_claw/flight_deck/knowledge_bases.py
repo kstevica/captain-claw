@@ -26,7 +26,13 @@ loaded at once, each let go after ``_IDLE_S`` unused.
 
 Routes (``/fd/kb``), the owner's alone (or an admin's acting for them): the
 list, a new one, one, rename, delete; ``stage`` (read more of documents it
-keeps), ``apply`` (write a reviewed read into it) and ``search``.
+keeps), ``apply`` (write a reviewed read into it) and ``search``; attaching
+it to their agents and detaching it (``…/agents``), and an agent's own
+(``/for/{agent}``).
+
+And for the agents themselves (``/fd/kb/agent/…``, by the agent's identity):
+the knowledge bases attached to it, a search across them, and a list,
+outline or section — what their knowledge tool shows next to their own.
 """
 
 from __future__ import annotations
@@ -45,7 +51,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from captain_claw.flight_deck import agent_preset as ap
@@ -150,6 +156,49 @@ class Store:
         with self._lock:
             return int(self._conn.execute("SELECT COUNT(*) FROM kb_attachments WHERE kb = ?", (kb_id,)).fetchone()[0])
 
+    # Attachments: an agent (by slug) searches a knowledge base. *owner* is the
+    # owner key of the person who attached it — the agent's owner.
+
+    def attach(self, agent: str, kb_id: str, owner: str, by: str = "") -> bool:
+        """Attach; False when it already was."""
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO kb_attachments (agent, kb, owner, attached_by, attached_at) "
+                "VALUES (?, ?, ?, ?, ?)", (agent, kb_id, owner, by, time.time()))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def detach(self, agent: str, kb_id: str) -> bool:
+        """Detach; False when it wasn't attached."""
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM kb_attachments WHERE agent = ? AND kb = ?", (agent, kb_id))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def agents(self, kb_id: str) -> list[dict]:
+        """The agents it is attached to, first attached first."""
+        with self._lock:
+            rows = self._conn.execute("SELECT agent, owner, attached_by, attached_at FROM kb_attachments "
+                                      "WHERE kb = ? ORDER BY attached_at", (kb_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def attached(self, agent: str, owner: str) -> list[dict]:
+        """The knowledge bases *agent* searches: attached by its owner, and
+        theirs (sharing with other people comes with grants)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT kb.*, a.attached_at FROM kb_attachments a JOIN knowledge_bases kb ON kb.id = a.kb "
+                "WHERE a.agent = ? AND a.owner = ? AND kb.owner = ? ORDER BY a.attached_at",
+                (agent, owner, owner)).fetchall()
+        return [dict(r) for r in rows]
+
+    def forget_agent(self, agent: str) -> int:
+        """An agent removed: its attachments go, so a later agent with its slug starts without them."""
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM kb_attachments WHERE agent = ?", (agent,))
+            self._conn.commit()
+            return cur.rowcount
+
 
 _STORES: dict[str, Store] = {}
 _STORES_LOCK = threading.Lock()
@@ -212,13 +261,31 @@ async def max_docs(user: dict) -> int:
     return STUDIO_MAX_DOCS if studio else MAX_DOCS
 
 
+def forget_agent(slug: str) -> None:
+    """An agent was removed (server._remove_process_agent): its attachments go. Never raises."""
+    try:
+        if store().forget_agent(slug):
+            log.info("knowledge base: a removed agent's attachments went", agent=slug)
+    except Exception:  # noqa: BLE001 — the agent is removed either way
+        log.warning("knowledge base: a removed agent's attachments stayed", agent=slug, exc_info=True)
+
+
+def _agent_names() -> dict[str, str]:
+    from captain_claw.flight_deck import server as srv
+
+    return {slug: str(e.get("name") or slug) for slug, e in srv._load_process_registry().items()}
+
+
 def view(row: dict, record: dict | None = None) -> dict:
     """A knowledge base for the person: what the list shows — and, given its
     *record*, its documents (with how much of each was read), facts, terms,
-    suggestions and tables."""
+    suggestions, tables and the agents it is attached to."""
     out = {k: row[k] for k in ("id", "name", "created", "updated", "version", "docs", "facts", "bytes")}
     out["users"] = store().users(row["id"])
     if record is not None:
+        names = _agent_names()
+        out["agents"] = [{"slug": a["agent"], "name": names.get(a["agent"], a["agent"]),
+                          "attached_at": a["attached_at"]} for a in store().agents(row["id"])]
         out["documents"] = [{"doc": e.get("doc"), "title": e.get("title"), "summary": e.get("summary") or "",
                              "use": e.get("use") or "", "parts": int(e.get("parts") or 1),
                              "sections": int(e.get("sections") or 0), "read": ap._read_state(e.get("read"))}
@@ -551,6 +618,158 @@ async def search(kb_dir: Path, query: str, doc: str = "", limit: int = 5) -> lis
             for p in passages]
 
 
+# ── For agents: the knowledge bases attached to them ──────────────────
+#
+# An agent's knowledge tool asks the deck (tools/knowledge.py): every call is
+# authorised from the agent's identity (agent_identity.require_agent_caller)
+# to its owner, and from there to its attachments — a knowledge base not
+# attached to the calling agent is never served, and detaching holds from
+# the next call. What it gets is text: no file on the deck is named.
+
+_TITLES: dict[str, tuple[int, list[str]]] = {}     # knowledge base → (its version, its documents' titles)
+_TITLES_SHOWN = 12
+
+
+def _titles(row: dict) -> list[str]:
+    got = _TITLES.get(row["id"])
+    if got is None or got[0] != int(row["version"]):
+        record = read_record(folder_of(row["id"]))
+        got = _TITLES[row["id"]] = (int(row["version"]), [str(e.get("title") or e.get("doc") or "")
+                                                          for e in record.get("knowledge") or [] if isinstance(e, dict)])
+    return got[1]
+
+
+def caller_bases(request: Any) -> tuple[Any, list[dict]]:
+    """The calling agent, and the knowledge bases it may search."""
+    from captain_claw.flight_deck.agent_identity import require_agent_caller
+
+    caller = require_agent_caller(request, what="knowledge bases")
+    if not caller.slug:
+        raise HTTPException(403, "Flight Deck can't tell which agent is calling.")
+    return caller, store().attached(caller.slug, ap.owner_key(caller.owner))
+
+
+def _named_in(bases: list[dict], doc: str) -> tuple[list[dict], str]:
+    """The knowledge bases a *doc* name points into, and the document's name
+    there: "<knowledge base>/<document>" names one, a bare name any of them."""
+    for b in sorted(bases, key=lambda b: -len(b["name"])):
+        lead = f"{b['name']}/".casefold()
+        if doc.casefold().startswith(lead):
+            return [b], doc[len(lead):].strip()
+    return bases, doc
+
+
+async def search_attached(bases: list[dict], query: str, doc: str = "", limit: int = 5) -> list[dict] | None:
+    """The best passages for *query* across *bases* (one document's, given
+    *doc*), best first, each naming its knowledge base. None when *doc*
+    names a document in none of them."""
+    targets, name = _named_in(bases, doc) if doc else (bases, "")
+    found: list[dict] = []
+    named = False
+    for b in targets:
+        got = await search(folder_of(b["id"]), query, name, limit)
+        if got is None:
+            continue
+        named = True
+        found += [{"kb": b["id"], "kb_name": b["name"], **{k: p.get(k) for k in
+                   ("doc", "where", "section", "ref", "text", "score")}} for p in got]
+    if doc and not named:
+        return None
+    found.sort(key=lambda p: -float(p.get("score") or 0))
+    return found[:limit]
+
+
+def _relabel(text: str, name: str) -> str:
+    """A knowledge tool's text about a knowledge base's document: its place
+    is the knowledge base, not the deck's folder."""
+    return text.replace("knowledge/", f"{name}: ")
+
+
+async def read_attached(bases: list[dict], action: str, doc: str = "", section: str = "", page: int = 1) -> str | None:
+    """The documents (``list``), a document's sections (``outline``) or one
+    section whole (``section``) — as the agent's knowledge tool gives its
+    own. None when *doc* names a document in none of *bases*."""
+    if action == "list":
+        out: list[str] = []
+        for b in bases:
+            _index, tool = await asyncio.to_thread(INDEXES.get, folder_of(b["id"]))
+            folder = folder_of(b["id"]) / "knowledge"
+            docs = await asyncio.to_thread(tool.documents, folder) if folder.is_dir() else []
+            out.append(f"Knowledge base “{b['name']}” — {len(docs)} document{'s' if len(docs) != 1 else ''}"
+                       + (":" if docs else "."))
+            out += [f"- {d.title}" + (f" ({len(d.files)} parts)" if len(d.files) > 1 else "")
+                    + (f": {d.summary}" if d.summary else "") for d in docs]
+        return "\n".join(out)
+    targets, name = _named_in(bases, doc)
+    for b in targets:
+        _index, tool = await asyncio.to_thread(INDEXES.get, folder_of(b["id"]))
+        folder = folder_of(b["id"]) / "knowledge"
+        if not folder.is_dir():
+            continue
+        docs = await asyncio.to_thread(tool.documents, folder)
+        target = tool._find_doc(docs, name, folder)
+        if target is None:
+            continue
+        await asyncio.to_thread(tool.load, folder, target)
+        if action == "outline":
+            return f"[Knowledge base “{b['name']}”] " + _relabel(tool._outline(target, section), b["name"])
+        head, _, body = tool._section(target, section, max(1, page)).partition("\n")
+        return f"[Knowledge base “{b['name']}”] " + _relabel(head, b["name"]) + "\n" + body
+    return None
+
+
+class AgentSearch(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    doc: str = Field(default="", max_length=400)
+    limit: int = Field(default=5, ge=1, le=30)
+
+
+class AgentRead(BaseModel):
+    action: Literal["list", "outline", "section"]
+    doc: str = Field(default="", max_length=400)
+    section: str = Field(default="", max_length=400)
+    page: int = Field(default=1, ge=1, le=10_000)
+
+
+@router.get("/agent/attached")
+async def agent_attached(request: Request) -> dict:
+    """The calling agent's knowledge bases: name, version, how many
+    documents and the first of their titles."""
+    _caller, bases = await asyncio.to_thread(caller_bases, request)
+    out = []
+    for b in bases:
+        titles = await asyncio.to_thread(_titles, b)
+        out.append({"id": b["id"], "name": b["name"], "version": int(b["version"]), "docs": len(titles),
+                    "titles": titles[:_TITLES_SHOWN]})
+    return {"bases": out}
+
+
+@router.post("/agent/search")
+async def agent_search(body: AgentSearch, request: Request) -> dict:
+    """Passages for the calling agent's query, from the knowledge bases attached to it."""
+    _caller, bases = await asyncio.to_thread(caller_bases, request)
+    if not bases:
+        return {"passages": []}
+    passages = await search_attached(bases, body.query, body.doc, body.limit)
+    if passages is None:
+        raise HTTPException(404, f"No document in your knowledge bases matches {body.doc!r}.")
+    return {"passages": passages}
+
+
+@router.post("/agent/read")
+async def agent_read(body: AgentRead, request: Request) -> dict:
+    """A list, an outline or a section, from the calling agent's knowledge bases."""
+    _caller, bases = await asyncio.to_thread(caller_bases, request)
+    if not bases:
+        raise HTTPException(404, "No knowledge base is attached to you.")
+    if body.action != "list" and not body.doc.strip():
+        raise HTTPException(400, "Name a document ('doc').")
+    content = await read_attached(bases, body.action, body.doc.strip(), body.section.strip(), body.page)
+    if content is None:
+        raise HTTPException(404, f"No document in your knowledge bases matches {body.doc!r}.")
+    return {"content": content}
+
+
 # ── Routes ────────────────────────────────────────────────────────────
 
 _LOCKS: dict[str, asyncio.Lock] = {}
@@ -742,3 +961,43 @@ async def search_route(kb_id: str, q: str = Query(min_length=1, max_length=500),
     if passages is None:
         raise HTTPException(404, f"No document in it matches {doc!r}.")
     return {"passages": passages}
+
+
+# ── Attaching to agents ───────────────────────────────────────────────
+
+
+class AttachBody(BaseModel):
+    agent: str = Field(min_length=1, max_length=120)
+
+
+@router.post("/{kb_id}/agents")
+async def attach(kb_id: str, body: AttachBody, user: dict = Depends(get_managed_user)) -> dict:
+    """Attach a knowledge base to one of the caller's agents: from its next
+    search it looks there too."""
+    row = mine(kb_id, user)
+    owner_id = ap._owner(user)
+    ap._own_process(body.agent, owner_id)                  # theirs (404 for anyone else's, or a served user's)
+    new = await asyncio.to_thread(store().attach, body.agent, kb_id, ap.owner_key(owner_id),
+                                  str(user.get("id") or ""))
+    if new:
+        log.info("knowledge base: attached", kb=kb_id, agent=body.agent)
+    return {"ok": True, "attached": new, "kb": view(row, await asyncio.to_thread(read_record, folder_of(kb_id)))}
+
+
+@router.delete("/{kb_id}/agents/{agent}")
+async def detach(kb_id: str, agent: str, user: dict = Depends(get_managed_user)) -> dict:
+    """Detach: from its next call the agent doesn't search it."""
+    row = mine(kb_id, user)
+    gone = await asyncio.to_thread(store().detach, agent, kb_id)
+    if gone:
+        log.info("knowledge base: detached", kb=kb_id, agent=agent)
+    return {"ok": True, "detached": gone, "kb": view(row, await asyncio.to_thread(read_record, folder_of(kb_id)))}
+
+
+@router.get("/for/{agent}")
+async def for_agent(agent: str, user: dict = Depends(get_managed_user)) -> dict:
+    """The knowledge bases attached to one of the caller's agents."""
+    owner_id = ap._owner(user)
+    ap._own_process(agent, owner_id)
+    rows = await asyncio.to_thread(store().attached, agent, ap.owner_key(owner_id))
+    return {"bases": [view(r) for r in rows]}
