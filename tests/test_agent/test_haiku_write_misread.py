@@ -46,10 +46,14 @@ def _agent(tmp_path):
     agent.tools = registry
     agent._malformed_retry_count = 0
     agent._blind_write_paths = set()
+    # Files go under the test's own folder, not the checkout's workspace/.
+    agent.workspace_base_path = tmp_path
     return agent
 
 
-REPORT = "# Battery report\n\n" + "| 18:10 | 53% | 3.72 V |\n" * 40
+# Long enough to be shortened once it is no longer the latest write (a small
+# one stays whole while the context has room: test_write_kept_whole.py).
+REPORT = "# Battery report\n\n" + "| 18:10 | 53% | 3.72 V |\n" * 400
 
 
 def _model_writes(agent, call_id, path, content):

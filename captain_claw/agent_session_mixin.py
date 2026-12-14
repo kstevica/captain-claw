@@ -1553,30 +1553,151 @@ class AgentSessionMixin:
     # Post-write tool_call compaction
     # ------------------------------------------------------------------
 
+    # A write this small stays whole in the model's history while the context
+    # has room. Shortening every write past 200 characters left the model a
+    # history in which each of its own write calls read ``content="[written to
+    # disk: …]"``; Qwen models took that for how a write call is made and sent
+    # a made-up note as the text of the next NEW file (5 of 18 writes in one
+    # run, each refused by write_guard and paid for with a step).
+    _KEEP_WRITE_CHARS = 8_000
+    # Writes kept whole are shortened once a request fills this share of the
+    # context budget: from there on the room is worth more.
+    _KEEP_WRITES_UNTIL_SHARE = 0.5
+    # A write under this is never worth shortening: the note is about as long.
+    _WRITE_REF_MIN_CHARS = 200
+
+    def _context_share(self) -> float:
+        """How full the last request built was: 0.0–1.0 of the context budget
+        (0.0 before the first request)."""
+        window = getattr(self, "last_context_window", None) or {}
+        try:
+            budget = int(window.get("context_budget_tokens", 0) or 0)
+            used = int(window.get("prompt_tokens", 0) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+        return used / budget if budget > 0 else 0.0
+
+    def _context_is_tight(self) -> bool:
+        """The last request filled its share of the budget, or history was
+        already being left out of it."""
+        window = getattr(self, "last_context_window", None) or {}
+        try:
+            dropped = int(window.get("dropped_messages", 0) or 0)
+        except (TypeError, ValueError):
+            dropped = 0
+        return dropped > 0 or self._context_share() >= self._KEEP_WRITES_UNTIL_SHARE
+
     def _queue_write_compaction(
         self,
         call_id: str,
         arguments: dict[str, Any],
     ) -> None:
-        """Compact a successful write one step late.
+        """Record a successful write; shorten it in history only when that pays.
 
-        The write just made keeps its content in history until the next write
-        or the end of the turn (:meth:`_flush_write_compactions`). Compacting it
+        The write just made always keeps its content until the next write or
+        the end of the turn (:meth:`_flush_write_compactions`). Compacting it
         at once meant the model's very next call showed its own write holding
         only the marker, and a careful model (Claude Haiku on glasses staging)
         read that as "I saved a placeholder": it rewrote the file, hit the
         blind-rewrite guard, and told the user the finished report was broken.
+
+        After that, a small write (:attr:`_KEEP_WRITE_CHARS`) stays whole for
+        as long as the context has room, and a large one is shortened.
         """
         self._flush_write_compactions()
         self._compact_write_tool_call(call_id, arguments, compact=False)
         self._pending_write_compactions = [(call_id, dict(arguments))]
+        self._shorten_kept_writes_if_tight()
 
     def _flush_write_compactions(self) -> None:
-        """Compact every write still waiting in :meth:`_queue_write_compaction`."""
+        """Settle every write still waiting in :meth:`_queue_write_compaction`:
+        a large one is shortened, and so is a small one when the context is
+        tight; otherwise a small one stays whole."""
         pending = getattr(self, "_pending_write_compactions", None) or []
         self._pending_write_compactions = []
+        tight = self._context_is_tight()
         for call_id, arguments in pending:
+            if not tight and len(str(arguments.get("content", ""))) <= self._KEEP_WRITE_CHARS:
+                continue
             self._compact_write_tool_call(call_id, arguments, record=False)
+
+    def _shorten_kept_writes_if_tight(self) -> int:
+        """Once the context is tight, shorten every write call still whole in
+        history, except the one just made. Returns how many were shortened."""
+        if not self.session or not self._context_is_tight():
+            return 0
+        import json as _json
+
+        waiting = {
+            str(call_id).strip()
+            for call_id, _ in getattr(self, "_pending_write_compactions", None) or []
+        }
+        shortened = 0
+        freed = 0
+        for msg in self.session.messages:
+            if msg.get("role") != "assistant" or not msg.get("tool_calls"):
+                continue
+            for tc_stored in msg["tool_calls"]:
+                func = tc_stored.get("function") or {}
+                if str(func.get("name", "")).strip().lower() != "write":
+                    continue
+                if str(tc_stored.get("id", "")).strip() in waiting:
+                    continue
+                raw_args = func.get("arguments", "")
+                try:
+                    args_dict = _json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                except (ValueError, TypeError):
+                    continue
+                if not isinstance(args_dict, dict):
+                    continue
+                content = str(args_dict.get("content", ""))
+                ref = self._write_ref(str(args_dict.get("path", "")), content)
+                if ref is None:
+                    continue
+                args_dict["content"] = ref
+                func["arguments"] = _json.dumps(args_dict, ensure_ascii=True)
+                msg.pop("token_count", None)
+                msg.pop("_tc_counted", None)
+                shortened += 1
+                freed += len(content)
+        if shortened:
+            log.info(
+                "Kept writes shortened: context is tight",
+                writes=shortened,
+                chars=freed,
+                context_share=round(self._context_share(), 2),
+            )
+        return shortened
+
+    def _write_ref(self, path: str, content: str) -> str | None:
+        """The note that stands in for a saved file's text in history, or
+        ``None`` when this write is not to be shortened (tiny, already a note,
+        or the worker's own short notes)."""
+        if not content or len(content) < self._WRITE_REF_MIN_CHARS:
+            # Not worth compacting tiny writes — the overhead of the
+            # reference string is comparable to the original content.
+            return None
+        if content.lstrip().startswith("[written to disk:"):
+            return None
+        # In-turn context governor: a short notes write stays readable — the
+        # notes are what the worker keeps once its sources are folded.
+        _is_notes = getattr(self, "_is_notes_path", None)
+        if (
+            callable(_is_notes) and _is_notes(path)
+            and len(content) <= int(getattr(self, "_NOTE_INLINE_CHARS", 0) or 0)
+            and getattr(self, "_governor_on", lambda: False)()
+        ):
+            return None
+        lines = content.count("\n") + 1
+        size_kb = len(content.encode("utf-8", errors="replace")) / 1024
+        # Says outright that the text WAS saved: a model reading only
+        # "[written to disk: …]" as its own write's content took it for the
+        # file body and "fixed" a placeholder that never existed.
+        return (
+            f"[written to disk: {path}, {lines} lines, {size_kb:.1f}KB"
+            f" — the full text was saved; this note only shortens the call in"
+            f" your history. Use read tool to view it.]"
+        )
 
     def _compact_write_tool_call(
         self,
@@ -1613,27 +1734,9 @@ class AgentSessionMixin:
         if not compact:
             return
 
-        if not content or len(content) < 200:
-            # Not worth compacting tiny writes — the overhead of the
-            # reference string is comparable to the original content.
+        compact_ref = self._write_ref(path, content)
+        if compact_ref is None:
             return
-        # In-turn context governor: a short notes write stays readable — the
-        # notes are what the worker keeps once its sources are folded.
-        _is_notes = getattr(self, "_is_notes_path", None)
-        if (
-            callable(_is_notes) and _is_notes(path)
-            and len(content) <= int(getattr(self, "_NOTE_INLINE_CHARS", 0) or 0)
-            and getattr(self, "_governor_on", lambda: False)()
-        ):
-            return
-        # Says outright that the text WAS saved: a model reading only
-        # "[written to disk: …]" as its own write's content took it for the
-        # file body and "fixed" a placeholder that never existed.
-        compact_ref = (
-            f"[written to disk: {path}, {lines} lines, {size_kb:.1f}KB"
-            f" — the full text was saved; this note only shortens the call in"
-            f" your history. Use read tool to view it.]"
-        )
 
         import json as _json
 
