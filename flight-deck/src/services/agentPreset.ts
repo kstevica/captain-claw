@@ -40,12 +40,28 @@ export type DocUsage = 'auto' | 'rules' | 'procedures' | 'reference' | 'template
  *  it — or unknown, for one a setup gave before this was kept. */
 export interface ReadState { state: 'none' | 'partial' | 'full' | 'unknown'; sections: number; of: number }
 
+export type DocOrigin = 'upload' | 'library' | 'folder' | 'knowledge'
+
+/** A file in the shared folders, as the folder routes name it: its folder, its path there,
+ *  and, in a folder someone shared, its owner ('' = the person's own). */
+export interface FolderPick { project: string; path: string; owner: string }
+
+/** The documents the setup reads in a shared folder and the folders in it. */
+export interface FolderDocs {
+  files: { path: string; name: string; size: number }[]
+  /** Other files there: pictures, code… */
+  skipped: number
+  /** Documents over 25 MB. */
+  too_big: number
+  truncated: boolean
+}
+
 /** A document read in full when it was added, waiting for the setup. */
 export interface StagedDoc {
   id: string
   name: string
-  /** Uploaded, from the File library, or one the agent already keeps (its knowledge). */
-  origin: 'upload' | 'library' | 'knowledge'
+  /** Uploaded, from the File library, from the shared folders, or one the agent already keeps (its knowledge). */
+  origin: DocOrigin
   /** Its pages (or slides): counted for a PDF or a deck, else estimated. */
   pages: number
   pages_exact: boolean
@@ -53,7 +69,7 @@ export interface StagedDoc {
   /** What reading it in full takes, roughly. */
   tokens: number
   truncated: boolean
-  /** A library pick: the agent whose folder it came from. */
+  /** A library pick: the agent whose folder it came from — a shared folders pick: that folder. */
   agent?: string
   /** A spreadsheet: the datastore tables it also gives the agent (one per sheet with data). */
   tables?: number
@@ -71,7 +87,7 @@ export interface PreparedDoc {
   pages: number
   pages_exact: boolean
   truncated: boolean
-  origin: 'upload' | 'library' | 'knowledge'
+  origin: DocOrigin
   description: string
   usage: DocUsage
   /** Read for rules, skills and facts; otherwise kept as knowledge only. */
@@ -220,17 +236,25 @@ async function send(path: string, init: RequestInit, asUser?: string): Promise<R
   return res
 }
 
-/** Read a document in full and keep it for the setup: an upload, or a File
- *  library file by id. Spends no tokens. */
+/** Read a document in full and keep it for the setup: an upload, a File
+ *  library file by id, or a file in the shared folders. Spends no tokens. */
 export async function stageDocument(
-  doc: { file: File } | { libraryId: string }, asUser?: string,
+  doc: { file: File } | { libraryId: string } | { folder: FolderPick }, asUser?: string,
 ): Promise<{ docs: StagedDoc[]; warnings: string[] }> {
   // No Content-Type: the browser sets the multipart boundary itself.
   const form = new FormData()
   if ('file' in doc) form.append('files', doc.file)
+  else if ('folder' in doc) form.append('folders', JSON.stringify([doc.folder]))
   else form.append('library', JSON.stringify([doc.libraryId]))
   const res = await send('/fd/agent-preset/documents', { method: 'POST', body: form }, asUser)
   return res.json()
+}
+
+/** The documents the setup reads in a shared folder (`path` '' = all of it) and every folder in it. */
+export async function folderDocs(folder: { project: string; owner: string }, path: string): Promise<FolderDocs> {
+  const q = new URLSearchParams({ project: folder.project, path })
+  if (folder.owner) q.set('owner', folder.owner)
+  return (await send(`/fd/agent-preset/folder-docs?${q}`, { method: 'GET' })).json()
 }
 
 export async function getReader(agent: string, asUser?: string): Promise<Reader> {

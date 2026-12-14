@@ -1,9 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import {
-  AlertCircle, BookOpen, Check, ChevronDown, FolderOpen, Library, Loader2, Map as MapIcon, Minus, Plus, Search, Sparkles,
-  Table2, Trash2, Upload, X,
+  AlertCircle, BookOpen, Check, ChevronDown, Folder, FolderOpen, Library, Loader2, Map as MapIcon, Minus, Plus, Search, Sparkles,
+  Table2, Trash2, UploadCloud, X,
 } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import type { DocUsage } from '../../services/agentPreset'
 import { USAGE_LOOKS, USAGE_ORDER, fileLook, fmtBytes, kTokens, mapped, plural, readLine, type Doc } from './agentSetup'
 
@@ -20,7 +21,7 @@ type Filter = 'all' | 'read' | 'search' | 'problems'
 /** Past this many documents: a search and filters. */
 const FIND_FROM = 7
 
-export function DocList({ docs, maxFiles, agentName, stepTokens, budgeted, notice, onUpload, onLibrary, onPatch, onRemove }: {
+export function DocList({ docs, maxFiles, agentName, stepTokens, budgeted, notice, onUpload, onFolders, onLibrary, onPatch, onRemove }: {
   docs: Doc[]
   maxFiles: number
   /** The agent being set up. */
@@ -31,6 +32,8 @@ export function DocList({ docs, maxFiles, agentName, stepTokens, budgeted, notic
   budgeted: boolean
   notice: string
   onUpload: () => void
+  /** Pick from the shared folders (not when an admin sets up for someone). */
+  onFolders?: () => void
   /** Pick from the File library (not when an admin sets up for someone). */
   onLibrary?: () => void
   onPatch: (keys: string[], patch: Partial<Doc>) => void
@@ -106,6 +109,13 @@ export function DocList({ docs, maxFiles, agentName, stepTokens, budgeted, notic
     onRemove(keys)
   }, [onRemove])
 
+  // Where documents come from: this computer, the shared folders, the File library.
+  const sources: { id: string; icon: LucideIcon; short: string; title: string; hint: string; run: () => void }[] = [
+    { id: 'upload', icon: UploadCloud, short: 'Upload', title: 'This computer', hint: 'Drop files here, or browse', run: onUpload },
+    ...(onFolders ? [{ id: 'folders', icon: Folder, short: 'Folders', title: 'Shared folders', hint: 'Files, or whole folders, your agents work in', run: onFolders }] : []),
+    ...(onLibrary ? [{ id: 'library', icon: Library, short: 'Library', title: 'File library', hint: 'What your agents made or were given', run: onLibrary }] : []),
+  ]
+
   const FILTERS: { id: Filter; label: string }[] = [
     { id: 'all', label: 'All' }, { id: 'read', label: 'To read' }, { id: 'search', label: 'Search only' },
     ...(counts.problems ? [{ id: 'problems' as Filter, label: 'Problems' }] : []),
@@ -114,14 +124,13 @@ export function DocList({ docs, maxFiles, agentName, stepTokens, budgeted, notic
   return (
     <>
       {/* Head: what's here, adding, finding, picking — stays in view as the list scrolls. */}
-      <div className="sticky top-0 z-20 -mx-4 -mt-4 border-b border-transparent bg-zinc-900/95 px-4 pt-4 pb-3 backdrop-blur wide:-mx-6 wide:px-6">
-        <div className="flex items-start gap-3">
-          <div className="min-w-0 flex-1">
-            <h4 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+      <div className="sticky top-0 z-20 -mx-4 -mt-4 bg-[var(--fd-surface)]/95 px-4 pt-4 pb-3 backdrop-blur wide:-top-5 wide:-mx-6 wide:-mt-5 wide:px-6 wide:pt-5">
+        <div className="flex flex-wrap items-start gap-x-3 gap-y-2.5">
+          <div className="min-w-[15rem] flex-1">
+            <h4 className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-zinc-100">
               Documents
               {docs.length > 0 && (
-                <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${full
-                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300' : 'bg-zinc-800 text-zinc-400'}`}
+                <span className={`fd-count whitespace-nowrap ${full ? '!bg-amber-500/15 !text-amber-700 dark:!text-amber-300' : ''}`}
                   title={`Up to ${maxFiles} documents in one setup`}>
                   {docs.length} / {maxFiles}
                 </span>
@@ -129,18 +138,17 @@ export function DocList({ docs, maxFiles, agentName, stepTokens, budgeted, notic
             </h4>
             <p className="mt-0.5 text-xs text-zinc-500">Policies, FAQs, procedures, price lists, templates — whatever {agentName} should go by.</p>
           </div>
-          <div className="flex shrink-0 gap-1.5">
-            <button onClick={onUpload} disabled={full}
-              className="flex items-center gap-1.5 rounded-lg bg-violet-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-sm hover:bg-violet-500 disabled:opacity-50">
-              <Upload className="h-3.5 w-3.5" /> Upload
-            </button>
-            {onLibrary && (
-              <button onClick={onLibrary} disabled={full}
-                className="flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50">
-                <Library className="h-3.5 w-3.5" /> <span className="hidden sm:inline">From your library</span><span className="sm:hidden">Library</span>
-              </button>
-            )}
-          </div>
+          {docs.length > 0 && (
+            <div className="flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] p-1 shadow-sm" role="group" aria-label="Add documents">
+              {sources.map(({ id, icon: Icon, short, title, run }) => (
+                <button key={id} onClick={run} disabled={full} title={title}
+                  className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors disabled:opacity-50 ${id === 'upload'
+                    ? 'bg-violet-600 text-white shadow-sm hover:bg-violet-500' : 'text-zinc-400 hover:bg-[var(--fd-hover)] hover:text-zinc-100'}`}>
+                  <Icon className="h-3.5 w-3.5" /> {short}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {docs.length > 0 && (
@@ -166,8 +174,8 @@ export function DocList({ docs, maxFiles, agentName, stepTokens, budgeted, notic
                   <span className="flex items-center gap-1.5"><Loader2 className="h-3 w-3 animate-spin" />Reading the pages of {plural(staging, 'document')} — no tokens</span>
                   <span className="tabular-nums">{docs.length - staging} / {docs.length}</span>
                 </div>
-                <div className="mt-1 h-1 overflow-hidden rounded-full bg-zinc-800">
-                  <span className="block h-full rounded-full bg-violet-500 transition-[width] duration-300"
+                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[var(--fd-selected)]">
+                  <span className="block h-full rounded-full bg-gradient-to-r from-violet-600 to-fuchsia-500 transition-[width] duration-300"
                     style={{ width: `${Math.max(3, ((docs.length - staging) / docs.length) * 100)}%` }} />
                 </div>
               </div>
@@ -190,7 +198,7 @@ export function DocList({ docs, maxFiles, agentName, stepTokens, budgeted, notic
                       <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
                       <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a document"
                         aria-label="Find a document"
-                        className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-1.5 pl-8 pr-7 text-base text-zinc-200 placeholder-zinc-600 focus:border-violet-500/60 focus:outline-none wide:text-xs" />
+                        className="w-full rounded-full border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] py-1.5 pl-8 pr-7 text-base text-zinc-200 placeholder:text-zinc-500 focus:border-violet-500/60 focus:outline-none focus:ring-4 focus:ring-violet-500/10 wide:text-xs" />
                       {query && (
                         <button onClick={() => setQuery('')} aria-label="Clear the search"
                           className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-zinc-500 hover:text-zinc-300">
@@ -198,12 +206,12 @@ export function DocList({ docs, maxFiles, agentName, stepTokens, budgeted, notic
                         </button>
                       )}
                     </label>
-                    <div className="hidden shrink-0 gap-0.5 rounded-lg bg-zinc-800/60 p-0.5 sm:flex" role="radiogroup" aria-label="Show">
+                    <div className="hidden shrink-0 gap-0.5 rounded-full bg-[var(--fd-selected)] p-0.5 sm:flex" role="radiogroup" aria-label="Show">
                       {FILTERS.map((f) => (
                         <button key={f.id} role="radio" aria-checked={activeFilter === f.id} onClick={() => setFilter(f.id)}
                           disabled={f.id !== 'all' && counts[f.id] === 0}
-                          className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-40 ${activeFilter === f.id
-                            ? 'bg-zinc-900 text-zinc-100 shadow-sm ring-1 ring-zinc-700' : 'text-zinc-500 hover:text-zinc-300'}`}>
+                          className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-40 ${activeFilter === f.id
+                            ? 'bg-[var(--fd-surface-raised)] text-zinc-100 shadow-sm' : 'text-zinc-500 hover:text-zinc-300'}`}>
                           {f.label} <span className="tabular-nums opacity-60">{counts[f.id]}</span>
                         </button>
                       ))}
@@ -219,19 +227,38 @@ export function DocList({ docs, maxFiles, agentName, stepTokens, budgeted, notic
       </div>
 
       {docs.length === 0 ? (
-        <button onClick={onUpload}
-          className="group mt-1 flex w-full flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-zinc-700 bg-zinc-950/40 px-6 py-12 text-center transition-colors hover:border-violet-500/50 hover:bg-zinc-900">
-          <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-violet-500/10 text-violet-600 transition-transform group-hover:scale-105 dark:text-violet-300">
-            <FolderOpen className="h-6 w-6" />
-          </span>
-          <span className="text-sm font-medium text-zinc-200">Drop your documents here, or choose them</span>
-          <span className="text-xs text-zinc-500">PDF, Word, Excel, PowerPoint, text, Markdown, CSV, HTML · up to 25 MB each · up to {maxFiles}</span>
-          <span className="mt-1 text-[11px] text-zinc-600">A whole folder’s worth is fine — say what they are and how {agentName} should use them after.</span>
-        </button>
+        <div className="mt-1 flex flex-1 flex-col justify-center rounded-[var(--fd-radius-card)] border-2 border-dashed border-[var(--fd-line)] bg-[var(--fd-shell)]/40 px-4 py-8 wide:min-h-[22rem] wide:px-8">
+          <div className="flex flex-col items-center text-center">
+            <span className="fd-empty-mark"><FolderOpen className="h-6 w-6" /></span>
+            <p className="fd-empty-title mt-4 text-base">Give {agentName} what it should go by</p>
+            <p className="fd-empty-text mt-1 max-w-md text-xs leading-relaxed">
+              Drop documents anywhere here, or add them from below. A whole folder’s worth is fine — say what they are and how to use them after.
+            </p>
+          </div>
+          <div className={`mx-auto mt-6 grid w-full max-w-2xl gap-2.5 ${sources.length === 3 ? 'sm:grid-cols-3' : sources.length === 2 ? 'sm:grid-cols-2' : ''}`}>
+            {sources.map(({ id, icon: Icon, title, hint, run }) => (
+              <button key={id} onClick={run}
+                className="group flex items-center gap-3 rounded-2xl border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] p-3.5 text-left shadow-sm transition-all hover:-translate-y-0.5 hover:border-violet-500/40 hover:shadow-md sm:flex-col sm:items-start sm:gap-3 sm:p-4">
+                <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors ${id === 'upload'
+                  ? 'bg-gradient-to-br from-violet-500 to-fuchsia-500 text-white shadow-sm shadow-violet-500/25'
+                  : 'bg-[var(--fd-accent-soft)] text-[var(--fd-accent-text)] group-hover:bg-violet-600 group-hover:text-white'}`}>
+                  <Icon className="h-[18px] w-[18px]" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-sm font-semibold text-zinc-100">{title}</span>
+                  <span className="mt-0.5 block text-[11px] leading-snug text-zinc-500">{hint}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+          <p className="mt-5 text-center text-[11px] text-zinc-500">
+            PDF, Word, Excel, PowerPoint, text, Markdown, CSV, HTML · up to 25 MB each · up to {maxFiles}
+          </p>
+        </div>
       ) : (
         <>
           {shown.length > 0 ? (
-            <ul className="mt-1 divide-y divide-zinc-800/80 rounded-2xl border border-zinc-800 bg-zinc-900/40">
+            <ul className="mt-1 divide-y divide-[var(--fd-line)] rounded-[var(--fd-radius-card)] border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] shadow-sm">
               {shown.map((d) => (
                 <DocRow key={d.key} doc={d} agentName={agentName} stepTokens={stepTokens} budgeted={budgeted}
                   picked={picked.has(d.key)} open={open === d.key}
@@ -239,19 +266,23 @@ export function DocList({ docs, maxFiles, agentName, stepTokens, budgeted, notic
               ))}
             </ul>
           ) : (
-            <p className="mt-1 rounded-2xl border border-dashed border-zinc-800 px-4 py-8 text-center text-xs text-zinc-500">
+            <p className="mt-1 rounded-[var(--fd-radius-card)] border border-dashed border-[var(--fd-line)] px-4 py-8 text-center text-xs text-zinc-500">
               No document {query ? <>matches “{query}”</> : 'here'}.
             </p>
           )}
           {!full && (
             <button onClick={onUpload}
-              className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-700 px-3 py-2.5 text-xs text-zinc-500 transition-colors hover:border-violet-500/50 hover:text-zinc-300">
+              className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[var(--fd-line)] px-3 py-3 text-xs text-zinc-500 transition-colors hover:border-violet-500/50 hover:bg-violet-500/[0.04] hover:text-zinc-200">
               <Plus className="h-3.5 w-3.5" /> Drop more files anywhere here, or click to add
             </button>
           )}
         </>
       )}
-      {notice && <p className="mt-2 text-[11px] text-amber-600 dark:text-amber-400">{notice}</p>}
+      {notice && (
+        <p role="status" className="mt-3 flex items-start gap-2 rounded-xl bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
+          <AlertCircle className="mt-px h-3.5 w-3.5 shrink-0" /> {notice}
+        </p>
+      )}
     </>
   )
 }
@@ -260,8 +291,8 @@ export function DocList({ docs, maxFiles, agentName, stepTokens, budgeted, notic
 function Box({ state, onClick, label }: { state: boolean | 'some'; onClick: (e: ReactMouseEvent) => void; label: string }) {
   return (
     <button role="checkbox" aria-checked={state === 'some' ? 'mixed' : state} aria-label={label} title={label} onClick={onClick}
-      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors ${state
-        ? 'border-violet-500 bg-violet-600 text-white' : 'border-zinc-600 bg-zinc-950 hover:border-zinc-400'}`}>
+      className={`flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-md border transition-colors ${state
+        ? 'border-violet-500 bg-violet-600 text-white' : 'border-zinc-600 bg-[var(--fd-surface-raised)] hover:border-violet-500/70'}`}>
       {state === 'some' ? <Minus className="h-3 w-3" strokeWidth={3} /> : state ? <Check className="h-3 w-3" strokeWidth={3} /> : null}
     </button>
   )
@@ -349,14 +380,14 @@ function UsageMenu({ value, onPick, label, compact = false, align = 'right' }: {
       </button>
       {open && (
         <div role="menu"
-          className={`absolute ${align === 'left' ? 'left-0' : 'right-0'} z-30 w-[min(18rem,calc(100vw-3rem))] rounded-xl border border-zinc-700 bg-zinc-900 p-1 shadow-2xl shadow-black/30 ${up ? 'bottom-full mb-1.5' : 'top-full mt-1.5'}`}>
+          className={`fd-fade absolute ${align === 'left' ? 'left-0' : 'right-0'} z-30 w-[min(18rem,calc(100vw-3rem))] rounded-2xl border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] p-1.5 shadow-2xl shadow-black/25 ${up ? 'bottom-full mb-1.5' : 'top-full mt-1.5'}`}>
           {USAGE_ORDER.map((u) => {
             const look = USAGE_LOOKS[u]
             const UIcon = look.icon
             const on = value === u
             return (
               <button key={u} role="menuitemradio" aria-checked={on} onClick={() => { onPick(u); setOpen(false) }}
-                className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${on ? 'bg-violet-500/10' : 'hover:bg-zinc-800'}`}>
+                className={`flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${on ? 'bg-violet-500/10' : 'hover:bg-[var(--fd-hover)]'}`}>
                 <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-violet-500/10 text-violet-600 dark:text-violet-300">
                   <UIcon className="h-3.5 w-3.5" />
                 </span>
@@ -394,14 +425,14 @@ const DocRow = memo(function DocRow({ doc, agentName, stepTokens, budgeted, pick
   const cost = !doc.read ? 'no tokens' : budgeted ? 'its key sections, within your budget'
     : st ? `~${kTokens(st.tokens)} tokens${steps > 1 ? ` · ${steps} steps` : ''}` : ''
   return (
-    <li className={`group relative first:rounded-t-2xl last:rounded-b-2xl ${picked ? 'bg-violet-500/[0.07]' : open ? 'bg-zinc-800/20' : 'hover:bg-zinc-800/25'}`}>
+    <li className={`group relative first:rounded-t-[var(--fd-radius-card)] last:rounded-b-[var(--fd-radius-card)] transition-colors ${picked ? 'bg-violet-500/[0.07]' : open ? 'bg-[var(--fd-hover)]' : 'hover:bg-[var(--fd-hover)]'}`}>
       {doc.status === 'error' && <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-red-500" aria-hidden />}
-      <div className="flex items-center gap-2.5 px-3 py-2">
+      <div className="flex items-center gap-2.5 px-3.5 py-2.5">
         <Box state={picked} onClick={(e) => onPick(doc.key, e.shiftKey)} label={`Pick ${doc.name}`} />
-        <span className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${look.tone}`} title={look.tag}>
+        <span className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${look.tone}`} title={look.tag}>
           <Icon className="h-4 w-4" />
           {doc.status === 'staging' && (
-            <span className="absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-zinc-900">
+            <span className="absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[var(--fd-surface-raised)] shadow-sm">
               <Loader2 className="h-2.5 w-2.5 animate-spin text-violet-500" />
             </span>
           )}
@@ -425,6 +456,7 @@ const DocRow = memo(function DocRow({ doc, agentName, stepTokens, budgeted, pick
                     )}
                     {!doc.known && <span className="hidden shrink-0 tabular-nums sm:inline">· {fmtBytes(doc.size)}</span>}
                     {doc.pick && <Library className="h-3 w-3 shrink-0" aria-label="From your library" />}
+                    {doc.folder && <Folder className="h-3 w-3 shrink-0" aria-label={`From your shared folder ${doc.folder.label}`} />}
                     {!!st?.tables && <Table2 className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" aria-label="Also tables" />}
                     {st && mapped(st) && <MapIcon className="h-3 w-3 shrink-0 text-sky-600 dark:text-sky-400" aria-label="With a section map" />}
                     {st?.truncated && <AlertCircle className="h-3 w-3 shrink-0 text-amber-500" aria-label="Only its start is kept" />}
@@ -456,14 +488,14 @@ const DocRow = memo(function DocRow({ doc, agentName, stepTokens, budgeted, pick
       </div>
 
       {open && (
-        <div className="space-y-2.5 px-3 pb-3 pl-[3.25rem] wide:pl-[4.75rem]">
+        <div className="space-y-2.5 px-3.5 pb-3.5 pl-[3.5rem] wide:pl-[5.25rem]">
           {doc.status !== 'error' && (
             <label className="block">
               <span className="mb-1 block text-[11px] font-medium text-zinc-500">What is it?</span>
               <input value={doc.description} maxLength={500} autoFocus
                 onChange={(e) => onPatch([doc.key], { description: e.target.value })}
                 placeholder="e.g. Our refund policy for EU customers, updated March 2026"
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-base text-zinc-200 placeholder-zinc-600 focus:border-violet-500/60 focus:outline-none wide:text-sm" />
+                className="w-full rounded-xl border border-[var(--fd-line)] bg-[var(--fd-surface)] px-3 py-2 text-base text-zinc-200 placeholder:text-zinc-500 focus:border-violet-500/60 focus:outline-none focus:ring-4 focus:ring-violet-500/10 wide:text-sm" />
             </label>
           )}
           <ul className="space-y-1 text-[11px] leading-snug">
@@ -490,7 +522,9 @@ const DocRow = memo(function DocRow({ doc, agentName, stepTokens, budgeted, pick
                 <BookOpen className="mt-px h-3 w-3 shrink-0" />
                 <span>
                   {doc.known ? `In ${agentName}'s knowledge — ${readLine(st.read).toLowerCase()}`
-                    : doc.pick ? `From your library · ${doc.pick.agent_name}` : 'Uploaded'}
+                    : doc.pick ? `From your library · ${doc.pick.agent_name}`
+                      : doc.folder ? `From your shared folders · ${[doc.folder.label, ...doc.folder.path.split('/').slice(0, -1)].join(' / ')}`
+                        : 'Uploaded'}
                   {' · '}{st.pages_exact ? plural(st.pages, 'page') : `about ${plural(st.pages, 'page')}`}
                   {mapped(st) && ` · a map of its ${st.sections!.toLocaleString()} sections`}
                 </span>

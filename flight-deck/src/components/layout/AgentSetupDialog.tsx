@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  ArrowLeft, BookA, BookOpen, Check, CheckCircle2, Hand, LayoutTemplate, Lightbulb,
-  ListChecks, Loader2, Plus, ScrollText, Search, Sparkles, Table2, Target, Upload, Wand2, X,
+  ArrowLeft, BookA, BookOpen, Check, CheckCircle2, Gauge, Hand, LayoutTemplate, Lightbulb,
+  ListChecks, Loader2, PenLine, Plus, ScrollText, Sparkles, Table2, Target, Upload, Wand2, X,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import {
@@ -12,7 +12,7 @@ import {
   type AppliedPreset, type ApplyMode, type CurrentSetup, type ReadBudget, type ReadJob,
   type Reader, type SetupCounts,
 } from '../../services/agentPreset'
-import { fileLibraryApi, type LibraryItem } from '../../services/fileLibraryApi'
+import type { LibraryItem } from '../../services/fileLibraryApi'
 import type { QuotaStatus } from '../../services/profile'
 import { useAuthStore } from '../../stores/authStore'
 import { useChatStore } from '../../stores/chatStore'
@@ -20,9 +20,10 @@ import { useProcessStore } from '../../stores/processStore'
 import { quotaLimited, useQuotaStore } from '../../stores/quotaStore'
 import { PresetReview } from './AgentSetupReview'
 import { DocList } from './SetupDocList'
+import { FolderPicker, LibraryPicker, type FolderFile } from './SetupPickers'
 import { ReadingView } from './SetupReading'
 import {
-  SETUP_ACCEPT, SETUP_EXTS, extOf, fileLook, fmtBytes, kTokens, keptCount, plural, readLine, reviewedPreset,
+  SETUP_ACCEPT, SETUP_EXTS, extOf, fmtBytes, folderKey, kTokens, keptCount, plural, readLine, reviewedPreset,
   startReview, stripOwnerBlock, type Doc, type Review,
 } from './agentSetup'
 
@@ -31,8 +32,9 @@ import {
 // The New agent dialog's "set up its way of working next" box opens this on
 // the agent it just created. Four steps:
 //
-//   material — instructions, and documents (uploaded, or picked from the File
-//              library), each read in full as it is added (POST
+//   material — instructions, and documents (uploaded, picked from the File
+//              library, or from the shared folders — a file or a whole
+//              folder), each read in full as it is added (POST
 //              /fd/agent-preset/documents: its pages, and what reading it
 //              costs), with what it is, how the agent should use it, and
 //              whether the model reads it or it is kept as knowledge only;
@@ -116,7 +118,8 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
   const [instructions, setInstructions] = useState(agent.instructions || '')
   const [docs, setDocs] = useState<Doc[]>([])
   const [notice, setNotice] = useState('')
-  const [picking, setPicking] = useState(false)
+  // A picker over the material: the File library, or the shared folders.
+  const [picking, setPicking] = useState<'library' | 'folders' | null>(null)
   const [reader, setReader] = useState<Reader | null>(null)
   const inStudio = useAuthStore((s) => s.user?.studio?.on === true && s.user?.role !== 'admin')
   const maxFiles = reader?.max_files ?? (inStudio ? STUDIO_MAX_FILES : MAX_FILES)
@@ -234,7 +237,10 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
       const doc = queue.current.shift()!
       if (gone.current.has(doc.key)) continue
       active.current += 1
-      stageDocument(doc.file ? { file: doc.file } : { libraryId: doc.pick!.id }, asUser)
+      const what = doc.file ? { file: doc.file }
+        : doc.folder ? { folder: { project: doc.folder.project, path: doc.folder.path, owner: doc.folder.owner } }
+          : { libraryId: doc.pick!.id }
+      stageDocument(what, asUser)
         .then(({ docs: got, warnings }) => patchDoc(doc.key, got[0]
           ? { status: 'ready', staged: got[0] }
           : { status: 'error', error: warnings.join(' ') || 'It could not be read.' }))
@@ -279,7 +285,22 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
       updateDocs((prev) => [...prev, ...added])
       stage(added)
     }
-    setPicking(false)
+    setPicking(null)
+  }
+
+  const addFolderFiles = (files: FolderFile[], said: string) => {
+    const have = new Set(docs.filter((d) => d.folder).map((d) => folderKey(d.folder!)))
+    const fresh = files.filter((f) => !have.has(folderKey(f))).slice(0, maxFiles - docs.length)
+    setNotice(said)
+    if (fresh.length) {
+      const added: Doc[] = fresh.map((f) => ({
+        key: nextKey(), name: f.name, size: f.size, description: '', usage: 'auto', read: true, status: 'staging',
+        folder: { project: f.project, path: f.path, owner: f.owner, label: f.label },
+      }))
+      updateDocs((prev) => [...prev, ...added])
+      stage(added)
+    }
+    setPicking(null)
   }
 
   /** Documents the agent keeps, not read (or partly), to read now: staged from its knowledge. */
@@ -417,7 +438,7 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
-      if (picking) setPicking(false)
+      if (picking) setPicking(null)
       else close()
     }
     window.addEventListener('keydown', onKey)
@@ -446,28 +467,29 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
           : 'Add instructions or a document to start.'
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 wide:items-center wide:p-4" onClick={close}>
+    <div className="fd-fade fixed inset-0 z-50 flex items-stretch justify-center bg-black/55 backdrop-blur-sm wide:items-center wide:p-5" onClick={close}>
       <div
         role="dialog"
         aria-label={`Set up ${name}`}
-        className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-zinc-900 shadow-2xl wide:h-[min(88vh,52rem)] wide:max-w-5xl wide:rounded-2xl wide:border wide:border-zinc-800"
+        className="fd-dialog fd-sheet fd-card-wide relative flex h-[100dvh] w-full flex-col overflow-hidden bg-[var(--fd-surface)] wide:h-[min(90vh,54rem)] wide:max-w-6xl wide:rounded-[var(--fd-radius-panel)] wide:border"
         onClick={(e) => e.stopPropagation()}
         {...dropProps}
       >
         {/* Header */}
-        <div className="flex shrink-0 items-center gap-3 border-b border-zinc-800 px-4 py-3 wide:px-5">
+        <div className="relative flex shrink-0 items-center gap-3 border-b border-[var(--fd-line)] px-4 py-3.5 wide:px-6 wide:py-4">
+          <span className="pointer-events-none absolute -top-24 left-10 h-40 w-72 rounded-full bg-violet-500/10 blur-3xl" aria-hidden />
           {step === 'review' ? (
             <button onClick={() => setStep('material')} disabled={applying} aria-label="Back to your material"
-              className="-ml-2 rounded-lg p-2 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-50">
+              className="relative -ml-1.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-[var(--fd-hover)] hover:text-zinc-100 disabled:opacity-50">
               <ArrowLeft className="h-5 w-5" />
             </button>
           ) : (
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-violet-100 text-violet-700 dark:bg-violet-500/10 dark:text-violet-300">
-              <Wand2 className="h-4 w-4" />
+            <span className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-500 to-fuchsia-500 text-white shadow-md shadow-violet-500/25">
+              <Wand2 className="h-5 w-5" />
             </span>
           )}
-          <div className="min-w-0">
-            <h3 className="truncate text-base font-semibold text-zinc-100">
+          <div className="relative min-w-0">
+            <h3 className="truncate text-base font-semibold tracking-tight text-zinc-100 wide:text-[17px]">
               {step === 'review' ? `What ${name} starts with` : `Set up ${name}`}
             </h3>
             <p className="truncate text-xs text-zinc-500">
@@ -475,23 +497,25 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
                 : `Your way of working${agent.role ? ` · ${agent.role}` : ''}${asUser && ownerLabel ? ` · for ${ownerLabel}` : ''}`}
             </p>
           </div>
-          <ol className="ml-auto hidden items-center gap-1.5 text-[11px] md:flex" aria-label="Steps">
-            {STEPS.map((s, i) => (
-              <li key={s.id} className="flex items-center gap-1.5">
-                {i > 0 && <span className="h-px w-4 bg-zinc-700" />}
-                <span className={`flex items-center gap-1.5 rounded-full px-2 py-0.5 ${
-                  i === stepIndex ? 'bg-violet-500/15 text-violet-700 dark:text-violet-200' : i < stepIndex ? 'text-zinc-400' : 'text-zinc-600'
-                }`}>
-                  <span className={`flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-semibold ${
-                    i < stepIndex ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400' : i === stepIndex ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-500'
-                  }`}>{i < stepIndex ? <Check className="h-2.5 w-2.5" /> : i + 1}</span>
+          <ol className="relative ml-auto hidden items-center gap-0.5 rounded-full border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] p-1 shadow-sm md:flex" aria-label="Steps">
+            {STEPS.map((s, i) => {
+              const here = i === stepIndex
+              const past = i < stepIndex
+              return (
+                <li key={s.id} aria-current={here ? 'step' : undefined}
+                  className={`flex items-center gap-1.5 rounded-full py-1 pl-1 pr-3 text-xs font-medium transition-colors ${here
+                    ? 'bg-violet-600 text-white shadow-sm shadow-violet-900/30' : past ? 'text-zinc-300' : 'text-zinc-500'}`}>
+                  <span className={`flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-semibold tabular-nums ${here
+                    ? 'bg-white/20 text-white' : past ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : 'bg-[var(--fd-selected)] text-zinc-500'}`}>
+                    {past ? <Check className="h-3 w-3" strokeWidth={3} /> : i + 1}
+                  </span>
                   {s.label}
-                </span>
-              </li>
-            ))}
+                </li>
+              )
+            })}
           </ol>
-          <button onClick={close} disabled={applying} aria-label="Close" title="Close"
-            className="ml-auto rounded-lg p-2 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-50 md:ml-2">
+          <button onClick={close} disabled={applying} aria-label="Close" title="Close (Esc)"
+            className="relative ml-auto flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-[var(--fd-hover)] hover:text-zinc-100 disabled:opacity-50 md:ml-1">
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -511,46 +535,53 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
             )}
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto wide:flex-row wide:overflow-hidden">
               {/* Documents */}
-              <section className="order-2 shrink-0 px-4 py-4 wide:order-1 wide:min-h-0 wide:flex-1 wide:shrink wide:overflow-y-auto wide:px-6">
+              <section className="order-2 flex shrink-0 flex-col px-4 py-4 wide:order-1 wide:min-h-0 wide:flex-1 wide:shrink wide:overflow-y-auto wide:px-6 wide:py-5">
                 <DocList docs={docs} maxFiles={maxFiles} agentName={name} stepTokens={stepTokens} budgeted={budgeted}
-                  notice={notice} onUpload={() => fileRef.current?.click()} onLibrary={asUser ? undefined : () => setPicking(true)}
+                  notice={notice} onUpload={() => fileRef.current?.click()}
+                  onFolders={asUser ? undefined : () => setPicking('folders')}
+                  onLibrary={asUser ? undefined : () => setPicking('library')}
                   onPatch={patchDocs} onRemove={removeDocs} />
                 <input ref={fileRef} type="file" multiple accept={SETUP_ACCEPT} className="hidden"
                   onChange={(e) => { addFiles(e.target.files); e.target.value = '' }} />
               </section>
 
               {/* On a phone, after the documents: they come first there. */}
-              <div className="order-3 shrink-0 space-y-5 border-t border-zinc-800 px-4 py-4 wide:hidden">
+              <div className="order-3 shrink-0 space-y-6 border-t border-[var(--fd-line)] bg-[var(--fd-shell)]/50 px-4 py-5 wide:hidden">
                 {readTokens > READ_BUDGETS.quick && <BudgetPicker material={readTokens} budget={budget} onBudget={pickBudget} focus={focus} onFocus={editFocus} />}
                 <HowItWorks name={name} />
                 <UsageNote estimate={estimate} reader={reader} name={name} quota={asUser ? null : quota} knowledgeOnly={ready.some((d) => !d.read)} searchable={searchable} />
               </div>
 
               {/* Instructions, how it works, usage */}
-              <aside className="order-1 shrink-0 space-y-5 border-b border-zinc-800 px-4 py-4 wide:order-2 wide:min-h-0 wide:w-[22rem] wide:overflow-y-auto wide:border-b-0 wide:border-l wide:bg-zinc-950/40 wide:px-5 lg:w-[24rem]">
+              <aside className="order-1 shrink-0 space-y-6 border-b border-[var(--fd-line)] px-4 py-4 wide:order-2 wide:min-h-0 wide:w-[22rem] wide:overflow-y-auto wide:border-b-0 wide:border-l wide:bg-[var(--fd-shell)]/50 wide:px-5 wide:py-5 lg:w-[24rem]">
                 <div>
-                  <label htmlFor="setup-instructions" className="text-sm font-semibold text-zinc-100">How you work</label>
-                  <p className="mb-2 text-xs text-zinc-500">Anything {name} should always keep in mind.</p>
-                  <textarea
-                    id="setup-instructions"
-                    ref={textRef}
-                    value={instructions}
-                    onChange={(e) => editInstructions(e.target.value)}
-                    rows={6}
-                    placeholder="e.g. Answer customers in Croatian. Never promise a delivery date. Ask me before refunding more than 200 EUR."
-                    className="w-full resize-y rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-base text-zinc-100 placeholder-zinc-600 focus:border-violet-500/60 focus:outline-none wide:text-sm"
-                  />
-                  <div className="mt-1.5 flex flex-wrap gap-1">
-                    {STARTERS.map((s) => (
-                      <button key={s.label} onClick={() => insertStarter(s.text)}
-                        className="flex items-center gap-1 rounded-full border border-zinc-800 px-2 py-0.5 text-[11px] text-zinc-500 hover:border-zinc-700 hover:text-zinc-300">
-                        <Plus className="h-2.5 w-2.5" /> {s.label}
-                      </button>
-                    ))}
+                  <label htmlFor="setup-instructions" className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-zinc-100">
+                    <PenLine className="h-4 w-4 text-[var(--fd-accent-text)]" /> How you work
+                  </label>
+                  <p className="mt-0.5 mb-2.5 text-xs text-zinc-500">Anything {name} should always keep in mind.</p>
+                  <div className="rounded-2xl border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] shadow-sm transition-shadow focus-within:border-violet-500/50 focus-within:ring-4 focus-within:ring-violet-500/10">
+                    <textarea
+                      id="setup-instructions"
+                      ref={textRef}
+                      value={instructions}
+                      onChange={(e) => editInstructions(e.target.value)}
+                      rows={6}
+                      placeholder="e.g. Answer customers in Croatian. Never promise a delivery date. Ask me before refunding more than 200 EUR."
+                      className="block w-full resize-y rounded-t-2xl bg-transparent px-3.5 pt-3 pb-2 text-base leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none wide:text-sm"
+                    />
+                    <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--fd-line)] px-2.5 py-2">
+                      <span className="mr-0.5 text-[11px] text-zinc-500">Start with</span>
+                      {STARTERS.map((s) => (
+                        <button key={s.label} onClick={() => insertStarter(s.text)}
+                          className="flex items-center gap-1 rounded-full bg-[var(--fd-selected)] px-2.5 py-1 text-[11px] font-medium text-zinc-400 transition-colors hover:bg-violet-500/15 hover:text-violet-700 dark:hover:text-violet-200">
+                          <Plus className="h-3 w-3" /> {s.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 
-                <div className="hidden space-y-5 wide:block">
+                <div className="hidden space-y-6 wide:block">
                   {readTokens > READ_BUDGETS.quick && <BudgetPicker material={readTokens} budget={budget} onBudget={pickBudget} focus={focus} onFocus={editFocus} />}
                   <HowItWorks name={name} />
                   <UsageNote estimate={estimate} reader={reader} name={name} quota={asUser ? null : quota} knowledgeOnly={ready.some((d) => !d.read)} searchable={searchable} />
@@ -558,22 +589,16 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
               </aside>
             </div>
 
-            <div className="shrink-0 border-t border-zinc-800 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] wide:px-5">
-              {err && <p className="mb-2 text-xs text-red-600 dark:text-red-400">{err}</p>}
-              <div className="flex flex-col-reverse gap-2 wide:flex-row wide:items-center">
-                <button onClick={close} className="rounded-xl px-3 py-2 text-sm text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
-                  Skip for now
-                </button>
-                <span className={`text-[11px] wide:ml-auto ${noModel ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-600'}`}>
-                  {footHint}
-                </span>
-                <button onClick={read} disabled={!canRead && !review}
-                  className="flex items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-violet-500 disabled:opacity-50">
-                  {staging ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                  {readLabel}
-                </button>
-              </div>
-            </div>
+            <Footer err={err}>
+              <button onClick={close} className={QUIET_BTN}>Skip for now</button>
+              <span className={`text-xs wide:ml-auto wide:text-right ${noModel ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-500'}`}>
+                {footHint}
+              </span>
+              <button onClick={read} disabled={!canRead && !review} className={PRIMARY_BTN}>
+                {staging ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                {readLabel}
+              </button>
+            </Footer>
           </>
         )}
 
@@ -587,54 +612,58 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
         {step === 'review' && review && (
           <>
             <PresetReview review={review} disabled={applying} onChange={setReview} />
-            <div className="shrink-0 border-t border-zinc-800 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] wide:px-5">
-              {err && <p className="mb-2 text-xs text-red-600 dark:text-red-400">{err}</p>}
-              <div className="flex flex-col-reverse gap-2 wide:flex-row wide:items-center">
-                <button onClick={() => setStep('material')} disabled={applying}
-                  className="rounded-xl border border-zinc-700 px-4 py-2.5 text-sm font-medium text-zinc-300 transition-colors hover:bg-zinc-800 disabled:opacity-50">
-                  Back to your material
-                </button>
-                <span className="text-[11px] text-zinc-500 wide:ml-auto">
-                  Keeping {keptCount(review)} item{keptCount(review) === 1 ? '' : 's'}
-                </span>
-                <button onClick={apply} disabled={applying || keptCount(review) === 0}
-                  className="flex items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-violet-500 disabled:opacity-50">
-                  {applying ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-                  {applying ? 'Applying…' : current?.has && mode === 'replace' ? `Replace ${name}'s setup` : `Apply to ${name}`}
-                </button>
-              </div>
-            </div>
+            <Footer err={err}>
+              <button onClick={() => setStep('material')} disabled={applying} className={QUIET_BTN}>
+                <ArrowLeft className="h-4 w-4" /> Back to your material
+              </button>
+              <span className="text-xs text-zinc-500 wide:ml-auto">
+                Keeping {plural(keptCount(review), 'item')}
+              </span>
+              <button onClick={apply} disabled={applying || keptCount(review) === 0} className={PRIMARY_BTN}>
+                {applying ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+                {applying ? 'Applying…' : current?.has && mode === 'replace' ? `Replace ${name}'s setup` : `Apply to ${name}`}
+              </button>
+            </Footer>
           </>
         )}
 
         {step === 'done' && applied && (
           <>
             <Done name={name} applied={applied} hadSetup={!!current?.has} />
-            <div className="shrink-0 border-t border-zinc-800 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] wide:px-5">
-              <div className="flex justify-end">
-                <button onClick={onClose} className="flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-violet-500 wide:w-auto">
-                  <Check className="h-4 w-4" /> Done
-                </button>
-              </div>
-            </div>
+            <Footer>
+              <button onClick={onClose} className={`${PRIMARY_BTN} w-full wide:ml-auto wide:w-auto`}>
+                <Check className="h-4 w-4" /> Done
+              </button>
+            </Footer>
           </>
         )}
 
         {dragging && (
-          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-violet-950/60 backdrop-blur-[1px]">
-            <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-violet-400/70 bg-zinc-900/90 px-10 py-8 text-center">
-              <Upload className="h-6 w-6 text-violet-500 dark:text-violet-300" />
-              <p className="text-sm font-medium text-zinc-100">Drop to add to {name}'s documents</p>
+          <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-[calc(var(--fd-radius-panel)-0.5rem)] border-2 border-dashed border-violet-500/70 bg-violet-500/10 backdrop-blur-[2px]">
+            <div className="fd-fade flex flex-col items-center gap-3 text-center">
+              <span className="flex h-16 w-16 items-center justify-center rounded-3xl bg-gradient-to-br from-violet-500 to-fuchsia-500 text-white shadow-lg shadow-violet-500/30">
+                <Upload className="h-7 w-7" />
+              </span>
+              <p className="text-base font-semibold text-zinc-100">Drop to add to {name}'s documents</p>
+              <p className="text-xs text-zinc-500">PDF, Word, Excel, PowerPoint, text, Markdown, CSV, HTML</p>
             </div>
           </div>
         )}
 
-        {picking && (
+        {picking === 'library' && (
           <LibraryPicker
             have={new Set(docs.filter((d) => d.pick).map((d) => d.pick!.id))}
             room={maxFiles - docs.length}
-            onCancel={() => setPicking(false)}
+            onCancel={() => setPicking(null)}
             onAdd={addPicks}
+          />
+        )}
+        {picking === 'folders' && (
+          <FolderPicker
+            have={new Set(docs.filter((d) => d.folder).map((d) => folderKey(d.folder!)))}
+            room={maxFiles - docs.length}
+            onCancel={() => setPicking(null)}
+            onAdd={addFolderFiles}
           />
         )}
       </div>
@@ -644,6 +673,28 @@ export function AgentSetupDialog({ agent, asUser, ownerLabel, onClose }: {
 }
 
 // ── Pieces ───────────────────────────────────────────────────────────
+
+/** A small heading over a part of the side panel. */
+function SideLabel({ icon: Icon, children }: { icon: LucideIcon; children: ReactNode }) {
+  return (
+    <p className="fd-section-label mb-2.5 flex items-center gap-1.5">
+      <Icon className="h-3.5 w-3.5" /> {children}
+    </p>
+  )
+}
+
+const PRIMARY_BTN = 'inline-flex h-10 items-center justify-center gap-2 rounded-full bg-violet-600 px-5 text-sm font-semibold text-white shadow-sm shadow-violet-900/20 transition-colors hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50'
+const QUIET_BTN = 'inline-flex h-10 items-center justify-center gap-2 rounded-full border border-[var(--fd-line)] px-4 text-sm font-medium text-zinc-400 transition-colors hover:bg-[var(--fd-hover)] hover:text-zinc-100 disabled:opacity-50'
+
+/** The bar along the bottom: what can be done next, and what went wrong. */
+function Footer({ err, children }: { err?: string; children: ReactNode }) {
+  return (
+    <div className="shrink-0 border-t border-[var(--fd-line)] bg-[var(--fd-surface)] px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] wide:px-6">
+      {err && <p role="alert" className="mb-2 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">{err}</p>}
+      <div className="flex flex-col-reverse gap-2 wide:flex-row wide:items-center wide:gap-3">{children}</div>
+    </div>
+  )
+}
 
 /** "6 rules, 1 skill, 3 documents" — the groups a setup gave, those it has. */
 function setupSummary(c: Pick<SetupCounts, 'rules' | 'escalation' | 'templates' | 'glossary' | 'intents' | 'facts' | 'knowledge' | 'tables'>): string {
@@ -685,33 +736,37 @@ function EarlierSetup({ name, current, mode, onMode, added, adding, room, onRead
   })
   const options: { id: ApplyMode; label: string }[] = [{ id: 'add', label: 'Add to it' }, { id: 'replace', label: 'Replace it' }]
   return (
-    <div className="shrink-0 border-b border-zinc-800 bg-violet-500/5 px-4 py-3 wide:px-6">
-      <div className="flex flex-col gap-2 wide:flex-row wide:items-center">
-        <p className="min-w-0 flex-1 text-xs text-zinc-400">
-          <span className="font-medium text-zinc-200">{name} already has a setup:</span> {summary}.
+    <div className="shrink-0 border-b border-[var(--fd-line)] bg-gradient-to-r from-violet-500/[0.07] to-transparent px-4 py-3.5 wide:px-6">
+      <div className="flex flex-col gap-2.5 wide:flex-row wide:items-center">
+        <span className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--fd-accent-soft)] text-[var(--fd-accent-text)] wide:flex">
+          <BookOpen className="h-4 w-4" />
+        </span>
+        <p className="min-w-0 flex-1 text-xs leading-relaxed text-zinc-400">
+          <span className="font-semibold text-zinc-100">{name} already has a setup:</span> {summary}.
           {current.knowledge.length > 0 && (
             <span className="text-zinc-500"> Documents: {current.knowledge.map((k) => k.title).join(', ')}.</span>
           )}
         </p>
-        <div role="radiogroup" aria-label="Add to its setup or replace it" className="flex shrink-0 rounded-lg border border-zinc-800 p-0.5">
+        <div role="radiogroup" aria-label="Add to its setup or replace it"
+          className="flex shrink-0 self-start rounded-full border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] p-0.5 shadow-sm wide:self-auto">
           {options.map((o) => (
             <button key={o.id} role="radio" aria-checked={mode === o.id} onClick={() => onMode(o.id)}
-              className={`rounded-md px-3 py-1 text-xs transition-colors ${
-                mode === o.id ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:text-zinc-200'
+              className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                mode === o.id ? 'bg-violet-600 text-white shadow-sm' : 'text-zinc-400 hover:text-zinc-100'
               }`}>
               {o.label}
             </button>
           ))}
         </div>
       </div>
-      <p className="mt-1 text-[11px] text-zinc-500">
+      <p className="mt-1.5 text-[11px] text-zinc-500 wide:pl-[2.625rem]">
         {mode === 'add'
           ? 'What you add now joins it. A document you give again replaces its earlier copy (a spreadsheet, its tables too); newer rules come first.'
           : 'Its earlier rules, skills, documents and tables are taken out and this setup goes in their place. Facts it already learned stay.'}
       </p>
       {unread.length > 0 && (
-        <div className="mt-3 rounded-xl border border-zinc-800 bg-zinc-900/60">
-          <div className="flex items-center gap-2 border-b border-zinc-800 px-3 py-2">
+        <div className="mt-3 overflow-hidden rounded-2xl border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] shadow-sm">
+          <div className="flex items-center gap-2 border-b border-[var(--fd-line)] px-3.5 py-2.5">
             <BookOpen className="h-3.5 w-3.5 shrink-0 text-violet-500 dark:text-violet-400" />
             <p className="min-w-0 flex-1 text-xs text-zinc-300">
               <span className="font-medium text-zinc-200">Not read yet</span>
@@ -730,7 +785,7 @@ function EarlierSetup({ name, current, mode, onMode, added, adding, room, onRead
               const isAdded = added.has(doc)
               return (
                 <li key={doc}>
-                  <label className={`flex items-center gap-2.5 px-3 py-1.5 text-xs ${isAdded ? 'opacity-60' : 'cursor-pointer hover:bg-zinc-800/60'}`}>
+                  <label className={`flex items-center gap-2.5 px-3.5 py-1.5 text-xs ${isAdded ? 'opacity-60' : 'cursor-pointer hover:bg-[var(--fd-hover)]'}`}>
                     <input type="checkbox" checked={isAdded || picked.has(doc)} disabled={isAdded}
                       onChange={() => toggle(doc)} className="h-3.5 w-3.5 shrink-0 accent-violet-600" />
                     <span className="min-w-0 flex-1 truncate text-zinc-200" title={k.title}>{k.title}</span>
@@ -742,12 +797,12 @@ function EarlierSetup({ name, current, mode, onMode, added, adding, room, onRead
               )
             })}
           </ul>
-          <div className="flex flex-col gap-2 border-t border-zinc-800 px-3 py-2 wide:flex-row wide:items-center">
+          <div className="flex flex-col gap-2 border-t border-[var(--fd-line)] px-3.5 py-2.5 wide:flex-row wide:items-center">
             <p className="min-w-0 flex-1 text-[11px] text-zinc-500">
               Pick the ones to read now. They join your documents below, where you choose how much is read — only what wasn’t read before.
             </p>
             <button onClick={() => onRead(chosen)} disabled={!chosen.length || adding || room <= 0}
-              className="flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-violet-500 disabled:opacity-50">
+              className="flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full bg-violet-600 px-3.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-violet-500 disabled:opacity-50">
               {adding ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
               {chosen.length ? `Add ${plural(chosen.length, 'document')} to read` : 'Add to read'}
             </button>
@@ -773,17 +828,15 @@ function BudgetPicker({ material, budget, onBudget, focus, onFocus }: {
   const partial = material > READ_BUDGETS[budget]
   return (
     <div>
-      <p className="mb-2 flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
-        How much to read
-      </p>
+      <SideLabel icon={Gauge}>How much to read</SideLabel>
       <div role="radiogroup" aria-label="How much to read"
-        className={`grid gap-0.5 rounded-lg border border-zinc-800 p-0.5 ${options.length === 2 ? 'grid-cols-2' : 'grid-cols-3'}`}>
+        className={`grid gap-1 rounded-2xl border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] p-1 shadow-sm ${options.length === 2 ? 'grid-cols-2' : 'grid-cols-3'}`}>
         {options.map((b) => {
           const on = budget === b
           return (
             <button key={b} role="radio" aria-checked={on} onClick={() => onBudget(b)}
-              className={`rounded-md px-2 py-1.5 text-center transition-colors ${
-                on ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'
+              className={`rounded-xl px-2 py-2 text-center transition-colors ${
+                on ? 'bg-violet-600 text-white shadow-sm' : 'text-zinc-400 hover:bg-[var(--fd-hover)] hover:text-zinc-100'
               }`}>
               <span className="block text-xs font-medium">{READ_BUDGETS[b] >= material ? 'All of it' : BUDGET_LABELS[b]}</span>
               <span className={`block text-[10px] tabular-nums ${on ? 'text-violet-100' : 'text-zinc-500'}`}>
@@ -793,7 +846,7 @@ function BudgetPicker({ material, budget, onBudget, focus, onFocus }: {
           )
         })}
       </div>
-      <p className="mt-1.5 text-[11px] leading-snug text-zinc-500">
+      <p className="mt-2 text-[11px] leading-snug text-zinc-500">
         {partial
           ? 'The sections with the most rules, steps and definitions are read, up to this. All of it stays searchable.'
           : 'All of it is read.'}
@@ -808,7 +861,7 @@ function BudgetPicker({ material, budget, onBudget, focus, onFocus }: {
             maxLength={300}
             onChange={(e) => onFocus(e.target.value)}
             placeholder="e.g. discount rates, valuing banks"
-            className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-base text-zinc-200 placeholder-zinc-600 focus:border-violet-500/60 focus:outline-none wide:text-sm"
+            className="w-full rounded-xl border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] px-3 py-2 text-base text-zinc-200 shadow-sm placeholder:text-zinc-500 focus:border-violet-500/60 focus:outline-none focus:ring-4 focus:ring-violet-500/10 wide:text-sm"
           />
           <span className="mt-1 block text-[11px] text-zinc-500">Sections closest to this are read first.</span>
         </label>
@@ -825,16 +878,17 @@ function HowItWorks({ name }: { name: string }) {
   ]
   return (
     <div>
-      <p className="mb-2 text-[11px] font-medium uppercase tracking-wider text-zinc-500">How it works</p>
-      <ol className="space-y-2.5">
+      <SideLabel icon={Lightbulb}>How it works</SideLabel>
+      <ol>
         {steps.map(({ icon: Icon, title, text }, i) => (
-          <li key={title} className="flex gap-2.5">
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-zinc-400">
-              <Icon className="h-3 w-3" />
+          <li key={title} className="relative flex gap-3 pb-4 last:pb-0">
+            {i < steps.length - 1 && <span className="absolute left-[0.9375rem] top-8 bottom-1 w-px bg-[var(--fd-line)]" aria-hidden />}
+            <span className="relative flex h-[1.875rem] w-[1.875rem] shrink-0 items-center justify-center rounded-full border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] text-[var(--fd-accent-text)] shadow-sm">
+              <Icon className="h-3.5 w-3.5" />
             </span>
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-zinc-300">{i + 1}. {title}</p>
-              <p className="text-[11px] leading-snug text-zinc-500">{text}</p>
+            <div className="min-w-0 pt-1">
+              <p className="text-[13px] font-medium text-zinc-200">{title}</p>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">{text}</p>
             </div>
           </li>
         ))}
@@ -864,7 +918,7 @@ function UsageNote({ estimate, reader, name, quota, knowledgeOnly, searchable }:
   let body: ReactNode
   if (!tokens) {
     body = (
-      <p className="text-[11px] text-zinc-500">
+      <p className="text-[11px] leading-relaxed text-zinc-500">
         {knowledgeOnly
           ? 'Documents kept as knowledge only cost no tokens.'
           : 'Reading your material takes tokens from your daily allowance — how many depends on what you add.'}
@@ -879,12 +933,12 @@ function UsageNote({ estimate, reader, name, quota, knowledgeOnly, searchable }:
     const estPct = Math.min(100 - usedPct, (tokens / limit) * 100)
     body = (
       <>
-        <div className="flex h-1.5 overflow-hidden rounded-full bg-zinc-800" aria-hidden>
-          <span className="bg-zinc-600" style={{ width: `${usedPct}%` }} />
-          <span className={tokens > left ? 'bg-amber-500' : 'bg-violet-500'} style={{ width: `${estPct}%` }} />
+        <div className="flex h-2 overflow-hidden rounded-full bg-[var(--fd-selected)]" aria-hidden>
+          <span className="bg-zinc-500/60" style={{ width: `${usedPct}%` }} />
+          <span className={`transition-[width] duration-500 ${tokens > left ? 'bg-amber-500' : 'bg-gradient-to-r from-violet-600 to-fuchsia-500'}`} style={{ width: `${estPct}%` }} />
         </div>
-        <p className="mt-1.5 text-[11px] text-zinc-500">
-          About <span className="text-zinc-300">{kTokens(tokens)}</span> tokens{how}, of the {kTokens(left)} you have left today.
+        <p className="mt-2 text-[11px] leading-relaxed text-zinc-500">
+          About <span className="font-semibold text-zinc-200">{kTokens(tokens)}</span> tokens{how}, of the {kTokens(left)} you have left today.
         </p>
         {tokens > left && (
           <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
@@ -899,16 +953,18 @@ function UsageNote({ estimate, reader, name, quota, knowledgeOnly, searchable }:
   }
   return (
     <div>
-      <p className="mb-2 text-[11px] font-medium uppercase tracking-wider text-zinc-500">Usage</p>
+      <SideLabel icon={Gauge}>Usage</SideLabel>
+      <div className="rounded-2xl border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] p-3.5 shadow-sm">
       {body}
       {searchable.docs > 0 && (
-        <p className="mt-1 text-[11px] text-zinc-500">
+        <p className="mt-2 border-t border-[var(--fd-line)] pt-2 text-[11px] leading-relaxed text-zinc-500">
           {searchable.docs === 1 ? 'The document' : `All ${searchable.docs} documents`}
           {searchable.bytes > 0 ? ` (${fmtBytes(searchable.bytes)})` : ''} {searchable.docs === 1 ? 'becomes' : 'become'} searchable
           knowledge for {name}, read or not — no tokens.
         </p>
       )}
       {reader?.note && reader.model && <p className="mt-1 text-[11px] text-zinc-500">{reader.note}</p>}
+      </div>
     </div>
   )
 }
@@ -926,19 +982,25 @@ function Done({ name, applied, hadSetup }: { name: string; applied: AppliedPrese
     { icon: BookA, n: c.glossary, label: c.glossary === 1 ? 'term' : 'terms' },
   ].filter((t) => t.n > 0)
   return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-10 text-center">
-      <span className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-        <Check className="h-7 w-7" />
+    <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-10 text-center">
+      <span className="pointer-events-none absolute left-1/2 top-[18%] h-56 w-56 -translate-x-1/2 rounded-full bg-emerald-500/10 blur-3xl" aria-hidden />
+      <span className="fd-rise relative mb-5 flex h-16 w-16 items-center justify-center rounded-3xl bg-gradient-to-br from-emerald-400 to-teal-500 text-white shadow-lg shadow-emerald-500/25">
+        <Check className="h-8 w-8" strokeWidth={2.5} />
       </span>
-      <h4 className="text-lg font-semibold text-zinc-100">{name} now works your way</h4>
-      <p className="mt-1 text-sm text-zinc-500">It goes by this from its next reply.</p>
+      <h4 className="relative text-xl font-semibold tracking-tight text-zinc-100">{name} now works your way</h4>
+      <p className="relative mt-1 text-sm text-zinc-500">It goes by this from its next reply.</p>
       {tiles.length > 0 && (
-        <ul className="mt-6 grid w-full max-w-lg grid-cols-2 gap-2 wide:grid-cols-3">
-          {tiles.map(({ icon: Icon, n, label }) => (
-            <li key={label} className="flex items-center gap-2.5 rounded-xl border border-zinc-800 bg-zinc-900/60 px-3 py-2.5 text-left">
-              <Icon className="h-4 w-4 shrink-0 text-violet-500 dark:text-violet-400" />
-              <span className="text-lg font-semibold tabular-nums text-zinc-100">{n}</span>
-              <span className="text-xs text-zinc-500">{label}</span>
+        <ul className="relative mt-7 grid w-full max-w-xl grid-cols-2 gap-2.5 wide:grid-cols-3">
+          {tiles.map(({ icon: Icon, n, label }, i) => (
+            <li key={label} style={{ animationDelay: `${i * 40}ms` }}
+              className="fd-rise flex items-center gap-3 rounded-2xl border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] px-3.5 py-3 text-left shadow-sm">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--fd-accent-soft)] text-[var(--fd-accent-text)]">
+                <Icon className="h-4 w-4" />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-lg font-semibold leading-tight tabular-nums text-zinc-100">{n}</span>
+                <span className="block truncate text-[11px] text-zinc-500">{label}</span>
+              </span>
             </li>
           ))}
         </ul>
@@ -974,120 +1036,6 @@ function Done({ name, applied, hadSetup }: { name: string; applied: AppliedPrese
           {applied.warnings.map((w) => <li key={w}>{w}</li>)}
         </ul>
       )}
-    </div>
-  )
-}
-
-/** Documents already on the deck: what the person's agents made or were
- *  given, from the File library. */
-function LibraryPicker({ have, room, onCancel, onAdd }: {
-  have: Set<string>
-  room: number
-  onCancel: () => void
-  onAdd: (items: LibraryItem[]) => void
-}) {
-  const [q, setQ] = useState('')
-  const [items, setItems] = useState<LibraryItem[] | null>(null)
-  const [err, setErr] = useState('')
-  const [sel, setSel] = useState<Map<string, LibraryItem>>(() => new Map())
-
-  useEffect(() => {
-    let live = true
-    const t = setTimeout(() => {
-      fileLibraryApi.files({ q: q.trim(), limit: 300, sort: 'recent' })
-        .then((page) => { if (live) { setItems(page.items.filter((i) => SETUP_EXTS.has(extOf(i.filename)))); setErr('') } })
-        .catch((e) => { if (live) setErr(e instanceof Error ? e.message : String(e)) })
-    }, q ? 250 : 0)
-    return () => { live = false; clearTimeout(t) }
-  }, [q])
-
-  const toggle = (item: LibraryItem) => {
-    const next = new Map(sel)
-    if (next.has(item.id)) next.delete(item.id)
-    else if (next.size < room) next.set(item.id, item)
-    setSel(next)
-  }
-
-  return (
-    <div className="absolute inset-0 z-10 flex flex-col bg-zinc-900">
-      <div className="flex shrink-0 items-center gap-3 border-b border-zinc-800 px-4 py-3 wide:px-5">
-        <button onClick={onCancel} aria-label="Back to your material" className="-ml-2 rounded-lg p-2 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200">
-          <ArrowLeft className="h-5 w-5" />
-        </button>
-        <div className="min-w-0">
-          <h3 className="truncate text-base font-semibold text-zinc-100">From your library</h3>
-          <p className="truncate text-xs text-zinc-500">Documents your agents made or were given · up to {room} more</p>
-        </div>
-      </div>
-      <div className="shrink-0 px-4 pt-3 wide:px-5">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-600" />
-          <input
-            autoFocus
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="Search by name, title or what's in it…"
-            aria-label="Search your library"
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-950 py-2.5 pl-10 pr-3 text-base text-zinc-200 placeholder-zinc-600 focus:border-violet-500/60 focus:outline-none wide:py-2 wide:text-sm"
-          />
-        </div>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 wide:px-5">
-        {err && <p className="py-10 text-center text-sm text-red-600 dark:text-red-400">Couldn't load your library: {err}</p>}
-        {!err && items === null && (
-          <p className="flex items-center justify-center gap-2 py-10 text-sm text-zinc-500"><Loader2 className="h-4 w-4 animate-spin" /> Loading…</p>
-        )}
-        {items && items.length === 0 && (
-          <p className="py-10 text-center text-sm text-zinc-500">
-            {q.trim() ? `No documents match “${q.trim()}”.` : 'No documents in your library yet. Files your agents make or are given show up here once the Library has looked for them.'}
-          </p>
-        )}
-        {items && items.length > 0 && (
-          <ul className="grid grid-cols-1 gap-2 md:grid-cols-2">
-            {items.map((item) => {
-              const added = have.has(item.id)
-              const on = sel.has(item.id)
-              const full = !on && sel.size >= room
-              const look = fileLook(item.filename)
-              const Icon = look.icon
-              return (
-                <li key={item.id}>
-                  <button
-                    onClick={() => toggle(item)}
-                    disabled={added || full}
-                    aria-pressed={on}
-                    className={`flex h-full w-full gap-3 rounded-xl border p-3 text-left transition-colors disabled:opacity-50 ${
-                      on ? 'border-violet-500/60 bg-violet-500/10 ring-1 ring-violet-500/40' : 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-700'
-                    }`}
-                  >
-                    <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${look.tone}`}><Icon className="h-4 w-4" /></span>
-                    <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="flex items-center gap-1.5">
-                        <span className="truncate text-sm font-medium text-zinc-100">{item.title || item.filename}</span>
-                        {(on || added) && <Check className="ml-auto h-4 w-4 shrink-0 text-violet-500 dark:text-violet-400" />}
-                      </span>
-                      <span className="truncate text-[11px] text-zinc-500">
-                        {item.title ? `${item.filename} · ` : ''}{item.agent_name} · {fmtBytes(item.size)}
-                      </span>
-                      {item.summary && <span className="mt-1 line-clamp-2 text-xs leading-snug text-zinc-500">{item.summary}</span>}
-                      {added && <span className="mt-1 text-[10px] text-zinc-500">Already added</span>}
-                    </span>
-                  </button>
-                </li>
-              )
-            })}
-          </ul>
-        )}
-      </div>
-      <div className="shrink-0 border-t border-zinc-800 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] wide:px-5">
-        <div className="flex flex-col-reverse gap-2 wide:flex-row wide:items-center wide:justify-end">
-          <button onClick={onCancel} className="rounded-xl border border-zinc-700 px-4 py-2.5 text-sm font-medium text-zinc-300 hover:bg-zinc-800">Cancel</button>
-          <button onClick={() => onAdd([...sel.values()])} disabled={sel.size === 0}
-            className="flex items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-violet-500 disabled:opacity-50">
-            <Plus className="h-4 w-4" /> {sel.size ? `Add ${sel.size} document${sel.size === 1 ? '' : 's'}` : 'Add documents'}
-          </button>
-        </div>
-      </div>
     </div>
   )
 }

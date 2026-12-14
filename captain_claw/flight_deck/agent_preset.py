@@ -3,8 +3,10 @@
 The New agent dialog has a "set up its way of working next" box; with it
 ticked, the agent is created as usual and the setup dialog opens on it. The
 person adds instructions and documents (policies, FAQs, procedures, price
-lists, templates) — uploaded, or picked from their File library — and may say
-what each document is and how the agent should use it.
+lists, templates) — uploaded, picked from their File library, or from their
+shared folders (a file, or a whole folder: ``GET /fd/agent-preset/folder-docs``
+lists the documents in it) — and may say what each document is and how the
+agent should use it.
 
 ``POST /fd/agent-preset/documents`` reads each document in full as it is added
 (agent_preset_docs), so the dialog shows its pages and what reading it costs
@@ -392,6 +394,56 @@ async def stage_library(root: Path, file_id: str, user: dict) -> tuple[dict | No
     except OSError:
         raw = None
     return await asyncio.to_thread(pdocs.stage, root, name, text, "library", agent, raw), ""
+
+
+def readable_in_folder(name: str, in_mount: bool) -> bool:
+    """A file in a shared folder the setup reads: one of its kinds of
+    document — or, in a Google Drive or OneDrive mount, a file with no
+    extension (a Google Doc or Sheet, fetched as a document it reads)."""
+    suffix = Path(name).suffix.lower()
+    return suffix in pdocs.SUPPORTED or (in_mount and not suffix)
+
+
+async def stage_folder(root: Path, pick: Any, user: dict) -> tuple[dict | None, str]:
+    """A file in *user*'s shared folders — ``{project, path, owner}``: their
+    own, linked and mounted ones, or one shared with them (``owner``) — read
+    in full and staged, or None and what to tell the person. The folder
+    routes' own checks hold: the path stays inside its folder, and another
+    person's folder is read only through a share."""
+    from captain_claw.flight_deck import vfs_routes
+
+    pick = pick if isinstance(pick, dict) else {}
+    project, path = str(pick.get("project") or ""), str(pick.get("path") or "")
+    shown = Path(path).name[:120] or "A file"
+    if not project.strip() or not path.strip():
+        return None, "A file picked from your folders couldn't be found, so it was left out."
+    try:
+        # A Drive or OneDrive file comes as its original (a Google Doc exported), with its type.
+        serve, name = await vfs_routes._served_file(str(user.get("id") or ""), project, path,
+                                                    str(pick.get("owner") or ""))
+    except HTTPException as exc:
+        if exc.status_code == 502:
+            return None, f"{shown}: {exc.detail}"
+        return None, f"{shown} is no longer in your folders, so it was left out."
+    name = Path(name).name[:120] or "document"
+    if Path(name).suffix.lower() not in pdocs.SUPPORTED:
+        return None, f"{name}: not a document it can read, so it was left out."
+    try:
+        too_big = serve.stat().st_size > pdocs.MAX_FILE_BYTES
+        raw = b"" if too_big else await asyncio.to_thread(serve.read_bytes)
+    except OSError:
+        return None, f"{shown} is no longer in your folders, so it was left out."
+    if too_big:
+        return None, f"{name}: larger than 25 MB, left out."
+    if not raw:
+        return None, f"{name}: the file is empty."
+    # Read under its own name: a Drive file's bytes sit in a cache file named otherwise.
+    text, err = await asyncio.to_thread(pdocs.extract_bytes, raw, Path(name).suffix, name)
+    if not text.strip():
+        return None, _no_text(name, err)
+    # Where it came from, as a library file names its agent: the folder.
+    return await asyncio.to_thread(pdocs.stage, root, name, text, "folder", project[:120],
+                                   raw if ptables.is_spreadsheet(name) else None), ""
 
 
 # ── Waiting presets (the documents between Prepare and Apply) ─────────
@@ -1911,11 +1963,11 @@ async def resume_reads(delay: float = 0.0) -> int:
 # ── Routes: documents, reading ────────────────────────────────────────
 
 
-def _json_list(raw: str) -> list:
+def _json_list(raw: str, what: str = "library files") -> list:
     try:
         got = json.loads(raw or "[]")
     except ValueError:
-        raise HTTPException(400, "The list of library files couldn't be read.")
+        raise HTTPException(400, f"The list of {what} couldn't be read.")
     return got if isinstance(got, list) else []
 
 
@@ -1968,11 +2020,14 @@ async def reader(agent: str = "", user: dict = Depends(get_managed_user)) -> dic
 async def add_documents(
     files: list[UploadFile] = File(default=[]),
     library: str = Form(""),
+    folders: str = Form(""),
     user: dict = Depends(get_managed_user),
 ) -> dict:
-    """Read documents in full — uploads, and ``library`` (JSON list of File
-    library ids) — and keep them for the setup a day. Spends no tokens: says
-    each one's pages, characters and the tokens reading it would take."""
+    """Read documents in full — uploads, ``library`` (JSON list of File
+    library ids) and ``folders`` (JSON list of ``{project, path, owner}``,
+    files in the shared folders) — and keep them for the setup a day. Spends
+    no tokens: says each one's pages, characters and the tokens reading it
+    would take."""
     root = owner_root(_owner(user))
     try:
         await asyncio.to_thread(prune)
@@ -1989,7 +2044,48 @@ async def add_documents(
         got, said = await stage_library(root, str(file_id or ""), user)
         out += [got] if got else []
         warnings += [said] if said else []
+    for pick in _json_list(folders, "files from your folders")[:_MAX_FILES]:
+        got, said = await stage_folder(root, pick, user)
+        out += [got] if got else []
+        warnings += [said] if said else []
     return {"docs": out, "warnings": warnings}
+
+
+# What picking a whole folder lists at most: more than one build reads (500).
+_FOLDER_DOCS_CAP = 2000
+
+
+@router.get("/folder-docs")
+async def folder_docs(project: str, path: str = "", owner: str = "",
+                      user: dict = Depends(get_managed_user)) -> dict:
+    """The documents the setup reads in a shared folder and every folder in
+    it — what picking the whole folder adds — by path; ``skipped``: the other
+    files there (pictures, code…), ``too_big``: documents over 25 MB. Hidden
+    files, symlinks and heavy folders (``.git``, ``node_modules``…) are left
+    out, as the folder search leaves them."""
+    from captain_claw import vfs_drive
+    from captain_claw.flight_deck import vfs_routes
+
+    uid = str(user.get("id") or "")
+    oid = await vfs_routes._eff_owner(uid, project, owner, write=False)
+    target = vfs_routes._resolve(oid, project, path)
+    if not target.is_dir():
+        raise HTTPException(404, "That folder is no longer there.")
+    in_mount = vfs_drive.find_mount(target) is not None
+    found, _seen = await asyncio.to_thread(vfs_routes._walk_files, target, vfs_routes._SEARCH_SCAN_CAP)
+    base = "/".join(p for p in str(path).replace("\\", "/").split("/") if p and p != ".")
+    docs: list[dict] = []
+    skipped = too_big = 0
+    for rel, size, _mtime in sorted(found, key=lambda f: f[0].casefold()):
+        name = rel.rsplit("/", 1)[-1]
+        if not readable_in_folder(name, in_mount):
+            skipped += 1
+        elif size > pdocs.MAX_FILE_BYTES:
+            too_big += 1
+        else:
+            docs.append({"path": f"{base}/{rel}" if base else rel, "name": name, "size": size})
+    return {"files": docs[:_FOLDER_DOCS_CAP], "skipped": skipped, "too_big": too_big,
+            "truncated": len(docs) > _FOLDER_DOCS_CAP or _seen >= vfs_routes._SEARCH_SCAN_CAP}
 
 
 class DocChoice(BaseModel):
