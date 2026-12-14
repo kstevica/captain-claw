@@ -8,7 +8,7 @@ import { stripOwnerBlock } from './agentSetup'
 /** What a lesson change did to an agent's instructions, mirrored into the chat's copy and sent to it
  *  (as Apply does): Flight Deck's stored instructions, or — without accounts — the block put in this
  *  browser's copy. Not for an admin acting for its user (as Way of working's Apply). */
-export function syncInstructions(slug: string, res: LessonsChanged) {
+export function syncInstructions(slug: string, res: Pick<LessonsChanged, 'stored' | 'instructions' | 'block'>) {
   // Its chat reads again which messages are lessons (one taken away may be offered again).
   useLessonMarks.getState().refresh(`proc-${slug}`)
   // An admin teaching someone's agent: Flight Deck stored them for its user, whose chat sends them.

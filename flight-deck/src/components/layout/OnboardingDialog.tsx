@@ -16,6 +16,7 @@ import { passOn, type PassedOn } from '../../services/agentPackage'
 import { agentPracticeApi, type PracticeTask } from '../../services/agentPractice'
 import { onboardingAs } from '../../services/onboardingAs'
 import { KnowledgeBrowser } from '../library/KnowledgeBrowser'
+import { KnowledgeResetDialog } from './KnowledgeResetDialog'
 import { AgentExamPanel, ScoreRing } from './AgentExamDialog'
 import { syncInstructions } from './lessonSync'
 import { ProposalCard } from '../lessons/LessonInbox'
@@ -35,7 +36,8 @@ import { PracticePanel } from './PracticePanel'
 //               take it away (/fd/agent-lessons) — its instructions follow;
 //   practice  — try it on real tasks and correct it: a correction becomes a
 //               lesson (PracticePanel);
-//   materials — its documents (the Knowledge browser), and more to give it;
+//   materials — its documents (the Knowledge browser), more to give it, and
+//               Reset: start its knowledge over (KnowledgeResetDialog);
 //   exams     — its onboarding exams (AgentExamPanel).
 //
 // Giving it documents, or reading more of them, is Way of working: this
@@ -111,6 +113,7 @@ export function OnboardingDialog({ agent, initialTab = 'overview', phone = false
   const [practice, setPractice] = useState<PracticeTask[] | null>(null)
   const [loadErr, setLoadErr] = useState('')
   const [tick, setTick] = useState(0)
+  const [resetting, setResetting] = useState(false)
   const words = useWords()
 
   // What the overview and the header say — again each time the overview is opened.
@@ -186,13 +189,25 @@ export function OnboardingDialog({ agent, initialTab = 'overview', phone = false
               className="flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800">
               <FilePlus2 className="h-3.5 w-3.5" /> Add documents
             </button>
+            <button onClick={() => setResetting(true)} title="Start its knowledge over"
+              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-400 hover:border-red-500/50 hover:text-red-600 dark:hover:text-red-400">
+              <RotateCcw className="h-3.5 w-3.5" /> Reset…
+            </button>
           </div>
           <div className="min-h-0 flex-1">
-            <KnowledgeBrowser agent={agent} phone={phone} embedded onClose={inline ? () => {} : onClose} onSetup={() => onSetup()} />
+            <KnowledgeBrowser key={tick} agent={agent} phone={phone} embedded onClose={inline ? () => {} : onClose} onSetup={() => onSetup()} />
           </div>
         </div>
       )}
       {tab === 'exams' && <AgentExamPanel agent={agent} onReadDocs={onSetup} />}
+      {resetting && (
+        <KnowledgeResetDialog agent={agent} asUser={asUser} onClose={() => setResetting(false)}
+          onDone={() => {
+            // Everything this page shows is about what just went: read it all again.
+            setKnowledge(null); setLessons(null); setExams(null)
+            setTick((n) => n + 1)
+          }} />
+      )}
     </div>
   )
 
