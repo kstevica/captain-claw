@@ -5,6 +5,7 @@
 
 import { useAuthStore, refreshAccessToken } from '../stores/authStore'
 import { actAsHeaders } from './onboardingAs'
+import type { ReadPause } from './agentPreset'
 
 export type ExamSize = 'quick' | 'standard' | 'deep' | 'marathon'
 export type ExamKind = 'ask' | 'situation'
@@ -86,6 +87,8 @@ export interface Exam {
   /** The exam loop it is a round of, and which round. */
   loop?: string
   round?: number
+  /** The seconds it waits between its writing and grading calls, as the person chose (null: its model's own). */
+  pause?: number | null
   /** ready: passed on with the archetype it was made from — its questions, waiting to be asked. */
   state: 'running' | 'done' | 'stopped' | 'error' | 'ready'
   phase: 'writing' | 'asking' | 'grading'
@@ -125,6 +128,8 @@ export interface ExamOverview {
   loop?: { id: string; round: number; rounds: number; stage: LoopStage } | null
   /** The most questions an exam asks. */
   max_count?: number
+  /** The seconds an exam waits between its writing and grading calls unless the person picks another (0: none). */
+  pause?: number
 }
 
 // ── Exam loops ───────────────────────────────────────────────────────
@@ -206,6 +211,8 @@ export interface LoopStart {
   target: number
   focus: string
   docs: string[]
+  /** Seconds its exams wait between their writing and grading calls (left out: the model's own). */
+  pause?: ReadPause
 }
 
 // ── Progress over exams ──────────────────────────────────────────────
@@ -295,7 +302,7 @@ const base = (slug: string) => `/fd/agent-exam/${encodeURIComponent(slug)}`
 
 export const agentExamApi = {
   overview: (slug: string) => call<ExamOverview>(base(slug)),
-  start: (slug: string, body: { size?: ExamSize; count?: number; focus?: string; docs?: string[]; again?: string }) =>
+  start: (slug: string, body: { size?: ExamSize; count?: number; focus?: string; docs?: string[]; again?: string; pause?: ReadPause }) =>
     call<Exam>(base(slug), { method: 'POST', body: JSON.stringify(body) }),
   get: (slug: string, id: string) => call<Exam>(`${base(slug)}/${encodeURIComponent(id)}`),
   stop: (slug: string, id: string) => call<{ ok: boolean }>(`${base(slug)}/${encodeURIComponent(id)}`, { method: 'DELETE' }),

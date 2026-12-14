@@ -165,6 +165,49 @@ async def test_the_pick_is_kept_with_the_exam_and_asked_again(monkeypatch):
     assert saved[-1].questions == [{"id": "q1", "question": "Q?", "language": "English", "before": "right"}]
 
 
+async def test_an_exam_keeps_the_pause_its_person_chose(monkeypatch):
+    from pydantic import ValidationError
+
+    async def no(*a):
+        return False
+
+    async def reader(*a):
+        return {"model": "m"}
+
+    async def run(job, reader, workspace):
+        return None
+
+    monkeypatch.setattr(ex, "_place", lambda slug, user: ("u1", {"name": "Helpdesk"}, Path("/nowhere")))
+    monkeypatch.setattr(ex.ap, "_training_spent", no)
+    monkeypatch.setattr(ex, "_reader", reader)
+    monkeypatch.setattr(ex, "run_exam", run)
+    saved: list[ex.ExamJob] = []
+    monkeypatch.setattr(ex, "save", saved.append)
+    monkeypatch.setattr(ex, "_RUNNING", {})
+    monkeypatch.delenv("FD_SETUP_PAUSE_S", raising=False)
+    monkeypatch.delenv("FD_SETUP_TOKENS_PER_MIN", raising=False)
+
+    async def start(**body) -> dict:
+        got = await ex.start("helpdesk", ex.StartBody(**body), user={})
+        ex._RUNNING.clear()
+        return got
+
+    cloud = {"provider": "anthropic", "model": "m"}
+    assert (await start(pause=10))["pause"] == 10
+    assert ex.ap.pause_of(cloud, saved[-1]) == 10          # what its writing and grading calls wait
+    assert saved[-1].data()["pause"] == 10                  # kept: a continued exam goes on with it
+    assert (await start(pause=0))["pause"] == 0 and ex.ap.pause_of(cloud, saved[-1]) == 0
+    assert (await start())["pause"] is None and ex.ap.pause_of(cloud, saved[-1]) == 5   # not chosen: the model's
+    with pytest.raises(ValidationError):
+        ex.StartBody(pause=7)                               # not one of the choices
+    # Asked again without a choice: the pause it had the first time.
+    earlier = ex.ExamJob(id="e1", agent="helpdesk", pause=3,
+                         questions=[{"id": "q1", "question": "Q?", "language": "English", "verdict": "right"}])
+    monkeypatch.setattr(ex, "_exam", lambda slug, exam_id: earlier)
+    assert (await start(again="e1"))["pause"] == 3
+    assert (await start(again="e1", pause=0))["pause"] == 0
+
+
 def test_the_writers_questions_are_cleaned():
     batch = _batch()
     reply = json.dumps({"questions": [

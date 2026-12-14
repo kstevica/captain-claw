@@ -51,7 +51,7 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -719,6 +719,7 @@ class ExamJob:
     agent: str
     owner_id: str = ""
     owner: str = ""                 # owner_key (ap._call paces a person's calls by it)
+    pause: int | None = None        # seconds between its writing and grading calls, as the person chose (ap.pause_of)
     agent_name: str = ""
     size: str = DEFAULT_SIZE
     focus: str = ""
@@ -746,7 +747,7 @@ class ExamJob:
     avoid: set[str] = field(default_factory=set)   # sections asked about before, less likely now (not kept)
 
     _KEPT = ("id", "agent", "owner_id", "owner", "agent_name", "size", "focus", "docs", "count", "again", "loop",
-             "round", "state", "phase", "step", "steps", "model", "via", "tokens", "started", "finished", "error",
+             "round", "pause", "state", "phase", "step", "steps", "model", "via", "tokens", "started", "finished", "error",
              "notes", "questions", "summary")
 
     def view(self, questions: bool = False) -> dict:
@@ -1164,6 +1165,8 @@ async def overview(slug: str, user: dict = Depends(get_managed_user)) -> dict:
         # The exam loop under way (its exam is ``running`` while it asks).
         "loop": {"id": loop.id, "round": loop.round, "rounds": loop.rounds, "stage": loop.stage} if loop else None,
         "max_count": MAX_COUNT,
+        # The seconds an exam waits between its writing and grading calls unless the person picks another.
+        "pause": ap.default_pause(reader), "pauses": list(ap.PAUSES),
     }
 
 
@@ -1173,6 +1176,9 @@ class StartBody(BaseModel):
     focus: str = Field("", max_length=300)
     docs: list[str] = Field(default_factory=list, max_length=500)   # the files to be examined on; [] — all
     again: str = Field("", max_length=40)    # an earlier exam's id: its questions again
+    # Seconds to wait between the calls that write and grade (ap.PAUSES; 0: none).
+    # Not given: an earlier exam's when it is asked again, else the model's own (ap.default_pause).
+    pause: Literal[0, 1, 3, 5, 10, 20] | None = None
 
 
 @router.post("/{slug}")
@@ -1196,12 +1202,14 @@ async def start(slug: str, body: StartBody, user: dict = Depends(get_managed_use
             picked = []   # every one of them: all, as an exam without a pick is
     job = ExamJob(id=secrets.token_hex(8), agent=slug, owner_id=owner_id, owner=ap.owner_key(owner_id),
                   agent_name=str(entry.get("name") or slug), size=size, focus=body.focus.strip(), docs=picked,
-                  count=body.count, model=str(reader.get("model") or ""), via="agent")
+                  count=body.count, model=str(reader.get("model") or ""), via="agent", pause=body.pause)
     if body.again:
         earlier = _exam(slug, body.again)
         if not earlier.questions:
             raise HTTPException(409, "That exam has no questions to ask again.")
         job.size, job.focus, job.docs, job.count = earlier.size, earlier.focus, list(earlier.docs or []), earlier.count
+        if job.pause is None:
+            job.pause = earlier.pause
         job.again = earlier.again or earlier.id
         job.questions = again_questions(earlier)
     _RUNNING[slug] = job
