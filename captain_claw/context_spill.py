@@ -72,6 +72,7 @@ _MIN_SHARED_CHARS = 1_500
 _CHALLENGE_HINTS = (
     "just a moment", "enable javascript", "access denied", "captcha",
     "are you a robot", "verify you are human", "request blocked", "cf-chl",
+    "request rate threshold exceeded", "undeclared automated tool",
 )
 _WORKER_MARKERS = ("CLAW_VATRA_WORKER", "CLAW_BASNA_WORKER")
 _HEADER_RE = re.compile(
@@ -228,8 +229,18 @@ def shareable_page(content: str, status: int | None = None) -> bool:
     text = content or ""
     if len(text) < _MIN_SHARED_CHARS:
         return False
+    return not challenge_page(text)
+
+
+def challenge_page(content: str) -> bool:
+    """Whether a fetched page is a bot check, a consent wall or a rate-limit
+    notice instead of the page asked for: short, and says so near the top.
+    Such a page often comes back with status 200."""
+    text = content or ""
+    if len(text) >= 8_000:
+        return False
     head = text[:3000].lower()
-    return not (len(text) < 8_000 and any(h in head for h in _CHALLENGE_HINTS))
+    return any(h in head for h in _CHALLENGE_HINTS)
 
 
 def save_source(agent: Any, tool: str, key: str, content: str, *, shared: bool = True,
