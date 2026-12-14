@@ -147,27 +147,63 @@ def bases_note(bases: list[dict]) -> str:
     if not bases:
         return ""
     named, any_tables = [], False
-    for b in bases:
+    rooms = [str(b["name"]) for b in bases if b.get("tokens")]
+
+    def one(b: dict, titled: bool) -> str:
+        nonlocal any_tables
         n = int(b.get("docs") or 0)
-        titles = [str(t) for t in b.get("titles") or [] if t][:6]
+        titles = [str(t) for t in b.get("titles") or [] if t][:6] if titled else []
         more = ", …" if n > len(titles) else ""
         tables = [str(t) for t in b.get("tables") or [] if t][:_BASES_NOTE_TABLES]
         held = max(int(b.get("table_count") or 0), len(tables))
         any_tables = any_tables or bool(tables)
-        named.append(f"“{b['name']}” ({n} document{'s' if n != 1 else ''}"
-                     + (f": {', '.join(titles)}{more}" if titles else "")
-                     + (f"; tables {', '.join('kb:' + t for t in tables)}{', …' if held > len(tables) else ''}"
-                        if tables else "") + ")")
-    line = ("Knowledge bases attached to you — shared documents, kept for you and other agents: "
-            + "; ".join(named) + ". The knowledge tool searches them together with your own documents (each "
-            "passage says where it is from); name a document in one as doc='<knowledge base>/<document>'."
-            + (" Their spreadsheets' tables are read with the datastore tool as table='kb:<table>' "
-               "(read-only) — for exact values, query them." if any_tables else ""))
-    if len(line) > _BASES_NOTE_CHARS and any_tables:
-        # The tables' line is how the agent knows to query them: kept whole, the list above it shorter.
-        tail = line[line.index(" Their spreadsheets"):]
-        line = line[:_BASES_NOTE_CHARS - len(tail) - 1].rstrip() + "…" + tail
-    return line[:_BASES_NOTE_CHARS]
+        return (f"“{b['name']}” ({n} document{'s' if n != 1 else ''}"
+                + (f": {', '.join(titles)}{more}" if titles else "")
+                + (f"; tables {', '.join('kb:' + t for t in tables)}{', …' if held > len(tables) else ''}"
+                   if tables else "") + ")")
+
+    # Attached itself: with its first titles. Reached through a group only:
+    # named under the group, without titles (a group may hold a dozen).
+    groups: dict[str, list[dict]] = {}
+    for b in bases:
+        if b.get("direct", True) or not b.get("groups"):
+            named.append(one(b, True))
+        for g in b.get("groups") or []:
+            groups.setdefault(str(g), []).append(b)
+    for g, held_in in groups.items():
+        named.append(f"the group “{g}”: " + ", ".join(one(b, False) for b in held_in))
+    lead = "Knowledge bases attached to you — shared documents, kept for you and other agents: "
+    listing = "; ".join(named)
+    how = (". The knowledge tool searches them together with your own documents (each passage says where it is "
+           "from); name a document in one as doc='<knowledge base>/<document>'"
+           + (", and search only one knowledge base or group with within='<its name>'." if groups or len(bases) > 2
+              else "."))
+    tables = (" Their spreadsheets' tables are read with the datastore tool as table='kb:<table>' "
+              "(read-only) — for exact values, query them." if any_tables else "")
+    tokens = (f" {_names(rooms)} {'is a data room' if len(rooms) == 1 else 'are data rooms'} anonymized: every name, "
+              "company, address and number in it is a token such as ⟦ORG_7⟧ (⟦ORG_7:2⟧ is another spelling of the "
+              "same one). Keep tokens exactly as written in your answers and files, match parties by the number, "
+              "and never guess who a token is — the person reads your answer with the real names."
+              if rooms else "")
+    # How to search them, how to query the tables and what the tokens are
+    # are kept whole (the token rule on top of the note's size): the list of
+    # bases is cut first.
+    room = _BASES_NOTE_CHARS - len(lead) - len(how) - len(tables)
+    if len(listing) > room:
+        listing = listing[:max(0, room - 1)].rstrip(" ;,(") + "…"
+    return lead + listing + how + tables + tokens
+
+
+def _named_base(bases: list[dict], within: str) -> bool:
+    """Whether *within* names an attached knowledge base or a group of them."""
+    want = " ".join(within.split()).casefold()
+    return any(str(b.get("name") or "").casefold() == want
+               or want in (str(g).casefold() for g in b.get("groups") or []) for b in bases)
+
+
+def _names(names: list[str]) -> str:
+    quoted = [f"“{n}”" for n in names]
+    return quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " and " + quoted[-1]
 
 
 def knowledge_note(pointers: list[dict], bases: list[dict]) -> str:
@@ -230,6 +266,9 @@ class KnowledgeTool(Tool):
             "doc": {"type": "string",
                     "description": "A document's title or file name: search only it, or read its section/outline. "
                                    "In a knowledge base: '<knowledge base>/<document>'."},
+            "within": {"type": "string",
+                       "description": "search: only one knowledge base attached to you, or one group of them, by "
+                                      "its name (your own documents are left out)."},
             "section": {"type": "string", "description": "A section's title, as the outline or a search hit gives it "
                                                          "(with its parents, 'Chapter › Summary', when titles repeat)."},
             "page": {"type": "integer", "description": "A long section's page (section; default 1)."},
@@ -371,12 +410,12 @@ class KnowledgeTool(Tool):
         return any(doc.casefold().startswith(f"{b['name']}/".casefold()) for b in bases)
 
     async def _base_passages(self, query: str, doc: str, limit: int,
-                             timeout: float = _DECK_TIMEOUT) -> list[dict] | None:
-        """Passages from the attached knowledge bases, each naming its own
-        (``kb_name``, and ``doc_ref`` to read it by); None when *doc* names
-        none of their documents."""
-        status, body = await self._deck("POST", "/fd/kb/agent/search", {"query": query, "doc": doc, "limit": limit},
-                                        timeout=timeout)
+                             timeout: float = _DECK_TIMEOUT, within: str = "") -> list[dict] | None:
+        """Passages from the attached knowledge bases (only *within*'s, given
+        a base's or a group's name), each naming its own (``kb_name``, and
+        ``doc_ref`` to read it by); None when *doc* names none of their documents."""
+        ask = {"query": query, "doc": doc, "limit": limit, **({"within": within} if within else {})}
+        status, body = await self._deck("POST", "/fd/kb/agent/search", ask, timeout=timeout)
         if status == 404:
             return None
         return [{**p, "doc_ref": f"{p['kb_name']}/{p['doc']}" if p.get("doc") else ""}
@@ -544,7 +583,7 @@ class KnowledgeTool(Tool):
                       section: str | None = None, page: int | None = None, limit: int | None = None,
                       path: str | None = None, text: str | None = None, name: str | None = None,
                       title: str | None = None, note: str | None = None, use: str | None = None,
-                      **kwargs: Any) -> ToolResult:
+                      within: str | None = None, **kwargs: Any) -> ToolResult:
         from captain_claw import speaker
 
         p = speaker.current()
@@ -578,8 +617,11 @@ class KnowledgeTool(Tool):
             if action == "search":
                 if not (query or "").strip():
                     return ToolResult(success=False, error="'query' is required for search.")
+                if (within or "").strip() and not bases:
+                    return ToolResult(success=False, error="No knowledge base is attached to you: 'within' names one.")
                 return ToolResult(success=True, content=await self._search(
-                    folder, docs, query.strip(), doc or "", max(1, min(MAX_RESULTS, int(limit or 5))), bases))
+                    folder, docs, query.strip(), doc or "", max(1, min(MAX_RESULTS, int(limit or 5))), bases,
+                    within=(within or "").strip()))
             if action in ("section", "outline"):
                 in_base = bool(bases) and self._in_base(bases, doc or "")
                 target = None if in_base or folder is None else self._find_doc(docs, doc or "", folder)
@@ -892,17 +934,27 @@ class KnowledgeTool(Tool):
         return passages[:limit]
 
     async def _search(self, folder: Path | None, docs: list[_Doc], query: str, doc_name: str, limit: int,
-                      bases: list[dict] | None = None) -> str:
+                      bases: list[dict] | None = None, within: str = "") -> str:
         """Search the agent's own documents and the knowledge bases attached
         to it (*bases*) at once: the best passages of both, by score, each
         saying where it is from. *doc_name* narrows it to one document —
-        the agent's own, or a knowledge base's ("<knowledge base>/<document>")."""
+        the agent's own, or a knowledge base's ("<knowledge base>/<document>");
+        *within* to one knowledge base or one group of them (by name)."""
         bases = bases or []
         only: _Doc | None = None
         own_too, bases_too, base_doc = folder is not None, bool(bases), ""
+        if within:
+            if not _named_base(bases, within):
+                groups = sorted({g for b in bases for g in b.get("groups") or []}, key=str.casefold)
+                return (f"No knowledge base or group of yours is called {within!r}. Knowledge bases: "
+                        + ", ".join(f"“{b['name']}”" for b in bases)
+                        + (". Groups: " + ", ".join(f"“{g}”" for g in groups) if groups else "") + ".")
+            own_too = False
         if doc_name:
             if bases and self._in_base(bases, doc_name):
                 own_too, base_doc = False, doc_name
+            elif within:
+                base_doc = doc_name
             else:
                 only = self._find_doc(docs, doc_name, folder) if folder is not None else None
                 if only is None and not bases:
@@ -913,7 +965,7 @@ class KnowledgeTool(Tool):
             own = await self.find(folder, docs, q, only, limit) if own_too and folder is not None else []
             if not bases_too:
                 return own
-            theirs = await self._base_passages(q, base_doc, limit)
+            theirs = await self._base_passages(q, base_doc, limit, within=within)
             if theirs is None and not own:
                 return None
             return sorted(own + (theirs or []), key=lambda p: -float(p.get("score") or 0))[:limit]
@@ -930,7 +982,7 @@ class KnowledgeTool(Tool):
             passages = await found(_QUOTED.sub(r" \1 ", query)) or []
             words = ", ".join(f"“{q}”" for q in quoted)
             lead = f"No passage has the exact words {words}; the closest are below. "
-        mine = "your knowledge" + (" and knowledge bases" if bases_too else "")
+        mine = f"“{within}”" if within else "your knowledge" + (" and knowledge bases" if bases_too else "")
         if not passages:
             where = f" in {only.title}" if only else (f" in {doc_name}" if doc_name else "")
             return (f"Nothing in {mine}{where} matches {query!r}. Try other words, or look at a "
