@@ -12,7 +12,8 @@ its instructions, its surfaced memory, its knowledge tool — but:
   run (:data:`EXAM_TOOLS`); anything else is refused, MCP and plugin tools
   included (fail closed). The web isn't among them: the exam asks what its
   documents say, and a grader judging against them can't tell a page it
-  found from something made up;
+  found from something made up. Only those tools' definitions are sent
+  (:func:`offered`);
 - what it looked up goes back with the reply (:func:`report`), for the
   grader to tell "didn't look" from "looked in the wrong place".
 
@@ -86,6 +87,12 @@ def tool_block(name: str, arguments: Any, agent: Any) -> str | None:
     if allowed is False or (allowed is not None and action not in allowed):
         return REFUSED.format(tool=f"{name} {action}" if action else str(name))
     return None
+
+
+def offered(tool_defs: list[dict]) -> list[dict]:
+    """Of *tool_defs*, those an exam turn may run (:data:`EXAM_TOOLS`) — the
+    only ones worth sending it."""
+    return [td for td in tool_defs if str(td.get("name") or "").strip().lower() in EXAM_TOOLS]
 
 
 def note_call(agent: Any, name: str, arguments: Any, success: bool, output: Any) -> None:

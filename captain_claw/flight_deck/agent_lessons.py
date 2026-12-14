@@ -5,7 +5,9 @@ the owner first ("Ask before refunding more than 200 EUR"), or a fact ("The
 refund window is 14 days"), each with where it came from (a document and
 section) and who taught it (a setup, an exam's "Teach it this"). The
 agent's instructions hold only the few marked ``always`` (they apply to
-every conversation); the rest reach it with the messages they bear on.
+every conversation); the rest reach it with the messages they bear on. One
+taught as the answer to a question keeps the question too (``asked``): the
+same thing asked again finds it by what was asked, not only by its answer.
 
 A lesson's ``layer`` is ``base`` when an admin taught it — setting the
 agent up for its user, or in the archetype it was made from — and the
@@ -38,6 +40,7 @@ CAPABILITY = "owner_lessons"     # /api/version: the agent reads lessons.json (c
 KINDS = ("rule", "ask_first", "fact")
 _RECORD = ".owner-setup.json"
 _TEXT_MAX = 600
+_ASKED_MAX = 400
 
 
 def path(agent_dir: Path) -> Path:
@@ -49,6 +52,11 @@ def lesson_id(kind: str, text: str) -> str:
     return "l" + hashlib.sha1(f"{kind}|{' '.join(text.split()).casefold()}".encode()).hexdigest()[:12]
 
 
+def lesson_text_id(kind: str, text: Any) -> str:
+    """The id a lesson of *text* is kept under: its text as a lesson holds it (one line, cut to length)."""
+    return lesson_id(kind, " ".join(str(text or "").split())[:_TEXT_MAX])
+
+
 def _source(raw: Any) -> dict:
     src = raw if isinstance(raw, dict) else {}
     doc = "" if src.get("doc") in (None, "instructions") else str(src.get("doc") or "")
@@ -56,13 +64,14 @@ def _source(raw: Any) -> dict:
 
 
 def _lesson(kind: str, text: Any, source: Any = None, *, always: bool = False, taught_by: str = "setup",
-            importance: int = 5, added: float = 0.0, layer: str = "") -> dict | None:
+            importance: int = 5, added: float = 0.0, layer: str = "", asked: Any = "") -> dict | None:
     body = " ".join(str(text or "").split())[:_TEXT_MAX]
     if not body:
         return None
+    question = " ".join(str(asked or "").split())[:_ASKED_MAX]
     return {"id": lesson_id(kind, body), "kind": kind, "text": body, "source": _source(source),
             "always": bool(always), "taught_by": taught_by, "importance": int(importance), "added": added,
-            "layer": "base" if layer == "base" else ""}
+            "layer": "base" if layer == "base" else "", **({"asked": question} if question else {})}
 
 
 def from_record(record: dict) -> list[dict]:
@@ -87,7 +96,8 @@ def from_record(record: dict) -> list[dict]:
         if isinstance(x, dict) and x.get("kind") in KINDS:
             keep(_lesson(x["kind"], x.get("text"), x.get("source"), always=x.get("always") is True,
                          taught_by=str(x.get("taught_by") or "setup"), importance=int(x.get("importance") or 5),
-                         added=float(x.get("added") or 0.0), layer=str(x.get("layer") or "")))
+                         added=float(x.get("added") or 0.0), layer=str(x.get("layer") or ""),
+                         asked=x.get("asked")))
     return out
 
 
@@ -135,14 +145,32 @@ def ensure_all(data_dir: Path) -> int:
 
 
 def taught(record: dict, kind: str, text: str, source: Any = None, *, taught_by: str,
-           always: bool = False, importance: int = 8, layer: str = "") -> tuple[dict, bool]:
+           always: bool = False, importance: int = 8, layer: str = "", asked: str = "") -> tuple[dict, bool]:
     """*record* with one lesson more under ``lessons`` (a fact a setup read,
-    an answer an exam taught); False when it already has it."""
+    an answer an exam taught — with the question it answers, *asked*); False
+    when it already has it."""
     item = _lesson(kind, text, source, always=always, taught_by=taught_by, importance=importance, added=time.time(),
-                   layer=layer)
+                   layer=layer, asked=asked)
     if item is None or item["id"] in {x["id"] for x in from_record(record)}:
         return record, False
     return {**record, "lessons": [*(record.get("lessons") or []), item]}, True
+
+
+def with_asked(record: dict, asked_by_id: dict[str, str]) -> tuple[dict, int]:
+    """*record* with the question each taught lesson answers
+    (*asked_by_id*: lesson id → question), for those kept without one — a
+    lesson taught before lessons kept their questions; how many gained it."""
+    gained = 0
+    lessons: list[Any] = []
+    for x in record.get("lessons") or []:
+        if isinstance(x, dict) and not x.get("asked") and x.get("kind") in KINDS:
+            item = _lesson(x["kind"], x.get("text"))
+            question = " ".join(str(asked_by_id.get(item["id"]) or "").split())[:_ASKED_MAX] if item else ""
+            if question:
+                x = {**x, "asked": question}
+                gained += 1
+        lessons.append(x)
+    return ({**record, "lessons": lessons}, gained) if gained else (record, 0)
 
 
 def facts_as_lessons(facts: list[dict]) -> list[dict]:

@@ -52,8 +52,15 @@ OUTLINE_ENTRIES = 400
 OUTLINE_SHOWN = 150      # a whole outline: the levels of its tree that fit this many, the rest counted
 MAX_RESULTS = 10
 LIST_ITEMS = 4           # of the owner's rules or the glossary, the items one hit gives
-POINTERS = 2             # sections a message's note names, at most
-POINTER_MIN = 0.65       # … when the best passage scores this much (semantic memory's hybrid score)
+LIST_HITS = 4            # of either list, the hits looked at for its one passage
+# A message's note names up to POINTERS sections, each scoring POINTER_MIN at least (semantic
+# memory's hybrid score). Measured over exam questions on a large set of documents: a small
+# model given a pointer nearly always looked, and without one answered from what it knew about
+# a third of the time — so the floor decides who looks. 0.6 with three names the right section
+# for about half of them (0.65 with two: about two in five) and still passes over chat that
+# isn't about the documents (at 0.5 it no longer does).
+POINTERS = 3
+POINTER_MIN = 0.6
 _POINTER_MIN_CHARS = 12  # a message shorter than this ("thanks", "ok") gets none
 _GROW_LINES = 12         # a paragraph, at most this many lines each way of a line
 _WEAKEST = 0.5           # a hit under this share of the best one's score is left out
@@ -109,10 +116,11 @@ def _name(s: str) -> str:
 
 
 def _shown(text: str) -> str:
-    """*text* without a PDF's running page heads and numbers."""
-    from captain_claw.flight_deck.agent_preset_outline import page_furniture
+    """*text* without a PDF's running page heads and numbers, or the
+    pictures a page kept inside it as data."""
+    from captain_claw.flight_deck.agent_preset_outline import page_furniture, without_embedded
 
-    return "\n".join(x for x in text.split("\n") if not page_furniture(x))
+    return "\n".join(x for x in without_embedded(text).split("\n") if not page_furniture(x))
 
 
 def pointer_note(pointers: list[dict]) -> str:
@@ -265,7 +273,7 @@ class KnowledgeTool(Tool):
         """The document's text, from its files, and its sections."""
         if doc.loaded:
             return doc
-        from captain_claw.flight_deck.agent_preset_outline import outline
+        from captain_claw.flight_deck.agent_preset_outline import outline, without_embedded
 
         pieces: list[str] = []
         at = 0
@@ -275,7 +283,9 @@ class KnowledgeTool(Tool):
             except OSError:
                 continue
             start = _body_start(raw)
-            body = raw[start:].rstrip()
+            # A document kept before setups left embedded pictures out: read without them
+            # (its lines stay its lines, so a search hit's line still finds its place).
+            body = without_embedded(raw[start:]).rstrip()
             doc.starts[name] = (at, raw.count("\n", 0, start) + 1)
             pieces.append(body)
             at += len(body) + 2
@@ -565,7 +575,9 @@ class KnowledgeTool(Tool):
         """The section *title* names: "Parent › Title" for one whose title
         others share (each chapter's "Summary"), else the first with it; a
         part of a title, or most of its words, when none has it whole."""
-        parts = [p for p in (_name(x) for x in title.split("›")) if p]
+        from captain_claw.flight_deck.agent_preset_outline import clean_title
+
+        parts = [p for p in (_name(clean_title(x)) for x in title.split("›")) if p]
         if not parts:
             return None
         want, above = parts[-1], [p for p in parts[:-1] if p != _name(doc.title)]
@@ -652,25 +664,48 @@ class KnowledgeTool(Tool):
         each ``doc``, ``file``, ``first``/``last`` lines, ``text``, ``where``
         (document › section path), ``section`` and ``offset`` (in its
         document's text, None outside one). Flight Deck's knowledge browser
-        finds with it too."""
+        finds with it too.
+
+        The documents fill *limit*; the owner's rules-and-facts file and the
+        glossary (``_EXTRAS``) add one passage each at most, when theirs is
+        about as good as the documents' (``_WEAKEST``). They are searched
+        apart: a setup that kept every fact it read writes a list far longer
+        than any document, and searched together its lines took the
+        documents' places."""
         scope = only.files if only else None
+        extras = [] if scope else [f for f in _EXTRAS if (folder / f).is_file()]
         semantic = getattr(getattr(getattr(self, "_agent", None), "memory", None), "semantic", None)
         hits: list[tuple[str, int, int, float]] = []   # (file, first line, last line, score)
+        listed: list[tuple[str, int, int, float]] = []   # … in the rules and the glossary
         if semantic is not None and hasattr(semantic, "search_files"):
+            def as_hits(found: list) -> list[tuple[str, int, int, float]]:
+                return [(Path(r.path).name, r.start_line, r.end_line, r.score) for r in found
+                        if Path(r.path).name != "INDEX.md"]
             try:
-                found = await asyncio.to_thread(
+                hits = as_hits(await asyncio.to_thread(
                     semantic.search_files, query, prefix=f"{FOLDER}/",
                     paths=[f"{FOLDER}/{f}" for f in scope] if scope else None,
-                    exclude_suffix=".map.md", max_results=limit * 4)
-                hits = [(Path(r.path).name, r.start_line, r.end_line, r.score) for r in found
-                        if Path(r.path).name != "INDEX.md"]
+                    exclude_suffix=".map.md", exclude_paths=[f"{FOLDER}/{f}" for f in extras] or None,
+                    max_results=limit * 4))
+                for f in extras:
+                    listed += as_hits(await asyncio.to_thread(
+                        semantic.search_files, query, prefix=f"{FOLDER}/", paths=[f"{FOLDER}/{f}"],
+                        max_results=LIST_HITS))
             except Exception:
                 log.warning("knowledge search: the index failed, reading the files instead", exc_info=True)
-        if not hits:
-            files = scope or [f for d in docs for f in d.files] + [f for f in _EXTRAS if (folder / f).is_file()]
+                hits, listed = [], []
+        if not hits and not listed:
+            files = scope or [f for d in docs for f in d.files]
             hits = await asyncio.to_thread(self._scan, folder, files, query, limit * 4)
-        passages = await asyncio.to_thread(self._passages, folder, docs, hits, query)
-        return passages[:limit]
+            for f in extras:
+                listed += await asyncio.to_thread(self._scan, folder, [f], query, LIST_HITS)
+        passages = (await asyncio.to_thread(self._passages, folder, docs, hits, query))[:limit]
+        floor = passages[0]["score"] * _WEAKEST if passages else 0.0
+        for f in extras:
+            own = await asyncio.to_thread(self._passages, folder, docs, [h for h in listed if h[0] == f], query)
+            passages += [p for p in own[:1] if p["score"] >= floor]
+        passages.sort(key=lambda p: -p["score"])
+        return passages
 
     async def _search(self, folder: Path, docs: list[_Doc], query: str, doc_name: str, limit: int) -> str:
         only = self._find_doc(docs, doc_name, folder) if doc_name else None

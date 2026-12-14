@@ -689,12 +689,13 @@ class SemanticMemoryIndex:
         prefix: str,
         paths: list[str] | None = None,
         exclude_suffix: str = "",
+        exclude_paths: list[str] | None = None,
         max_results: int = 8,
     ) -> list[SemanticMemoryResult]:
         """Hybrid search over the workspace files under *prefix* alone (just
-        *paths*, when given; never those ending in *exclude_suffix*) — the
-        agent's knowledge, for the knowledge tool: no conversations mixed
-        in, no ageing, best first. Thread-safe."""
+        *paths*, when given; never those ending in *exclude_suffix* or among
+        *exclude_paths*) — the agent's knowledge, for the knowledge tool: no
+        conversations mixed in, no ageing, best first. Thread-safe."""
         cleaned = str(query or "").strip()
         if not cleaned or self._closed:
             return []
@@ -707,6 +708,9 @@ class SemanticMemoryIndex:
         if exclude_suffix:
             where += " AND c.path NOT LIKE ?"
             params = (*params, f"%{exclude_suffix}")
+        if exclude_paths:
+            where += f" AND c.path NOT IN ({','.join('?' for _ in exclude_paths)})"
+            params = (*params, *exclude_paths)
         kwargs: dict[str, Any] = {"active_session_reference": None, "include_all_sessions": False,
                                   "scope": (where, params)}
         with self._db_lock:
