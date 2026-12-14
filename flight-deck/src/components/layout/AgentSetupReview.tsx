@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import { AlertTriangle, FileText, Library, Pin, PinOff } from 'lucide-react'
+import { AlertTriangle, FileText, Folder, Library, Pin, PinOff } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { AgentPreset, PresetSource } from '../../services/agentPreset'
 import { GROUPS, GROUP_ORDER, USAGE_LOOKS, keptIn, type Group, type Review } from './agentSetup'
@@ -194,7 +194,7 @@ function GroupView({ group, review, disabled, onToggle, onAll, onEdit }: {
                 {doc && (
                   <p className="flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500">
                     <span className="inline-flex items-center gap-1">
-                      {doc.origin === 'library' ? <Library className="h-3 w-3" /> : <FileText className="h-3 w-3" />}
+                      {doc.origin === 'library' ? <Library className="h-3 w-3" /> : doc.origin === 'folder' ? <Folder className="h-3 w-3" /> : <FileText className="h-3 w-3" />}
                       {doc.name}{doc.agent ? ` · from ${doc.agent}` : ''}
                     </span>
                     {doc.usage !== 'auto' && (

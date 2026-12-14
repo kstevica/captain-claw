@@ -419,6 +419,79 @@ async def test_library_picks_are_staged_from_the_persons_own_agents_only(deck, m
     assert out["docs"] == [] and "no longer there" in out["warnings"][0]
 
 
+def _folder(uid: str, project: str, files: dict[str, bytes]) -> Path:
+    """A shared folder of *uid*'s with *files* (path → bytes) in it."""
+    root = server.DATA_DIR / "vfs" / uid / project
+    for rel, raw in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(raw)
+    return root
+
+
+async def _stage_folders(uid: str, picks: list) -> dict:
+    async with _client() as c:
+        r = await c.post("/fd/agent-preset/documents", headers=_auth(uid), data={"folders": json.dumps(picks)})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_files_in_the_shared_folders_are_staged_from_the_persons_own_or_shared_ones(deck):
+    _folder(BOB, "Policies", {"eu/refunds.md": b"# Refunds\n\nWithin 14 days.\n", "logo.png": b"\x89PNG..."})
+    _folder(BOB, "Private", {"notes.md": b"# Not for the setup"})
+
+    out = await _stage_folders(BOB, [{"project": "Policies", "path": "eu/refunds.md"}])
+    [doc] = out["docs"]
+    assert (doc["name"], doc["origin"], doc["agent"]) == ("refunds.md", "folder", "Policies")
+    assert "Within 14 days." in pdocs.load_staged(ap.owner_root(BOB), doc["id"])["text"]
+
+    # Not a document, not there, or out of the folder: left out, and said why.
+    out = await _stage_folders(BOB, [{"project": "Policies", "path": "logo.png"},
+                                     {"project": "Policies", "path": "eu/gone.md"},
+                                     {"project": "Policies", "path": "../Private/notes.md"},
+                                     {"project": "", "path": "x.md"}, "nonsense"])
+    assert out["docs"] == [] and len(out["warnings"]) == 5
+    assert "not a document" in out["warnings"][0] and "no longer in your folders" in out["warnings"][1]
+
+    # Carol reaches Bob's folder only once he shares it with her.
+    pick = {"project": "Policies", "path": "eu/refunds.md", "owner": BOB}
+    assert (await _stage_folders(CAROL, [pick]))["docs"] == []
+    assert (await _stage_folders(CAROL, [{"project": "Policies", "path": "eu/refunds.md"}]))["docs"] == []
+    await deck.create_share("vfs", "Policies", BOB, CAROL, "view")
+    [doc] = (await _stage_folders(CAROL, [pick]))["docs"]
+    assert doc["name"] == "refunds.md" and pdocs.load_staged(ap.owner_root(CAROL), doc["id"]) is not None
+
+
+async def test_a_folder_lists_the_documents_in_it_and_its_folders(deck):
+    _folder(BOB, "Handbook", {
+        "intro.md": b"# Hi", "hr/leave.pdf": b"%PDF", "hr/b/benefits.DOCX": b"x", "hr/photo.jpg": b"x",
+        ".hidden/secret.md": b"x", "node_modules/pkg/readme.md": b"x", "big.txt": b"x" * (pdocs.MAX_FILE_BYTES + 1),
+    })
+    async with _client() as c:
+        r = await c.get("/fd/agent-preset/folder-docs", params={"project": "Handbook"}, headers=_auth(BOB))
+        assert r.status_code == 200, r.text
+        got = r.json()
+        assert [f["path"] for f in got["files"]] == ["hr/b/benefits.DOCX", "hr/leave.pdf", "intro.md"]
+        assert (got["skipped"], got["too_big"], got["truncated"]) == (1, 1, False)
+
+        r = await c.get("/fd/agent-preset/folder-docs", params={"project": "Handbook", "path": "hr/"}, headers=_auth(BOB))
+        assert [f["path"] for f in r.json()["files"]] == ["hr/b/benefits.DOCX", "hr/leave.pdf"]
+
+        bad = await c.get("/fd/agent-preset/folder-docs", params={"project": "Handbook", "path": "../.."}, headers=_auth(BOB))
+        assert bad.status_code == 400
+        missing = await c.get("/fd/agent-preset/folder-docs", params={"project": "Handbook", "path": "nope"}, headers=_auth(BOB))
+        assert missing.status_code == 404
+        # Someone else's folder: not without a share.
+        other = await c.get("/fd/agent-preset/folder-docs", params={"project": "Handbook", "owner": BOB}, headers=_auth(CAROL))
+        assert other.status_code == 404
+
+
+def test_a_drive_mount_lists_its_google_docs_too():
+    assert ap.readable_in_folder("Budget 2026", in_mount=True)
+    assert not ap.readable_in_folder("Budget 2026", in_mount=False)
+    assert not ap.readable_in_folder("photo.jpg", in_mount=True)
+    assert ap.readable_in_folder("Notes.MD", in_mount=False)
+
+
 def test_old_presets_and_staged_documents_are_pruned(deck):
     old = ap.save_docs(BOB, [{"name": "a.txt", "text": "a"}], "support")
     new = ap.save_docs(BOB, [{"name": "b.txt", "text": "b"}], "support")

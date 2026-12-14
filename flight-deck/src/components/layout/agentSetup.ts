@@ -4,7 +4,7 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type {
-  AgentPreset, DocUsage, PreparedPreset, ReadState, ReviewedPreset, StagedDoc,
+  AgentPreset, DocUsage, FolderPick, PreparedPreset, ReadState, ReviewedPreset, StagedDoc,
 } from '../../services/agentPreset'
 import type { LibraryItem } from '../../services/fileLibraryApi'
 
@@ -67,9 +67,14 @@ export interface Doc {
   file?: File
   /** …or a File library file… */
   pick?: LibraryItem
+  /** …or a file in the shared folders (`label`: its folder as shown)… */
+  folder?: FolderPick & { label: string }
   /** …or one the agent already keeps, not read (or partly): only the rest is read. */
   known?: boolean
 }
+
+/** One key per file in the shared folders: what "already added" is told by. */
+export const folderKey = (p: FolderPick) => `${p.owner}\u0000${p.project}\u0000${p.path}`
 
 // The backend's agent_preset._MAP_MIN_CHARS: this long, with a few headings, a document gets a section map.
 const MAP_MIN_CHARS = 20_000
