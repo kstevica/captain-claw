@@ -419,7 +419,7 @@ function More({ kb }: { kb: KnowledgeBase }) {
   const tables = kb.tables ?? []
   const s = kb.suggestions
   const suggested: [string, number][] = s ? [
-    ['rules', s.rules], ['skills', s.intents], ['ask-you-first items', s.escalation], ['templates', s.templates],
+    ['rule', s.rules], ['skill', s.intents], ['ask-you-first item', s.escalation], ['template', s.templates],
   ] : []
   const anySuggested = suggested.some(([, n]) => n > 0)
   return (
@@ -433,19 +433,27 @@ function More({ kb }: { kb: KnowledgeBase }) {
             {tables.map((t) => (
               <li key={t.name} className="flex items-center gap-3 px-4 py-2 text-sm">
                 <Table2 className="h-4 w-4 shrink-0 text-cyan-600 dark:text-cyan-400" />
-                <span className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-200">{t.name}</span>
+                <span className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-200" title={`kb:${t.name}`}>
+                  <span className="text-zinc-500">kb:</span>{t.name}
+                </span>
                 <span className="hidden min-w-0 truncate text-xs text-zinc-500 sm:block">{t.doc}{t.sheet ? ` › ${t.sheet}` : ''}</span>
                 <span className="shrink-0 text-xs tabular-nums text-zinc-500">{plural(t.rows, 'row')}</span>
               </li>
             ))}
           </ul>
         )}
+        {tables.length > 0 && (
+          <p className="mt-2 text-xs leading-relaxed text-zinc-500">
+            The agents it is attached to query these with their datastore, by these names — for exact values
+            such as prices and codes. They read them only: nothing an agent does changes them.
+          </p>
+        )}
       </section>
       <section>
         <p className="fd-section-label mb-2 flex items-center gap-1.5"><Check className="h-3.5 w-3.5" /> Suggestions</p>
         <p className="text-xs leading-relaxed text-zinc-500">
           {anySuggested
-            ? <>Found in its documents: {suggested.filter(([, n]) => n > 0).map(([w, n]) => `${n} ${w}`).join(', ')}. They are kept with it for the agents you attach it to — none is given to an agent on its own: pick them for one under Agents → Suggestions.</>
+            ? <>Found in its documents: {suggested.filter(([, n]) => n > 0).map(([w, n]) => plural(n, w)).join(', ')}. They are kept with it for the agents you attach it to — none is given to an agent on its own: pick them for one under Agents → Suggestions.</>
             : 'How to work — rules, skills, templates — found in its documents is kept here as suggestions. None yet.'}
         </p>
       </section>

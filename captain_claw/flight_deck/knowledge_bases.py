@@ -58,6 +58,7 @@ from captain_claw.flight_deck import agent_preset as ap
 from captain_claw.flight_deck import agent_preset_docs as pdocs
 from captain_claw.flight_deck import agent_preset_select as psel
 from captain_claw.flight_deck import agent_preset_tables as ptables
+from captain_claw.flight_deck import kb_tables as kbt
 from captain_claw.flight_deck.auth import get_managed_user
 from captain_claw.logging import get_logger
 
@@ -628,6 +629,7 @@ async def search(kb_dir: Path, query: str, doc: str = "", limit: int = 5) -> lis
 
 _TITLES: dict[str, tuple[int, list[str]]] = {}     # knowledge base → (its version, its documents' titles)
 _TITLES_SHOWN = 12
+_TABLES_SHOWN = 40     # the tables' names an agent is told each turn, at most (it lists them all with the datastore tool)
 
 
 def _titles(row: dict) -> list[str]:
@@ -731,6 +733,19 @@ class AgentRead(BaseModel):
     page: int = Field(default=1, ge=1, le=10_000)
 
 
+class AgentTables(BaseModel):
+    """The datastore tool's read of a ``kb:`` table (flight_deck/kb_tables)."""
+    action: Literal["list_tables", "describe", "query", "sql"]
+    table: str = Field(default="", max_length=200)
+    kb: str = Field(default="", max_length=200)
+    columns: list[str] | None = Field(default=None, max_length=500)
+    where: dict[str, Any] | None = None
+    order_by: list[str] | None = Field(default=None, max_length=20)
+    limit: int | None = Field(default=None, ge=1, le=1_000_000)
+    offset: int = Field(default=0, ge=0)
+    sql: str = Field(default="", max_length=20_000)
+
+
 @router.get("/agent/attached")
 async def agent_attached(request: Request) -> dict:
     """The calling agent's knowledge bases: name, version, how many
@@ -739,8 +754,9 @@ async def agent_attached(request: Request) -> dict:
     out = []
     for b in bases:
         titles = await asyncio.to_thread(_titles, b)
+        tables = await asyncio.to_thread(kbt.names, folder_of(b["id"]))
         out.append({"id": b["id"], "name": b["name"], "version": int(b["version"]), "docs": len(titles),
-                    "titles": titles[:_TITLES_SHOWN]})
+                    "titles": titles[:_TITLES_SHOWN], "tables": tables[:_TABLES_SHOWN], "table_count": len(tables)})
     return {"bases": out}
 
 
@@ -768,6 +784,29 @@ async def agent_read(body: AgentRead, request: Request) -> dict:
     if content is None:
         raise HTTPException(404, f"No document in your knowledge bases matches {body.doc!r}.")
     return {"content": content}
+
+
+@router.post("/agent/tables")
+async def agent_tables(body: AgentTables, request: Request) -> dict:
+    """The calling agent's knowledge bases' tables, read-only: listed,
+    described, queried, or a SELECT over one base's tables."""
+    _caller, bases = await asyncio.to_thread(caller_bases, request)
+    if not bases:
+        raise HTTPException(404, "No knowledge base is attached to you.")
+    try:
+        if body.action == "list_tables":
+            return {"tables": await kbt.listing(bases, folder_of, read_record)}
+        if body.action == "sql":
+            base = await asyncio.to_thread(kbt.pick_base, bases, body.sql, body.kb, folder_of)
+            return {"kb": base["name"], **await kbt.select(base, body.sql, folder_of)}
+        base, name = await asyncio.to_thread(kbt.resolve, bases, body.table, body.kb, folder_of)
+        if body.action == "describe":
+            return {"table": await kbt.describe(base, name, folder_of, read_record)}
+        got = await kbt.query(base, name, folder_of, columns=body.columns, where=body.where,
+                              order_by=body.order_by, limit=body.limit, offset=body.offset)
+        return {"kb": base["name"], "table": kbt.ref(name), **got}
+    except kbt.TableError as exc:
+        raise HTTPException(exc.status, exc.text) from exc
 
 
 def fact_lessons(record: dict, name: str) -> list[dict]:

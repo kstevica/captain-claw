@@ -59,7 +59,8 @@ POINTERS = 2             # sections a message's note names, at most
 POINTER_MIN = 0.65       # … when the best passage scores this much (semantic memory's hybrid score)
 _POINTER_MIN_CHARS = 12  # a message shorter than this ("thanks", "ok") gets none
 _BASES_TTL = 30.0        # the knowledge bases attached to the agent: asked again after this (and every turn)
-_BASES_NOTE_CHARS = 700  # the turn's line naming them, at most
+_BASES_NOTE_CHARS = 900  # the turn's line naming them, at most
+_BASES_NOTE_TABLES = 6   # a base's tables named in it, at most (list_tables gives them all)
 _DECK_TIMEOUT = 20.0     # a call to Flight Deck for a knowledge base
 _TURN_TIMEOUT = 3.0      # … before a turn (which knowledge bases, the pointers): the turn doesn't wait long
 _TURN_REUSE = 5.0        # the knowledge bases asked this long ago are this turn's still (the lessons asked first)
@@ -145,16 +146,27 @@ def bases_note(bases: list[dict]) -> str:
     (flight_deck/knowledge_bases): shared documents it searches with its own."""
     if not bases:
         return ""
-    named = []
+    named, any_tables = [], False
     for b in bases:
         n = int(b.get("docs") or 0)
         titles = [str(t) for t in b.get("titles") or [] if t][:6]
         more = ", …" if n > len(titles) else ""
+        tables = [str(t) for t in b.get("tables") or [] if t][:_BASES_NOTE_TABLES]
+        held = max(int(b.get("table_count") or 0), len(tables))
+        any_tables = any_tables or bool(tables)
         named.append(f"“{b['name']}” ({n} document{'s' if n != 1 else ''}"
-                     + (f": {', '.join(titles)}{more}" if titles else "") + ")")
+                     + (f": {', '.join(titles)}{more}" if titles else "")
+                     + (f"; tables {', '.join('kb:' + t for t in tables)}{', …' if held > len(tables) else ''}"
+                        if tables else "") + ")")
     line = ("Knowledge bases attached to you — shared documents, kept for you and other agents: "
             + "; ".join(named) + ". The knowledge tool searches them together with your own documents (each "
-            "passage says where it is from); name a document in one as doc='<knowledge base>/<document>'.")
+            "passage says where it is from); name a document in one as doc='<knowledge base>/<document>'."
+            + (" Their spreadsheets' tables are read with the datastore tool as table='kb:<table>' "
+               "(read-only) — for exact values, query them." if any_tables else ""))
+    if len(line) > _BASES_NOTE_CHARS and any_tables:
+        # The tables' line is how the agent knows to query them: kept whole, the list above it shorter.
+        tail = line[line.index(" Their spreadsheets"):]
+        line = line[:_BASES_NOTE_CHARS - len(tail) - 1].rstrip() + "…" + tail
     return line[:_BASES_NOTE_CHARS]
 
 
