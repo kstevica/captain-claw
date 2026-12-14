@@ -101,6 +101,71 @@ def from_record(record: dict) -> list[dict]:
     return out
 
 
+# A knowledge base's document as an exam names it ("kb:<id>/<file>"); its
+# lessons name it as the agent reads it, "<base>/<document>".
+_KB_DOC = "kb:"
+
+
+def kb_name(kb_id: str) -> str:
+    """A knowledge base's name ("" for one that is gone)."""
+    from captain_claw.flight_deck import knowledge_bases as kbs
+
+    try:
+        row = kbs.store().get(kb_id)
+    except Exception:  # noqa: BLE001 — no name: the lesson keeps what it had
+        log.warning("agent lessons: couldn't read a knowledge base's name", kb=kb_id, exc_info=True)
+        return ""
+    return str(row["name"]) if row else ""
+
+
+def kb_named(record: dict, name_of: Any = kb_name) -> tuple[dict, int]:
+    """*record* with the lessons its exams taught from a knowledge base
+    named by the base's id ("kb:<id>/<file>", before exam questions kept
+    their base) naming it as the agent reads it, "<base>/<file>"; how many
+    changed. One whose base is gone stays as it is."""
+    changed = 0
+    lessons: list[Any] = []
+    names: dict[str, str] = {}
+    for x in record.get("lessons") or []:
+        src = x.get("source") if isinstance(x, dict) else None
+        doc = str(src.get("doc") or "") if isinstance(src, dict) else ""
+        if doc.startswith(_KB_DOC) and "/" in doc:
+            kb_id, file = doc[len(_KB_DOC):].split("/", 1)
+            if kb_id not in names:
+                names[kb_id] = name_of(kb_id)
+            if names[kb_id] and file:
+                x = {**x, "source": {**src, "doc": f"{names[kb_id]}/{file}"}}
+                changed += 1
+        lessons.append(x)
+    return ({**record, "lessons": lessons}, changed) if changed else (record, 0)
+
+
+def _kb_named_on_disk(agent_dir: Path) -> int:
+    """The agent's setup record and lessons with their knowledge bases named
+    (kb_named), when any was taught by the base's id; how many changed."""
+    record_path = agent_dir / _RECORD
+    try:
+        text = record_path.read_text(encoding="utf-8") if record_path.is_file() else ""
+    except OSError:
+        return 0
+    if f'"{_KB_DOC}' not in text:
+        return 0
+    try:
+        record = json.loads(text)
+    except ValueError:
+        return 0
+    if not isinstance(record, dict):
+        return 0
+    record, changed = kb_named(record)
+    if changed:
+        tmp = record_path.with_name(f".{_RECORD}.tmp")
+        tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(record_path)
+        write(agent_dir, record)
+        log.info("agent lessons: knowledge bases named", agent=agent_dir.name, lessons=changed)
+    return changed
+
+
 def write(agent_dir: Path, record: dict) -> int:
     """Write the agent's lessons from its setup record; how many."""
     lessons = from_record(record)
@@ -138,7 +203,8 @@ def ensure_all(data_dir: Path) -> int:
     written = 0
     for agent_dir in data_dir.iterdir() if data_dir.is_dir() else []:
         try:
-            written += bool(agent_dir.is_dir() and ensure(agent_dir))
+            if agent_dir.is_dir():
+                written += bool(_kb_named_on_disk(agent_dir)) or ensure(agent_dir)
         except Exception:
             log.warning("agent lessons: couldn't write them", agent=agent_dir.name, exc_info=True)
     return written

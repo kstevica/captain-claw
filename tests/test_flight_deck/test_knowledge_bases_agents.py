@@ -18,6 +18,7 @@ with the agent's token, as from the agent's own process.
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import types
 from pathlib import Path
 
@@ -469,10 +470,50 @@ async def test_an_exam_samples_the_attached_knowledge_bases_sections(deck, tmp_p
         got = (await c.get(f"/fd/agent-exam/{lead}", headers=_auth(BOB))).json()
     assert {m["title"]: m.get("kb", "") for m in got["materials"]} == {"Site": "Falcon data room",
                                                                          "Lease": "Falcon data room"}
+    # The writer's question keeps its base (the page shows it; teaching names it), and so does one asked again.
+    reply = '{"questions": [{"section": 1, "kind": "ask", "question": "When was the roof redone?", ' \
+            '"answer": "The roof was redone in 2019.", "points": ["2019"]}]}'
+    [written] = ex.parse_questions(reply, [roof])
+    assert written["kb"] == "Falcon data room" and written["doc"] == roof["doc"]
     # Its answer taught: a fact naming the base's document, as the agent reads it there.
-    job = ex.ExamJob(id="e1", agent=lead, owner_id=BOB, owner=ap.owner_key(BOB),
-                     questions=[{"id": "q1", **roof, "question": "When was the roof redone?",
-                                 "expected": "The roof was redone in 2019."}])
+    job = ex.ExamJob(id="e1", agent=lead, owner_id=BOB, owner=ap.owner_key(BOB), questions=[{"id": "q1", **written}])
+    assert ex.again_questions(job)[0]["kb"] == "Falcon data room"
     assert ex.teach_questions(job, workspace, {"q1"}) == 1
     [fact] = [x for x in ap.read_record(server.DATA_DIR / lead)["lessons"] if x["kind"] == "fact"]
-    assert fact["source"]["doc"].startswith("Falcon data room/")
+    assert fact["source"] == {"doc": f"Falcon data room/{roof['doc_name'] or 'Site'}", "section": "Roof"}
+
+
+async def test_lessons_taught_from_a_base_by_its_id_are_named_as_the_agent_reads_it(deck, tmp_path):
+    """Exam questions used to drop their base, so their answers were taught
+    as "kb:<id>/<file>", a name the knowledge tool doesn't take: the deck's
+    start names them "<base>/<file>", and so does the agent's next lesson."""
+    from captain_claw.flight_deck import agent_exam as ex
+    from captain_claw.flight_deck import agent_lessons
+
+    base = await _new(BOB, "Falcon data room")
+    _seeded(base["id"], {"site.md": _long("Site", {"Roof": "The roof was redone in 2019 by a local firm."})})
+    lead = await _spawn(BOB, "Lead", 24315)
+    agent_dir = server.DATA_DIR / lead
+    old = {"id": "q1", "doc": f"kb:{base['id']}/site.md", "doc_title": "Site", "doc_name": "site.md",
+           "title": "Roof", "question": "When was the roof redone?", "expected": "The roof was redone in 2019."}
+    assert ex.taught_doc(old) == "Falcon data room/site.md"                    # a question from before: its base
+    assert ex.taught_doc({**old, "doc": "kb:gone/site.md"}) == "kb:gone/site.md"   # a base since deleted: as it was
+    assert ex.taught_doc({**old, "doc": "site.md"}) == "site.md"                   # the agent's own document
+
+    def lesson(text: str, doc: str) -> dict:
+        return {"kind": "fact", "text": text, "source": {"doc": doc, "section": "Roof"}, "taught_by": "exam"}
+
+    record = {**ap.read_record(agent_dir), "lessons": [
+        lesson("The roof was redone in 2019.", f"kb:{base['id']}/site.md"),
+        lesson("There are forty spaces.", "kb:gone/site.md"),
+        lesson("Returns are taken within 30 days.", "handbook.md")]}
+    (agent_dir / ap._RECORD).write_text(json.dumps(record), encoding="utf-8")
+    agent_lessons.write(agent_dir, record)
+
+    assert agent_lessons.ensure_all(server.DATA_DIR) >= 1
+    docs = [x["source"]["doc"] for x in ap.read_record(agent_dir)["lessons"]]
+    assert docs == ["Falcon data room/site.md", "kb:gone/site.md", "handbook.md"]
+    shown = json.loads(agent_lessons.path(agent_dir).read_text(encoding="utf-8"))["lessons"]
+    assert "Falcon data room/site.md" in {x["source"]["doc"] for x in shown}
+    assert agent_lessons._kb_named_on_disk(agent_dir) == 0                      # once: nothing left to name
+    assert agent_lessons.kb_named({"lessons": []}) == ({"lessons": []}, 0)

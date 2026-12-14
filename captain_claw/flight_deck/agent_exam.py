@@ -335,7 +335,7 @@ def parse_questions(content: str, batch: list[dict]) -> list[dict]:
         language = _clean(item.get("language"), 100)   # a name, whole (_LANGUAGE): never one cut short
         p = batch[n - 1]
         taken.add(n)
-        out.append({**{k: p[k] for k in ("doc", "doc_title", "doc_name", "key", "title", "path", "read", "at")
+        out.append({**{k: p[k] for k in ("doc", "doc_title", "doc_name", "kb", "key", "title", "path", "read", "at")
                        if k in p},
                     "kind": kind if kind in KINDS else p["kind"],
                     "question": question, "expected": answer, "points": points or [answer[:200]],
@@ -1395,6 +1395,17 @@ async def teach(slug: str, exam_id: str, body: TeachBody, user: dict = Depends(g
     return {"ok": True, "taught": bool(added)}
 
 
+def taught_doc(q: dict) -> str:
+    """The document a question's answer is taught from, as the agent reads
+    it: a knowledge base's as "<base>/<document>" — the base the question
+    names, or, for one written before questions kept it, the base its file is
+    in (one since deleted: as the question has it)."""
+    base = str(q.get("kb") or "")
+    if not base and str(q.get("doc") or "").startswith(KB_FILE):
+        base = agent_lessons.kb_name(q["doc"][len(KB_FILE):].split("/", 1)[0])
+    return f"{base}/{q.get('doc_name') or q['doc_title']}" if base else q["doc"]
+
+
 def teach_questions(job: ExamJob, workspace: Path, qids: set[str]) -> int:
     """Teach the agent the answers the questions *qids* of *job* wanted —
     each a lesson from its section (agent_lessons) — marking them taught,
@@ -1409,19 +1420,19 @@ def teach_questions(job: ExamJob, workspace: Path, qids: set[str]) -> int:
     earlier = {agent_lessons.lesson_text_id("fact", q["expected"]): str(q.get("question") or "")
                for e in history(job.agent) for q in e.questions if q.get("taught") and q.get("expected")}
     record, gained = agent_lessons.with_asked(record, earlier)
+    # Lessons taught from a knowledge base by its id, before questions kept their base: named as the agent reads it.
+    record, renamed = agent_lessons.kb_named(record)
     added = 0
     marked: set[str] = set()
     for q in job.questions:
         if q.get("id") not in qids:
             continue
-        # A knowledge base's section: named as the agent reads it there ("<base>/<document>").
-        doc = f"{q['kb']}/{q.get('doc_name') or q['doc_title']}" if q.get("kb") else q["doc"]
-        record, new = agent_lessons.taught(record, "fact", q["expected"], {"doc": doc, "section": q["title"]},
+        record, new = agent_lessons.taught(record, "fact", q["expected"], {"doc": taught_doc(q), "section": q["title"]},
                                            taught_by="exam", asked=q.get("question") or "")
         added += new
         q["taught"] = True
         marked.add(q["id"])
-    if added or gained:
+    if added or gained or renamed:
         (agent_dir / ap._RECORD).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
         agent_lessons.write(agent_dir, record)
     if marked:
@@ -1434,8 +1445,8 @@ def again_questions(earlier: ExamJob, only: set[str] | None = None) -> list[dict
     with how it went last time (``before``) and whether its answer was
     taught since (``taught_before``) — for better or worse now, and for what
     the teaching baked in."""
-    keep = ("id", "kind", "question", "expected", "points", "doc", "doc_title", "doc_name", "title", "path", "key",
-            "at", "read", "language")
+    keep = ("id", "kind", "question", "expected", "points", "doc", "doc_title", "doc_name", "kb", "title", "path",
+            "key", "at", "read", "language")
     return [{**{k: q[k] for k in keep if k in q}, **({"before": q["verdict"]} if q.get("verdict") else {}),
              **({"taught_before": True} if q.get("taught") else {})}
             for q in earlier.questions if only is None or q.get("id") in only]
