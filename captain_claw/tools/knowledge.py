@@ -147,6 +147,7 @@ def bases_note(bases: list[dict]) -> str:
     if not bases:
         return ""
     named, any_tables = [], False
+    rooms = [str(b["name"]) for b in bases if b.get("tokens")]
     for b in bases:
         n = int(b.get("docs") or 0)
         titles = [str(t) for t in b.get("titles") or [] if t][:6]
@@ -158,16 +159,26 @@ def bases_note(bases: list[dict]) -> str:
                      + (f": {', '.join(titles)}{more}" if titles else "")
                      + (f"; tables {', '.join('kb:' + t for t in tables)}{', …' if held > len(tables) else ''}"
                         if tables else "") + ")")
-    line = ("Knowledge bases attached to you — shared documents, kept for you and other agents: "
+    head = ("Knowledge bases attached to you — shared documents, kept for you and other agents: "
             + "; ".join(named) + ". The knowledge tool searches them together with your own documents (each "
-            "passage says where it is from); name a document in one as doc='<knowledge base>/<document>'."
-            + (" Their spreadsheets' tables are read with the datastore tool as table='kb:<table>' "
-               "(read-only) — for exact values, query them." if any_tables else ""))
-    if len(line) > _BASES_NOTE_CHARS and any_tables:
-        # The tables' line is how the agent knows to query them: kept whole, the list above it shorter.
-        tail = line[line.index(" Their spreadsheets"):]
-        line = line[:_BASES_NOTE_CHARS - len(tail) - 1].rstrip() + "…" + tail
-    return line[:_BASES_NOTE_CHARS]
+            "passage says where it is from); name a document in one as doc='<knowledge base>/<document>'.")
+    tables = (" Their spreadsheets' tables are read with the datastore tool as table='kb:<table>' "
+              "(read-only) — for exact values, query them." if any_tables else "")
+    tokens = (f" {_names(rooms)} {'is a data room' if len(rooms) == 1 else 'are data rooms'} anonymized: every name, "
+              "company, address and number in it is a token such as ⟦ORG_7⟧ (⟦ORG_7:2⟧ is another spelling of the "
+              "same one). Keep tokens exactly as written in your answers and files, match parties by the number, "
+              "and never guess who a token is — the person reads your answer with the real names."
+              if rooms else "")
+    # How to query the tables, and what the tokens are, are kept whole (the
+    # token rule on top of the note's size): the list of bases is cut first.
+    if len(head) + len(tables) > _BASES_NOTE_CHARS:
+        head = head[:max(0, _BASES_NOTE_CHARS - len(tables) - 1)].rstrip() + "…" if tables else head[:_BASES_NOTE_CHARS]
+    return head + tables + tokens
+
+
+def _names(names: list[str]) -> str:
+    quoted = [f"“{n}”" for n in names]
+    return quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " and " + quoted[-1]
 
 
 def knowledge_note(pointers: list[dict], bases: list[dict]) -> str:

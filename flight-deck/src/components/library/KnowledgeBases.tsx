@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
-  AlertTriangle, ArrowLeft, BookMarked, Bot, Check, FilePlus2, Layers, Lightbulb, Link2, Loader2, LogOut, Pencil, Plus,
-  Share2, Sparkles, Table2, Trash2, Unlink, Users, X,
+  AlertTriangle, ArrowLeft, BookMarked, Bot, Check, FilePlus2, FolderLock, Layers, Lightbulb, Link2, Loader2, LogOut,
+  Pencil, Plus, RefreshCw, Share2, Sparkles, Table2, Trash2, Unlink, Users, X,
 } from 'lucide-react'
-import { kbApi, kbSource, suggestedTotal, type KnowledgeBase } from '../../services/knowledgeBases'
+import { kbApi, kbSource, suggestedTotal, type KbRoomCopy, type KnowledgeBase } from '../../services/knowledgeBases'
+import { roomsApi, type RoomSummary } from '../../services/roomsApi'
 import { leaveShare } from '../../services/shares'
 import { ShareModal } from '../common/ShareModal'
 import { useProcessStore } from '../../stores/processStore'
@@ -11,6 +12,7 @@ import { AgentSetupDialog } from '../layout/AgentSetupDialog'
 import { KbPicker } from '../layout/SetupPickers'
 import { fmtBytes } from '../layout/agentSetup'
 import { ShareAsKbDialog } from './KbFromAgent'
+import { KbFromRoomDialog } from './KbFromRoom'
 import { KbSuggestionsDialog, SuggestOffer } from './KbSuggestions'
 import { KnowledgeBrowser } from './KnowledgeBrowser'
 import { libraryIconBtn as iconBtn } from './libraryParts'
@@ -34,6 +36,9 @@ import { libraryIconBtn as iconBtn } from './libraryParts'
 // to view (search it, attach it to their own agents) or to edit (also add
 // documents to it). Theirs show in the list marked with whose they are, and
 // they can leave one.
+// From a data room: a base holding one of the person's rooms as Claude reads
+// it (KbFromRoom) — tokens for every name; agents' answers get the names back
+// in the chat, for the room's owner. Its page says so, and copies it again.
 //
 // AgentBases is the other way in: an agent's Materials list the knowledge
 // bases attached to it, each detached with a click, and attach more.
@@ -62,6 +67,11 @@ export function KnowledgeBasesPage({ phone = false, onClose }: { phone?: boolean
   // The setup dialog, reading documents into one.
   const [reading, setReading] = useState<{ id: string; name: string; addOnly?: boolean } | null>(null)
   const [tick, setTick] = useState(0)
+  // The person's data rooms (none, or not theirs to open under act-as: no "From a data room").
+  const [rooms, setRooms] = useState<RoomSummary[]>([])
+  const [fromRoom, setFromRoom] = useState(false)
+  // What the last copy from a room did, said on that base's page.
+  const [copied, setCopied] = useState<{ id: string; text: string } | null>(null)
 
   const reload = useCallback(() => setTick((n) => n + 1), [])
   useEffect(() => {
@@ -71,19 +81,31 @@ export function KnowledgeBasesPage({ phone = false, onClose }: { phone?: boolean
       .catch((e) => { if (live) setError(message(e)) })
     return () => { live = false }
   }, [tick])
+  useEffect(() => {
+    let live = true
+    roomsApi.list().then((r) => { if (live) setRooms(r.rooms) }).catch(() => { if (live) setRooms([]) })
+    return () => { live = false }
+  }, [])
 
   // Escape: the dialog over it first (they close themselves), then its page, then this.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || reading || naming) return
+      if (e.key !== 'Escape' || reading || naming || fromRoom) return
       if (openId) setOpenId(null)
       else onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [reading, naming, openId, onClose])
+  }, [reading, naming, fromRoom, openId, onClose])
 
   const opened = bases?.find((b) => b.id === openId) ?? null
+
+  const madeFromRoom = (res: KbRoomCopy) => {
+    setFromRoom(false)
+    setBases((prev) => [res.kb, ...(prev ?? [])])
+    setCopied({ id: res.kb.id, text: copySummary(res) })
+    setOpenId(res.kb.id)
+  }
 
   const made = async (name: string) => {
     const kb = await kbApi.create(name)
@@ -97,6 +119,7 @@ export function KnowledgeBasesPage({ phone = false, onClose }: { phone?: boolean
     <div className="relative flex h-full flex-col bg-zinc-950">
       {openId && opened ? (
         <BasePage key={openId} base={opened} phone={phone} tick={tick} onBack={() => setOpenId(null)} onClose={onClose}
+          copied={copied?.id === opened.id ? copied.text : ''} onCopied={(res) => setCopied({ id: res.kb.id, text: copySummary(res) })}
           onRename={() => setNaming('rename')}
           onRead={() => setReading({ id: opened.id, name: opened.name, addOnly: (opened.access ?? 'owner') !== 'owner' })}
           onChanged={(kb) => setBases((prev) => (prev ?? []).map((b) => (b.id === kb.id ? { ...b, ...kb } : b)))}
@@ -111,6 +134,12 @@ export function KnowledgeBasesPage({ phone = false, onClose }: { phone?: boolean
               <h2 className="truncate text-base font-semibold text-zinc-100">Knowledge bases</h2>
               {!phone && <p className="truncate text-xs text-zinc-500">Documents read once, searched by every agent you attach them to.</p>}
             </div>
+            {rooms.length > 0 && (
+              <button onClick={() => setFromRoom(true)} className={quietBtn}
+                title="A knowledge base holding one of your data rooms as Claude reads it — tokens, never names">
+                <FolderLock className="h-4 w-4" />{!phone && ' From a data room'}
+              </button>
+            )}
             {bases && bases.length > 0 && (
               <button onClick={() => setNaming('new')} className={primaryBtn}>
                 <Plus className="h-4 w-4" /> {phone ? 'New' : 'New knowledge base'}
@@ -152,6 +181,7 @@ export function KnowledgeBasesPage({ phone = false, onClose }: { phone?: boolean
             setNaming(null)
           }} />
       )}
+      {fromRoom && <KbFromRoomDialog rooms={rooms} onClose={() => setFromRoom(false)} onDone={madeFromRoom} />}
       {reading && (
         <AgentSetupDialog agent={{ slug: '', name: reading.name }} kb={reading.id} addOnly={reading.addOnly}
           onClose={() => { setReading(null); reload() }} />
@@ -182,6 +212,7 @@ function BaseCard({ base, onOpen }: { base: KnowledgeBase; onOpen: () => void })
           {shared(base) && (
             <Chip icon={<Users className="h-3 w-3" />} tone="on">{sharedLabel(base)}</Chip>
           )}
+          {base.room && <Chip icon={<FolderLock className="h-3 w-3" />}>Data room · tokens</Chip>}
           {base.facts > 0 && <Chip icon={<Lightbulb className="h-3 w-3" />}>{plural(base.facts, 'fact')}</Chip>}
           <Chip icon={<Bot className="h-3 w-3" />} tone={base.users ? 'on' : 'off'}>
             {base.users ? `Used by ${plural(base.users, 'agent')}` : 'Not attached yet'}
@@ -235,9 +266,12 @@ function Intro({ maxDocs, onNew }: { maxDocs: number; onNew: () => void }) {
 
 // ── One knowledge base ────────────────────────────────────────────────
 
-function BasePage({ base, phone, tick, onBack, onClose, onRename, onRead, onChanged, onDeleted }: {
+function BasePage({ base, phone, tick, copied, onCopied, onBack, onClose, onRename, onRead, onChanged, onDeleted }: {
   base: KnowledgeBase
   phone: boolean
+  /** What copying it from its data room just did. */
+  copied: string
+  onCopied: (res: KbRoomCopy) => void
   /** The list was read again (after a read into it): read this one again too. */
   tick: number
   onBack: () => void
@@ -265,6 +299,8 @@ function BasePage({ base, phone, tick, onBack, onClose, onRename, onRead, onChan
   const kb = full ?? base
   const access = kb.access ?? 'owner'
   const owner = access === 'owner'
+  // A data room's copy holds the room's tokens only: nothing is added to it but by copying the room again.
+  const adds = access !== 'view' && !kb.room
   const changed = (next: KnowledgeBase) => { setFull(next); onChanged(next) }
 
   const remove = async () => {
@@ -312,12 +348,13 @@ function BasePage({ base, phone, tick, onBack, onClose, onRename, onRead, onChan
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-base font-semibold text-zinc-100">{kb.name}</h2>
           <p className="truncate text-xs text-zinc-500">
-            {[owner ? '' : `${kb.owner_name || 'Someone'}'s, shared with you`, plural(kb.docs, 'document'),
+            {[owner ? '' : `${kb.owner_name || 'Someone'}'s, shared with you`, kb.room ? `data room ${kb.room.codename}` : '',
+              plural(kb.docs, 'document'),
               kb.facts ? plural(kb.facts, 'fact') : '', kb.bytes ? fmtBytes(kb.bytes) : '', `updated ${ago(kb.updated)}`]
               .filter(Boolean).join(' · ')}
           </p>
         </div>
-        {access !== 'view' && (
+        {adds && (
           <button onClick={onRead} className={primaryBtn} title="Add documents, or read more of the ones it keeps">
             <FilePlus2 className="h-4 w-4" />{!phone && ' Add documents'}
           </button>
@@ -350,11 +387,12 @@ function BasePage({ base, phone, tick, onBack, onClose, onRename, onRead, onChan
           )
         })}
       </div>
+      {kb.room && <RoomBar kb={kb} owner={owner} copied={copied} onCopied={(res) => { changed(res.kb); onCopied(res) }} />}
       {error && <p role="alert" className="mx-4 mt-3 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">{error}</p>}
       <div className="min-h-0 flex-1 overflow-hidden">
         {tab === 'documents' && (
           <KnowledgeBrowser key={kb.version} agent={{ slug: `kb:${kb.id}`, name: kb.name }} source={source} phone={phone} embedded
-            onClose={() => {}} onSetup={access === 'view' ? undefined : onRead} />
+            onClose={() => {}} onSetup={adds ? onRead : undefined} />
         )}
         {tab === 'agents' && <div className="h-full overflow-y-auto"><Agents kb={kb} onChanged={changed} /></div>}
         {tab === 'more' && <div className="h-full overflow-y-auto"><More kb={kb} /></div>}
@@ -365,6 +403,68 @@ function BasePage({ base, phone, tick, onBack, onClose, onRename, onRead, onChan
       )}
     </>
   )
+}
+
+/** A data room's copy: what it is, what agents see, and — its owner — Copy again. */
+function RoomBar({ kb, owner, copied, onCopied }: {
+  kb: KnowledgeBase
+  owner: boolean
+  copied: string
+  onCopied: (res: KbRoomCopy) => void
+}) {
+  const room = kb.room!
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const again = async () => {
+    if (!confirm(`Copy ${room.codename} again, as the room is now? What ${kb.name} holds is replaced — documents, `
+      + 'facts, terms and tables; the agents it is attached to keep searching it.')) return
+    setBusy(true)
+    setError('')
+    try {
+      onCopied(await kbApi.copyRoom(kb.id))
+    } catch (e) {
+      setError(message(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="shrink-0 border-b border-zinc-800 bg-fuchsia-500/[0.05] px-4 py-2.5 wide:px-5">
+      <div className="flex items-start gap-3">
+        <FolderLock className="mt-0.5 h-4 w-4 shrink-0 text-fuchsia-600 dark:text-fuchsia-400" />
+        <p className="min-w-0 flex-1 text-xs leading-relaxed text-zinc-400">
+          <span className="font-medium text-zinc-200">Data room {room.codename}, as Claude reads it</span>
+          {' — '}{plural(room.files, 'file')}{room.copied ? `, copied ${ago(room.copied)}` : ''}
+          {room.held.length > 0 && (
+            <span className="text-amber-700 dark:text-amber-300" title={room.held.join('\n')}>
+              {`, ${room.held.length} held back: ${room.held.length === 1 ? 'it still carries' : 'they still carry'} a real value`}
+            </span>
+          )}
+          . Agents see tokens like ⟦ORG_7⟧, never names; {owner
+            ? <>in a chat, <span className="font-medium text-zinc-300">Real names</span> shows you their answers with the names — here, to you alone.</>
+            : <>only the room's owner sees the names.</>}
+          {copied && <span className="mt-1 block text-zinc-300">{copied}</span>}
+          {error && <span role="alert" className="mt-1 block text-red-700 dark:text-red-300">{error}</span>}
+        </p>
+        {owner && (
+          <button onClick={() => void again()} disabled={busy} className={quietBtn}
+            title={`Copy ${room.codename} again, as it is now — after a new run, or tokens joined as one party`}>
+            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+            <span className="hidden sm:inline">Copy again</span>
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** What copying a data room did, for the person. */
+function copySummary(res: KbRoomCopy): string {
+  const held = res.held.length
+    ? ` ${plural(res.held.length, 'file')} held back — still carrying a real value: ${res.held.slice(0, 3).join(', ')}${res.held.length > 3 ? ', …' : ''}.`
+    : ''
+  const tables = res.tables_made ? `, ${plural(res.tables_made, 'table')} made` : ''
+  return `${plural(res.copied, 'file')} copied${tables}.${held}${res.warnings.length ? ` ${res.warnings.join(' ')}` : ''}`
 }
 
 /** The agents it is attached to, and the person's others to attach it to. */

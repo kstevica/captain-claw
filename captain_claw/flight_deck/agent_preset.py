@@ -2154,6 +2154,7 @@ async def prepare(body: PrepareBody, user: dict = Depends(get_managed_user)) -> 
     await _refuse_too_many(user, len(body.docs))
     archetype = body.archetype
     target, target_name = "", ""
+    base: dict | None = None
     if body.kb:
         from captain_claw.flight_deck import knowledge_bases
 
@@ -2187,6 +2188,10 @@ async def prepare(body: PrepareBody, user: dict = Depends(get_managed_user)) -> 
                      "name": name, "read": choice.read, **note(choice.model_dump())})
     if not instructions and not docs:
         raise HTTPException(400, " ".join(warnings) or "None of the documents are there any more.")
+    if base is not None:
+        from captain_claw.flight_deck import kb_from_room
+
+        kb_from_room.only_its_own(base, docs, instructions)   # a data room's base: its own tokens only
 
     who = None
     if instructions or any(d["read"] for d in docs):

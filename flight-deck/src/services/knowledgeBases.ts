@@ -76,6 +76,28 @@ export interface KnowledgeBase {
   model?: string
   /** Agents of other people it is shared with that search it (its own page). */
   others?: number
+  /** Made from a data room: it holds the room's anonymized files — tokens for every name. */
+  room?: KbRoom
+}
+
+export interface KbRoom {
+  codename: string
+  /** When it was copied from the room (seconds); how many files went in; those held back (anonymized paths). */
+  copied: number
+  files: number
+  held: string[]
+  /** The room's id — for its owner only. */
+  id?: string
+}
+
+/** What making or copying a base from a data room did. */
+export interface KbRoomCopy {
+  ok: boolean
+  copied: number
+  held: string[]
+  tables_made: number
+  warnings: string[]
+  kb: KnowledgeBase
 }
 
 export type KbAccess = 'owner' | 'edit' | 'view'
@@ -133,6 +155,10 @@ export const kbApi = {
   /** The person's knowledge bases, and how many documents one keeps. */
   list: () => call<{ bases: KnowledgeBase[]; max_docs: number }>('/fd/kb'),
   create: (name: string) => call<KnowledgeBase>('/fd/kb', json('POST', { name })),
+  /** A new one holding a data room as Claude reads it (the room's owner only). */
+  fromRoom: (room: string, name: string) => call<KbRoomCopy>('/fd/kb/from-room', json('POST', { room, name })),
+  /** Copy its data room again, as the room is now: what it holds is replaced. */
+  copyRoom: (id: string) => call<KbRoomCopy>(`${one(id)}/room/copy`, { method: 'POST' }),
   get: (id: string) => call<KnowledgeBase>(one(id)),
   rename: (id: string, name: string) => call<KnowledgeBase>(one(id), json('PATCH', { name })),
   remove: (id: string) => call<{ ok: boolean }>(one(id), { method: 'DELETE' }),

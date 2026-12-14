@@ -58,6 +58,7 @@ from captain_claw.flight_deck import agent_preset as ap
 from captain_claw.flight_deck import agent_preset_docs as pdocs
 from captain_claw.flight_deck import agent_preset_select as psel
 from captain_claw.flight_deck import agent_preset_tables as ptables
+from captain_claw.flight_deck import kb_from_room as kbr
 from captain_claw.flight_deck import kb_tables as kbt
 from captain_claw.flight_deck.auth import get_managed_user
 from captain_claw.logging import get_logger
@@ -88,14 +89,15 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS knowledge_bases (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, created REAL NOT NULL,
     updated REAL NOT NULL, version INTEGER NOT NULL DEFAULT 0, docs INTEGER NOT NULL DEFAULT 0,
-    facts INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0);
+    facts INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS kb_owner ON knowledge_bases (owner);
 CREATE TABLE IF NOT EXISTS kb_attachments (
     agent TEXT NOT NULL, kb TEXT NOT NULL, owner TEXT NOT NULL, attached_by TEXT NOT NULL DEFAULT '',
     attached_at REAL NOT NULL, PRIMARY KEY (agent, kb));
 CREATE INDEX IF NOT EXISTS kb_attached ON kb_attachments (kb);
 """
-_FIELDS = ("id", "owner", "name", "created", "updated", "version", "docs", "facts", "bytes")
+# ``source``: what it was made from, when not read into by hand — a data room's (kb_from_room).
+_FIELDS = ("id", "owner", "name", "created", "updated", "version", "docs", "facts", "bytes", "source")
 
 
 class Store:
@@ -108,6 +110,9 @@ class Store:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(_SCHEMA)
+        held = {r[1] for r in self._conn.execute("PRAGMA table_info(knowledge_bases)")}
+        if "source" not in held:                    # a kb.db from before data rooms
+            self._conn.execute("ALTER TABLE knowledge_bases ADD COLUMN source TEXT NOT NULL DEFAULT ''")
         self._conn.commit()
 
     def get(self, kb_id: str) -> dict | None:
@@ -127,10 +132,10 @@ class Store:
                                      (owner, name)).fetchone()
         return dict(row) if row else None
 
-    def create(self, owner: str, name: str) -> dict:
+    def create(self, owner: str, name: str, source: str = "") -> dict:
         now = time.time()
         row = {"id": secrets.token_hex(12), "owner": owner, "name": name, "created": now, "updated": now,
-               "version": 0, "docs": 0, "facts": 0, "bytes": 0}
+               "version": 0, "docs": 0, "facts": 0, "bytes": 0, "source": source}
         with self._lock:
             self._conn.execute(f"INSERT INTO knowledge_bases ({', '.join(_FIELDS)}) VALUES "
                                f"({', '.join('?' for _ in _FIELDS)})", tuple(row[f] for f in _FIELDS))
@@ -407,6 +412,11 @@ def view(row: dict, record: dict | None = None, *, me: str | None = None, perm: 
     out = {k: row[k] for k in ("id", "name", "created", "updated", "version", "docs", "facts", "bytes")}
     out["users"] = store().users(row["id"])
     out["access"] = perm
+    src = kbr.source_of(row)
+    if src is not None:
+        out["room"] = {"codename": str(src.get("codename") or ""), "copied": float(src.get("copied") or 0),
+                       "files": int(src.get("files") or 0), "held": [str(h) for h in src.get("held") or []][:50],
+                       **({"id": src["room"]} if perm == "owner" else {})}
     if grant is not None:
         out["owner_id"] = str(grant.get("owner_id") or "")
         out["owner_name"] = str(grant.get("owner_name") or grant.get("owner_email") or "")
@@ -887,7 +897,8 @@ async def agent_attached(request: Request) -> dict:
         titles = await asyncio.to_thread(_titles, b)
         tables = await asyncio.to_thread(kbt.names, folder_of(b["id"]))
         out.append({"id": b["id"], "name": b["name"], "version": int(b["version"]), "docs": len(titles),
-                    "titles": titles[:_TITLES_SHOWN], "tables": tables[:_TABLES_SHOWN], "table_count": len(tables)})
+                    "titles": titles[:_TITLES_SHOWN], "tables": tables[:_TABLES_SHOWN], "table_count": len(tables),
+                    **({"tokens": True} if kbr.source_of(b) else {})})
     return {"bases": out}
 
 
@@ -1134,10 +1145,13 @@ async def apply(kb_id: str, body: ApplyBody, user: dict = Depends(get_managed_us
     owner_id = ap._owner(user)
     kb_dir = folder_of(kb_id)
     most = await max_docs(user)
+    preset_id = str(body.preset.get("id") or "")
+    if kbr.source_of(row) is not None:
+        kbr.only_its_own(row, await asyncio.to_thread(ap.load_docs, owner_id, preset_id) if preset_id else [])
     async with _lock(kb_id):
         row, perm, grant = await access(kb_id, user, "edit")   # as it is now: another apply may have just finished
         version = int(row["version"]) + 1
-        job = await asyncio.to_thread(ap._find, ap.owner_key(owner_id), str(body.preset.get("id") or ""))
+        job = await asyncio.to_thread(ap._find, ap.owner_key(owner_id), preset_id)
         try:
             done = await asyncio.to_thread(seed, kb_dir, owner_id, body.preset, body.mode, row["name"], most, version,
                                            job.model if job else "")
@@ -1146,13 +1160,8 @@ async def apply(kb_id: str, body: ApplyBody, user: dict = Depends(get_managed_us
         except Exception:
             log.warning("knowledge base: could not write the read", kb=kb_id, exc_info=True)
             raise HTTPException(500, "The read couldn't be written into the knowledge base.") from None
-        made, table_warnings = await write_tables(kb_dir, done["drop"], done["tables"])
+        fields, made, table_warnings = await settle(kb_id, kb_dir, done, version)
         record = done["record"]
-        fields = {"updated": record["updated"], "version": version,
-                  "docs": len(record["knowledge"]), "facts": len(record["facts"]),
-                  "bytes": await asyncio.to_thread(_size, kb_dir / "knowledge")}
-        await asyncio.to_thread(store().update, kb_id, **fields)
-        await asyncio.to_thread(INDEXES.changed, kb_dir)
     log.info("knowledge base: applied", kb=kb_id, mode=body.mode, **done["counts"])
     return {
         "ok": True,
@@ -1165,6 +1174,20 @@ async def apply(kb_id: str, body: ApplyBody, user: dict = Depends(get_managed_us
         "warnings": done["warnings"] + table_warnings,
         "kb": await page({**row, **fields}, user, perm, grant, record),
     }
+
+
+async def settle(kb_id: str, kb_dir: Path, done: dict, version: int, **extra: Any) -> tuple[dict, int, list[str]]:
+    """After a seed: its tables made, its row brought up to date (with
+    *extra*), its index read again. The row's new fields, how many tables were
+    made, and what was said about them."""
+    made, table_warnings = await write_tables(kb_dir, done["drop"], done["tables"])
+    record = done["record"]
+    fields = {"updated": record["updated"], "version": version,
+              "docs": len(record["knowledge"]), "facts": len(record["facts"]),
+              "bytes": await asyncio.to_thread(_size, kb_dir / "knowledge"), **extra}
+    await asyncio.to_thread(store().update, kb_id, **fields)
+    await asyncio.to_thread(INDEXES.changed, kb_dir)
+    return fields, made, table_warnings
 
 
 @router.get("/{kb_id}/search")
@@ -1192,7 +1215,13 @@ async def attach(kb_id: str, body: AttachBody, user: dict = Depends(get_managed_
     enough) — and never to anyone else's agent."""
     row, perm, grant = await access(kb_id, user)
     owner_id = ap._owner(user)
-    ap._own_process(body.agent, owner_id)                  # theirs (404 for anyone else's, or a served user's)
+    entry = ap._own_process(body.agent, owner_id)          # theirs (404 for anyone else's, or a served user's)
+    if kbr.source_of(row) is not None:
+        rooms = [b for b in await attached_to(body.agent, owner_id) if b["id"] != kb_id and kbr.source_of(b)]
+        if rooms:
+            raise HTTPException(409, f"{entry.get('name') or body.agent} already searches {rooms[0]['name']}, a data "
+                                     "room's anonymized copy. An agent takes one data room, so each token in its "
+                                     "answers means one thing: detach that one first.")
     new = await asyncio.to_thread(store().attach, body.agent, kb_id, ap.owner_key(owner_id),
                                   str(user.get("id") or ""))
     if new:
@@ -1213,6 +1242,88 @@ async def detach(kb_id: str, agent: str, user: dict = Depends(get_managed_user))
     if gone:
         log.info("knowledge base: detached", kb=kb_id, agent=agent)
     return {"ok": True, "detached": gone, "kb": await page(row, user, perm, grant)}
+
+
+# ── Made from a data room ─────────────────────────────────────────────
+#
+# A data room's released files as Claude reads them — tokens for every name —
+# so agents on any model search them without the names (kb_from_room). The
+# room's owner alone makes one, copies it again, and reads answers with the
+# real names (anonymize_routes /reveal).
+
+
+class FromRoomBody(BaseModel):
+    room: str = Field(min_length=1, max_length=40)
+    name: str = Field(default="", max_length=200)
+
+
+@router.post("/from-room")
+async def from_room(body: FromRoomBody, request: Request, user: dict = Depends(get_managed_user)) -> dict:
+    """A new knowledge base holding one of the caller's data rooms as Claude
+    reads it. Its name defaults to the room's codename: agents see it."""
+    kbr.refuse_act_as(request)
+    owner_id = ap._owner(user)
+    room = await kbr.owned_room(owner_id, body.room)
+    if not await kbr.released(room):
+        raise HTTPException(400, f"Nothing in {room['codename']} is released yet: release its files first — only "
+                                 "what Claude may read goes in.")
+    name = _named(user, body.name.strip() or str(room["codename"]))
+    row = await asyncio.to_thread(store().create, ap.owner_key(owner_id), name, kbr.source(room))
+    folder_of(row["id"]).mkdir(parents=True, exist_ok=True)
+    try:
+        out = await _copy_room(row, room, user, "add")
+    except HTTPException:
+        await asyncio.to_thread(store().delete, row["id"])
+        await asyncio.to_thread(shutil.rmtree, folder_of(row["id"]), True)
+        raise
+    log.info("knowledge base: made from a data room", kb=row["id"], room=room["id"], docs=out["copied"])
+    return out
+
+
+@router.post("/{kb_id}/room/copy")
+async def copy_room(kb_id: str, request: Request, user: dict = Depends(get_managed_user)) -> dict:
+    """Copy its data room again, as the room is now (after a run, or tokens
+    joined as one party): what it holds is replaced; its attachments stay."""
+    kbr.refuse_act_as(request)
+    row, _, _ = await access(kb_id, user, "owner")
+    src = kbr.source_of(row)
+    if src is None:
+        raise HTTPException(400, f"{row['name']} wasn't made from a data room.")
+    try:
+        room = await kbr.owned_room(ap._owner(user), src["room"])
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            raise HTTPException(404, f"The data room {src.get('codename') or ''} is gone: {row['name']} keeps what it "
+                                     "was copied with.") from None
+        raise
+    return await _copy_room(row, room, user, "replace")
+
+
+async def _copy_room(row: dict, room: dict, user: dict, mode: str) -> dict:
+    kb_id = row["id"]
+    kb_dir = folder_of(kb_id)
+    owner_id = ap._owner(user)
+    got = await kbr.gather(room, await max_docs(user))
+    if not got.docs:
+        held = f" {len(got.held)} still carry a real value and were held back." if got.held else ""
+        raise HTTPException(409, f"None of {room['codename']}'s released files could go in.{held}")
+    async with _lock(kb_id):
+        now = store().get(kb_id)
+        if now is None:
+            raise HTTPException(404, "That knowledge base isn't here.")
+        version = int(now["version"]) + 1
+        preset_id = await asyncio.to_thread(ap.save_docs, owner_id, got.docs, "")
+        try:
+            done = await asyncio.to_thread(seed, kb_dir, owner_id, {**ap.normalise({}), "id": preset_id,
+                                                                    "knowledge": got.knowledge},
+                                           mode, now["name"], MAX_DOCS, version, "")
+        except Exception:
+            log.warning("knowledge base: could not copy a data room", kb=kb_id, exc_info=True)
+            raise HTTPException(500, "The data room couldn't be copied into the knowledge base.") from None
+        fields, made, table_warnings = await settle(kb_id, kb_dir, done, version, source=kbr.stamped(room, got))
+    return {"ok": True, "copied": len(got.docs), "held": got.held, "tables_made": made,
+            "warnings": got.warnings + done["warnings"] + table_warnings,
+            "kb": await page({**now, **fields}, user, record=done["record"])}
 
 
 # ── Made from an agent ────────────────────────────────────────────────
