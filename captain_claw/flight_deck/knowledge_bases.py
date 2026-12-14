@@ -182,13 +182,18 @@ class Store:
 
     def reach(self, kb_id: str) -> list[dict]:
         """Every agent that searches it (``agent``, ``owner``, ``at``): attached
-        to it (``grp`` empty) or to a group holding it (``grp``, ``grp_name``)."""
+        to it (``grp`` empty) or to a group holding it (``grp``, ``grp_name``)
+        — its owner's agents, and, through a group shared with them, other
+        people's when the group passes it on (it is the group owner's, P9) or
+        it is theirs."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT agent, owner, attached_at AS at, '' AS grp, '' AS grp_name FROM kb_attachments WHERE kb = ? "
                 "UNION ALL SELECT ga.agent, ga.owner, ga.attached_at, g.id, g.name FROM kb_group_bases gb "
                 "JOIN kb_groups g ON g.id = gb.grp JOIN kb_group_attachments ga ON ga.grp = g.id "
-                "WHERE gb.kb = ? AND ga.owner = g.owner ORDER BY at", (kb_id, kb_id)).fetchall()
+                "JOIN knowledge_bases kb ON kb.id = gb.kb "
+                "WHERE gb.kb = ? AND (ga.owner = g.owner OR kb.owner = g.owner OR kb.owner = ga.owner) ORDER BY at",
+                (kb_id, kb_id)).fetchall()
         return [dict(r) for r in rows]
 
     # Attachments: an agent (by slug) searches a knowledge base. *owner* is the
@@ -353,24 +358,47 @@ class Store:
         return [dict(r) for r in rows]
 
     def groups_attached(self, agent: str, owner: str) -> list[dict]:
-        """*owner*'s groups attached to *agent*, first attached first."""
+        """The groups *owner* attached to *agent* — theirs, and shared with
+        them (P9) — first attached first."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT g.*, ga.attached_at FROM kb_group_attachments ga JOIN kb_groups g ON g.id = ga.grp "
-                "WHERE ga.agent = ? AND ga.owner = ? AND g.owner = ? ORDER BY ga.attached_at",
-                (agent, owner, owner)).fetchall()
+                "WHERE ga.agent = ? AND ga.owner = ? ORDER BY ga.attached_at", (agent, owner)).fetchall()
         return [dict(r) for r in rows]
 
     def through_groups(self, agent: str, owner: str) -> list[dict]:
-        """The knowledge bases *agent* reaches through *owner*'s groups attached
-        to it: each base once per group (``grp``, ``grp_name``)."""
+        """The knowledge bases *agent* reaches through the groups *owner*
+        attached to it: each base once per group (``grp``, ``grp_name``,
+        ``grp_owner``). Who reaches which is attached_to's to say."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT kb.*, ga.attached_at, g.id AS grp, g.name AS grp_name FROM kb_group_attachments ga "
-                "JOIN kb_groups g ON g.id = ga.grp JOIN kb_group_bases gb ON gb.grp = g.id "
-                "JOIN knowledge_bases kb ON kb.id = gb.kb WHERE ga.agent = ? AND ga.owner = ? AND g.owner = ? "
-                "ORDER BY ga.attached_at, kb.name COLLATE NOCASE", (agent, owner, owner)).fetchall()
+                "SELECT kb.*, ga.attached_at, g.id AS grp, g.name AS grp_name, g.owner AS grp_owner "
+                "FROM kb_group_attachments ga JOIN kb_groups g ON g.id = ga.grp JOIN kb_group_bases gb ON gb.grp = g.id "
+                "JOIN knowledge_bases kb ON kb.id = gb.kb WHERE ga.agent = ? AND ga.owner = ? "
+                "ORDER BY ga.attached_at, kb.name COLLATE NOCASE", (agent, owner)).fetchall()
         return [dict(r) for r in rows]
+
+    def carried(self, groups: Any) -> list[dict]:
+        """The knowledge bases groups shared with someone pass on to them: in
+        each of *groups* (ids), those its owner owns (``id``, ``grp``,
+        ``grp_name``, ``grp_owner``) — never one shared with its owner."""
+        ids = sorted({str(g) for g in groups})
+        if not ids:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT kb.id, g.id AS grp, g.name AS grp_name, g.owner AS grp_owner FROM kb_groups g "
+                "JOIN kb_group_bases gb ON gb.grp = g.id JOIN knowledge_bases kb ON kb.id = gb.kb "
+                f"WHERE g.id IN ({', '.join('?' for _ in ids)}) AND kb.owner = g.owner "
+                "ORDER BY g.name COLLATE NOCASE, g.id", ids).fetchall()
+        return [dict(r) for r in rows]
+
+    def group_detach_owner(self, grp: str, owner: str) -> int:
+        """Detach one person's agents from a group (a share of it with them ended); how many."""
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM kb_group_attachments WHERE grp = ? AND owner = ?", (grp, owner))
+            self._conn.commit()
+            return cur.rowcount
 
 
 _STORES: dict[str, Store] = {}
@@ -431,27 +459,62 @@ def mine(kb_id: str, user: dict) -> dict:
 # while the grant holds; when it ends their agents are detached besides.
 
 KB_RESOURCE = "kb"
+# A group of them (kb_groups), shared to view (P9): the colleague attaches it to
+# their own agents, and it passes on its owner's own bases in it — never one
+# shared with its owner — while they stay in it and the share holds.
+KB_GROUP_RESOURCE = "kb_group"
 ACCESS = ("view", "edit", "owner")
 
 
-async def grants(user_id: str) -> dict[str, dict]:
-    """The knowledge bases shared with *user_id*: id → the grant (``permission``,
-    ``owner_id``, ``owner_name``). None on a deck without sign-in."""
+async def _shares(user_id: str, kind: str) -> list[dict]:
+    """The grants of *kind* made to *user_id* — none on a deck without sign-in."""
     if not user_id or not ap._auth_enabled():
-        return {}
+        return []
     from captain_claw.flight_deck.auth import get_db
 
     try:
-        rows = await get_db().list_shares_for_grantee(user_id, KB_RESOURCE)
+        return list(await get_db().list_shares_for_grantee(user_id, kind))
     except Exception:  # noqa: BLE001 — no deck database: nothing is shared
-        log.warning("knowledge base: grants unreadable", exc_info=True)
-        return {}
-    return {str(r["resource_id"]): r for r in rows}
+        log.warning("knowledge base: grants unreadable", kind=kind, exc_info=True)
+        return []
+
+
+async def group_grants(user_id: str) -> dict[str, dict]:
+    """The groups of knowledge bases shared with *user_id*: id → the grant."""
+    return {str(r["resource_id"]): r for r in await _shares(user_id, KB_GROUP_RESOURCE)}
+
+
+async def grants(user_id: str, groups: dict[str, dict] | None = None) -> dict[str, dict]:
+    """The knowledge bases shared with *user_id*: id → the grant (``permission``,
+    ``owner_id``, ``owner_name``). Their own shares, then those a group shared
+    with them passes on (to view; ``via_group``, ``via_group_name``) — one
+    shared with them on its own keeps that grant. *groups*: their group
+    grants, if read."""
+    held = {str(r["resource_id"]): r for r in await _shares(user_id, KB_RESOURCE)}
+    groups = await group_grants(user_id) if groups is None else groups
+    if groups:
+        for r in await asyncio.to_thread(store().carried, list(groups)):
+            g = groups[r["grp"]]
+            if r["id"] in held or ap.owner_key(str(g.get("owner_id") or "")) != r["grp_owner"]:
+                continue
+            held[r["id"]] = {**g, "resource_type": KB_RESOURCE, "resource_id": r["id"], "permission": "view",
+                             "via_group": r["grp"], "via_group_name": r["grp_name"]}
+    return held
 
 
 def _granted(row: dict, grant: dict | None) -> bool:
     """A grant on *row* made by its owner (never one left from someone else)."""
     return grant is not None and ap.owner_key(str(grant.get("owner_id") or "")) == row["owner"]
+
+
+def carried_refusal(row: dict, grant: dict | None, what: str) -> None:
+    """409 for a base that reaches the caller only through a group shared with
+    them: it goes with the group (*what*: what they tried, "attached to an agent")."""
+    if grant is not None and grant.get("via_group"):
+        raise HTTPException(409, f"{row['name']} reaches you through the group “{grant.get('via_group_name') or ''}”, "
+                                 f"shared with you: it isn't {what} on its own. Attach the group instead — or ask "
+                                 f"{grant.get('owner_name') or grant.get('owner_email') or 'its owner'} to share it "
+                                 "with you.")
 
 
 async def shared_ids(user_id: str) -> set[str]:
@@ -460,9 +523,12 @@ async def shared_ids(user_id: str) -> set[str]:
 
 async def attached_to(agent: str, owner_id: str, held: dict[str, dict] | None = None) -> list[dict]:
     """The knowledge bases *agent* (of *owner_id*) searches: attached to it,
-    and in its owner's groups attached to it — each once, ``direct`` when
-    attached itself, with the ``groups`` (names) it came through. Its owner's,
-    and those shared with them while they are (*held*: their grants, if read)."""
+    and in the groups attached to it (its owner's, and shared with them) —
+    each once, ``direct`` when attached itself, with the ``groups`` (names)
+    it came through. Its owner's, and those shared with them while they are
+    (*held*: their grants, if read — a shared group's own bases among them).
+    Attached first, then by when their group was: at most ``MAX_AGENT_BASES``
+    of them are searched (``searched``)."""
     held = await grants(owner_id) if held is None else held
     me = ap.owner_key(owner_id)
     direct = await asyncio.to_thread(store().attached, agent, me, set(held))
@@ -471,7 +537,7 @@ async def attached_to(agent: str, owner_id: str, held: dict[str, dict] | None = 
     for r in direct:
         out[r["id"]] = {**r, "direct": True, "groups": []}
     for r in grouped:
-        base = out.setdefault(r["id"], {**{k: v for k, v in r.items() if k not in ("grp", "grp_name")},
+        base = out.setdefault(r["id"], {**{k: v for k, v in r.items() if k not in ("grp", "grp_name", "grp_owner")},
                                         "direct": False, "groups": []})
         if r["grp_name"] not in base["groups"]:
             base["groups"].append(r["grp_name"])
@@ -479,6 +545,14 @@ async def attached_to(agent: str, owner_id: str, held: dict[str, dict] | None = 
 
 
 MAX_AGENT_BASES = 12     # knowledge bases one agent searches, attached and through groups together
+
+
+def searched(bases: list[dict]) -> tuple[list[dict], list[dict]]:
+    """The knowledge bases an agent searches of *bases* (attached_to's order),
+    and those left out past ``MAX_AGENT_BASES`` — a group shared with its
+    owner grew while they weren't asked (their own changes are refused
+    past it, within_reach)."""
+    return bases[:MAX_AGENT_BASES], bases[MAX_AGENT_BASES:]
 
 
 async def within_reach(agent: str, owner_id: str, adding: set[str], name: str) -> None:
@@ -594,6 +668,8 @@ def view(row: dict, record: dict | None = None, *, me: str | None = None, perm: 
     out = {k: row[k] for k in ("id", "name", "created", "updated", "version", "docs", "facts", "bytes")}
     out["users"] = store().users(row["id"])
     out["access"] = perm
+    if grant is not None and grant.get("via_group"):          # reaches them through a group shared with them (P9)
+        out["via_group"] = {"id": str(grant["via_group"]), "name": str(grant.get("via_group_name") or "")}
     src = kbr.source_of(row)
     if src is not None:
         out["room"] = {"codename": str(src.get("codename") or ""), "copied": float(src.get("copied") or 0),
@@ -1011,12 +1087,19 @@ def _titles(row: dict) -> list[str]:
 async def caller_bases(request: Any) -> tuple[Any, list[dict]]:
     """The calling agent, and the knowledge bases it may search: its owner's
     attached to it, and those shared with them."""
+    caller, bases, _ = await caller_reach(request)
+    return caller, bases
+
+
+async def caller_reach(request: Any) -> tuple[Any, list[dict], list[dict]]:
+    """caller_bases, and the bases it reaches but doesn't search (past ``MAX_AGENT_BASES``)."""
     from captain_claw.flight_deck.agent_identity import require_agent_caller
 
     caller = require_agent_caller(request, what="knowledge bases")
     if not caller.slug:
         raise HTTPException(403, "Flight Deck can't tell which agent is calling.")
-    return caller, await attached_to(caller.slug, caller.owner)
+    kept, left = searched(await attached_to(caller.slug, caller.owner))
+    return caller, kept, left
 
 
 def narrowed(bases: list[dict], within: str) -> list[dict]:
@@ -1137,7 +1220,7 @@ class AgentTables(BaseModel):
 async def agent_attached(request: Request) -> dict:
     """The calling agent's knowledge bases: name, version, how many
     documents and the first of their titles."""
-    _caller, bases = await caller_bases(request)
+    _caller, bases, left = await caller_reach(request)
     out = []
     for b in bases:
         titles = await asyncio.to_thread(_titles, b)
@@ -1146,7 +1229,7 @@ async def agent_attached(request: Request) -> dict:
                     "titles": titles[:_TITLES_SHOWN], "tables": tables[:_TABLES_SHOWN], "table_count": len(tables),
                     "direct": bool(b.get("direct", True)), "groups": list(b.get("groups") or []),
                     **({"tokens": True} if kbr.source_of(b) else {})})
-    return {"bases": out}
+    return {"bases": out, **({"left_out": [b["name"] for b in left], "max_bases": MAX_AGENT_BASES} if left else {})}
 
 
 @router.post("/agent/search")
@@ -1262,6 +1345,8 @@ async def list_bases(user: dict = Depends(get_managed_user)) -> dict:
     rows = await asyncio.to_thread(store().owned, me)
     held = await grants(owner_id)
     for kb_id, grant in held.items():
+        if grant.get("via_group"):          # shown in the group shared with them
+            continue
         row = await asyncio.to_thread(store().get, kb_id)
         if row is not None and row["owner"] != me and _granted(row, grant):
             rows.append(row)
@@ -1288,13 +1373,17 @@ async def for_agent(agent: str, user: dict = Depends(get_managed_user)) -> dict:
 
     owner_id = ap._owner(user)
     ap._own_process(agent, owner_id)
-    held = await grants(owner_id)
+    shared = await group_grants(owner_id)
+    held = await grants(owner_id, shared)
     rows = await attached_to(agent, owner_id, held)
     me = ap.owner_key(owner_id)
-    groups = await asyncio.to_thread(store().groups_attached, agent, me)
+    groups = [g for g in await asyncio.to_thread(store().groups_attached, agent, me)
+              if g["owner"] == me or _granted(g, shared.get(g["id"]))]
+    _, left = searched(rows)
     return {"bases": [listed(r, me, held) for r in rows if r["direct"]],
-            "groups": [kb_groups.group_view(g, me, held) for g in groups],
-            "searched": len(rows), "max_bases": MAX_AGENT_BASES}
+            "groups": [kb_groups.group_view(g, me, held, grant=shared.get(g["id"])) for g in groups],
+            "searched": len(rows) - len(left), "max_bases": MAX_AGENT_BASES,
+            **({"left_out": [r["name"] for r in left]} if left else {})}
 
 
 @router.get("/{kb_id}")
@@ -1471,6 +1560,7 @@ async def attach(kb_id: str, body: AttachBody, user: dict = Depends(get_managed_
     search it looks there too. Theirs, or one shared with them (to view is
     enough) — and never to anyone else's agent."""
     row, perm, grant = await access(kb_id, user)
+    carried_refusal(row, grant, "attached to an agent")
     owner_id = ap._owner(user)
     entry = ap._own_process(body.agent, owner_id)          # theirs (404 for anyone else's, or a served user's)
     if kbr.source_of(row) is not None:

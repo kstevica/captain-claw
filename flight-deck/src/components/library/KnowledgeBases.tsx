@@ -3,7 +3,9 @@ import {
   AlertTriangle, ArrowLeft, BookMarked, Bot, Check, FilePlus2, FolderLock, Layers, Lightbulb, Link2, Loader2, LogOut,
   Pencil, Plus, RefreshCw, Share2, Sparkles, Table2, Trash2, Unlink, Users, X,
 } from 'lucide-react'
-import { kbApi, kbGroupsApi, kbSource, suggestedTotal, type KbGroup, type KbRoomCopy, type KnowledgeBase } from '../../services/knowledgeBases'
+import {
+  groupReached, kbApi, kbGroupsApi, kbSource, suggestedTotal, type KbGroup, type KbGroupBase, type KbRoomCopy, type KnowledgeBase,
+} from '../../services/knowledgeBases'
 import { roomsApi, type RoomSummary } from '../../services/roomsApi'
 import { leaveShare } from '../../services/shares'
 import { ShareModal } from '../common/ShareModal'
@@ -63,6 +65,8 @@ export function KnowledgeBasesPage({ phone = false, onClose }: { phone?: boolean
   const [groups, setGroups] = useState<KbGroup[]>([])
   const [maxBases, setMaxBases] = useState(12)
   const [groupId, setGroupId] = useState<string | null>(null)
+  // A base opened from a group shared with them: not in their list (it goes with the group), read on its page.
+  const [visiting, setVisiting] = useState<KnowledgeBase | null>(null)
   // The setup dialog, reading documents into one.
   const [reading, setReading] = useState<{ id: string; name: string; addOnly?: boolean } | null>(null)
   const [tick, setTick] = useState(0)
@@ -101,7 +105,14 @@ export function KnowledgeBasesPage({ phone = false, onClose }: { phone?: boolean
     return () => window.removeEventListener('keydown', onKey)
   }, [reading, naming, fromRoom, openId, groupId, onClose])
 
-  const opened = bases?.find((b) => b.id === openId) ?? null
+  const opened = bases?.find((b) => b.id === openId) ?? (visiting?.id === openId ? visiting : null)
+  const openBase = (b: KbGroupBase) => {
+    if (!bases?.some((x) => x.id === b.id)) {
+      setVisiting({ id: b.id, name: b.name, created: 0, updated: 0, version: 0, docs: b.docs ?? 0, facts: 0,
+        bytes: b.bytes ?? 0, users: 0, access: b.access, owner_name: b.owner_name })
+    }
+    setOpenId(b.id)
+  }
   const group = groups.find((g) => g.id === groupId) ?? null
   const groupChanged = (g: KbGroup) => setGroups((prev) => prev.map((x) => (x.id === g.id ? g : x)))
 
@@ -127,12 +138,15 @@ export function KnowledgeBasesPage({ phone = false, onClose }: { phone?: boolean
           copied={copied?.id === opened.id ? copied.text : ''} onCopied={(res) => setCopied({ id: res.kb.id, text: copySummary(res) })}
           onRename={() => setNaming('rename')}
           onRead={() => setReading({ id: opened.id, name: opened.name, addOnly: (opened.access ?? 'owner') !== 'owner' })}
-          onChanged={(kb) => setBases((prev) => (prev ?? []).map((b) => (b.id === kb.id ? { ...b, ...kb } : b)))}
+          onChanged={(kb) => {
+            setBases((prev) => (prev ?? []).map((b) => (b.id === kb.id ? { ...b, ...kb } : b)))
+            setVisiting((prev) => (prev?.id === kb.id ? { ...prev, ...kb } : prev))
+          }}
           onDeleted={() => { setOpenId(null); reload() }} />
       ) : groupId ? (
         <GroupPage key={groupId} id={groupId} bases={bases ?? []} maxBases={maxBases} phone={phone}
           onBack={() => { setGroupId(null); reload() }} onClose={onClose} onChanged={groupChanged}
-          onDeleted={() => { setGroupId(null); reload() }} onOpenBase={setOpenId} onRename={() => setNaming('regroup')} />
+          onDeleted={() => { setGroupId(null); reload() }} onOpenBase={openBase} onRename={() => setNaming('regroup')} />
       ) : (
         <>
           <div className="flex items-center gap-3 border-b border-zinc-800 px-4 py-3 wide:px-5">
@@ -165,15 +179,20 @@ export function KnowledgeBasesPage({ phone = false, onClose }: { phone?: boolean
               </Centered>
             ) : bases === null ? (
               <Centered><Loader2 className="h-6 w-6 animate-spin text-zinc-500" /></Centered>
-            ) : bases.length === 0 ? (
+            ) : bases.length === 0 && groups.length === 0 ? (
               <Intro maxDocs={maxDocs} onNew={() => setNaming('new')} />
             ) : (
               <>
                 <GroupsRow groups={groups} phone={phone} onOpen={setGroupId} onNew={() => setNaming('group')} />
-                {(groups.length > 0 || bases.length > 1) && <p className="fd-section-label px-4 pt-5 wide:px-5">Knowledge bases</p>}
-                <ul className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3 wide:p-5">
-                  {bases.map((b) => <BaseCard key={b.id} base={b} onOpen={() => setOpenId(b.id)} />)}
-                </ul>
+                {/* A group shared with them, and no base of their own yet: the groups, then how to make one. */}
+                {bases.length === 0 ? <Intro maxDocs={maxDocs} onNew={() => setNaming('new')} /> : (
+                  <>
+                    {(groups.length > 0 || bases.length > 1) && <p className="fd-section-label px-4 pt-5 wide:px-5">Knowledge bases</p>}
+                    <ul className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3 wide:p-5">
+                      {bases.map((b) => <BaseCard key={b.id} base={b} onOpen={() => setOpenId(b.id)} />)}
+                    </ul>
+                  </>
+                )}
               </>
             )}
           </div>
@@ -323,6 +342,8 @@ function BasePage({ base, phone, tick, copied, onCopied, onBack, onClose, onRena
   const kb = full ?? base
   const access = kb.access ?? 'owner'
   const owner = access === 'owner'
+  // Reaches them through a group shared with them: it goes with the group — not left, nor attached on its own.
+  const viaGroup = kb.via_group ?? null
   // A data room's copy holds the room's tokens only: nothing is added to it but by copying the room again.
   const adds = access !== 'view' && !kb.room
   const changed = (next: KnowledgeBase) => { setFull(next); onChanged(next) }
@@ -372,7 +393,8 @@ function BasePage({ base, phone, tick, copied, onCopied, onBack, onClose, onRena
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-base font-semibold text-zinc-100">{kb.name}</h2>
           <p className="truncate text-xs text-zinc-500">
-            {[owner ? '' : `${kb.owner_name || 'Someone'}'s, shared with you`, kb.room ? `data room ${kb.room.codename}` : '',
+            {[owner ? '' : viaGroup ? `${kb.owner_name || 'Someone'}'s, through the group “${viaGroup.name}”`
+              : `${kb.owner_name || 'Someone'}'s, shared with you`, kb.room ? `data room ${kb.room.codename}` : '',
               plural(kb.docs, 'document'),
               kb.facts ? plural(kb.facts, 'fact') : '', kb.bytes ? fmtBytes(kb.bytes) : '', `updated ${ago(kb.updated)}`]
               .filter(Boolean).join(' · ')}
@@ -391,7 +413,7 @@ function BasePage({ base, phone, tick, copied, onCopied, onBack, onClose, onRena
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
             </button>
           </>
-        ) : (
+        ) : viaGroup ? null : (
           <button onClick={() => void leave()} disabled={busy} className={quietBtn} title="Take it off your knowledge bases">
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <LogOut className="h-4 w-4" />}{!phone && ' Leave'}
           </button>
@@ -564,7 +586,7 @@ function Agents({ kb, onChanged }: { kb: KnowledgeBase; onChanged: (kb: Knowledg
       )}
       {(through.length > 0 || (kb.groups?.length ?? 0) > 0) && (
         <>
-          <p className="fd-section-label mt-6 mb-2 flex items-center gap-1.5"><Layers className="h-3.5 w-3.5" /> Through your groups</p>
+          <p className="fd-section-label mt-6 mb-2 flex items-center gap-1.5"><Layers className="h-3.5 w-3.5" /> Through groups</p>
           {(kb.groups?.length ?? 0) > 0 && (
             <p className="mb-2 text-xs text-zinc-500">
               In {kb.groups!.map((g) => `“${g.name}”`).join(', ')} — {through.length
@@ -589,7 +611,12 @@ function Agents({ kb, onChanged }: { kb: KnowledgeBase; onChanged: (kb: Knowledg
         </>
       )}
       <p className="fd-section-label mt-6 mb-2">Your other agents</p>
-      {others.length === 0 ? (
+      {kb.via_group ? (
+        <p className="rounded-2xl border border-dashed border-zinc-800 px-4 py-4 text-sm text-zinc-500">
+          It reaches you through the group “{kb.via_group.name}”, shared with you: attach the group to an agent, and it
+          searches this with the rest of the group.
+        </p>
+      ) : others.length === 0 ? (
         <p className="text-xs text-zinc-500">{processes.length ? 'All your agents search it.' : 'You have no agents yet.'}</p>
       ) : (
         <ul className="divide-y divide-zinc-800 rounded-2xl border border-zinc-800">
@@ -682,6 +709,8 @@ export function AgentBases({ agent, onShared }: {
 }) {
   const [bases, setBases] = useState<KnowledgeBase[] | null>(null)
   const [groups, setGroups] = useState<KbGroup[]>([])
+  // Past the most an agent searches (a group shared with the person grew): the ones it doesn't.
+  const [leftOut, setLeftOut] = useState<string[]>([])
   const [picking, setPicking] = useState(false)
   const [sharing, setSharing] = useState(false)
   const [busy, setBusy] = useState('')
@@ -691,7 +720,7 @@ export function AgentBases({ agent, onShared }: {
   useEffect(() => {
     let live = true
     kbApi.forAgent(agent.slug)
-      .then((r) => { if (live) { setBases(r.bases); setGroups(r.groups ?? []); setError('') } })
+      .then((r) => { if (live) { setBases(r.bases); setGroups(r.groups ?? []); setLeftOut(r.left_out ?? []); setError('') } })
       .catch((e) => { if (live) setError(message(e)) })
     return () => { live = false }
   }, [agent.slug, tick])
@@ -721,10 +750,10 @@ export function AgentBases({ agent, onShared }: {
         {bases?.length === 0 && groups.length === 0 && <span className="text-xs text-zinc-600">none attached</span>}
         {groups.map((g) => (
           <span key={g.id} className="inline-flex max-w-[16rem] items-center gap-1 rounded-full border border-violet-500/30 py-0.5 pl-2 pr-1 text-xs text-violet-700 dark:text-violet-300"
-            title={`The group ${g.name}: ${g.bases.map((b) => b.name).join(', ') || 'nothing in it yet'} — ${agent.name} searches every knowledge base in it`}>
+            title={`The group ${g.name}${g.access === 'view' ? `, ${g.owner_name || 'someone'}'s` : ''}: ${groupReached(g).map((b) => b.name).join(', ') || 'nothing in it yet'} — ${agent.name} searches every knowledge base in it${g.access === 'view' ? ' shared with you' : ''}`}>
             <Layers className="h-3 w-3 shrink-0" />
             <span className="truncate">{g.name}</span>
-            <span className="shrink-0 text-[10px] text-violet-600/70 dark:text-violet-300/60">{g.bases.length}</span>
+            <span className="shrink-0 text-[10px] text-violet-600/70 dark:text-violet-300/60">{groupReached(g).length}</span>
             <button onClick={() => void detach(g, true)} disabled={!!busy} aria-label={`Detach the group ${g.name}`} title={`Detach the group — ${agent.name} stops searching its knowledge bases through it`}
               className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full hover:bg-violet-500/20 disabled:opacity-50">
               {busy === g.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <X className="h-3 w-3" />}
@@ -746,6 +775,12 @@ export function AgentBases({ agent, onShared }: {
           className="inline-flex items-center gap-1 rounded-full border border-dashed border-zinc-700 px-2.5 py-0.5 text-xs text-zinc-400 transition-colors hover:border-violet-500/50 hover:text-zinc-100">
           <Plus className="h-3 w-3" /> Attach
         </button>
+        {leftOut.length > 0 && (
+          <span className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300"
+            title={`${agent.name} reaches more knowledge bases than it searches. Not searched: ${leftOut.join(', ')}. Detach some to choose which.`}>
+            <AlertTriangle className="h-3 w-3 shrink-0" /> {plural(leftOut.length, 'knowledge base')} not searched
+          </span>
+        )}
         {error && <span role="alert" className="text-xs text-red-600 dark:text-red-400">{error}</span>}
         <button onClick={() => setSharing(true)}
           title={`Move ${agent.name}'s documents into a knowledge base, attached back to it — for other agents too`}

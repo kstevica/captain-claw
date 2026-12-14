@@ -1449,6 +1449,7 @@ class AgentContextMixin:
         attached to the agent (Flight Deck's, shared), asked once a turn."""
         self._knowledge_context_cache = []
         self._knowledge_bases_cache = []
+        self._knowledge_left_out_cache = []
         if not (query or "").strip() or not self.tools.has_tool("knowledge"):
             return
         from captain_claw import speaker as _speaker
@@ -1464,13 +1465,15 @@ class AgentContextMixin:
             self._knowledge_context_cache = []
         seen = getattr(tool, "bases_seen", None)
         self._knowledge_bases_cache = seen() if bases and callable(seen) else []
+        self._knowledge_left_out_cache = list(getattr(tool, "left_out", None) or []) if bases else []
 
     def _build_knowledge_context_note(self) -> str:
         if getattr(self, "_suppress_memory_context", False):
             return ""
         from captain_claw.tools.knowledge import knowledge_note
         return knowledge_note(getattr(self, "_knowledge_context_cache", None) or [],
-                              getattr(self, "_knowledge_bases_cache", None) or [])
+                              getattr(self, "_knowledge_bases_cache", None) or [],
+                              getattr(self, "_knowledge_left_out_cache", None) or [])
 
     async def _refresh_external_memory_context_cache(self, query: str | None = None) -> None:
         """What the owner's external memory (Flight Deck) holds on this turn's
