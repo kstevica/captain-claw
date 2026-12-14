@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
-  AlertTriangle, ArrowLeft, BookOpen, CalendarDays, Check, ChevronDown, CircleDashed, Clock, Cpu, Equal, FileText,
+  AlertTriangle, ArrowLeft, BookMarked, BookOpen, CalendarDays, Check, ChevronDown, CircleDashed, Clock, Cpu, Equal, FileText,
   GraduationCap, Info, Lightbulb, LineChart as LineChartIcon, List, ListTree, Loader2, MessageSquareText, Play, Repeat, RotateCcw,
   Search, Square, Target, Timer, Trash2, TrendingDown, TrendingUp, Wrench, X, Zap,
 } from 'lucide-react'
@@ -605,7 +605,7 @@ function MaterialsPick({ materials, picked, setPicked }: {
     setPicked(next.length === materials.length ? null : next)
   }
   const q = query.trim().toLowerCase()
-  const shown = q ? materials.filter((m) => `${m.title} ${m.file}`.toLowerCase().includes(q)) : materials
+  const shown = q ? materials.filter((m) => `${m.title} ${m.file} ${m.kb ?? ''}`.toLowerCase().includes(q)) : materials
   const link = 'font-medium text-violet-600 hover:underline disabled:text-zinc-600 disabled:no-underline dark:text-violet-400'
   return (
     <div>
@@ -635,8 +635,10 @@ function MaterialsPick({ materials, picked, setPicked }: {
                   ? 'border-violet-500 bg-violet-500 text-white' : 'border-zinc-600'}`}>
                   {ticked && <Check className="h-3 w-3" />}
                 </span>
-                <FileText className="h-4 w-4 shrink-0 text-zinc-500" />
-                <span className="min-w-0 flex-1 truncate text-sm text-zinc-200" title={m.file}>{m.title}</span>
+                {m.kb ? <BookMarked className="h-4 w-4 shrink-0 text-violet-600 dark:text-violet-400" /> : <FileText className="h-4 w-4 shrink-0 text-zinc-500" />}
+                <span className="min-w-0 flex-1 truncate text-sm text-zinc-200" title={m.kb ? `${m.title} — in the knowledge base ${m.kb}` : m.file}>
+                  {m.title}{m.kb && <span className="ml-1.5 text-xs text-violet-600/80 dark:text-violet-400/80">{m.kb}</span>}
+                </span>
                 <span className="shrink-0 text-xs text-zinc-500">{m.sections ? plural(m.sections, 'section') : 'nothing to ask'}</span>
               </button>
             </li>
@@ -1133,7 +1135,7 @@ function QuestionCard({ n, q, open, onToggle, onTeach, onRead }: {
 }) {
   const v = q.verdict ? VERDICT[q.verdict] : null
   // Exams from before titles were tidied keep a PDF's emphasis ("**22**").
-  const where = [q.doc_title, ...q.path, q.title].map((t) => t.replace(/\*\*|__/g, '').trim()).join(' › ')
+  const where = [...(q.kb ? [q.kb] : []), q.doc_title, ...q.path, q.title].map((t) => t.replace(/\*\*|__/g, '').trim()).join(' › ')
   return (
     <li className={`overflow-hidden rounded-2xl border transition-colors ${open
       ? 'border-zinc-700 bg-zinc-900/60 shadow-lg shadow-black/5' : 'border-zinc-800 hover:border-zinc-700'}`}>

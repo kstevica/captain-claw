@@ -111,6 +111,53 @@ async def test_a_turn_gets_its_lessons_in_its_context(tmp_path, monkeypatch):
     assert agent._lessons_context_cache == []
 
 
+def _base_facts(path, name, items) -> None:
+    path.write_text(json.dumps({"version": 1, "lessons": [
+        {"id": f"k{n}", "kind": "fact", "text": t, "source": src, "kb": name} for n, (t, src) in enumerate(items)]}))
+
+
+def test_a_knowledge_bases_facts_join_its_own_lessons_but_not_a_visitors_turn(tmp_path):
+    _write(tmp_path / "lessons.json", _ITEMS)
+    _base_facts(tmp_path / "kb-a.json", "Falcon data room", [
+        ("The service charge is 12 EUR per square metre a month.", {"doc": "lease.md", "section": "Service charge"}),
+        ("Express shipping to Zone B costs 11.40 EUR.", {"doc": "rates.md", "section": ""})])     # one it has
+    book = lessons.LessonBook(tmp_path / "lessons.json")
+    assert book.relevant("what is the service charge per square metre?") == []
+    book.set_bases([tmp_path / "kb-a.json"])
+    got = book.relevant("what is the service charge per square metre?")
+    assert [x["kb"] for x in got] == ["Falcon data room"]
+    assert "(from Falcon data room/lease.md — Service charge)" in lessons.note(got)
+    assert "facts from your knowledge bases" in lessons.note(got)
+    assert book.relevant("what is the service charge per square metre?", bases=False) == []
+    zone = book.relevant("Express shipping to Zone B")
+    assert zone[0]["id"] == "l4" and not zone[0].get("kb")                       # its own counts, once
+    book.set_bases([])
+    assert book.relevant("what is the service charge per square metre?") == []
+
+
+async def test_a_turn_brings_its_knowledge_bases_facts_unless_a_visitor_asks(tmp_path, monkeypatch):
+    from captain_claw import speaker
+
+    _write(tmp_path / "lessons.json", _ITEMS)
+    _base_facts(tmp_path / "kb-a.json", "Falcon data room", [("The lease runs until 31 March 2031.", {})])
+    monkeypatch.setattr(lessons, "_BOOK", lessons.LessonBook(tmp_path / "lessons.json"))
+
+    class Knowledge:
+        async def base_facts(self):
+            return [tmp_path / "kb-a.json"]
+
+    agent = types.SimpleNamespace(session=types.SimpleNamespace(metadata={}), memory=None,
+                                  _suppress_memory_context=False, tools={"knowledge": Knowledge()})
+    await AgentContextMixin._refresh_lessons_context_cache(agent, "until when does the lease run?")
+    assert [x.get("kb") for x in agent._lessons_context_cache] == ["Falcon data room"]
+    assert "(from the knowledge base Falcon data room)" in AgentContextMixin._build_lessons_context_note(agent)
+    visitor = speaker.Principal(speaker_id="v1", display_name="Visitor", owner_name="Bob", lane="public",
+                                agent_ref="lead", kind=speaker.PUBLIC_KIND)
+    monkeypatch.setattr(speaker, "current", lambda: visitor)
+    await AgentContextMixin._refresh_lessons_context_cache(agent, "until when does the lease run?")
+    assert agent._lessons_context_cache == []
+
+
 def test_thousands_of_lessons_are_embedded_in_batches_and_scored_at_once(tmp_path):
     # A setup keeps every fact it found: each is embedded once, a batch at a time, then every
     # message is scored against all of them in one go.

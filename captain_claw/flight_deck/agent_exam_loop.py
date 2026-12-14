@@ -46,7 +46,6 @@ from pydantic import BaseModel, Field
 
 from captain_claw.flight_deck import agent_exam as ex
 from captain_claw.flight_deck import agent_exam_progress as progress
-from captain_claw.flight_deck import agent_knowledge as ak
 from captain_claw.flight_deck import agent_preset as ap
 from captain_claw.flight_deck import usage_quota
 from captain_claw.flight_deck.auth import get_managed_user
@@ -431,8 +430,7 @@ async def start(slug: str, body: LoopBody, user: dict = Depends(get_managed_user
     reader = await ex._reader(owner_id, slug, entry)
     picked: list[str] = []
     if body.docs:
-        _, _, docs = await ak._docs(workspace)
-        files = {d.file for d in docs}
+        files = await ex.exam_files(slug, workspace, owner_id)
         picked = [f for f in dict.fromkeys(body.docs) if f in files]
         if not picked:
             raise HTTPException(400, "None of the documents picked are in its knowledge. Pick again.")
@@ -453,11 +451,11 @@ async def get_progress(slug: str, user: dict = Depends(get_managed_user)) -> dic
     """The agent's exams over time — accuracy, loss and perplexity, by kind
     and by part read — the topics getting better or worse, and how much of
     its documents the exams have covered."""
-    _, _, workspace = ex._place(slug, user)
+    owner_id, _, workspace = ex._place(slug, user)
     jobs = await asyncio.to_thread(ex.history, slug)
     entries = await asyncio.to_thread(progress.load, slug, jobs)
     try:
-        srcs = await ex.sources(slug, workspace)
+        srcs = await ex.sources(slug, workspace, owner_id)
         sections = {progress.section_id(c) for s in srcs for c in ex.candidates(s)}
     except Exception:
         log.debug("exam progress: couldn't read its documents", agent=slug, exc_info=True)

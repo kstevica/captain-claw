@@ -16,6 +16,7 @@ import { passOn, type PassedOn } from '../../services/agentPackage'
 import { agentPracticeApi, type PracticeTask } from '../../services/agentPractice'
 import { onboardingAs } from '../../services/onboardingAs'
 import { KnowledgeBrowser } from '../library/KnowledgeBrowser'
+import { AgentBases } from '../library/KnowledgeBases'
 import { KnowledgeResetDialog } from './KnowledgeResetDialog'
 import { AgentExamPanel, ScoreRing } from './AgentExamDialog'
 import { syncInstructions } from './lessonSync'
@@ -70,6 +71,7 @@ const KIND: Record<LessonKind, { label: string; badge: string; icon: typeof Book
 const TAUGHT: Record<string, string> = {
   setup: 'from a setup', exam: 'taught after an exam', you: 'added by you', chat: 'taught in a chat', practice: 'taught in practice',
   member: 'suggested by a member', noticed: 'noticed in a chat',
+  kb: 'from a knowledge base',
   // Imported from a serving deck's export: what its users taught, approved there by you.
   served: 'taught by its served users',
 }
@@ -107,6 +109,7 @@ export function OnboardingDialog({ agent, initialTab = 'overview', phone = false
   onboardingAs.set(asUser ?? '')
   useEffect(() => () => onboardingAs.set(''), [])
   const [tab, setTab] = useState<OnboardingTab>(initialTab)
+  const [shared, setShared] = useState(0)   // its knowledge moved into a knowledge base: Materials reads it again
   const [knowledge, setKnowledge] = useState<KnowledgeOverview | null>(null)
   const [lessons, setLessons] = useState<LessonsView | null>(null)
   const [exams, setExams] = useState<ExamOverview | null>(null)
@@ -180,7 +183,7 @@ export function OnboardingDialog({ agent, initialTab = 'overview', phone = false
         <div className="h-full overflow-y-auto"><PracticePanel slug={agent.slug} name={agent.name} /></div>
       )}
       {tab === 'materials' && (
-        <div className="flex h-full flex-col">
+        <div className="relative flex h-full flex-col">
           <div className="flex shrink-0 items-center gap-3 border-b border-zinc-800 px-4 py-2 wide:px-5">
             <p className="min-w-0 flex-1 truncate text-xs text-zinc-500">
               The documents it keeps, whole: it searches them when it answers. Reading one takes rules and facts from it.
@@ -194,8 +197,10 @@ export function OnboardingDialog({ agent, initialTab = 'overview', phone = false
               <RotateCcw className="h-3.5 w-3.5" /> Reset…
             </button>
           </div>
+          {/* Not in Studio: its agents keep their own documents only. */}
+          {words.onboarding !== 'training' && <AgentBases agent={agent} onShared={() => { setShared((n) => n + 1); setKnowledge(null); setTick((n) => n + 1) }} />}
           <div className="min-h-0 flex-1">
-            <KnowledgeBrowser key={tick} agent={agent} phone={phone} embedded onClose={inline ? () => {} : onClose} onSetup={() => onSetup()} />
+            <KnowledgeBrowser key={`${shared}:${tick}`} agent={agent} phone={phone} embedded onClose={inline ? () => {} : onClose} onSetup={() => onSetup()} />
           </div>
         </div>
       )}

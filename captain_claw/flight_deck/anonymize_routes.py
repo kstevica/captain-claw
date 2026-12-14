@@ -40,10 +40,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from captain_claw.anonymize import engine
-from captain_claw.anonymize import formats
-from captain_claw.anonymize import llm_lane
-from captain_claw.anonymize import usage
+from captain_claw.anonymize import engine, formats, llm_lane, usage
 from captain_claw.anonymize.detectors import KINDS
 from captain_claw.flight_deck import anonymize_gate as gate_settings
 from captain_claw.flight_deck import anonymize_ner as ner
@@ -976,10 +973,18 @@ async def anonymize_gate_put(request: Request, user: dict = Depends(get_current_
 @router.post("/reveal")
 async def anonymize_reveal(request: Request, user: dict = Depends(get_current_user)) -> dict[str, Any]:
     """Real values for the person reading a reply (the chat's "Show real
-    names"): the gate's vault unless another is named."""
+    names"): the gate's vault unless another is named — or, given the reply's
+    ``agent``, the data room behind the knowledge base it searches
+    (kb_from_room: the room's owner only, never under act-as)."""
     from captain_claw.anonymize import gate as G
+    from captain_claw.flight_deck import kb_from_room
 
     data = await _body(request)
+    agent = str(data.pop("agent", "") or "")[:120]
+    if agent and not data.get("vault"):
+        room_vault = await kb_from_room.reveal_vault(agent, user, request)
+        if room_vault:
+            data["vault"] = room_vault
     data.setdefault("vault", G.GATE_VAULT)
     data["format"] = "text"
     return await restore_for(user["id"], data, actor="person (chat)")

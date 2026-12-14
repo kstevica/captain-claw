@@ -1408,7 +1408,9 @@ class AgentContextMixin:
 
     async def _refresh_lessons_context_cache(self, query: str | None = None) -> None:
         """The owner's lessons this turn's message bears on (lessons.py): by
-        its words and its meaning, none already in the instructions."""
+        its words and its meaning, none already in the instructions — with
+        the facts of the knowledge bases attached to it, on a turn that may
+        read them (not a public page visitor's)."""
         self._lessons_context_cache = []
         if not (query or "").strip():
             return
@@ -1416,12 +1418,20 @@ class AgentContextMixin:
             import asyncio as _asyncio
 
             from captain_claw import lessons
+            from captain_claw import speaker as _speaker
             from captain_claw.conversation_topics import topic_embedder
 
+            book = lessons.get_book()
+            bases = not _speaker.is_public_principal(_speaker.principal_for(self))
+            tools = getattr(self, "tools", None)
+            facts = getattr(tools.get("knowledge") if tools is not None and bases else None, "base_facts", None)
+            paths = await facts() if callable(facts) else None
+            if paths is not None:
+                book.set_bases(paths)
             given = fleet_instructions_given(self)
             self._lessons_context_cache = await _asyncio.to_thread(
-                lessons.get_book().relevant, str(query), instructions=given,
-                embed=topic_embedder(self, local_only=True))
+                book.relevant, str(query), instructions=given,
+                embed=topic_embedder(self, local_only=True), bases=bases)
         except Exception as exc:
             log.debug("Lessons for the turn unavailable", error=str(exc))
             self._lessons_context_cache = []
@@ -1435,21 +1445,32 @@ class AgentContextMixin:
     async def _refresh_knowledge_context_cache(self, query: str | None = None) -> None:
         """The sections of the owner's documents this turn's message bears on
         (knowledge tool ``pointers``): without being told, a model answers
-        what it thinks it knows and doesn't look."""
+        what it thinks it knows and doesn't look. And the knowledge bases
+        attached to the agent (Flight Deck's, shared), asked once a turn."""
         self._knowledge_context_cache = []
+        self._knowledge_bases_cache = []
         if not (query or "").strip() or not self.tools.has_tool("knowledge"):
             return
+        from captain_claw import speaker as _speaker
+
+        # Never a public page's visitor's (no knowledge bases on public agents yet).
+        bases = not _speaker.is_public_principal(_speaker.principal_for(self))
+        tool = self.tools.get("knowledge")
         try:
-            self._knowledge_context_cache = await self.tools.get("knowledge").pointers(str(query))
+            self._knowledge_context_cache = await (tool.pointers(str(query)) if bases else
+                                                   tool.pointers(str(query), bases=False))
         except Exception as exc:
             log.debug("Knowledge pointers for the turn unavailable", error=str(exc))
             self._knowledge_context_cache = []
+        seen = getattr(tool, "bases_seen", None)
+        self._knowledge_bases_cache = seen() if bases and callable(seen) else []
 
     def _build_knowledge_context_note(self) -> str:
         if getattr(self, "_suppress_memory_context", False):
             return ""
-        from captain_claw.tools.knowledge import pointer_note
-        return pointer_note(getattr(self, "_knowledge_context_cache", None) or [])
+        from captain_claw.tools.knowledge import knowledge_note
+        return knowledge_note(getattr(self, "_knowledge_context_cache", None) or [],
+                              getattr(self, "_knowledge_bases_cache", None) or [])
 
     async def _refresh_external_memory_context_cache(self, query: str | None = None) -> None:
         """What the owner's external memory (Flight Deck) holds on this turn's
