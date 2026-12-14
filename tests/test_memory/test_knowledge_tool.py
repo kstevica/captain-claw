@@ -393,6 +393,37 @@ async def test_before_a_turn_the_sections_a_message_bears_on_are_named(tmp_path,
     assert kn.pointer_note([]) == ""
 
 
+async def test_documents_are_found_by_their_words_first_and_a_note_names_five_sections(tmp_path, workspace,
+                                                                                       monkeypatch):
+    """A search of the documents weighs words over meaning and scores a wide pool — its own weights,
+    the index's left as they are for what conversations recall — and a turn's note names up to five
+    sections, each once."""
+    from captain_claw.tools import knowledge as kn
+
+    assert kn.SEARCH_WORDS > kn.SEARCH_MEANING and kn.SEARCH_POOL >= 200 and kn.POINTERS == 5
+    asked: list[dict] = []
+
+    def search_files(query, **kw):
+        asked.append(kw)
+        return []
+
+    tool = _tool(workspace, types.SimpleNamespace(search_files=search_files))
+    await tool.find(tool._folder(), tool._documents(tool._folder()), "cost of equity for banks")
+    assert asked and all((kw["vector_weight"], kw["text_weight"], kw["candidates"])
+                         == (kn.SEARCH_MEANING, kn.SEARCH_WORDS, kn.SEARCH_POOL) for kw in asked)
+
+    index = _index(tmp_path, workspace)
+    try:
+        tool = _tool(workspace, index)
+        monkeypatch.setattr(kn, "POINTER_MIN", 0.0)
+        got = await tool.pointers("The paragraph on cash flows and growth for case 3.2, case 4.1 and case 5.3")
+        assert len(got) == 5 and len({p["where"] for p in got}) == 5
+        assert kn.pointer_note(got).count("\n- ") == 5
+        assert (index.vector_weight, index.text_weight) == (0.65, 0.35)
+    finally:
+        index.close()
+
+
 async def test_the_turn_gets_the_note_only_with_the_knowledge_tool():
     from captain_claw.agent_context_mixin import AgentContextMixin
 

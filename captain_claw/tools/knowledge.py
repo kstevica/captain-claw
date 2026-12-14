@@ -56,14 +56,16 @@ OUTLINE_SHOWN = 150      # a whole outline: the levels of its tree that fit this
 MAX_RESULTS = 10
 LIST_ITEMS = 4           # of the owner's rules or the glossary, the items one hit gives
 LIST_HITS = 4            # of either list, the hits looked at for its one passage
-# A message's note names up to POINTERS sections, each scoring POINTER_MIN at least (semantic
-# memory's hybrid score). Measured over exam questions on a large set of documents: a small
-# model given a pointer nearly always looked, and without one answered from what it knew about
-# a third of the time — so the floor decides who looks. 0.6 with three names the right section
-# for about half of them (0.65 with two: about two in five) and still passes over chat that
-# isn't about the documents (at 0.5 it no longer does).
-POINTERS = 3
-POINTER_MIN = 0.6
+# A message's note names up to POINTERS sections, each scoring POINTER_MIN at least (the search's
+# score, words and meaning weighed as below). Measured over exam questions on a large set of
+# documents: a small model given a pointer nearly always looked, and without one answered from what
+# it knew about a third of the time — so the floor decides who looks — and it mostly opened a
+# section the note named, the right one or not, so the names decide where. Five at 0.66 name the
+# right section for about seven in ten of them, and pass over chat that isn't about the documents
+# as often as a lower floor did under the index's own weights. The floor goes with SEARCH_WORDS and
+# SEARCH_MEANING: change those and it has to be measured again.
+POINTERS = 5
+POINTER_MIN = 0.66
 _POINTER_MIN_CHARS = 12  # a message shorter than this ("thanks", "ok") gets none
 _BASES_TTL = 30.0        # the knowledge bases attached to the agent: asked again after this (and every turn)
 _BASES_NOTE_CHARS = 900  # the turn's line naming them, at most
@@ -75,6 +77,16 @@ _FACTS_TIMEOUT = 10.0    # a knowledge base's facts, fetched when it changed (on
 _KB_ID = re.compile(r"[0-9a-f]{24}")
 _GROW_LINES = 12         # a paragraph, at most this many lines each way of a line
 _WEAKEST = 0.5           # a hit under this share of the best one's score is left out
+# A search of the documents scores a passage by its words (bm25) and by its meaning (the embedding
+# model's vectors). SEARCH_WORDS and SEARCH_MEANING weigh the two, and SEARCH_POOL is how many of each
+# signal's best are scored. Words weigh more: the model that runs in-process is small, and over a few
+# hundred questions on a large set of documents its vectors alone ranked the right document first for
+# 56%, the words alone for 82% — and for 73% against 39% of the ones put as a situation, in other
+# words than the document's. The index's own weights (memory.search) stay what conversations are
+# recalled by. A pool of 80 left out passages that scored well on one signal only.
+SEARCH_WORDS = 0.65
+SEARCH_MEANING = 0.35
+SEARCH_POOL = 400
 # INDEX.md's lines (agent_preset.write_knowledge): "- [Title](file.md)", then " — summary", " (how it is
 # used)", " — N parts", " — section map: name.map.md", each when it has one.
 _INDEX_LINE = re.compile(r"^- \[(?P<title>.+?)\]\((?P<file>[^)\s]+\.md)\)(?P<rest>.*)$")
@@ -968,16 +980,17 @@ class KnowledgeTool(Tool):
             def as_hits(found: list) -> list[tuple[str, int, int, float]]:
                 return [(Path(r.path).name, r.start_line, r.end_line, r.score) for r in found
                         if Path(r.path).name != "INDEX.md"]
+            weighed = {"vector_weight": SEARCH_MEANING, "text_weight": SEARCH_WORDS, "candidates": SEARCH_POOL}
             try:
                 hits = as_hits(await asyncio.to_thread(
                     semantic.search_files, query, prefix=f"{FOLDER}/",
                     paths=[f"{FOLDER}/{f}" for f in scope] if scope else None,
                     exclude_suffix=".map.md", exclude_paths=[f"{FOLDER}/{f}" for f in extras] or None,
-                    max_results=limit * 4))
+                    max_results=limit * 4, **weighed))
                 for f in extras:
                     listed += as_hits(await asyncio.to_thread(
                         semantic.search_files, query, prefix=f"{FOLDER}/", paths=[f"{FOLDER}/{f}"],
-                        max_results=LIST_HITS))
+                        max_results=LIST_HITS, **weighed))
             except Exception:
                 log.warning("knowledge search: the index failed, reading the files instead", exc_info=True)
                 hits, listed = [], []

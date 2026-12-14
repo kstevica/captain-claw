@@ -167,6 +167,36 @@ def test_a_write_from_another_connection_is_noticed(tmp_path):
         index.close()
 
 
+class _Twin(_Words):
+    """As _Words, but a text that says "twin" means what the question means, whatever its words."""
+
+    def embed_batch(self, texts: list[str]) -> list[list[float]]:
+        return [self.vector("refund damaged goods" if "twin" in t or t == "refund damaged goods" else t)
+                for t in texts]
+
+
+def test_a_file_search_weighs_and_pools_as_it_is_asked(tmp_path):
+    """The knowledge tool searches documents by its own weights and pool; the index keeps its own."""
+    index = _index(tmp_path, _Twin(), max_results=1, candidate_limit=1)
+    try:
+        for i in range(6):
+            index.upsert_text(source="workspace", reference=f"knowledge/said-{i}.md", path=f"knowledge/said-{i}.md",
+                              text=f"refund policy for damaged goods, case {i}: " + "packing tape and pallets " * i)
+        index.upsert_text(source="workspace", reference="knowledge/meant.md", path="knowledge/meant.md",
+                          text="twin: zebra crossing lights")
+        ask = dict(prefix="knowledge/", max_results=5)
+        first = lambda **kw: index.search_files("refund damaged goods", **ask, **kw)[0].path
+        assert first(candidates=50) == "knowledge/meant.md"                       # the index's own: meaning first
+        assert first(vector_weight=1.0, text_weight=0.0, candidates=50) == "knowledge/meant.md"
+        assert first(vector_weight=0.0, text_weight=1.0, candidates=50).startswith("knowledge/said-")
+        # The pool: one of each signal's best as the index was made, as many as asked for otherwise.
+        assert len(index.search_files("refund damaged goods", **ask)) <= 2
+        assert len(index.search_files("refund damaged goods", **ask, candidates=50)) == 5
+        assert (index.vector_weight, index.text_weight, index.candidate_limit) == (0.65, 0.35, 1)
+    finally:
+        index.close()
+
+
 def test_filters_still_pick_the_chunks(tmp_path):
     index = _index(tmp_path)
     try:

@@ -740,11 +740,20 @@ class SemanticMemoryIndex:
         exclude_suffix: str = "",
         exclude_paths: list[str] | None = None,
         max_results: int = 8,
+        vector_weight: float | None = None,
+        text_weight: float | None = None,
+        candidates: int | None = None,
     ) -> list[SemanticMemoryResult]:
         """Hybrid search over the workspace files under *prefix* alone (just
         *paths*, when given; never those ending in *exclude_suffix* or among
         *exclude_paths*) — the agent's knowledge, for the knowledge tool: no
-        conversations mixed in, no ageing, best first. Thread-safe."""
+        conversations mixed in, no ageing, best first. Thread-safe.
+
+        *vector_weight*, *text_weight* and *candidates* (how many of each
+        signal's best are scored) are this search's own when given, the
+        index's otherwise: documents are found by other weights than what
+        was said in a conversation. They order the results; a passage is
+        kept when it reaches ``min_score`` by them or by the index's own."""
         cleaned = str(query or "").strip()
         if not cleaned or self._closed:
             return []
@@ -762,16 +771,22 @@ class SemanticMemoryIndex:
             params = (*params, *exclude_paths)
         kwargs: dict[str, Any] = {"active_session_reference": None, "include_all_sessions": False,
                                   "scope": (where, params)}
+        vw = self.vector_weight if vector_weight is None else max(0.0, float(vector_weight))
+        tw = self.text_weight if text_weight is None else max(0.0, float(text_weight))
+        pool = max(int(max_results), int(candidates)) if candidates else self.candidate_limit
         with self._db_lock:
-            keyword = self._keyword_search(cleaned, self.candidate_limit, **kwargs)
-            vector = self._vector_search(cleaned, self.candidate_limit, **kwargs)
+            keyword = self._keyword_search(cleaned, pool, **kwargs)
+            vector = self._vector_search(cleaned, pool, **kwargs)
         by_id: dict[str, dict[str, Any]] = {h["chunk_id"]: {**h, "vector_score": 0.0} for h in keyword}
         for h in vector:
             by_id.setdefault(h["chunk_id"], {**h, "text_score": 0.0})["vector_score"] = h["vector_score"]
         out: list[SemanticMemoryResult] = []
         for h in by_id.values():
-            score = self.vector_weight * float(h["vector_score"]) + self.text_weight * float(h.get("text_score", 0.0))
-            if score < self.min_score:
+            v, t = float(h["vector_score"]), float(h.get("text_score", 0.0))
+            score = vw * v + tw * t
+            # What counts as a match is the index's to say, the order the search's: a passage its
+            # own weights would have kept isn't lost to a search that weighs it lower.
+            if max(score, self.vector_weight * v + self.text_weight * t) < self.min_score:
                 continue
             out.append(SemanticMemoryResult(
                 chunk_id=h["chunk_id"], source=h["source"], reference=h["reference"], path=h["path"],
