@@ -22,8 +22,9 @@ from captain_claw.logging import get_logger
 
 log = get_logger(__name__)
 
-# How much material a read takes, in tokens: the person picks one.
-BUDGETS = {"quick": 60_000, "standard": 250_000, "deep": 1_000_000}
+# How much material a read takes, in tokens: the person picks one. "all" is all of it, however
+# much (500 documents of ~2,000 pages each stay well under it).
+BUDGETS = {"quick": 60_000, "standard": 250_000, "deep": 1_000_000, "all": 1_000_000_000}
 DEFAULT_BUDGET = "standard"
 UNIT_MAX_CHARS = 16_000      # a section longer than this is read in pieces
 WINDOW_CHARS = 8_000         # text without headings, as sections

@@ -109,3 +109,32 @@ async def test_a_turn_gets_its_lessons_in_its_context(tmp_path, monkeypatch):
     assert AgentContextMixin._build_lessons_context_note(agent) == ""
     await AgentContextMixin._refresh_lessons_context_cache(agent, "")
     assert agent._lessons_context_cache == []
+
+
+def test_thousands_of_lessons_are_embedded_in_batches_and_scored_at_once(tmp_path):
+    # A setup keeps every fact it found: each is embedded once, a batch at a time, then every
+    # message is scored against all of them in one go.
+    items = [("fact", f"Parcel {n} to zone {n % 9} costs {n}.40 EUR.", {"doc": "rates.md", "section": ""})
+             for n in range(1000)]
+    items[700] = ("fact", "The warehouse closes at 15:00 on Fridays.", {"doc": "delivery.md", "section": ""})
+    _write(tmp_path / "lessons.json", items)
+    book = lessons.LessonBook(tmp_path / "lessons.json")
+    calls: list[int] = []
+
+    def embed(texts):
+        calls.append(len(texts))
+        return [[1.0, 0.0, 0.1] if ("closes" in t.lower() or "weekend" in t.lower()) else [0.0, 1.0, 0.1]
+                for t in texts]
+
+    got = [x["text"] for x in book.relevant("Are you open at the weekend?", embed=embed)]
+    assert got[0] == "The warehouse closes at 15:00 on Fridays."
+    assert calls == [1, 256, 256, 256, 232]                                     # the message, then the lessons
+    book.relevant("When do you open on a weekend?", embed=embed)
+    assert calls[5:] == [1]                                                     # kept: only the message now
+
+    def other_model(texts):                                                     # another size: made again
+        calls.append(len(texts))
+        return [[1.0, 0.0] if "closes" in t.lower() or "weekend" in t.lower() else [0.0, 1.0] for t in texts]
+
+    assert book.relevant("weekend?", embed=other_model)[0]["text"].startswith("The warehouse closes")
+    assert calls[6:] == [1, 256, 256, 256, 232]

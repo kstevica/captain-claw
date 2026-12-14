@@ -273,9 +273,10 @@ def test_a_note_given_as_an_object_is_its_text():
     assert p["warnings"] == ["Only part of it was read.", "Plain."] and p["conflicts"] == ["14 days here, 30 there."]
 
 
-def test_normalise_caps_each_group():
+def test_normalise_caps_one_steps_answer_but_not_a_setup():
     p = ap.normalise({"rules": [{"text": f"Rule {n}"} for n in range(100)]})
-    assert len(p["rules"]) == ap.LIMITS["rules"]
+    assert len(p["rules"]) == ap.STEP_LIMITS["rules"]
+    assert len(ap.normalise({"rules": [{"text": f"Rule {n}"} for n in range(100)]}, ap.CEILINGS)["rules"]) == 100
 
 
 def test_parse_reads_a_fenced_reply():
@@ -1580,17 +1581,17 @@ def test_seed_keeps_what_a_long_read_kept(deck, tmp_path):
     assert ap.seed(agent_dir, agent_dir / "ws", BOB, again)["totals"]["rules"] == 101   # adding keeps the earlier
 
 
-def test_seed_keeps_a_long_reads_thousand_facts_and_adds_more_on_top(deck, tmp_path):
+def test_seed_keeps_every_fact_a_long_read_found_and_adds_more_on_top(deck, tmp_path):
     def facts(start: int, n: int) -> list[dict]:
         return [{"content": f"Parcel {k} to zone {k % 7} costs {k}.40 EUR before VAT.", "importance": 5,
                  "source": {"doc": "book.md", "section": f"Chapter {k // 50}"}} for k in range(start, start + n)]
 
     agent_dir = tmp_path / "agent"
     first = {**ap.normalise({"facts": facts(0, 1200)}, ap.CEILINGS), "id": ""}
-    assert len(first["facts"]) == ap.CEILINGS["facts"] == 1000
+    assert len(first["facts"]) == 1200
     done = ap.seed(agent_dir, agent_dir / "ws", BOB, first)
-    assert done["counts"]["facts"] == 1000 and done["totals"]["facts"] == 1000
-    # A second read of the book, overlapping the first by 100: the repeats are taught once.
+    assert done["counts"]["facts"] == 1200 and done["totals"]["facts"] == 1200
+    # A second read of the book, overlapping the first by 300: the repeats are taught once.
     second = {**ap.normalise({"facts": facts(900, 1000)}, ap.CEILINGS), "id": ""}
     done = ap.seed(agent_dir, agent_dir / "ws", BOB, second)
     got = [x for x in json.loads(agent_lessons.path(agent_dir).read_text())["lessons"] if x["kind"] == "fact"]
@@ -1598,6 +1599,22 @@ def test_seed_keeps_a_long_reads_thousand_facts_and_adds_more_on_top(deck, tmp_p
     assert {x["taught_by"] for x in got} == {"setup"} and got[-1]["source"] == {"doc": "book.md", "section": "Chapter 37"}
     assert "- Parcel 1899 to zone 2 costs 1899.40 EUR before VAT." in (
         agent_dir / "ws" / "knowledge" / "owner-rules.md").read_text()
+
+
+def test_setups_added_past_the_skills_an_agent_loads_say_so(deck, tmp_path):
+    def skills(start: int, n: int) -> dict:
+        return {**ap.normalise({"intents": [{"name": f"Case {k}", "when": f"Case {k} comes up.", "steps": ["Handle it."]}
+                                            for k in range(start, start + n)]}, ap.CEILINGS), "id": ""}
+
+    agent_dir = tmp_path / "agent"
+    done = ap.seed(agent_dir, agent_dir / "ws", BOB, skills(0, 200))
+    assert done["counts"]["intents"] == 200 and not any("skills" in w for w in done["warnings"])
+    done = ap.seed(agent_dir, agent_dir / "ws", BOB, skills(200, 100))
+    assert [w for w in done["warnings"] if "loads at most" in w] == [
+        f"The agent now has 300 skills from its setups, and an agent loads at most {ap.SKILLS_MAX} from its skills "
+        "folder (the first by name). Set it up again with Replace, rather than Add, to keep only this setup's."]
+    done = ap.seed(agent_dir, agent_dir / "ws", BOB, skills(200, 100), mode="replace")
+    assert not any("loads at most" in w for w in done["warnings"])
 
 
 def test_an_admins_facts_are_taught_as_the_base_in_one_pass():

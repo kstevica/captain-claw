@@ -97,3 +97,23 @@ def test_the_sync_keeps_unchanged_files_and_picks_up_changes(tmp_path):
         assert refs() == {"knowledge/a.md"}
     finally:
         index.close()
+
+
+def test_a_big_knowledge_file_is_indexed_where_another_that_big_is_not(tmp_path):
+    # owner-rules.md and glossary.md hold all a setup found — far over the cap other files have.
+    index = _index(tmp_path, max_file_bytes=1000, max_knowledge_file_bytes=50_000)
+    try:
+        ws = index.workspace_path
+        big = "- Parcel to zone 3 costs 11.40 EUR.\n" * 200                    # ~7 KB
+        _write(ws, "knowledge/owner-rules.md", big)
+        _write(ws, "notes/big.md", big)
+        _write(ws, "knowledge/too-big.md", big * 10)                          # ~70 KB: over even the knowledge cap
+        refs = {d.reference for d in index._collect_workspace_documents()}
+        assert refs == {"knowledge/owner-rules.md"}
+    finally:
+        index.close()
+    small = _index(tmp_path / "x", max_file_bytes=4000, max_knowledge_file_bytes=10)
+    try:
+        assert small.max_knowledge_file_bytes == small.max_file_bytes == 4000      # never below the general cap
+    finally:
+        small.close()

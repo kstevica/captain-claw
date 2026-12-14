@@ -20,7 +20,6 @@ template's versions. A lesson in both counts once.
 from __future__ import annotations
 
 import json
-import math
 import sqlite3
 import threading
 from collections.abc import Callable, Sequence
@@ -41,6 +40,7 @@ MAX_CHARS = 1800                  # … and their characters
 _CANDIDATES = 30                  # per ranking leg, before fusion
 _COSINE_FLOOR = 0.35              # a meaning match counts only above this cosine …
 _COSINE_REACH = 0.8               # … and within this share of the best one
+_EMBED_BATCH = 256                # lessons embedded in one call, the first time they are needed
 _LABELS = {"rule": "rule", "ask_first": "ask your owner first", "fact": "fact"}
 
 Embed = Callable[[list[str]], Sequence[Sequence[float]]]
@@ -48,13 +48,6 @@ Embed = Callable[[list[str]], Sequence[Sequence[float]]]
 
 def _flat(text: str) -> str:
     return " ".join(str(text or "").split()).casefold()
-
-
-def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
-    dot = sum(x * y for x, y in zip(a, b, strict=False))
-    na = math.sqrt(sum(x * x for x in a))
-    nb = math.sqrt(sum(y * y for y in b))
-    return dot / (na * nb) if na and nb else 0.0
 
 
 def _default_paths() -> list[Path]:
@@ -79,7 +72,9 @@ def _read(path: Path) -> list[dict[str, Any]] | None:
 
 class LessonBook:
     """The lessons files, read when one changes, with a word index and the
-    lessons' vectors (made on first need, kept by lesson)."""
+    lessons' vectors (made on first need, kept by lesson) — scored together,
+    as one matrix, since a setup keeps every fact it found (tens of
+    thousands, scored with every message)."""
 
     def __init__(self, path: Path | None = None, *, paths: Sequence[Path] | None = None) -> None:
         chosen = list(paths) if paths is not None else ([path] if path is not None else _default_paths())
@@ -89,6 +84,9 @@ class LessonBook:
         self._sig: tuple[tuple[int, int] | None, ...] | None = None
         self._db: sqlite3.Connection | None = None
         self._vectors: dict[str, Sequence[float]] = {}
+        self._matrix: Any = None                         # the lessons' vectors, unit length, in their order
+        self._folded: list[str] = []                     # each lesson's text, folded (retrieval.fold)
+        self._word_rows: dict[str, int] = {}             # how many lessons hold a word
         self._lock = threading.Lock()
 
     def _load(self) -> None:
@@ -121,6 +119,9 @@ class LessonBook:
                         for n, x in enumerate(self.lessons)])
         self._db = db
         self._vectors = {k: v for k, v in self._vectors.items() if k in {x["id"] for x in self.lessons}}
+        self._matrix = None
+        self._folded = [retrieval.fold(x["text"]) for x in self.lessons]
+        self._word_rows = {}
         self._sig = sig
         log.info("Lessons loaded", lessons=len(self.lessons))
 
@@ -146,24 +147,49 @@ class LessonBook:
 
     def _rows_with(self, term: str) -> int:
         word = retrieval.fold(term)
-        return sum(1 for x in self.lessons if word in retrieval.fold(x["text"]))
+        if word not in self._word_rows:
+            self._word_rows[word] = sum(1 for text in self._folded if word in text)
+        return self._word_rows[word]
+
+    def _lesson_matrix(self, embed: Embed, dims: int) -> Any:
+        """The lessons' vectors as rows of unit length (a zero vector stays
+        zero), embedding those without one first, a batch at a time. Vectors
+        of another size than the query's — the embedding model changed — are
+        made again."""
+        import numpy as np
+
+        if any(len(v) != dims for v in self._vectors.values()):
+            self._vectors, self._matrix = {}, None
+        todo = [x for x in self.lessons if x["id"] not in self._vectors]
+        for at in range(0, len(todo), _EMBED_BATCH):
+            batch = todo[at:at + _EMBED_BATCH]
+            for x, vec in zip(batch, embed([x["text"] for x in batch]), strict=True):
+                self._vectors[x["id"]] = vec
+        if self._matrix is None or todo:
+            rows = np.asarray([self._vectors[x["id"]] for x in self.lessons], dtype=np.float32)
+            norms = np.linalg.norm(rows, axis=1, keepdims=True)
+            self._matrix = rows / np.where(norms == 0, 1.0, norms)
+        return self._matrix
 
     def _by_meaning(self, query: str, embed: Embed | None) -> list[int]:
         if embed is None or not self.lessons:
             return []
         try:
-            todo = [x for x in self.lessons if x["id"] not in self._vectors]
-            if todo:
-                for x, vec in zip(todo, embed([x["text"] for x in todo]), strict=True):
-                    self._vectors[x["id"]] = vec
+            import numpy as np
+
             (qv,) = embed([query])
+            q = np.asarray(qv, dtype=np.float32)
+            matrix = self._lesson_matrix(embed, len(q))
         except Exception as exc:
             log.debug("Lessons meaning search unavailable", error=str(exc))
             return []
-        scored = sorted(((_cosine(qv, self._vectors[x["id"]]), n) for n, x in enumerate(self.lessons)),
-                        reverse=True)[:_CANDIDATES]
-        best = scored[0][0] if scored else 0.0
-        return [n for score, n in scored if score >= _COSINE_FLOOR and score >= best * _COSINE_REACH]
+        norm = float(np.linalg.norm(q))
+        if not norm:
+            return []
+        scores = matrix @ (q / norm)
+        top = np.argsort(-scores, kind="stable")[:_CANDIDATES]
+        best = float(scores[top[0]]) if len(top) else 0.0
+        return [int(n) for n in top if scores[n] >= _COSINE_FLOOR and scores[n] >= best * _COSINE_REACH]
 
     def relevant(self, query: str, *, instructions: str = "", embed: Embed | None = None,
                  limit: int = MAX_ITEMS, budget: int = MAX_CHARS) -> list[dict[str, Any]]:

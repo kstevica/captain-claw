@@ -13,7 +13,8 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass
 
 RRF_K = 60
 
@@ -99,19 +100,28 @@ def matched_terms(terms: Iterable[str], *texts: str) -> list[str]:
     """The *terms* that occur in *texts* the way FTS matches them: a 3-letter
     word as a whole word, a longer one by its stem as a word prefix."""
     tokens = set(re.findall(r"\w+", fold(" ".join(str(t or "") for t in texts))))
-    hits = []
+    terms = list(terms)
+    return [term for term, how in zip(terms, _term_keys(terms), strict=True) if _term_in(how, tokens)]
+
+
+def _term_keys(terms: Iterable[str]) -> list[tuple[str, bool]]:
+    """How each term matches (``_term_in``): what it is looked for as, and
+    whether as a word prefix."""
+    out = []
     for term in terms:
         folded = fold(term)
         if any(ch.isdigit() for ch in term):
-            if folded in tokens:
-                hits.append(term)
+            out.append((folded, False))
         elif len(term) >= 4:
-            prefix = stem(folded)
-            if any(tok.startswith(prefix) for tok in tokens):
-                hits.append(term)
-        elif folded in tokens:
-            hits.append(term)
-    return hits
+            out.append((stem(folded), True))
+        else:
+            out.append((folded, False))
+    return out
+
+
+def _term_in(how: tuple[str, bool], tokens: Collection[str]) -> bool:
+    key, prefix = how
+    return any(tok.startswith(key) for tok in tokens) if prefix else key in tokens
 
 
 # Words that flip a statement and that search terms drop as stopwords (EN + HR).
@@ -133,15 +143,37 @@ def fact_marks(text: str) -> tuple[tuple[str, ...], frozenset[str]]:
     return tuple(re.findall(r"\d+", folded)), frozenset(re.findall(r"\w+", folded)) & NEGATIONS
 
 
+@dataclass(frozen=True)
+class FactProfile:
+    """What ``same_fact`` compares of a text, worked out once — a store
+    comparing one text with thousands needn't read each again: its numbers
+    and negations (``marks``), its search words, how each matches, and the
+    words in it."""
+    marks: tuple[tuple[str, ...], frozenset[str]]
+    terms: tuple[str, ...]
+    keys: tuple[tuple[str, bool], ...]
+    tokens: frozenset[str]
+
+
+def fact_profile(text: str) -> FactProfile:
+    plain = uncontract(text)
+    terms = tuple(query_terms(plain, max_terms=32))
+    return FactProfile(fact_marks(plain), terms, tuple(_term_keys(terms)),
+                       frozenset(re.findall(r"\w+", fold(plain))))
+
+
+def same_profile(a: FactProfile, b: FactProfile, overlap: float = SAME_FACT_OVERLAP) -> bool:
+    """``same_fact`` of the two texts *a* and *b* are profiles of."""
+    return bool(a.terms and b.terms and a.marks == b.marks
+                and sum(_term_in(k, b.tokens) for k in a.keys) >= overlap * len(a.terms)
+                and sum(_term_in(k, a.tokens) for k in b.keys) >= overlap * len(b.terms))
+
+
 def same_fact(text: str, other: str, overlap: float = SAME_FACT_OVERLAP) -> bool:
     """Whether *text* and *other* state one fact (a store's dedup): each holds
     *overlap* of the other's search words (by stem), and their numbers and
     negations are equal — a bm25 cutoff would depend on how big the store is."""
-    text, other = uncontract(text), uncontract(other)
-    mine, theirs = query_terms(text, max_terms=32), query_terms(other, max_terms=32)
-    return bool(mine and theirs and fact_marks(text) == fact_marks(other)
-                and len(matched_terms(mine, other)) >= overlap * len(mine)
-                and len(matched_terms(theirs, text)) >= overlap * len(theirs))
+    return same_profile(fact_profile(text), fact_profile(other), overlap)
 
 
 def bm25_relevance(rank: float, scale: float = 4.0) -> float:

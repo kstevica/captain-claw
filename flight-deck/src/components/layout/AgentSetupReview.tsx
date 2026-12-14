@@ -15,7 +15,7 @@ const fieldCls = 'w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py
 
 type View = Group | 'notices'
 
-const PAGE = 200   // a long group's items shown at first, and added by Show more (a long read keeps 1,000 facts)
+const PAGE = 200   // a long group's items shown at first, and added by Show more (a long read keeps thousands of facts)
 
 export function PresetReview({ review, disabled, onChange }: {
   review: Review

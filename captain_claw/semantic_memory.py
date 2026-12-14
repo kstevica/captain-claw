@@ -366,6 +366,7 @@ class SemanticMemoryIndex:
         max_workspace_files: int = 400,
         max_knowledge_files: int = 3000,
         max_file_bytes: int = 262_144,
+        max_knowledge_file_bytes: int = 10_000_000,
         include_extensions: list[str] | None = None,
         exclude_dirs: list[str] | None = None,
         chunk_chars: int = 1_400,
@@ -396,6 +397,9 @@ class SemanticMemoryIndex:
         self.max_workspace_files = max(1, int(max_workspace_files))
         self.max_knowledge_files = max(0, int(max_knowledge_files))
         self.max_file_bytes = max(1024, int(max_file_bytes))
+        # knowledge/ holds what an owner's setup wrote: its rules and facts file and glossary grow with
+        # everything it learnt (thousands of facts pass 256 KB), so they are indexed whole.
+        self.max_knowledge_file_bytes = max(self.max_file_bytes, int(max_knowledge_file_bytes))
         self.include_extensions = {
             ext.lower() if ext.startswith(".") else f".{ext.lower()}"
             for ext in (include_extensions or sorted(_DEFAULT_TEXT_EXTENSIONS))
@@ -1576,13 +1580,15 @@ class SemanticMemoryIndex:
         knowledge = self.workspace_path / "knowledge"
         documents: list[_Document] = []
         if knowledge.is_dir() and self.max_knowledge_files:
-            self._walk_documents(knowledge, self.max_knowledge_files, known, documents)
+            self._walk_documents(knowledge, self.max_knowledge_files, known, documents,
+                                 max_bytes=self.max_knowledge_file_bytes)
         rest: list[_Document] = []
         self._walk_documents(self.workspace_path, self.max_workspace_files, known, rest, skip=knowledge)
         return documents + rest
 
     def _walk_documents(self, root: Path, cap: int, known: dict[str, str], documents: list[_Document],
-                        skip: Path | None = None) -> None:
+                        skip: Path | None = None, max_bytes: int | None = None) -> None:
+        max_bytes = max_bytes or self.max_file_bytes
         for walk_root, dirs, files in os.walk(root):
             dirs[:] = sorted(d for d in dirs if d.strip().lower() not in self.exclude_dirs
                              and (skip is None or Path(walk_root) / d != skip))
@@ -1596,7 +1602,7 @@ class SemanticMemoryIndex:
                     continue
                 if not file_path.is_file():
                     continue
-                if stat.st_size <= 0 or stat.st_size > self.max_file_bytes:
+                if stat.st_size <= 0 or stat.st_size > max_bytes:
                     continue
                 suffix = file_path.suffix.lower()
                 if self.include_extensions and suffix not in self.include_extensions:
@@ -2594,6 +2600,7 @@ def create_semantic_memory_index(
         max_workspace_files=int(getattr(memory_cfg, "max_workspace_files", 400)),
         max_knowledge_files=int(getattr(memory_cfg, "max_knowledge_files", 3000)),
         max_file_bytes=int(getattr(memory_cfg, "max_file_bytes", 262_144)),
+        max_knowledge_file_bytes=int(getattr(memory_cfg, "max_knowledge_file_bytes", 10_000_000)),
         include_extensions=include_extensions,
         exclude_dirs=exclude_dirs,
         chunk_chars=int(getattr(memory_cfg, "chunk_chars", 1_400)),
