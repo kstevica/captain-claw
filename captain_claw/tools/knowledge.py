@@ -162,9 +162,11 @@ def pointer_note(pointers: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def bases_note(bases: list[dict]) -> str:
+def bases_note(bases: list[dict], left_out: list[str] | tuple = ()) -> str:
     """The turn's line naming the knowledge bases attached to the agent
-    (flight_deck/knowledge_bases): shared documents it searches with its own."""
+    (flight_deck/knowledge_bases): shared documents it searches with its own
+    — and, *left_out*, those it reaches but doesn't search, past the most an
+    agent searches (a group shared with its owner grew)."""
     if not bases:
         return ""
     named, any_tables = [], False
@@ -201,6 +203,11 @@ def bases_note(bases: list[dict]) -> str:
               else "."))
     tables = (" Their spreadsheets' tables are read with the datastore tool as table='kb:<table>' "
               "(read-only) — for exact values, query them." if any_tables else "")
+    left = [str(n) for n in left_out if n]
+    if left:
+        tables += (f" Not searched: {_names(left[:6])}{' and more' if len(left) > 6 else ''} — you reach "
+                   f"{len(bases) + len(left)} knowledge bases and search at most {len(bases)}; if one of those is "
+                   "needed, tell the user to detach some from you.")
     tokens = (f" {_names(rooms)} {'is a data room' if len(rooms) == 1 else 'are data rooms'} anonymized: every name, "
               "company, address and number in it is a token such as ⟦ORG_7⟧ (⟦ORG_7:2⟧ is another spelling of the "
               "same one). Keep tokens exactly as written in your answers and files, match parties by the number, "
@@ -227,9 +234,9 @@ def _names(names: list[str]) -> str:
     return quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " and " + quoted[-1]
 
 
-def knowledge_note(pointers: list[dict], bases: list[dict]) -> str:
+def knowledge_note(pointers: list[dict], bases: list[dict], left_out: list[str] | tuple = ()) -> str:
     """The turn's knowledge note: the attached knowledge bases, then the sections the message bears on."""
-    return "\n\n".join(x for x in (bases_note(bases), pointer_note(pointers)) if x)
+    return "\n\n".join(x for x in (bases_note(bases, left_out), pointer_note(pointers)) if x)
 
 
 def _marks(query: str) -> list[str]:
@@ -313,6 +320,7 @@ class KnowledgeTool(Tool):
         self._docs: dict[str, tuple[tuple, _Doc]] = {}   # file → (its files' signature, the document)
         self._loading = threading.Lock()                 # one document's text read at a time (``_load``)
         self._bases: tuple[float, list[dict]] = (0.0, [])  # (when asked, the knowledge bases attached)
+        self.left_out: list[str] = []                    # … and those it reaches but doesn't search (their names)
 
     # ── Where the knowledge is ────────────────────────────────────────
 
@@ -370,6 +378,7 @@ class KnowledgeTool(Tool):
             status, body = await self._deck("GET", "/fd/kb/agent/attached", timeout=_TURN_TIMEOUT)
             got = [b for b in body.get("bases") or [] if isinstance(b, dict) and b.get("name")] if status == 200 else []
             self._bases = (time.monotonic(), got)
+            self.left_out = [str(n) for n in body.get("left_out") or [] if n][:50] if status == 200 else []
         return got
 
     async def base_facts(self) -> list[Path] | None:

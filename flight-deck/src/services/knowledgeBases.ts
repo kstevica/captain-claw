@@ -80,7 +80,23 @@ export interface KnowledgeBase {
   room?: KbRoom
   /** Its own page: the caller's groups holding it, and their agents that search it through one of them. */
   groups?: { id: string; name: string }[]
+  /** It reaches the caller only through a group shared with them: it goes with that group, never attached on its own. */
+  via_group?: { id: string; name: string }
   through_groups?: { slug: string; name: string; groups: { id: string; name: string }[] }[]
+}
+
+/** A base in a group, as the caller sees it. */
+export interface KbGroupBase {
+  id: string
+  name: string
+  docs?: number
+  bytes?: number
+  access?: KbAccess
+  owner_name?: string
+  /** Its owner's view: false for a base shared with them — not passed on to people the group is shared with. */
+  passed_on?: boolean
+  /** Shared with the caller: false for a base someone else owns that isn't shared with them — not searched for them. */
+  shared?: boolean
 }
 
 /** A group of knowledge bases: attached to an agent, it searches every base in it, as it is at the time. */
@@ -89,21 +105,32 @@ export interface KbGroup {
   name: string
   created: number
   updated: number
-  bases: { id: string; name: string; docs: number; bytes?: number; access?: KbAccess; owner_name?: string }[]
-  /** Documents in all its bases. */
+  bases: KbGroupBase[]
+  /** Documents in all its bases the caller reaches. */
   docs: number
   /** Agents it is attached to. */
   users: number
-  /** Its own page: which of the caller's agents. */
+  /** The caller's own, or shared with them to view: they attach it to their agents, nothing more. */
+  access?: 'owner' | 'view'
+  /** Shared with the caller: whose it is. */
+  owner_id?: string
+  owner_name?: string
+  /** Its own page: which of the caller's agents, and how many of other people's. */
   agents?: KbAgent[]
+  others?: number
 }
 
-/** The agent's: bases attached to it, groups attached to it, and how many it searches in all (at most ``max_bases``). */
+/** The bases in a group the caller reaches (a shared group's others aren't searched for them). */
+export const groupReached = (g: KbGroup) => g.bases.filter((b) => b.shared !== false)
+
+/** The agent's: bases attached to it, groups attached to it, and how many it searches in all (at most
+ *  ``max_bases``) — and, past that, the ones it doesn't (a group shared with its owner grew). */
 export interface KbForAgent {
   bases: KnowledgeBase[]
   groups: KbGroup[]
   searched: number
   max_bases: number
+  left_out?: string[]
 }
 
 export interface KbRoom {
@@ -208,7 +235,7 @@ export const kbApi = {
 
 const group = (id: string) => `/fd/kb-groups/${encodeURIComponent(id)}`
 
-/** Groups of knowledge bases (/fd/kb-groups): the person's own. */
+/** Groups of knowledge bases (/fd/kb-groups): the person's own, and those shared with them. */
 export const kbGroupsApi = {
   list: () => call<{ groups: KbGroup[]; max_bases: number }>('/fd/kb-groups'),
   create: (name: string, bases: string[] = []) => call<KbGroup>('/fd/kb-groups', json('POST', { name, bases })),

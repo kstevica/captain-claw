@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
 import {
-  AlertTriangle, ArrowLeft, BookMarked, Bot, Layers, Link2, ListChecks, Loader2, Minus, Pencil, Plus, Sparkles, Trash2,
-  Unlink, X,
+  AlertTriangle, ArrowLeft, BookMarked, Bot, Layers, Link2, ListChecks, Loader2, Lock, LogOut, Minus, Pencil, Plus,
+  Sparkles, Trash2, Unlink, Users, X,
 } from 'lucide-react'
-import { kbGroupsApi, type KbGroup, type KnowledgeBase } from '../../services/knowledgeBases'
+import { groupReached, kbGroupsApi, type KbGroup, type KbGroupBase, type KnowledgeBase } from '../../services/knowledgeBases'
+import { leaveShare } from '../../services/shares'
 import { useProcessStore } from '../../stores/processStore'
+import { ShareModal } from '../common/ShareModal'
 import { fmtBytes } from '../layout/agentSetup'
 import { KbSuggestionsDialog } from './KbSuggestions'
 import { libraryIconBtn as iconBtn } from './libraryParts'
@@ -19,6 +21,15 @@ import { ago, message, plural, quietBtn } from './kbText'
 // room's copy is never in a group; a base shared with the person counts while
 // the share holds. An agent searches at most ``max_bases`` bases, attached
 // and through groups together.
+//
+// Shared with people (to view only): they attach it to their own agents, and
+// reach the owner's own bases in it — never one shared with the owner, which
+// the owner's page marks "not passed on" and theirs "not shared with you".
+// Only the owner changes it; they can leave it.
+
+const SHARE_NOTE = 'They attach it to their own agents, which search your own knowledge bases in it as the group is at '
+  + 'the time. A knowledge base shared with you stays its owner’s to share: it isn’t passed on. Only you change '
+  + 'the group — and stopping a share detaches their agents.'
 
 /** The groups row on the list: each group, and New group. */
 export function GroupsRow({ groups, phone, onOpen, onNew }: {
@@ -39,7 +50,7 @@ export function GroupsRow({ groups, phone, onOpen, onNew }: {
         {groups.map((g) => (
           <li key={g.id}>
             <button onClick={() => onOpen(g.id)}
-              title={g.bases.map((b) => b.name).join(', ') || 'No knowledge bases in it yet'}
+              title={groupReached(g).map((b) => b.name).join(', ') || 'No knowledge bases in it yet'}
               className="group flex max-w-[20rem] items-center gap-2.5 rounded-2xl border border-zinc-800 bg-zinc-900/40 py-2 pl-2 pr-3.5 text-left transition-all hover:-translate-y-0.5 hover:border-violet-500/40 hover:shadow-md">
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 text-violet-600 transition-colors group-hover:bg-violet-600 group-hover:text-white dark:text-violet-400">
                 <Layers className="h-4 w-4" />
@@ -47,7 +58,8 @@ export function GroupsRow({ groups, phone, onOpen, onNew }: {
               <span className="min-w-0">
                 <span className="block truncate text-sm font-semibold text-zinc-100">{g.name}</span>
                 <span className="block truncate text-[11px] text-zinc-500">
-                  {[plural(g.bases.length, 'knowledge base'), g.users ? `used by ${plural(g.users, 'agent')}` : ''].filter(Boolean).join(' · ')}
+                  {[g.access === 'view' ? `${g.owner_name || 'Shared'}'s` : '', plural(groupReached(g).length, 'knowledge base'),
+                    g.users ? `used by ${plural(g.users, 'agent')}` : ''].filter(Boolean).join(' · ')}
                 </span>
               </span>
             </button>
@@ -64,7 +76,8 @@ export function GroupsRow({ groups, phone, onOpen, onNew }: {
   )
 }
 
-/** One group's page: its knowledge bases (add, take out) and the agents it is attached to. */
+/** One group's page: its knowledge bases (add, take out) and the agents it is attached to — its owner
+ *  shares it; someone it is shared with attaches it to their own agents, or leaves it. */
 export function GroupPage({ id, bases, maxBases, phone, onBack, onClose, onChanged, onDeleted, onOpenBase, onRename }: {
   id: string
   /** The person's knowledge bases, to add from. */
@@ -75,7 +88,7 @@ export function GroupPage({ id, bases, maxBases, phone, onBack, onClose, onChang
   onClose: () => void
   onChanged: (group: KbGroup) => void
   onDeleted: () => void
-  onOpenBase: (id: string) => void
+  onOpenBase: (base: KbGroupBase) => void
   onRename: () => void
 }) {
   const processes = useProcessStore((s) => s.processes)
@@ -85,6 +98,7 @@ export function GroupPage({ id, bases, maxBases, phone, onBack, onClose, onChang
   // Just attached: which of its bases suggest how to work, offered together. ``review``: one of them, open.
   const [offer, setOffer] = useState<{ slug: string; name: string; bases: { id: string; name: string; count: number }[] } | null>(null)
   const [review, setReview] = useState<{ kb: { id: string; name: string }; agent: { slug: string; name: string } } | null>(null)
+  const [sharing, setSharing] = useState(false)
 
   useEffect(() => {
     let live = true
@@ -115,9 +129,19 @@ export function GroupPage({ id, bases, maxBases, phone, onBack, onClose, onChang
     await run('delete', async () => { await kbGroupsApi.remove(id); onDeleted() })
   }
 
+  // Shared with them: they leave it; their agents stop searching it.
+  const leave = async () => {
+    if (!group) return
+    const mine = group.agents?.length ?? 0
+    if (!confirm(`Leave “${group.name}”? It goes from your groups${mine ? `, and your ${plural(mine, 'agent')} stop searching it` : ''}. `
+      + `${group.owner_name || 'Its owner'} can share it with you again.`)) return
+    await run('leave', async () => { await leaveShare('kb_group', id, group.owner_id ?? ''); onDeleted() })
+  }
+
+  const owner = (group?.access ?? 'owner') === 'owner'
   const inIt = new Set((group?.bases ?? []).map((b) => b.id))
   // Its owner's bases and those shared with them; a data room's copy is never in a group.
-  const addable = bases.filter((b) => !inIt.has(b.id) && !b.room)
+  const addable = owner ? bases.filter((b) => !inIt.has(b.id) && !b.room) : []
   const attached = group?.agents ?? []
   const on = new Set(attached.map((a) => a.slug))
   const others = processes.filter((p) => !on.has(p.slug) && p.role !== 'worker').sort((a, b) => a.name.localeCompare(b.name))
@@ -132,14 +156,24 @@ export function GroupPage({ id, bases, maxBases, phone, onBack, onClose, onChang
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-base font-semibold text-zinc-100">{group?.name ?? '…'}</h2>
           <p className="truncate text-xs text-zinc-500">
-            {group ? ['Group', plural(group.bases.length, 'knowledge base'), plural(group.docs, 'document'),
+            {group ? [owner ? 'Group' : `${group.owner_name || 'Someone'}'s group, shared with you`,
+              plural(groupReached(group).length, 'knowledge base'), plural(group.docs, 'document'),
               group.users ? `used by ${plural(group.users, 'agent')}` : 'not attached yet'].join(' · ') : 'Group of knowledge bases'}
           </p>
         </div>
-        <button onClick={onRename} disabled={!group} className={iconBtn} aria-label="Rename" title="Rename"><Pencil className="h-4 w-4" /></button>
-        <button onClick={() => void remove()} disabled={!group || !!busy} className={`${iconBtn} hover:text-red-500`} aria-label="Delete group" title="Delete the group — its knowledge bases stay">
-          {busy === 'delete' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
-        </button>
+        {owner ? (
+          <>
+            <button onClick={() => setSharing(true)} disabled={!group} className={iconBtn} aria-label="Share" title="Share with people on this deck"><Users className="h-4 w-4" /></button>
+            <button onClick={onRename} disabled={!group} className={iconBtn} aria-label="Rename" title="Rename"><Pencil className="h-4 w-4" /></button>
+            <button onClick={() => void remove()} disabled={!group || !!busy} className={`${iconBtn} hover:text-red-500`} aria-label="Delete group" title="Delete the group — its knowledge bases stay">
+              {busy === 'delete' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+            </button>
+          </>
+        ) : (
+          <button onClick={() => void leave()} disabled={!group || !!busy} className={quietBtn} aria-label="Leave" title="Take it off your groups">
+            {busy === 'leave' ? <Loader2 className="h-4 w-4 animate-spin" /> : <LogOut className="h-4 w-4" />}{!phone && ' Leave'}
+          </button>
+        )}
         <button onClick={onClose} className={iconBtn} aria-label="Close" title="Close (Esc)"><X className="h-4 w-4" /></button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -165,25 +199,38 @@ export function GroupPage({ id, bases, maxBases, phone, onBack, onClose, onChang
                   <p className="fd-section-label mb-2">Knowledge bases in it</p>
                   {group.bases.length === 0 ? (
                     <p className="rounded-2xl border border-dashed border-zinc-800 px-4 py-5 text-center text-sm text-zinc-500">
-                      Nothing in it yet. Add knowledge bases below.
+                      {owner ? 'Nothing in it yet. Add knowledge bases below.' : 'Nothing in it yet.'}
                     </p>
                   ) : (
                     <ul className="divide-y divide-zinc-800 rounded-2xl border border-zinc-800 bg-zinc-900/40">
-                      {group.bases.map((b) => (
+                      {group.bases.map((b) => b.shared === false ? (
+                        // Someone else's, not shared with the caller: named, never opened or searched for them.
+                        <li key={b.id} className="flex items-center gap-3 px-4 py-2.5 opacity-70">
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-zinc-800 text-zinc-500"><Lock className="h-4 w-4" /></span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm text-zinc-400">{b.name}</span>
+                            <span className="block truncate text-[11px] text-zinc-500">Not shared with you — your agents don’t search it</span>
+                          </span>
+                        </li>
+                      ) : (
                         <li key={b.id} className="flex items-center gap-3 px-4 py-2.5">
                           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 text-violet-600 dark:text-violet-400"><BookMarked className="h-4 w-4" /></span>
-                          <button onClick={() => onOpenBase(b.id)} className="min-w-0 flex-1 text-left">
+                          <button onClick={() => onOpenBase(b)} className="min-w-0 flex-1 text-left"
+                            title={b.passed_on === false ? 'People you share this group with don’t reach it through the group: it is its owner’s to share.' : undefined}>
                             <span className="block truncate text-sm font-medium text-zinc-100 hover:underline">{b.name}</span>
                             <span className="block truncate text-[11px] text-zinc-500">
-                              {[b.access && b.access !== 'owner' ? `${b.owner_name || 'Someone'}'s, shared with you` : '',
-                                plural(b.docs, 'document'), b.bytes ? fmtBytes(b.bytes) : ''].filter(Boolean).join(' · ')}
+                              {[owner && b.passed_on === false ? `${b.owner_name || 'Someone'}'s — not passed on when you share the group`
+                                : owner && b.access && b.access !== 'owner' ? `${b.owner_name || 'Someone'}'s, shared with you` : '',
+                                plural(b.docs ?? 0, 'document'), b.bytes ? fmtBytes(b.bytes) : ''].filter(Boolean).join(' · ')}
                             </span>
                           </button>
-                          <button onClick={() => void run(b.id, async () => changed((await kbGroupsApi.removeBase(id, b.id)).group))}
-                            disabled={!!busy} className={quietBtn} title={`Take ${b.name} out — agents searching the group stop searching it from their next reply`}>
-                            {busy === b.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Minus className="h-3.5 w-3.5" />}
-                            <span className="hidden sm:inline">Take out</span>
-                          </button>
+                          {owner && (
+                            <button onClick={() => void run(b.id, async () => changed((await kbGroupsApi.removeBase(id, b.id)).group))}
+                              disabled={!!busy} className={quietBtn} title={`Take ${b.name} out — agents searching the group stop searching it from their next reply`}>
+                              {busy === b.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Minus className="h-3.5 w-3.5" />}
+                              <span className="hidden sm:inline">Take out</span>
+                            </button>
+                          )}
                         </li>
                       ))}
                     </ul>
@@ -258,10 +305,18 @@ export function GroupPage({ id, bases, maxBases, phone, onBack, onClose, onChang
                     </ul>
                   )}
                 </section>
+                {(group.others ?? 0) > 0 && (
+                  <p className="flex items-center gap-1.5 text-xs text-zinc-500 lg:col-span-2">
+                    <Users className="h-3.5 w-3.5 shrink-0" />
+                    {owner ? `${plural(group.others ?? 0, 'agent')} of people you shared it with search it too.`
+                      : `${plural(group.others ?? 0, 'other agent')} search it too: its owner’s, and others it is shared with.`}
+                  </p>
+                )}
                 <p className="text-[11px] leading-relaxed text-zinc-500 lg:col-span-2">
                   An agent searches the group as it is at the time: a knowledge base added to it reaches the agent from its
                   next reply, one taken out leaves it. An agent searches at most {maxBases} knowledge bases, attached and
-                  through groups together. {phone ? '' : 'Deleting the group leaves its knowledge bases as they are.'}
+                  through groups together. {phone ? '' : owner ? 'Deleting the group leaves its knowledge bases as they are.'
+                    : `Only ${group.owner_name || 'its owner'} changes what is in it.`}
                 </p>
               </>
             )}
@@ -269,6 +324,10 @@ export function GroupPage({ id, bases, maxBases, phone, onBack, onClose, onChang
         )}
       </div>
       {review && <KbSuggestionsDialog kb={review.kb} agent={review.agent} onClose={() => setReview(null)} />}
+      {sharing && group && (
+        <ShareModal resourceType="kb_group" resourceId={group.id} resourceName={group.name} allowEdit={false} note={SHARE_NOTE}
+          onClose={() => setSharing(false)} />
+      )}
     </>
   )
 }

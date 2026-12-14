@@ -6,7 +6,9 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import { folderDocs, type FolderPick } from '../../services/agentPreset'
 import { fileLibraryApi, type LibraryItem } from '../../services/fileLibraryApi'
-import { kbApi, kbGroupsApi, suggestedTotal, type KbGroup, type KbSuggestions, type KnowledgeBase } from '../../services/knowledgeBases'
+import {
+  groupReached, kbApi, kbGroupsApi, suggestedTotal, type KbGroup, type KbSuggestions, type KnowledgeBase,
+} from '../../services/knowledgeBases'
 import { GroupSuggestOffer } from '../library/KbGroups'
 import { KbSuggestionsDialog, SuggestOffer } from '../library/KbSuggestions'
 import { vfsApi, type FolderRef } from '../../services/vfsApi'
@@ -568,6 +570,8 @@ export function KbPicker({ agent, onBack, onChanged }: {
   const [onGroups, setOnGroups] = useState<Set<string>>(new Set())
   const [searched, setSearched] = useState(0)
   const [most, setMost] = useState(12)
+  // Past ``most`` (a group shared with the person grew): the ones it doesn't search.
+  const [leftOut, setLeftOut] = useState<string[]>([])
   const [busy, setBusy] = useState('')
   const [err, setErr] = useState('')
   const [q, setQ] = useState('')
@@ -581,6 +585,7 @@ export function KbPicker({ agent, onBack, onChanged }: {
     setOnGroups(new Set((r.groups ?? []).map((g) => g.id)))
     setSearched(r.searched ?? r.bases.length)
     setMost(r.max_bases ?? 12)
+    setLeftOut(r.left_out ?? [])
   })
   useEffect(() => {
     let live = true
@@ -653,7 +658,7 @@ export function KbPicker({ agent, onBack, onChanged }: {
     const out = new Map<string, string[]>()
     for (const g of groups) {
       if (!onGroups.has(g.id)) continue
-      for (const b of g.bases) out.set(b.id, [...(out.get(b.id) ?? []), g.name])
+      for (const b of groupReached(g)) out.set(b.id, [...(out.get(b.id) ?? []), g.name])
     }
     return out
   }, [groups, onGroups])
@@ -671,6 +676,7 @@ export function KbPicker({ agent, onBack, onChanged }: {
         <div className="flex flex-col-reverse gap-2 wide:flex-row wide:items-center">
           <span className="text-xs text-zinc-500 wide:mr-auto">
             {searched ? `${agent.name} searches ${plural(searched, 'knowledge base')} — at most ${most}` : 'Make one in Library → Knowledge bases'}
+            {leftOut.length > 0 && ` · not searched: ${leftOut.join(', ')}`}
           </span>
           <button onClick={onBack} className={PRIMARY}><Check className="h-4 w-4" /> Done</button>
         </div>
@@ -707,10 +713,11 @@ export function KbPicker({ agent, onBack, onChanged }: {
                     <span className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate text-sm font-medium text-zinc-100">{g.name}</span>
                       <span className="truncate text-[11px] text-zinc-500">
-                        {g.bases.length ? g.bases.map((b) => b.name).join(', ') : 'Nothing in it yet'}
+                        {[g.access === 'view' ? `${g.owner_name || 'Shared'}'s` : '',
+                          groupReached(g).length ? groupReached(g).map((b) => b.name).join(', ') : 'Nothing in it yet'].filter(Boolean).join(' · ')}
                       </span>
                       <span className={`mt-1.5 text-[11px] font-medium ${attached ? 'text-violet-700 dark:text-violet-300' : 'text-zinc-500'}`}>
-                        {attached ? 'Attached — click to detach' : `${plural(g.bases.length, 'knowledge base')} · click to attach`}
+                        {attached ? 'Attached — click to detach' : `${plural(groupReached(g).length, 'knowledge base')} · click to attach`}
                       </span>
                     </span>
                   </button>
