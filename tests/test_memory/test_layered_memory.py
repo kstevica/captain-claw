@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 
 from captain_claw.agent import Agent
@@ -5,6 +6,16 @@ from captain_claw.llm import LLMProvider, LLMResponse, Message, ToolDefinition
 from captain_claw.memory import LayeredMemory, WorkingMemory
 from captain_claw.semantic_memory import SemanticMemoryIndex
 from captain_claw.session import Session
+
+
+def _started(index: SemanticMemoryIndex) -> SemanticMemoryIndex:
+    """*index* once its startup sync is over: a sync removes what
+    ``upsert_text`` put under a source it indexes (no such file there), so a
+    test that writes while it runs races it."""
+    deadline = time.time() + 10
+    while index._sync_running and time.time() < deadline:
+        time.sleep(0.01)
+    return index
 
 
 class DummyProvider(LLMProvider):
@@ -55,7 +66,7 @@ def test_semantic_memory_indexes_and_searches_keyword_hits(tmp_path: Path):
     workspace.mkdir(parents=True, exist_ok=True)
     session_db.touch()
 
-    index = SemanticMemoryIndex(
+    index = _started(SemanticMemoryIndex(
         db_path=db_path,
         session_db_path=session_db,
         workspace_path=workspace,
@@ -63,7 +74,7 @@ def test_semantic_memory_indexes_and_searches_keyword_hits(tmp_path: Path):
         index_sessions=False,
         min_score=0.0,
         temporal_decay_enabled=False,
-    )
+    ))
     try:
         index.upsert_text(
             source="session",
@@ -88,7 +99,7 @@ def test_semantic_memory_scopes_session_results_to_active_session_by_default(tmp
     workspace.mkdir(parents=True, exist_ok=True)
     session_db.touch()
 
-    index = SemanticMemoryIndex(
+    index = _started(SemanticMemoryIndex(
         db_path=db_path,
         session_db_path=session_db,
         workspace_path=workspace,
@@ -96,7 +107,7 @@ def test_semantic_memory_scopes_session_results_to_active_session_by_default(tmp
         index_sessions=False,
         min_score=0.0,
         temporal_decay_enabled=False,
-    )
+    ))
     try:
         index.upsert_text(
             source="session",
@@ -127,7 +138,7 @@ def test_semantic_memory_can_opt_in_to_cross_session_retrieval(tmp_path: Path):
     workspace.mkdir(parents=True, exist_ok=True)
     session_db.touch()
 
-    index = SemanticMemoryIndex(
+    index = _started(SemanticMemoryIndex(
         db_path=db_path,
         session_db_path=session_db,
         workspace_path=workspace,
@@ -136,7 +147,7 @@ def test_semantic_memory_can_opt_in_to_cross_session_retrieval(tmp_path: Path):
         cross_session_retrieval=True,
         min_score=0.0,
         temporal_decay_enabled=False,
-    )
+    ))
     try:
         index.upsert_text(
             source="session",
@@ -167,7 +178,7 @@ def test_build_messages_includes_semantic_memory_note(tmp_path: Path):
     workspace.mkdir(parents=True, exist_ok=True)
     session_db.touch()
 
-    semantic = SemanticMemoryIndex(
+    semantic = _started(SemanticMemoryIndex(
         db_path=db_path,
         session_db_path=session_db,
         workspace_path=workspace,
@@ -175,7 +186,7 @@ def test_build_messages_includes_semantic_memory_note(tmp_path: Path):
         index_sessions=False,
         min_score=0.0,
         temporal_decay_enabled=False,
-    )
+    ))
     semantic.upsert_text(
         source="workspace",
         reference="reports/conversions.md",
@@ -215,7 +226,7 @@ def _make_index(tmp_path: Path, **kwargs) -> SemanticMemoryIndex:
         temporal_decay_enabled=False,
     )
     defaults.update(kwargs)
-    return SemanticMemoryIndex(**defaults)
+    return _started(SemanticMemoryIndex(**defaults))
 
 
 def test_layered_summaries_stored_and_returned_in_search(tmp_path: Path):

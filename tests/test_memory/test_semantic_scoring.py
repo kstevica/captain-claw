@@ -3,10 +3,21 @@ out the live session, and relevance floors that age doesn't undercut."""
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from captain_claw.semantic_memory import SemanticMemoryIndex
+
+
+def _started(index: SemanticMemoryIndex) -> SemanticMemoryIndex:
+    """*index* once its startup sync is over: a sync removes what
+    ``upsert_text`` put under a source it indexes (no such file there), so a
+    test that writes while it runs races it."""
+    deadline = time.time() + 10
+    while index._sync_running and time.time() < deadline:
+        time.sleep(0.01)
+    return index
 
 
 def _index(tmp_path: Path, **kwargs) -> SemanticMemoryIndex:
@@ -24,7 +35,7 @@ def _index(tmp_path: Path, **kwargs) -> SemanticMemoryIndex:
         layered_summaries=False,
     )
     defaults.update(kwargs)
-    return SemanticMemoryIndex(**defaults)
+    return _started(SemanticMemoryIndex(**defaults))
 
 
 def test_keyword_scores_are_graded_not_constant(tmp_path: Path):
