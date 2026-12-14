@@ -78,6 +78,32 @@ export interface KnowledgeBase {
   others?: number
   /** Made from a data room: it holds the room's anonymized files — tokens for every name. */
   room?: KbRoom
+  /** Its own page: the caller's groups holding it, and their agents that search it through one of them. */
+  groups?: { id: string; name: string }[]
+  through_groups?: { slug: string; name: string; groups: { id: string; name: string }[] }[]
+}
+
+/** A group of knowledge bases: attached to an agent, it searches every base in it, as it is at the time. */
+export interface KbGroup {
+  id: string
+  name: string
+  created: number
+  updated: number
+  bases: { id: string; name: string; docs: number; bytes?: number; access?: KbAccess; owner_name?: string }[]
+  /** Documents in all its bases. */
+  docs: number
+  /** Agents it is attached to. */
+  users: number
+  /** Its own page: which of the caller's agents. */
+  agents?: KbAgent[]
+}
+
+/** The agent's: bases attached to it, groups attached to it, and how many it searches in all (at most ``max_bases``). */
+export interface KbForAgent {
+  bases: KnowledgeBase[]
+  groups: KbGroup[]
+  searched: number
+  max_bases: number
 }
 
 export interface KbRoom {
@@ -177,7 +203,28 @@ export const kbApi = {
   /** Move an agent's documents, facts, glossary and tables into a new knowledge base, attached back to it. */
   fromAgent: (agent: string, name: string) => call<KbFromAgent>('/fd/kb/from-agent', json('POST', { agent, name })),
   /** The knowledge bases attached to one of the person's agents. */
-  forAgent: (slug: string) => call<{ bases: KnowledgeBase[] }>(`/fd/kb/for/${encodeURIComponent(slug)}`),
+  forAgent: (slug: string) => call<KbForAgent>(`/fd/kb/for/${encodeURIComponent(slug)}`),
+}
+
+const group = (id: string) => `/fd/kb-groups/${encodeURIComponent(id)}`
+
+/** Groups of knowledge bases (/fd/kb-groups): the person's own. */
+export const kbGroupsApi = {
+  list: () => call<{ groups: KbGroup[]; max_bases: number }>('/fd/kb-groups'),
+  create: (name: string, bases: string[] = []) => call<KbGroup>('/fd/kb-groups', json('POST', { name, bases })),
+  get: (id: string) => call<KbGroup>(group(id)),
+  rename: (id: string, name: string) => call<KbGroup>(group(id), json('PATCH', { name })),
+  remove: (id: string) => call<{ ok: boolean }>(group(id), { method: 'DELETE' }),
+  addBase: (id: string, kb: string) =>
+    call<{ added: boolean; group: KbGroup }>(`${group(id)}/bases`, json('POST', { kb })),
+  removeBase: (id: string, kb: string) =>
+    call<{ removed: boolean; group: KbGroup }>(`${group(id)}/bases/${encodeURIComponent(kb)}`, { method: 'DELETE' }),
+  /** Its bases that suggest how to work come back, to offer together. */
+  attach: (id: string, agent: string) =>
+    call<{ attached: boolean; suggestions: { id: string; name: string; count: number }[]; group: KbGroup }>(
+      `${group(id)}/agents`, json('POST', { agent })),
+  detach: (id: string, agent: string) =>
+    call<{ detached: boolean; group: KbGroup }>(`${group(id)}/agents/${encodeURIComponent(agent)}`, { method: 'DELETE' }),
 }
 
 const SUGGESTION_WORDS: [KbSuggestionGroup, string, string][] = [
