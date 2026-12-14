@@ -2029,7 +2029,7 @@ async def reader(agent: str = "", kb: str = "", tier: str = "", user: dict = Dep
         from captain_claw.flight_deck import knowledge_bases
         from captain_claw.flight_deck.agent_bundle import restore
 
-        knowledge_bases.mine(kb, user)
+        await knowledge_bases.access(kb, user, "edit")    # theirs, or shared with them to add to
         who, note = await kb_reader(_owner(user), tier)
         choices = await restore.tiers(_owner(user))
         names = [c["tier"] for c in choices]
@@ -2154,12 +2154,13 @@ async def prepare(body: PrepareBody, user: dict = Depends(get_managed_user)) -> 
     await _refuse_too_many(user, len(body.docs))
     archetype = body.archetype
     target, target_name = "", ""
+    base: dict | None = None
     if body.kb:
         from captain_claw.flight_deck import knowledge_bases
 
         if body.agent:
             raise HTTPException(400, "Read into an agent or into a knowledge base, not both at once.")
-        base = knowledge_bases.mine(body.kb, user)
+        base, _, _ = await knowledge_bases.access(body.kb, user, "edit")
         target, target_name, archetype = f"kb:{base['id']}", str(base["name"]), ""
     if body.agent:
         archetype = archetype or str(_own_process(body.agent, owner_id).get("archetype") or "")
@@ -2187,6 +2188,10 @@ async def prepare(body: PrepareBody, user: dict = Depends(get_managed_user)) -> 
                      "name": name, "read": choice.read, **note(choice.model_dump())})
     if not instructions and not docs:
         raise HTTPException(400, " ".join(warnings) or "None of the documents are there any more.")
+    if base is not None:
+        from captain_claw.flight_deck import kb_from_room
+
+        kb_from_room.only_its_own(base, docs, instructions)   # a data room's base: its own tokens only
 
     who = None
     if instructions or any(d["read"] for d in docs):

@@ -447,7 +447,7 @@ async def test_exams_practice_suggestions_and_drafts_run_as_training(monkeypatch
     class _Src:
         file, text = "handbook.md", "Refunds take 14 days."
 
-    async def sources(slug, workspace):
+    async def sources(slug, workspace, owner_id=""):
         return [_Src()]
 
     here = ("u1", {"name": "Helpdesk"}, Path("/nowhere"))

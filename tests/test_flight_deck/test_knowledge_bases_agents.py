@@ -178,7 +178,8 @@ async def test_an_agent_finds_a_passage_only_in_its_knowledge_base_and_detaching
     assert "2019" not in got.content
     got = await tool.execute("section", doc="Falcon data room/Site", section="Roof")
     assert not got.success and "No document matches" in got.error
-    assert await tool.pointers("When was the roof of the site redone?") == []
+    assert await tool.base_facts() == []                                             # the next turn: lessons first…
+    assert await tool.pointers("When was the roof of the site redone?") == []        # …then its pointers
     assert tool.bases_seen() == []
 
 
@@ -330,3 +331,148 @@ def test_a_document_is_read_once_however_many_searches_ask(tmp_path):
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda _: tool.load(folder, doc), range(16)))
     assert len(doc.sections) == len({(s["start"], s["title"]) for s in doc.sections}) == 150
+
+
+# ── P3: its facts as lessons, its suggestions, exams over it ──────────
+
+
+async def test_a_specialist_has_its_knowledge_bases_facts_with_its_lessons(deck, agents, tmp_path, monkeypatch):
+    from captain_claw import lessons
+
+    monkeypatch.setattr(lessons, "PATH", tmp_path / "home" / "lessons.json")
+    base = await _new(BOB, "Falcon data room")
+    _seeded(base["id"], {"lease.md": _LEASE}, facts=["The service charge is 12 EUR per square metre a month."])
+    lead = await _spawn(BOB, "Lead", 24311)
+    agents.add("tok-lead", BOB, lead)
+    tool = agents.tool("tok-lead", tmp_path / "ws")
+    assert await tool.base_facts() == []                                              # nothing attached yet
+    await _attach(BOB, base["id"], lead)
+    asked: list[str] = []
+    real_deck = tool._deck
+
+    async def counting(method, route, payload=None, timeout=kn._DECK_TIMEOUT):
+        asked.append(route)
+        return await real_deck(method, route, payload, timeout)
+
+    tool._deck = counting
+    [path] = await tool.base_facts()
+    assert path.parent == tmp_path / "home" / "kb-facts" and path.name == f"{base['id']}-v0.json"
+    book = lessons.LessonBook(tmp_path / "home" / "lessons.json")
+    book.set_bases([path])
+    [fact] = book.relevant("What is the service charge per square metre?")
+    assert fact["kb"] == "Falcon data room" and fact["taught_by"] == "kb" and "12 EUR" in fact["text"]
+    assert book.relevant("What is the service charge per square metre?", bases=False) == []
+
+    asked.clear()
+    assert await tool.base_facts() == [path]                                          # kept while it stays as it is
+    assert not any("/facts" in r for r in asked)
+    _seeded(base["id"], {"site.md": _SITE}, facts=["The roof was redone in 2019."])
+    kb.store().update(base["id"], version=1)                                          # as an apply moves it
+    [newer] = await tool.base_facts()
+    assert newer.name == f"{base['id']}-v1.json" and not path.exists()
+    book.set_bases([newer])
+    assert "2019" in book.relevant("When was the roof redone?")[0]["text"]
+
+    carols = await _spawn(CAROL, "Helper", 24312)
+    agents.add("tok-carol", CAROL, carols)
+    other = agents.tool("tok-carol", tmp_path / "ws2")
+    assert await other._deck("GET", f"/fd/kb/agent/facts?kb={base['id']}") == (
+        404, {"detail": "That knowledge base isn't attached to you."})
+    agents.act_as("tok-lead")
+    await _detach(BOB, base["id"], lead)
+    assert await tool.base_facts() == []
+
+
+async def test_a_knowledge_bases_suggestions_go_to_an_agent_it_is_attached_to(deck):
+    from captain_claw.flight_deck import agent_lessons
+
+    base = await _new(BOB, "Falcon data room")
+    preset_id = ap.save_docs(BOB, [{"name": "lease.md", "text": _LEASE, "chars": len(_LEASE)}], "")
+    kb.seed(_kb_dir(base["id"]), BOB, {**ap.normalise({
+        "rules": [{"text": "Quote the lease clause when you answer about rent."}],
+        "escalation": [{"text": "Ask before you promise a tenant a rent reduction."}],
+        "templates": [{"name": "Rent reminder", "body": "Dear tenant, the rent for {month} is due on the 1st."}],
+        "intents": [{"name": "rent-review", "when": "A tenant asks about the yearly rent review",
+                     "steps": ["Find the indexation clause", "Work out the new rent"]}]}),
+        "id": preset_id, "knowledge": [{"doc": "lease.md", "title": "Lease", "summary": ""}]})
+    lead = await _spawn(BOB, "Lead", 24313)
+    at = f"/fd/kb/{base['id']}"
+    async with _client() as c:
+        got = (await c.get(f"{at}/suggestions", headers=_auth(BOB))).json()
+        assert [r["text"] for r in got["rules"]] == ["Quote the lease clause when you answer about rent."]
+        assert got["intents"][0]["name"] == "rent-review" and got["templates"][0]["name"] == "Rent reminder"
+        assert (await c.get(f"{at}/suggestions", headers=_auth(CAROL))).status_code == 404
+        r = await c.post(f"{at}/agents/{lead}/suggestions", headers=_auth(BOB), json={})
+        assert r.status_code == 409 and "Attach Falcon data room" in r.json()["detail"]
+    await _attach(BOB, base["id"], lead)
+    async with _client() as c:
+        r = await c.post(f"{at}/agents/{lead}/suggestions", headers=_auth(BOB),
+                         json={"pick": {"rules": [0], "intents": [0]}})
+        assert r.status_code == 200
+        assert r.json()["added"] == {"rules": 1, "escalation": 0, "templates": 0, "intents": 1}
+        assert (await c.post(f"{at}/agents/{lead}/suggestions", headers=_auth(BOB),
+                             json={"pick": {"rules": []}})).status_code == 400
+        r = await c.post(f"{at}/agents/{lead}/suggestions", headers=_auth(BOB), json={})   # all: the rest is new
+        assert r.json()["added"] == {"rules": 0, "escalation": 1, "templates": 1, "intents": 0}
+    agent_dir = server.DATA_DIR / lead
+    record = ap.read_record(agent_dir)
+    assert [(x["text"], x["taught_by"]) for x in record["rules"]] == [
+        ("Quote the lease clause when you answer about rent.", "kb")]
+    assert record["skills"] == ["rent-review"] and record["templates"][0]["name"] == "Rent reminder"
+    taught = {x["text"] for x in agent_lessons.from_record(record)}
+    assert "Ask before you promise a tenant a rent reduction." in taught
+    # A setup that replaces its own keeps what a knowledge base gave it.
+    entry = server._load_process_registry()[lead]
+    workspace = Path(entry["workspace"]) if entry.get("workspace") else agent_dir / "data" / "workspace"
+    ap.seed(agent_dir, workspace, BOB, {"rules": [{"text": "Answer in English."}]}, "replace")
+    assert {x["text"] for x in ap.read_record(agent_dir)["rules"]} == {
+        "Answer in English.", "Quote the lease clause when you answer about rent."}
+
+
+def _long(title: str, sections: dict[str, str]) -> str:
+    """A document whose sections are long enough to ask about (an exam's 400 characters)."""
+    return f"# {title}\n\n" + "".join(f"## {h}\n\n{(body + ' ') * 12}\n\n" for h, body in sections.items())
+
+
+async def test_an_exam_samples_the_attached_knowledge_bases_sections(deck, tmp_path):
+    from captain_claw.flight_deck import agent_exam as ex
+
+    base = await _new(BOB, "Falcon data room")
+    _seeded(base["id"], {
+        "site.md": _long("Site", {"Roof": "The roof was redone in 2019 by a local firm.",
+                                  "Parking": "There are forty spaces, two of them for vans."}),
+        "lease.md": _long("Lease", {"Term": "The lease runs until 31 March 2031, with one option to renew."})})
+    lead = await _spawn(BOB, "Lead", 24314)
+    workspace = tmp_path / "ws"
+    (workspace / "knowledge").mkdir(parents=True)
+    (workspace / "knowledge" / "INDEX.md").write_text("# Knowledge\n\n- [Handbook](handbook.md) — How we work.\n",
+                                                    encoding="utf-8")
+    (workspace / "knowledge" / "handbook.md").write_text(
+        _long("Handbook", {"Returns": "Returns are taken within 30 days of delivery."}), encoding="utf-8")
+    assert [s.title for s in await ex.sources(lead, workspace, BOB)] == ["Handbook"]  # nothing attached yet
+    await _attach(BOB, base["id"], lead)
+    assert [s.title for s in await ex.sources(lead, workspace)] == ["Handbook"]       # no owner: its own only
+    srcs = await ex.sources(lead, workspace, BOB)
+    assert sorted((s.title, s.kb) for s in srcs) == [
+        ("Handbook", ""), ("Lease", "Falcon data room"), ("Site", "Falcon data room")]
+    site = next(s for s in srcs if s.title == "Site")
+    assert site.file.startswith(f"kb:{base['id']}/")
+    assert site.file in await ex.exam_files(lead, workspace, BOB)
+    picks = ex.sample(srcs, 10, "", 1)
+    assert {p.get("kb", "") for p in picks} == {"", "Falcon data room"}             # its own, and the base's
+    roof = next(c for c in ex.candidates(site) if c["title"] == "Roof")
+    assert roof["kb"] == "Falcon data room" and "2019" in ex.section_text(srcs, roof)
+    opened = [{"tool": "knowledge", "args": {"action": "section", "doc": "Falcon data room/Site", "section": "Roof"},
+               "result": "…"}]
+    assert ex.reached(roof, opened, None)
+    async with _client() as c:
+        got = (await c.get(f"/fd/agent-exam/{lead}", headers=_auth(BOB))).json()
+    assert {m["title"]: m.get("kb", "") for m in got["materials"]} == {"Site": "Falcon data room",
+                                                                         "Lease": "Falcon data room"}
+    # Its answer taught: a fact naming the base's document, as the agent reads it there.
+    job = ex.ExamJob(id="e1", agent=lead, owner_id=BOB, owner=ap.owner_key(BOB),
+                     questions=[{"id": "q1", **roof, "question": "When was the roof redone?",
+                                 "expected": "The roof was redone in 2019."}])
+    assert ex.teach_questions(job, workspace, {"q1"}) == 1
+    [fact] = [x for x in ap.read_record(server.DATA_DIR / lead)["lessons"] if x["kind"] == "fact"]
+    assert fact["source"]["doc"].startswith("Falcon data room/")
