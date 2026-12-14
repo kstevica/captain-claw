@@ -61,8 +61,8 @@ const MAX_FILE_BYTES = 25 * 1024 * 1024
 // How many documents one build may read — what the deck says (getReader), else by whether they work in Studio.
 const MAX_FILES = 500
 const STUDIO_MAX_FILES = 100
-const BUDGET_ORDER: ReadBudget[] = ['quick', 'standard', 'deep']
-const BUDGET_LABELS: Record<ReadBudget, string> = { quick: 'Quick', standard: 'Standard', deep: 'Deep' }
+const BUDGET_ORDER: ReadBudget[] = ['quick', 'standard', 'deep', 'all']
+const BUDGET_LABELS: Record<ReadBudget, string> = { quick: 'Quick', standard: 'Standard', deep: 'Deep', all: 'All of it' }
 // The backend's: a step's prompt and answer around its material — what the estimate counts.
 const STEP_OVERHEAD = 3000 + 4000
 const POLL_MS = 1500
@@ -830,7 +830,7 @@ function BudgetPicker({ material, budget, onBudget, focus, onFocus }: {
     <div>
       <SideLabel icon={Gauge}>How much to read</SideLabel>
       <div role="radiogroup" aria-label="How much to read"
-        className={`grid gap-1 rounded-2xl border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] p-1 shadow-sm ${options.length === 2 ? 'grid-cols-2' : 'grid-cols-3'}`}>
+        className={`grid gap-1 rounded-2xl border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] p-1 shadow-sm ${options.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
         {options.map((b) => {
           const on = budget === b
           return (

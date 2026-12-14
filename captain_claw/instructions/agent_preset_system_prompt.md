@@ -56,8 +56,10 @@ Every item except `conflicts` and `warnings` carries a `source`: `{"doc": "<file
 - Be specific: keep the owner's real names, numbers, wording and thresholds. Generic advice
   ("be polite", "double-check your work") is worthless here — leave it out.
 - Don't duplicate: a fact that is also a rule goes in one place only.
-- Prefer fewer, sharper items over many vague ones. Typical sizes: up to 20 rules, up to 10
-  intents, up to 30 facts.
+- Miss nothing specific. Every rule, procedure, fact, figure, name, threshold and term the
+  material gives is worth an item of its own — a price list or a spec yields one fact per price
+  or value that matters. There is no target count: give as many items as the material holds,
+  and no padding when it holds few. Vague or generic items still don't belong.
 - Write in the language of the owner's material.
 
 ## Output format

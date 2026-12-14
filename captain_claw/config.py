@@ -179,6 +179,8 @@ class MemoryConfig(BaseModel):
     # agent) is indexed first, under its own cap, so other files never crowd it out.
     max_knowledge_files: int = 3000
     max_file_bytes: int = 262144
+    # A knowledge/ file (an owner's setup's rules, facts and glossary grow with all it learnt) up to this.
+    max_knowledge_file_bytes: int = 10_000_000
     chunk_chars: int = 1400
     chunk_overlap_chars: int = 200
     cache_ttl_seconds: int = 45

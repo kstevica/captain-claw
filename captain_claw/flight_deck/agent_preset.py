@@ -16,9 +16,9 @@ material in the background: in steps sized to the model's context window
 the requests it handles (intents, each with its steps), facts, when to ask
 first, output templates, a glossary and a summary per document, every item
 with the document and section (page) it came from — then folded without the
-model (repeats once) and merged in one call; a longer read keeps more of each
-(``limits_for``). Material over the person's
-budget (quick, standard, deep) isn't read front to back: its most
+model (repeats once) and merged in one call; all of it is kept, however much
+that is (CEILINGS). Material over the person's budget (quick, standard,
+deep; "all" reads everything) isn't read front to back: its most
 instructive sections are, closest to what they asked to focus on
 (agent_preset_select). A document marked "knowledge only" (the default for
 reference material) isn't read at all. The read is kept on disk beside its
@@ -100,27 +100,33 @@ _MERGE_PROMPT_FILE = Path(__file__).parent.parent / "instructions" / "agent_pres
 GROUPS = ("rules", "intents", "facts", "escalation", "templates", "glossary", "knowledge")
 FACT_CATEGORIES = ("contact", "decision", "preference", "fact", "deadline", "project",
                    "workflow", "feedback", "reference")
-# The most of each group a preset keeps from a step's worth of material (and
-# what one step, or the merge call, gives); a longer read keeps more
-# (``limits_for``: as GROWTH's power of how many steps' worth it read, else
-# their square root), up to CEILINGS. TOTALS: what an agent keeps from all
-# its setups together — a book read in passes, several books.
+# What the agent learns is kept whole: every rule, fact, term and template the
+# read found, repeats folded into one (``fold``) — none dropped to stay under a
+# count, in one setup (CEILINGS) or all of them together (TOTALS). What reaches
+# each conversation is chosen per message (lessons), so a long list costs no
+# prompt. STEP_LIMITS: the most one step (one call) gives — far more than a
+# step's ~20 pages usually hold, so a dense one (a price list, a spec) isn't
+# cut. LIMITS: what the merge call settles (the same thing said differently,
+# conflicts) in one call; the rest of what was found follows it (``_top_up``).
 _MAX_FILES = 500                       # documents one knowledge build reads …
 STUDIO_MAX_FILES = 100                 # … for a creator working in Studio (max_files)
+# Skills: an agent loads at most this many from its skills folder (skills.max_skills_loaded_per_source).
+SKILLS_MAX = 256
+_ALL = 1_000_000_000                   # no cap
 # "knowledge" is one entry per document: as many as a build may read.
+STEP_LIMITS = {"rules": 60, "intents": 20, "facts": 150, "escalation": 30, "templates": 15,
+               "glossary": 150, "knowledge": _MAX_FILES}
 LIMITS = {"rules": 30, "intents": 12, "facts": 40, "escalation": 15, "templates": 8,
           "glossary": 60, "knowledge": _MAX_FILES}
-CEILINGS = {"rules": 150, "intents": 30, "facts": 1000, "escalation": 30, "templates": 20,
-            "glossary": 400, "knowledge": _MAX_FILES}
-GROWTH = {"facts": 0.75, "glossary": 0.75}  # each section has facts and terms of its own; rules repeat
-TOTALS = {g: n * 3 for g, n in CEILINGS.items()}
+CEILINGS = {**dict.fromkeys(STEP_LIMITS, _ALL), "intents": SKILLS_MAX, "knowledge": _MAX_FILES}
+TOTALS = {**dict.fromkeys(STEP_LIMITS, _ALL), "intents": SKILLS_MAX}
 _BLOCK_NAMES = 30                      # skills or templates the block names; the rest are in their folders
 
 _MAX_INSTRUCTIONS = 20000
 _CHAPTERS_CHARS = 1500                 # a selectively read document's chapters, as the model is told them
 _STEP_MIN, _STEP_MAX = 4000, 16_000    # tokens of material in one step: with its prompt, a call stays under ~20k
 _PROMPT_TOKENS = 3000                  # the prompt around a step's material
-_PART_BYTES = 200_000                  # a knowledge file: semantic memory skips files over 256 KB
+_PART_BYTES = 200_000                  # a document's part in knowledge/: one the agent can read whole
 _MAP_MIN_CHARS = 20_000                # a document this long, with a few headings, gets a section map
 _JOB_KEEP = 3600                       # a finished read stays in memory this long (on disk, a day)
 _WATCHED_S = 10.0                      # the dialog asked after a read this recently: no bell when it ends
@@ -199,22 +205,12 @@ def _strings(raw: Any, limit: int, count: int) -> list[str]:
     return out[:count]
 
 
-def limits_for(tokens: int) -> dict[str, int]:
-    """What a read of *tokens* tokens of material keeps of each group:
-    LIMITS for a step's worth, more as the square root of what was read —
-    a long read finds more, though it repeats itself more too — and facts
-    and terms faster (GROWTH: a book's every chapter has its own), up to
-    CEILINGS."""
-    steps = max(1.0, max(0, tokens) / _STEP_MAX)
-    return {g: min(CEILINGS[g], round(n * steps ** GROWTH.get(g, 0.5))) for g, n in LIMITS.items()}
-
-
 def normalise(raw: Any, limits: dict[str, int] | None = None) -> dict:
     """A preset with every group present, each item cleaned, clipped and
     deduplicated — the model's reply and the dialog's edits alike — with
-    at most *limits* (LIMITS) of each group."""
+    at most *limits* (STEP_LIMITS: one step's answer) of each group."""
     data = raw if isinstance(raw, dict) else {}
-    caps = limits or LIMITS
+    caps = limits or STEP_LIMITS
 
     def items(group: str) -> list[dict]:
         got = data.get(group)
@@ -1526,29 +1522,35 @@ class _Alike:
     """The items of one group so far, by their key's text, for telling
     whether another is one of them: the same text, or — rules, when-to-ask
     and facts — the same thing in other words (``retrieval.same_fact``:
-    "14 days" and "30 days" stay two)."""
+    "14 days" and "30 days" stay two).
+
+    A read keeps all it finds — tens of thousands of facts — so each text is
+    worked out once (``retrieval.fact_profile``), and a new one is compared
+    only with items that have its numbers and negations (or it can't be
+    them) and share at least half its word stems; those are found through
+    its rarer stems, as one sharing half of them must share one of the
+    rarest — the commonest words would bring in most of the group."""
 
     def __init__(self, group: str) -> None:
         self.reworded = group in _REWORDED
         self.texts: list[str] = []
         self.exact: dict[str, int] = {}
-        self.by_stem: dict[str, list[int]] = {}
-        self._last: tuple[str, list[str]] = ("", [])   # the stems find() worked out, for add()
+        self.profiles: list[Any] = []                              # per item: (profile, its stems)
+        self.by_stem: dict[tuple[Any, str], list[int]] = {}       # (numbers and negations, stem) -> items
+        self._last: tuple[str, Any] = ("", None)                   # the profile find() worked out, for add()
 
     @staticmethod
     def _norm(text: str) -> str:
         return " ".join(text.casefold().split())
 
-    def _stems(self, text: str) -> list[str]:
+    def _profile(self, text: str) -> tuple[Any, frozenset[str]]:
         from captain_claw import retrieval
-        if not self.reworded:
-            return []
-        if self._last[0] == text:
+        if self._last[0] == text and self._last[1] is not None:
             return self._last[1]
-        mine = list(dict.fromkeys(retrieval.stem(retrieval.fold(t))
-                                  for t in retrieval.query_terms(retrieval.uncontract(text), max_terms=32)))
-        self._last = (text, mine)
-        return mine
+        prof = retrieval.fact_profile(text)
+        got = (prof, frozenset(retrieval.stem(retrieval.fold(t)) for t in prof.terms))
+        self._last = (text, got)
+        return got
 
     def find(self, text: str) -> int | None:
         """Which item *text* is (its place), or None for a new one; once
@@ -1556,14 +1558,17 @@ class _Alike:
         from captain_claw import retrieval
         norm = self._norm(text)
         hit = self.exact.get(norm)
-        mine = self._stems(text) if hit is None else []
-        if mine:
-            shared: dict[int, int] = {}
-            for s in mine:
-                for c in self.by_stem.get(s, ()):
-                    shared[c] = shared.get(c, 0) + 1
-            hit = next((c for c, n in sorted(shared.items(), key=lambda kv: -kv[1])
-                        if n >= len(mine) / 2 and retrieval.same_fact(text, self.texts[c])), None)
+        if hit is None and self.reworded:
+            prof, mine = self._profile(text)
+            if mine:
+                need = (len(mine) + 1) // 2                          # at least half of its stems
+                posted = sorted(mine, key=lambda st: len(self.by_stem.get((prof.marks, st), ())))
+                near: set[int] = set()
+                for st in posted[:len(mine) - need + 1]:
+                    near.update(self.by_stem.get((prof.marks, st), ()))
+                ranked = sorted((-len(mine & self.profiles[c][1]), c) for c in near)
+                hit = next((c for shared, c in ranked
+                            if -shared >= need and retrieval.same_profile(prof, self.profiles[c][0])), None)
         if hit is not None:
             self.exact[norm] = hit
         return hit
@@ -1573,8 +1578,11 @@ class _Alike:
         at = len(self.texts)
         self.texts.append(text)
         self.exact[self._norm(text)] = at
-        for s in self._stems(text):
-            self.by_stem.setdefault(s, []).append(at)
+        got = self._profile(text) if self.reworded else None
+        self.profiles.append(got)
+        if got is not None:
+            for st in got[1]:
+                self.by_stem.setdefault((got[0].marks, st), []).append(at)
         return at
 
 
@@ -1627,30 +1635,25 @@ def _sampled(summaries: list[str], limit: int) -> str:
 _MERGED = ("rules", "intents", "facts", "escalation", "glossary")   # the groups the merge call sees
 
 
-def _merge_payload(folded: dict, room: int, limits: dict[str, int] | None = None) -> tuple[str, dict[str, int]] | None:
+def _merge_payload(folded: dict, room: int) -> tuple[str, dict[str, int]] | None:
     """The folded preset as the merge call sees it, and how many of each
-    group that is — a group up to twice LIMITS for the call to keep the best
-    of, or LIMITS (also when the read keeps more of it: the rest follows the
-    call, ``_top_up``); templates left out (the fold already has them once
-    each) — or None when even that is more than *room* characters."""
-    limits = limits or LIMITS
-    for times in (2, 1):
-        view = {g: folded[g][:LIMITS[g] * (times if limits[g] <= LIMITS[g] else 1)] for g in _MERGED}
-        view["knowledge"] = [{"doc": k["doc"], "title": k["title"],
-                              "summary": _sampled(k["summaries"], _MERGE_SUMMARY_CHARS)} for k in folded["knowledge"]]
-        view["conflicts"], view["warnings"] = folded["conflicts"], folded["warnings"]
-        payload = json.dumps(view, ensure_ascii=False)
-        if len(payload) <= room:
-            return payload, {g: len(view[g]) for g in _MERGED}
+    group that is — the first LIMITS of a group, those most steps found (the
+    rest follows the call, ``_top_up``); templates left out (the fold
+    already has them once each) — or None when even that is more than
+    *room* characters."""
+    view = {g: folded[g][:LIMITS[g]] for g in _MERGED}
+    view["knowledge"] = [{"doc": k["doc"], "title": k["title"],
+                          "summary": _sampled(k["summaries"], _MERGE_SUMMARY_CHARS)} for k in folded["knowledge"]]
+    view["conflicts"], view["warnings"] = folded["conflicts"], folded["warnings"]
+    payload = json.dumps(view, ensure_ascii=False)
+    if len(payload) <= room:
+        return payload, {g: len(view[g]) for g in _MERGED}
     return None
 
 
 def merge_prompt() -> str:
-    """The merge call's prompt, with how many of each group it keeps."""
-    text = _MERGE_PROMPT_FILE.read_text(encoding="utf-8")
-    for g, n in LIMITS.items():
-        text = text.replace(f"{{{g}}}", str(n))
-    return text
+    """The merge call's prompt."""
+    return _MERGE_PROMPT_FILE.read_text(encoding="utf-8")
 
 
 def _top_up(merged: dict, folded: dict, seen: dict[str, int], limits: dict[str, int]) -> dict:
@@ -1678,19 +1681,19 @@ def _top_up(merged: dict, folded: dict, seen: dict[str, int], limits: dict[str, 
 
 async def merge_parts(reader: dict, parts: list[dict], owner_id: str, job: ReadJob,
                       limits: dict[str, int] | None = None, folded: dict | None = None) -> dict:
-    """What every step found, as one preset of at most *limits* (LIMITS) of
-    each group: folded without the model (``fold``, unless given), then —
-    however many steps there were — one call that settles what the fold
-    can't (the same thing said very differently, conflicts between steps)
-    among what most steps found, keeps the best of it and writes each
-    document's summary anew; the rest of the fold follows it (``_top_up``).
-    Without that call — too big for one, or an answer that can't be read —
-    the fold stands, capped."""
+    """What every step found, as one preset of at most *limits* (CEILINGS:
+    all of it, but skills past what an agent loads) of each group: folded
+    without the model (``fold``, unless given), then — however many steps
+    there were — one call that settles what the fold can't (the same thing
+    said very differently, conflicts between steps) among what most steps
+    found and writes each document's summary anew; the rest of the fold
+    follows it (``_top_up``). Without that call — too big for one, or an
+    answer that can't be read — the fold stands."""
     if len(parts) == 1:
         return parts[0]
-    limits = limits or LIMITS
+    limits = limits or CEILINGS
     folded = folded if folded is not None else fold(parts)
-    got_view = _merge_payload(folded, int(step_tokens(reader) * (job.cpt or pdocs.CHARS_PER_TOKEN)), limits)
+    got_view = _merge_payload(folded, int(step_tokens(reader) * (job.cpt or pdocs.CHARS_PER_TOKEN)))
     if got_view is None:
         log.info("agent preset: too much for one merge call, the fold stands", parts=len(parts))
         return normalise(folded, limits)
@@ -1729,8 +1732,8 @@ def _finish(preset: dict, docs: list[dict], warnings: list[str], model: str, ste
     """The read's result: every document with a knowledge entry — summarised
     by the model, else by the person's own words; one the model invented a
     name for doesn't get in. ``found``: how many of each group the steps
-    found together, before the read's limits (``limits_for``) kept the most
-    found."""
+    found together, repeats folded — more than the preset has only where an
+    agent can't take them all (skills, SKILLS_MAX)."""
     names = [d["name"] for d in docs]
     known: dict[str, dict] = {}
     for k in preset["knowledge"]:
@@ -1757,12 +1760,6 @@ def _finish(preset: dict, docs: list[dict], warnings: list[str], model: str, ste
         "tokens": tokens,
         **({"found": found} if found else {}),
     }
-
-
-def read_tokens(steps: list[dict], read: set[int], cpt: float = pdocs.CHARS_PER_TOKEN) -> int:
-    """The tokens of material in the steps in *read* (1-based)."""
-    return int(sum(len(p["text"]) for n, st in enumerate(steps, 1) if n in read
-                   for p in st["pieces"]) / cpt)
 
 
 async def run_read(job: ReadJob, reader: dict | None, arch: dict | None, instructions: str,
@@ -1884,7 +1881,7 @@ async def run_read(job: ReadJob, reader: dict | None, arch: dict | None, instruc
             save_job(job)
             folded = await asyncio.to_thread(fold, parts)
             found = {g: len(folded[g]) for g in _ITEM_KEY}
-            limits = limits_for(read_tokens(steps, read, cpt))
+            limits = CEILINGS
             preset = (normalise(folded, limits) if stopped
                       else await merge_parts(reader, parts, owner_id, job, limits, folded))
         else:
@@ -2104,7 +2101,7 @@ class PrepareBody(BaseModel):
     docs: list[DocChoice] = Field(default_factory=list, max_length=_MAX_FILES)
     # How much of material bigger than this is read: its most instructive
     # sections, closest to ``focus`` when one is given (agent_preset_select).
-    budget: Literal["quick", "standard", "deep"] = psel.DEFAULT_BUDGET
+    budget: Literal["quick", "standard", "deep", "all"] = psel.DEFAULT_BUDGET
     focus: str = Field(default="", max_length=300)
 
 
@@ -2817,6 +2814,10 @@ def seed(agent_dir: Path, workspace: Path, owner_id: str, body: Any, mode: str =
     kept_tables = [t for t in earlier_tables if t["name"] not in drop]
     tables, warnings = new_tables(agent_dir, preset, docs, drop, kept_tables)
     warnings = warnings_base + warnings
+    if len(skills) > SKILLS_MAX:
+        warnings.append(f"The agent now has {len(skills):,} skills from its setups, and an agent loads at most "
+                        f"{SKILLS_MAX} from its skills folder (the first by name). Set it up again with "
+                        "Replace, rather than Add, to keep only this setup's.")
     all_tables = kept_tables + [{**_table_summary(t), **({"layer": layer} if layer else {})} for t in tables]
     # Lessons beyond the rules: facts (a setup's own, replaced with it) and what exams taught (kept).
     lessons = [x for x in before_lessons if isinstance(x, dict)

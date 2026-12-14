@@ -112,8 +112,9 @@ export interface PreparedPreset {
 
 /** How much of the material is read, in tokens (the backend's agent_preset_select.BUDGETS):
  *  bigger material is read by its most instructive sections, up to this. */
-export type ReadBudget = 'quick' | 'standard' | 'deep'
-export const READ_BUDGETS: Record<ReadBudget, number> = { quick: 60_000, standard: 250_000, deep: 1_000_000 }
+export type ReadBudget = 'quick' | 'standard' | 'deep' | 'all'
+/** Tokens each budget reads at most; 'all' reads all of it, however much. */
+export const READ_BUDGETS: Record<ReadBudget, number> = { quick: 60_000, standard: 250_000, deep: 1_000_000, all: Infinity }
 
 /** A read running in the background (GET /prepare/{id}). */
 export interface ReadJob {

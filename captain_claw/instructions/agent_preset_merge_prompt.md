@@ -22,9 +22,9 @@ other. Turn it into the final setup for the agent.
 - **conflicts** — keep every conflict given, and add the ones between items (a refund window of
   14 days in one rule and 30 in another). Say what conflicts with what.
 - **warnings** — keep the ones that still matter.
-- Stay within: {rules} rules, {intents} intents, {facts} facts, {escalation} when-to-ask,
-  {glossary} glossary terms. When there is more, keep what the agent would get most wrong
-  without — items earlier in a group were found by more parts.
+- Keep every item that says something of its own. Only items with the same meaning become
+  one; never leave an item out to make the setup shorter — what isn't shown to you is kept
+  as it is, so nothing here is too much.
 - Never invent anything that isn't given.
 
 ## Output format

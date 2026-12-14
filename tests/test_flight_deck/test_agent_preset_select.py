@@ -166,6 +166,36 @@ def test_the_fold_keeps_one_rule_said_twice_in_its_most_specific_words():
                      "Refunds are allowed for orders up to 30 days old."]
 
 
+def test_the_fold_compares_a_fact_only_with_those_it_could_be(monkeypatch):
+    # A long read keeps every fact it found — thousands — so a new one is held against those with
+    # its numbers and negations and half its words, not against every fact so far.
+    from captain_claw import retrieval
+    compared: list[int] = []
+    real = retrieval.same_profile
+    monkeypatch.setattr(retrieval, "same_profile", lambda a, b, *k: compared.append(1) or real(a, b, *k))
+    facts = [{"content": f"Parcel to zone {n % 40} with tracking costs {n}.40 EUR before VAT."} for n in range(3000)]
+    parts = [ap.normalise({"facts": facts[k::10]}, ap.CEILINGS) for k in range(10)]
+    parts[3]["facts"].append({"content": "Parcels to zone 7, with tracking, cost 7.40 EUR before VAT.",
+                              "importance": 5, "source": {"doc": "rates.md", "section": ""}})
+    parts[4]["facts"].append({"content": "Parcel to zone 7 without tracking costs 7.40 EUR before VAT.",
+                              "importance": 5, "source": {"doc": "rates.md", "section": ""}})
+    got = [f["content"] for f in ap.fold(parts)["facts"]]
+    assert len(got) == 3001                                         # the reworded one joined; "without" didn't
+    assert "Parcel to zone 7 without tracking costs 7.40 EUR before VAT." in got
+    assert len(compared) < 50
+
+
+def test_a_profile_compares_like_the_texts_it_was_made_of():
+    from captain_claw import retrieval
+    pairs = [("Refunds are allowed for orders up to 14 days old.", "Refunds allowed for orders up to 14 days old."),
+             ("Refunds within 14 days.", "Refunds within 30 days."),
+             ("We don't ship to islands.", "We do ship to islands."),
+             ("Ships in 2 days", ""), ("Zone B costs 11 EUR.", "zone b costs 11 eur")]
+    for a, b in pairs:
+        assert retrieval.same_profile(retrieval.fact_profile(a), retrieval.fact_profile(b)) == retrieval.same_fact(a, b)
+    assert [retrieval.same_fact(a, b) for a, b in pairs] == [True, False, False, False, True]
+
+
 def test_the_fold_joins_skills_by_name_and_every_documents_summaries():
     parts = [_part(intents=[{"name": "Refund", "when": "money back", "steps": ["Check."], "examples": ["a"]}],
                    knowledge=[{"doc": "h.md", "title": "Handbook", "summary": "Quotes."}]),
@@ -203,25 +233,26 @@ async def test_many_parts_take_one_merge_call(monkeypatch):
     assert calls == [] and len(got["rules"]) == 12                     # too big for a call: the fold stands
 
 
-def test_a_longer_read_keeps_more_up_to_a_ceiling():
-    assert ap.limits_for(0) == ap.LIMITS == ap.limits_for(ap._STEP_MAX)
-    standard = ap.limits_for(249_000)                                     # a standard read of a long book
-    assert (standard["rules"], standard["facts"], standard["glossary"]) == (118, 313, 400)
-    assert standard["intents"] == ap.CEILINGS["intents"] and standard["knowledge"] == ap.LIMITS["knowledge"]
-    assert ap.limits_for(10_000_000) == ap.CEILINGS
+def test_a_read_keeps_all_it_found():
+    # No count cuts what a read learnt — in one setup or all of them — but skills past what an agent loads.
+    for g in ("rules", "facts", "escalation", "templates", "glossary"):
+        assert ap.CEILINGS[g] >= 10**8 and ap.TOTALS[g] >= 10**8
+        assert ap.STEP_LIMITS[g] > ap.LIMITS[g]                         # one step may give more than the merge settles
+    assert ap.CEILINGS["intents"] == ap.TOTALS["intents"] == ap.SKILLS_MAX == 256
+    assert ap.CEILINGS["knowledge"] == ap.LIMITS["knowledge"] == ap._MAX_FILES
+    facts = [{"content": f"Parcel {k} costs {k}.40 EUR."} for k in range(5000)]
+    assert len(ap.normalise({"facts": facts}, ap.CEILINGS)["facts"]) == 5000
+    assert len(ap.normalise({"facts": facts})["facts"]) == ap.STEP_LIMITS["facts"]   # one step's answer
 
 
-def test_facts_and_terms_grow_faster_than_rules():
-    # Rules repeat from chapter to chapter, so they grow as the square root of what was read; every
-    # chapter has facts and terms of its own, so those grow faster — 71 steps of a 32k model's read
-    # keep 856 facts, not the 300 they stopped at.
-    assert ap.CEILINGS["facts"] == 1000 and ap.TOTALS["facts"] == 3000
-    small = ap.limits_for(100_000)
-    assert (small["rules"], small["facts"], small["glossary"]) == (75, 158, 237)
-    book = ap.limits_for(71 * 13_384)
-    assert (book["rules"], book["facts"], book["glossary"]) == (150, 856, 400)
-    assert book["facts"] / ap.LIMITS["facts"] > 2 * book["rules"] / ap.LIMITS["rules"]
-    assert ap.limits_for(2_000_000)["facts"] == ap.CEILINGS["facts"]
+def test_the_all_budget_takes_any_material():
+    assert sel.BUDGETS["all"] * ap.pdocs.CHARS_PER_TOKEN >= ap._MAX_FILES * ap.pdocs.MAX_CHARS
+    assert ap.PrepareBody(budget="all").budget == "all"
+    docs = [{"name": f"d{n}.md", "text": "Refunds within 14 days. " * 9000, "read": True} for n in range(3)]
+    steps, notes = ap.plan_steps("", docs, 4000, "all")
+    assert notes == [] and sum(len(p["text"]) for st in steps for p in st["pieces"]) == sum(len(d["text"]) for d in docs)
+    _, quick = ap.plan_steps("", docs, 4000, "quick")
+    assert quick                                                          # the same material, budgeted: said so
 
 
 async def test_a_long_read_keeps_more_than_the_merge_call_sees(monkeypatch):
@@ -240,21 +271,20 @@ async def test_a_long_read_keeps_more_than_the_merge_call_sees(monkeypatch):
              for k in range(3)]
     parts[1]["rules"][11] = {"text": "Answer customers in Croatian.", "source": {"doc": "h.md", "section": ""}}  # 35th in the fold
     folded = ap.fold(parts)
-    limits = ap.limits_for(100_000)                                       # 75 rules
-    got = await ap.merge_parts(reader, parts, "", ap.ReadJob(id="j", owner="o"), limits, folded)
+    got = await ap.merge_parts(reader, parts, "", ap.ReadJob(id="j", owner="o"), None, folded)
     assert len(calls) == 1
-    assert "Stay within: 30 rules, 12 intents, 40 facts, 15 when-to-ask," in calls[0]["system"]
-    assert "{" not in calls[0]["system"].split("Stay within")[1].split("Never invent")[0]
+    assert "never leave an item out to make the setup shorter" in calls[0]["system"]
+    assert "Stay within" not in calls[0]["system"] and "{" not in calls[0]["system"].split("## Output format")[0]
     assert len(json.loads(calls[0]["user"].split("\n", 1)[1])["rules"]) == ap.LIMITS["rules"]
     texts = [r["text"] for r in got["rules"]]
-    assert len(texts) == limits["rules"] == 75
+    assert len(texts) == 30 + 59                                          # the call's, then all the fold had past it
     assert texts[0] == "Rules 0 and 30 said as one." and texts[29] == "answer customers in croatian."
     assert texts[30] == folded["rules"][30]["text"]                      # then the fold, past what the call saw
     assert "Rule number 0 of the handbook." not in texts                  # the call's own choice stands
     assert sum(t.casefold() == "answer customers in croatian." for t in texts) == 1
 
 
-async def test_a_short_read_still_lets_the_call_choose_from_twice_its_limits(monkeypatch):
+async def test_the_call_settles_what_most_steps_found_and_the_rest_follows_it(monkeypatch):
     sent: list[dict] = []
 
     async def fake_call(tier, system, user, owner_id, max_tokens=0, request_timeout=None, images=None):
@@ -266,6 +296,6 @@ async def test_a_short_read_still_lets_the_call_choose_from_twice_its_limits(mon
     parts = [_part(rules=[{"text": f"Rule number {n} of the handbook."} for n in range(k * 30, k * 30 + 30)])
              for k in range(3)]
     got = await ap.merge_parts(reader, parts, "", ap.ReadJob(id="j", owner="o"))
-    assert len(sent[0]["rules"]) == 2 * ap.LIMITS["rules"]
-    assert [r["text"] for r in got["rules"]][:1] == ["Kept."] and len(got["rules"]) == ap.LIMITS["rules"]
+    assert len(sent[0]["rules"]) == ap.LIMITS["rules"]
+    assert [r["text"] for r in got["rules"]][:1] == ["Kept."] and len(got["rules"]) == 1 + 60
 
