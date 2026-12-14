@@ -247,7 +247,10 @@ export const anonymizeApi = {
   gate: () => api<GateInfo>('/fd/anonymize/gate'),
   saveGate: (gate: GateSettings) =>
     api<{ gate: GateSettings }>('/fd/anonymize/gate', { method: 'PUT', body: JSON.stringify(gate) }),
-  reveal: (content: string) => post<RestoreResult>('/fd/anonymize/reveal', { content }),
+  /** A reply with its real values, for the person reading it: the privacy gate's vault — or, given the
+   *  agent, the data room behind the knowledge base it searches (the room's owner only). */
+  reveal: (content: string, agent?: string) =>
+    post<RestoreResult>('/fd/anonymize/reveal', agent ? { content, agent } : { content }),
   nerGet: () => api<NamePack>('/fd/anonymize/admin/ner'),
   nerPut: (enabled: boolean, model: string) =>
     api<NamePack>('/fd/anonymize/admin/ner', { method: 'PUT', body: JSON.stringify({ enabled, model }) }),

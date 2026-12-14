@@ -2016,13 +2016,27 @@ async def _refuse_too_many(user: dict, count: int) -> None:
 
 
 @router.get("/reader")
-async def reader(agent: str = "", user: dict = Depends(get_managed_user)) -> dict:
+async def reader(agent: str = "", kb: str = "", tier: str = "", user: dict = Depends(get_managed_user)) -> dict:
     """The model that would read the material — the agent's own, else the
     owner's — and how much of it one step takes: what the dialog estimates
     steps and tokens from (and, with ``pace_tpm``, how long it takes).
     ``note``: why it isn't the agent's model. ``max_files``: how many
-    documents one build may read."""
+    documents one build may read.
+    Into a knowledge base (*kb*): the person's *tier*, else their main one —
+    with ``tiers``, the ones they may pick, and ``tier``, the one that reads."""
     most = await max_files(user)
+    if kb:
+        from captain_claw.flight_deck import knowledge_bases
+        from captain_claw.flight_deck.agent_bundle import restore
+
+        await knowledge_bases.access(kb, user, "edit")    # theirs, or shared with them to add to
+        who, note = await kb_reader(_owner(user), tier)
+        choices = await restore.tiers(_owner(user))
+        names = [c["tier"] for c in choices]
+        picked = next((t for t in ((tier, *_TIERS) if tier else _TIERS) if t in names), names[0] if names else "")
+        return {"model": str((who or {}).get("model") or ""), "step_tokens": step_tokens(who) if who else 0,
+                "pace_tpm": pace_tpm(who) if who else 0, "via": "tiers" if who else "", "note": note,
+                "max_files": most, "tiers": choices, "tier": picked}
     who, note = await choose_reader(_owner(user), agent)
     if not who:
         return {"model": "", "step_tokens": 0, "pace_tpm": 0, "via": "", "note": note, "max_files": most}
@@ -2140,12 +2154,13 @@ async def prepare(body: PrepareBody, user: dict = Depends(get_managed_user)) -> 
     await _refuse_too_many(user, len(body.docs))
     archetype = body.archetype
     target, target_name = "", ""
+    base: dict | None = None
     if body.kb:
         from captain_claw.flight_deck import knowledge_bases
 
         if body.agent:
             raise HTTPException(400, "Read into an agent or into a knowledge base, not both at once.")
-        base = knowledge_bases.mine(body.kb, user)
+        base, _, _ = await knowledge_bases.access(body.kb, user, "edit")
         target, target_name, archetype = f"kb:{base['id']}", str(base["name"]), ""
     if body.agent:
         archetype = archetype or str(_own_process(body.agent, owner_id).get("archetype") or "")
@@ -2173,6 +2188,10 @@ async def prepare(body: PrepareBody, user: dict = Depends(get_managed_user)) -> 
                      "name": name, "read": choice.read, **note(choice.model_dump())})
     if not instructions and not docs:
         raise HTTPException(400, " ".join(warnings) or "None of the documents are there any more.")
+    if base is not None:
+        from captain_claw.flight_deck import kb_from_room
+
+        kb_from_room.only_its_own(base, docs, instructions)   # a data room's base: its own tokens only
 
     who = None
     if instructions or any(d["read"] for d in docs):

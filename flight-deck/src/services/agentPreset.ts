@@ -159,7 +159,13 @@ export interface Reader {
   model: string; step_tokens: number; pace_tpm?: number; via?: ReaderVia; note?: string
   /** How many documents one build may read: 500, 100 in Studio. */
   max_files?: number
+  /** Into a knowledge base: the person's models to read with, and the one that reads. */
+  tiers?: { tier: string; provider: string; model: string }[]
+  tier?: string
 }
+
+/** A read into a knowledge base, not an agent: which one, and the person's model tier that reads it. */
+export interface KbRead { kb: string; tier?: string }
 
 /** What Apply takes: the prepared id and the items the person kept. */
 export type ReviewedPreset = Omit<AgentPreset, 'conflicts' | 'warnings'> & { id: string }
@@ -258,8 +264,9 @@ export async function folderDocs(folder: { project: string; owner: string }, pat
   return (await send(`/fd/agent-preset/folder-docs?${q}`, { method: 'GET' })).json()
 }
 
-export async function getReader(agent: string, asUser?: string): Promise<Reader> {
-  return (await send(`/fd/agent-preset/reader?agent=${encodeURIComponent(agent)}`, { method: 'GET' }, asUser)).json()
+export async function getReader(agent: string, asUser?: string, into?: KbRead): Promise<Reader> {
+  const q = new URLSearchParams(into ? { kb: into.kb, tier: into.tier ?? '' } : { agent })
+  return (await send(`/fd/agent-preset/reader?${q}`, { method: 'GET' }, asUser)).json()
 }
 
 /** Start reading the material (in the background); follow it with getRead. */
@@ -272,17 +279,23 @@ export async function startRead(opts: {
   /** What to read first of material over the budget ("" — the most instructive). */
   focus: string
   asUser?: string
+  /** Into a knowledge base instead (``agent`` ''). */
+  into?: KbRead
 }): Promise<ReadJob> {
   const res = await send('/fd/agent-preset/prepare', {
     method: 'POST',
-    body: JSON.stringify({ agent: opts.agent, instructions: opts.instructions, docs: opts.docs, budget: opts.budget, focus: opts.focus }),
+    body: JSON.stringify({
+      agent: opts.agent, instructions: opts.instructions, docs: opts.docs, budget: opts.budget, focus: opts.focus,
+      ...(opts.into ? { kb: opts.into.kb, tier: opts.into.tier ?? '' } : {}),
+    }),
   }, opts.asUser)
   return res.json()
 }
 
 /** The agent's read still under way, or done and waiting for its review — null when there is none. */
-export async function getLatestRead(agent: string, asUser?: string): Promise<ReadJob | null> {
-  const res = await send(`/fd/agent-preset/prepare?agent=${encodeURIComponent(agent)}`, { method: 'GET' }, asUser)
+export async function getLatestRead(agent: string, asUser?: string, kb?: string): Promise<ReadJob | null> {
+  const q = new URLSearchParams(kb ? { kb } : { agent })
+  const res = await send(`/fd/agent-preset/prepare?${q}`, { method: 'GET' }, asUser)
   return (await res.json()).job ?? null
 }
 

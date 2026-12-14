@@ -2511,6 +2511,7 @@ from captain_claw.flight_deck import (
     agent_package,
     agent_practice,
     agent_preset,
+    kb_groups,
     knowledge_bases,
     lesson_proposals,
 )
@@ -2700,6 +2701,7 @@ app.include_router(agent_skills_router)
 app.include_router(agent_preset.router)
 app.include_router(agent_knowledge.router)
 app.include_router(knowledge_bases.router)
+app.include_router(kb_groups.router)
 app.include_router(agent_exam.router)
 app.include_router(agent_exam_loop.router)
 app.include_router(agent_onboarding.router)

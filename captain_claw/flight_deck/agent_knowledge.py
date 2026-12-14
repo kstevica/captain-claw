@@ -18,6 +18,8 @@ while the agent is off or asleep:
   section to open.
 
 Those are read-only, and the owner's alone (or an admin's acting for them).
+A knowledge base is browsed the same way (knowledge_bases: ``/fd/kb/{id}/browse…``):
+each route reads a ``Place`` — an agent's workspace, or a knowledge base's folder.
 And for the agent itself — its knowledge tool's ``add``, when its user hands
 it a file in a chat and says to keep it: ``POST …/agent/add`` takes a
 document (or the text of a picture the agent read) into the calling agent's
@@ -29,6 +31,8 @@ from __future__ import annotations
 import asyncio
 import types
 from collections import OrderedDict
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +62,23 @@ _TOOLS: OrderedDict[str, KnowledgeTool] = OrderedDict()
 _SPANS: dict[int, tuple[_Doc, list[dict]]] = {}
 
 
+@dataclass(frozen=True)
+class Place:
+    """What a knowledge browser reads: an agent's knowledge, or a knowledge base's."""
+
+    name: str
+    # The folder its knowledge/ is in.
+    workspace: Path
+    # Its setup record: the documents (``knowledge``, each with its ``file``) and ``tables``.
+    record: Callable[[], dict]
+    # The knowledge tool that reads it (blocking: called in a thread).
+    tool: Callable[[], KnowledgeTool]
+    # Its pages that aren't documents, by file: the glossary…
+    extras: dict[str, str]
+    # "the agent's knowledge": where a document that went is no longer.
+    where: str
+
+
 def _place(slug: str, user: dict) -> tuple[dict, Path, Path]:
     """The caller's own agent: its registry entry, folder and workspace (404 for anyone else's)."""
     from captain_claw.flight_deck import server as srv
@@ -65,6 +86,13 @@ def _place(slug: str, user: dict) -> tuple[dict, Path, Path]:
     agent_dir = srv.DATA_DIR / slug
     workspace = Path(entry["workspace"]) if entry.get("workspace") else agent_dir / "data" / "workspace"
     return entry, agent_dir, workspace
+
+
+def agent_place(slug: str, user: dict) -> Place:
+    entry, agent_dir, workspace = _place(slug, user)
+    return Place(name=str(entry.get("name") or slug), workspace=workspace,
+                 record=lambda: ap.earlier_setup(agent_dir, workspace), tool=lambda: _tool(workspace),
+                 extras=_EXTRAS, where="the agent's knowledge")
 
 
 def _tool(workspace: Path) -> KnowledgeTool:
@@ -96,8 +124,15 @@ def _spans(tool: KnowledgeTool, folder: Path, doc: _Doc) -> list[dict]:
 
 
 def _entries(agent_dir: Path, workspace: Path) -> tuple[dict[str, dict], list[dict]]:
-    """The setup record's documents by their file, and its tables."""
-    record = ap.earlier_setup(agent_dir, workspace)
+    """An agent's setup record's documents by their file, and its tables."""
+    return _record_entries(ap.earlier_setup(agent_dir, workspace))
+
+
+def _place_entries(place: Place) -> tuple[dict[str, dict], list[dict]]:
+    return _record_entries(place.record())
+
+
+def _record_entries(record: dict) -> tuple[dict[str, dict], list[dict]]:
     by_file = {e["file"]: e for e in record.get("knowledge") or [] if isinstance(e, dict) and e.get("file")}
     tables = [t for t in record.get("tables") or [] if isinstance(t, dict)]
     return by_file, tables
@@ -121,16 +156,24 @@ def _doc_view(folder: Path, doc: _Doc, entry: dict, tables: list[dict]) -> dict:
 
 
 async def _docs(workspace: Path) -> tuple[Path, KnowledgeTool, list[_Doc]]:
+    """An agent's knowledge: its folder, the tool that reads it, and its documents."""
     folder = workspace / "knowledge"
     tool = _tool(workspace)
     docs = await asyncio.to_thread(tool.documents, folder) if folder.is_dir() else []
     return folder, tool, docs
 
 
-def _pick(docs: list[_Doc], doc_id: str) -> _Doc:
+async def _place_docs(place: Place) -> tuple[Path, KnowledgeTool, list[_Doc]]:
+    folder = place.workspace / "knowledge"
+    tool = await asyncio.to_thread(place.tool)
+    docs = await asyncio.to_thread(tool.documents, folder) if folder.is_dir() else []
+    return folder, tool, docs
+
+
+def _pick(docs: list[_Doc], doc_id: str, place: Place) -> _Doc:
     doc = next((d for d in docs if d.file == doc_id), None)
     if doc is None:
-        raise HTTPException(404, "That document isn't in the agent's knowledge any more.")
+        raise HTTPException(404, f"That document isn't in {place.where} any more.")
     return doc
 
 
@@ -138,14 +181,17 @@ def _pick(docs: list[_Doc], doc_id: str) -> _Doc:
 async def overview(slug: str, user: dict = Depends(get_managed_user)) -> dict:
     """The agent's documents — each with its summary, size, parts and how
     much of it the model read — and its glossary and the owner's rules."""
-    entry, agent_dir, workspace = _place(slug, user)
-    folder, _, docs = await _docs(workspace)
-    by_file, tables = await asyncio.to_thread(_entries, agent_dir, workspace)
+    return await overview_of(agent_place(slug, user))
+
+
+async def overview_of(place: Place) -> dict:
+    folder, _, docs = await _place_docs(place)
+    by_file, tables = await asyncio.to_thread(_place_entries, place)
     documents = [await asyncio.to_thread(_doc_view, folder, d, by_file.get(d.file, {}), tables) for d in docs]
-    extras = [{"id": name, "title": title} for name, title in _EXTRAS.items() if (folder / name).is_file()]
+    extras = [{"id": name, "title": title} for name, title in place.extras.items() if (folder / name).is_file()]
     known = [d["read"] for d in documents if d["read"]["state"] != "unknown"]
     return {
-        "agent": str(entry.get("name") or slug),
+        "agent": place.name,
         "documents": documents,
         "extras": extras,
         "totals": {"documents": len(documents), "bytes": sum(d["bytes"] for d in documents),
@@ -160,11 +206,14 @@ async def document(slug: str, id: str = Query(..., max_length=200), user: dict =
     ``path`` (its parents), size and whether the model read it (None: a
     heading with nothing of its own, or a document from before reads were
     kept)."""
-    _, agent_dir, workspace = _place(slug, user)
-    folder, tool, docs = await _docs(workspace)
-    doc = _pick(docs, id)
+    return await document_of(agent_place(slug, user), id)
+
+
+async def document_of(place: Place, id: str) -> dict:
+    folder, tool, docs = await _place_docs(place)
+    doc = _pick(docs, id, place)
     spans = await asyncio.to_thread(_spans, tool, folder, doc)
-    by_file, tables = await asyncio.to_thread(_entries, agent_dir, workspace)
+    by_file, tables = await asyncio.to_thread(_place_entries, place)
     entry = by_file.get(doc.file, {})
     known, keys, everything = _read_marks(entry)
     return {
@@ -183,9 +232,12 @@ async def section(slug: str, id: str = Query(..., max_length=200), i: int = Quer
     """One section's own text — its heading to its first subsection — a
     page at a time, with where it starts in the files, its subsections, and
     the sections before and after it."""
-    _, agent_dir, workspace = _place(slug, user)
-    folder, tool, docs = await _docs(workspace)
-    doc = _pick(docs, id)
+    return await section_of(agent_place(slug, user), id, i, page)
+
+
+async def section_of(place: Place, id: str, i: int, page: int = 1) -> dict:
+    folder, tool, docs = await _place_docs(place)
+    doc = _pick(docs, id, place)
     spans = await asyncio.to_thread(_spans, tool, folder, doc)
     if i >= len(spans):
         raise HTTPException(404, "That section isn't in the document any more.")
@@ -200,7 +252,7 @@ async def section(slug: str, id: str = Query(..., max_length=200), i: int = Quer
             break
         if spans[n]["level"] == s["level"] + 1:
             children.append({"i": n, "title": spans[n]["title"]})
-    by_file, _ = await asyncio.to_thread(_entries, agent_dir, workspace)
+    by_file, _ = await asyncio.to_thread(_place_entries, place)
     known, keys, everything = _read_marks(by_file.get(doc.file, {}))
 
     def near(n: int) -> dict | None:
@@ -217,13 +269,16 @@ async def section(slug: str, id: str = Query(..., max_length=200), i: int = Quer
 @router.get("/{slug}/extra")
 async def extra(slug: str, id: str = Query(..., max_length=40), user: dict = Depends(get_managed_user)) -> dict:
     """The glossary or the owner's rules, whole."""
-    _, _, workspace = _place(slug, user)
-    if id not in _EXTRAS:
+    return await extra_of(agent_place(slug, user), id)
+
+
+async def extra_of(place: Place, id: str) -> dict:
+    if id not in place.extras:
         raise HTTPException(404, "There's no such page.")
-    path = workspace / "knowledge" / id
+    path = place.workspace / "knowledge" / id
     if not path.is_file():
-        raise HTTPException(404, "The agent has none.")
-    return {"id": id, "title": _EXTRAS[id], "text": await asyncio.to_thread(path.read_text, encoding="utf-8")}
+        raise HTTPException(404, f"There's none in {place.where}.")
+    return {"id": id, "title": place.extras[id], "text": await asyncio.to_thread(path.read_text, encoding="utf-8")}
 
 
 @router.get("/{slug}/search")
@@ -231,12 +286,15 @@ async def search(slug: str, q: str = Query(..., max_length=300), id: str = Query
                  user: dict = Depends(get_managed_user)) -> dict:
     """The passages that best match *q* — in one document (``id``) or all —
     each with its document, the section to open (``i``) and lines."""
-    _, _, workspace = _place(slug, user)
+    return await search_of(agent_place(slug, user), q, id)
+
+
+async def search_of(place: Place, q: str, id: str = "") -> dict:
     query = q.strip()
     if len(query) < 2:
         return {"results": []}
-    folder, tool, docs = await _docs(workspace)
-    only = _pick(docs, id) if id else None
+    folder, tool, docs = await _place_docs(place)
+    only = _pick(docs, id, place) if id else None
     passages = await tool.find(folder, docs, query, only, SEARCH_RESULTS)
     by_file = {d.file: d for d in docs}
     results: list[dict[str, Any]] = []
@@ -249,8 +307,8 @@ async def search(slug: str, q: str = Query(..., max_length=300), id: str = Query
             n = next((k for k in range(len(spans) - 1, -1, -1) if spans[k]["start"] <= p["offset"]), 0)
             hit.update(id=doc.file, title=doc.title, i=n, section=spans[n]["title"] if spans else "",
                        path=spans[n]["path"] if spans else [])
-        elif p["file"] in _EXTRAS:
-            hit.update(extra=p["file"], title=_EXTRAS[p["file"]])
+        elif p["file"] in place.extras:
+            hit.update(extra=p["file"], title=place.extras[p["file"]])
         results.append(hit)
     return {"results": results}
 

@@ -6,8 +6,8 @@ import {
   ListTree, Loader2, Map as MapIcon, ScrollText, Search, Sparkles, Table2, Wand2, X,
 } from 'lucide-react'
 import {
-  agentKnowledgeApi, type KnowledgeDoc, type KnowledgeDocDetail, type KnowledgeHit, type KnowledgeOverview,
-  type KnowledgeSection, type KnowledgeSectionText,
+  agentKnowledgeSource, type KnowledgeDoc, type KnowledgeDocDetail, type KnowledgeHit, type KnowledgeOverview,
+  type KnowledgeSection, type KnowledgeSectionText, type KnowledgeSource,
 } from '../../services/agentKnowledge'
 import type { ReadState } from '../../services/agentPreset'
 import { selectStudio, useAuthStore } from '../../stores/authStore'
@@ -30,6 +30,9 @@ import { FullscreenButton, Highlight, libraryIconBtn as iconBtn } from './librar
 //
 // Search looks through all of it (or one document) and opens the section a
 // passage is in, scrolled to it. On a phone it is one pane at a time.
+//
+// A knowledge base's page (Library → Knowledge bases) shows one the same way,
+// given its ``source``: its documents, facts and glossary, read by no agent.
 
 type Pane = 'docs' | 'sections' | 'reader'
 /** A request's answer — or why it failed — and which request it was (``key``). */
@@ -92,15 +95,20 @@ function ReadDot({ read }: { read: boolean | null }) {
     : <span className="h-1.5 w-1.5 shrink-0 rounded-full ring-1 ring-inset ring-zinc-600" title="Not read — searchable" />
 }
 
-export function KnowledgeBrowser({ agent, phone = false, embedded = false, onClose, onSetup }: {
+export function KnowledgeBrowser({ agent, source, phone = false, embedded = false, onClose, onSetup }: {
+  /** Whose knowledge: an agent's — or, with a ``source``, what shows its name (a knowledge base's). */
   agent: { slug: string; name: string }
+  /** Where it reads: an agent's knowledge (the default), or a knowledge base's. Keep it the same object. */
+  source?: KnowledgeSource
   phone?: boolean
   /** Inside another dialog (the Onboarding page's Materials): no header of its own, and Escape doesn't close it. */
   embedded?: boolean
   onClose: () => void
-  /** Open the agent's Way of working — to give it documents, or read more of them. */
+  /** Open the agent's Way of working (a knowledge base's reading) — to give it documents, or read more of them. */
   onSetup?: () => void
 }) {
+  const src = useMemo(() => source ?? agentKnowledgeSource(agent.slug), [source, agent.slug])
+  const kb = src.kind === 'kb'
   const [overview, setOverview] = useState<KnowledgeOverview | null>(null)
   const [error, setError] = useState('')
   const [tries, setTries] = useState(0)
@@ -129,21 +137,21 @@ export function KnowledgeBrowser({ agent, phone = false, embedded = false, onClo
 
   useEffect(() => {
     let live = true
-    agentKnowledgeApi.overview(agent.slug).then((o) => {
+    src.overview().then((o) => {
       if (!live) return
       setOverview(o)
       // A wide screen opens on the first document; a phone on the list.
       if (!phone && o.documents.length) setPicked((cur) => cur ?? { kind: 'doc', id: o.documents[0].id })
     }).catch((e) => { if (live) setError(message(e)) })
     return () => { live = false }
-  }, [agent.slug, phone, tries])
+  }, [src, phone, tries])
   const retry = () => { setError(''); setTries((n) => n + 1) }
 
   const docId = picked?.kind === 'doc' ? picked.id : ''
   useEffect(() => {
     if (!docId) return
     let live = true
-    agentKnowledgeApi.doc(agent.slug, docId).then((d) => {
+    src.doc(docId).then((d) => {
       if (!live) return
       // Many sections: the deeper ones folded, so the chapters show at a glance.
       const deep = new Set<number>()
@@ -157,7 +165,7 @@ export function KnowledgeBrowser({ agent, phone = false, embedded = false, onClo
       setDocGot({ key: docId, data: d })
     }).catch((e) => { if (live) setDocGot({ key: docId, error: message(e) }) })
     return () => { live = false }
-  }, [agent.slug, docId])
+  }, [src, docId])
   const detail = docGot?.key === docId ? docGot.data ?? null : null
   const detailError = docGot?.key === docId ? docGot.error ?? '' : ''
 
@@ -165,11 +173,11 @@ export function KnowledgeBrowser({ agent, phone = false, embedded = false, onClo
   useEffect(() => {
     if (!sectionKey || sectionI === null) return
     let live = true
-    agentKnowledgeApi.section(agent.slug, docId, sectionI, page)
+    src.section(docId, sectionI, page)
       .then((s) => { if (live) setSectionGot({ key: sectionKey, data: s }) })
       .catch((e) => { if (live) setSectionGot({ key: sectionKey, error: message(e) }) })
     return () => { live = false }
-  }, [agent.slug, docId, sectionI, page, sectionKey])
+  }, [src, docId, sectionI, page, sectionKey])
   // While the next section loads, the one shown stays (dimmed) — no flash of nothing.
   const section = sectionGot?.data && sectionKey && sectionGot.data.id === docId ? sectionGot.data : null
 
@@ -177,11 +185,11 @@ export function KnowledgeBrowser({ agent, phone = false, embedded = false, onClo
   useEffect(() => {
     if (!extraId) return
     let live = true
-    agentKnowledgeApi.extra(agent.slug, extraId)
+    src.extra(extraId)
       .then((x) => { if (live) setExtraGot({ key: extraId, data: x }) })
       .catch((e) => { if (live) setExtraGot({ key: extraId, error: message(e) }) })
     return () => { live = false }
-  }, [agent.slug, extraId])
+  }, [src, extraId])
   const extra = extraGot?.key === extraId ? extraGot.data ?? null : null
 
   const readerLoading = extraId ? extraGot?.key !== extraId : !!sectionKey && sectionGot?.key !== sectionKey
@@ -200,11 +208,11 @@ export function KnowledgeBrowser({ agent, phone = false, embedded = false, onClo
   useEffect(() => {
     if (!searchKey) return
     let live = true
-    agentKnowledgeApi.search(agent.slug, debounced, searchIn)
+    src.search(debounced, searchIn)
       .then((r) => { if (live) setHitsGot({ key: searchKey, data: r.results }) })
       .catch((e) => { if (live) setHitsGot({ key: searchKey, error: message(e) }) })
     return () => { live = false }
-  }, [agent.slug, debounced, searchIn, searchKey])
+  }, [src, debounced, searchIn, searchKey])
   const searching = !!searchKey && hitsGot?.key !== searchKey
   const hits = hitsGot?.key === searchKey ? hitsGot.data ?? null : null
   const searchError = hitsGot?.key === searchKey ? hitsGot.error ?? '' : ''
@@ -344,7 +352,7 @@ export function KnowledgeBrowser({ agent, phone = false, embedded = false, onClo
         <BookOpen className="h-[18px] w-[18px]" />
       </span>
       <div className="min-w-0 flex-1">
-        <h2 className="truncate text-base font-semibold text-zinc-100">{agent.name}'s knowledge</h2>
+        <h2 className="truncate text-base font-semibold text-zinc-100">{kb ? agent.name : `${agent.name}'s knowledge`}</h2>
         <p className="truncate text-xs text-zinc-500">
           {!totals ? 'The documents it was given, to search and read'
             : totals.documents === 0 ? 'No documents yet'
@@ -388,7 +396,7 @@ export function KnowledgeBrowser({ agent, phone = false, embedded = false, onClo
         </ul>
         {overview.extras.length > 0 && (
           <>
-            <p className="px-2 pb-1.5 pt-4 text-[11px] font-medium uppercase tracking-wider text-zinc-500">From the setup</p>
+            <p className="px-2 pb-1.5 pt-4 text-[11px] font-medium uppercase tracking-wider text-zinc-500">{kb ? 'Kept with it' : 'From the setup'}</p>
             <ul className="flex flex-col gap-0.5">
               {overview.extras.map((x) => (
                 <li key={x.id}>
@@ -410,7 +418,7 @@ export function KnowledgeBrowser({ agent, phone = false, embedded = false, onClo
             className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-300 transition-colors hover:border-violet-500/50 hover:text-zinc-100">
             <Wand2 className="h-3.5 w-3.5" /> Read more of them…
           </button>
-          <p className="mt-1.5 text-center text-[10px] text-zinc-600">{studio ? 'Pick what isn’t read yet.' : 'In Way of working: pick what isn\'t read yet.'}</p>
+          <p className="mt-1.5 text-center text-[10px] text-zinc-600">{studio || kb ? 'Pick what isn’t read yet.' : 'In Way of working: pick what isn\'t read yet.'}</p>
         </div>
       )}
     </div>
@@ -542,7 +550,7 @@ export function KnowledgeBrowser({ agent, phone = false, embedded = false, onClo
               <SectionView section={section} doc={detail} loading={readerLoading} onOpen={(i) => openSection(i)}
                 onPage={(p) => { setPage(p); setFocus('') }} />
             ) : detail ? (
-              <DocLanding doc={detail} onStart={(i) => openSection(i)} />
+              <DocLanding doc={detail} kb={kb} onStart={(i) => openSection(i)} />
             ) : picked ? <Spinner /> : (
               <Empty icon={<BookOpen className="h-6 w-6" />} title="Pick a document" text="Its sections show here to read." />
             )}
@@ -560,8 +568,9 @@ export function KnowledgeBrowser({ agent, phone = false, embedded = false, onClo
   } else if (!hasDocs) {
     body = (
       <Empty icon={<Layers className="h-6 w-6" />} title={`${agent.name} has no documents yet`}
-        text={`Give it your policies, manuals and price lists${studio ? '' : ' in Way of working'}: they become knowledge it can search — and read for rules and skills.`}
-        action={onSetup ? { label: studio ? 'Add documents' : 'Open Way of working', onClick: onSetup } : undefined} />
+        text={kb ? 'Add your documents once: every agent you attach it to searches them — and reading them gives facts and a glossary.'
+          : `Give it your policies, manuals and price lists${studio ? '' : ' in Way of working'}: they become knowledge it can search — and read for rules and skills.`}
+        action={onSetup ? { label: studio || kb ? 'Add documents' : 'Open Way of working', onClick: onSetup } : undefined} />
     )
   } else if (phone) {
     body = pane === 'docs' && !searchOn ? docsList
@@ -608,7 +617,7 @@ function DocRow({ doc, active, onOpen }: { doc: KnowledgeDoc; active: boolean; o
 }
 
 /** A document opened: what it is, how much the model read, and its chapters. */
-function DocLanding({ doc, onStart }: { doc: KnowledgeDocDetail; onStart: (i: number) => void }) {
+function DocLanding({ doc, kb, onStart }: { doc: KnowledgeDocDetail; kb: boolean; onStart: (i: number) => void }) {
   const studio = useAuthStore(selectStudio)
   const first = doc.sections.find((s) => s.chars > 40) ?? doc.sections[0]
   const top = doc.sections.filter((s) => s.level === 1)
@@ -644,9 +653,12 @@ function DocLanding({ doc, onStart }: { doc: KnowledgeDocDetail; onStart: (i: nu
         </div>
         <div className="mt-2.5"><ReadMeter read={doc.read} wide /></div>
         <p className="mt-2 text-xs leading-relaxed text-zinc-500">
-          {doc.read.state === 'full'
-            ? 'Its rules, procedures and facts went into the setup; all of it is searchable too.'
-            : `All of it is searchable: the agent finds any part when it needs it. Sections the model read gave rules, skills and facts — the rest can be read later${studio ? '' : ', in Way of working'}.`}
+          {kb ? (doc.read.state === 'full'
+            ? 'Its facts and terms are in the knowledge base, its rules and procedures kept as suggestions; all of it is searchable too.'
+            : 'All of it is searchable: agents it is attached to find any part when they need it. Sections the model read gave facts and terms — the rest can be read later.')
+            : doc.read.state === 'full'
+              ? 'Its rules, procedures and facts went into the setup; all of it is searchable too.'
+              : `All of it is searchable: the agent finds any part when it needs it. Sections the model read gave rules, skills and facts — the rest can be read later${studio ? '' : ', in Way of working'}.`}
         </p>
       </div>
       {first && (
