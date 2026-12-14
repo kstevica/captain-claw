@@ -649,9 +649,12 @@ def reached(q: dict, lookups: list[dict], body: str | None) -> bool:
 
 
 def _in_doc(q: dict, doc: str) -> str:
-    """The document a lookup named, without its knowledge base ("<base>/<document>") when the question is from that base."""
+    """The document a lookup named, without its knowledge base ("<base>/<document>"): the question's
+    base, or — for a question from the agent's own document since moved into one (kb_from_agent) — any."""
     lead = f"{q.get('kb') or ''}/"
-    return doc[len(lead):] if q.get("kb") and doc.casefold().startswith(lead.casefold()) else doc
+    if q.get("kb"):
+        return doc[len(lead):] if doc.casefold().startswith(lead.casefold()) else doc
+    return doc.rsplit("/", 1)[-1] if "/" in doc else doc
 
 
 def settle(grade: dict, details: list[dict]) -> dict:
@@ -878,6 +881,9 @@ def section_text(srcs: list[Source], q: dict) -> str | None:
     agent's knowledge has it now — None when the document or the section is
     gone."""
     src = next((s for s in srcs if s.file == q["doc"]), None)
+    if src is None and not q.get("kb"):
+        # From the agent's own document since moved into a knowledge base (kb_from_agent): the same file there.
+        src = next((s for s in srcs if s.kb and s.file.endswith(f"/{q['doc']}")), None)
     if src is None:
         return None
     s = next((s for s in psel.spans(src.text) if s["key"] == q["key"]), None)

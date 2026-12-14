@@ -1024,6 +1024,103 @@ async def detach(kb_id: str, agent: str, user: dict = Depends(get_managed_user))
     return {"ok": True, "detached": gone, "kb": view(row, await asyncio.to_thread(read_record, folder_of(kb_id)))}
 
 
+# ── Made from an agent ────────────────────────────────────────────────
+#
+# "I onboarded one agent and now want specialists": its documents, facts,
+# glossary and tables move into a new knowledge base (kb_from_agent) —
+# nothing is read again — attached back to it, so it searches them as
+# before, and other agents can be given them too.
+
+
+class FromAgentBody(BaseModel):
+    agent: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=_NAME_MAX * 2)
+
+
+@router.post("/from-agent")
+async def from_agent(body: FromAgentBody, request: Request, user: dict = Depends(get_managed_user)) -> dict:
+    """Share an agent's knowledge as a knowledge base: its documents, the
+    facts its setups found, its glossary and its tables move into a new one,
+    attached back to it. It keeps its rules, skills and what exams taught it.
+    Not for an agent with a public page (its visitors can't search one yet),
+    nor while documents are being read into it."""
+    from captain_claw.flight_deck import agent_lessons, agent_sharing
+    from captain_claw.flight_deck import kb_from_agent as kfa
+    from captain_claw.flight_deck import server as srv
+    from captain_claw.flight_deck.auth import get_db
+
+    owner_id = ap._owner(user)
+    entry = ap._own_process(body.agent, owner_id)
+    called = str(entry.get("name") or body.agent)
+    name = _named(user, body.name)
+    ref = agent_sharing.process_ref(body.agent, entry)
+    if ref and await get_db().get_public_agent(ref):
+        raise HTTPException(409, f"{called} has a public page, and its visitors can't search a knowledge base "
+                                 "yet: its documents stay with it.")
+    if any(j.agent == body.agent and not j.target and j.state == "running" for j in list(ap._JOBS.values())):
+        raise HTTPException(409, f"Documents are being read into {called}. Share its knowledge once that's done.")
+    agent_dir = srv.DATA_DIR / body.agent
+    workspace = Path(entry["workspace"]) if entry.get("workspace") else agent_dir / "data" / "workspace"
+    layer, keep_base = agent_lessons.teaching(request, user) if ap._auth_enabled() else ("", False)
+    owner = ap.owner_key(owner_id)
+    async with _lock(f"agent:{body.agent}"):
+        record = await asyncio.to_thread(ap.earlier_setup, agent_dir, workspace)
+        moved = kfa.moving(record, keep_base)
+        if not moved["knowledge"] and not moved["facts"] and not moved["tables"]:
+            raise HTTPException(400, f"{called} has no documents or facts of its own to share.")
+        most = await max_docs(user)
+        if len(moved["knowledge"]) > most:
+            raise HTTPException(400, f"A knowledge base keeps at most {most:,} documents, and {called} has "
+                                     f"{len(moved['knowledge']):,}.")
+        tables, missed = await asyncio.to_thread(kfa.export_tables, agent_dir, moved["tables"])
+        model = str((ap.agent_reader(body.agent, entry) or {}).get("model") or "")
+        row = await asyncio.to_thread(store().create, owner, name)
+        kb_id = row["id"]
+        kb_dir = folder_of(kb_id)
+        try:
+            kb_dir.mkdir(parents=True, exist_ok=True)
+            _, table_warnings = await write_tables(kb_dir, [], tables)
+            made = await asyncio.to_thread(kfa.tables_in, kb_dir)
+            record_kb, docs = await asyncio.to_thread(
+                kfa.write_base, workspace, kb_dir, name, moved, [t for t in tables if t["name"] in made], model)
+            fields = {"updated": record_kb["updated"], "version": 1, "docs": len(record_kb["knowledge"]),
+                      "facts": len(record_kb["facts"]), "bytes": await asyncio.to_thread(_size, kb_dir / "knowledge")}
+            await asyncio.to_thread(store().update, kb_id, **fields)
+            await asyncio.to_thread(store().attach, body.agent, kb_id, owner, str(user.get("id") or ""))
+        except Exception:
+            log.warning("knowledge base: could not make one from an agent", agent=body.agent, exc_info=True)
+            await asyncio.to_thread(store().delete, kb_id)
+            await asyncio.to_thread(shutil.rmtree, kb_dir, True)
+            raise HTTPException(500, f"{called}'s knowledge couldn't be put in a knowledge base; it still has it all.")
+        await asyncio.to_thread(INDEXES.changed, kb_dir)
+        try:
+            done = await asyncio.to_thread(kfa.strip_agent, agent_dir, workspace, record,
+                                           {**moved, "knowledge": docs}, made & {t["name"] for t in tables})
+        except Exception:
+            # The knowledge base has it all; the agent kept its copies too.
+            log.warning("knowledge base: made, but the agent's copies weren't taken out", agent=body.agent,
+                        kb=kb_id, exc_info=True)
+            done = None
+        stored, instructions, running = await ap.deliver(body.agent, entry, owner_id, agent_dir, done) if done \
+            else (False, "", srv._process_is_alive(body.agent))
+    warnings = [*table_warnings,
+                *([f"Its table{'s' if len(missed) != 1 else ''} {', '.join(missed)} couldn't be read, so "
+                   f"{'they stay' if len(missed) != 1 else 'it stays'} with {called}."] if missed else []),
+                *([f"{called} still has its own copies too: they couldn't be taken out."] if done is None else [])]
+    log.info("knowledge base: made from an agent", kb=kb_id, agent=body.agent, docs=len(docs),
+             facts=len(record_kb["facts"]), tables=len(record_kb["tables"]))
+    return {
+        "ok": True,
+        "kb": view({**row, **fields}, record_kb),
+        "moved": {"knowledge": len(docs), "facts": len(record_kb["facts"]), "glossary": len(record_kb["glossary"]),
+                  "tables": len(record_kb["tables"])},
+        "warnings": warnings,
+        "stored": stored, "instructions": instructions,
+        "block": done["block"] and f"{ap._BLOCK_OPEN}\n{done['block']}\n{ap._BLOCK_CLOSE}" if done else "",
+        "running": running,
+    }
+
+
 # ── Its suggestions, given to an agent it is attached to ──────────────
 #
 # How to work — rules, when-to-ask, templates and skills — found in its

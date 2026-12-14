@@ -71,6 +71,17 @@ export interface KnowledgeBase {
   model?: string
 }
 
+/** A knowledge base made from an agent: what moved into it, and the agent's instructions' block as for KbGiven. */
+export interface KbFromAgent {
+  kb: KnowledgeBase
+  moved: { knowledge: number; facts: number; glossary: number; tables: number }
+  warnings: string[]
+  stored: boolean
+  instructions: string
+  block: string
+  running: boolean
+}
+
 export interface KbApplied {
   ok: boolean
   mode: ApplyMode
@@ -128,6 +139,8 @@ export const kbApi = {
   /** Give an agent it is attached to the suggestions picked (each group's by place; none named: all). */
   giveSuggestions: (id: string, agent: string, pick?: Partial<Record<KbSuggestionGroup, number[]>>) =>
     call<KbGiven>(`${one(id)}/agents/${encodeURIComponent(agent)}/suggestions`, json('POST', pick ? { pick } : {})),
+  /** Move an agent's documents, facts, glossary and tables into a new knowledge base, attached back to it. */
+  fromAgent: (agent: string, name: string) => call<KbFromAgent>('/fd/kb/from-agent', json('POST', { agent, name })),
   /** The knowledge bases attached to one of the person's agents. */
   forAgent: (slug: string) => call<{ bases: KnowledgeBase[] }>(`/fd/kb/for/${encodeURIComponent(slug)}`),
 }

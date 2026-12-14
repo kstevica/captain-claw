@@ -4,9 +4,7 @@ import { BookCheck, Check, FileText, ListChecks, Loader2, ShieldQuestion, Sparkl
 import {
   kbApi, suggestedTotal, suggestedWords, type KbGiven, type KbSuggestionGroup, type KbSuggestionItems, type KbSuggestions,
 } from '../../services/knowledgeBases'
-import { useChatStore } from '../../stores/chatStore'
-import { useProcessStore } from '../../stores/processStore'
-import { stripOwnerBlock } from '../layout/agentSetup'
+import { mirrorInstructions } from './kbInstructions'
 import { libraryIconBtn as iconBtn } from './libraryParts'
 
 // ── A knowledge base's suggestions, for an agent it is attached to ────
@@ -116,15 +114,7 @@ export function KbSuggestionsDialog({ kb, agent, onClose }: {
       const res = await kbApi.giveSuggestions(kb.id, agent.slug, {
         rules: [...picked.rules], escalation: [...picked.escalation], templates: [...picked.templates], intents: [...picked.intents],
       })
-      // The agent's chat sends its instructions: mirror what Flight Deck stored (or, without
-      // accounts, put the block in this browser's copy) and send them again.
-      const procs = useProcessStore.getState()
-      const had = procs.getFleetInstructions(agent.slug)
-      const next = res.stored ? res.instructions : [stripOwnerBlock(had), res.block].filter(Boolean).join('\n\n')
-      if (next !== had) {
-        void procs.setFleetInstructions(agent.slug, next)
-          .then(() => useChatStore.getState().resendFleetIdentity(`proc-${agent.slug}`))
-      }
+      mirrorInstructions(agent.slug, res)
       setGiven(res)
     } catch (e) {
       setError(message(e))

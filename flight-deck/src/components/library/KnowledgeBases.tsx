@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   AlertTriangle, ArrowLeft, BookMarked, Bot, Check, FilePlus2, Layers, Lightbulb, Link2, Loader2, Pencil, Plus,
-  Sparkles, Table2, Trash2, Unlink, X,
+  Share2, Sparkles, Table2, Trash2, Unlink, X,
 } from 'lucide-react'
 import { kbApi, kbSource, suggestedTotal, type KnowledgeBase } from '../../services/knowledgeBases'
 import { useProcessStore } from '../../stores/processStore'
 import { AgentSetupDialog } from '../layout/AgentSetupDialog'
 import { KbPicker } from '../layout/SetupPickers'
 import { fmtBytes } from '../layout/agentSetup'
+import { ShareAsKbDialog } from './KbFromAgent'
 import { KbSuggestionsDialog, SuggestOffer } from './KbSuggestions'
 import { KnowledgeBrowser } from './KnowledgeBrowser'
 import { libraryIconBtn as iconBtn } from './libraryParts'
@@ -460,9 +461,14 @@ function More({ kb }: { kb: KnowledgeBase }) {
 
 /** The knowledge bases attached to an agent, as a row of chips: detach one, or attach more
  *  (KbPicker, over the panel this sits in — which must be ``relative``). */
-export function AgentBases({ agent }: { agent: { slug: string; name: string } }) {
+export function AgentBases({ agent, onShared }: {
+  agent: { slug: string; name: string }
+  /** Its knowledge moved into a knowledge base ("Share as a knowledge base"): its own documents are gone. */
+  onShared?: () => void
+}) {
   const [bases, setBases] = useState<KnowledgeBase[] | null>(null)
   const [picking, setPicking] = useState(false)
+  const [sharing, setSharing] = useState(false)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [tick, setTick] = useState(0)
@@ -509,8 +515,17 @@ export function AgentBases({ agent }: { agent: { slug: string; name: string } })
           <Plus className="h-3 w-3" /> Attach
         </button>
         {error && <span role="alert" className="text-xs text-red-600 dark:text-red-400">{error}</span>}
+        <button onClick={() => setSharing(true)}
+          title={`Move ${agent.name}'s documents into a knowledge base, attached back to it — for other agents too`}
+          className="ml-auto inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs text-zinc-400 transition-colors hover:bg-zinc-800/60 hover:text-zinc-100">
+          <Share2 className="h-3 w-3" /> Share as a knowledge base
+        </button>
       </div>
       {picking && <KbPicker agent={agent} onBack={() => { setPicking(false); setTick((n) => n + 1) }} />}
+      {sharing && (
+        <ShareAsKbDialog agent={agent} onClose={() => setSharing(false)}
+          onDone={() => { setTick((n) => n + 1); onShared?.() }} />
+      )}
     </>
   )
 }
