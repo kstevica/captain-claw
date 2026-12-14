@@ -122,6 +122,33 @@ async def test_an_exact_code_comes_first_and_a_quoted_phrase_is_required(tmp_pat
         index.close()
 
 
+async def test_an_apostrophe_is_not_a_quote(tmp_path, workspace, monkeypatch):
+    """Two apostrophes far apart read as one quoted phrase asked every passage
+    for the forty characters between them, and nothing was found."""
+    from captain_claw.tools import knowledge as kn
+
+    monkeypatch.setattr(kn, "POINTER_MIN", 0.0)
+    assert kn._quoted("We've valued it, and she's sure the banks' beta holds.") == []
+    assert kn._quoted("it’s what we’ve got, isn’t it") == []
+    assert kn._quoted("the '90s rules and the '80s ones") == []
+    assert kn._quoted("what does 'beta of regulated peers' mean") == ["beta of regulated peers"]
+    assert kn._quoted("she said 'don't stop now' twice") == ["don't stop now"]
+    assert kn._quoted('the "Opposite Test" and “regulated peers”') == ["Opposite Test", "regulated peers"]
+    index = _index(tmp_path, workspace)
+    try:
+        tool = _tool(workspace, index)
+        out = (await tool.execute(action="search", query="we've got banks, what's the cost of equity they'd use")).content
+        assert not out.startswith("No passage has the exact words") and "Cost of equity for banks" in out
+        # A message that quotes someone still gets its note: the quote is theirs, not words to find exactly.
+        said = ("A colleague says 'the insurers have a lower hurdle' and she's asking what beta "
+                "we use for the cost of equity for banks. What do I tell her?")
+        assert (await tool.find(tool._folder(), tool._documents(tool._folder()), said)) == []   # a search requires it
+        got = await tool.pointers(said)
+        assert got and got[0]["section"] == "6.4 Cost of equity for banks"
+    finally:
+        index.close()
+
+
 async def test_without_the_index_the_files_are_read(workspace):
     out = (await _tool(workspace).execute(action="search", query="RMA-2291 approval")).content
     assert "6.4 Cost of equity for banks" in out.split("\n[2] ")[0]

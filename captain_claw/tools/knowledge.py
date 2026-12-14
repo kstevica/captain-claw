@@ -70,7 +70,20 @@ _INDEX_LINE = re.compile(r"^- \[(?P<title>.+?)\]\((?P<file>[^)\s]+\.md)\)(?P<res
 _NOT_DOCS = {"INDEX.md", "glossary.md", "owner-rules.md"}
 _EXTRAS = ("glossary.md", "owner-rules.md")   # searched too, though not documents
 _TEXT_EXTS = {".md", ".txt"}
-_QUOTED = re.compile(r"[\"“”']([^\"“”']{3,})[\"“”']")
+# A phrase in quotes is required word for word. An apostrophe is no quote: a single quote opens a
+# phrase only where no word runs into it and closes one only where none runs on ("we've found it,
+# and she's sure" quotes nothing — read as one, it asked every passage for those forty characters).
+_QUOTED = re.compile(r"[\"“”]([^\"“”]{3,})[\"“”]|(?<!\w)['‘]((?:[^'‘’\n]|['’](?=\w)){3,}?)['’](?!\w)")
+
+
+def _quoted(query: str) -> list[str]:
+    """The phrases *query* puts in quotes."""
+    return [a or b for a, b in _QUOTED.findall(query)]
+
+
+def _unquoted(query: str, keep: bool = False) -> str:
+    """*query* without its quoted phrases — with *keep*, without their quote marks only."""
+    return _QUOTED.sub(lambda m: f" {m[1] or m[2]} " if keep else " ", query)
 _ADDABLE = (".pdf", ".docx", ".xlsx", ".pptx", ".txt", ".md", ".csv", ".html", ".htm")
 _PICTURES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic")
 _SCAN_PAGES = 12          # a scanned PDF's pages turned into pictures for the agent to read, at most
@@ -648,7 +661,9 @@ class KnowledgeTool(Tool):
         if not docs:
             return []
         out: list[dict] = []
-        for p in await self.find(folder, docs, message, None, limit * 3):
+        # Its quotes are what someone said, not words to find exactly: a search's quoted phrase
+        # is required of every passage, and a message that quotes a colleague would find nothing.
+        for p in await self.find(folder, docs, message, None, limit * 3, exact=False):
             if p["doc"] and p["score"] >= POINTER_MIN and all(p["where"] != q["where"] for q in out):
                 out.append(p)
             if len(out) >= limit:
@@ -658,13 +673,14 @@ class KnowledgeTool(Tool):
     # ── Search ────────────────────────────────────────────────────────
 
     async def find(self, folder: Path, docs: list[_Doc], query: str, only: _Doc | None = None,
-                   limit: int = 5) -> list[dict]:
+                   limit: int = 5, *, exact: bool = True) -> list[dict]:
         """The best passages for *query* in the knowledge (or one document):
         by the index when the agent has one, else by reading the files —
         each ``doc``, ``file``, ``first``/``last`` lines, ``text``, ``where``
         (document › section path), ``section`` and ``offset`` (in its
         document's text, None outside one). Flight Deck's knowledge browser
-        finds with it too.
+        finds with it too. A phrase *query* puts in quotes is required of
+        every passage, unless *exact* is off.
 
         The documents fill *limit*; the owner's rules-and-facts file and the
         glossary (``_EXTRAS``) add one passage each at most, when theirs is
@@ -699,10 +715,10 @@ class KnowledgeTool(Tool):
             hits = await asyncio.to_thread(self._scan, folder, files, query, limit * 4)
             for f in extras:
                 listed += await asyncio.to_thread(self._scan, folder, [f], query, LIST_HITS)
-        passages = (await asyncio.to_thread(self._passages, folder, docs, hits, query))[:limit]
+        passages = (await asyncio.to_thread(self._passages, folder, docs, hits, query, exact))[:limit]
         floor = passages[0]["score"] * _WEAKEST if passages else 0.0
         for f in extras:
-            own = await asyncio.to_thread(self._passages, folder, docs, [h for h in listed if h[0] == f], query)
+            own = await asyncio.to_thread(self._passages, folder, docs, [h for h in listed if h[0] == f], query, exact)
             passages += [p for p in own[:1] if p["score"] >= floor]
         passages.sort(key=lambda p: -p["score"])
         return passages
@@ -713,10 +729,10 @@ class KnowledgeTool(Tool):
             return f"No document matches {doc_name!r}. " + self._list(docs)
         passages = await self.find(folder, docs, query, only, limit)
         lead = ""
-        quoted = _QUOTED.findall(query)
+        quoted = _quoted(query)
         if not passages and quoted:
             # A phrase in quotes the documents never use: what is closest, said so.
-            passages = await self.find(folder, docs, _QUOTED.sub(r" \1 ", query), only, limit)
+            passages = await self.find(folder, docs, query, only, limit, exact=False)
             words = ", ".join(f"“{q}”" for q in quoted)
             lead = f"No passage has the exact words {words}; the closest are below. "
         if not passages:
@@ -764,17 +780,18 @@ class KnowledgeTool(Tool):
         return found[:limit]
 
     def _passages(self, folder: Path, docs: list[_Doc], hits: list[tuple[str, int, int, float]],
-                  query: str) -> list[dict]:
+                  query: str, exact: bool = True) -> list[dict]:
         """The hits as passages: each around its line that best matches the
         query, grown by whole paragraphs within the hit, with the section
         that line is in; a hit far weaker than the best, or overlapping a
         better one, left out. The exact phrase, code or amount asked for
-        ranks first, and a quoted phrase is required."""
+        ranks first, and a quoted phrase is required (not with *exact* off:
+        its words then count like the others)."""
         if not hits:
             return []
         doc_of = {f: d for d in docs for f in (d.file, *d.files)}
-        required = [_norm(q) for q in _QUOTED.findall(query)]
-        phrase = _norm(_QUOTED.sub(" ", query)) if not required else ""
+        required = [_norm(q) for q in _quoted(query)] if exact else []
+        phrase = _norm(_unquoted(query, keep=not exact)) if not required else ""
         marks = [m.casefold() for m in _marks(query)]
         terms = retrieval.query_terms(query, max_terms=16)
         top = max(h[3] for h in hits)
