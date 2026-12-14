@@ -120,6 +120,7 @@ import { FileViewer } from './FileViewer'
 import { useQuotaStore } from '../../stores/quotaStore'
 import { PlanUsageBar } from '../common/PlanUsage'
 import { statusActivity, toolActivity } from '../console/activityText'
+import { liveOutputText, type LiveOutput } from '../../stores/liveOutput'
 import type { ChatMessage, TokenUsage } from '../../services/agentChat'
 import type { ReasoningProfile } from '../../utils/reasoningEffort'
 import type { ModelSwitchInfo } from '../../utils/modelSwitch'
@@ -826,7 +827,7 @@ function ChatContent({
   onQueue,
   onCancel,
 }: {
-  session: { containerId: string; containerName: string; messages: ChatMessage[]; connected: boolean; busy: boolean; statusText: string; nextStepOptions?: NextStepOption[]; liveTurnUsage?: TokenUsage | null; closed?: { code: number; reason: string } | null; unreachable?: string | null; asleep?: boolean; waking?: boolean; hasOlder?: boolean; hasNewer?: boolean; holdScrollUntil?: number; reasoning?: ReasoningProfile | null; modelSwitch?: ModelSwitchInfo | null; held?: HeldMessage[]; stopping?: boolean }
+  session: { containerId: string; containerName: string; messages: ChatMessage[]; connected: boolean; busy: boolean; statusText: string; liveOutput?: LiveOutput | null; nextStepOptions?: NextStepOption[]; liveTurnUsage?: TokenUsage | null; closed?: { code: number; reason: string } | null; unreachable?: string | null; asleep?: boolean; waking?: boolean; hasOlder?: boolean; hasNewer?: boolean; holdScrollUntil?: number; reasoning?: ReasoningProfile | null; modelSwitch?: ModelSwitchInfo | null; held?: HeldMessage[]; stopping?: boolean }
   /** This lane's store key — for anything that reads or writes session state.
    *  The agent id lives on `session.containerId`. */
   sessionKey: string
@@ -1249,9 +1250,18 @@ function ChatContent({
         {/* Busy indicator: the agent's status in words ("Captain is
             checking your calendar"); the raw status on hover. */}
         {session.busy && (
-          <div className={`mb-3 flex items-center gap-2 text-zinc-500 ${simple ? 'text-sm' : 'text-xs'}`} title={session.statusText || undefined}>
-            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-            <span>{busyText(session.containerName, session.statusText)}</span>
+          <div className={`mb-3 text-zinc-500 ${simple ? 'text-sm' : 'text-xs'}`}>
+            <div className="flex items-center gap-2" title={session.statusText || undefined}>
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              <span>{busyText(session.containerName, session.statusText)}</span>
+            </div>
+            {/* What the running command last printed (a script's progress),
+                or how long it has been silent. */}
+            {liveOutputText(session.liveOutput) && (
+              <p className="mt-1 truncate pl-[22px] font-mono text-[11px] leading-4 text-zinc-500" data-live-output title={liveOutputText(session.liveOutput)}>
+                {liveOutputText(session.liveOutput)}
+              </p>
+            )}
           </div>
         )}
 

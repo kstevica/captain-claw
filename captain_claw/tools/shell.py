@@ -339,12 +339,79 @@ _SCRIPT_MIN_TIMEOUT = 120
 # Even if a process is producing output, it cannot run longer than this.
 _HARD_WALL_TIME = 1800
 
+# A command that has printed nothing for this long says so, and again at this
+# interval while it stays silent: whoever watches the run (the chat's live
+# line) sees it is alive. The line never enters the command's output and never
+# counts as activity.
+_HEARTBEAT_AFTER = 30.0
+_HEARTBEAT_EVERY = 30.0
+# How often a running command is looked at (timeouts, heartbeat).
+_POLL_SECONDS = 5.0
+# The chat tells a heartbeat from a line of output by this opening.
+HEARTBEAT_MARK = "[still running"
+
+# The most of a command's output the model gets back. A long result keeps its
+# start and its end: the end holds the totals and the error, and a model that
+# only ever got the start learned to hide the whole run behind `| tail`.
+_MAX_OUTPUT_CHARS = 10_000
+_OUTPUT_HEAD_SHARE = 0.25
+# How much of what a timed-out command had printed is handed back.
+_TIMEOUT_TAIL_CHARS = 1_500
+
+
+def _spoken_seconds(seconds: float) -> str:
+    """A duration as a person says it: "45 s", "6 min", "1 h 5 min"."""
+    total = max(0, int(seconds))
+    if total < 60:
+        return f"{total} s"
+    minutes = total // 60
+    if minutes < 60:
+        return f"{minutes} min"
+    return f"{minutes // 60} h {minutes % 60} min"
+
+
+def heartbeat_line(elapsed: float, quiet: float, had_output: bool) -> str:
+    """What a silent command reports: how long it has run and how long it has
+    been quiet. One line, opening with :data:`HEARTBEAT_MARK`."""
+    tail = (
+        f"no new output for {_spoken_seconds(quiet)}" if had_output else "no output yet"
+    )
+    return f"{HEARTBEAT_MARK} · {_spoken_seconds(elapsed)} · {tail}]"
+
+
+def clip_output(text: str, limit: int = _MAX_OUTPUT_CHARS) -> str:
+    """A command's output cut to ``limit`` characters, start and end kept on
+    whole lines, with a line between saying how much was left out."""
+    if len(text) <= limit:
+        return text
+    head_n = int(limit * _OUTPUT_HEAD_SHARE)
+    head, tail = text[:head_n], text[-(limit - head_n):]
+    if "\n" in head:
+        head = head[: head.rfind("\n")]
+    if "\n" in tail:
+        tail = tail[tail.find("\n") + 1:]
+    left_out = len(text) - len(head) - len(tail)
+    return (
+        f"{head}\n... [{left_out:,} of {len(text):,} characters left out here; "
+        f"the start and the end are kept] ...\n{tail}"
+    )
+
 
 class ShellTool(Tool):
     """Execute shell commands."""
 
     name = "shell"
-    description = "Execute a shell command and return its output."
+    description = (
+        "Execute a shell command and return its output. A command is stopped "
+        "after `timeout` seconds WITHOUT output (every line it prints restarts "
+        "the count) and after 30 minutes in all. A script that works through "
+        "many items or runs for more than a minute must print a short progress "
+        "line as it goes (e.g. `done 120/801` every N items or every ~30 s, "
+        "with flush): that keeps it from being stopped as silent and shows the "
+        "person how far it is. Never pipe a long run through `tail` or `head`: "
+        "that holds back every line until the end. A long output comes back "
+        "with its start and its end kept."
+    )
     timeout_seconds = 120.0
     parameters = {
         "type": "object",
@@ -355,7 +422,11 @@ class ShellTool(Tool):
             },
             "timeout": {
                 "type": "number",
-                "description": "Timeout in seconds (optional, default from config)",
+                "description": (
+                    "Seconds without output before the command is stopped "
+                    "(optional, default from config). A command that prints "
+                    "progress needs no large value."
+                ),
             },
         },
         "required": ["command"],
@@ -577,6 +648,10 @@ class ShellTool(Tool):
         gws_shim = _gws_shim_dir()
         if gws_shim:
             env["PATH"] = gws_shim + os.pathsep + env["PATH"]
+        # Python holds its prints back when its output is a pipe (as here):
+        # a script's progress lines arrived all at once at the end. Unbuffered,
+        # each line arrives when printed. A value the deck set stays.
+        env.setdefault("PYTHONUNBUFFERED", "1")
 
         # Resolve shell CWD to the workspace root so that relative paths
         # in commands (e.g., "ls pdf-test/") behave consistently with other
@@ -649,8 +724,10 @@ class ShellTool(Tool):
                 # periodically.  Whenever new stdout/stderr output arrives, the
                 # inactivity deadline resets.  A hard wall-time cap prevents
                 # infinite-running processes even if they keep producing output.
-                wall_deadline = time.monotonic() + _HARD_WALL_TIME
-                inactivity_deadline = time.monotonic() + timeout
+                started_at = time.monotonic()
+                wall_deadline = started_at + _HARD_WALL_TIME
+                inactivity_deadline = started_at + timeout
+                last_heartbeat = started_at
                 timed_out = False
                 aborted = False
 
@@ -663,7 +740,7 @@ class ShellTool(Tool):
                         inactivity_deadline - time.monotonic(),
                         wall_deadline - time.monotonic(),
                     ))
-                    check_interval = min(5.0, remaining)
+                    check_interval = min(_POLL_SECONDS, remaining)
 
                     done, _ = await asyncio.wait(
                         wait_tasks,
@@ -691,6 +768,21 @@ class ShellTool(Tool):
                         timed_out = True
                         break
 
+                    # Silent for a while: say it is still running.
+                    if (
+                        stream_cb
+                        and time_since_activity >= _HEARTBEAT_AFTER
+                        and now - last_heartbeat >= _HEARTBEAT_EVERY
+                    ):
+                        last_heartbeat = now
+                        try:
+                            stream_cb(heartbeat_line(
+                                now - started_at, time_since_activity,
+                                bool(stdout_chunks or stderr_chunks),
+                            ) + "\n")
+                        except Exception:
+                            pass
+
                 if aborted:
                     process.kill()
                     await process.wait()
@@ -709,10 +801,19 @@ class ShellTool(Tool):
                         await collect_task
                     except asyncio.CancelledError:
                         pass
-                    return ToolResult(
-                        success=False,
-                        error=f"Command timed out after {timeout}s of inactivity",
+                    # What it had printed says how far it got.
+                    printed = ("".join(stdout_chunks) + "".join(stderr_chunks)).strip()
+                    reason = (
+                        f"Command stopped at the {_HARD_WALL_TIME // 60}-minute limit"
+                        if now >= wall_deadline
+                        else f"Command timed out after {timeout}s of inactivity"
                     )
+                    if printed:
+                        reason += (
+                            "\nLast output before it was stopped:\n"
+                            + printed[-_TIMEOUT_TAIL_CHARS:]
+                        )
+                    return ToolResult(success=False, error=reason)
             except asyncio.CancelledError:
                 process.kill()
                 await process.wait()
@@ -734,10 +835,8 @@ class ShellTool(Tool):
             if stderr_text:
                 output += f"\n[stderr] {stderr_text}"
 
-            # Truncate if too long
-            max_length = 10000
-            if len(output) > max_length:
-                output = output[:max_length] + f"\n... [truncated, {len(output)} total chars]"
+            # Too long: the start and the end are kept.
+            output = clip_output(output)
 
             return ToolResult(
                 success=process.returncode == 0,
