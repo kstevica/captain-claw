@@ -2511,6 +2511,7 @@ from captain_claw.flight_deck import (
     agent_package,
     agent_practice,
     agent_preset,
+    kb_groups,
     knowledge_bases,
     lesson_proposals,
 )
@@ -2700,6 +2701,7 @@ app.include_router(agent_skills_router)
 app.include_router(agent_preset.router)
 app.include_router(agent_knowledge.router)
 app.include_router(knowledge_bases.router)
+app.include_router(kb_groups.router)
 app.include_router(agent_exam.router)
 app.include_router(agent_exam_loop.router)
 app.include_router(agent_onboarding.router)
@@ -12222,8 +12224,9 @@ async def _remove_process_agent(slug: str, *, purge: bool = False) -> ProcessAct
     _save_process_registry(registry)
     family_carrier.refresh_quietly(owner_id)
     _processes.pop(slug, None)
-    # …and its instructions, so a later agent of the same name doesn't inherit them.
+    # …and its instructions and knowledge bases, so a later agent of the same name doesn't inherit them.
     await _set_owner_agent_instructions(owner_id, "process", slug, "")
+    knowledge_bases.forget_agent(slug)
     await _forget_shared_agent(agent_ref, owner_id)
     await botport_forget_share("process", slug, owner_id)
     if purge:

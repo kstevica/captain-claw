@@ -33,6 +33,8 @@ export interface ExamQuestion {
   doc_title: string
   /** The name a setup gave the document ("" when none did): how Way of working reads it again. */
   doc_name: string
+  /** The knowledge base it is in, when it isn't the agent's own (its file: "kb:<id>/…"). */
+  kb?: string
   title: string
   path: string[]
   key: string
@@ -118,7 +120,8 @@ export interface ExamOverview {
   cost: Record<ExamSize, number>
   sizes: Record<ExamSize, number>
   /** Each document it can be examined on, with its sections worth a question — to pick from. */
-  materials: { file: string; title: string; sections: number }[]
+  /** ``kb``: the knowledge base attached to it that the document is in (none: its own). */
+  materials: { file: string; title: string; sections: number; kb?: string }[]
   /** About what one question costs, in tokens. */
   per_question: number
   /** The exam loop under way (its exam is `running` while it asks). */

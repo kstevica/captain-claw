@@ -7,6 +7,7 @@ import { useNotificationStore, type Notification, type NotificationType } from '
 import { fetchWaitingProposals, resolveProposal, type WaitingProposal } from '../../services/notifications'
 import { OPEN_LINE_EVENT } from '../../services/line'
 import { taskboardApi } from '../../services/taskboardApi'
+import { kbApi } from '../../services/knowledgeBases'
 import { useTaskboardStore } from '../../stores/taskboardStore'
 import { untrustedUrlTransform } from '../../utils/untrustedContent'
 import { useAuthStore, selectKioskLocked } from '../../stores/authStore'
@@ -27,8 +28,9 @@ import {
   SHARED_SECTION_ID, sharedNotificationAction, type SharedNotificationAction,
 } from '../../utils/sharedAgent'
 
-// What a bell row opens of an agent: its Way of working, or its onboarding's exams or lessons.
-type SetupKind = 'setup' | 'exam' | 'lessons'
+// What a bell row opens of an agent: its Way of working, or its onboarding's exams or lessons —
+// or a knowledge base's reading ('kb': the row names the knowledge base, not an agent).
+type SetupKind = 'setup' | 'exam' | 'lessons' | 'kb'
 
 function relativeTime(iso: string): string {
   const diff = Date.now() - new Date(iso).getTime()
@@ -75,6 +77,8 @@ export function NotificationBell({ align = 'right' }: { align?: 'left' | 'right'
   const [big, setBig] = useState(false)
   // An agent whose way-of-working read is done (or stopped): its setup dialog, opened from here.
   const [setupFor, setSetupFor] = useState<{ slug: string; name: string; readDocs?: string[] } | null>(null)
+  // A knowledge base whose read is done (or stopped): the same dialog, reading into it.
+  const [kbFor, setKbFor] = useState<{ id: string; name: string } | null>(null)
   // An agent whose onboarding exam ended, or a member suggested a lesson for: its onboarding, on that tab.
   const [examFor, setExamFor] = useState<{ slug: string; name: string; tab: 'exams' | 'lessons' } | null>(null)
   // A Forge agents plan that's ready for its next step, or stopped.
@@ -97,6 +101,10 @@ export function NotificationBell({ align = 'right' }: { align?: 'left' | 'right'
     setBig(false)
     // A lesson an agent noticed, or a member suggested: Lessons to approve, at that agent.
     if (kind === 'lessons') { useLessonInbox.getState().show(slug); return }
+    if (kind === 'kb') {
+      kbApi.get(slug).then((kb) => setKbFor({ id: kb.id, name: kb.name })).catch(() => undefined)
+      return
+    }
     const proc = useProcessStore.getState().processes.find((p) => p.slug === slug)
     if (kind === 'setup') setSetupFor({ slug, name: proc?.name || slug })
     else setExamFor({ slug, name: proc?.name || slug, tab: 'exams' })
@@ -132,6 +140,7 @@ export function NotificationBell({ align = 'right' }: { align?: 'left' | 'right'
         )}
         {big && <NotificationDialog onClose={() => setBig(false)} onOpenSetup={openSetup} onOpenForge={openForge} />}
         {setupFor && <AgentSetupDialog agent={setupFor} onClose={() => setSetupFor(null)} />}
+        {kbFor && <AgentSetupDialog agent={{ slug: '', name: kbFor.name }} kb={kbFor.id} onClose={() => setKbFor(null)} />}
         {forgeFor && <ForgeAgentsDialog key={forgeFor} initialPlanId={forgeFor} onClose={() => setForgeFor('')} />}
         {examFor && (
           <OnboardingDialog agent={examFor} initialTab={examFor.tab} phone={phone} onClose={() => setExamFor(null)}
@@ -333,8 +342,8 @@ function NotificationDropdown({ onClose, onEnlarge, onOpenSetup, onOpenForge, la
           <div className="px-3 py-6 text-center text-xs text-zinc-600">Nothing waits for you</div>
         ) : (
           shown.map((n) => {
-            const setup = (n.refType === 'agent_setup' || n.refType === 'agent_exam' || n.refType === 'agent_lessons')
-              && n.refId && onOpenSetup ? n.refId : ''
+            const setup = (n.refType === 'agent_setup' || n.refType === 'agent_exam' || n.refType === 'agent_lessons'
+              || n.refType === 'knowledge_base') && n.refId && onOpenSetup ? n.refId : ''
             const forge = n.refType === 'agent_forge' && n.refId && onOpenForge ? n.refId : ''
             const profile = n.refType === 'profile'
             const course = n.refType === 'course_review' || n.refType === 'course_goal' || n.refType === 'course_conflict'
@@ -361,7 +370,7 @@ function NotificationDropdown({ onClose, onEnlarge, onOpenSetup, onOpenForge, la
               onAnswered={() => { markRead(n.id); loadWaiting() }}
               onOpenTask={task ? () => { markRead(n.id); openTask(task) } : undefined}
               onRead={() => markRead(n.id)}
-              onActivate={forge ? () => onOpenForge?.(forge) : setup ? () => onOpenSetup?.(setup, exam ? 'exam' : lessons ? 'lessons' : 'setup') : profile ? openProfile
+              onActivate={forge ? () => onOpenForge?.(forge) : setup ? () => onOpenSetup?.(setup, exam ? 'exam' : lessons ? 'lessons' : n.refType === 'knowledge_base' ? 'kb' : 'setup') : profile ? openProfile
                 : tools ? () => openTools(tools, n.refId || '') : course ? openCourse : activate}
               onRemove={() => remove(n.id)}
             />

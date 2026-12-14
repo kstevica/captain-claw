@@ -2421,6 +2421,7 @@ class AgentOrchestrationMixin:
             await self._refresh_knowledge_context_cache(query=_turn_query)
         else:
             self._knowledge_context_cache = []
+            self._knowledge_bases_cache = []
         await _external_recall
         if clarification_context_applied:
             self._emit_tool_output(

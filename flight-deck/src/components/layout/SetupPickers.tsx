@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
-  ArrowLeft, Check, ChevronRight, Cloud, Folder, FolderCheck, FolderSymlink, Library, Loader2, Plus, Search, Share2, X,
+  ArrowLeft, BookMarked, Check, ChevronRight, Cloud, Folder, FolderCheck, FolderSymlink, Layers, Library, Loader2, Plus, Search, Share2, X,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { folderDocs, type FolderPick } from '../../services/agentPreset'
 import { fileLibraryApi, type LibraryItem } from '../../services/fileLibraryApi'
+import { kbApi, kbGroupsApi, suggestedTotal, type KbGroup, type KbSuggestions, type KnowledgeBase } from '../../services/knowledgeBases'
+import { GroupSuggestOffer } from '../library/KbGroups'
+import { KbSuggestionsDialog, SuggestOffer } from '../library/KbSuggestions'
 import { vfsApi, type FolderRef } from '../../services/vfsApi'
 import type { VFSEntry, VFSProject } from '../../stores/vfsStore'
 import { SETUP_EXTS, extOf, fileLook, fmtBytes, folderKey, plural } from './agentSetup'
@@ -18,6 +21,11 @@ import { SETUP_EXTS, extOf, fileLook, fmtBytes, folderKey, plural } from './agen
 // and mounted ones, and those shared with them), where a file or a whole
 // folder can be picked. A folder is opened up into its documents only when
 // it's added (GET /fd/agent-preset/folder-docs), so picking one is instant.
+//
+// A third, for an agent, attaches knowledge bases (KbPicker): documents read
+// once and kept by the person, which the agent then searches with its own —
+// and their groups of them, each attached as one. It is also the agent's
+// Materials' way to attach one.
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -29,7 +37,7 @@ const QUIET = 'inline-flex h-10 items-center justify-center gap-2 rounded-full b
 const FIELD = 'w-full rounded-full border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] py-2.5 pl-10 pr-9 text-base text-zinc-200 shadow-sm placeholder:text-zinc-500 focus:border-violet-500/60 focus:outline-none focus:ring-4 focus:ring-violet-500/10 wide:py-2 wide:text-sm'
 
 /** The frame both pickers share: a header with the way back, a search, the list, the footer. */
-function PickerShell({ icon: Icon, title, hint, onBack, search, children, footer }: {
+export function PickerShell({ icon: Icon, title, hint, onBack, search, children, footer }: {
   icon: LucideIcon
   title: string
   hint: ReactNode
@@ -530,6 +538,230 @@ export function FolderPicker({ have, room, onCancel, onAdd }: {
             ) : <Nothing icon={Folder} title="This folder is empty" />}
           </>
         )
+      )}
+    </PickerShell>
+  )
+}
+
+
+// ── Knowledge bases, attached to an agent ─────────────────────────────
+
+const ago = (epoch: number) => {
+  const s = Math.max(0, Date.now() / 1000 - epoch)
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`
+  return `${Math.round(s / 86400)} days ago`
+}
+
+/** The person's knowledge bases, each attached to the agent with a click (and detached again):
+ *  it searches them from its next reply; groups above them, each attached as one.
+ *  ``onChanged``: the names attached now (a group's as “the group …”). */
+export function KbPicker({ agent, onBack, onChanged }: {
+  agent: { slug: string; name: string }
+  onBack: () => void
+  onChanged?: (attached: string[]) => void
+}) {
+  const [bases, setBases] = useState<KnowledgeBase[] | null>(null)
+  const [groups, setGroups] = useState<KbGroup[]>([])
+  const [on, setOn] = useState<Set<string>>(new Set())
+  // Groups attached to it, and how many bases it searches in all (at most ``most``).
+  const [onGroups, setOnGroups] = useState<Set<string>>(new Set())
+  const [searched, setSearched] = useState(0)
+  const [most, setMost] = useState(12)
+  const [busy, setBusy] = useState('')
+  const [err, setErr] = useState('')
+  const [q, setQ] = useState('')
+  // Just attached, and it suggests how to work: offered. ``review``: its list, open.
+  const [offer, setOffer] = useState<{ id: string; name: string; suggestions: KbSuggestions } | null>(null)
+  const [groupOffer, setGroupOffer] = useState<{ id: string; bases: { id: string; name: string; count: number }[] } | null>(null)
+  const [review, setReview] = useState<{ id: string; name: string } | null>(null)
+
+  const mine = () => kbApi.forAgent(agent.slug).then((r) => {
+    setOn(new Set(r.bases.map((b) => b.id)))
+    setOnGroups(new Set((r.groups ?? []).map((g) => g.id)))
+    setSearched(r.searched ?? r.bases.length)
+    setMost(r.max_bases ?? 12)
+  })
+  useEffect(() => {
+    let live = true
+    Promise.all([kbApi.list(), kbGroupsApi.list().catch(() => ({ groups: [] as KbGroup[] })), mine()])
+      .then(([all, g]) => { if (live) { setBases(all.bases); setGroups(g.groups) } })
+      .catch((e) => { if (live) setErr(message(e)) })
+    return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agent.slug])
+
+  const said = (bs: Set<string>, gs: Set<string>) => onChanged?.([
+    ...groups.filter((g) => gs.has(g.id)).map((g) => `the group ${g.name}`),
+    ...(bases ?? []).filter((x) => bs.has(x.id)).map((x) => x.name),
+  ])
+
+  const toggle = async (b: KnowledgeBase) => {
+    if (busy) return
+    setBusy(b.id)
+    setErr('')
+    try {
+      const next = new Set(on)
+      if (on.has(b.id)) {
+        await kbApi.detach(b.id, agent.slug)
+        next.delete(b.id)
+        if (offer?.id === b.id) setOffer(null)
+      } else {
+        const res = await kbApi.attach(b.id, agent.slug)
+        next.add(b.id)
+        if (res.attached && res.kb.suggestions && suggestedTotal(res.kb.suggestions) > 0) {
+          setOffer({ id: b.id, name: b.name, suggestions: res.kb.suggestions })
+        }
+      }
+      setOn(next)
+      said(next, onGroups)
+      await mine()
+    } catch (e) {
+      setErr(message(e))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const toggleGroup = async (g: KbGroup) => {
+    if (busy) return
+    setBusy(g.id)
+    setErr('')
+    try {
+      const next = new Set(onGroups)
+      if (onGroups.has(g.id)) {
+        await kbGroupsApi.detach(g.id, agent.slug)
+        next.delete(g.id)
+        if (groupOffer?.id === g.id) setGroupOffer(null)
+      } else {
+        const res = await kbGroupsApi.attach(g.id, agent.slug)
+        next.add(g.id)
+        if (res.attached && res.suggestions.length) setGroupOffer({ id: g.id, bases: res.suggestions })
+      }
+      setOnGroups(next)
+      said(on, next)
+      await mine()
+    } catch (e) {
+      setErr(message(e))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  // A base it searches through an attached group: which ones.
+  const via = useMemo(() => {
+    const out = new Map<string, string[]>()
+    for (const g of groups) {
+      if (!onGroups.has(g.id)) continue
+      for (const b of g.bases) out.set(b.id, [...(out.get(b.id) ?? []), g.name])
+    }
+    return out
+  }, [groups, onGroups])
+
+  const shown = useMemo(() => {
+    const words = q.trim().toLowerCase()
+    return (bases ?? []).filter((b) => !words || b.name.toLowerCase().includes(words))
+  }, [bases, q])
+
+  return (
+    <PickerShell icon={BookMarked} title="Knowledge bases" onBack={onBack}
+      hint={`Documents read once, kept for many agents — ${agent.name} searches the ones attached with its own`}
+      search={bases && bases.length > 6 ? <SearchField value={q} onChange={setQ} placeholder="Find a knowledge base…" label="Find a knowledge base" /> : undefined}
+      footer={(
+        <div className="flex flex-col-reverse gap-2 wide:flex-row wide:items-center">
+          <span className="text-xs text-zinc-500 wide:mr-auto">
+            {searched ? `${agent.name} searches ${plural(searched, 'knowledge base')} — at most ${most}` : 'Make one in Library → Knowledge bases'}
+          </span>
+          <button onClick={onBack} className={PRIMARY}><Check className="h-4 w-4" /> Done</button>
+        </div>
+      )}>
+      {err && <p role="alert" className="mb-3 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">{err}</p>}
+      {offer && (
+        <div className="mb-3">
+          <SuggestOffer kbName={offer.name} agentName={agent.name} suggestions={offer.suggestions}
+            onReview={() => { setReview(offer); setOffer(null) }} onDismiss={() => setOffer(null)} />
+        </div>
+      )}
+      {groupOffer && (
+        <div className="mb-3">
+          <GroupSuggestOffer agentName={agent.name} bases={groupOffer.bases}
+            onReview={(b) => setReview(b)} onDismiss={() => setGroupOffer(null)} />
+        </div>
+      )}
+      {review && <KbSuggestionsDialog kb={review} agent={agent} onClose={() => setReview(null)} />}
+      {groups.length > 0 && !q.trim() && (
+        <>
+          <p className="fd-section-label mb-2 flex items-center gap-1.5"><Layers className="h-3.5 w-3.5" /> Groups</p>
+          <ul className="mb-5 grid grid-cols-1 gap-2.5 md:grid-cols-2">
+            {groups.map((g) => {
+              const attached = onGroups.has(g.id)
+              return (
+                <li key={g.id}>
+                  <button onClick={() => void toggleGroup(g)} disabled={!!busy} aria-pressed={attached}
+                    className={`group flex h-full w-full gap-3 rounded-2xl border p-3.5 text-left transition-all disabled:opacity-60 ${attached
+                      ? 'border-violet-500/60 bg-violet-500/[0.07] shadow-sm' : 'border-[var(--fd-line)] bg-[var(--fd-surface-raised)] hover:-translate-y-0.5 hover:border-violet-500/40 hover:shadow-md'}`}>
+                    <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${attached
+                      ? 'bg-violet-600 text-white' : 'bg-[var(--fd-accent-soft)] text-[var(--fd-accent-text)]'}`}>
+                      {busy === g.id ? <Loader2 className="h-[18px] w-[18px] animate-spin" /> : attached ? <Check className="h-[18px] w-[18px]" /> : <Layers className="h-[18px] w-[18px]" />}
+                    </span>
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate text-sm font-medium text-zinc-100">{g.name}</span>
+                      <span className="truncate text-[11px] text-zinc-500">
+                        {g.bases.length ? g.bases.map((b) => b.name).join(', ') : 'Nothing in it yet'}
+                      </span>
+                      <span className={`mt-1.5 text-[11px] font-medium ${attached ? 'text-violet-700 dark:text-violet-300' : 'text-zinc-500'}`}>
+                        {attached ? 'Attached — click to detach' : `${plural(g.bases.length, 'knowledge base')} · click to attach`}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+          {shown.length > 0 && <p className="fd-section-label mb-2 flex items-center gap-1.5"><BookMarked className="h-3.5 w-3.5" /> Knowledge bases</p>}
+        </>
+      )}
+      {!err && bases === null && <Waiting />}
+      {bases && bases.length === 0 && (
+        <div className="flex flex-col items-center py-16 text-center">
+          <span className="fd-empty-mark"><BookMarked className="h-6 w-6" /></span>
+          <p className="fd-empty-title mt-4 text-base">No knowledge bases yet</p>
+          <p className="fd-empty-text mt-1 max-w-sm text-xs leading-relaxed">
+            A knowledge base keeps documents read once — a data room, your policies — for every agent you attach it to.
+            Make one in Library → Knowledge bases.
+          </p>
+        </div>
+      )}
+      {shown.length > 0 && (
+        <ul className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+          {shown.map((b) => {
+            const attached = on.has(b.id)
+            return (
+              <li key={b.id}>
+                <button onClick={() => void toggle(b)} disabled={!!busy} aria-pressed={attached}
+                  className={`group flex h-full w-full gap-3 rounded-2xl border p-3.5 text-left transition-all disabled:opacity-60 ${attached
+                    ? 'border-violet-500/60 bg-violet-500/[0.07] shadow-sm' : 'border-[var(--fd-line)] bg-[var(--fd-surface-raised)] hover:-translate-y-0.5 hover:border-violet-500/40 hover:shadow-md'}`}>
+                  <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${attached
+                    ? 'bg-violet-600 text-white' : 'bg-[var(--fd-accent-soft)] text-[var(--fd-accent-text)]'}`}>
+                    {busy === b.id ? <Loader2 className="h-[18px] w-[18px] animate-spin" /> : attached ? <Check className="h-[18px] w-[18px]" /> : <BookMarked className="h-[18px] w-[18px]" />}
+                  </span>
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate text-sm font-medium text-zinc-100">{b.name}</span>
+                    <span className="truncate text-[11px] text-zinc-500">
+                      {[b.access && b.access !== 'owner' ? `${b.owner_name || 'Shared'}'s` : '', plural(b.docs, 'document'),
+                        b.facts ? plural(b.facts, 'fact') : '', b.bytes ? fmtBytes(b.bytes) : '', `updated ${ago(b.updated)}`].filter(Boolean).join(' · ')}
+                    </span>
+                    <span className={`mt-1.5 text-[11px] font-medium ${attached ? 'text-violet-700 dark:text-violet-300' : 'text-zinc-500'}`}>
+                      {attached ? 'Attached — click to detach'
+                        : via.has(b.id) ? `Searched through ${via.get(b.id)!.map((n) => `“${n}”`).join(', ')} · click to attach it too`
+                          : b.users ? `Used by ${plural(b.users, 'agent')} · click to attach` : 'Click to attach'}
+                    </span>
+                  </span>
+                </button>
+              </li>
+            )
+          })}
+        </ul>
       )}
     </PickerShell>
   )

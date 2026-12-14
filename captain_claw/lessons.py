@@ -15,6 +15,12 @@ The file is read again when it changes; the agent never writes it. While
 serving, a second file joins it: the lessons the agent's manager approved
 from users' chats (``serving.approved_lessons_file``), kept beside the
 template's versions. A lesson in both counts once.
+
+The knowledge bases attached to the agent bring their facts too: each a
+file the knowledge tool keeps under ``kb-facts/`` (fetched from Flight Deck
+when the base changes), read after the agent's own (:meth:`LessonBook.set_bases`)
+and ranked with them. Each names its base (``kb``). A turn that may not read
+knowledge bases — a public page's visitor's — gets none of them.
 """
 
 from __future__ import annotations
@@ -42,6 +48,7 @@ _COSINE_FLOOR = 0.35              # a meaning match counts only above this cosin
 _COSINE_REACH = 0.8               # … and within this share of the best one
 _EMBED_BATCH = 256                # lessons embedded in one call, the first time they are needed
 _LABELS = {"rule": "rule", "ask_first": "ask your owner first", "fact": "fact"}
+BASES_FOLDER = "kb-facts"         # beside lessons.json: the attached knowledge bases' facts, a file each
 
 Embed = Callable[[list[str]], Sequence[Sequence[float]]]
 
@@ -57,6 +64,11 @@ def _default_paths() -> list[Path]:
     if approved is not None:
         paths.append(approved)
     return paths
+
+
+def bases_folder() -> Path:
+    """Where the attached knowledge bases' facts are kept, a file each."""
+    return Path(PATH).expanduser().parent / BASES_FOLDER
 
 
 def _read(path: Path) -> list[dict[str, Any]] | None:
@@ -80,6 +92,8 @@ class LessonBook:
         chosen = list(paths) if paths is not None else ([path] if path is not None else _default_paths())
         self.paths = [Path(p).expanduser() for p in chosen]
         self.path = self.paths[0] if self.paths else (PATH).expanduser()
+        self._own_paths = len(self.paths)                # the agent's own files; the knowledge bases' come after
+        self._own = 0                                    # how many lessons are its own: the first ones
         self.lessons: list[dict[str, Any]] = []
         self._sig: tuple[tuple[int, int] | None, ...] | None = None
         self._db: sqlite3.Connection | None = None
@@ -88,6 +102,14 @@ class LessonBook:
         self._folded: list[str] = []                     # each lesson's text, folded (retrieval.fold)
         self._word_rows: dict[str, int] = {}             # how many lessons hold a word
         self._lock = threading.Lock()
+
+    def set_bases(self, paths: Sequence[Path]) -> None:
+        """Read the attached knowledge bases' facts, one file each, after the
+        agent's own lessons (read again when the list or a file changes)."""
+        with self._lock:
+            chosen = self.paths[:self._own_paths] + [Path(p) for p in paths]
+            if chosen != self.paths:
+                self.paths, self._sig = chosen, None
 
     def _load(self) -> None:
         stamps: list[tuple[int, int] | None] = []
@@ -98,19 +120,22 @@ class LessonBook:
             except OSError:
                 stamps.append(None)
         if all(s is None for s in stamps):
-            self.lessons, self._sig, self._db = [], None, None
+            self.lessons, self._sig, self._db, self._own = [], None, None, 0
             return
         sig = tuple(stamps)
         if sig == self._sig:
             return
         lessons: list[dict[str, Any]] = []
         seen: set[str] = set()
-        for p, stamp in zip(self.paths, stamps, strict=True):
+        own = 0
+        for n, (p, stamp) in enumerate(zip(self.paths, stamps, strict=True)):
             for x in (_read(p) or []) if stamp is not None else []:
-                if str(x["id"]) not in seen:   # the first file's wins: the template's own
+                if str(x["id"]) not in seen:   # the first file's wins: the template's own, the agent's own
                     seen.add(str(x["id"]))
                     lessons.append(x)
-        self.lessons = lessons
+            if n == self._own_paths - 1:
+                own = len(lessons)
+        self.lessons, self._own = lessons, own if self._own_paths else 0
         db = sqlite3.connect(":memory:", check_same_thread=False)
         db.execute("CREATE VIRTUAL TABLE lx USING fts5(text, section, doc)")
         db.executemany("INSERT INTO lx(rowid, text, section, doc) VALUES (?, ?, ?, ?)",
@@ -123,16 +148,16 @@ class LessonBook:
         self._folded = [retrieval.fold(x["text"]) for x in self.lessons]
         self._word_rows = {}
         self._sig = sig
-        log.info("Lessons loaded", lessons=len(self.lessons))
+        log.info("Lessons loaded", lessons=len(self.lessons), from_bases=len(self.lessons) - self._own)
 
-    def _by_words(self, query: str) -> list[int]:
+    def _by_words(self, query: str, upto: int) -> list[int]:
         terms = retrieval.query_terms(query, max_terms=12)
-        if not terms or self._db is None:
+        if not terms or self._db is None or not upto:
             return []
         try:
             rows = self._db.execute(
-                "SELECT rowid, text, section FROM lx WHERE lx MATCH ? ORDER BY bm25(lx) LIMIT ?",
-                ("{text section} : (" + retrieval.fts_match(terms) + ")", _CANDIDATES)).fetchall()
+                "SELECT rowid, text, section FROM lx WHERE lx MATCH ? AND rowid < ? ORDER BY bm25(lx) LIMIT ?",
+                ("{text section} : (" + retrieval.fts_match(terms) + ")", upto, _CANDIDATES)).fetchall()
         except sqlite3.Error as exc:
             log.debug("Lessons word search failed", error=str(exc))
             return []
@@ -171,8 +196,8 @@ class LessonBook:
             self._matrix = rows / np.where(norms == 0, 1.0, norms)
         return self._matrix
 
-    def _by_meaning(self, query: str, embed: Embed | None) -> list[int]:
-        if embed is None or not self.lessons:
+    def _by_meaning(self, query: str, embed: Embed | None, upto: int) -> list[int]:
+        if embed is None or not self.lessons or not upto:
             return []
         try:
             import numpy as np
@@ -186,21 +211,23 @@ class LessonBook:
         norm = float(np.linalg.norm(q))
         if not norm:
             return []
-        scores = matrix @ (q / norm)
+        scores = matrix[:upto] @ (q / norm)
         top = np.argsort(-scores, kind="stable")[:_CANDIDATES]
         best = float(scores[top[0]]) if len(top) else 0.0
         return [int(n) for n in top if scores[n] >= _COSINE_FLOOR and scores[n] >= best * _COSINE_REACH]
 
     def relevant(self, query: str, *, instructions: str = "", embed: Embed | None = None,
-                 limit: int = MAX_ITEMS, budget: int = MAX_CHARS) -> list[dict[str, Any]]:
+                 limit: int = MAX_ITEMS, budget: int = MAX_CHARS, bases: bool = True) -> list[dict[str, Any]]:
         """The lessons *query* bears on, best first — none already in
-        *instructions* — within *limit* items and *budget* characters."""
+        *instructions* — within *limit* items and *budget* characters; the
+        agent's own only, without *bases* (its knowledge bases' facts left out)."""
         with self._lock:
             self._load()
             if not self.lessons or not query.strip():
                 return []
-            ranks = retrieval.rrf([[str(n) for n in self._by_words(query)],
-                                   [str(n) for n in self._by_meaning(query, embed)]])
+            upto = len(self.lessons) if bases else self._own
+            ranks = retrieval.rrf([[str(n) for n in self._by_words(query, upto)],
+                                   [str(n) for n in self._by_meaning(query, embed, upto)]])
             given = _flat(instructions)
             out: list[dict[str, Any]] = []
             used = 0
@@ -224,9 +251,15 @@ def note(lessons: list[dict[str, Any]]) -> str:
     lines = ["Your owner's lessons that bear on this message — rules they set and facts they taught you. "
              "Follow them as you follow your instructions; where one names its document and section, read that "
              "section (knowledge tool) when the details matter:"]
+    if any(x.get("kb") for x in lessons):
+        lines[0] = lines[0].replace("facts they taught you.", "facts they taught you, and facts from your knowledge "
+                                    "bases (named with each; read one as doc=\"<knowledge base>/<document>\").")
     for x in lessons:
         src = x.get("source") or {}
-        where = f" (from {src['doc']}{' — ' + src['section'] if src.get('section') else ''})" if src.get("doc") else ""
+        kb = str(x.get("kb") or "")
+        doc = f"{kb}/{src['doc']}" if kb and src.get("doc") else src.get("doc") or ""
+        where = (f" (from {doc}{' — ' + src['section'] if src.get('section') else ''})" if doc
+                 else f" (from the knowledge base {kb})" if kb else "")
         lines.append(f"- [{_LABELS.get(str(x.get('kind')), 'rule')}] {x['text']}{where}")
     return "\n".join(lines)
 
