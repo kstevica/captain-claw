@@ -27,7 +27,9 @@ log = get_logger(__name__)
 
 router = APIRouter(prefix="/fd/shares", tags=["shares"])
 
-VALID_TYPES = {"archetype", "code", "basna", "council", "vfs", "external_tool"}
+# ``kb``: a knowledge base (knowledge_bases) — view searches it and attaches it
+# to one's own agents; edit adds documents to it too.
+VALID_TYPES = {"archetype", "code", "basna", "council", "vfs", "external_tool", "kb"}
 VALID_PERMS = {"view", "edit"}
 # An agent is shared with deck users or public (public_agents), never both.
 PUBLIC_AGENT_DETAIL = ("This agent is public. Turn its public page off before sharing it "
@@ -62,6 +64,12 @@ async def owns_resource(db, user_id: str, resource_type: str, resource_id: str) 
             return owner == user_id and xt.exists(owner, slug)
         except xt.ToolError:
             return False
+    if resource_type == "kb":
+        from captain_claw.flight_deck import agent_preset as ap
+        from captain_claw.flight_deck import knowledge_bases as kbs
+
+        row = await asyncio.to_thread(kbs.store().get, resource_id) if kbs._ID.fullmatch(str(resource_id or "")) else None
+        return row is not None and bool(user_id) and row["owner"] == ap.owner_key(user_id)
     if resource_type in ("code", "vfs"):
         # A Code project and a VFS folder are the same on-disk resource.
         from captain_claw.flight_deck.vfs_routes import _user_root
@@ -218,6 +226,13 @@ async def create_resource_share(body: ShareCreate, user: dict = Depends(get_curr
             slug = body.resource_id.partition("/")[2]
             title = f"{sharer} offered you their custom tool “{slug}”"
             body_text = "Add it under Custom tools → Shared with me to let your agents use it."
+        elif body.resource_type == "kb":
+            from captain_claw.flight_deck import knowledge_bases as kbs
+
+            row = await asyncio.to_thread(kbs.store().get, body.resource_id)
+            title = f"{sharer} shared the knowledge base “{row['name'] if row else 'a knowledge base'}” with you"
+            body_text = ("Attach it to your agents from Library → Knowledge bases"
+                         + (", and add documents to it." if perm == "edit" else "."))
         else:
             title = f"{sharer} shared a {body.resource_type} with you"
             body_text = body.resource_id
@@ -364,6 +379,8 @@ async def delete_resource_share(
             await db.get_user_by_id(grantee_id)):
         raise HTTPException(400, GUEST_DETAIL)
     ok = await db.delete_share(resource_type, resource_id, user["id"], grantee_id)
+    if ok and resource_type == "kb":
+        await _kb_share_ended(resource_id, user["id"], grantee_id)
     if ok and resource_type == agent_sharing.AGENT_RESOURCE:
         await _revoke_agent_member(resource_id, grantee_id, "Access removed")
         try:
@@ -389,6 +406,18 @@ async def leave_resource_share(
     """Remove a resource that was shared with me from my view (grantee side)."""
     db = get_db()
     ok = await db.delete_share(resource_type, resource_id, owner_id, user["id"])
+    if ok and resource_type == "kb":
+        await _kb_share_ended(resource_id, owner_id, user["id"])
     if ok and resource_type == agent_sharing.AGENT_RESOURCE:
         await _revoke_agent_member(resource_id, user["id"], "You left this shared agent")
     return {"ok": ok}
+
+
+async def _kb_share_ended(kb_id: str, owner_id: str, grantee_id: str) -> None:
+    """A knowledge base's share ended: the grantee's agents stop searching it."""
+    from captain_claw.flight_deck import knowledge_bases as kbs
+
+    try:
+        await kbs.unshare(kb_id, owner_id, grantee_id)
+    except Exception:
+        log.warning("Could not detach a knowledge base whose share ended", exc_info=True)

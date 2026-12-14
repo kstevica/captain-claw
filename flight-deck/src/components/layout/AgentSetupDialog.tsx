@@ -125,13 +125,15 @@ const STEPS: { id: Step; label: string }[] = [
   { id: 'done', label: 'Done' },
 ]
 
-export function AgentSetupDialog({ agent, kb, asUser, ownerLabel, onClose }: {
+export function AgentSetupDialog({ agent, kb, addOnly = false, asUser, ownerLabel, onClose }: {
   /** The agent just created: its slug, display name and archetype role — and documents it keeps to
    *  read now (the exam's "Read this part"), staged as soon as it opens. For a knowledge base, its
    *  name (slug ''), and its documents to read more of. */
   agent: { slug: string; name: string; role?: string; readDocs?: string[]; files?: File[]; instructions?: string }
   /** Read into this knowledge base (its id), not an agent. */
   kb?: string
+  /** It may only be added to, not replaced: a knowledge base shared with the person to edit. */
+  addOnly?: boolean
   /** Admin setting up an agent FOR that user (their model, their library). */
   asUser?: string
   ownerLabel?: string
@@ -574,7 +576,7 @@ export function AgentSetupDialog({ agent, kb, asUser, ownerLabel, onClose }: {
         {step === 'material' && !opening && (
           <>
             {current?.has && (
-              <EarlierSetup name={name} kb={!!kb} current={current} mode={mode} onMode={(m) => { setMode(m); setReview(null) }}
+              <EarlierSetup name={name} kb={!!kb} addOnly={addOnly} current={current} mode={mode} onMode={(m) => { setMode(m); setReview(null) }}
                 added={new Set(docs.filter((d) => d.known).map((d) => d.name))} adding={addingKnown}
                 room={maxFiles - docs.length} onRead={(names) => void addKnown(names)} />
             )}
@@ -780,10 +782,12 @@ function setupSummary(c: Pick<SetupCounts, 'rules' | 'escalation' | 'templates' 
 }
 
 /** The setup an agent already has, and whether the new one adds to it or replaces it. */
-function EarlierSetup({ name, kb = false, current, mode, onMode, added, adding, room, onRead }: {
+function EarlierSetup({ name, kb = false, addOnly = false, current, mode, onMode, added, adding, room, onRead }: {
   name: string
   /** A knowledge base's, not an agent's. */
   kb?: boolean
+  /** Only "Add to it": a knowledge base shared with the person to edit — its owner alone replaces it. */
+  addOnly?: boolean
   current: CurrentSetup
   mode: ApplyMode
   onMode: (m: ApplyMode) => void
@@ -809,7 +813,9 @@ function EarlierSetup({ name, kb = false, current, mode, onMode, added, adding, 
   const summary = setupSummary({
     ...current, intents: current.skills.length, knowledge: current.knowledge.length, tables: current.tables?.length ?? 0,
   })
-  const options: { id: ApplyMode; label: string }[] = [{ id: 'add', label: 'Add to it' }, { id: 'replace', label: 'Replace it' }]
+  const options: { id: ApplyMode; label: string }[] = addOnly
+    ? [{ id: 'add', label: 'Add to it' }]
+    : [{ id: 'add', label: 'Add to it' }, { id: 'replace', label: 'Replace it' }]
   return (
     <div className="shrink-0 border-b border-[var(--fd-line)] bg-gradient-to-r from-violet-500/[0.07] to-transparent px-4 py-3.5 wide:px-6">
       <div className="flex flex-col gap-2.5 wide:flex-row wide:items-center">
@@ -822,7 +828,7 @@ function EarlierSetup({ name, kb = false, current, mode, onMode, added, adding, 
             <span className="text-zinc-500"> Documents: {current.knowledge.map((k) => k.title).join(', ')}.</span>
           )}
         </p>
-        <div role="radiogroup" aria-label="Add to its setup or replace it"
+        {options.length > 1 && <div role="radiogroup" aria-label="Add to its setup or replace it"
           className="flex shrink-0 self-start rounded-full border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] p-0.5 shadow-sm wide:self-auto">
           {options.map((o) => (
             <button key={o.id} role="radio" aria-checked={mode === o.id} onClick={() => onMode(o.id)}
@@ -832,11 +838,12 @@ function EarlierSetup({ name, kb = false, current, mode, onMode, added, adding, 
               {o.label}
             </button>
           ))}
-        </div>
+        </div>}
       </div>
       <p className="mt-1.5 text-[11px] text-zinc-500 wide:pl-[2.625rem]">
         {kb ? (mode === 'add'
           ? 'What you add now joins it. A document you give again replaces its earlier copy (a spreadsheet, its tables too).'
+            + (addOnly ? ' It is shared with you to add to: only its owner can replace what it holds.' : '')
           : 'Its documents, facts, terms, tables and suggestions are taken out and this read goes in their place.')
           : mode === 'add'
             ? 'What you add now joins it. A document you give again replaces its earlier copy (a spreadsheet, its tables too); newer rules come first.'

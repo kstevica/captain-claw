@@ -653,7 +653,8 @@ export function KbPicker({ agent, onBack, onChanged }: {
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span className="truncate text-sm font-medium text-zinc-100">{b.name}</span>
                     <span className="truncate text-[11px] text-zinc-500">
-                      {[plural(b.docs, 'document'), b.facts ? plural(b.facts, 'fact') : '', b.bytes ? fmtBytes(b.bytes) : '', `updated ${ago(b.updated)}`].filter(Boolean).join(' · ')}
+                      {[b.access && b.access !== 'owner' ? `${b.owner_name || 'Shared'}'s` : '', plural(b.docs, 'document'),
+                        b.facts ? plural(b.facts, 'fact') : '', b.bytes ? fmtBytes(b.bytes) : '', `updated ${ago(b.updated)}`].filter(Boolean).join(' · ')}
                     </span>
                     <span className={`mt-1.5 text-[11px] font-medium ${attached ? 'text-violet-700 dark:text-violet-300' : 'text-zinc-500'}`}>
                       {attached ? 'Attached — click to detach' : b.users ? `Used by ${plural(b.users, 'agent')} · click to attach` : 'Click to attach'}

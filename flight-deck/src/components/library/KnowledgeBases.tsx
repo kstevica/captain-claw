@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
-  AlertTriangle, ArrowLeft, BookMarked, Bot, Check, FilePlus2, Layers, Lightbulb, Link2, Loader2, Pencil, Plus,
-  Share2, Sparkles, Table2, Trash2, Unlink, X,
+  AlertTriangle, ArrowLeft, BookMarked, Bot, Check, FilePlus2, Layers, Lightbulb, Link2, Loader2, LogOut, Pencil, Plus,
+  Share2, Sparkles, Table2, Trash2, Unlink, Users, X,
 } from 'lucide-react'
 import { kbApi, kbSource, suggestedTotal, type KnowledgeBase } from '../../services/knowledgeBases'
+import { leaveShare } from '../../services/shares'
+import { ShareModal } from '../common/ShareModal'
 import { useProcessStore } from '../../stores/processStore'
 import { AgentSetupDialog } from '../layout/AgentSetupDialog'
 import { KbPicker } from '../layout/SetupPickers'
@@ -28,6 +30,10 @@ import { libraryIconBtn as iconBtn } from './libraryParts'
 //               to work, found in its documents), and the model that read it.
 //
 // Rename and Delete are on its page; deleting says how many agents use it.
+// Share gives other people on the deck one of the person's knowledge bases:
+// to view (search it, attach it to their own agents) or to edit (also add
+// documents to it). Theirs show in the list marked with whose they are, and
+// they can leave one.
 //
 // AgentBases is the other way in: an agent's Materials list the knowledge
 // bases attached to it, each detached with a click, and attach more.
@@ -54,7 +60,7 @@ export function KnowledgeBasesPage({ phone = false, onClose }: { phone?: boolean
   const [openId, setOpenId] = useState<string | null>(null)
   const [naming, setNaming] = useState<'new' | 'rename' | null>(null)
   // The setup dialog, reading documents into one.
-  const [reading, setReading] = useState<{ id: string; name: string } | null>(null)
+  const [reading, setReading] = useState<{ id: string; name: string; addOnly?: boolean } | null>(null)
   const [tick, setTick] = useState(0)
 
   const reload = useCallback(() => setTick((n) => n + 1), [])
@@ -92,7 +98,7 @@ export function KnowledgeBasesPage({ phone = false, onClose }: { phone?: boolean
       {openId && opened ? (
         <BasePage key={openId} base={opened} phone={phone} tick={tick} onBack={() => setOpenId(null)} onClose={onClose}
           onRename={() => setNaming('rename')}
-          onRead={() => setReading({ id: opened.id, name: opened.name })}
+          onRead={() => setReading({ id: opened.id, name: opened.name, addOnly: (opened.access ?? 'owner') !== 'owner' })}
           onChanged={(kb) => setBases((prev) => (prev ?? []).map((b) => (b.id === kb.id ? { ...b, ...kb } : b)))}
           onDeleted={() => { setOpenId(null); reload() }} />
       ) : (
@@ -147,7 +153,7 @@ export function KnowledgeBasesPage({ phone = false, onClose }: { phone?: boolean
           }} />
       )}
       {reading && (
-        <AgentSetupDialog agent={{ slug: '', name: reading.name }} kb={reading.id}
+        <AgentSetupDialog agent={{ slug: '', name: reading.name }} kb={reading.id} addOnly={reading.addOnly}
           onClose={() => { setReading(null); reload() }} />
       )}
     </div>
@@ -173,6 +179,9 @@ function BaseCard({ base, onOpen }: { base: KnowledgeBase; onOpen: () => void })
           </span>
         </span>
         <span className="mt-auto flex flex-wrap items-center gap-1.5 text-[11px]">
+          {shared(base) && (
+            <Chip icon={<Users className="h-3 w-3" />} tone="on">{sharedLabel(base)}</Chip>
+          )}
           {base.facts > 0 && <Chip icon={<Lightbulb className="h-3 w-3" />}>{plural(base.facts, 'fact')}</Chip>}
           <Chip icon={<Bot className="h-3 w-3" />} tone={base.users ? 'on' : 'off'}>
             {base.users ? `Used by ${plural(base.users, 'agent')}` : 'Not attached yet'}
@@ -183,6 +192,10 @@ function BaseCard({ base, onOpen }: { base: KnowledgeBase; onOpen: () => void })
     </li>
   )
 }
+
+/** Shared with the caller, not theirs. */
+const shared = (b: KnowledgeBase) => !!b.access && b.access !== 'owner'
+const sharedLabel = (b: KnowledgeBase) => `${b.owner_name || 'Shared'} · ${b.access === 'edit' ? 'can add' : 'can view'}`
 
 function Chip({ icon, tone = 'off', children }: { icon: ReactNode; tone?: 'on' | 'off'; children: ReactNode }) {
   return (
@@ -238,6 +251,7 @@ function BasePage({ base, phone, tick, onBack, onClose, onRename, onRead, onChan
   const [tab, setTab] = useState<Tab>('documents')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [sharing, setSharing] = useState(false)
   const source = useMemo(() => kbSource(base.id), [base.id])
 
   useEffect(() => {
@@ -249,16 +263,32 @@ function BasePage({ base, phone, tick, onBack, onClose, onRename, onRead, onChan
   }, [base.id, base.version, tick])
 
   const kb = full ?? base
+  const access = kb.access ?? 'owner'
+  const owner = access === 'owner'
   const changed = (next: KnowledgeBase) => { setFull(next); onChanged(next) }
 
   const remove = async () => {
-    const users = kb.agents?.length ?? kb.users
+    const users = kb.users
     const what = `Delete “${kb.name}”? Its ${plural(kb.docs, 'document')}, facts and tables go`
       + `${users ? `, and the ${plural(users, 'agent')} it is attached to stop searching it` : ''}. This can't be undone.`
     if (!confirm(what)) return
     setBusy(true)
     try {
       await kbApi.remove(kb.id)
+      onDeleted()
+    } catch (e) {
+      setError(message(e))
+      setBusy(false)
+    }
+  }
+
+  // Shared with them: they take it off their list, and their agents stop searching it.
+  const leave = async () => {
+    const mine = kb.agents?.length ?? 0
+    if (!confirm(`Leave “${kb.name}”? It goes from your knowledge bases${mine ? `, and your ${plural(mine, 'agent')} stop searching it` : ''}. ${kb.owner_name || 'Its owner'} can share it with you again.`)) return
+    setBusy(true)
+    try {
+      await leaveShare('kb', kb.id, kb.owner_id ?? '')
       onDeleted()
     } catch (e) {
       setError(message(e))
@@ -282,17 +312,29 @@ function BasePage({ base, phone, tick, onBack, onClose, onRename, onRead, onChan
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-base font-semibold text-zinc-100">{kb.name}</h2>
           <p className="truncate text-xs text-zinc-500">
-            {[plural(kb.docs, 'document'), kb.facts ? plural(kb.facts, 'fact') : '', kb.bytes ? fmtBytes(kb.bytes) : '', `updated ${ago(kb.updated)}`]
+            {[owner ? '' : `${kb.owner_name || 'Someone'}'s, shared with you`, plural(kb.docs, 'document'),
+              kb.facts ? plural(kb.facts, 'fact') : '', kb.bytes ? fmtBytes(kb.bytes) : '', `updated ${ago(kb.updated)}`]
               .filter(Boolean).join(' · ')}
           </p>
         </div>
-        <button onClick={onRead} className={primaryBtn} title="Add documents, or read more of the ones it keeps">
-          <FilePlus2 className="h-4 w-4" />{!phone && ' Add documents'}
-        </button>
-        <button onClick={onRename} className={iconBtn} aria-label="Rename" title="Rename"><Pencil className="h-4 w-4" /></button>
-        <button onClick={() => void remove()} disabled={busy} className={`${iconBtn} hover:text-red-500`} aria-label="Delete" title="Delete">
-          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
-        </button>
+        {access !== 'view' && (
+          <button onClick={onRead} className={primaryBtn} title="Add documents, or read more of the ones it keeps">
+            <FilePlus2 className="h-4 w-4" />{!phone && ' Add documents'}
+          </button>
+        )}
+        {owner ? (
+          <>
+            <button onClick={() => setSharing(true)} className={iconBtn} aria-label="Share" title="Share with people on this deck"><Users className="h-4 w-4" /></button>
+            <button onClick={onRename} className={iconBtn} aria-label="Rename" title="Rename"><Pencil className="h-4 w-4" /></button>
+            <button onClick={() => void remove()} disabled={busy} className={`${iconBtn} hover:text-red-500`} aria-label="Delete" title="Delete">
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+            </button>
+          </>
+        ) : (
+          <button onClick={() => void leave()} disabled={busy} className={quietBtn} title="Take it off your knowledge bases">
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <LogOut className="h-4 w-4" />}{!phone && ' Leave'}
+          </button>
+        )}
         <button onClick={onClose} className={iconBtn} aria-label="Close" title="Close (Esc)"><X className="h-4 w-4" /></button>
       </div>
       <div role="tablist" aria-label={kb.name} className="flex shrink-0 gap-1 overflow-x-auto border-b border-zinc-800 px-3 pt-2 wide:px-4">
@@ -312,11 +354,15 @@ function BasePage({ base, phone, tick, onBack, onClose, onRename, onRead, onChan
       <div className="min-h-0 flex-1 overflow-hidden">
         {tab === 'documents' && (
           <KnowledgeBrowser key={kb.version} agent={{ slug: `kb:${kb.id}`, name: kb.name }} source={source} phone={phone} embedded
-            onClose={() => {}} onSetup={onRead} />
+            onClose={() => {}} onSetup={access === 'view' ? undefined : onRead} />
         )}
         {tab === 'agents' && <div className="h-full overflow-y-auto"><Agents kb={kb} onChanged={changed} /></div>}
         {tab === 'more' && <div className="h-full overflow-y-auto"><More kb={kb} /></div>}
       </div>
+      {sharing && (
+        <ShareModal resourceType="kb" resourceId={kb.id} resourceName={kb.name} onClose={() => setSharing(false)}
+          note="View: they search it and attach it to their own agents. Edit: they can also add documents to it. Only you rename, replace or delete it — and stopping a share detaches their agents." />
+      )}
     </>
   )
 }
@@ -405,6 +451,14 @@ function Agents({ kb, onChanged }: { kb: KnowledgeBase; onChanged: (kb: Knowledg
             </li>
           ))}
         </ul>
+      )}
+      {(kb.others ?? 0) > 0 && (
+        <p className="mt-4 flex items-center gap-1.5 text-xs text-zinc-500">
+          <Users className="h-3.5 w-3.5 shrink-0" />
+          {(kb.access ?? 'owner') === 'owner'
+            ? `${plural(kb.others ?? 0, 'agent')} of people you shared it with search it too.`
+            : `${plural(kb.others ?? 0, 'other agent')} search it too: its owner's, and others it is shared with.`}
+        </p>
       )}
       <p className="mt-4 text-[11px] leading-relaxed text-zinc-500">
         An agent searches what is attached to it from its next reply — its facts come with the messages they bear on — and stops the moment it is detached. Its own documents and setup stay as they are.
@@ -509,7 +563,7 @@ export function AgentBases({ agent, onShared }: {
         {bases?.length === 0 && <span className="text-xs text-zinc-600">none attached</span>}
         {bases?.map((b) => (
           <span key={b.id} className="inline-flex max-w-[16rem] items-center gap-1 rounded-full bg-violet-500/10 py-0.5 pl-2.5 pr-1 text-xs text-violet-700 dark:text-violet-300"
-            title={`${b.name} — ${plural(b.docs, 'document')}; ${agent.name} searches it with its own`}>
+            title={`${b.name} — ${plural(b.docs, 'document')}${shared(b) ? `, ${b.owner_name || 'someone'}'s` : ''}; ${agent.name} searches it with its own`}>
             <span className="truncate">{b.name}</span>
             <span className="shrink-0 text-[10px] text-violet-600/70 dark:text-violet-300/60">{b.docs}</span>
             <button onClick={() => void detach(b)} disabled={!!busy} aria-label={`Detach ${b.name}`} title={`Detach — ${agent.name} stops searching it`}

@@ -61,6 +61,11 @@ export interface KnowledgeBase {
   bytes: number
   /** Agents it is attached to. */
   users: number
+  /** How the caller reaches it: their own, or shared with them to view (search, attach) or edit (also add documents). */
+  access?: KbAccess
+  /** Shared with the caller: whose it is. */
+  owner_id?: string
+  owner_name?: string
   // One knowledge base's own page (GET /fd/kb/{id}) has these too.
   agents?: KbAgent[]
   documents?: KbDoc[]
@@ -69,7 +74,11 @@ export interface KnowledgeBase {
   tables?: KbTable[]
   /** The model that read it last. */
   model?: string
+  /** Agents of other people it is shared with that search it (its own page). */
+  others?: number
 }
+
+export type KbAccess = 'owner' | 'edit' | 'view'
 
 /** A knowledge base made from an agent: what moved into it, and the agent's instructions' block as for KbGiven. */
 export interface KbFromAgent {

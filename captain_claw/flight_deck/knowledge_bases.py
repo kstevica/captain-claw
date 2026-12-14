@@ -169,10 +169,12 @@ class Store:
             self._conn.commit()
             return cur.rowcount > 0
 
-    def detach(self, agent: str, kb_id: str) -> bool:
-        """Detach; False when it wasn't attached."""
+    def detach(self, agent: str, kb_id: str, owner: str | None = None) -> bool:
+        """Detach (given *owner*, only their attachment); False when it wasn't attached."""
+        mine = " AND owner = ?" if owner is not None else ""
         with self._lock:
-            cur = self._conn.execute("DELETE FROM kb_attachments WHERE agent = ? AND kb = ?", (agent, kb_id))
+            cur = self._conn.execute(f"DELETE FROM kb_attachments WHERE agent = ? AND kb = ?{mine}",
+                                     (agent, kb_id, *(() if owner is None else (owner,))))
             self._conn.commit()
             return cur.rowcount > 0
 
@@ -183,15 +185,24 @@ class Store:
                                       "WHERE kb = ? ORDER BY attached_at", (kb_id,)).fetchall()
         return [dict(r) for r in rows]
 
-    def attached(self, agent: str, owner: str) -> list[dict]:
+    def attached(self, agent: str, owner: str, shared: Any = ()) -> list[dict]:
         """The knowledge bases *agent* searches: attached by its owner, and
-        theirs (sharing with other people comes with grants)."""
+        theirs — or among *shared*, the ones shared with them (their ids)."""
+        shared = sorted({str(i) for i in shared})
+        held = f" OR kb.id IN ({', '.join('?' for _ in shared)})" if shared else ""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT kb.*, a.attached_at FROM kb_attachments a JOIN knowledge_bases kb ON kb.id = a.kb "
-                "WHERE a.agent = ? AND a.owner = ? AND kb.owner = ? ORDER BY a.attached_at",
-                (agent, owner, owner)).fetchall()
+                f"WHERE a.agent = ? AND a.owner = ? AND (kb.owner = ?{held}) ORDER BY a.attached_at",
+                (agent, owner, owner, *shared)).fetchall()
         return [dict(r) for r in rows]
+
+    def detach_owner(self, kb_id: str, owner: str) -> int:
+        """Detach one person's agents (a share with them ended); how many."""
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM kb_attachments WHERE kb = ? AND owner = ?", (kb_id, owner))
+            self._conn.commit()
+            return cur.rowcount
 
     def forget_agent(self, agent: str) -> int:
         """An agent removed: its attachments go, so a later agent with its slug starts without them."""
@@ -250,6 +261,115 @@ def mine(kb_id: str, user: dict) -> dict:
     return row
 
 
+# ── Shared with other people ──────────────────────────────────────────
+#
+# A person shares a knowledge base of theirs (share_routes, ``resource_shares``
+# kind ``kb``): to view — search it, browse it, attach it to their own agents —
+# or to edit, which also adds documents to it. Only its owner renames,
+# replaces, shares or deletes it. An attachment a grant allowed is served only
+# while the grant holds; when it ends their agents are detached besides.
+
+KB_RESOURCE = "kb"
+ACCESS = ("view", "edit", "owner")
+
+
+async def grants(user_id: str) -> dict[str, dict]:
+    """The knowledge bases shared with *user_id*: id → the grant (``permission``,
+    ``owner_id``, ``owner_name``). None on a deck without sign-in."""
+    if not user_id or not ap._auth_enabled():
+        return {}
+    from captain_claw.flight_deck.auth import get_db
+
+    try:
+        rows = await get_db().list_shares_for_grantee(user_id, KB_RESOURCE)
+    except Exception:  # noqa: BLE001 — no deck database: nothing is shared
+        log.warning("knowledge base: grants unreadable", exc_info=True)
+        return {}
+    return {str(r["resource_id"]): r for r in rows}
+
+
+def _granted(row: dict, grant: dict | None) -> bool:
+    """A grant on *row* made by its owner (never one left from someone else)."""
+    return grant is not None and ap.owner_key(str(grant.get("owner_id") or "")) == row["owner"]
+
+
+async def shared_ids(user_id: str) -> set[str]:
+    return set(await grants(user_id))
+
+
+async def attached_to(agent: str, owner_id: str, held: dict[str, dict] | None = None) -> list[dict]:
+    """The knowledge bases *agent* (of *owner_id*) searches: its owner's, and
+    those shared with them, while they are (*held*: their grants, if read)."""
+    held = await grants(owner_id) if held is None else held
+    me = ap.owner_key(owner_id)
+    rows = await asyncio.to_thread(store().attached, agent, me, set(held))
+    return [r for r in rows if r["owner"] == me or _granted(r, held.get(r["id"]))]
+
+
+def listed(row: dict, me: str, held: dict[str, dict], record: dict | None = None) -> dict:
+    """*row* for the person whose owner key is *me*: theirs, or shared with them."""
+    if row["owner"] == me:
+        return view(row, record, me=me)
+    grant = held.get(row["id"])
+    perm = "edit" if grant and grant.get("permission") == "edit" else "view"
+    return view(row, record, me=me, perm=perm, grant=grant)
+
+
+async def page(row: dict, user: dict, perm: str = "owner", grant: dict | None = None,
+               record: dict | None = None) -> dict:
+    """A knowledge base's page for the caller: with its record (read unless given)."""
+    if record is None:
+        record = await asyncio.to_thread(read_record, folder_of(row["id"]))
+    return view(row, record, me=ap.owner_key(ap._owner(user)), perm=perm, grant=grant)
+
+
+async def access(kb_id: str, user: dict, need: str = "view") -> tuple[dict, str, dict | None]:
+    """A knowledge base the caller reaches, how (``owner``, ``edit`` or
+    ``view``) and, shared with them, the grant: 404 for one they don't, 403
+    when they reach it but not for *need*."""
+    row = store().get(kb_id) if _ID.fullmatch(str(kb_id or "")) else None
+    if row is None:
+        raise HTTPException(404, "That knowledge base isn't here.")
+    me = ap._owner(user)
+    if row["owner"] == ap.owner_key(me):
+        return row, "owner", None
+    grant = (await grants(me)).get(kb_id)
+    if not _granted(row, grant):
+        raise HTTPException(404, "That knowledge base isn't here.")
+    perm = "edit" if grant["permission"] == "edit" else "view"
+    whose = str(grant.get("owner_name") or grant.get("owner_email") or "its owner")
+    if need == "owner":
+        raise HTTPException(403, f"{row['name']} is {whose}'s, shared with you: only they can do that.")
+    if need == "edit" and perm != "edit":
+        raise HTTPException(403, f"{row['name']} is shared with you to view: you can search it and attach it "
+                                 "to your agents, not add to it.")
+    return row, perm, grant
+
+
+async def unshare(kb_id: str, owner_id: str, grantee_id: str) -> int:
+    """A share of *kb_id* with *grantee_id* ended (stopped or left): their
+    agents stop searching it. How many were detached."""
+    row = store().get(kb_id) if _ID.fullmatch(str(kb_id or "")) else None
+    if row is None or row["owner"] != ap.owner_key(owner_id) or not grantee_id:
+        return 0
+    gone = await asyncio.to_thread(store().detach_owner, kb_id, ap.owner_key(grantee_id))
+    if gone:
+        log.info("knowledge base: share ended, agents detached", kb=kb_id, detached=gone)
+    return gone
+
+
+async def unshare_all(kb_id: str, owner_id: str) -> None:
+    """It was deleted: every grant on it goes too."""
+    if not ap._auth_enabled():
+        return
+    from captain_claw.flight_deck.auth import get_db
+
+    try:
+        await get_db().delete_shares_for_resource(KB_RESOURCE, kb_id, owner_id)
+    except Exception:  # noqa: BLE001 — the base is gone; a grant left matches nothing
+        log.warning("knowledge base: grants not removed", kb=kb_id, exc_info=True)
+
+
 async def max_docs(user: dict) -> int:
     """How many documents a knowledge base of *user*'s keeps: fewer in Studio."""
     from captain_claw.flight_deck import creators
@@ -277,16 +397,26 @@ def _agent_names() -> dict[str, str]:
     return {slug: str(e.get("name") or slug) for slug, e in srv._load_process_registry().items()}
 
 
-def view(row: dict, record: dict | None = None) -> dict:
+def view(row: dict, record: dict | None = None, *, me: str | None = None, perm: str = "owner",
+         grant: dict | None = None) -> dict:
     """A knowledge base for the person: what the list shows — and, given its
     *record*, its documents (with how much of each was read), facts, terms,
-    suggestions, tables and the agents it is attached to."""
+    suggestions, tables and the agents it is attached to. Given *me* (their
+    owner key), only their own agents are named; the others are counted.
+    Shared with them (*grant*): how (*perm*) and whose it is."""
     out = {k: row[k] for k in ("id", "name", "created", "updated", "version", "docs", "facts", "bytes")}
     out["users"] = store().users(row["id"])
+    out["access"] = perm
+    if grant is not None:
+        out["owner_id"] = str(grant.get("owner_id") or "")
+        out["owner_name"] = str(grant.get("owner_name") or grant.get("owner_email") or "")
     if record is not None:
         names = _agent_names()
+        attached = store().agents(row["id"])
+        theirs = [a for a in attached if me is None or a["owner"] == me]
+        out["others"] = len(attached) - len(theirs)
         out["agents"] = [{"slug": a["agent"], "name": names.get(a["agent"], a["agent"]),
-                          "attached_at": a["attached_at"]} for a in store().agents(row["id"])]
+                          "attached_at": a["attached_at"]} for a in theirs]
         out["documents"] = [{"doc": e.get("doc"), "title": e.get("title"), "summary": e.get("summary") or "",
                              "use": e.get("use") or "", "parts": int(e.get("parts") or 1),
                              "sections": int(e.get("sections") or 0), "read": ap._read_state(e.get("read"))}
@@ -641,14 +771,15 @@ def _titles(row: dict) -> list[str]:
     return got[1]
 
 
-def caller_bases(request: Any) -> tuple[Any, list[dict]]:
-    """The calling agent, and the knowledge bases it may search."""
+async def caller_bases(request: Any) -> tuple[Any, list[dict]]:
+    """The calling agent, and the knowledge bases it may search: its owner's
+    attached to it, and those shared with them."""
     from captain_claw.flight_deck.agent_identity import require_agent_caller
 
     caller = require_agent_caller(request, what="knowledge bases")
     if not caller.slug:
         raise HTTPException(403, "Flight Deck can't tell which agent is calling.")
-    return caller, store().attached(caller.slug, ap.owner_key(caller.owner))
+    return caller, await attached_to(caller.slug, caller.owner)
 
 
 def _named_in(bases: list[dict], doc: str) -> tuple[list[dict], str]:
@@ -750,7 +881,7 @@ class AgentTables(BaseModel):
 async def agent_attached(request: Request) -> dict:
     """The calling agent's knowledge bases: name, version, how many
     documents and the first of their titles."""
-    _caller, bases = await asyncio.to_thread(caller_bases, request)
+    _caller, bases = await caller_bases(request)
     out = []
     for b in bases:
         titles = await asyncio.to_thread(_titles, b)
@@ -763,7 +894,7 @@ async def agent_attached(request: Request) -> dict:
 @router.post("/agent/search")
 async def agent_search(body: AgentSearch, request: Request) -> dict:
     """Passages for the calling agent's query, from the knowledge bases attached to it."""
-    _caller, bases = await asyncio.to_thread(caller_bases, request)
+    _caller, bases = await caller_bases(request)
     if not bases:
         return {"passages": []}
     passages = await search_attached(bases, body.query, body.doc, body.limit)
@@ -775,7 +906,7 @@ async def agent_search(body: AgentSearch, request: Request) -> dict:
 @router.post("/agent/read")
 async def agent_read(body: AgentRead, request: Request) -> dict:
     """A list, an outline or a section, from the calling agent's knowledge bases."""
-    _caller, bases = await asyncio.to_thread(caller_bases, request)
+    _caller, bases = await caller_bases(request)
     if not bases:
         raise HTTPException(404, "No knowledge base is attached to you.")
     if body.action != "list" and not body.doc.strip():
@@ -790,7 +921,7 @@ async def agent_read(body: AgentRead, request: Request) -> dict:
 async def agent_tables(body: AgentTables, request: Request) -> dict:
     """The calling agent's knowledge bases' tables, read-only: listed,
     described, queried, or a SELECT over one base's tables."""
-    _caller, bases = await asyncio.to_thread(caller_bases, request)
+    _caller, bases = await caller_bases(request)
     if not bases:
         raise HTTPException(404, "No knowledge base is attached to you.")
     try:
@@ -820,7 +951,7 @@ def fact_lessons(record: dict, name: str) -> list[dict]:
 async def agent_facts(request: Request, kb: str = Query(..., max_length=40)) -> dict:
     """One of the calling agent's knowledge bases' facts, as lessons it ranks
     with its own (lessons.py): it keeps them until the version moves."""
-    _caller, bases = await asyncio.to_thread(caller_bases, request)
+    _caller, bases = await caller_bases(request)
     base = next((b for b in bases if b["id"] == kb), None)
     if base is None:
         raise HTTPException(404, "That knowledge base isn't attached to you.")
@@ -865,9 +996,16 @@ def _named(user: dict, name: str, but: str = "") -> str:
 
 @router.get("")
 async def list_bases(user: dict = Depends(get_managed_user)) -> dict:
-    """The caller's knowledge bases."""
-    rows = await asyncio.to_thread(store().owned, ap.owner_key(ap._owner(user)))
-    return {"bases": [view(r) for r in rows], "max_docs": await max_docs(user)}
+    """The caller's knowledge bases, then those shared with them (marked whose)."""
+    owner_id = ap._owner(user)
+    me = ap.owner_key(owner_id)
+    rows = await asyncio.to_thread(store().owned, me)
+    held = await grants(owner_id)
+    for kb_id, grant in held.items():
+        row = await asyncio.to_thread(store().get, kb_id)
+        if row is not None and row["owner"] != me and _granted(row, grant):
+            rows.append(row)
+    return {"bases": [listed(r, me, held) for r in rows], "max_docs": await max_docs(user)}
 
 
 @router.post("")
@@ -886,26 +1024,27 @@ async def for_agent(agent: str, user: dict = Depends(get_managed_user)) -> dict:
     """The knowledge bases attached to one of the caller's agents."""
     owner_id = ap._owner(user)
     ap._own_process(agent, owner_id)
-    rows = await asyncio.to_thread(store().attached, agent, ap.owner_key(owner_id))
-    return {"bases": [view(r) for r in rows]}
+    held = await grants(owner_id)
+    rows = await attached_to(agent, owner_id, held)
+    return {"bases": [listed(r, ap.owner_key(owner_id), held) for r in rows]}
 
 
 @router.get("/{kb_id}")
 async def one(kb_id: str, user: dict = Depends(get_managed_user)) -> dict:
-    row = mine(kb_id, user)
-    return view(row, await asyncio.to_thread(read_record, folder_of(kb_id)))
+    row, perm, grant = await access(kb_id, user)
+    return await page(row, user, perm, grant)
 
 
 @router.patch("/{kb_id}")
 async def rename(kb_id: str, body: NewBase, user: dict = Depends(get_managed_user)) -> dict:
-    mine(kb_id, user)
+    await access(kb_id, user, "owner")
     name = _named(user, body.name, but=kb_id)
     async with _lock(kb_id):
         row = mine(kb_id, user)
         fields = {"name": name, "updated": time.time(), "version": int(row["version"]) + 1}
         await asyncio.to_thread(store().update, kb_id, **fields)
         await asyncio.to_thread(_retitle, folder_of(kb_id), row["name"], name, fields["version"])
-    return view({**row, **fields})
+    return view({**row, **fields}, me=ap.owner_key(ap._owner(user)))
 
 
 def _retitle(kb_dir: Path, old: str, new: str, version: int) -> None:
@@ -921,9 +1060,10 @@ def _retitle(kb_dir: Path, old: str, new: str, version: int) -> None:
 @router.delete("/{kb_id}")
 async def delete(kb_id: str, user: dict = Depends(get_managed_user)) -> dict:
     """Delete a knowledge base: its documents, tables and index, and every
-    agent's attachment to it. A read into it still running stops; one
-    waiting for review goes."""
-    row = mine(kb_id, user)
+    agent's attachment to it, and every share of it. A read into it still
+    running stops; one waiting for review goes (a read by someone it is
+    shared with to edit finds it gone when they apply it)."""
+    row, _, _ = await access(kb_id, user, "owner")
     owner_id = ap._owner(user)
     async with _lock(kb_id):
         for job in [j for j in ap._JOBS.values() if j.target == f"kb:{kb_id}"]:
@@ -936,6 +1076,7 @@ async def delete(kb_id: str, user: dict = Depends(get_managed_user)) -> dict:
         await asyncio.to_thread(store().delete, kb_id)
         await asyncio.to_thread(shutil.rmtree, kb_dir, True)
     _LOCKS.pop(kb_id, None)
+    await unshare_all(kb_id, owner_id)
     log.info("knowledge base: deleted", kb=kb_id)
     return {"ok": True, "id": row["id"]}
 
@@ -945,8 +1086,9 @@ async def stage(kb_id: str, body: StageBody, user: dict = Depends(get_managed_us
     """Take documents it keeps — not read, or only partly — to read them
     now: their text from its knowledge folder, with what of them was read
     before (only the rest is read), their summary and how they are used.
-    Spends no tokens; Apply keeps their files and adds what the read finds."""
-    row = mine(kb_id, user)
+    Spends no tokens; Apply keeps their files and adds what the read finds.
+    Its owner, or someone it is shared with to edit."""
+    row, _, _ = await access(kb_id, user, "edit")
     owner_id = ap._owner(user)
     kb_dir = folder_of(kb_id)
     record = await asyncio.to_thread(read_record, kb_dir)
@@ -983,13 +1125,17 @@ async def stage(kb_id: str, body: StageBody, user: dict = Depends(get_managed_us
 async def apply(kb_id: str, body: ApplyBody, user: dict = Depends(get_managed_user)) -> dict:
     """Write a reviewed read into the knowledge base — added to what it
     holds, or in its place — then its tables, and its index read again.
-    Every agent it is attached to sees the change at its next search."""
-    mine(kb_id, user)
+    Every agent it is attached to sees the change at its next search.
+    Someone it is shared with to edit adds to it; only its owner replaces."""
+    row, perm, grant = await access(kb_id, user, "edit")
+    if body.mode == "replace" and perm != "owner":
+        raise HTTPException(403, f"{row['name']} is shared with you to add to: only its owner can replace what it "
+                                 "holds. Add to it instead.")
     owner_id = ap._owner(user)
     kb_dir = folder_of(kb_id)
     most = await max_docs(user)
     async with _lock(kb_id):
-        row = mine(kb_id, user)                      # as it is now: another apply may have just finished
+        row, perm, grant = await access(kb_id, user, "edit")   # as it is now: another apply may have just finished
         version = int(row["version"]) + 1
         job = await asyncio.to_thread(ap._find, ap.owner_key(owner_id), str(body.preset.get("id") or ""))
         try:
@@ -1017,7 +1163,7 @@ async def apply(kb_id: str, body: ApplyBody, user: dict = Depends(get_managed_us
         "tables": [t["name"] for t in done["tables"]],
         "tables_made": made,
         "warnings": done["warnings"] + table_warnings,
-        "kb": view({**row, **fields}, record),
+        "kb": await page({**row, **fields}, user, perm, grant, record),
     }
 
 
@@ -1025,7 +1171,7 @@ async def apply(kb_id: str, body: ApplyBody, user: dict = Depends(get_managed_us
 async def search_route(kb_id: str, q: str = Query(min_length=1, max_length=500), doc: str = "",
                        limit: int = Query(default=5, ge=1, le=20), user: dict = Depends(get_managed_user)) -> dict:
     """Try the knowledge base: the passages a search finds, as an agent's would."""
-    mine(kb_id, user)
+    await access(kb_id, user)
     passages = await search(folder_of(kb_id), q, doc, limit)
     if passages is None:
         raise HTTPException(404, f"No document in it matches {doc!r}.")
@@ -1042,25 +1188,31 @@ class AttachBody(BaseModel):
 @router.post("/{kb_id}/agents")
 async def attach(kb_id: str, body: AttachBody, user: dict = Depends(get_managed_user)) -> dict:
     """Attach a knowledge base to one of the caller's agents: from its next
-    search it looks there too."""
-    row = mine(kb_id, user)
+    search it looks there too. Theirs, or one shared with them (to view is
+    enough) — and never to anyone else's agent."""
+    row, perm, grant = await access(kb_id, user)
     owner_id = ap._owner(user)
     ap._own_process(body.agent, owner_id)                  # theirs (404 for anyone else's, or a served user's)
     new = await asyncio.to_thread(store().attach, body.agent, kb_id, ap.owner_key(owner_id),
                                   str(user.get("id") or ""))
     if new:
-        log.info("knowledge base: attached", kb=kb_id, agent=body.agent)
-    return {"ok": True, "attached": new, "kb": view(row, await asyncio.to_thread(read_record, folder_of(kb_id)))}
+        log.info("knowledge base: attached", kb=kb_id, agent=body.agent, shared=perm != "owner")
+    return {"ok": True, "attached": new, "kb": await page(row, user, perm, grant)}
 
 
 @router.delete("/{kb_id}/agents/{agent}")
 async def detach(kb_id: str, agent: str, user: dict = Depends(get_managed_user)) -> dict:
-    """Detach: from its next call the agent doesn't search it."""
-    row = mine(kb_id, user)
-    gone = await asyncio.to_thread(store().detach, agent, kb_id)
+    """Detach: from its next call the agent doesn't search it. The caller's
+    own agents only — its owner ends a share to detach someone else's."""
+    row, perm, grant = await access(kb_id, user)
+    me = ap.owner_key(ap._owner(user))
+    on = [a for a in await asyncio.to_thread(store().agents, kb_id) if a["agent"] == agent]
+    if on and all(a["owner"] != me for a in on):
+        raise HTTPException(404, "That agent isn't one of yours.")
+    gone = await asyncio.to_thread(store().detach, agent, kb_id, me)
     if gone:
         log.info("knowledge base: detached", kb=kb_id, agent=agent)
-    return {"ok": True, "detached": gone, "kb": view(row, await asyncio.to_thread(read_record, folder_of(kb_id)))}
+    return {"ok": True, "detached": gone, "kb": await page(row, user, perm, grant)}
 
 
 # ── Made from an agent ────────────────────────────────────────────────
@@ -1181,7 +1333,7 @@ def _held_suggestions(record: dict) -> dict[str, list[dict]]:
 async def suggestions(kb_id: str, user: dict = Depends(get_managed_user)) -> dict:
     """What its documents suggest about how to work: rules, when to ask
     first, templates and skills."""
-    row = mine(kb_id, user)
+    row, _, _ = await access(kb_id, user)
     record = await asyncio.to_thread(read_record, folder_of(kb_id))
     return {"id": kb_id, "name": row["name"], **_held_suggestions(record)}
 
@@ -1202,10 +1354,10 @@ async def give_suggestions(kb_id: str, agent: str, body: SuggestBody, request: R
     from captain_claw.flight_deck import agent_lessons
     from captain_claw.flight_deck import server as srv
 
-    row = mine(kb_id, user)
+    row, _, _ = await access(kb_id, user)
     owner_id = ap._owner(user)
     entry = ap._own_process(agent, owner_id)
-    attached = await asyncio.to_thread(store().attached, agent, ap.owner_key(owner_id))
+    attached = await attached_to(agent, owner_id)
     if kb_id not in {b["id"] for b in attached}:
         raise HTTPException(409, f"Attach {row['name']} to it first.")
     held = _held_suggestions(await asyncio.to_thread(read_record, folder_of(kb_id)))
@@ -1244,10 +1396,10 @@ async def give_suggestions(kb_id: str, agent: str, body: SuggestBody, request: R
 _PAGES = {"glossary.md": "Glossary", FACTS_FILE: "Facts"}
 
 
-def browse_place(kb_id: str, user: dict) -> Any:
+async def browse_place(kb_id: str, user: dict) -> Any:
     from captain_claw.flight_deck import agent_knowledge as ak
 
-    row = mine(kb_id, user)
+    row, _, _ = await access(kb_id, user)
     kb_dir = folder_of(kb_id)
     return ak.Place(name=str(row["name"]), workspace=kb_dir, record=lambda: read_record(kb_dir),
                     tool=lambda: INDEXES.get(kb_dir)[1], extras=_PAGES, where="the knowledge base")
@@ -1257,14 +1409,14 @@ def browse_place(kb_id: str, user: dict) -> Any:
 async def browse(kb_id: str, user: dict = Depends(get_managed_user)) -> dict:
     from captain_claw.flight_deck import agent_knowledge as ak
 
-    return await ak.overview_of(browse_place(kb_id, user))
+    return await ak.overview_of(await browse_place(kb_id, user))
 
 
 @router.get("/{kb_id}/browse/doc")
 async def browse_doc(kb_id: str, id: str = Query(..., max_length=200), user: dict = Depends(get_managed_user)) -> dict:
     from captain_claw.flight_deck import agent_knowledge as ak
 
-    return await ak.document_of(browse_place(kb_id, user), id)
+    return await ak.document_of(await browse_place(kb_id, user), id)
 
 
 @router.get("/{kb_id}/browse/section")
@@ -1272,14 +1424,14 @@ async def browse_section(kb_id: str, id: str = Query(..., max_length=200), i: in
                          page: int = Query(1, ge=1), user: dict = Depends(get_managed_user)) -> dict:
     from captain_claw.flight_deck import agent_knowledge as ak
 
-    return await ak.section_of(browse_place(kb_id, user), id, i, page)
+    return await ak.section_of(await browse_place(kb_id, user), id, i, page)
 
 
 @router.get("/{kb_id}/browse/extra")
 async def browse_extra(kb_id: str, id: str = Query(..., max_length=40), user: dict = Depends(get_managed_user)) -> dict:
     from captain_claw.flight_deck import agent_knowledge as ak
 
-    return await ak.extra_of(browse_place(kb_id, user), id)
+    return await ak.extra_of(await browse_place(kb_id, user), id)
 
 
 @router.get("/{kb_id}/browse/search")
@@ -1287,4 +1439,4 @@ async def browse_search(kb_id: str, q: str = Query(..., max_length=300), id: str
                         user: dict = Depends(get_managed_user)) -> dict:
     from captain_claw.flight_deck import agent_knowledge as ak
 
-    return await ak.search_of(browse_place(kb_id, user), q, id)
+    return await ak.search_of(await browse_place(kb_id, user), q, id)
