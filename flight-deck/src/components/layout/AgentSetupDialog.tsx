@@ -7,8 +7,8 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import {
-  READ_BUDGETS, READ_PAUSES, applyAgentPreset, cancelRead, getCurrentSetup, getLatestRead, getRead, getReader, stageDocument,
-  stageKnowledge, startRead,
+  DEFAULT_PAUSE, READ_BUDGETS, READ_PAUSES, applyAgentPreset, cancelRead, getCurrentSetup, getLatestRead, getRead, getReader,
+  nearestPause, stageDocument, stageKnowledge, startRead,
   type AppliedPreset, type ApplyMode, type CurrentSetup, type ReadBudget, type ReadJob,
   type ReadPause, type Reader, type SetupCounts,
 } from '../../services/agentPreset'
@@ -63,11 +63,6 @@ const MAX_FILES = 500
 const STUDIO_MAX_FILES = 100
 const BUDGET_ORDER: ReadBudget[] = ['quick', 'standard', 'deep', 'all']
 const BUDGET_LABELS: Record<ReadBudget, string> = { quick: 'Quick', standard: 'Standard', deep: 'Deep', all: 'All of it' }
-// The pause a read takes until its reader says (the backend's agent_preset._PAUSE).
-const DEFAULT_PAUSE: ReadPause = 5
-/** The choice closest to a reader's own pause (a deck may set one that isn't a choice). */
-const nearestPause = (s: number): ReadPause =>
-  READ_PAUSES.reduce((best, p) => (Math.abs(p - s) < Math.abs(best - s) ? p : best), READ_PAUSES[0])
 // The backend's: a step's prompt and answer around its material — what the estimate counts.
 const STEP_OVERHEAD = 3000 + 4000
 const POLL_MS = 1500

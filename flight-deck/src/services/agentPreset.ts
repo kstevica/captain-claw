@@ -119,6 +119,11 @@ export const READ_BUDGETS: Record<ReadBudget, number> = { quick: 60_000, standar
 /** The seconds a read may wait between its parts (the backend's agent_preset.PAUSES; 0: none). */
 export type ReadPause = 0 | 1 | 3 | 5 | 10 | 20
 export const READ_PAUSES: ReadPause[] = [0, 1, 3, 5, 10, 20]
+/** The pause a read or an exam takes until its model says (the backend's agent_preset._PAUSE). */
+export const DEFAULT_PAUSE: ReadPause = 5
+/** The choice closest to a model's own pause (a deck may set one that isn't a choice). */
+export const nearestPause = (s: number): ReadPause =>
+  READ_PAUSES.reduce((best, p) => (Math.abs(p - s) < Math.abs(best - s) ? p : best), READ_PAUSES[0])
 
 /** A read running in the background (GET /prepare/{id}). */
 export interface ReadJob {
