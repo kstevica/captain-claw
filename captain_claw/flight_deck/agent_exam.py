@@ -51,7 +51,7 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -100,6 +100,7 @@ _KEEP = 40                 # exams kept whole per agent (their numbers stay in t
 _DETAILS_MAX = 8           # details of one reply the grader lists as not in its passage
 _DETAIL_NEAR = 3500        # … found elsewhere when its figures and names are this close (an exhibit and its text)
 _DETAIL_TRIES = 400        # places a detail's rarest part is looked at, per text
+_TOP_UPS = 2               # more sections sampled, this many times, while the exam is short of its questions
 # Tokens one question costs, about, before the agent's own exams say: the writer's share, the
 # agent's turn (its instructions, tools and what it looks up), the grader's share.
 _COST = {"writing": 1600, "asking": 30000, "grading": 2500}
@@ -292,14 +293,22 @@ def _clean(value: Any, limit: int) -> str:
 # An answer that points at its section instead of giving it ("the three areas named in the section").
 _POINTS_AT = re.compile(r"\b(?:in|from|by) the (?:section|passage|excerpt)\b|\bas (?:given|listed|named|stated|shown) "
                         r"(?:in|by)\b|\bthe exam expects\b", re.IGNORECASE)
+# An answer that says its section can't be read (a picture's bytes, a garbled table): nothing to ask, and never to teach.
+_UNREADABLE = re.compile(
+    r"\b(?:section|passage|excerpt|text|content|material|data)\b[^.!?]{0,80}\b(?:unreadable|not readable|illegible|"
+    r"garbled|corrupt(?:ed)?|encoded|base64|unavailable|not available)\b"
+    r"|\b(?:unreadable|garbled|corrupt(?:ed)?|encoded|base64)[^.!?]{0,40}\b(?:section|passage|excerpt|text|content|data)\b"
+    r"|\bno (?:substantive |readable |meaningful )?(?:answer|information|content) (?:can|could) be "
+    r"(?:extracted|given|provided|found)\b", re.IGNORECASE)
 # The name of the language a question was written in, as the writer gives it ("English", "Brazilian Portuguese").
 _LANGUAGE = re.compile(r"[^\W\d_](?:[^\W\d_]|[ ()'’-]){0,39}")
 
 
 def parse_questions(content: str, batch: list[dict]) -> list[dict]:
     """The writer's questions, each on its section; a section it left out,
-    or answered with something unusable — nothing, or an answer that only
-    points at the section, which no reply can be graded against — has none."""
+    or answered with something unusable — nothing, an answer that only
+    points at the section, which no reply can be graded against, or one
+    that says the section can't be read — has none."""
     try:
         raw = reply_json(content).get("questions")
     except (ValueError, json.JSONDecodeError):
@@ -320,7 +329,7 @@ def parse_questions(content: str, batch: list[dict]) -> list[dict]:
             continue
         points = [p for p in (_clean(x, 200) for x in item.get("points") or [] if isinstance(x, (str, int, float)))
                   if p][:4]
-        if any(_POINTS_AT.search(x) for x in (*points, answer)):
+        if any(_POINTS_AT.search(x) for x in (*points, answer)) or _UNREADABLE.search(answer):
             continue
         kind = str(item.get("kind") or "").strip().lower()
         language = _clean(item.get("language"), 100)   # a name, whole (_LANGUAGE): never one cut short
@@ -730,6 +739,7 @@ class ExamJob:
     agent: str
     owner_id: str = ""
     owner: str = ""                 # owner_key (ap._call paces a person's calls by it)
+    pause: int | None = None        # seconds between its writing and grading calls, as the person chose (ap.pause_of)
     agent_name: str = ""
     size: str = DEFAULT_SIZE
     focus: str = ""
@@ -757,7 +767,7 @@ class ExamJob:
     avoid: set[str] = field(default_factory=set)   # sections asked about before, less likely now (not kept)
 
     _KEPT = ("id", "agent", "owner_id", "owner", "agent_name", "size", "focus", "docs", "count", "again", "loop",
-             "round", "state", "phase", "step", "steps", "model", "via", "tokens", "started", "finished", "error",
+             "round", "pause", "state", "phase", "step", "steps", "model", "via", "tokens", "started", "finished", "error",
              "notes", "questions", "summary")
 
     def view(self, questions: bool = False) -> dict:
@@ -921,8 +931,35 @@ def size_for(count: int) -> str:
     return next((k for k, n in SIZES.items() if count <= n), "marathon")
 
 
+def _is_json(content: str) -> bool:
+    try:
+        reply_json(content)
+    except (ValueError, json.JSONDecodeError):
+        return False
+    return True
+
+
+async def _write_batch(job: ExamJob, reader: dict, system: str, batch: list[dict],
+                       text_of: dict[str, str]) -> list[dict]:
+    """One writing call's questions. A reply that isn't the JSON asked for
+    (cut short, or prose) is asked for once more; one that is, and leaves
+    every section out, is the writer's answer."""
+    got: list[dict] = []
+    for attempt in (1, 2):
+        reply = await ap._call(reader, system, writing_prompt(batch, text_of), job.owner_id, job, _MAX_TOKENS)
+        got = parse_questions(reply.text, batch)
+        if got or _is_json(reply.text):
+            break
+        log.info("agent exam: a writing call's reply couldn't be read", agent=job.agent, chars=len(reply.text),
+                 attempt=attempt)
+    if not got:
+        log.info("agent exam: a writing call gave no questions", agent=job.agent, sections=len(batch))
+    return got
+
+
 async def _write(job: ExamJob, reader: dict, srcs: list[Source]) -> None:
-    """The questions: sampled sections, a writing call for each few."""
+    """The questions: sampled sections, a writing call for each few — and
+    more sections sampled while it is short of them (``_TOP_UPS``)."""
     n = questions_of(job)
     seed = int(job.id[:8], 16) if re.fullmatch(r"[0-9a-f]{8}.*", job.id) else 0
     if job.docs:
@@ -933,22 +970,32 @@ async def _write(job: ExamJob, reader: dict, srcs: list[Source]) -> None:
     if not picks:
         raise _ExamError("Its documents have no sections long enough to ask about.")
     text_of = {s.file: s.text for s in srcs}
-    batches = [picks[i:i + _WRITE_BATCH] for i in range(0, len(picks), _WRITE_BATCH)]
     system = _QUESTIONS_PROMPT.read_text(encoding="utf-8")
-    job.phase, job.step, job.steps = "writing", 0, len(batches)
+    job.phase, job.step, job.steps = "writing", 0, 0
     written: list[dict] = []
-    for batch in batches:
-        reply = await ap._call(reader, system, writing_prompt(batch, text_of), job.owner_id, job, _MAX_TOKENS)
-        got = parse_questions(reply.text, batch)
-        if not got and len(reply.text) > 0:
-            log.info("agent exam: a writing call gave no questions", agent=job.agent, chars=len(reply.text))
-        # The same question twice (repeated text in the documents): asked once.
-        seen = {_norm(q["question"]) for q in written} | {_norm(q["expected"]) for q in written}
-        for q in got:
-            if _norm(q["question"]) not in seen and _norm(q["expected"]) not in seen:
-                written.append(q)
-                seen |= {_norm(q["question"]), _norm(q["expected"])}
-        job.step += 1
+    used: set[str] = set()
+    for more in range(_TOP_UPS + 1):
+        if more:
+            # Short of its questions — the writer left sections out, or a call's reply couldn't be
+            # read: other sections, as many as are missing (and the spare).
+            again = await asyncio.to_thread(sample, srcs, n - len(written), job.focus, seed + more, job.avoid)
+            picks = [p for p in again if progress.section_id(p) not in used]
+            if not picks:
+                break
+        used |= {progress.section_id(p) for p in picks}
+        batches = [picks[i:i + _WRITE_BATCH] for i in range(0, len(picks), _WRITE_BATCH)]
+        job.steps += len(batches)
+        for batch in batches:
+            got = await _write_batch(job, reader, system, batch, text_of)
+            # The same question twice (repeated text in the documents): asked once.
+            seen = {_norm(q["question"]) for q in written} | {_norm(q["expected"]) for q in written}
+            for q in got:
+                if _norm(q["question"]) not in seen and _norm(q["expected"]) not in seen:
+                    written.append(q)
+                    seen |= {_norm(q["question"]), _norm(q["expected"])}
+            job.step += 1
+        if len(written) >= n:
+            break
     if not written:
         raise _ExamError(f"{job.model or 'Its model'} couldn't write questions from its documents.")
     # The spares sampled for sections left out: drop what's over, evenly.
@@ -971,18 +1018,28 @@ async def _grade(job: ExamJob, reader: dict, srcs: list[Source]) -> None:
     todo = [q for q in todo if q.get("answer")]
     job.steps = math.ceil(len(todo) / _GRADE_BATCH)
     lessons = await asyncio.to_thread(_lesson_texts, job.agent)
-    for i in range(0, len(todo), _GRADE_BATCH):
-        batch = todo[i:i + _GRADE_BATCH]
+
+    async def grade(batch: list[dict]) -> list[dict]:
+        """Grade *batch* in one call; the answers it left ungraded."""
         bodies = {q["id"]: section_text(srcs, q) for q in batch}
         reply = await ap._call(reader, system, grading_prompt(batch, bodies), job.owner_id, job, _MAX_TOKENS)
         grades = parse_grades(reply.text, batch)
+        left: list[dict] = []
         for n, q in enumerate(batch, 1):
             g = grades.get(n)
             if g is None:
+                left.append(q)
                 continue
             q.update(settle(g, await asyncio.to_thread(check_details, g.pop("unsupported"), _corpus(srcs, lessons, q),
                                                           _checked(q["question"]))))
             q["cause"] = cause(q)
+        return left
+
+    for i in range(0, len(todo), _GRADE_BATCH):
+        # An answer the call left out, or a reply that couldn't be read: each graded once more, on its own.
+        for q in await grade(todo[i:i + _GRADE_BATCH]):
+            if await grade([q]):
+                log.info("agent exam: an answer couldn't be graded", agent=job.agent, question=q.get("id"))
         job.step += 1
         save(job)
 
@@ -1223,6 +1280,8 @@ async def overview(slug: str, user: dict = Depends(get_managed_user)) -> dict:
         # The exam loop under way (its exam is ``running`` while it asks).
         "loop": {"id": loop.id, "round": loop.round, "rounds": loop.rounds, "stage": loop.stage} if loop else None,
         "max_count": MAX_COUNT,
+        # The seconds an exam waits between its writing and grading calls unless the person picks another.
+        "pause": ap.default_pause(reader), "pauses": list(ap.PAUSES),
     }
 
 
@@ -1232,6 +1291,9 @@ class StartBody(BaseModel):
     focus: str = Field("", max_length=300)
     docs: list[str] = Field(default_factory=list, max_length=500)   # the files to be examined on; [] — all
     again: str = Field("", max_length=40)    # an earlier exam's id: its questions again
+    # Seconds to wait between the calls that write and grade (ap.PAUSES; 0: none).
+    # Not given: an earlier exam's when it is asked again, else the model's own (ap.default_pause).
+    pause: Literal[0, 1, 3, 5, 10, 20] | None = None
 
 
 @router.post("/{slug}")
@@ -1254,12 +1316,14 @@ async def start(slug: str, body: StartBody, user: dict = Depends(get_managed_use
             picked = []   # every one of them: all, as an exam without a pick is
     job = ExamJob(id=secrets.token_hex(8), agent=slug, owner_id=owner_id, owner=ap.owner_key(owner_id),
                   agent_name=str(entry.get("name") or slug), size=size, focus=body.focus.strip(), docs=picked,
-                  count=body.count, model=str(reader.get("model") or ""), via="agent")
+                  count=body.count, model=str(reader.get("model") or ""), via="agent", pause=body.pause)
     if body.again:
         earlier = _exam(slug, body.again)
         if not earlier.questions:
             raise HTTPException(409, "That exam has no questions to ask again.")
         job.size, job.focus, job.docs, job.count = earlier.size, earlier.focus, list(earlier.docs or []), earlier.count
+        if job.pause is None:
+            job.pause = earlier.pause
         job.again = earlier.again or earlier.id
         job.questions = again_questions(earlier)
     _RUNNING[slug] = job
@@ -1341,6 +1405,10 @@ def teach_questions(job: ExamJob, workspace: Path, qids: set[str]) -> int:
     agent_dir = srv.DATA_DIR / job.agent
     # An agent set up before setups kept a record: its record from its files, so nothing of it is lost.
     record = ap.earlier_setup(agent_dir, workspace)
+    # Answers its earlier exams taught, from before a lesson kept its question: given theirs.
+    earlier = {agent_lessons.lesson_text_id("fact", q["expected"]): str(q.get("question") or "")
+               for e in history(job.agent) for q in e.questions if q.get("taught") and q.get("expected")}
+    record, gained = agent_lessons.with_asked(record, earlier)
     added = 0
     marked: set[str] = set()
     for q in job.questions:
@@ -1349,11 +1417,11 @@ def teach_questions(job: ExamJob, workspace: Path, qids: set[str]) -> int:
         # A knowledge base's section: named as the agent reads it there ("<base>/<document>").
         doc = f"{q['kb']}/{q.get('doc_name') or q['doc_title']}" if q.get("kb") else q["doc"]
         record, new = agent_lessons.taught(record, "fact", q["expected"], {"doc": doc, "section": q["title"]},
-                                           taught_by="exam")
+                                           taught_by="exam", asked=q.get("question") or "")
         added += new
         q["taught"] = True
         marked.add(q["id"])
-    if added:
+    if added or gained:
         (agent_dir / ap._RECORD).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
         agent_lessons.write(agent_dir, record)
     if marked:

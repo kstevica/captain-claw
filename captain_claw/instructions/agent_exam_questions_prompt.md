@@ -20,6 +20,10 @@ gives. The agent will be asked the questions as its users would ask them, withou
   "according to", never quote the heading, and never give the answer away in the question.
 - **Specific.** Ask about what an agent would get wrong without the section — exact numbers,
   conditions, exceptions, order of steps — not about something anyone would guess.
+- **Only this section's answer fits.** The agent has many documents, and several may touch the
+  same subject. Name the particular thing this section is about — its method, its example, the
+  term it uses, the case it describes — so a reply drawn from another document on the same
+  subject would not answer it. Not "What is an ICP?" but what this section says about it.
 - **Not trivia.** No page or figure numbers, link addresses, version numbers or changelog
   entries, unless that is what the section is about.
 - **Not about now.** Don't ask what is current, latest or true today of something the section
@@ -27,7 +31,9 @@ gives. The agent will be asked the questions as its users would ask them, withou
   or "now", and answer as the section gives it.
 - **Its own language.** Write the question and the answer in the section's language, and name
   that language in `language`, in English ("English", "Croatian", "German").
-- A section with nothing to ask (a table of contents, a list of links, a title page): leave it out.
+- A section with nothing to ask (a table of contents, a list of links, a title page), or one
+  you can't read (encoded data, a broken table): leave it out. Never write a question whose
+  answer is that the section can't be read.
 
 ## The answer
 

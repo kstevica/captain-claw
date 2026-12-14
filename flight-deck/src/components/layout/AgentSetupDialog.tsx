@@ -3,14 +3,14 @@ import type { DragEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowLeft, BookA, BookMarked, BookOpen, Check, CheckCircle2, Cpu, Gauge, Hand, LayoutTemplate, Lightbulb,
-  ListChecks, Loader2, PenLine, Plus, ScrollText, Sparkles, Table2, Target, Upload, Wand2, X,
+  ListChecks, Loader2, PenLine, Plus, ScrollText, Sparkles, Table2, Target, Timer, Upload, Wand2, X,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import {
-  READ_BUDGETS, applyAgentPreset, cancelRead, getCurrentSetup, getLatestRead, getRead, getReader, stageDocument,
-  stageKnowledge, startRead,
+  DEFAULT_PAUSE, READ_BUDGETS, READ_PAUSES, applyAgentPreset, cancelRead, getCurrentSetup, getLatestRead, getRead, getReader,
+  nearestPause, stageDocument, stageKnowledge, startRead,
   type AppliedPreset, type ApplyMode, type CurrentSetup, type ReadBudget, type ReadJob,
-  type Reader, type SetupCounts,
+  type ReadPause, type Reader, type SetupCounts,
 } from '../../services/agentPreset'
 import type { LibraryItem } from '../../services/fileLibraryApi'
 import { kbApi, type KbApplied, type KnowledgeBase } from '../../services/knowledgeBases'
@@ -167,6 +167,8 @@ export function AgentSetupDialog({ agent, kb, addOnly = false, asUser, ownerLabe
   // How much of big material is read (null: chosen from what's left today), and what first.
   const [budgetPick, setBudgetPick] = useState<ReadBudget | null>(null)
   const [focus, setFocus] = useState('')
+  // How long the read waits between parts (null: what its reader takes unasked).
+  const [pausePick, setPausePick] = useState<ReadPause | null>(null)
   // Looking for a read of this agent's still going, or waiting for its review.
   const [opening, setOpening] = useState(true)
   const dragDepth = useRef(0)
@@ -396,6 +398,7 @@ export function AgentSetupDialog({ agent, kb, addOnly = false, asUser, ownerLabe
   const budget = budgetPick ?? autoBudget
   const budgeted = readTokens > READ_BUDGETS[budget]
   const estimate = useMemo(() => estimateRead(docs, instructions, stepTokens, READ_BUDGETS[budget]), [docs, instructions, stepTokens, budget])
+  const pause = pausePick ?? nearestPause(reader?.pause ?? DEFAULT_PAUSE)
   const needsModel = !!instructions.trim() || ready.some((d) => d.read)
   const noModel = needsModel && reader !== null && !reader.model
   const canRead = hasMaterial && !staging && !noModel && (reader !== null || !needsModel)
@@ -416,6 +419,7 @@ export function AgentSetupDialog({ agent, kb, addOnly = false, asUser, ownerLabe
         docs: ready.map((d) => ({ id: d.staged!.id, description: d.description, usage: d.usage, read: d.read })),
         budget,
         focus: budgeted ? focus.trim() : '',
+        pause: pausePick ?? undefined,
         asUser,
       }))
     } catch (e) {
@@ -596,6 +600,7 @@ export function AgentSetupDialog({ agent, kb, addOnly = false, asUser, ownerLabe
               {/* On a phone, after the documents: they come first there. */}
               <div className="order-3 shrink-0 space-y-6 border-t border-[var(--fd-line)] bg-[var(--fd-shell)]/50 px-4 py-5 wide:hidden">
                 {readTokens > READ_BUDGETS.quick && <BudgetPicker material={readTokens} budget={budget} onBudget={pickBudget} focus={focus} onFocus={editFocus} />}
+                {estimate.steps > 1 && <PausePicker pause={pause} onPause={setPausePick} steps={estimate.steps} />}
                 <HowItWorks name={name} kb={!!kb} />
                 <UsageNote estimate={estimate} reader={reader} name={name} kb={!!kb} quota={asUser ? null : quota} knowledgeOnly={ready.some((d) => !d.read)} searchable={searchable} />
               </div>
@@ -635,6 +640,7 @@ export function AgentSetupDialog({ agent, kb, addOnly = false, asUser, ownerLabe
 
                 <div className="hidden space-y-6 wide:block">
                   {readTokens > READ_BUDGETS.quick && <BudgetPicker material={readTokens} budget={budget} onBudget={pickBudget} focus={focus} onFocus={editFocus} />}
+                  {estimate.steps > 1 && <PausePicker pause={pause} onPause={setPausePick} steps={estimate.steps} />}
                   <HowItWorks name={name} kb={!!kb} />
                   <UsageNote estimate={estimate} reader={reader} name={name} kb={!!kb} quota={asUser ? null : quota} knowledgeOnly={ready.some((d) => !d.read)} searchable={searchable} />
                 </div>
@@ -955,6 +961,42 @@ function BudgetPicker({ material, budget, onBudget, focus, onFocus }: {
   )
 }
 
+/** How long the read waits after each part before the next: a provider's
+ *  per-minute limits stay far off, at the cost of a longer read. */
+function PausePicker({ pause, onPause, steps }: {
+  pause: ReadPause
+  onPause: (p: ReadPause) => void
+  /** The parts the read takes; one more call puts them together. */
+  steps: number
+}) {
+  const adds = steps * pause
+  return (
+    <div>
+      <SideLabel icon={Timer}>Pause between parts</SideLabel>
+      <div role="radiogroup" aria-label="Pause between parts"
+        className="grid grid-cols-6 gap-1 rounded-2xl border border-[var(--fd-line)] bg-[var(--fd-surface-raised)] p-1 shadow-sm">
+        {READ_PAUSES.map((p) => {
+          const on = pause === p
+          return (
+            <button key={p} role="radio" aria-checked={on} onClick={() => onPause(p)}
+              className={`rounded-xl px-1 py-2 text-center text-xs font-medium tabular-nums transition-colors ${
+                on ? 'bg-violet-600 text-white shadow-sm' : 'text-zinc-400 hover:bg-[var(--fd-hover)] hover:text-zinc-100'
+              }`}>
+              {p === 0 ? 'None' : `${p} s`}
+            </button>
+          )
+        })}
+      </div>
+      <p className="mt-2 text-[11px] leading-snug text-zinc-500">
+        {pause === 0
+          ? 'No waiting — fastest. A provider with tight limits may say it is busy; the read waits that out.'
+          : `A short wait after each part keeps the provider's limits far off. Adds about ${
+            adds >= 90 ? `${Math.round(adds / 60)} min` : `${adds} s`} to this read.`}
+      </p>
+    </div>
+  )
+}
+
 function HowItWorks({ name, kb = false }: { name: string; kb?: boolean }) {
   const steps: { icon: LucideIcon; title: string; text: string }[] = kb ? [
     { icon: Upload, title: 'You add', text: 'Your documents — and, for each, what it is. Every one is kept whole and searchable, read or not.' },
@@ -1001,10 +1043,7 @@ function UsageNote({ estimate, reader, name, kb = false, quota, knowledgeOnly, s
 }) {
   const { steps, tokens } = estimate
   const whose = reader?.via === 'agent' ? `, ${name}'s own model` : ''
-  // A paced read takes at least its tokens over the pace — say so when that's minutes.
-  const minutes = reader?.pace_tpm ? Math.ceil(tokens / reader.pace_tpm) : 0
-  const slow = minutes >= 2 ? `, about ${minutes} minutes or more — paced to stay under the provider's limits` : ''
-  const how = reader?.model ? ` in ${plural(steps, 'step')} by ${reader.model}${whose}${slow}` : ''
+  const how = reader?.model ? ` in ${plural(steps, 'step')} by ${reader.model}${whose}` : ''
   let body: ReactNode
   if (!tokens) {
     body = (

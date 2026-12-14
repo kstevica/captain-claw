@@ -116,6 +116,15 @@ export type ReadBudget = 'quick' | 'standard' | 'deep' | 'all'
 /** Tokens each budget reads at most; 'all' reads all of it, however much. */
 export const READ_BUDGETS: Record<ReadBudget, number> = { quick: 60_000, standard: 250_000, deep: 1_000_000, all: Infinity }
 
+/** The seconds a read may wait between its parts (the backend's agent_preset.PAUSES; 0: none). */
+export type ReadPause = 0 | 1 | 3 | 5 | 10 | 20
+export const READ_PAUSES: ReadPause[] = [0, 1, 3, 5, 10, 20]
+/** The pause a read or an exam takes until its model says (the backend's agent_preset._PAUSE). */
+export const DEFAULT_PAUSE: ReadPause = 5
+/** The choice closest to a model's own pause (a deck may set one that isn't a choice). */
+export const nearestPause = (s: number): ReadPause =>
+  READ_PAUSES.reduce((best, p) => (Math.abs(p - s) < Math.abs(best - s) ? p : best), READ_PAUSES[0])
+
 /** A read running in the background (GET /prepare/{id}). */
 export interface ReadJob {
   id: string
@@ -124,6 +133,8 @@ export interface ReadJob {
   agent_name: string
   budget: ReadBudget
   focus: string
+  /** The seconds it waits between parts, as the person chose (null: the reader's own). */
+  pause?: number | null
   /** Its documents, and whether each is read or kept as knowledge only. */
   docs: { name: string; read: boolean }[]
   state: 'running' | 'done' | 'error' | 'cancelled'
@@ -149,14 +160,15 @@ export type ReaderVia = 'agent' | 'tiers' | ''
 export type ReadWait =
   | { why: 'waking'; name: string }
   | { why: 'busy'; model: string; /** Unix seconds. */ until: number }
-  /** Calls spaced out so the provider's caps stay far off. */
+  /** The pause between parts, so the provider's caps stay far off. */
   | { why: 'pacing'; /** Unix seconds. */ until: number }
 
 /** The model that reads — the agent's own, else the person's — how much
- *  material one step gives it, the tokens a minute the read keeps to
- *  (`pace_tpm`, 0: unpaced), and why it isn't the agent's (`note`). */
+ *  material one step gives it, the seconds it waits between parts unless
+ *  the person picks another (`pause`, 0: none), and why it isn't the
+ *  agent's (`note`). */
 export interface Reader {
-  model: string; step_tokens: number; pace_tpm?: number; via?: ReaderVia; note?: string
+  model: string; step_tokens: number; pause?: number; via?: ReaderVia; note?: string
   /** How many documents one build may read: 500, 100 in Studio. */
   max_files?: number
   /** Into a knowledge base: the person's models to read with, and the one that reads. */
@@ -278,6 +290,8 @@ export async function startRead(opts: {
   budget: ReadBudget
   /** What to read first of material over the budget ("" — the most instructive). */
   focus: string
+  /** Seconds to wait between parts (left out: the reader's own). */
+  pause?: ReadPause
   asUser?: string
   /** Into a knowledge base instead (``agent`` ''). */
   into?: KbRead
@@ -286,6 +300,7 @@ export async function startRead(opts: {
     method: 'POST',
     body: JSON.stringify({
       agent: opts.agent, instructions: opts.instructions, docs: opts.docs, budget: opts.budget, focus: opts.focus,
+      pause: opts.pause,
       ...(opts.into ? { kb: opts.into.kb, tier: opts.into.tier ?? '' } : {}),
     }),
   }, opts.asUser)
@@ -321,6 +336,46 @@ export async function stageKnowledge(
 
 export async function getCurrentSetup(agent: string, asUser?: string): Promise<CurrentSetup> {
   return (await send(`/fd/agent-preset/current/${encodeURIComponent(agent)}`, { method: 'GET' }, asUser)).json()
+}
+
+/** What an agent has, as a reset counts it (GET/POST /fd/agent-preset/reset/{slug}). */
+export interface ResetCounts {
+  documents: number
+  tables: number
+  skills: number
+  /** A setup's rules and when-to-ask, and its facts. */
+  rules: number
+  facts: number
+  glossary: number
+  templates: number
+  /** Taught since its setups: by its owner, a chat, a practice task or an exam. */
+  lessons: number
+  exams: number
+}
+
+export interface ResetDone {
+  had: ResetCounts
+  has: ResetCounts
+  /** As Apply: the instructions Flight Deck stored, or the block for the browser to put in. */
+  stored: boolean
+  instructions: string
+  block: string
+  running: boolean
+}
+
+/** What a reset would take from the agent; `busy` says why it can't be reset right now. */
+export async function getResettable(agent: string, asUser?: string): Promise<{ has: ResetCounts; busy: string }> {
+  return (await send(`/fd/agent-preset/reset/${encodeURIComponent(agent)}`, { method: 'GET' }, asUser)).json()
+}
+
+/** Take away what setups gave the agent — and, when asked, what it was taught and its exams. */
+export async function resetKnowledge(
+  agent: string, also: { lessons: boolean; exams: boolean }, asUser?: string,
+): Promise<ResetDone> {
+  const res = await send(`/fd/agent-preset/reset/${encodeURIComponent(agent)}`, {
+    method: 'POST', body: JSON.stringify(also),
+  }, asUser)
+  return res.json()
 }
 
 export async function applyAgentPreset(

@@ -165,6 +165,49 @@ async def test_the_pick_is_kept_with_the_exam_and_asked_again(monkeypatch):
     assert saved[-1].questions == [{"id": "q1", "question": "Q?", "language": "English", "before": "right"}]
 
 
+async def test_an_exam_keeps_the_pause_its_person_chose(monkeypatch):
+    from pydantic import ValidationError
+
+    async def no(*a):
+        return False
+
+    async def reader(*a):
+        return {"model": "m"}
+
+    async def run(job, reader, workspace):
+        return None
+
+    monkeypatch.setattr(ex, "_place", lambda slug, user: ("u1", {"name": "Helpdesk"}, Path("/nowhere")))
+    monkeypatch.setattr(ex.ap, "_training_spent", no)
+    monkeypatch.setattr(ex, "_reader", reader)
+    monkeypatch.setattr(ex, "run_exam", run)
+    saved: list[ex.ExamJob] = []
+    monkeypatch.setattr(ex, "save", saved.append)
+    monkeypatch.setattr(ex, "_RUNNING", {})
+    monkeypatch.delenv("FD_SETUP_PAUSE_S", raising=False)
+    monkeypatch.delenv("FD_SETUP_TOKENS_PER_MIN", raising=False)
+
+    async def start(**body) -> dict:
+        got = await ex.start("helpdesk", ex.StartBody(**body), user={})
+        ex._RUNNING.clear()
+        return got
+
+    cloud = {"provider": "anthropic", "model": "m"}
+    assert (await start(pause=10))["pause"] == 10
+    assert ex.ap.pause_of(cloud, saved[-1]) == 10          # what its writing and grading calls wait
+    assert saved[-1].data()["pause"] == 10                  # kept: a continued exam goes on with it
+    assert (await start(pause=0))["pause"] == 0 and ex.ap.pause_of(cloud, saved[-1]) == 0
+    assert (await start())["pause"] is None and ex.ap.pause_of(cloud, saved[-1]) == 5   # not chosen: the model's
+    with pytest.raises(ValidationError):
+        ex.StartBody(pause=7)                               # not one of the choices
+    # Asked again without a choice: the pause it had the first time.
+    earlier = ex.ExamJob(id="e1", agent="helpdesk", pause=3,
+                         questions=[{"id": "q1", "question": "Q?", "language": "English", "verdict": "right"}])
+    monkeypatch.setattr(ex, "_exam", lambda slug, exam_id: earlier)
+    assert (await start(again="e1"))["pause"] == 3
+    assert (await start(again="e1", pause=0))["pause"] == 0
+
+
 def test_the_writers_questions_are_cleaned():
     batch = _batch()
     reply = json.dumps({"questions": [
@@ -620,3 +663,103 @@ async def test_only_an_agent_that_knows_exams_takes_one(monkeypatch):
     caps[:] = ["context_packs", exam_turn.CAPABILITY]
     assert await ex.can_take_exams(job) is True
     assert asked[-1] == ("http://127.0.0.1:4321/api/version", {"token": "tok"})
+
+
+# ── A call that fails, and an exam short of its questions ─────────────
+
+
+class _Said:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
+async def test_an_exam_short_of_its_questions_asks_about_other_sections(monkeypatch):
+    """A reply that can't be read is asked for once more; sections the
+    writer leaves out are made up for with others, up to the count asked."""
+    calls: list[str] = []
+
+    async def call(reader, system, prompt, owner_id, job, max_tokens):
+        calls.append(prompt)
+        n = len(calls)
+        if n == 1:
+            return _Said('{"questions": [{"section": 1, "question": "Cut sh')            # cut short: asked again
+        if n == 3:
+            return _Said('{"questions": []}')                                            # its answer: none here
+        return _Said(json.dumps({"questions": [
+            {"section": i, "question": f"Question {n}.{i}?", "answer": f"Answer {n}.{i}."}
+            for i in range(1, prompt.count("## Section ") + 1)]}))
+
+    monkeypatch.setattr(ex.ap, "_call", call)
+    monkeypatch.setattr(ex, "save", lambda job: None)
+    srcs = [_src("handbook.md", _handbook(12)), _src("pricing.md", _handbook(12)), _src("returns.md", _handbook(12))]
+    job = ex.ExamJob(id="abc123def4567890", agent="helpdesk", count=10)
+    await ex._write(job, {}, srcs)
+    assert len(job.questions) == 10 and calls[0] == calls[1]
+    assert len({(q["doc"], q["key"], str(q.get("at"))) for q in job.questions}) == 10       # each section once
+    assert job.step == job.steps > 3                                                         # the top-up's calls counted
+
+    async def nothing(reader, system, prompt, owner_id, job, max_tokens):
+        return _Said('{"questions": []}')
+
+    monkeypatch.setattr(ex.ap, "_call", nothing)
+    with pytest.raises(ex._ExamError):
+        await ex._write(ex.ExamJob(id="abc123def4567890", agent="helpdesk", count=4), {}, srcs)
+
+
+def test_an_answer_that_says_its_section_cant_be_read_is_no_question():
+    batch = _batch()
+    reply = json.dumps({"questions": [
+        {"section": 1, "question": "What does the chart say about growth decay?",
+         "answer": "The section's content is largely encoded in base64/SVG image data and is not readable as plain text.",
+         "points": ["Section content is unreadable/encoded"]},
+        {"section": 2, "question": "What do you check before a refund over 20 EUR?",
+         "answer": "Item 1.2 — and a corrupted parcel label is replaced first."}]})
+    got = ex.parse_questions(reply, batch)
+    assert [q["question"] for q in got] == ["What do you check before a refund over 20 EUR?"]
+    assert ex.parse_questions('{"questions": [{"section": 1, "question": "What is the fee?", '
+                              r'"answer": "It is \$1000, or 5\% of the total."}]}', batch)[0]["expected"] \
+        == r"It is \$1000, or 5\% of the total."                                    # a formula's backslashes are read
+
+
+async def test_an_answer_the_grader_leaves_out_is_graded_again_on_its_own(monkeypatch):
+    asked: list[int] = []
+
+    async def call(reader, system, prompt, owner_id, job, max_tokens):
+        items = prompt.count("## Item ")
+        asked.append(items)
+        if len(asked) == 1:
+            return _Said("Sure — here are the grades you asked for.")                    # not the JSON asked for
+        return _Said(json.dumps({"grades": [{"item": i, "answered": True, "covered": [True], "contradicts": [],
+                                              "unsupported": [], "why": "Right."} for i in range(1, items + 1)]}))
+
+    monkeypatch.setattr(ex.ap, "_call", call)
+    monkeypatch.setattr(ex, "save", lambda job: None)
+    monkeypatch.setattr(ex, "_lesson_texts", lambda slug: [])
+    src = _src(read=set())
+    job = ex.ExamJob(id="abc123def4567890", agent="helpdesk")
+    job.questions = [{"id": f"q{n}", **c, "kind": "ask", "question": f"Question {n}?", "expected": f"Answer {n}.",
+                      "points": [f"Answer {n}."], "answer": f"Answer {n}.", "looked": True, "found": True}
+                     for n, c in enumerate(ex.candidates(src)[:3], 1)]
+    await ex._grade(job, {}, [src])
+    assert asked == [3, 1, 1, 1] and [q["verdict"] for q in job.questions] == ["right"] * 3
+
+
+def test_teaching_an_answer_keeps_its_question_and_gives_earlier_ones_theirs(tmp_path, monkeypatch):
+    from captain_claw.flight_deck import server as srv
+
+    monkeypatch.setattr(srv, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(ex.progress, "mark_taught", lambda slug, exam_id, qids: None)
+    earlier = ex.ExamJob(id="1111111111111111", agent="helpdesk", started=1.0)
+    earlier.questions = [{"id": "q1", "question": "How long does a refund take?", "expected": "Refunds take 14 days.",
+                          "doc": "faq.md", "title": "Refunds", "taught": True}]
+    ex.save(earlier)
+    record = {"lessons": [{"kind": "fact", "text": "Refunds take 14 days.", "taught_by": "exam"}]}
+    monkeypatch.setattr(ex.ap, "earlier_setup", lambda agent_dir, workspace: record)
+    job = ex.ExamJob(id="2222222222222222", agent="helpdesk", started=2.0)
+    job.questions = [{"id": "q1", "question": "When does the warehouse close on Fridays?",
+                      "expected": "At 15:00.", "doc": "delivery.md", "title": "Warehouse"}]
+    assert ex.teach_questions(job, tmp_path / "ws", {"q1"}) == 1
+    kept = {x["text"]: x.get("asked") for x in
+            json.loads(ex.agent_lessons.path(tmp_path / "helpdesk").read_text())["lessons"]}
+    assert kept == {"Refunds take 14 days.": "How long does a refund take?",
+                    "At 15:00.": "When does the warehouse close on Fridays?"}

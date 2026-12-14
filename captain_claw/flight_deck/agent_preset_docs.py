@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from captain_claw.flight_deck import agent_preset_tables as ptables
-from captain_claw.flight_deck.agent_preset_outline import outline
+from captain_claw.flight_deck.agent_preset_outline import outline, without_embedded
 from captain_claw.logging import get_logger
 
 log = get_logger(__name__)
@@ -331,7 +331,11 @@ def stage(root: Path, name: str, text: str, origin: str, agent: str = "", raw: b
     """Keep a document's text under *root* (the owner's folder) until the
     setup reads it — a spreadsheet's own bytes (*raw*) too, for its tables —
     and its public description (a spreadsheet's: how many tables it gives).
-    *extra*: more to keep with it (and in place of what was worked out)."""
+    *extra*: more to keep with it (and in place of what was worked out).
+    Pictures and files a page kept inside its text as data are left out
+    first (``without_embedded``): they aren't words, and would count as its
+    size."""
+    text = without_embedded(text, anchors=True)
     truncated = len(text) > MAX_CHARS
     text = text[:MAX_CHARS]
     pages, exact = pages_of(text)

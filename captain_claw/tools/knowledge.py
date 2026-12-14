@@ -55,8 +55,15 @@ OUTLINE_ENTRIES = 400
 OUTLINE_SHOWN = 150      # a whole outline: the levels of its tree that fit this many, the rest counted
 MAX_RESULTS = 10
 LIST_ITEMS = 4           # of the owner's rules or the glossary, the items one hit gives
-POINTERS = 2             # sections a message's note names, at most
-POINTER_MIN = 0.65       # … when the best passage scores this much (semantic memory's hybrid score)
+LIST_HITS = 4            # of either list, the hits looked at for its one passage
+# A message's note names up to POINTERS sections, each scoring POINTER_MIN at least (semantic
+# memory's hybrid score). Measured over exam questions on a large set of documents: a small
+# model given a pointer nearly always looked, and without one answered from what it knew about
+# a third of the time — so the floor decides who looks. 0.6 with three names the right section
+# for about half of them (0.65 with two: about two in five) and still passes over chat that
+# isn't about the documents (at 0.5 it no longer does).
+POINTERS = 3
+POINTER_MIN = 0.6
 _POINTER_MIN_CHARS = 12  # a message shorter than this ("thanks", "ok") gets none
 _BASES_TTL = 30.0        # the knowledge bases attached to the agent: asked again after this (and every turn)
 _BASES_NOTE_CHARS = 900  # the turn's line naming them, at most
@@ -75,7 +82,20 @@ _NOT_DOCS = {"INDEX.md", "glossary.md", "owner-rules.md", "facts.md"}
 # Searched too, though not documents (facts.md: a knowledge base's facts — flight_deck/knowledge_bases).
 _EXTRAS = ("glossary.md", "owner-rules.md", "facts.md")
 _TEXT_EXTS = {".md", ".txt"}
-_QUOTED = re.compile(r"[\"“”']([^\"“”']{3,})[\"“”']")
+# A phrase in quotes is required word for word. An apostrophe is no quote: a single quote opens a
+# phrase only where no word runs into it and closes one only where none runs on ("we've found it,
+# and she's sure" quotes nothing — read as one, it asked every passage for those forty characters).
+_QUOTED = re.compile(r"[\"“”]([^\"“”]{3,})[\"“”]|(?<!\w)['‘]((?:[^'‘’\n]|['’](?=\w)){3,}?)['’](?!\w)")
+
+
+def _quoted(query: str) -> list[str]:
+    """The phrases *query* puts in quotes."""
+    return [a or b for a, b in _QUOTED.findall(query)]
+
+
+def _unquoted(query: str, keep: bool = False) -> str:
+    """*query* without its quoted phrases — with *keep*, without their quote marks only."""
+    return _QUOTED.sub(lambda m: f" {m[1] or m[2]} " if keep else " ", query)
 _ADDABLE = (".pdf", ".docx", ".xlsx", ".pptx", ".txt", ".md", ".csv", ".html", ".htm")
 _PICTURES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic")
 _SCAN_PAGES = 12          # a scanned PDF's pages turned into pictures for the agent to read, at most
@@ -121,10 +141,11 @@ def _name(s: str) -> str:
 
 
 def _shown(text: str) -> str:
-    """*text* without a PDF's running page heads and numbers."""
-    from captain_claw.flight_deck.agent_preset_outline import page_furniture
+    """*text* without a PDF's running page heads and numbers, or the
+    pictures a page kept inside it as data."""
+    from captain_claw.flight_deck.agent_preset_outline import page_furniture, without_embedded
 
-    return "\n".join(x for x in text.split("\n") if not page_furniture(x))
+    return "\n".join(x for x in without_embedded(text).split("\n") if not page_furniture(x))
 
 
 def pointer_note(pointers: list[dict]) -> str:
@@ -497,7 +518,7 @@ class KnowledgeTool(Tool):
         with self._loading:
             if doc.loaded:
                 return doc
-            from captain_claw.flight_deck.agent_preset_outline import outline
+            from captain_claw.flight_deck.agent_preset_outline import outline, without_embedded
 
             pieces: list[str] = []
             starts: dict[str, tuple[int, int]] = {}
@@ -508,7 +529,9 @@ class KnowledgeTool(Tool):
                 except OSError:
                     continue
                 start = _body_start(raw)
-                body = raw[start:].rstrip()
+                # A document kept before setups left embedded pictures out: read without them
+                # (its lines stay its lines, so a search hit's line still finds its place).
+                body = without_embedded(raw[start:]).rstrip()
                 starts[name] = (at, raw.count("\n", 0, start) + 1)
                 pieces.append(body)
                 at += len(body) + 2
@@ -818,7 +841,9 @@ class KnowledgeTool(Tool):
         """The section *title* names: "Parent › Title" for one whose title
         others share (each chapter's "Summary"), else the first with it; a
         part of a title, or most of its words, when none has it whole."""
-        parts = [p for p in (_name(x) for x in title.split("›")) if p]
+        from captain_claw.flight_deck.agent_preset_outline import clean_title
+
+        parts = [p for p in (_name(clean_title(x)) for x in title.split("›")) if p]
         if not parts:
             return None
         want, above = parts[-1], [p for p in parts[:-1] if p != _name(doc.title)]
@@ -893,9 +918,12 @@ class KnowledgeTool(Tool):
         if folder is not None and semantic is not None:
             docs = await asyncio.to_thread(self._documents, folder)
             if docs:
-                found += await self.find(folder, docs, message, None, limit * 3)
+                # Its quotes are what someone said, not words to find exactly: a search's quoted phrase
+                # is required of every passage, and a message that quotes a colleague would find nothing.
+                found += await self.find(folder, docs, message, None, limit * 3, exact=False)
         if attached:
-            found += await self._base_passages(message, "", limit * 3, timeout=_TURN_TIMEOUT) or []
+            found += await self._base_passages(_unquoted(message, keep=True), "", limit * 3,
+                                               timeout=_TURN_TIMEOUT) or []
         out: list[dict] = []
         for p in sorted(found, key=lambda p: -float(p.get("score") or 0)):
             if p["doc"] and p["score"] >= POINTER_MIN and all(p["where"] != q["where"] for q in out):
@@ -907,31 +935,55 @@ class KnowledgeTool(Tool):
     # ── Search ────────────────────────────────────────────────────────
 
     async def find(self, folder: Path, docs: list[_Doc], query: str, only: _Doc | None = None,
-                   limit: int = 5) -> list[dict]:
+                   limit: int = 5, *, exact: bool = True) -> list[dict]:
         """The best passages for *query* in the knowledge (or one document):
         by the index when the agent has one, else by reading the files —
         each ``doc``, ``file``, ``first``/``last`` lines, ``text``, ``where``
         (document › section path), ``section`` and ``offset`` (in its
         document's text, None outside one). Flight Deck's knowledge browser
-        finds with it too."""
+        finds with it too. A phrase *query* puts in quotes is required of
+        every passage, unless *exact* is off.
+
+        The documents fill *limit*; the owner's rules-and-facts file and the
+        glossary (``_EXTRAS``) add one passage each at most, when theirs is
+        about as good as the documents' (``_WEAKEST``). They are searched
+        apart: a setup that kept every fact it read writes a list far longer
+        than any document, and searched together its lines took the
+        documents' places."""
         scope = only.files if only else None
+        extras = [] if scope else [f for f in _EXTRAS if (folder / f).is_file()]
         semantic = getattr(getattr(getattr(self, "_agent", None), "memory", None), "semantic", None)
         hits: list[tuple[str, int, int, float]] = []   # (file, first line, last line, score)
+        listed: list[tuple[str, int, int, float]] = []   # … in the rules and the glossary
         if semantic is not None and hasattr(semantic, "search_files"):
+            def as_hits(found: list) -> list[tuple[str, int, int, float]]:
+                return [(Path(r.path).name, r.start_line, r.end_line, r.score) for r in found
+                        if Path(r.path).name != "INDEX.md"]
             try:
-                found = await asyncio.to_thread(
+                hits = as_hits(await asyncio.to_thread(
                     semantic.search_files, query, prefix=f"{FOLDER}/",
                     paths=[f"{FOLDER}/{f}" for f in scope] if scope else None,
-                    exclude_suffix=".map.md", max_results=limit * 4)
-                hits = [(Path(r.path).name, r.start_line, r.end_line, r.score) for r in found
-                        if Path(r.path).name != "INDEX.md"]
+                    exclude_suffix=".map.md", exclude_paths=[f"{FOLDER}/{f}" for f in extras] or None,
+                    max_results=limit * 4))
+                for f in extras:
+                    listed += as_hits(await asyncio.to_thread(
+                        semantic.search_files, query, prefix=f"{FOLDER}/", paths=[f"{FOLDER}/{f}"],
+                        max_results=LIST_HITS))
             except Exception:
                 log.warning("knowledge search: the index failed, reading the files instead", exc_info=True)
-        if not hits:
-            files = scope or [f for d in docs for f in d.files] + [f for f in _EXTRAS if (folder / f).is_file()]
+                hits, listed = [], []
+        if not hits and not listed:
+            files = scope or [f for d in docs for f in d.files]
             hits = await asyncio.to_thread(self._scan, folder, files, query, limit * 4)
-        passages = await asyncio.to_thread(self._passages, folder, docs, hits, query)
-        return passages[:limit]
+            for f in extras:
+                listed += await asyncio.to_thread(self._scan, folder, [f], query, LIST_HITS)
+        passages = (await asyncio.to_thread(self._passages, folder, docs, hits, query, exact))[:limit]
+        floor = passages[0]["score"] * _WEAKEST if passages else 0.0
+        for f in extras:
+            own = await asyncio.to_thread(self._passages, folder, docs, [h for h in listed if h[0] == f], query, exact)
+            passages += [p for p in own[:1] if p["score"] >= floor]
+        passages.sort(key=lambda p: -p["score"])
+        return passages
 
     async def _search(self, folder: Path | None, docs: list[_Doc], query: str, doc_name: str, limit: int,
                       bases: list[dict] | None = None, within: str = "") -> str:
@@ -976,10 +1028,10 @@ class KnowledgeTool(Tool):
                     + " Knowledge bases attached to you: " + ", ".join(f"“{b['name']}”" for b in bases)
                     + " (action=list shows their documents).").strip()
         lead = ""
-        quoted = _QUOTED.findall(query)
+        quoted = _quoted(query)
         if not passages and quoted:
             # A phrase in quotes the documents never use: what is closest, said so.
-            passages = await found(_QUOTED.sub(r" \1 ", query)) or []
+            passages = await found(_unquoted(query, keep=True)) or []
             words = ", ".join(f"“{q}”" for q in quoted)
             lead = f"No passage has the exact words {words}; the closest are below. "
         mine = f"“{within}”" if within else "your knowledge" + (" and knowledge bases" if bases_too else "")
@@ -1029,17 +1081,18 @@ class KnowledgeTool(Tool):
         return found[:limit]
 
     def _passages(self, folder: Path, docs: list[_Doc], hits: list[tuple[str, int, int, float]],
-                  query: str) -> list[dict]:
+                  query: str, exact: bool = True) -> list[dict]:
         """The hits as passages: each around its line that best matches the
         query, grown by whole paragraphs within the hit, with the section
         that line is in; a hit far weaker than the best, or overlapping a
         better one, left out. The exact phrase, code or amount asked for
-        ranks first, and a quoted phrase is required."""
+        ranks first, and a quoted phrase is required (not with *exact* off:
+        its words then count like the others)."""
         if not hits:
             return []
         doc_of = {f: d for d in docs for f in (d.file, *d.files)}
-        required = [_norm(q) for q in _QUOTED.findall(query)]
-        phrase = _norm(_QUOTED.sub(" ", query)) if not required else ""
+        required = [_norm(q) for q in _quoted(query)] if exact else []
+        phrase = _norm(_unquoted(query, keep=not exact)) if not required else ""
         marks = [m.casefold() for m in _marks(query)]
         terms = retrieval.query_terms(query, max_terms=16)
         top = max(h[3] for h in hits)
