@@ -3534,6 +3534,11 @@ class AgentOrchestrationMixin:
                 dropped=int(_ctx.get("dropped_messages", 0)),
                 reasoning_effort=getattr(self, "_turn_reasoning_effort", lambda: None)() or "auto",
             )
+            # Small writes stay whole in history while there is room; this
+            # request shows whether there still is (for the next one).
+            _shorten_kept = getattr(self, "_shorten_kept_writes_if_tight", None)
+            if callable(_shorten_kept):
+                _shorten_kept()
             # ── LLM call with retry for transient errors ───────────
             _max_llm_retries = 4
             _overflows_seen = 0
