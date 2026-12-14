@@ -245,7 +245,7 @@ async def suggest(slug: str, body: SuggestBody, user: dict = Depends(get_managed
     reader, why = await ap.choose_reader(owner_id, slug)
     if not reader:
         raise HTTPException(409, why or "No model is set up to write tasks with.")
-    srcs = await ex.sources(slug, workspace)
+    srcs = await ex.sources(slug, workspace, owner_id)
     if not srcs:
         raise HTTPException(409, "It has no documents to write tasks from. Give it some first.")
     picks = await asyncio.to_thread(ex.sample, srcs, _SUGGEST, body.focus.strip(), secrets.randbits(32))

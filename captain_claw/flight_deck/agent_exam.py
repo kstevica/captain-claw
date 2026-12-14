@@ -120,6 +120,7 @@ class Source:
     read: set[str] = field(default_factory=set)   # the keys of its sections a setup read
     all_read: bool = False
     known: bool = False                           # read tracking says which sections were read
+    kb: str = ""                                  # the knowledge base it is in ("": the agent's own)
 
 
 def candidates(src: Source) -> list[dict]:
@@ -142,6 +143,7 @@ def candidates(src: Source) -> list[dict]:
             if len(text) < _MIN_SECTION_CHARS:
                 continue
             out.append({"doc": src.file, "doc_title": src.title, "doc_name": src.name, "key": s["key"],
+                        **({"kb": src.kb} if src.kb else {}),
                         "title": title, "path": path, "start": a, "end": b,
                         "score": psel.instructive(text, s["title"]),
                         "read": (src.all_read or s["key"] in src.read) if src.known else None,
@@ -639,11 +641,17 @@ def reached(q: dict, lookups: list[dict], body: str | None) -> bool:
         asked, title = _norm(str(args.get("section") or "").split("›")[-1]), _norm(q["title"])
         if (c.get("tool") == "knowledge" and args.get("action") == "section"
                 and asked and (asked == title or title.endswith(asked) or asked.endswith(title))
-                and _norm(str(args.get("doc") or "")) in (_norm(q["doc_title"]), _norm(Path(q["doc"]).stem))):
+                and _norm(_in_doc(q, str(args.get("doc") or ""))) in (_norm(q["doc_title"]), _norm(Path(q["doc"]).stem))):
             return True
         if any(m and m in result for m in marks):
             return True
     return False
+
+
+def _in_doc(q: dict, doc: str) -> str:
+    """The document a lookup named, without its knowledge base ("<base>/<document>") when the question is from that base."""
+    lead = f"{q.get('kb') or ''}/"
+    return doc[len(lead):] if q.get("kb") and doc.casefold().startswith(lead.casefold()) else doc
 
 
 def settle(grade: dict, details: list[dict]) -> dict:
@@ -806,20 +814,63 @@ def _prune(slug: str) -> None:
         (_folder(slug) / f"{old.id}.json").unlink(missing_ok=True)
 
 
-async def sources(slug: str, workspace: Path) -> list[Source]:
-    """The agent's documents with their text, and what a setup read of them."""
-    from captain_claw.flight_deck import server as srv
-    folder, tool, docs = await ak._docs(workspace)
-    by_file, _ = await asyncio.to_thread(ak._entries, srv.DATA_DIR / slug, workspace)
+KB_FILE = "kb:"   # a knowledge base's document, as a question names it: "kb:<id>/<file>"
+
+
+def _bases(slug: str, owner_id: str) -> list[dict]:
+    """The knowledge bases attached to the agent (none without its owner)."""
+    if not owner_id:
+        return []
+    from captain_claw.flight_deck import knowledge_bases as kbs
+
+    try:
+        return kbs.store().attached(slug, ap.owner_key(owner_id))
+    except Exception:
+        log.warning("agent exam: couldn't read its knowledge bases", agent=slug, exc_info=True)
+        return []
+
+
+async def _read_sources(folder: Path, tool: Any, docs: list, by_file: dict[str, dict], prefix: str = "",
+                        kb: str = "") -> list[Source]:
     out: list[Source] = []
     for d in docs:
         await asyncio.to_thread(tool.load, folder, d)
         entry = by_file.get(d.file, {})
         known, keys, everything = ak._read_marks(entry)
         if d.text.strip():
-            out.append(Source(file=d.file, title=d.title, text=d.text, name=str(entry.get("doc") or ""),
-                              read=keys, all_read=everything, known=known))
+            out.append(Source(file=prefix + d.file, title=d.title, text=d.text, name=str(entry.get("doc") or ""),
+                              read=keys, all_read=everything, known=known, kb=kb))
     return out
+
+
+async def sources(slug: str, workspace: Path, owner_id: str = "") -> list[Source]:
+    """The agent's documents with their text, and what a setup read of them —
+    and, given its *owner_id*, those of the knowledge bases attached to it
+    (named ``kb:<id>/<file>``), as it searches them too."""
+    from captain_claw.flight_deck import knowledge_bases as kbs
+    from captain_claw.flight_deck import server as srv
+
+    folder, tool, docs = await ak._docs(workspace)
+    by_file, _ = await asyncio.to_thread(ak._entries, srv.DATA_DIR / slug, workspace)
+    out = await _read_sources(folder, tool, docs, by_file)
+    for b in await asyncio.to_thread(_bases, slug, owner_id):
+        kb_dir = kbs.folder_of(b["id"])
+        folder, tool, docs = await ak._docs(kb_dir)
+        by_file, _ = ak._record_entries(await asyncio.to_thread(kbs.read_record, kb_dir))
+        out += await _read_sources(folder, tool, docs, by_file, f"{KB_FILE}{b['id']}/", b["name"])
+    return out
+
+
+async def exam_files(slug: str, workspace: Path, owner_id: str) -> set[str]:
+    """The files an exam can be on, as ``sources`` names them (without reading them)."""
+    from captain_claw.flight_deck import knowledge_bases as kbs
+
+    _, _, docs = await ak._docs(workspace)
+    files = {d.file for d in docs}
+    for b in await asyncio.to_thread(_bases, slug, owner_id):
+        _, _, docs = await ak._docs(kbs.folder_of(b["id"]))
+        files |= {f"{KB_FILE}{b['id']}/{d.file}" for d in docs}
+    return files
 
 
 def section_text(srcs: list[Source], q: dict) -> str | None:
@@ -1033,7 +1084,7 @@ async def run_exam(job: ExamJob, reader: dict, workspace: Path) -> None:
     """Write the questions (unless it asks an earlier exam's again), ask
     them, grade the answers — saving as it goes."""
     try:
-        srcs = await sources(job.agent, workspace)
+        srcs = await sources(job.agent, workspace, job.owner_id)
         if not srcs:
             raise _ExamError("It has no documents to be examined on. Give it some in Way of working.")
         if not await can_take_exams(job):
@@ -1145,7 +1196,7 @@ async def overview(slug: str, user: dict = Depends(get_managed_user)) -> dict:
     from captain_claw.flight_deck import agent_exam_loop
 
     owner_id, entry, workspace = _place(slug, user)
-    srcs = await sources(slug, workspace)
+    srcs = await sources(slug, workspace, owner_id)
     sections = sum(len(candidates(s)) for s in srcs)
     reader = ap.agent_reader(slug, entry) or {}
     running = _RUNNING.get(slug)
@@ -1159,7 +1210,8 @@ async def overview(slug: str, user: dict = Depends(get_managed_user)) -> dict:
         "docs": len(srcs), "sections": sections, "model": str(reader.get("model") or ""),
         "sizes": SIZES, "cost": {k: cost(min(n, sections) or n, per_question) for k, n in SIZES.items()},
         # Each document it can be examined on, to pick from; what one question costs, for the picked.
-        "materials": [{"file": s.file, "title": s.title, "sections": len(candidates(s))} for s in srcs],
+        "materials": [{"file": s.file, "title": s.title, "sections": len(candidates(s)), **({"kb": s.kb} if s.kb else {})}
+                      for s in srcs],
         "per_question": cost(1, per_question),
         # The exam loop under way (its exam is ``running`` while it asks).
         "loop": {"id": loop.id, "round": loop.round, "rounds": loop.rounds, "stage": loop.stage} if loop else None,
@@ -1187,8 +1239,7 @@ async def start(slug: str, body: StartBody, user: dict = Depends(get_managed_use
     size = size_for(body.count) if body.count else body.size if body.size in SIZES else DEFAULT_SIZE
     picked: list[str] = []
     if body.docs and not body.again:
-        _, _, docs = await ak._docs(workspace)
-        files = {d.file for d in docs}
+        files = await exam_files(slug, workspace, owner_id)
         picked = [f for f in dict.fromkeys(body.docs) if f in files]
         if not picked:
             raise HTTPException(400, "None of the documents picked are in its knowledge. Pick again.")
@@ -1288,7 +1339,9 @@ def teach_questions(job: ExamJob, workspace: Path, qids: set[str]) -> int:
     for q in job.questions:
         if q.get("id") not in qids:
             continue
-        record, new = agent_lessons.taught(record, "fact", q["expected"], {"doc": q["doc"], "section": q["title"]},
+        # A knowledge base's section: named as the agent reads it there ("<base>/<document>").
+        doc = f"{q['kb']}/{q.get('doc_name') or q['doc_title']}" if q.get("kb") else q["doc"]
+        record, new = agent_lessons.taught(record, "fact", q["expected"], {"doc": doc, "section": q["title"]},
                                            taught_by="exam")
         added += new
         q["taught"] = True

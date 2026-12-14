@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   AlertTriangle, ArrowLeft, BookMarked, Bot, Check, FilePlus2, Layers, Lightbulb, Link2, Loader2, Pencil, Plus,
-  Table2, Trash2, Unlink, X,
+  Sparkles, Table2, Trash2, Unlink, X,
 } from 'lucide-react'
-import { kbApi, kbSource, type KnowledgeBase } from '../../services/knowledgeBases'
+import { kbApi, kbSource, suggestedTotal, type KnowledgeBase } from '../../services/knowledgeBases'
 import { useProcessStore } from '../../stores/processStore'
 import { AgentSetupDialog } from '../layout/AgentSetupDialog'
 import { KbPicker } from '../layout/SetupPickers'
 import { fmtBytes } from '../layout/agentSetup'
+import { KbSuggestionsDialog, SuggestOffer } from './KbSuggestions'
 import { KnowledgeBrowser } from './KnowledgeBrowser'
 import { libraryIconBtn as iconBtn } from './libraryParts'
 
@@ -324,6 +325,10 @@ function Agents({ kb, onChanged }: { kb: KnowledgeBase; onChanged: (kb: Knowledg
   const processes = useProcessStore((s) => s.processes)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
+  // Just attached, and it suggests how to work: offered for that agent. ``review``: the list, open.
+  const [offer, setOffer] = useState<{ slug: string; name: string } | null>(null)
+  const [review, setReview] = useState<{ slug: string; name: string } | null>(null)
+  const suggests = suggestedTotal(kb.suggestions) > 0
   const attached = kb.agents ?? []
   const on = new Set(attached.map((a) => a.slug))
   // Not a run's passing worker: it's gone when the run ends.
@@ -336,6 +341,11 @@ function Agents({ kb, onChanged }: { kb: KnowledgeBase; onChanged: (kb: Knowledg
     try {
       const res = attach ? await kbApi.attach(kb.id, slug) : await kbApi.detach(kb.id, slug)
       onChanged(res.kb)
+      if (attach && 'attached' in res && res.attached && suggestedTotal(res.kb.suggestions) > 0) {
+        setOffer({ slug, name: res.kb.agents?.find((a) => a.slug === slug)?.name ?? slug })
+      } else if (!attach && offer?.slug === slug) {
+        setOffer(null)
+      }
     } catch (e) {
       setError(message(e))
     } finally {
@@ -346,6 +356,12 @@ function Agents({ kb, onChanged }: { kb: KnowledgeBase; onChanged: (kb: Knowledg
   return (
     <div className="mx-auto max-w-3xl px-4 py-5 wide:px-6">
       {error && <p role="alert" className="mb-3 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">{error}</p>}
+      {offer && kb.suggestions && (
+        <div className="mb-4">
+          <SuggestOffer kbName={kb.name} agentName={offer.name} suggestions={kb.suggestions}
+            onReview={() => { setReview(offer); setOffer(null) }} onDismiss={() => setOffer(null)} />
+        </div>
+      )}
       <p className="fd-section-label mb-2">Attached to</p>
       {attached.length === 0 ? (
         <p className="rounded-2xl border border-dashed border-zinc-800 px-4 py-5 text-center text-sm text-zinc-500">
@@ -360,6 +376,12 @@ function Agents({ kb, onChanged }: { kb: KnowledgeBase; onChanged: (kb: Knowledg
                 <span className="block truncate text-sm font-medium text-zinc-100">{a.name}</span>
                 <span className="block text-[11px] text-zinc-500">Attached {ago(a.attached_at)} · searches it with its own documents</span>
               </span>
+              {suggests && (
+                <button onClick={() => setReview({ slug: a.slug, name: a.name })} className={quietBtn}
+                  title={`Rules, skills and templates ${kb.name} suggests — pick the ones ${a.name} should go by`}>
+                  <Sparkles className="h-3.5 w-3.5" /><span className="hidden sm:inline">Suggestions</span>
+                </button>
+              )}
               <button onClick={() => void act(a.slug, false)} disabled={!!busy} className={quietBtn} title={`${a.name} stops searching it from its next reply`}>
                 {busy === a.slug ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Unlink className="h-3.5 w-3.5" />} Detach
               </button>
@@ -384,8 +406,9 @@ function Agents({ kb, onChanged }: { kb: KnowledgeBase; onChanged: (kb: Knowledg
         </ul>
       )}
       <p className="mt-4 text-[11px] leading-relaxed text-zinc-500">
-        An agent searches what is attached to it from its next reply, and stops the moment it is detached. Its own documents and setup stay as they are.
+        An agent searches what is attached to it from its next reply — its facts come with the messages they bear on — and stops the moment it is detached. Its own documents and setup stay as they are.
       </p>
+      {review && <KbSuggestionsDialog kb={kb} agent={review} onClose={() => setReview(null)} />}
     </div>
   )
 }
@@ -421,7 +444,7 @@ function More({ kb }: { kb: KnowledgeBase }) {
         <p className="fd-section-label mb-2 flex items-center gap-1.5"><Check className="h-3.5 w-3.5" /> Suggestions</p>
         <p className="text-xs leading-relaxed text-zinc-500">
           {anySuggested
-            ? <>Found in its documents: {suggested.filter(([, n]) => n > 0).map(([w, n]) => `${n} ${w}`).join(', ')}. They are kept with it for the agents you attach it to — none is given to an agent on its own.</>
+            ? <>Found in its documents: {suggested.filter(([, n]) => n > 0).map(([w, n]) => `${n} ${w}`).join(', ')}. They are kept with it for the agents you attach it to — none is given to an agent on its own: pick them for one under Agents → Suggestions.</>
             : 'How to work — rules, skills, templates — found in its documents is kept here as suggestions. None yet.'}
         </p>
       </section>

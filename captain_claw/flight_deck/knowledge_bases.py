@@ -770,6 +770,26 @@ async def agent_read(body: AgentRead, request: Request) -> dict:
     return {"content": content}
 
 
+def fact_lessons(record: dict, name: str) -> list[dict]:
+    """A knowledge base's facts as lessons (agent_lessons), each naming the base."""
+    from captain_claw.flight_deck import agent_lessons
+
+    return [{**x, "kb": name, "taught_by": "kb"} for x in agent_lessons.facts_as_lessons(record.get("facts") or [])]
+
+
+@router.get("/agent/facts")
+async def agent_facts(request: Request, kb: str = Query(..., max_length=40)) -> dict:
+    """One of the calling agent's knowledge bases' facts, as lessons it ranks
+    with its own (lessons.py): it keeps them until the version moves."""
+    _caller, bases = await asyncio.to_thread(caller_bases, request)
+    base = next((b for b in bases if b["id"] == kb), None)
+    if base is None:
+        raise HTTPException(404, "That knowledge base isn't attached to you.")
+    record = await asyncio.to_thread(read_record, folder_of(kb))
+    return {"id": kb, "name": base["name"], "version": int(base["version"]),
+            "lessons": await asyncio.to_thread(fact_lessons, record, base["name"])}
+
+
 # ── Routes ────────────────────────────────────────────────────────────
 
 _LOCKS: dict[str, asyncio.Lock] = {}
@@ -1002,6 +1022,80 @@ async def detach(kb_id: str, agent: str, user: dict = Depends(get_managed_user))
     if gone:
         log.info("knowledge base: detached", kb=kb_id, agent=agent)
     return {"ok": True, "detached": gone, "kb": view(row, await asyncio.to_thread(read_record, folder_of(kb_id)))}
+
+
+# ── Its suggestions, given to an agent it is attached to ──────────────
+#
+# How to work — rules, when-to-ask, templates and skills — found in its
+# documents is kept with it as suggestions (seed), never given to an agent by
+# itself: the person picks which go to an agent it is attached to, as that
+# agent's setup gives them (agent_preset.seed, deliver).
+
+
+class SuggestBody(BaseModel):
+    pick: dict[str, list[int]] | None = None    # each group's picked items, by their place; None: all of them
+
+
+def _held_suggestions(record: dict) -> dict[str, list[dict]]:
+    held = record.get("suggestions") or {}
+    return {g: [i for i in held.get(g) or [] if isinstance(i, dict)] for g in SUGGESTED}
+
+
+@router.get("/{kb_id}/suggestions")
+async def suggestions(kb_id: str, user: dict = Depends(get_managed_user)) -> dict:
+    """What its documents suggest about how to work: rules, when to ask
+    first, templates and skills."""
+    row = mine(kb_id, user)
+    record = await asyncio.to_thread(read_record, folder_of(kb_id))
+    return {"id": kb_id, "name": row["name"], **_held_suggestions(record)}
+
+
+def _setup_counts(record: dict) -> dict[str, int]:
+    return {"rules": len(record.get("rules") or []), "escalation": len(record.get("escalation") or []),
+            "templates": len(record.get("templates") or []), "intents": len(record.get("skills") or [])}
+
+
+@router.post("/{kb_id}/agents/{agent}/suggestions")
+async def give_suggestions(kb_id: str, agent: str, body: SuggestBody, request: Request,
+                           user: dict = Depends(get_managed_user)) -> dict:
+    """Give an agent it is attached to the suggestions picked: added to its
+    way of working as its setup adds them — rules and when-to-ask as its
+    lessons and in its instructions' block, templates, skills. Marked as a
+    knowledge base's (``taught_by``), so a setup that replaces its own keeps
+    them."""
+    from captain_claw.flight_deck import agent_lessons
+    from captain_claw.flight_deck import server as srv
+
+    row = mine(kb_id, user)
+    owner_id = ap._owner(user)
+    entry = ap._own_process(agent, owner_id)
+    attached = await asyncio.to_thread(store().attached, agent, ap.owner_key(owner_id))
+    if kb_id not in {b["id"] for b in attached}:
+        raise HTTPException(409, f"Attach {row['name']} to it first.")
+    held = _held_suggestions(await asyncio.to_thread(read_record, folder_of(kb_id)))
+    chosen: dict[str, list[dict]] = {}
+    for g in SUGGESTED:
+        picked = None if body.pick is None else set(body.pick.get(g) or [])
+        chosen[g] = [{**i, "taught_by": "kb"} if g != "intents" else i
+                     for n, i in enumerate(held[g]) if picked is None or n in picked]
+    if not any(chosen.values()):
+        raise HTTPException(400, "Pick at least one suggestion.")
+    agent_dir = srv.DATA_DIR / agent
+    workspace = Path(entry["workspace"]) if entry.get("workspace") else agent_dir / "data" / "workspace"
+    layer, keep_base = agent_lessons.teaching(request, user) if ap._auth_enabled() else ("", False)
+    before = _setup_counts(await asyncio.to_thread(ap.earlier_setup, agent_dir, workspace))
+    try:
+        done = await asyncio.to_thread(ap.seed, agent_dir, workspace, owner_id, chosen, "add", layer, keep_base)
+    except Exception:
+        log.warning("knowledge base: could not give an agent its suggestions", kb=kb_id, agent=agent, exc_info=True)
+        raise HTTPException(500, "The suggestions couldn't be written into the agent's folder.")
+    stored, instructions, running = await ap.deliver(agent, entry, owner_id, agent_dir, done)
+    added = {g: max(0, int(done["totals"].get(g) or 0) - before[g]) for g in SUGGESTED}
+    log.info("knowledge base: suggestions given", kb=kb_id, agent=agent, **added)
+    return {"ok": True, "added": added, "given": {g: len(chosen[g]) for g in SUGGESTED},
+            "stored": stored, "instructions": instructions,
+            "block": done["block"] and f"{ap._BLOCK_OPEN}\n{done['block']}\n{ap._BLOCK_CLOSE}",
+            "running": running}
 
 
 # ── Browsing one (the Library's knowledge base page) ──────────────────

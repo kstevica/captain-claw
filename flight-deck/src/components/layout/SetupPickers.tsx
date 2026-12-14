@@ -6,7 +6,8 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import { folderDocs, type FolderPick } from '../../services/agentPreset'
 import { fileLibraryApi, type LibraryItem } from '../../services/fileLibraryApi'
-import { kbApi, type KnowledgeBase } from '../../services/knowledgeBases'
+import { kbApi, suggestedTotal, type KbSuggestions, type KnowledgeBase } from '../../services/knowledgeBases'
+import { KbSuggestionsDialog, SuggestOffer } from '../library/KbSuggestions'
 import { vfsApi, type FolderRef } from '../../services/vfsApi'
 import type { VFSEntry, VFSProject } from '../../stores/vfsStore'
 import { SETUP_EXTS, extOf, fileLook, fmtBytes, folderKey, plural } from './agentSetup'
@@ -562,6 +563,9 @@ export function KbPicker({ agent, onBack, onChanged }: {
   const [busy, setBusy] = useState('')
   const [err, setErr] = useState('')
   const [q, setQ] = useState('')
+  // Just attached, and it suggests how to work: offered. ``review``: its list, open.
+  const [offer, setOffer] = useState<{ id: string; name: string; suggestions: KbSuggestions } | null>(null)
+  const [review, setReview] = useState<{ id: string; name: string } | null>(null)
 
   useEffect(() => {
     let live = true
@@ -577,8 +581,17 @@ export function KbPicker({ agent, onBack, onChanged }: {
     setErr('')
     try {
       const next = new Set(on)
-      if (on.has(b.id)) { await kbApi.detach(b.id, agent.slug); next.delete(b.id) }
-      else { await kbApi.attach(b.id, agent.slug); next.add(b.id) }
+      if (on.has(b.id)) {
+        await kbApi.detach(b.id, agent.slug)
+        next.delete(b.id)
+        if (offer?.id === b.id) setOffer(null)
+      } else {
+        const res = await kbApi.attach(b.id, agent.slug)
+        next.add(b.id)
+        if (res.attached && res.kb.suggestions && suggestedTotal(res.kb.suggestions) > 0) {
+          setOffer({ id: b.id, name: b.name, suggestions: res.kb.suggestions })
+        }
+      }
       setOn(next)
       onChanged?.((bases ?? []).filter((x) => next.has(x.id)).map((x) => x.name))
     } catch (e) {
@@ -606,6 +619,13 @@ export function KbPicker({ agent, onBack, onChanged }: {
         </div>
       )}>
       {err && <p role="alert" className="mb-3 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">{err}</p>}
+      {offer && (
+        <div className="mb-3">
+          <SuggestOffer kbName={offer.name} agentName={agent.name} suggestions={offer.suggestions}
+            onReview={() => { setReview(offer); setOffer(null) }} onDismiss={() => setOffer(null)} />
+        </div>
+      )}
+      {review && <KbSuggestionsDialog kb={review} agent={agent} onClose={() => setReview(null)} />}
       {!err && bases === null && <Waiting />}
       {bases && bases.length === 0 && (
         <div className="flex flex-col items-center py-16 text-center">

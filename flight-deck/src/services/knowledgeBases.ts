@@ -25,7 +25,29 @@ export interface KbDoc {
 export interface KbTable { name: string; doc: string; sheet: string | null; rows: number }
 
 /** What it keeps as suggestions — how to work, found in its documents: offered to agents, never forced. */
-export type KbSuggestions = Record<'rules' | 'escalation' | 'templates' | 'intents', number>
+export type KbSuggestionGroup = 'rules' | 'escalation' | 'templates' | 'intents'
+export type KbSuggestions = Record<KbSuggestionGroup, number>
+
+/** Its suggestions themselves (GET /fd/kb/{id}/suggestions), each group's in the order picks name them by. */
+export interface KbSuggestionItems {
+  id: string
+  name: string
+  rules: { text: string; always?: boolean }[]
+  escalation: { text: string }[]
+  templates: { name: string; body: string }[]
+  intents: { name: string; when: string; steps: string[] }[]
+}
+
+/** Suggestions given to an agent: how many of each were new to it (``added``) of those picked (``given``),
+ *  and its instructions' block — stored for its owner, or for this browser to put in. */
+export interface KbGiven {
+  added: KbSuggestions
+  given: KbSuggestions
+  stored: boolean
+  instructions: string
+  block: string
+  running: boolean
+}
 
 export interface KnowledgeBase {
   id: string
@@ -102,8 +124,26 @@ export const kbApi = {
     call<{ attached: boolean; kb: KnowledgeBase }>(`${one(id)}/agents`, json('POST', { agent })),
   detach: (id: string, agent: string) =>
     call<{ detached: boolean; kb: KnowledgeBase }>(`${one(id)}/agents/${encodeURIComponent(agent)}`, { method: 'DELETE' }),
+  suggestions: (id: string) => call<KbSuggestionItems>(`${one(id)}/suggestions`),
+  /** Give an agent it is attached to the suggestions picked (each group's by place; none named: all). */
+  giveSuggestions: (id: string, agent: string, pick?: Partial<Record<KbSuggestionGroup, number[]>>) =>
+    call<KbGiven>(`${one(id)}/agents/${encodeURIComponent(agent)}/suggestions`, json('POST', pick ? { pick } : {})),
   /** The knowledge bases attached to one of the person's agents. */
   forAgent: (slug: string) => call<{ bases: KnowledgeBase[] }>(`/fd/kb/for/${encodeURIComponent(slug)}`),
+}
+
+const SUGGESTION_WORDS: [KbSuggestionGroup, string, string][] = [
+  ['rules', 'rule', 'rules'], ['intents', 'skill', 'skills'], ['templates', 'template', 'templates'],
+  ['escalation', 'thing to ask you first', 'things to ask you first'],
+]
+
+export const suggestedTotal = (s?: KbSuggestions | null) =>
+  s ? s.rules + s.escalation + s.templates + s.intents : 0
+
+/** "3 rules, 1 skill and 2 templates". */
+export function suggestedWords(s: KbSuggestions): string {
+  const parts = SUGGESTION_WORDS.filter(([g]) => s[g] > 0).map(([g, one, many]) => `${s[g].toLocaleString()} ${s[g] === 1 ? one : many}`)
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0] ?? ''
 }
 
 /** A knowledge base, for the knowledge browser. */

@@ -62,6 +62,9 @@ _BASES_TTL = 30.0        # the knowledge bases attached to the agent: asked agai
 _BASES_NOTE_CHARS = 700  # the turn's line naming them, at most
 _DECK_TIMEOUT = 20.0     # a call to Flight Deck for a knowledge base
 _TURN_TIMEOUT = 3.0      # … before a turn (which knowledge bases, the pointers): the turn doesn't wait long
+_TURN_REUSE = 5.0        # the knowledge bases asked this long ago are this turn's still (the lessons asked first)
+_FACTS_TIMEOUT = 10.0    # a knowledge base's facts, fetched when it changed (once, then kept)
+_KB_ID = re.compile(r"[0-9a-f]{24}")
 _GROW_LINES = 12         # a paragraph, at most this many lines each way of a line
 _WEAKEST = 0.5           # a hit under this share of the best one's score is left out
 # INDEX.md's lines (agent_preset.write_knowledge): "- [Title](file.md)", then " — summary", " (how it is
@@ -168,6 +171,21 @@ def _marks(query: str) -> list[str]:
             if re.search(r"\d|_", t) or re.fullmatch(r"[A-Z]{2,}[\w-]*", t)]
 
 
+
+def _keep_facts(folder: Path, kb_id: str, path: Path, body: dict) -> None:
+    """A knowledge base's facts as a lessons file, in place of its earlier version's."""
+    import json
+
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(json.dumps({"version": 1, "kb": kb_id, "kb_version": int(body.get("version") or 0),
+                               "name": str(body.get("name") or ""), "lessons": body["lessons"]},
+                              ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+    for old in folder.glob(f"{kb_id}-v*.json"):
+        if old != path:
+            old.unlink(missing_ok=True)
+
 class KnowledgeTool(Tool):
     """Search and read the documents in the workspace's knowledge/ folder."""
 
@@ -266,19 +284,49 @@ class KnowledgeTool(Tool):
             return False
         return not speaker.is_public_principal(speaker.current())
 
-    async def bases(self, fresh: bool = False) -> list[dict]:
+    async def bases(self, fresh: bool = False, within: float = 0.0) -> list[dict]:
         """The knowledge bases attached to this agent (id, name, version,
         docs, titles) — asked again after ``_BASES_TTL``, or now (*fresh*,
-        once a turn); none when Flight Deck can't be asked. Flight Deck
-        checks the attachment on every call besides."""
+        once a turn: unless asked less than *within* seconds ago); none when
+        Flight Deck can't be asked. Flight Deck checks the attachment on
+        every call besides."""
         if not self._bases_allowed():
             return []
         at, got = self._bases
-        if fresh or not at or time.monotonic() - at >= _BASES_TTL:
+        age = time.monotonic() - at if at else _BASES_TTL
+        if (fresh and age >= within) or age >= _BASES_TTL:
             status, body = await self._deck("GET", "/fd/kb/agent/attached", timeout=_TURN_TIMEOUT)
             got = [b for b in body.get("bases") or [] if isinstance(b, dict) and b.get("name")] if status == 200 else []
             self._bases = (time.monotonic(), got)
         return got
+
+    async def base_facts(self) -> list[Path] | None:
+        """The attached knowledge bases' facts, a lessons file each for the
+        lesson book to read beside the agent's own (lessons.py) — fetched
+        from Flight Deck when a base's version moved, else the file kept
+        (the last one it had, when Flight Deck can't give the new one).
+        None when this turn reads no knowledge bases."""
+        if not self._bases_allowed():
+            return None
+        from captain_claw import lessons
+
+        folder = lessons.bases_folder()
+        out: list[Path] = []
+        for b in await self.bases(fresh=True):
+            kb_id, version = str(b.get("id") or ""), int(b.get("version") or 0)
+            if not _KB_ID.fullmatch(kb_id):
+                continue
+            path = folder / f"{kb_id}-v{version}.json"
+            if not path.is_file():
+                status, body = await self._deck("GET", f"/fd/kb/agent/facts?kb={kb_id}", timeout=_FACTS_TIMEOUT)
+                if status == 200 and isinstance(body.get("lessons"), list):
+                    await asyncio.to_thread(_keep_facts, folder, kb_id, path, body)
+                else:
+                    kept = sorted(folder.glob(f"{kb_id}-v*.json"), key=lambda p: p.stat().st_mtime) if folder.is_dir() else []
+                    path = kept[-1] if kept else None
+            if path is not None:
+                out.append(path)
+        return out
 
     def bases_seen(self) -> list[dict]:
         """The knowledge bases this turn found attached (``bases``), when it may read them."""
@@ -782,7 +830,7 @@ class KnowledgeTool(Tool):
         documents only (the rules and facts reach it as lessons), each
         section once, none when the best match is weak (under POINTER_MIN)
         or there is no index to score it."""
-        attached = await self.bases(fresh=True) if bases else []     # once a turn: what is attached now
+        attached = await self.bases(fresh=True, within=_TURN_REUSE) if bases else []   # once a turn: attached now
         if len(" ".join(message.split())) < _POINTER_MIN_CHARS:
             return []
         folder = self._folder()
