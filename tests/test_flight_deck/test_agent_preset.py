@@ -2634,8 +2634,15 @@ async def test_an_onboarding_exam_writes_asks_and_grades(deck, monkeypatch):
     assert (s["questions"], s["right"], s["pct"]) == (10, 5, 50) and s["causes"]["didnt_look"] == 5
     assert e["tokens"] >= 1000 and e["model"] == "claude-haiku-4-5"
     assert (server.DATA_DIR / slug / "exams" / f"{e['id']}.json").is_file()
-    bell = await deck.list_notifications(BOB)
-    assert any(n["ref_type"] == "agent_exam" and n["ref_id"] == slug and "50%" in n["title"] for n in bell)
+    def scored(bell: list[dict]) -> bool:
+        return any(n["ref_type"] == "agent_exam" and n["ref_id"] == slug and "50%" in n["title"] for n in bell)
+
+    # The bell is rung as the exam ends, alongside it: given a moment.
+    for _ in range(40):
+        if scored(await deck.list_notifications(BOB)):
+            break
+        await asyncio.sleep(0.05)
+    assert scored(await deck.list_notifications(BOB))
 
     over = (await _ex(BOB, "GET", slug)).json()
     assert [x["id"] for x in over["exams"]] == [e["id"]] and "questions" not in over["exams"][0]
