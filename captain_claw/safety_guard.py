@@ -451,7 +451,7 @@ _INSTRUCTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 CONTENT_TOOLS = frozenset({
     "read", "file_read", "web_fetch", "web_get", "web_fetch_batch", "browser", "pdf_extract",
     "docx_extract", "xlsx_extract", "pptx_extract", "document_extract", "ocr_pdf", "ocr_image",
-    "shell", "terminal", "termux", "mcp", "consult_peer", "imap_mail", "gmail",
+    "shell", "terminal", "termux", "mcp", "consult_peer", "imap_mail", "gmail", "mac",
 })
 
 

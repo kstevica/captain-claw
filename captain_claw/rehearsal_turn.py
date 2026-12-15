@@ -59,7 +59,7 @@ SEND_ALLOWED = frozenset({"ask_human", "jev"})
 # Code, the screen, and other runs.
 EXEC_REFUSED_TOOLS = frozenset({"shell", "terminal", "desktop_action", "scripts", "app_runner", "code", "termux",
                                 "pinchtab", "vatra", "basna", "bat", "crew", "captain_swarm", "first_mate",
-                                "screen_capture", "custom_tools"})
+                                "screen_capture", "custom_tools", "mac"})
 
 _COMMIT_RE = re.compile(
     r"\b(submit|buy|purchase|order|check ?out|pay|payment|place (my |the )?order|send|post|publish|delete|remove|"

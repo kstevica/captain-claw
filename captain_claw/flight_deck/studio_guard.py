@@ -112,7 +112,7 @@ ROUTE_GROUPS: dict[str, tuple[str, ...]] = {
         "/fd/whatsapp-web", "/fd/mcp/servers", "=/fd/mcp/probe", "/fd/mcp/oauth",
         "=/fd/mcp/api/openapi", "/fd/mcp-tokens", "/fd/oauth-grants", "/fd/links", "/fd/a2a-remotes",
         "GET /fd/fleet", "/fd/jev", "/fd/soniox", "/fd/external-memory",
-        "/fd/autonomy/notify", "/fd/autonomy/whatsapp", "/fd/browsers", "/fd/browser-recordings",
+        "/fd/autonomy/notify", "/fd/autonomy/whatsapp", "/fd/browsers", "/fd/browser-recordings", "/fd/mac-hands",
         "GET /fd/clip/extension.zip", "GET /fd/clip/mac-app.zip",
         "GET /fd/vfs/projects", "GET /fd/vfs/list",
     ),

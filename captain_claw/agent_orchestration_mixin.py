@@ -516,7 +516,16 @@ _ECO_INTENT_PATTERNS: list[tuple[_re.Pattern[str], frozenset[str]]] = [
      frozenset({"direct_api"})),
     # Desktop
     (_re.compile(r"\bdesktop\b|\bscreen\b|\bclick\b.*\bbutton\b|\bopen\s+app\b", _re.I),
-     frozenset({"desktop_action", "screen_capture"})),
+     frozenset({"desktop_action", "screen_capture", "mac"})),
+    # The person's own Mac, through Captain for Mac (EN / HR "na mom Macu", "na mojem računalu"),
+    # and work in an app's window said without the word Mac ("in the app X", "in the X app",
+    # "u aplikaciji X"). Without these the tool stays out of view and the task goes to the shell.
+    (_re.compile(r"\bmac(?:book|os)?\b|\bimac\b|\bfinder\b|\bmy\s+(?:computer|laptop)\b"
+                 r"|\bmo(?:m|me|jem|jemu|j|je)\s+(?:mac\w*|računal\w*|laptop\w*)"
+                 r"|\bcaptain\s*for\s*mac\b|\bmenu\s+bar\b|\bapp(?:lication)?\s+window\b"
+                 r"|\b(?:in|into|from|with|open|use|using)\s+(?:the\s+|my\s+)?(?:[\w.-]+\s+){0,2}app\b"
+                 r"|\bu\s+aplikacij\w+", _re.I),
+     frozenset({"mac"})),
     # Twitter / social
     (_re.compile(r"\btweet\b|\btwitter\b|\bpost\b.*\bsocial\b", _re.I),
      frozenset({"twitter"})),

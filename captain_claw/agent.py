@@ -785,6 +785,9 @@ class Agent(
 
             turn_over(self)
             web_playbook.turn_over(self)   # a playbook's stop lasts the turn it ran in
+            from captain_claw.tools import mac as mac_tool
+
+            mac_tool.turn_over(self)       # the frame comes off; "only now" apps are forgotten
             try:
                 self._restore_turn_model()
             except Exception as exc:

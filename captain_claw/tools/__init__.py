@@ -74,6 +74,7 @@ from captain_claw.tools.anonymize import AnonymizeTool
 from captain_claw.tools.hosting import HostingTool
 from captain_claw.tools.public_link import PublicLinkTool
 from captain_claw.tools.a2a import A2ATool
+from captain_claw.tools.mac import MacTool
 from captain_claw.tools.linked_system import LinkedSystemTool
 from captain_claw.tools.watch_background import WatchBackgroundTool
 from captain_claw.tools.termux import TermuxTool
@@ -185,6 +186,7 @@ __all__ = [
     "PublicLinkTool",
     "LinkedSystemTool",
     "A2ATool",
+    "MacTool",
     "WatchBackgroundTool",
     "TermuxTool",
     "PlaybooksTool",

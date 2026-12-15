@@ -171,6 +171,7 @@ _TOOL_PROMPT_DESCRIPTIONS: dict[str, str] = {
     "direct_api": "Register, manage, and execute HTTP API endpoints directly. Users define endpoints with URL, method, description, and payload schemas. Supports auth capture from browser sessions. Methods: GET, POST, PUT, PATCH (DELETE is rejected for safety).",
     "termux": "Interact with the Android device via Termux API (take photo, battery status, GPS location, torch on/off)",
     "summarize_files": "IMPORTANT: When the user asks you to go through, review, analyse, or summarise multiple files or documents in a folder, ALWAYS use this tool FIRST instead of reading/extracting files one by one. This tool handles the entire pipeline internally (reads all files including PDF/DOCX/XLSX/PPTX, summarises each one via LLM, combines into final output) and returns only the output file path — massively saving context. After getting the summary file, you can read it and use it to write reports, answer questions, etc.",
+    "mac": "Work the person's own Mac through Captain for Mac, in any app: look gives a window as an outline with refs; press, tick, set_text, type, keys, menu, select, scroll, open act on them and answer with what changed; batch runs up to 10 steps in one call. The person is asked at the Mac per app and before what can't be taken back, and can stop you. status says whether a Mac is connected.",
     "desktop_action": "Control the desktop: click/type/scroll at screen coordinates, press keys/hotkeys, drag, open apps/folders/URLs. Use with screen_capture to see the screen first, then act on it. The 'screenshot_click' action chains screenshot+vision+click in one call — describe the element and it finds and clicks it automatically.",
 }
 
@@ -263,6 +264,7 @@ _TOOL_PROMPT_DESCRIPTIONS_MICRO: dict[str, str] = {
     "direct_api": "register and call HTTP endpoints",
     "termux": "Android device: photo/battery/location/torch",
     "summarize_files": "ALWAYS use for reviewing/analysing/summarising multiple files in a folder — handles PDF/DOCX/XLSX/PPTX internally, returns summary file path",
+    "mac": "the person's own Mac (Captain for Mac): look at a window, press/fill/menu/type/open in any app; batch",
     "desktop_action": "desktop GUI: click/type/scroll/keys/open apps (use with screen_capture)",
 }
 
@@ -3143,6 +3145,12 @@ class AgentContextMixin:
             # error when this agent wasn't spawned by a Flight Deck).
             from captain_claw.tools.a2a import A2ATool
             self.tools.register(A2ATool())
+            # The person's own Mac, through Captain for Mac — look at a window,
+            # press, fill, pick a menu command, in any app. The Mac decides what
+            # is allowed; Flight Deck carries each request (clear error when this
+            # agent wasn't spawned by a Flight Deck, or no Mac lends its hands).
+            from captain_claw.tools.mac import MacTool
+            self.tools.register(MacTool())
             # The StopWatch's background picture — Flight Deck crops, darkens
             # and sends it (clear error when not spawned by a Flight Deck).
             from captain_claw.tools.watch_background import WatchBackgroundTool
