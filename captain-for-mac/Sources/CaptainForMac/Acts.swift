@@ -7,6 +7,8 @@ import Foundation
 // says in words what was done, which way, and what changed in the window.
 // Nothing outside this process can reach it yet: only the command line
 // (--act) and the self-test (--selftest-hands) drive it.
+// Every request passes the gate first (Consent.swift): the person's switch,
+// their answer for the app, the never list, a yes before what can't be taken back.
 //
 // This file: the session, the looking (apps, look, find), wait and batch,
 // and how an act's effects are read. ActKinds.swift holds the acts.
@@ -71,6 +73,8 @@ final class HandsSession {
         var way = ""                // "element" | "insert" | "typing" | "value" | "menu" | "keys" | "pointer"
         var unsure = false          // done as far as the app shows, not confirmed
         var extra: [String: Any] = [:]
+        /// For the record, when *say* would tell what was typed.
+        var log: String? = nil
     }
 
     struct Target {
@@ -81,8 +85,17 @@ final class HandsSession {
     }
 
     static let maxSteps = 10
+    /// Acts whose refusal or doing goes in the record.
+    static let acts: Set<String> = ["press", "tick", "set_text", "type", "keys", "menu", "select", "scroll", "show", "open", "clipboard"]
+    /// Refusals that are the person's rules, worth a line in the record whatever was asked.
+    static let ruled: Set<String> = ["never", "not_allowed", "stopped", "switched_off", "paused", "refused", "no_answer", "alone",
+                                     "secret", "unknown_page"]
     let reader = ScreenReader()
     let refs = RefTable()
+    let gate: HandsGate
+    /// The clipboard (the self-test uses one of its own, never the person's).
+    var board = NSPasteboard.general
+    private var lastApp = ""
     /// The pointer way takes the person's pointer and front app for a moment.
     var allowPointer = true
     private var currentPid: pid_t?
@@ -90,6 +103,8 @@ final class HandsSession {
     private var baselines: [AXKey: (lines: [String], at: Date)] = [:]
     /// Windows looked at before: only a first look waits for a web view to fill in.
     private var seen: Set<AXKey> = []
+
+    init(gate: HandsGate) { self.gate = gate }
 
     // ── One request ──
 
@@ -101,28 +116,19 @@ final class HandsSession {
             guard ScreenReader.trusted else {
                 throw Fail("no_permission", "Captain for Mac isn't allowed to use Accessibility yet (System Settings › Privacy & Security › Accessibility).")
             }
-            switch action {
-            case "apps": out = apps()
-            case "look": out = try await look(req)
-            case "find": out = try await find(req)
-            case "press": out = try await press(req)
-            case "tick": out = try await tick(req)
-            case "set_text": out = try await setText(req)
-            case "type": out = try await typeText(req)
-            case "keys": out = try await keys(req)
-            case "menu": out = try await menu(req)
-            case "select": out = try await select(req)
-            case "scroll": out = try await scroll(req)
-            case "show": out = try await show(req)
-            case "open": out = try await open(req)
-            case "wait": out = try await wait(req)
-            case "shot": out = try await shot(req)
-            case "clipboard": out = try clipboard(req)
-            case "batch":
-                guard !inBatch else { throw Fail("bad_request", "A batch can't hold a batch.") }
-                out = try await batch(req)
-            default:
-                throw Fail("bad_request", "No action “\(action)”. There are: apps, look, find, press, tick, set_text, type, keys, menu, select, scroll, show, open, wait, shot, clipboard, batch.")
+            try gate.general()
+            lastApp = ""
+            // An app the person hasn't answered for yet: ask them, then do it.
+            var asked = 0
+            while true {
+                do {
+                    out = try await dispatch(action, req, inBatch: inBatch)
+                    break
+                } catch let need as HandsGate.NeedAnswer {
+                    asked += 1
+                    guard asked <= 2 else { throw Fail("no_answer", "The person hasn't answered for \(need.name).") }
+                    try await gate.settle(need)
+                }
             }
             if out["ok"] == nil { out["ok"] = true }
             // What must be true after it.
@@ -144,9 +150,48 @@ final class HandsSession {
         } catch {
             out = ["ok": false, "code": "error", "say": error.localizedDescription]
         }
+        // The record: what was done, in plain words; never what was typed.
+        let ok = (out["ok"] as? Bool) == true
+        let code = (out["code"] as? String) ?? ""
+        if action != "batch" {
+            if ok, Self.acts.contains(action), (out["way"] as? String) != "none" {
+                gate.store.note(gate.agent, lastApp, (out["log"] as? String) ?? (out["say"] as? String) ?? action)
+            } else if !ok, Self.ruled.contains(code) {
+                gate.store.note(gate.agent, lastApp, (out["say"] as? String) ?? code, refused: true)
+            } else if !ok, Self.acts.contains(action) {
+                gate.store.note(gate.agent, lastApp, "Couldn't \(action.replacingOccurrences(of: "_", with: " ")) (\(code)).", refused: true)
+            }
+        }
+        out["log"] = nil
         out["action"] = action
         out["ms"] = Int(Date().timeIntervalSince(t0) * 1000)
         return out
+    }
+
+    private func dispatch(_ action: String, _ req: [String: Any], inBatch: Bool) async throws -> [String: Any] {
+        switch action {
+        case "apps": return apps()
+        case "look": return try await look(req)
+        case "find": return try await find(req)
+        case "press": return try await press(req)
+        case "tick": return try await tick(req)
+        case "set_text": return try await setText(req)
+        case "type": return try await typeText(req)
+        case "keys": return try await keys(req)
+        case "menu": return try await menu(req)
+        case "select": return try await select(req)
+        case "scroll": return try await scroll(req)
+        case "show": return try await show(req)
+        case "open": return try await open(req)
+        case "wait": return try await wait(req)
+        case "shot": return try await shot(req)
+        case "clipboard": return try clipboard(req)
+        case "batch":
+            guard !inBatch else { throw Fail("bad_request", "A batch can't hold a batch.") }
+            return try await batch(req)
+        default:
+            throw Fail("bad_request", "No action “\(action)”. There are: apps, look, find, press, tick, set_text, type, keys, menu, select, scroll, show, open, wait, shot, clipboard, batch.")
+        }
     }
 
     // ── Which app, which window, which element ──
@@ -174,10 +219,13 @@ final class HandsSession {
         guard let app = Self.findApp("pid:\(pid)"), !app.isTerminated else {
             throw Fail("gone", "That app has quit.")
         }
-        return make(app)
+        return try make(app)
     }
 
-    private func make(_ app: NSRunningApplication) -> Target {
+    /// Every way to an app goes through here: the gate says whether this agent may use it.
+    private func make(_ app: NSRunningApplication) throws -> Target {
+        lastApp = app.localizedName ?? ""
+        try gate.admit(app)
         let appEl = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(appEl, 1.0)
         currentPid = app.processIdentifier
@@ -189,10 +237,10 @@ final class HandsSession {
             guard let app = Self.findApp(id) else {
                 throw Fail("not_found", "No running app “\(id)”. apps lists what's open; open starts one.")
             }
-            return make(app)
+            return try make(app)
         }
-        if let pid = currentPid, let app = Self.findApp("pid:\(pid)"), !app.isTerminated { return make(app) }
-        if let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid() { return make(app) }
+        if let pid = currentPid, let app = Self.findApp("pid:\(pid)"), !app.isTerminated { return try make(app) }
+        if let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid() { return try make(app) }
         throw Fail("not_found", "No app to work in: name one (app).")
     }
 
@@ -242,10 +290,12 @@ final class HandsSession {
 
     func onScreen(_ t: Target, _ win: AXUIElement?) -> Bool { !t.app.isHidden && !minimized(win) }
 
-    func walkWindow(_ win: AXUIElement, all: Bool = false, detail: Bool = true, assign: Bool = true) -> ElementWalker {
+    /// Read a window. A window that shows the person's Flight Deck is refused: nothing of it is kept.
+    func walkWindow(_ win: AXUIElement, all: Bool = false, detail: Bool = true, assign: Bool = true) throws -> ElementWalker {
         let w = ElementWalker(viewport: ScreenReader.viewport(of: win), detail: detail, all: all, budget: all ? 2.5 : 1.5,
                               maxNodes: all ? 20_000 : 7000)
         w.walk(win)
+        try gate.saw(win, pages: w.pages)
         if assign { w.assignRefs(refs) }
         return w
     }
@@ -294,6 +344,10 @@ final class HandsSession {
         guard let entry = refs.entries[ref] else {
             throw Fail("no_ref", "There is no \(ref). Refs come from look and find.")
         }
+        if let app = Self.findApp("pid:\(entry.pid)") {
+            lastApp = app.localizedName ?? ""
+            try gate.admit(app)
+        }
         let (err, role) = AX.raw(entry.ax, kAXRoleAttribute)
         if err == .success, (role as? String) == entry.role { return entry }
         guard let app = Self.findApp("pid:\(entry.pid)"), !app.isTerminated else {
@@ -305,7 +359,7 @@ final class HandsSession {
         // What's on screen first; everything only when nothing there fits.
         for everything in [false, true] where fits.isEmpty {
             for win in AX.elements(AX.attr(appEl, kAXWindowsAttribute)).prefix(6) {
-                let w = walkWindow(win, all: everything, assign: false)
+                let w = try walkWindow(win, all: everything, assign: false)
                 fits += w.elements.filter {
                     $0.kind == .control && $0.role == entry.role && $0.label == entry.label && $0.path == entry.path
                 }
@@ -328,10 +382,11 @@ final class HandsSession {
         let t = try targetApp(req)
         let win = try window(t, req)
         let kind = req["kind"] as? String
+        try gate.enter(t.app, win, .read)
         // What's on screen first; the whole window only when that finds nothing.
-        var hits = matches(walkWindow(win), q, kind, controlsOnly: true)
+        var hits = matches(try walkWindow(win), q, kind, controlsOnly: true)
         if hits.exact.isEmpty && hits.loose.isEmpty {
-            let w = walkWindow(win, all: true, detail: false, assign: false)
+            let w = try walkWindow(win, all: true, detail: false, assign: false)
             let far = matches(w, q, kind, controlsOnly: false)
             hits = (far.exact.compactMap(actable), far.loose.compactMap(actable))
         }
@@ -409,10 +464,19 @@ final class HandsSession {
         var list: [[String: Any]] = []
         for app in NSWorkspace.shared.runningApplications
         where app.activationPolicy == .regular && !app.isTerminated && app.processIdentifier != getpid() {
+            let name = app.localizedName ?? "?"
+            // What its windows are called is told only for apps the person lets this agent use.
+            guard gate.mayList(app) else {
+                let bundle = app.bundleIdentifier ?? ""
+                let never = gate.ownPids.contains(app.processIdentifier) || NeverList.why(bundle, name: name, terminalsOn: gate.store.terminals) != nil
+                    || gate.store.answer(gate.agent, HandsGate.key(app)) == "never"
+                lines.append(name + (never ? " — not for agents" : " — the person hasn't been asked yet"))
+                list.append(["name": name, "bundle": bundle, "pid": Int(app.processIdentifier), "allowed": false, "never": never])
+                continue
+            }
             let el = AXUIElementCreateApplication(app.processIdentifier)
             AXUIElementSetMessagingTimeout(el, 0.25)
             let titles = AX.elements(AX.attr(el, kAXWindowsAttribute)).prefix(6).map { AX.string($0, kAXTitleAttribute) ?? "" }
-            let name = app.localizedName ?? "?"
             var state: [String] = []
             if app.processIdentifier == front { state.append("in front") }
             if app.isHidden { state.append("hidden") }
@@ -421,7 +485,7 @@ final class HandsSession {
             line += titles.isEmpty ? " — no windows" : " — " + (shown.isEmpty ? "\(titles.count) untitled" : shown.map { "“\(ElementWalker.cut($0, 60))”" }.joined(separator: ", "))
             lines.append(line)
             list.append(["name": name, "bundle": app.bundleIdentifier ?? "", "pid": Int(app.processIdentifier),
-                         "front": app.processIdentifier == front, "hidden": app.isHidden, "windows": Array(titles)])
+                         "front": app.processIdentifier == front, "hidden": app.isHidden, "windows": Array(titles), "allowed": true])
         }
         return ["say": lines.joined(separator: "\n"), "apps": list]
     }
@@ -440,11 +504,13 @@ final class HandsSession {
         // One part of a window, opened: everything inside a list or a group.
         if let ref = req["ref"] as? String, !ref.isEmpty {
             let entry = try resolve(ref)
-            _ = try target(pid: entry.pid)
+            let t = try target(pid: entry.pid)
             let win = windowOf(entry.ax)
+            try gate.enter(t.app, win, .read)
             let w = ElementWalker(viewport: win.map(ScreenReader.viewport(of:)) ?? .infinite, detail: true, all: true,
                                   budget: 2.5, maxNodes: 20_000)
             w.walk(entry.ax)
+            try gate.saw(win ?? entry.ax, pages: w.pages)
             w.assignRefs(refs)
             var out: [String: Any] = ["say": "Inside \(desc(entry)): \(w.elements.count) lines.", "outline": w.outline()]
             if w.hitDeadline { out["cut"] = "Stopped early: it is very large." }
@@ -453,14 +519,15 @@ final class HandsSession {
         let t = try targetApp(req)
         if reader.openWebAccessibility(t.app, t.appEl) { await HandsCLI.nap(0.6) }
         let win = try window(t, req)
+        try gate.enter(t.app, win, .read)
         let all = (req["all"] as? Bool) ?? false
-        var w = walkWindow(win, all: all)
+        var w = try walkWindow(win, all: all)
         // A web page builds its tree when first asked: a thin answer gets a second question.
         var tries = 0
         let first = seen.insert(AXKey(el: win)).inserted
         while tries < 3, (Self.webShell(t.app) && w.nodes < 40) || (first && w.hollow > 0 && tries == 0) {
             await HandsCLI.nap(0.35)
-            w = walkWindow(win, all: all)
+            w = try walkWindow(win, all: all)
             tries += 1
         }
         let lines = w.lines()
@@ -482,9 +549,10 @@ final class HandsSession {
         let t = try targetApp(req)
         if reader.openWebAccessibility(t.app, t.appEl) { await HandsCLI.nap(0.6) }
         let win = try window(t, req)
+        try gate.enter(t.app, win, .read)
         // A quick walk of everything (a list of a thousand rows is all read), then only
         // the matches are asked what they take.
-        let w = walkWindow(win, all: true, detail: false, assign: false)
+        let w = try walkWindow(win, all: true, detail: false, assign: false)
         let hits = matches(w, q, req["kind"] as? String, controlsOnly: false)
         let limit = min(max((req["limit"] as? Int) ?? 25, 1), 100)
         let found = (hits.exact + hits.loose).sorted { ($0.kind == .control ? 0 : 1) < ($1.kind == .control ? 0 : 1) }
@@ -562,7 +630,11 @@ final class HandsSession {
     /// Run an act and answer with what it changed: the app's own signals say
     /// when it has settled, then the window is read again and compared.
     func withEffects(_ t: Target, window: AXUIElement?, target: RefTable.Entry? = nil, quiet: Double = 0.2, most: Double = 0.45,
-                     reportValue: Bool = true, _ body: @MainActor () async throws -> Done) async throws -> [String: Any] {
+                     reportValue: Bool = true, use: HandsGate.Use = .act,
+                     _ body: @MainActor () async throws -> Done) async throws -> [String: Any] {
+        // The gate: not the deck's pages, not while the person is using the window. The frame goes on it.
+        try gate.enter(t.app, window, use)
+        if let target, let f = AX.frame(target.ax) { HandsOverlay.shared.flash(f) }
         let watcher = watch(t)
         var beforeLines: [String]? = nil
         if let window {
@@ -570,7 +642,7 @@ final class HandsSession {
             if let b = baselines[key], Date().timeIntervalSince(b.at) < 2 {
                 beforeLines = b.lines
             } else {
-                beforeLines = Self.bare(walkWindow(window).lines())
+                beforeLines = Self.bare(try walkWindow(window).lines())
             }
         }
         let before = snap(t)
@@ -595,6 +667,7 @@ final class HandsSession {
         let after = snap(t)
         var say = [done.say]
         var out = done.extra
+        out["log"] = done.log ?? done.say
         if !done.way.isEmpty { out["way"] = done.way }
         if done.unsure { out["unsure"] = true }
 
@@ -602,8 +675,7 @@ final class HandsSession {
         let closed = before.windows.filter { !after.windows.contains($0) }
         for k in closed.prefix(3) { say.append("The window “\(before.titles[k] ?? "")” closed.") }
         for k in opened.prefix(3) { say.append("A window “\(after.titles[k] ?? "")” opened.") }
-        if let first = opened.first {
-            let w = walkWindow(first.el)
+        if let first = opened.first, let w = try? walkWindow(first.el) {
             let lines = w.lines(maxChars: 3000)
             baselines[first] = (Self.bare(lines), Date())
             out["opened"] = lines.joined(separator: "\n")
@@ -619,11 +691,14 @@ final class HandsSession {
             let key = AXKey(el: window)
             if closed.contains(key) || AX.raw(window, kAXRoleAttribute).0 != .success {
                 baselines[key] = nil
-            } else {
-                let lines = walkWindow(window).lines()
+            } else if let lines = try? walkWindow(window).lines() {
                 let bare = Self.bare(lines)
                 baselines[key] = (bare, Date())
                 changed = Self.diff(beforeLines, bare, shown: lines)
+            } else {
+                // It was done; what the window shows now isn't an agent's to read.
+                baselines[key] = nil
+                say.append("The window now shows the person's Flight Deck, which an agent never reads.")
             }
         }
         if let target {
@@ -675,8 +750,9 @@ final class HandsSession {
             return (alive, desc(entry))
         }
         if let text = cond["text"] as? String {
-            guard let win = try? window(t, cond) else { return (false, "“\(text)”") }
-            let w = walkWindow(win, detail: false, assign: false)
+            guard let win = try? window(t, cond), let w = try? walkWindow(win, detail: false, assign: false) else {
+                return (false, "“\(text)”")
+            }
             let q = Self.norm(text)
             let has = w.elements.contains { Self.norm($0.label).contains(q) || (!$0.secure && Self.norm($0.value).contains(q)) }
             return (has, "“\(text)”")
@@ -692,6 +768,7 @@ final class HandsSession {
         var c = cond
         if c["app"] == nil, let app = req["app"] { c["app"] = app }
         let t = try targetApp(c)
+        try gate.enter(t.app, try? window(t, c), .read)
         let gone = (c["gone"] as? Bool) ?? (req["gone"] as? Bool) ?? false
         let limit = min(max((c["timeout"] as? Double) ?? (req["timeout"] as? Double) ?? Double((c["timeout"] as? Int) ?? (req["timeout"] as? Int) ?? 5), 0.1), 30)
         let watcher = watch(t)
@@ -726,6 +803,9 @@ final class HandsSession {
         }
         var results: [[String: Any]] = []
         var ok = true
+        // A step that needs the person's yes is never inside a batch.
+        gate.inBatch = true
+        defer { gate.inBatch = false }
         for var step in steps {
             if step["app"] == nil, let app = req["app"] { step["app"] = app }
             let r = await run(step, inBatch: true)

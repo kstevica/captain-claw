@@ -61,6 +61,8 @@ final class FixtureState {
         "selectedRow": -1, "popup": "One", "suiButton": 0, "suiToggle": false, "suiField": "", "menu": 0,
         "web": "{}", "pointer": 0, "secretEdits": 0, "sheetSaved": "", "later": false, "second": 0, "thanks": 0,
         "fresh": 0, "twins": 0, "rebuilds": 0, "rowButton": 0,
+        // H2: things that can't be taken back.
+        "sent": 0, "deleted": 0, "confirmed": 0, "allowed": false, "messages": 0, "message": "",
     ]
 
     init(path: String) { self.path = path }
@@ -143,6 +145,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
     var sheetField: NSTextField?
     var second: NSWindow?
     var rebuilt: [NSView] = []
+    var messageField: NSTextField?
 
     init(path: String) { state = FixtureState(path: path) }
 
@@ -158,6 +161,13 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         bump.keyEquivalentModifierMask = [.command, .option, .control]
         bump.target = self
         sub.addItem(bump)
+        let float = NSMenuItem(title: "Float", action: #selector(menuFloat), keyEquivalent: "")
+        float.target = self
+        sub.addItem(float)
+        let wipe = NSMenuItem(title: "Delete Everything", action: #selector(menuDelete), keyEquivalent: "d")
+        wipe.keyEquivalentModifierMask = [.command, .option, .control]
+        wipe.target = self
+        sub.addItem(wipe)
         fx.submenu = sub
         menu.addItem(fx)
         NSApp.mainMenu = menu
@@ -193,7 +203,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         y -= 36
 
         let pop = NSPopUpButton(frame: NSRect(x: 16, y: y, width: 160, height: 26))
-        pop.addItems(withTitles: ["One", "Two", "Three"])
+        pop.addItems(withTitles: ["One", "Two", "Three", "Erase"])
         pop.target = self
         pop.action = #selector(popped(_:))
         pop.setAccessibilityIdentifier("popup")
@@ -236,7 +246,8 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         let wcfg = WKWebViewConfiguration()
         wcfg.userContentController.add(self, name: "fx")
         let wv = WKWebView(frame: NSRect(x: 16, y: 16, width: 404, height: y - 28), configuration: wcfg)
-        wv.loadHTMLString(fixturePage, baseURL: nil)
+        // With an address of its own, so "whose page is this" can be tried.
+        wv.loadHTMLString(fixturePage, baseURL: URL(string: "http://fixture.invalid:8123/"))
         c.addSubview(wv)
         web = wv
 
@@ -284,6 +295,66 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         _ = button("Rebuild", "rebuild", #selector(rebuild), at: x + 150)
         y -= 36
         buildReplaceable()
+        // H2: what needs the person's yes.
+        y -= 72
+        _ = button("Send", "send", #selector(send), at: x)
+        _ = button("Clear list", "clear", #selector(openConfirm), at: x + 150)
+        y -= 36
+        let allow = NSButton(checkboxWithTitle: "Allow tracking", target: self, action: #selector(allowTicked(_:)))
+        allow.frame = NSRect(x: x, y: y, width: 200, height: 24)
+        c.addSubview(allow)
+        y -= 36
+        let ml = NSTextField(labelWithString: "Message")
+        ml.frame = NSRect(x: x, y: y, width: 64, height: 22)
+        c.addSubview(ml)
+        let mf = NSTextField(frame: NSRect(x: x + 70, y: y, width: 210, height: 24))
+        mf.setAccessibilityIdentifier("message")
+        mf.setAccessibilityTitleUIElement(ml)
+        mf.target = self
+        mf.action = #selector(messageEntered(_:))
+        (mf.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = false
+        c.addSubview(mf)
+        messageField = mf
+    }
+
+    /// Above the other windows, and back: so a test can have a window nothing covers without taking the front.
+    @objc func menuFloat() {
+        guard let window else { return }
+        window.level = window.level == .floating ? .normal : .floating
+    }
+
+    @objc func send() { state.bump("sent") }
+    @objc func menuDelete() { state.bump("deleted") }
+    @objc func allowTicked(_ s: NSButton) { state.set("allowed", s.state == .on) }
+    @objc func messageEntered(_ s: NSTextField) {
+        state.values["message"] = s.stringValue
+        state.bump("messages")
+        s.stringValue = ""
+    }
+
+    /// A sheet that asks about something that can't be undone; OK is what Return presses.
+    @objc func openConfirm() {
+        guard let window, sheet == nil else { return }
+        let s = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 110), styleMask: [.titled], backing: .buffered, defer: false)
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 110))
+        let l = NSTextField(wrappingLabelWithString: "Are you sure you want to delete all the items? This can't be undone.")
+        l.frame = NSRect(x: 16, y: 54, width: 348, height: 40)
+        v.addSubview(l)
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(closeSheet))
+        cancel.frame = NSRect(x: 190, y: 14, width: 80, height: 28)
+        v.addSubview(cancel)
+        let ok = NSButton(title: "OK", target: self, action: #selector(confirmSheet))
+        ok.frame = NSRect(x: 280, y: 14, width: 80, height: 28)
+        ok.keyEquivalent = "\r"
+        v.addSubview(ok)
+        s.contentView = v
+        sheet = s
+        window.beginSheet(s)
+    }
+
+    @objc func confirmSheet() {
+        state.bump("confirmed")
+        closeSheet()
     }
 
     /// Three buttons the app throws away and makes again (Rebuild): one of a kind, and two alike.
@@ -410,9 +481,10 @@ enum HandsProbe {
         args.firstIndex(of: name).flatMap { i in i + 1 < args.count ? args[i + 1] : nil }
     }
 
-    static func tool(_ body: @escaping @MainActor () async -> Void) {
+    /// *windows*: it shows windows of its own (the question, the frame on the worked window).
+    static func tool(windows: Bool = false, _ body: @escaping @MainActor () async -> Void) {
         let app = NSApplication.shared
-        app.setActivationPolicy(.prohibited)
+        app.setActivationPolicy(windows ? .accessory : .prohibited)
         DispatchQueue.main.async {
             Task { @MainActor in
                 await body()

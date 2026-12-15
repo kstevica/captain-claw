@@ -8,6 +8,7 @@ import Foundation
 //   --selftest-hands     opens the fixture window (its own process) and works it: every act is
 //                        checked against the fixture's own account of what happened to it
 // --no-pointer: never use the pointer way.  --no-front: skip the checks that take the front.
+// Every request passes the gate (Consent.swift). --on, --allow, --agent: see act() below.
 
 enum HandsCLI {
     static func nap(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
@@ -18,8 +19,15 @@ enum HandsCLI {
     }
 
     static func act(_ args: [String]) {
-        HandsProbe.tool {
-            let session = HandsSession()
+        HandsProbe.tool(windows: true) {
+            // The gate is the real one: the person's switch, their answers, the never list, the questions.
+            // --on: act as switched on, keeping nothing (for a developer's own runs).
+            // --allow a,b: those apps count as answered "only now".
+            let store = args.contains("--on") ? HandsStore(defaults: nil) : HandsStore.shared
+            if args.contains("--on") { store.on = true }
+            let gate = HandsGate(store: store, agent: HandsProbe.arg(args, "--agent") ?? "Test agent")
+            if let allow = HandsProbe.arg(args, "--allow") { gate.once = Set(allow.split(separator: ",").map(String.init)) }
+            let session = HandsSession(gate: gate)
             if args.contains("--no-pointer") { session.allowPointer = false }
             let arg = HandsProbe.arg(args, "--act") ?? ""
             func parse(_ s: String) -> [String: Any]? {
@@ -61,7 +69,7 @@ enum HandsCLI {
     // ── --selftest-hands ──
 
     static func selftest(_ args: [String]) {
-        HandsProbe.tool {
+        HandsProbe.tool(windows: true) {
             var checks: [[String: Any]] = []
             let verbose = args.contains("--verbose")
             /// *private_*: the answer may hold the person's own things (window titles, the clipboard): never printed.
@@ -124,7 +132,21 @@ enum HandsCLI {
             // In the back: the window shows, another app is the active one.
             if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { wasFront?.activate(); await nap(0.5) }
 
-            let s = HandsSession()
+            // Nothing of the person's own answers is read or changed: the store keeps nothing,
+            // and the questions go to a stand-in that answers as the test says.
+            let store = HandsStore(defaults: nil)
+            store.on = true
+            let asker = ScriptAsker()
+            let gate = HandsGate(store: store, agent: "Test agent", asker: asker, decks: ["http://deck.invalid:25080"])
+            let fixtureApp = HandsSession.findApp("pid:\(pid)")
+            let fixtureKey = fixtureApp.map(HandsGate.key) ?? ""
+            gate.once.insert(fixtureKey)
+            let s = HandsSession(gate: gate)
+            // A clipboard of the test's own: the person's is neither read nor changed.
+            let pb = NSPasteboard(name: NSPasteboard.Name("captain-selftest-\(getpid())"))
+            pb.clearContents()
+            pb.setString("plain words", forType: .string)
+            s.board = pb
             let app = "pid:\(pid)"
             func act(_ d: [String: Any]) async -> [String: Any] {
                 var d = d
@@ -311,7 +333,7 @@ enum HandsCLI {
             s.allowPointer = true
 
             r = await act(["action": "clipboard"])
-            check("the clipboard is read", ok(r), r, private_: true)
+            check("the clipboard is read", ok(r) && (r["text"] as? String) == "plain words", r)
             if ScreenImage.allowed {
                 r = await act(["action": "shot"])
                 let path = (r["path"] as? String) ?? ""
@@ -321,17 +343,348 @@ enum HandsCLI {
                 check("a picture without the permission is refused", code(await act(["action": "shot"])) == "no_permission")
             }
 
+            // ════ H2: the person stays in charge ════
+            typealias Fail = HandsSession.Fail
+            @MainActor func asks() -> Int { asker.asked.count }
+            @MainActor func lastTitle() -> String { asker.asked.last?.title ?? "" }
+            @MainActor func lastDetail() -> String { asker.asked.last?.detail ?? "" }
+            check("none of the plain acts above asked the person anything", asker.asked.isEmpty, note: lastTitle())
+
+            // ── The switch ──
+            store.on = false
+            n = int("button")
+            r = await act(["action": "look"])
+            check("switched off: looking is refused", !ok(r) && code(r) == "switched_off" && r["outline"] == nil, r)
+            r = await act(["action": "press", "find": "Press me"])
+            check("switched off: acting is refused", !ok(r) && code(r) == "switched_off" && int("button") == n, r)
+            r = await act(["action": "apps"])
+            check("switched off: not even the list of apps", !ok(r) && code(r) == "switched_off" && r["apps"] == nil)
+            store.on = true
+
+            // ── App by app ──
+            gate.once.remove(fixtureKey)
+            var before = asks()
+            r = await act(["action": "apps"])
+            let listed = ((r["apps"] as? [[String: Any]]) ?? []).first { ($0["pid"] as? Int) == Int(pid) }
+            check("an app not answered for is listed by name only, without its windows",
+                  ok(r) && listed != nil && listed?["windows"] == nil && (listed?["allowed"] as? Bool) == false && asks() == before)
+            asker.next = [nil]
+            r = await act(["action": "look"])
+            check("an app not answered for: the person is asked",
+                  asks() == before + 1 && asker.asked.last?.kind == .app && lastTitle().contains("Let Test agent use"), note: lastTitle())
+            check("no answer: nothing is read", !ok(r) && code(r) == "no_answer" && r["outline"] == nil, r)
+            asker.next = ["never"]
+            n = int("button")
+            r = await act(["action": "press", "find": "Press me"])
+            check("answered Never: refused, and kept",
+                  !ok(r) && code(r) == "not_allowed" && int("button") == n && store.answer("Test agent", fixtureKey) == "never", r)
+            before = asks()
+            r = await act(["action": "look"])
+            check("answered Never: not asked again", !ok(r) && code(r) == "not_allowed" && asks() == before, r)
+            store.set("Test agent", fixtureKey, name: "", nil)
+            asker.next = ["once"]
+            r = await act(["action": "look"])
+            before = asks()
+            let again = await act(["action": "press", "find": "Press me"])
+            check("answered Only now: allowed, not asked twice, not kept", ok(r) && ok(again) && asks() == before && store.answers.isEmpty, r)
+            gate.once.remove(fixtureKey)
+            asker.next = ["always"]
+            r = await act(["action": "look"])
+            check("answered Always: allowed and kept", ok(r) && store.answer("Test agent", fixtureKey) == "always", r)
+            let otherAsker = ScriptAsker()
+            let other = HandsSession(gate: HandsGate(store: store, agent: "Other agent", asker: otherAsker, decks: []))
+            r = await other.run(["action": "look", "app": app])
+            check("one agent's Always isn't another agent's", !ok(r) && code(r) == "no_answer" && otherAsker.asked.count == 1, r)
+            other.gate.release()
+            store.set("Test agent", fixtureKey, name: "", nil)
+            gate.once.insert(fixtureKey)
+
+            // ── Never, whatever the answers ──
+            @MainActor func refusedAsNever(_ bundle: String) -> Bool {
+                do { try gate.admit(bundle: bundle, key: bundle, name: "it") } catch let f as Fail { return f.code == "never" } catch {}
+                return false
+            }
+            for (what, bundle) in [
+                ("a password manager", "com.1password.1password"), ("Keychain Access", "com.apple.keychainaccess"),
+                ("Passwords", "com.apple.Passwords"), ("the system's password prompt", "com.apple.SecurityAgent"),
+                ("the system's permission prompts", "com.apple.UserNotificationCenter"), ("System Settings", "com.apple.systempreferences"),
+                ("Captain for Mac itself", "com.captainclaw.formac"), ("the app that shows the Flight Deck", "com.captainclaw.desktop"),
+            ] {
+                let plain = refusedAsNever(bundle)
+                store.set("Test agent", bundle, name: what, "always")
+                let evenWithAlways = refusedAsNever(bundle)
+                store.set("Test agent", bundle, name: what, nil)
+                check("never, whatever the answer: " + what, plain && evenWithAlways)
+            }
+            check("a terminal: never, unless the person turns terminals on", refusedAsNever("com.apple.Terminal"))
+            store.terminals = true
+            var askedLikeAny = false
+            do { try gate.admit(bundle: "com.apple.Terminal", key: "com.apple.Terminal", name: "Terminal") } catch is HandsGate.NeedAnswer { askedLikeAny = true } catch {}
+            store.terminals = false
+            check("terminals turned on: asked for like any app", askedLikeAny)
+            var ordinary = false
+            do { try gate.admit(bundle: "com.apple.mail", key: "com.apple.mail", name: "Mail") } catch is HandsGate.NeedAnswer { ordinary = true } catch {}
+            check("an ordinary app isn't on the never list: the person is asked", ordinary)
+            gate.ownPids.insert(pid)
+            before = asks()
+            r = await act(["action": "look"])
+            check("this app's own windows: refused, nobody asked", !ok(r) && code(r) == "never" && asks() == before, r)
+            gate.ownPids.remove(pid)
+            r = await act(["action": "open", "app": "com.apple.keychainaccess"])
+            check("an app on the never list isn't even started", !ok(r) && code(r) == "never", r)
+
+            // ── The person's Flight Deck ──
+            r = await act(["action": "open", "url": "http://deck.invalid:25080/console"])
+            check("the deck's address is never opened", !ok(r) && code(r) == "never", r)
+            gate.decks = ["http://fixture.invalid:8123"]      // the fixture's own page stands in for the deck's
+            n = int("button")
+            r = await act(["action": "look"])
+            check("a window showing the deck: not read", !ok(r) && code(r) == "never" && r["outline"] == nil, r)
+            r = await act(["action": "find", "text": "Web press"])
+            check("a window showing the deck: not searched", !ok(r) && code(r) == "never" && r["found"] == nil, r)
+            r = await act(["action": "press", "find": "Press me"])
+            check("a window showing the deck: nothing pressed", !ok(r) && code(r) == "never" && int("button") == n, r)
+            r = await act(["action": "keys", "keys": "a"])
+            check("a window showing the deck: no keys", !ok(r) && code(r) == "never", r)
+            gate.decks = ["http://deck.invalid:25080"]
+            r = await act(["action": "look"])
+            check("the same window with another page: read as before", ok(r) && r["outline"] != nil, r)
+
+            // ── A yes before what can't be taken back ──
+            n = int("sent")
+            before = asks()
+            asker.next = ["no"]
+            r = await act(["action": "press", "find": "Send", "kind": "button"])
+            check("press “Send”: the person is asked first",
+                  asks() == before + 1 && asker.asked.last?.kind == .yes && lastTitle().contains("press button “Send”"), note: lastTitle())
+            check("answered no: not pressed", !ok(r) && code(r) == "refused" && int("sent") == n, r)
+            asker.next = [nil]
+            r = await act(["action": "press", "find": "Send", "kind": "button"])
+            check("no answer: not pressed", !ok(r) && code(r) == "no_answer" && int("sent") == n, r)
+            asker.next = ["yes"]
+            r = await act(["action": "press", "find": "Send", "kind": "button"])
+            var did = await until { int("sent") == n + 1 }
+            check("answered yes: pressed, once", ok(r) && did, r)
+            before = asks()
+            let m = int("button")
+            r = await act(["action": "batch", "steps": [
+                ["action": "press", "find": "Press me"], ["action": "press", "find": "Send", "kind": "button"], ["action": "press", "find": "Press me"],
+            ]])
+            await nap(0.3)
+            let stoppedAt = ((r["steps"] as? [[String: Any]]) ?? []).last
+            check("inside a batch such a step is refused, and nobody is asked",
+                  !ok(r) && asks() == before && stoppedAt.map(code) == "alone" && int("sent") == n + 1 && int("button") == m + 1, r)
+
+            n = int("deleted")
+            asker.next = ["no"]
+            r = await act(["action": "menu", "path": "Fixture > Delete Everything"])
+            check("a menu command that deletes: asked, and not chosen on a no", !ok(r) && code(r) == "refused" && int("deleted") == n, r)
+            asker.next = ["no"]
+            r = await act(["action": "keys", "keys": "cmd+opt+ctrl+d"])
+            check("its shortcut: read as the command it stands for, and asked",
+                  !ok(r) && code(r) == "refused" && int("deleted") == n && lastDetail().contains("Delete Everything"), r, note: lastDetail())
+            asker.next = ["yes"]
+            r = await act(["action": "keys", "keys": "cmd+opt+ctrl+d"])
+            did = await until { int("deleted") == n + 1 }
+            check("the shortcut after a yes", ok(r) && did, r)
+            before = asks()
+            let bumps = int("menu")
+            r = await act(["action": "keys", "keys": "cmd+opt+ctrl+b"])
+            did = await until { int("menu") == bumps + 1 }
+            check("a harmless shortcut isn't asked about", ok(r) && did && asks() == before, r)
+
+            asker.next = ["no"]
+            r = await act(["action": "tick", "find": "Allow tracking"])
+            check("ticking “Allow …”: asked, and left alone on a no", !ok(r) && code(r) == "refused" && !flag("allowed"), r)
+            let popBefore = str("popup")
+            asker.next = ["no"]
+            r = await act(["action": "select", "find": popBefore, "kind": "pop-up", "option": "Erase"])
+            check("a pop-up option that erases: asked, and not chosen on a no", !ok(r) && code(r) == "refused" && str("popup") == popBefore, r)
+
+            before = asks()
+            r = await act(["action": "press", "find": "Clear list"])
+            check("opening a dialog isn't asked about", ok(r) && asks() == before, r)
+            n = int("confirmed")
+            asker.next = ["no"]
+            r = await act(["action": "press", "find": "OK", "kind": "button"])
+            check("“OK” in a dialog that speaks of deleting: asked",
+                  !ok(r) && code(r) == "refused" && int("confirmed") == n && lastDetail().contains("dialog"), r, note: lastDetail())
+            asker.next = ["no"]
+            r = await act(["action": "keys", "keys": "return"])
+            check("Return, which would press that “OK”: asked", !ok(r) && code(r) == "refused" && int("confirmed") == n, r, note: lastDetail())
+            before = asks()
+            r = await act(["action": "press", "find": "Cancel", "kind": "button"])
+            check("backing out of the dialog isn't asked about", ok(r) && asks() == before && int("confirmed") == n, r)
+            _ = await act(["action": "press", "find": "Clear list"])
+            asker.next = ["yes"]
+            r = await act(["action": "press", "find": "OK", "kind": "button"])
+            did = await until { int("confirmed") == n + 1 }
+            check("“OK” after a yes", ok(r) && did, r)
+
+            before = asks()
+            r = await act(["action": "type", "find": "Message", "kind": "text field", "text": "hello"])
+            check("typing beside a “Send” button isn't asked about", ok(r) && asks() == before, r)
+            n = int("messages")
+            asker.next = ["no"]
+            r = await act(["action": "type", "find": "Message", "kind": "text field", "text": " there\n"])
+            await nap(0.3)
+            check("…but text that presses Return there is: asked, nothing typed on a no", !ok(r) && code(r) == "refused" && int("messages") == n, r,
+                  note: lastDetail())
+            asker.next = ["yes"]
+            r = await act(["action": "type", "find": "Message", "kind": "text field", "text": "!\n"])
+            did = await until { int("messages") == n + 1 }
+            check("Return after a yes", ok(r) && did, r)
+
+            before = asks()
+            n = int("deleted")
+            r = await act(["action": "keys", "keys": ["tab", "return"]])
+            check("Return after Tab in one step: refused, it can't be judged in advance", !ok(r) && code(r) == "bad_request" && asks() == before, r)
+            r = await act(["action": "keys", "keys": ["cmd+opt+ctrl+b", "space"]])
+            check("Space after a shortcut in one step: refused", !ok(r) && code(r) == "bad_request" && asks() == before, r)
+            r = await act(["action": "type", "find": "Message", "kind": "text field", "text": "a\tb\n"])
+            check("typed text with a Tab and then a Return: refused", !ok(r) && code(r) == "bad_request" && asks() == before, r)
+
+            // A file that runs when opened.
+            let dir = NSTemporaryDirectory() + "captain-h2-\(getpid())/"
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            let marker = dir + "ran"
+            let script = dir + "run-me.command"
+            try? "#!/bin/sh\ntouch '\(marker)'\n".write(toFile: script, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
+            let handler = NSWorkspace.shared.urlForApplication(toOpen: URL(fileURLWithPath: script)).flatMap { Bundle(url: $0)?.bundleIdentifier } ?? ""
+            asker.next = []
+            r = await act(["action": "open", "path": script])
+            check("a script file isn't opened: the app that runs it isn't an agent's", !ok(r) && ["never", "no_answer"].contains(code(r)), r)
+            store.terminals = true
+            gate.once.insert(handler)
+            asker.next = ["no"]
+            r = await act(["action": "open", "path": script])
+            check("with that app allowed, opening a file that runs still needs a yes",
+                  !ok(r) && code(r) == "refused" && lastTitle().contains("open run-me.command"), r, note: lastTitle())
+            store.terminals = false
+            gate.once.remove(handler)
+            await nap(0.4)
+            check("the script never ran", !FileManager.default.fileExists(atPath: marker))
+            try? FileManager.default.removeItem(atPath: dir)
+
+            // A secret on the clipboard (a clipboard of the test's own).
+            pb.clearContents()
+            pb.setString("not-a-real-secret", forType: .string)
+            pb.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+            r = await act(["action": "clipboard"])
+            check("a clipboard marked as secret isn't read", !ok(r) && code(r) == "secret" && r["text"] == nil, r)
+
+            // ── The frame on the window ──
+            let fxEl = AXUIElementCreateApplication(pid)
+            let fxWin = AX.elements(AX.attr(fxEl, kAXWindowsAttribute)).first { AX.string($0, kAXTitleAttribute) == "Captain hands fixture" }
+            let fxFrame = fxWin.flatMap(AX.frame)
+            r = await act(["action": "press", "find": "Press me"])
+            await nap(0.3)
+            let drawn = HandsOverlay.shared.frameOnScreen
+            check("a frame is on the window being worked",
+                  drawn != nil && fxFrame != nil && abs(drawn!.midX - fxFrame!.midX) < 6 && abs(drawn!.width - fxFrame!.width) < 14,
+                  note: "frame \(drawn.map { "\(Int($0.width))×\(Int($0.height))" } ?? "none")")
+            check("the app says who is working, and where", store.working?.agent == "Test agent" && store.working?.paused == false)
+
+            // ── The person's own input (a made-up event with no mark of ours stands in for their hand) ──
+            func stamp(_ cg: CGEvent, marked: Bool) -> NSEvent? {
+                cg.timestamp = CGEventTimestamp(ProcessInfo.processInfo.systemUptime * 1_000_000_000)
+                if marked { cg.setIntegerValueField(.eventSourceUserData, value: Synth.mark) }
+                return NSEvent(cgEvent: cg)
+            }
+            func click(_ pt: CGPoint, marked: Bool = false) -> NSEvent? {
+                CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left).flatMap { stamp($0, marked: marked) }
+            }
+            func key(_ codeOf: CGKeyCode, marked: Bool = false) -> NSEvent? {
+                CGEvent(keyboardEventSource: nil, virtualKey: codeOf, keyDown: true).flatMap { stamp($0, marked: marked) }
+            }
+            if let f = fxFrame {
+                @MainActor func onTop(_ pt: CGPoint) -> Bool { HandsOverlay.isTop(pt, pid: pid, frame: f) }
+                // Above the other windows for a moment (its app stays in the back), so nothing covers it.
+                _ = await act(["action": "menu", "path": "Fixture > Float"])
+                await nap(0.4)
+                _ = await act(["action": "look"])
+                await nap(0.3)
+                let floating = HandsOverlay.shared.frameOnScreen
+                check("the frame follows a window that floats above the others", floating != nil && abs(floating!.midX - f.midX) < 6)
+                // A point of the fixture's window that no other window covers.
+                var spots: [CGPoint] = []
+                for dy in stride(from: CGFloat(12), to: f.height, by: 60) {
+                    for dx in stride(from: CGFloat(20), to: f.width, by: 60) { spots.append(CGPoint(x: f.minX + dx, y: f.minY + dy)) }
+                }
+                if let inside = spots.first(where: onTop) {
+                    click(CGPoint(x: f.maxX + 5000, y: f.minY + 12)).map(InputWatch.shared.feed)
+                    check("a click somewhere else doesn't pause the agent", !gate.paused)
+                    click(inside, marked: true).map(InputWatch.shared.feed)
+                    check("the app's own click doesn't pause it either", !gate.paused)
+                    click(inside).map(InputWatch.shared.feed)
+                    check("the person's click in the window pauses the agent at once", gate.paused && store.working?.paused == true)
+                    n = int("button")
+                    r = await act(["action": "press", "find": "Press me"])
+                    check("paused: nothing is pressed", !ok(r) && code(r) == "paused" && int("button") == n, r)
+                    r = await act(["action": "batch", "steps": [["action": "press", "find": "Press me"]]])
+                    check("paused: a batch stops too", !ok(r) && int("button") == n, r)
+                    r = await act(["action": "look"])
+                    check("paused: it can still look", ok(r), r)
+                    gate.goOn()
+                    r = await act(["action": "press", "find": "Press me"])
+                    check("told to go on: it acts again", ok(r) && int("button") == n + 1, r)
+                } else {
+                    check("the pause checks were skipped: another window covers the fixture", true, note: "skipped")
+                }
+                _ = await act(["action": "menu", "path": "Fixture > Float"])
+                await nap(0.2)
+            }
+
+            // ── Stop ──
+            _ = await act(["action": "look"])
+            key(53).map(InputWatch.shared.feed)
+            await nap(0.9)
+            key(53).map(InputWatch.shared.feed)
+            check("Esc, and Esc again much later: not a stop", !store.stopped.contains("Test agent"))
+            await nap(0.9)
+            key(53, marked: true).map(InputWatch.shared.feed)
+            key(53, marked: true).map(InputWatch.shared.feed)
+            check("Esc twice made by the app itself: not a stop", !store.stopped.contains("Test agent"))
+            await nap(0.9)
+            _ = await act(["action": "look"])
+            key(53).map(InputWatch.shared.feed)
+            key(53).map(InputWatch.shared.feed)
+            await nap(0.2)
+            check("Esc twice stops the agent", store.stopped.contains("Test agent"))
+            check("stopped: the frame is gone", HandsOverlay.shared.frameOnScreen == nil && store.working == nil)
+            n = int("button")
+            r = await act(["action": "press", "find": "Press me"])
+            check("stopped: nothing is done", !ok(r) && code(r) == "stopped" && int("button") == n, r)
+            r = await act(["action": "look"])
+            check("stopped: nothing is read", !ok(r) && code(r) == "stopped" && r["outline"] == nil, r)
+            let fresh = HandsSession(gate: HandsGate(store: store, agent: "Test agent", asker: asker, decks: []))
+            fresh.gate.once.insert(fixtureKey)
+            r = await fresh.run(["action": "look", "app": app])
+            check("stopped holds for a new session of the same agent", !ok(r) && code(r) == "stopped", r)
+            fresh.gate.release()
+            store.letAgain("Test agent")
+            r = await act(["action": "press", "find": "Press me"])
+            check("only the person lets it again: then it works", ok(r) && int("button") == n + 1, r,
+                  note: gate.paused ? "paused: the person \(gate.pausedBy); front app is the fixture: \(NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)" : "")
+
             // ── Minimized: what still works, and what says it can't ──
             let appEl = AXUIElementCreateApplication(pid)
             if let w = AX.elements(AX.attr(appEl, kAXWindowsAttribute)).first {
+                // The field that has the focus when the window goes to the Dock.
+                _ = await act(["action": "set_text", "find": "Name", "kind": "text field", "text": "On screen"])
                 AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
                 await nap(1.0)
                 n = int("button")
                 r = await act(["action": "press", "find": "Press me"])
                 check("minimized: press still works", ok(r) && int("button") == n + 1, r)
+                await nap(0.3)
+                check("minimized: no frame is left hanging on the screen", HandsOverlay.shared.frameOnScreen == nil)
                 r = await act(["action": "set_text", "find": "Name", "kind": "text field", "text": "In the Dock"])
                 told = await until { str("field") == "In the Dock" }
-                check("minimized: text into a native field still works", ok(r) && told && int("fieldEdits") > 0, r)
+                check("minimized: text into the field that had the focus still works (the app is told)", ok(r) && told && int("fieldEdits") > 0, r)
+                r = await act(["action": "set_text", "find": "Message", "kind": "text field", "text": "Unconfirmed"])
+                check("minimized: text into another field is flagged as not confirmed", ok(r) && (r["unsure"] as? Bool) == true && way(r) == "value", r)
                 let page = web("input")
                 r = await act(["action": "set_text", "find": "Web input", "text": "Unseen"])
                 await nap(1.2)
@@ -357,7 +710,68 @@ enum HandsCLI {
                 let now = Synth.pointer
                 check("the pointer is put back", home != nil && now != nil && abs(home!.x - now!.x) < 3 && abs(home!.y - now!.y) < 3)
                 check("the front app is put back", NSWorkspace.shared.frontmostApplication?.processIdentifier == frontBefore)
+
+                // The real question window: only the real mouse answers it.
+                func madeUpClick(at pt: CGPoint) {
+                    for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+                        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+                        usleep(30_000)
+                    }
+                }
+                let real = PanelAsker()
+                let asking = Task { @MainActor in
+                    await real.ask(AskRequest(kind: .yes, agent: "Test agent", title: "Test agent wants to press button “Send” in the fixture",
+                                              detail: "This is a self-test. It closes by itself in a few seconds; there is nothing to answer.",
+                                              answers: [.init(id: "no", title: "Don't"), .init(id: "yes", title: "Allow this once")], timeout: 3))
+                }
+                await nap(0.5)
+                real.buttons["yes"]?.performClick(nil)
+                await nap(0.15)
+                let afterPress = real.turnedAway
+                let spot = real.point(of: "yes")
+                if let spot {
+                    Synth.click(at: spot)
+                    await nap(0.3)
+                    madeUpClick(at: spot)
+                    await nap(0.3)
+                }
+                if let home { CGWarpMouseCursorPosition(home) }
+                let afterClicks = real.turnedAway
+                let answer = await asking.value
+                check("the question window: a press asked of its button does nothing", afterPress == 1)
+                check("the question window: clicks made by a program do nothing", spot != nil && afterClicks == 3, note: "turned away \(afterClicks)")
+                check("unanswered, the question closes with no yes", answer == nil)
+
+                // The label's Stop, clicked by a program: not a stop. (The window floats for it, so the label is in reach.)
+                _ = await act(["action": "menu", "path": "Fixture > Float"])
+                await nap(0.3)
+                _ = await act(["action": "press", "find": "Press me"])
+                await nap(0.4)
+                if let stop = HandsOverlay.shared.stopPoint {
+                    let was = HandsOverlay.shared.turnedAway
+                    madeUpClick(at: stop)
+                    await nap(0.3)
+                    if let home { CGWarpMouseCursorPosition(home) }
+                    let reached = HandsOverlay.shared.turnedAway == was + 1
+                    check("the label's Stop clicked by a program: turned away, not a stop", reached && !store.stopped.contains("Test agent"),
+                          note: reached ? "" : "the click didn't reach the label")
+                } else {
+                    check("the label's Stop check was skipped: no label on screen", true, note: "skipped")
+                }
+                _ = await act(["action": "menu", "path": "Fixture > Float"])
             }
+
+            // ── The record ──
+            let record = store.log.map(\.words).joined(separator: "\n")
+            check("the record says what was done and what was refused, in words",
+                  record.contains("Pressed button “Press me”") && record.contains("The person said no") && record.contains("Stopped by the person"))
+            let typed = ["Ada Lovelace", "Grace Hopper", "Katherine Johnson", "report.pdf", "Zed", "In the Dock", "hello", "not-a-real-secret", "plain words"]
+            let leaked = typed.filter { record.contains($0) }
+            check("the record never holds what was typed", leaked.isEmpty, note: leaked.joined(separator: ", "))
+            gate.release()
+            await nap(0.15)
+            check("when the agent is done the frame goes", HandsOverlay.shared.frameOnScreen == nil && store.working == nil)
+            pb.releaseGlobally()
 
             check("the fixture ran to the end", proc.isRunning)
             cleanUp()
@@ -366,4 +780,18 @@ enum HandsCLI {
             if checks.contains(where: { ($0["ok"] as? Bool) != true }) { exit(1) }
         }
     }
+}
+
+/// Stands in for the person in the self-test: answers as told, and keeps what was asked.
+@MainActor
+final class ScriptAsker: Asker {
+    var next: [String?] = []
+    private(set) var asked: [AskRequest] = []
+
+    func ask(_ r: AskRequest) async -> String? {
+        asked.append(r)
+        return next.isEmpty ? nil : next.removeFirst()
+    }
+
+    func cancel() {}
 }
