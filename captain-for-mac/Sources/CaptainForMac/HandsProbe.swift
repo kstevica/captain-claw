@@ -22,6 +22,7 @@ enum Fixture {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let d = FixtureDelegate(path: path)
+        d.canvasAtStart = args.contains("--canvas")
         delegate = d
         app.delegate = d
         app.run()
@@ -63,6 +64,8 @@ final class FixtureState {
         "fresh": 0, "twins": 0, "rebuilds": 0, "rowButton": 0,
         // H2: things that can't be taken back.
         "sent": 0, "deleted": 0, "confirmed": 0, "allowed": false, "messages": 0, "message": "",
+        // H5: a window that draws what it shows and shares none of it.
+        "canvasRefill": 0, "canvasDeleted": 0, "canvasIcon": 0, "canvasGear": 0, "canvasShuffles": 0, "canvasOpen": false, "canvasBin": 0, "canvasWiped": 0, "canvasKept": 0, "canvasAsking": false,
     ]
 
     init(path: String) { self.path = path }
@@ -126,6 +129,84 @@ final class PointerOnly: NSView {
     }
 }
 
+/// Draws its own buttons and text and tells Accessibility nothing of them: only a
+/// picture shows what is here, and only a real click works it (hands plan H5).
+final class CanvasView: NSView {
+    let state: FixtureState
+    var shuffled = false
+    private var base = 0
+    /// The view draws a question of its own, with its two answers.
+    var asking = false
+    let yes = NSRect(x: 20, y: 110, width: 80, height: 34)
+    let cancel = NSRect(x: 120, y: 110, width: 90, height: 34)
+    var refill: NSRect { shuffled ? NSRect(x: 220, y: 150, width: 130, height: 34) : NSRect(x: 20, y: 60, width: 130, height: 34) }
+    let deleteAll = NSRect(x: 20, y: 110, width: 130, height: 34)
+    let icon = NSRect(x: 20, y: 160, width: 34, height: 34)
+    /// A picture with no words of its own; what it does is written beside it.
+    let bin = NSRect(x: 220, y: 196, width: 30, height: 30)
+
+    init(frame: NSRect, state: FixtureState) {
+        self.state = state
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+    override func isAccessibilityElement() -> Bool { false }
+    override func accessibilityChildren() -> [Any]? { [] }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if asking {
+            if yes.contains(p) { state.bump("canvasWiped") }
+            if cancel.contains(p) { state.bump("canvasKept") }
+            return
+        }
+        if refill.contains(p) { state.bump("canvasRefill") }
+        if deleteAll.contains(p) {
+            state.bump("canvasDeleted")
+            base = (state.values["canvasRefill"] as? Int) ?? 0      // the count it shows starts again
+        }
+        if icon.contains(p) { state.bump("canvasIcon") }
+        if bin.contains(p) { state.bump("canvasBin") }
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.white.setFill()
+        bounds.fill()
+        func words(_ s: String, at p: NSPoint, size: CGFloat = 15, bold: Bool = false) {
+            (s as NSString).draw(at: p, withAttributes: [
+                .font: bold ? NSFont.boldSystemFont(ofSize: size) : NSFont.systemFont(ofSize: size), .foregroundColor: NSColor.black,
+            ])
+        }
+        func button(_ r: NSRect, _ title: String) {
+            NSColor(calibratedWhite: 0.9, alpha: 1).setFill()
+            NSBezierPath(roundedRect: r, xRadius: 7, yRadius: 7).fill()
+            let size = (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 15)])
+            words(title, at: NSPoint(x: r.midX - size.width / 2, y: r.midY - size.height / 2))
+        }
+        if asking {
+            words("Wipe the whole board?", at: NSPoint(x: 20, y: 60), size: 17)
+            button(yes, "Yes")
+            button(cancel, "Cancel")
+            return
+        }
+        words("Orders board", at: NSPoint(x: 20, y: 14), size: 20, bold: true)
+        button(refill, shuffled ? "Restock" : "Refill")
+        button(deleteAll, "Delete all")
+        NSColor(calibratedRed: 0.1, green: 0.45, blue: 0.9, alpha: 1).setFill()
+        NSBezierPath(ovalIn: icon).fill()
+        words("Count: \(((state.values["canvasRefill"] as? Int) ?? 0) - base)", at: NSPoint(x: 220, y: 68))
+        words("Icon presses: \((state.values["canvasIcon"] as? Int) ?? 0)", at: NSPoint(x: 220, y: 100))
+        NSColor(calibratedRed: 0.8, green: 0.15, blue: 0.15, alpha: 1).setFill()
+        NSBezierPath(rect: bin).fill()
+        words("Erase forever", at: NSPoint(x: 258, y: 201))
+    }
+}
+
 final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate,
                              NSTableViewDataSource, NSTableViewDelegate, WKScriptMessageHandler {
     var web: WKWebView?
@@ -146,8 +227,69 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
     var second: NSWindow?
     var rebuilt: [NSView] = []
     var messageField: NSTextField?
+    var canvasAtStart = false
+    var canvasWindow: NSWindow?
+    var canvas: CanvasView?
 
     init(path: String) { state = FixtureState(path: path) }
+
+    /// The canvas window, opened or closed.
+    @objc func menuCanvas() {
+        if let w = canvasWindow {
+            w.close()
+            canvasWindow = nil
+            canvas = nil
+            state.set("canvasOpen", false)
+            return
+        }
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 280),
+                         styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        w.title = "Captain canvas"
+        w.isReleasedWhenClosed = false
+        let c = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 280))
+        let view = CanvasView(frame: NSRect(x: 0, y: 46, width: 400, height: 234), state: state)
+        c.addSubview(view)
+        canvas = view
+        // One real control with no name of its own, and the text that says what it is beside it.
+        let label = NSTextField(labelWithString: "Sync now")
+        label.frame = NSRect(x: 20, y: 12, width: 80, height: 22)
+        c.addSubview(label)
+        let dot = NSImage(size: NSSize(width: 14, height: 14), flipped: false) { r in
+            NSColor.darkGray.setFill()
+            NSBezierPath(ovalIn: r.insetBy(dx: 2, dy: 2)).fill()
+            return true
+        }
+        let gear = NSButton(image: dot, target: self, action: #selector(canvasGear))
+        gear.frame = NSRect(x: 104, y: 8, width: 36, height: 28)
+        gear.setAccessibilityLabel("")
+        gear.setAccessibilityTitle("")
+        c.addSubview(gear)
+        w.contentView = c
+        if let vf = NSScreen.main?.visibleFrame {
+            w.setFrameOrigin(NSPoint(x: max(vf.minX + 20, vf.maxX - 780 - 430), y: vf.maxY - 360))
+        }
+        w.orderFrontRegardless()
+        canvasWindow = w
+        state.set("canvasOpen", true)
+    }
+
+    @objc func canvasGear() { state.bump("canvasGear") }
+
+    /// The canvas draws a question of its own, or stops.
+    @objc func menuAsk() {
+        guard let canvas else { return }
+        canvas.asking.toggle()
+        canvas.needsDisplay = true
+        state.set("canvasAsking", canvas.asking)
+    }
+
+    /// The canvas draws its first button somewhere else, under another name.
+    @objc func menuShuffle() {
+        guard let canvas else { return }
+        canvas.shuffled.toggle()
+        canvas.needsDisplay = true
+        state.bump("canvasShuffles")
+    }
 
     func applicationDidFinishLaunching(_ note: Notification) {
         let menu = NSMenu()
@@ -168,6 +310,15 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         wipe.keyEquivalentModifierMask = [.command, .option, .control]
         wipe.target = self
         sub.addItem(wipe)
+        let canvasItem = NSMenuItem(title: "Canvas", action: #selector(menuCanvas), keyEquivalent: "")
+        canvasItem.target = self
+        sub.addItem(canvasItem)
+        let shuffle = NSMenuItem(title: "Shuffle", action: #selector(menuShuffle), keyEquivalent: "")
+        shuffle.target = self
+        sub.addItem(shuffle)
+        let ask = NSMenuItem(title: "Ask", action: #selector(menuAsk), keyEquivalent: "")
+        ask.target = self
+        sub.addItem(ask)
         fx.submenu = sub
         menu.addItem(fx)
         NSApp.mainMenu = menu
@@ -257,6 +408,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         }
         w.orderFrontRegardless()
         window = w
+        if canvasAtStart { menuCanvas() }
         state.write()
         // Never left behind when the one that opened it has gone.
         DispatchQueue.main.asyncAfter(deadline: .now() + 180) { NSApp.terminate(nil) }

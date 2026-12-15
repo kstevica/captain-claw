@@ -31,6 +31,7 @@ struct Element {
     var detailAsked = false      // its actions were asked for
     var settable: Bool?          // with detail only: its value can be set
     var note = ""                // "42 rows, 9 on screen"
+    var beside = ""              // a control with no name: the text next to it (a hint, never its label)
     var ax: AXUIElement
 }
 
@@ -397,6 +398,21 @@ final class ElementWalker {
         }
     }
 
+    /// A control with no name of its own gets a hint: the text on its row to the
+    /// left, else right above it. Only said in the outline: find and the yes-first
+    /// rules go by a thing's own words.
+    func nameByNeighbours() {
+        let texts = elements.compactMap { e -> (text: String, box: CGRect)? in
+            guard e.kind == .text, !e.offScreen, !e.label.isEmpty, let f = e.frame else { return nil }
+            return (e.label, f)
+        }
+        guard !texts.isEmpty else { return }
+        for i in elements.indices where elements[i].kind == .control && elements[i].label.isEmpty && !elements[i].offScreen {
+            guard let f = elements[i].frame else { continue }
+            if let near = Geometry.nearestLabel(for: f, among: texts) { elements[i].beside = near }
+        }
+    }
+
     /// Give every control its ref (after the walk: labels are final by then).
     func assignRefs(_ table: RefTable? = nil) {
         for i in elements.indices where elements[i].kind == .control {
@@ -494,6 +510,7 @@ final class ElementWalker {
             line += "[\(e.ref)] " + word(e)
             if !e.label.isEmpty { line += " “" + cut(e.label, 100) + "”" }
             var states: [String] = []
+            if e.label.isEmpty, !e.beside.isEmpty { states.append("no name; beside “" + cut(e.beside, 40) + "”") }
             if e.focused { states.append("focused") }
             if e.selected { states.append("selected") }
             if !e.enabled { states.append("off") }

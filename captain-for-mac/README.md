@@ -47,6 +47,11 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   question says what a yes means there: nothing asks again before each command. One switch turns them all off
   (Settings › Hands).
 - **A yes first** for anything that can't be taken back (send, delete, pay, install…), each time.
+- **Windows that share little of what they show** (a canvas, a game, a remote desktop, a web shell with
+  unnamed buttons) are pictured and read here on the Mac (Screen Recording): the agent gets the pieces of
+  text to point at, not a picture to study. A press on one is checked first — the text must still be at
+  that place, nothing may lie over it, and what the words say decides whether you are asked — then done
+  the gentlest way that works. A point in a picture is the last resort and is checked the same way.
 - **Your input wins:** click or type in the window an agent is working and it pauses until you say go on.
 - **Stop:** Esc twice, the label on the window, the menu-bar icon, the held key, or Flight Deck
   (Connections → Browser). A stopped agent stays stopped until you let it again here.
@@ -90,7 +95,8 @@ build-binaries.yml (that one runs on `v*`).
 ## Permissions
 
 Accessibility (read the screen, the selection, the held key) — required.
-Screen Recording (screenshot, OCR), Microphone and Speech Recognition — only
+Screen Recording (screenshot, OCR; for agents: pictures of a window and reading
+a window that shares little), Microphone and Speech Recognition — only
 for those features. Settings → Permissions shows each. macOS ties them to the
 app's signature, so an ad-hoc build asks again after every rebuild.
 
@@ -118,7 +124,7 @@ answer it.
   `--act -` takes a request per line on stdin and answers each on a line; `--plain` prints the words only.
   The gate is the real one: without `--on` the person's switch in Settings decides; `--on` acts as switched
   on and keeps nothing; `--allow <bundle id,…>` counts those apps as answered "Only now"; `--agent <name>`.
-  Actions: `apps`, `look`, `find`, `press`, `tick`, `set_text`, `type`, `keys`, `menu`, `select`, `scroll`,
+  Actions: `apps`, `look`, `find`, `see`, `press`, `tick`, `set_text`, `type`, `keys`, `menu`, `select`, `scroll`,
   `show`, `open`, `wait`, `shot`, `clipboard`, `batch` (up to 10 steps; a step can carry `then`: what must
   be true after it). An element is named by `ref` (from look or find) or by `find` (what it's called).
 - Hands plan H3 (the channel to the deck):
@@ -138,6 +144,20 @@ answer it.
   tool call, the agent's answer and the Mac's own record. The test agent's shell refuses every
   command, so no script of its own runs on this Mac, and the check fails if the `mac` tool was never used. The model's key
   comes from the environment and is removed from the run folder afterwards. See the top of the file.
+- Hands plan H5 (pictures when a window's structure is thin; `Seen.swift`, `Geometry.swift`):
+  `see` reads the window's text off a picture of it (Vision, on this Mac) and gives each piece a ref
+  (`[t7] “Export”`); the same text at the same place keeps its ref. `press` takes such a ref, or `find`
+  (the outline is asked first, the picture when it has no such thing), or `at: [x, y]` — a point in the
+  last `shot` of that window, in its pixels (`of: [w, h]` when the point was read in another size). `look`
+  adds the picture's lines by itself when the outline names fewer than four things, and says of a control
+  with no name what it is beside. `shot` takes `marks: true` (each control's ref drawn on the picture) and
+  `ref` (only that control). `--selftest-hands` works a second fixture window, "Captain canvas", which
+  draws its own buttons and shares none of them: read, press by ref / by name / by point, a yes for text
+  that says delete and for a picture with "erase" written beside it, text that moved, a sheet lying over
+  the point, no pointer allowed. `checks/channel_check.py` does the read and a press through the deck;
+  `E2E_CANVAS=on` gives `checks/agent_run.py` that window. The first text read of a newly built or
+  updated app takes the system over half a minute, once; the app starts its reader ahead of need and a
+  `look` never waits for it.
 - Hands plan H0 (measuring, before agents can act on the Mac):
   `--outline <bundle id>` prints a window as an outline of things to point at (refs, roles, labels);
   `--survey <bundle id,…> [--launch]` reads each app's front window and prints counts only (no text):

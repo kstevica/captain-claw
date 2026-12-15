@@ -19,7 +19,8 @@ tools it is given on top of the ones every agent has; default mac,read,write;
 "all" for a new agent's own list), E2E_ARCHETYPE (a store
 agent's id, e.g. computer-user), E2E_ANSWERS
 (the stand-in's answers in order: yes,no,none…), E2E_TIMEOUT (seconds),
-E2E_CONTEXT (the model's context size). The model's key is read from the
+E2E_CONTEXT (the model's context size), E2E_CANVAS (on: the fixture also opens
+"Captain canvas", a window that shares nothing of what it shows). The model's key is read from the
 environment and removed from the run folder when the run ends.
 
 The screen must be unlocked for anything that works a window: a locked Mac
@@ -59,7 +60,8 @@ async def main() -> int:
         ok = await client.http.post("/fd/browsers/pair", json={"code": p["code"], "approve": True})
         token = (await client.http.get(f"/fd/clip/pair/{p['pair_id']}")).json().get("token", "")
         out["paired"] = bool(token) and ok.status_code == 200
-        app = subprocess.Popen([binary, "--hands-link", "-deckURL", deck.url, "--answers", os.environ.get("E2E_ANSWERS", "yes,yes,yes,yes")],
+        canvas = ["--canvas"] if os.environ.get("E2E_CANVAS", "").lower() in ("1", "on", "yes") else []
+        app = subprocess.Popen([binary, "--hands-link", *canvas, "-deckURL", deck.url, "--answers", os.environ.get("E2E_ANSWERS", "yes,yes,yes,yes")],
                                env={**os.environ, "CAPTAIN_FOR_MAC_TOKEN": token, "CAPTAIN_FOR_MAC_NO_BROWSER": "1"},
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         state = {}

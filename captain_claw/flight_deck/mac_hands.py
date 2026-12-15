@@ -90,7 +90,7 @@ MAX_IMAGE_CHARS = 12_000_000        # base64 JPEG
 RECENT_KEEP = 60
 
 # What an agent can ask of a Mac. Anything else never reaches it.
-READS = frozenset({"apps", "look", "find", "wait", "shot"})
+READS = frozenset({"apps", "look", "find", "see", "wait", "shot"})
 ACTS = frozenset({"press", "tick", "set_text", "type", "keys", "menu", "select", "scroll", "show", "open",
                   "clipboard", "batch"})
 ACTIONS = READS | ACTS
@@ -188,6 +188,8 @@ def act_words(action: str, args: dict | None = None) -> tuple[str, str]:
         return f"Looking at {app or 'a window'}", f"Looked at {app or 'a window'}"
     if action == "find":
         return f"Looking for something{_in(app)}", f"Looked for something{_in(app)}"
+    if action == "see":
+        return f"Reading {app or 'a window'} from a picture", f"Read {app or 'a window'} from a picture"
     if action == "wait":
         return f"Waiting for {app or 'a window'}", f"Waited for {app or 'a window'}"
     if action == "shot":
@@ -226,6 +228,9 @@ _FAILED_WORDS = {
     "then_failed": "What should have followed didn't.", "no_effect": "Nothing changed.",
     "off": "That control is off.", "cant": "That can't be done to it.", "needs_window": "The window isn't on screen.",
     "bad_request": "The request made no sense.", "dropped": "Dropped: nobody was waiting for it any more.",
+    "look_again": "The window had changed since it was read.", "covered": "Something else was in the way.",
+    "needs_pointer": "Only a click reaches it, and the pointer isn't allowed.", "no_permission": "The Mac isn't allowed to picture the screen.",
+    "not_ready": "The Mac's reader of pictures was still starting.",
     "stopped": "Refused: the person stopped it.", "locked": "Refused: the screen is locked.",
     "others_turn": "Refused: the agent was answering someone else.",
 }

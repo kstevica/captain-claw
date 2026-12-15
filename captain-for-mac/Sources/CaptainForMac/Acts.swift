@@ -116,8 +116,34 @@ final class HandsSession {
     private var baselines: [AXKey: (lines: [String], at: Date)] = [:]
     /// Windows looked at before: only a first look waits for a web view to fill in.
     private var seen: Set<AXKey> = []
+    /// H5: pieces of text read off a picture of a window, by ref (t1, t2, …).
+    var seenRefs: [String: SeenRef] = [:]
+    var nextSeen = 1
+    /// The last whole picture given of each window: a point (press at=) is a place in it.
+    var pictures: [AXKey: Picture] = [:]
 
-    init(gate: HandsGate) { self.gate = gate }
+    /// A picture of exactly *win*. When another window of the app has the same place and
+    /// title, *win* is brought in front of it first (within the app; the app stays where it is).
+    func picture(of win: AXUIElement, _ t: Target, frame: CGRect, maxSide: CGFloat) async throws -> CGImage {
+        let title = AX.string(win, kAXTitleAttribute) ?? ""
+        var got = await ScreenImage.captureExact(pid: t.pid, frame: frame, title: title, maxSide: maxSide)
+        if got.rivals > 1 {
+            AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+            await HandsCLI.nap(0.2)
+            got = await ScreenImage.captureExact(pid: t.pid, frame: frame, title: title, maxSide: maxSide)
+        }
+        if got.rivals == 0 {
+            throw Fail("needs_window", "That window isn't on the desktop the person is looking at, so it can't be pictured. Show it first (show, front=true).")
+        }
+        guard let image = got.image else { throw Fail("no_effect", "Couldn't take a picture of that window.") }
+        return image
+    }
+
+    init(gate: HandsGate) {
+        self.gate = gate
+        // The reader of pictures is made ready ahead of the first window that needs it.
+        if ScreenImage.allowed { TextReader.shared.start() }
+    }
 
     // ── One request ──
 
@@ -205,6 +231,7 @@ final class HandsSession {
         case "apps": return apps()
         case "look": return try await look(req)
         case "find": return try await find(req)
+        case "see": return try await see(req)
         case "press": return try await press(req)
         case "tick": return try await tick(req)
         case "set_text": return try await setText(req)
@@ -222,7 +249,7 @@ final class HandsSession {
             guard !inBatch else { throw Fail("bad_request", "A batch can't hold a batch.") }
             return try await batch(req)
         default:
-            throw Fail("bad_request", "No action “\(action)”. There are: apps, look, find, press, tick, set_text, type, keys, menu, select, scroll, show, open, wait, shot, clipboard, batch.")
+            throw Fail("bad_request", "No action “\(action)”. There are: apps, look, find, see, press, tick, set_text, type, keys, menu, select, scroll, show, open, wait, shot, clipboard, batch.")
         }
     }
 
@@ -328,6 +355,8 @@ final class HandsSession {
                               maxNodes: all ? 20_000 : 7000)
         w.walk(win)
         try gate.saw(win, pages: w.pages)
+        // On every walk, so an answer's "what changed" compares like with like.
+        w.nameByNeighbours()
         if assign { w.assignRefs(refs) }
         return w
     }
@@ -562,7 +591,7 @@ final class HandsSession {
             w = try walkWindow(win, all: all)
             tries += 1
         }
-        let lines = w.lines()
+        var lines = w.lines()
         baselines[AXKey(el: win)] = (Self.bare(lines), Date())
         let title = AX.string(win, kAXTitleAttribute) ?? ""
         var head = "\(t.name) — window “\(title)” (\(windowState(t, win)))"
@@ -571,7 +600,12 @@ final class HandsSession {
         if w.deferred > 0 { head += "\n\(w.deferred) parts or rows are off screen: find reads them, scroll brings them in." }
         if w.hitDeadline { head += "\nStopped early: the window is very large." }
         let controls = w.elements.filter { $0.kind == .control }.count
-        return ["say": head, "outline": lines.joined(separator: "\n"), "controls": controls, "off_screen": w.deferred]
+        // A window that shares little of what it shows: what a picture of it reads comes with the look.
+        let beyond = await seenBeyond(t, win, w)
+        if !beyond.note.isEmpty { lines.append(beyond.note) }
+        lines += beyond.lines
+        return ["say": head, "outline": lines.joined(separator: "\n"), "controls": controls, "off_screen": w.deferred,
+                "seen": beyond.lines.count]
     }
 
     func find(_ req: [String: Any]) async throws -> [String: Any] {

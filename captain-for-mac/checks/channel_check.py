@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import os
 import socket
 import sys
@@ -234,6 +235,24 @@ async def main(binary: str) -> int:
                 check("a picture of the window travels in the answer; no file is written on the Mac",
                       shot.get("ok") and len(shot.get("image", "")) > 1000 and not Path("/tmp/should-not-be-written.png").exists()
                       and "path" not in (shot.get("data") or {}), shot.get("error", ""), shot["_ms"])
+
+            # A window that shares none of what it shows: its text is read off a picture on the Mac,
+            # and what was read is pressed by its ref (hands plan H5).
+            if shot.get("code") != "no_permission":
+                await act("menu", {"app": fx, "path": "Fixture > Canvas"})
+                await until(lambda: bool(state().get("canvasOpen")), 5)
+                await asyncio.sleep(0.6)
+                seen = await act("see", {"app": fx, "window": "Captain canvas"}, wait=50)
+                ref = re.search(r"\[(t\d+)\] “Refill”", seen.get("content", ""))
+                check("the text of a window that shares nothing is read off a picture, each piece with a ref",
+                      seen.get("ok") and bool(ref) and "image" not in seen, seen.get("error", ""), seen["_ms"])
+                n = int(state().get("canvasRefill") or 0)
+                clicked = await act("press", {"ref": ref.group(1) if ref else "t0"})
+                await until(lambda: int(state().get("canvasRefill") or 0) == n + 1, 3)
+                check("a press on what was read clicks it, and the answer says what changed in the picture",
+                      clicked.get("ok") and int(state().get("canvasRefill") or 0) == n + 1 and "“Count: 1”" in clicked.get("content", ""),
+                      clicked.get("error", ""), clicked["_ms"])
+                await act("menu", {"app": fx, "path": "Fixture > Canvas"})
 
             # The person's rules hold through the channel.
             asked = len(mac.last().get("asked", []))
