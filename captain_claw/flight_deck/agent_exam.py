@@ -49,6 +49,7 @@ import re
 import secrets
 import time
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -99,6 +100,9 @@ _DRAIN_S = 60.0            # a stopped question: how long its turn is waited out
 _KEEP = 40                 # exams kept whole per agent (their numbers stay in the progress log)
 _DETAILS_MAX = 8           # details of one reply the grader lists as not in its passage
 _DETAIL_NEAR = 3500        # … found elsewhere when its figures and names are this close (an exhibit and its text)
+_DERIVED_NEAR = 0.01       # a reply's figure this close to a product or quotient of the question's is its arithmetic
+_LISTING_PROSE = 0.2       # a section with less of its text than this outside its links is a list of them (an index)
+_LISTING_LETTERS = 200     # … and one with fewer letters than this outside them (a page's menu, its footer)
 _DETAIL_TRIES = 400        # places a detail's rarest part is looked at, per text
 _TOP_UPS = 2               # more sections sampled, this many times, while the exam is short of its questions
 # Tokens one question costs, about, before the agent's own exams say: the writer's share, the
@@ -141,7 +145,7 @@ def candidates(src: Source) -> list[dict]:
                   else [(s["start"], s["end"])])
         for a, b in pieces:
             text = src.text[a:b].strip()
-            if len(text) < _MIN_SECTION_CHARS:
+            if len(text) < _MIN_SECTION_CHARS or listing(text):
                 continue
             out.append({"doc": src.file, "doc_title": src.title, "doc_name": src.name, "key": s["key"],
                         **({"kb": src.kb} if src.kb else {}),
@@ -152,21 +156,62 @@ def candidates(src: Source) -> list[dict]:
     return out
 
 
-def shares(counts: list[int], n: int) -> list[int]:
+_IMAGE = re.compile(r"!\[[^\]]*\]\((?:<[^>]*>|[^)]*)\)")
+_LINK = re.compile(r"\[([^\[\]]*)\]\((?:<[^>]*>|[^)]*)\)")
+
+
+def listing(text: str) -> bool:
+    """Whether *text* is a list of links — an index of articles, a reading
+    list, a web page's menu or footer — rather than what the document says:
+    three links or more, and nearly all a reader sees in it is their own
+    text, or little but them is left. A question on one asks what a title
+    or a blurb says (its word count, its date), which the agent rightly
+    answers from the article itself, and is then marked as looking in the
+    wrong place. A section with figures and their sources isn't one."""
+    seen = _IMAGE.sub(" ", text)
+    if len(_LINK.findall(seen)) < 3:
+        return False
+    shown = sum(ch.isalnum() for ch in _LINK.sub(lambda m: m[1], seen))
+    outside = sum(ch.isalnum() for ch in _LINK.sub(" ", seen))
+    return outside < max(_LISTING_LETTERS, _LISTING_PROSE * shown)
+
+
+def shares(counts: list[int], n: int, weights: list[float] | None = None,
+           rng: random.Random | None = None) -> list[int]:
     """*n* questions shared among documents with *counts* sections to ask
     about: by the square root of their size — a long document gets more, not
-    all of them — and each one at least, while there are enough."""
+    all of them — and each one at least, while there are enough. With more
+    documents than questions, which of them get one is drawn (*rng*) by
+    *weights* (their size's square root when not given), not the longest
+    every time: over a knowledge base of hundreds of documents, exams one
+    after another would ask about the same dozen."""
     got = [0] * len(counts)
-    weights = [math.sqrt(c) for c in counts]
-    total = sum(weights) or 1.0
+    sizes = [math.sqrt(c) for c in counts]
+    total = sum(sizes) or 1.0
     left = min(n, sum(counts))
-    for i in sorted(range(len(counts)), key=lambda j: -weights[j]):
+    have = [i for i, c in enumerate(counts) if c]
+    if rng is not None and len(have) > left:
+        draw = {i: max(0.0, (weights or sizes)[i]) for i in have}
+        for _ in range(left):
+            pool = [i for i in have if not got[i]]
+            mass = sum(draw[i] for i in pool)
+            pick = pool[0]
+            if mass > 0:
+                r = rng.random() * mass
+                for i in pool:
+                    r -= draw[i]
+                    if r <= 0 and draw[i] > 0:
+                        pick = i
+                        break
+            got[pick] = 1
+        return got
+    for i in sorted(range(len(counts)), key=lambda j: -sizes[j]):
         if left and counts[i]:
             got[i] += 1
             left -= 1
     while left:
         i = max((j for j in range(len(counts)) if got[j] < counts[j]),
-                key=lambda j: n * weights[j] / total - got[j])
+                key=lambda j: n * sizes[j] / total - got[j])
         got[i] += 1
         left -= 1
     return got
@@ -243,7 +288,9 @@ def sample(sources: list[Source], n: int, focus: str = "", seed: int = 0, avoid:
                 w *= _ASKED
             c["w"] = w
     want = n + max(1, math.ceil(n * _SPARE))
-    picks = [p for cs, k in zip(per_doc, shares([len(cs) for cs in per_doc], want), strict=True)
+    # A document's weight: what its sections weigh — those asked about before less (avoid).
+    weights = [math.sqrt(sum(c["w"] for c in cs)) for cs in per_doc]
+    picks = [p for cs, k in zip(per_doc, shares([len(cs) for cs in per_doc], want, weights, rng), strict=True)
              for p in _pick_in(cs, k, rng)]
     ranked = sorted(picks, key=lambda c: -c["score"])
     room = round(len(picks) * _SITUATIONS)
@@ -376,13 +423,74 @@ def _texts(value: Any, limit: int, most: int) -> list[str]:
     return [t for t in (_clean(x, limit) for x in value or [] if isinstance(x, (str, int, float))) if t][:most]
 
 
-def parse_grades(content: str, batch: list[dict]) -> dict[int, dict]:
+def _normal(text: str) -> str:
+    """*text* as quotes are compared: case, markdown, quote marks and dashes aside."""
+    text = text.casefold().translate(str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "—": "-", "–": "-",
+                                                    "\u2011": "-", "\u00a0": " ", "\u2060": ""}))
+    return " ".join(re.sub(r"[*_`>#]|\\(?=\W)", " ", text).split())
+
+
+def in_passage(quote: str, passage: str) -> bool:
+    """Whether *quote* is the passage's own words: each of its pieces (what
+    "…" leaves out between them) there as written, or — three words or more
+    — nearly all its words there in a row, as a grader quoting loosely
+    writes them. Case, markdown, quote marks and dashes aside."""
+    text = _normal(passage)
+    words = re.findall(r"\w+", text)
+    pieces = [p.strip(" \"'.,;:()") for p in re.split(r"\.{3}|…", _normal(quote))]
+    pieces = [p for p in pieces if len(p) > 1]
+    if not pieces:
+        return False
+    for piece in pieces:
+        if piece in text:
+            continue
+        want = re.findall(r"\w+", piece)
+        if len(want) < 3:
+            return False
+        need, m = Counter(want), len(want)
+        if not any(sum((Counter(words[i:i + m]) & need).values()) >= 0.8 * m for i in range(max(1, len(words) - m + 1))):
+            return False
+    return True
+
+
+_QUOTED = re.compile(r"[“\"]([^”\"]{3,})[”\"]|(?<![\w])['‘]([^'’]{3,}?)['’](?![\w])")
+
+
+def _contradictions(value: Any, passage: str | None) -> list[str]:
+    """What the reply says that the passage says otherwise, each as "<the
+    reply's words> — the passage: “<its words>”". Given the *passage*, only
+    those that show words of it (in_passage): a grader naming what the reply
+    adds, or noting that a point is fine after all, has none to show. One
+    written as plain text counts when a phrase of three words or more it
+    quotes is the passage's."""
+    out: list[str] = []
+    for x in value or []:
+        if isinstance(x, dict):
+            said, against = _clean(x.get("reply"), 160), _clean(x.get("passage"), 200)
+            if passage is not None and not (against and in_passage(against, passage)):
+                continue
+            text = f"{said} — the passage: “{against}”" if said and against else said or against
+        elif isinstance(x, (str, int, float)):
+            text = _clean(x, 200)
+            if passage is not None and not any(len(q.split()) >= 3 and in_passage(q, passage)
+                                               for m in _QUOTED.finditer(text) for q in m.groups() if q):
+                continue
+        else:
+            continue
+        if text:
+            out.append(text)
+    return out[:4]
+
+
+def parse_grades(content: str, batch: list[dict], passages: list[str | None] | None = None) -> dict[int, dict]:
     """The grader's grades by item number (1-based); an item it left out has
     none. The grader marks each of a question's points covered or not and
     names what the reply contradicts; the verdict is worked out from that —
     every point and nothing contradicted is right, none is wrong, the rest
     partly — so its view of extra detail, or what it writes about a point,
-    never decides it. A grader that gives a verdict instead is taken at it."""
+    never decides it. A grader that gives a verdict instead is taken at it.
+    Given each item's passage (*passages*), a contradiction counts only with
+    the passage's words to show for it (_contradictions)."""
     try:
         raw = reply_json(content).get("grades")
     except (ValueError, json.JSONDecodeError):
@@ -400,7 +508,7 @@ def parse_grades(content: str, batch: list[dict]) -> dict[int, dict]:
         points = list(batch[n - 1].get("points") or [])
         verdict = str(item.get("verdict") or "").strip().lower().replace(" ", "_").replace("-", "_")
         covered = item.get("covered")
-        contradicts = _texts(item.get("contradicts"), 200, 4)
+        contradicts = _contradictions(item.get("contradicts"), passages[n - 1] if passages else None)
         if item.get("answered") is False or verdict == "no_answer":
             verdict, missing, contradicts = "no_answer", points, []
         elif isinstance(covered, list) and covered:
@@ -567,21 +675,99 @@ def _without_given(clause: str, asked: str) -> str:
     return clause
 
 
-def check_details(details: list[str], corpus: dict[str, list[str]], asked: str = "") -> list[dict]:
+_VALUE = re.compile(r"([$€£]?)\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s?"
+                    r"(%|k\b|thousand\b|mn\b|m\b|million\b|bn\b|b\b|billion\b)?")
+_OPERANDS = (2.0, 12.0, 100.0)   # halving or doubling, months in a year, per cent
+
+
+def _values(text: str) -> list[float]:
+    """The amounts in *text*: 7% as 0.07, $2k as 2000, $1.5M as 1500000."""
+    out = []
+    for currency, number, unit in _VALUE.findall(text.casefold()):
+        v = float(number.replace(",", ""))
+        if unit == "%":
+            v /= 100
+        elif unit in ("k", "thousand"):
+            v *= 1e3
+        elif unit in ("million", "mn") or (unit == "m" and currency):
+            v *= 1e6
+        elif unit in ("billion", "bn") or (unit == "b" and currency):
+            v *= 1e9
+        out.append(v)
+    return out
+
+
+def worked_out(clause: str, asked: str) -> bool:
+    """Whether every figure *clause* adds to the question's (*asked*) is the
+    reply's arithmetic on them: a product or a quotient of two of them, of
+    figures it worked out so, or of 2, 12 and 100 — within _DERIVED_NEAR.
+    Asked about $3k of new revenue a month at 6% cancellation, "about $100k
+    at 3%" is 6% ÷ 2 and $3k ÷ 3%. A figure worked out no such way is
+    checked as a fact."""
+    known = set(_values(asked)) if asked else set()
+    todo = [v for v in _values(clause) if v not in known]
+    if not known or not todo:
+        return False
+    known |= set(_OPERANDS)
+    grew = True
+    while todo and grew:
+        grew = False
+        for v in list(todo):
+            if any(abs(x - v) <= _DERIVED_NEAR * abs(v) for a in known for b in known for x in (a * b, a / b if b else 0)):
+                known.add(v)
+                todo.remove(v)
+                grew = True
+    return not todo
+
+
+def said_in(detail: str, reply: str) -> bool:
+    """Whether the reply (*reply*, as _checked writes it) says *detail* —
+    one of its figures or names is in it. A detail the grader lists that the
+    reply doesn't have (its own words, the example its instructions give)
+    is nothing the reply made up. One with nothing to tell it by is."""
+    figures, names, refs = _detail_parts(detail)
+    patterns = [_part_pattern(f, True) for f in figures + refs] + [_part_pattern(n, False) for n in names]
+    return not patterns or any(p.search(reply) for p in patterns)
+
+
+_BUNDLE = re.compile(r",\s|\s*[()]\s*|\sand\s")
+
+
+def _found_where(clause: str, corpus: dict[str, list[str]]) -> str:
+    """Where *clause* is (check_details) — a list of three facts or more in
+    one ("his background (20 years on X, a 30-hour first build, 30 paying
+    customers)") found when each of them is, wherever: one document seldom
+    holds them all."""
+    where = next((w for w, texts in corpus.items() if found_in(clause, texts)), "")
+    parts = [p for p in _BUNDLE.split(clause) if p.strip() and checkable(p)]
+    if where or len(parts) < 3:
+        return where
+    wheres = [next((w for w, texts in corpus.items() if found_in(p, texts)), "") for p in parts]
+    return wheres[0] if all(wheres) else ""
+
+
+def check_details(details: list[str], corpus: dict[str, list[str]], asked: str = "",
+                  said: str = "") -> list[dict]:
     """Each detail the grader found outside the question's passage, with
     where else it is: ``documents`` (anywhere in them), ``lessons`` (a fact
     or rule it was taught), ``looked_up`` (what its lookups returned) — or
     "" when nowhere: made up. One that joins facts (" — ", "; ", "…") is
-    found when each of them is, wherever. One with nothing to check it by
-    (the reply putting what it read its own way, or its own arithmetic) is
-    left out — and so are the figures the question gives (*asked*): only
-    what the reply adds to them is checked."""
+    found when each of them is, wherever (and one listing three or more,
+    _found_where). One with nothing to check it by (the reply putting what
+    it read its own way, or its own arithmetic: written out, or worked from
+    the question's figures) is left out — and so are the figures the
+    question gives (*asked*): only what the reply adds to them is checked.
+    Given the reply (*said*), so is a detail it doesn't say (said_in)."""
     out = []
     for d in details:
-        clauses = [c for c in (_without_given(c, asked) for c in _CLAUSE.split(d)) if checkable(c)]
+        if said and not said_in(d, said):
+            continue
+        # Its arithmetic is told by its operators while the question's figures are still in it.
+        clauses = [g for c in _CLAUSE.split(d)
+                   if checkable(c) and not worked_out(c, asked) and checkable(g := _without_given(c, asked))]
         if not clauses:
             continue
-        wheres = [next((where for where, texts in corpus.items() if found_in(c, texts)), "") for c in clauses]
+        wheres = [_found_where(c, corpus) for c in clauses]
         out.append({"text": d, "found": wheres[0] if all(wheres) else ""})
     return out
 
@@ -1023,7 +1209,7 @@ async def _grade(job: ExamJob, reader: dict, srcs: list[Source]) -> None:
         """Grade *batch* in one call; the answers it left ungraded."""
         bodies = {q["id"]: section_text(srcs, q) for q in batch}
         reply = await ap._call(reader, system, grading_prompt(batch, bodies), job.owner_id, job, _MAX_TOKENS)
-        grades = parse_grades(reply.text, batch)
+        grades = parse_grades(reply.text, batch, [bodies[q["id"]] for q in batch])
         left: list[dict] = []
         for n, q in enumerate(batch, 1):
             g = grades.get(n)
@@ -1031,7 +1217,7 @@ async def _grade(job: ExamJob, reader: dict, srcs: list[Source]) -> None:
                 left.append(q)
                 continue
             q.update(settle(g, await asyncio.to_thread(check_details, g.pop("unsupported"), _corpus(srcs, lessons, q),
-                                                          _checked(q["question"]))))
+                                                          _checked(q["question"]), _checked(q.get("answer") or ""))))
             q["cause"] = cause(q)
         return left
 

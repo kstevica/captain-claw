@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import json
+import random
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,41 @@ def test_shares_give_every_document_some_and_a_long_one_more():
     assert sum(got) == 10 and got[2] == 0 and got[1] >= 1 and got[0] > got[1]
     assert ex.shares([2, 1], 10) == [2, 1]                     # never more than there is
     assert ex.shares([5, 5, 5], 2).count(0) == 1               # too few to go round
+
+
+def test_a_base_of_many_documents_is_asked_about_all_over_not_its_longest_dozen():
+    # Seen on a Pi: 10 exams over a knowledge base of a few hundred documents asked about the same dozen (the
+    # longest), as each document's one question went to the longest first.
+    assert ex.shares([5, 9, 7], 2) == [0, 1, 1]                 # no draw: the longest, as before
+    rng = random.Random(3)
+    drawn = ex.shares([4] * 30, 12, [1.0] * 30, rng)
+    assert sum(drawn) == 12 and set(drawn) == {0, 1}
+    assert ex.shares([2, 1], 10, None, rng) == [2, 1]           # enough questions to go round: no draw
+    docs = [_src(f"doc{i:02}.md", _handbook(1 + i % 3).replace("Handbook", f"Doc {i}")) for i in range(40)]
+    asked: set[str] = set()
+    seen: set[str] = set()
+    for seed in range(8):
+        picks = ex.sample(docs, 10, "", seed, asked)
+        assert len({p["doc"] for p in picks}) == len(picks)     # one each: more documents than questions
+        asked |= {ex.progress.section_id(p) for p in picks}
+        seen |= {p["doc"] for p in picks}
+    assert len(seen) >= 30                                      # was the same 12 every time
+
+
+def test_a_list_of_links_isnt_asked_about():
+    index = "".join(f"  * [ ![Hero image for Article {n}](https://example.com/{n}.jpg) Article {n} A blurb about "
+                    f"article {n} and what it says. --March 2025 | 1,900 words. ](</article-{n}/>)\n" for n in range(8))
+    figures = "".join(f"![Chart {n}](https://example.com/c{n}.png)\n\n[source](<https://example.com/s{n}>)\n\n"
+                      f"**Figure {n}**: Growth slows as the market fills, and the curve flattens near saturation. "
+                      "Most products follow this shape once the easy customers are won.\n\n" for n in range(3))
+    assert ex.listing(index) and not ex.listing(figures)
+    assert not ex.listing("Read [the guide](https://example.com/g) before you refund more than 50 EUR, and ask "
+                          "the duty manager when a customer disputes it. " * 5)   # prose with links in it
+    menu = ("# Welcome\n\n  * [Podcast](<https://example.com/p>)\n  * [All Articles](</>)\n  * [Author](</about/>)\n"
+            "\nMoon Sun\n\n[Subscribe](</subscribe/>)\n")
+    assert ex.listing(menu)                                     # a page's menu: little but its links
+    text = f"# Site\n\n## Welcome\n\n{index}\n## Growth\n\n{figures}"
+    assert [c["title"] for c in ex.candidates(_src(text=text))] == ["Growth"]
 
 
 def test_candidates_leave_out_short_and_boilerplate_sections():
@@ -495,6 +531,65 @@ def test_a_figure_is_found_however_its_thousands_are_grouped():
     # Figures a space keeps apart can be several: each found on its own, as before.
     assert ex.found_in("rooms 101 102", ["room 101 and, upstairs, room 102"])
     assert ex._detail_parts("EUR 1 850 and 2\u00a0000, not 2019 150")[0] == ["1 850", "2\u00a0000", "2019", "150"]
+
+
+def test_a_contradiction_shows_the_passages_own_words():
+    # Seen on a Pi's exam: a grader listed what the reply added ("adds a 7% figure"), or noted that a
+    # point was fine after all ("…consistent, so no contradiction here"), as contradictions, and
+    # right answers were marked partly right.
+    passage = ("A newspaper column from the year 2000: “e-mail [is] far from replacing other forms of communication” // "
+               "“the future of online shopping is limited” // And who made these predictions? “Experts from the "
+               "Northfield Study Group”.")
+    batch = [{"points": ["predictions proved wrong"]}]
+    reply = json.dumps({"grades": [{"item": 1, "answered": True, "covered": [True], "contradicts": [
+        {"reply": "says online shopping would boom", "passage": "the future of online shopping is limited"},
+        {"reply": "adds a 7% growth figure", "passage": ""},
+        {"reply": "says experts made them", "passage": "the predictions were made by journalists"},
+        "says the predictions came from experts at the Northfield Study Group",
+        "calls it 'far from replacing other forms', which the passage says too",
+    ]}]})
+    got = ex.parse_grades(reply, batch, [passage])[1]
+    assert got["contradicts"] == [
+        "says online shopping would boom — the passage: “the future of online shopping is limited”",
+        "calls it 'far from replacing other forms', which the passage says too"]
+    assert got["verdict"] == "partly"
+    # With nothing the passage says otherwise shown, the answer is right.
+    clean = json.dumps({"grades": [{"item": 1, "covered": [True], "contradicts": [
+        "Says growth 'looks roughly linear'; the passage says it looks linear, so no contradiction here."]}]})
+    assert ex.parse_grades(clean, batch, [passage])[1]["verdict"] == "right"
+    # The passage gone, or not given: taken as the grader wrote them.
+    assert ex.parse_grades(clean, batch, [None])[1]["verdict"] == "partly"
+    # A quote is the passage's words loosely copied, but not words it doesn't have.
+    assert ex.in_passage("Experts from the Northfield Study Group", passage)
+    assert ex.in_passage("e-mail is far from replacing other forms … online shopping is limited", passage)
+    assert not ex.in_passage("online shopping grew instead", passage)
+    assert not ex.in_passage("…", passage)
+
+
+def test_details_the_reply_doesnt_say_or_works_out_arent_made_up():
+    nothing = {"documents": [ex._checked("Cancellation is exponential.")], "lessons": [], "looked_up": []}
+    # The grader's instructions gave "0.28 points" as an example, and it listed that for a reply without it.
+    said = ex._checked("Ask how you would position yourselves as a fresh competitor, in 30 days.")
+    assert ex.check_details(["0.28 points", "30 days to reposition"], nothing, "", said) == [
+        {"text": "30 days to reposition", "found": ""}]
+    # Its arithmetic, written out on the question's figures, is told before those figures are taken out.
+    asked = ex._checked("Some 150,000 people have the problem and they plan to charge $30 a month.")
+    assert ex.check_details(["$54M per year (150,000 people × $30 × 12)"], nothing, asked) == []
+    # …and worked from them without being written out: $3k ÷ 3%, and 3% as half of 6%.
+    asked = ex._checked("They are at $20k MRR, add $3k/mo of new MRR and lose 6% of it a month.")
+    assert ex.check_details(["about $100k at 3%"], nothing, asked) == []
+    assert ex.worked_out("a ceiling of $50k", asked) and not ex.worked_out("a ceiling of $73k", asked)
+    assert ex.check_details(["a $73k ceiling at 4%"], nothing, asked) == [{"text": "a $73k ceiling at 4%", "found": ""}]
+    assert not ex.worked_out("about $100k at 3%", "")             # no question figures: a fact to check
+    # A list of facts in one detail is found when each of them is, wherever: one document seldom has them all.
+    corpus = {"documents": [ex._checked("The first version took 30 hours to build."),
+                            ex._checked("He spent 20 years on code optimization."),
+                            ex._checked("We launched with 30 paying customers after a busy forum linked us.")],
+              "lessons": [], "looked_up": []}
+    listed = "his background (20 years on code optimization, a 30-hour first build, 30 paying customers)"
+    assert ex.check_details([listed], corpus) == [{"text": listed, "found": "documents"}]
+    made_up = "his background (20 years on code optimization, a 45-hour first build, 30 paying customers)"
+    assert ex.check_details([made_up], corpus) == [{"text": made_up, "found": ""}]
 
 
 def test_a_figure_the_question_gives_isnt_made_up():
