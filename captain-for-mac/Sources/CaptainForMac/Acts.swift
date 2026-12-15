@@ -97,7 +97,7 @@ final class HandsSession {
         "paused": "Paused: the person is using the window.", "refused": "The person said no.",
         "no_answer": "The person didn't answer.", "alone": "Refused: a step that needs a yes was inside a batch.",
         "secret": "Refused: a secret is never read or typed.", "unknown_page": "Refused: the page couldn't be told.",
-        "locked": "Refused: the screen is locked.",
+        "locked": "Refused: the screen is locked.", "dropped": "nobody was waiting for it any more.",
     ]
     let reader = ScreenReader()
     let refs = RefTable()
@@ -107,6 +107,10 @@ final class HandsSession {
     private var lastApp = ""
     /// The pointer way takes the person's pointer and front app for a moment.
     var allowPointer = true
+    /// True once nobody waits for the request being run (the deck gave up, or the connection
+    /// went): a batch stops before its next step, a wait stops waiting.
+    var dropped: (() -> Bool)?
+    static let droppedSay = "Not done: nobody was waiting for this request any more."
     private var currentPid: pid_t?
     private var watches: [pid_t: Watch] = [:]
     private var baselines: [AXKey: (lines: [String], at: Date)] = [:]
@@ -164,7 +168,19 @@ final class HandsSession {
         let code = (out["code"] as? String) ?? ""
         // The same words go back with the answer as "record": what the deck's Activity may show.
         var record: String?
-        if action != "batch" {
+        if action == "batch" {
+            // A batch's own line: how far it got and why it stopped, never a step's words.
+            let total = (req["steps"] as? [[String: Any]])?.count ?? 0
+            let ran = (out["steps"] as? [[String: Any]]) ?? []
+            if ok {
+                record = "Did \(total) steps."
+            } else if ran.isEmpty {
+                record = Self.recordWords[code] ?? "Couldn't run the steps (\(code))."
+            } else {
+                let why = (ran.last?["code"] as? String) ?? ""
+                record = "Stopped at step \(ran.count) of \(total)" + (why.isEmpty ? "." : ": " + (Self.recordWords[why] ?? "it couldn't be done (\(why))."))
+            }
+        } else {
             if ok, Self.acts.contains(action), (out["way"] as? String) != "none" {
                 record = (out["log"] as? String) ?? (out["say"] as? String) ?? action
                 gate.store.note(gate.agent, lastApp, record ?? "")
@@ -799,6 +815,7 @@ final class HandsSession {
                 return ["say": gone ? "\(waited): \(what) is gone." : "\(waited): \(what) is there."]
             }
             if Date().timeIntervalSince(t0) >= limit { break }
+            if dropped?() == true { throw Fail("dropped", Self.droppedSay) }
             // Until the app says something changed, or a quarter of a second (a web page doesn't always say).
             watcher?.reset()
             let tick = Date()
@@ -823,7 +840,15 @@ final class HandsSession {
         gate.inBatch = true
         defer { gate.inBatch = false }
         for var step in steps {
-            if step["app"] == nil, let app = req["app"] { step["app"] = app }
+            if dropped?() == true {
+                results.append(["ok": false, "code": "dropped", "say": Self.droppedSay])
+                ok = false
+                break
+            }
+            // The batch's app and window are every step's, unless a step names its own app.
+            let own = step["app"] != nil
+            if !own, let app = req["app"] { step["app"] = app }
+            if !own, step["window"] == nil, let window = req["window"] { step["window"] = window }
             let r = await run(step, inBatch: true)
             results.append(r)
             if (r["ok"] as? Bool) != true {
@@ -833,6 +858,9 @@ final class HandsSession {
         }
         var say = ok ? "All \(steps.count) steps done." : "Stopped at step \(results.count) of \(steps.count): \((results.last?["say"] as? String) ?? "")"
         if ok, let last = results.last?["say"] as? String { say += " Last: " + last }
-        return ["ok": ok, "say": say, "steps": results, "done": ok ? results.count : results.count - 1]
+        var out: [String: Any] = ["ok": ok, "say": say, "steps": results, "done": ok ? results.count : results.count - 1]
+        // Why it stopped is the batch's own reason too (a stop by the person reads as one).
+        if !ok, let why = results.last?["code"] as? String { out["code"] = why }
+        return out
     }
 }

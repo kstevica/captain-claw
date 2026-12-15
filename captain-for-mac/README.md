@@ -48,6 +48,11 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
 - **Stop:** Esc twice, the label on the window, the menu-bar icon, the held key, or Flight Deck
   (Connections → Browser). A stopped agent stays stopped until you let it again here.
 - **A locked screen:** nothing is read or worked until you unlock it.
+- **A run stays on one Mac.** With two Macs connected, an agent's task keeps to the one it started on.
+- **Nobody waiting, nothing done.** A request Flight Deck stopped waiting for isn't started, and a batch
+  that is running stops before its next step. The same when the connection drops.
+- **"Only now" ends with the task:** when the agent's run is over, when the connection drops, or after
+  ten quiet minutes, whichever comes first.
 
 The deck carries requests and answers. Nothing it sends can switch this on, answer for an app, say yes to a
 step or let a stopped agent again; the one thing it can ask for is Stop. Only your own agents reach it, in

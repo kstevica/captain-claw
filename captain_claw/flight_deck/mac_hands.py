@@ -219,10 +219,24 @@ def act_words(action: str, args: dict | None = None) -> tuple[str, str]:
     return "Working", "Worked"
 
 
+# Why an act didn't happen, for the person's pages, by its code. Never the Mac's own
+# sentence: that can name what is in a window, or what a step of a batch typed.
+_FAILED_WORDS = {
+    "not_found": "It didn't find that.", "ambiguous": "More than one thing fitted.",
+    "then_failed": "What should have followed didn't.", "no_effect": "Nothing changed.",
+    "off": "That control is off.", "cant": "That can't be done to it.", "needs_window": "The window isn't on screen.",
+    "bad_request": "The request made no sense.", "dropped": "Dropped: nobody was waiting for it any more.",
+    "stopped": "Refused: the person stopped it.", "locked": "Refused: the screen is locked.",
+    "others_turn": "Refused: the agent was answering someone else.",
+}
+
+
 def _error_said(result: dict | None) -> str:
     if result is None:
         return "No answer from the Mac."
-    return one_line(str(result.get("error") or "").split("\n", 1)[0], 160) or "It didn't work."
+    if result.get("timeout"):
+        return "It didn't finish in time."
+    return _FAILED_WORDS.get(str(result.get("code") or ""), "It didn't work.")
 
 
 def finish(act: _Act, result: dict | None) -> None:
@@ -259,8 +273,21 @@ def activity(user_id: str, recent: int = RECENT_KEEP) -> dict:
 
 
 def connections(user_id: str) -> list[_Conn]:
-    """The person's Macs that lend their hands now, the one heard from last first."""
-    return sorted(link.live(_CONNS, user_id, STALE_S), key=lambda c: c.last_seen, reverse=True)
+    """The person's Macs that lend their hands now, the one connected longest first
+    (an order that doesn't change from one request to the next)."""
+    return sorted(link.live(_CONNS, user_id, STALE_S), key=lambda c: c.connected_at)
+
+
+# (owner, agent) → the Mac (its token's id) that agent's run works on. A run stays on one
+# Mac: a ref from a look means nothing on another. Forgotten when the run is over.
+_PINNED: dict[tuple[str, str], str] = {}
+
+
+def _for_agent(owner: str, slug: str) -> list[_Conn]:
+    """The person's Macs in the order this agent tries them: the one its run is on,
+    then one whose screen isn't locked."""
+    pinned = _PINNED.get((str(owner), str(slug)))
+    return sorted(connections(owner), key=lambda c: (c.token_id != pinned, bool(c.locked)))
 
 
 def connected_token_ids(user_id: str) -> set[str]:
@@ -334,7 +361,7 @@ def _masked(result: dict) -> dict:
             return [walk(v, depth + 1) for v in value]
         return value
 
-    for key in ("content", "data"):
+    for key in ("content", "data", "error"):
         if key in result:
             result[key] = walk(result[key])
     if found:
@@ -470,7 +497,7 @@ async def _set_up(owner: str) -> bool:
 @agent_router.get("/status")
 async def agent_status(request: Request) -> dict:
     owner, slug = _owner_of(request)
-    conns = connections(owner)
+    conns = _for_agent(owner, slug)
     return {"connected": bool(conns), "macs": [c.view() for c in conns], "set_up": await _set_up(owner),
             "stopped": any(slug in c.stopped for c in conns[:1]),
             "others_turn": _others_turn(owner, slug)}
@@ -509,9 +536,10 @@ async def agent_act(body: ActBody, request: Request) -> dict:
     if size > MAX_ARGS_BYTES:
         raise HTTPException(413, "The arguments are too large.")
     conn = None
-    for cand in connections(owner):
+    for cand in _for_agent(owner, slug):
         if await _still_valid(cand):
             conn = cand
+            _PINNED[(owner, slug)] = cand.token_id
             break
         cand.closed = True
         await link.close(cand.ws, 4401, "Disconnected.")
@@ -553,6 +581,7 @@ async def agent_turn_over(request: Request) -> dict:
     """The agent's run is over: the Mac hears it, takes the frame off the
     window it worked and forgets the apps it was let use "only now"."""
     owner, slug = _owner_of(request)
+    _PINNED.pop((owner, slug), None)
     told = 0
     for conn in connections(owner):
         try:

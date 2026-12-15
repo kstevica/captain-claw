@@ -219,6 +219,22 @@ enum HandsCLI {
                 check("the screen is locked: refused, and nobody is asked", (out["code"] as? String) == "locked" && asker.asked.isEmpty
                       && (out["record"] as? String) == "Refused: the screen is locked.")
             }
+            // A batch's own line for the person's pages.
+            store.on = false
+            out = await s.run(["action": "batch", "steps": [["action": "type", "text": "h u n t e r 2"], ["action": "press", "find": "Send"]]])
+            let line = (out["record"] as? String) ?? ""
+            check("a batch that isn't let in has a record without its steps' words", ScreenReader.trusted
+                  ? (line == "Refused: agents can't use this Mac." && !line.contains("hunter") && (out["code"] as? String) == "switched_off")
+                  : !line.contains("hunter"))
+            if !ScreenLock.locked, ScreenReader.trusted {
+                store.on = true
+                s.dropped = { true }
+                out = await s.run(["action": "batch", "steps": [["action": "apps"], ["action": "apps"]]])
+                s.dropped = nil
+                check("a batch nobody waits for any more stops before its next step",
+                      (out["code"] as? String) == "dropped" && (out["record"] as? String) == "Stopped at step 1 of 2: nobody was waiting for it any more.")
+                store.on = false
+            }
             check("the link says in words where it stands", HandsLink.State.off.words.contains("No agent") && HandsLink.State.connected("Ana").words.contains("Ana"))
             let failed = checks.filter { ($0["ok"] as? Bool) != true }.compactMap { $0["check"] as? String }
             print(Probe.json(["ok": failed.isEmpty, "passed": checks.count - failed.count, "failed": failed, "checks": checks]))
@@ -444,6 +460,9 @@ enum HandsCLI {
             n = int("thanks")
             r = await act(["action": "press", "find": "Thanks", "window": "Second window"])
             check("press in a named window", ok(r) && int("thanks") == n + 1, r)
+            r = await act(["action": "batch", "window": "Second window", "steps": [["action": "press", "find": "Thanks"]]])
+            _ = await until { int("thanks") == n + 2 }
+            check("a batch's window is every step's", ok(r) && int("thanks") == n + 2, r)
             r = await act(["action": "press", "find": "Close", "kind": "button", "window": "Second window"])
             check("the answer says the window closed", ok(r) && say(r).contains("The window “Second window” closed"), r)
             r = await act(["action": "wait", "window": "Second window", "gone": true, "timeout": 2.0])

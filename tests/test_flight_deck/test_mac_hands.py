@@ -66,6 +66,7 @@ async def deck(tmp_path: Path, monkeypatch):
         monkeypatch.setattr(mod, "_CONNS", {})
         monkeypatch.setattr(mod, "_ACTS", {})
         monkeypatch.setattr(mod, "_RECENT", {})
+    monkeypatch.setattr(mh, "_PINNED", {})
     speaker_grants._reset_for_tests()
 
     # Which agent is calling: X-Agent-Auth "<owner>:<slug>" (the real check resolves FD's records).
@@ -503,3 +504,56 @@ def test_the_words_never_carry_what_is_typed_or_asked_for():
         assert secret not in doing + did and doing and did, action
     assert mh.act_words("look", {"app": "x" * 200})[0] == "Looking at " + "x" * 39 + "…"
     assert mh.act_words("look", {"app": {"not": "a name"}})[0] == "Looking at a window"
+
+
+# ── found in review ───────────────────────────────────────────────────
+
+
+async def test_a_failure_says_nothing_of_the_window_to_the_persons_pages_and_no_key_to_the_agent(deck):
+    c = deck["client"]
+    key = "sk-ant-api03-" + "A1b2C3d4" * 6
+    typed = "h u n t e r 2"
+    answers = {
+        "press": {"ok": False, "code": "ambiguous", "content": f"“Key” fits 2 things: text field “Key” = “{key}”.",
+                  "error": f"“Key” fits 2 things: text field “Key” = “{key}”."},
+        "batch": {"ok": False, "code": "then_failed", "error": f"Stopped at step 1 of 1: Sent {typed} to Notes. But what should follow didn't."},
+    }
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=lambda a: answers[a["action"]]):
+        got = await _act(c, "press", {"app": "Notes", "find": "Key"})
+        assert got["ok"] is False and key not in json.dumps(got) and got["masked"] >= 1      # the reason is masked too
+        got = await _act(c, "batch", {"app": "Notes", "steps": [{"action": "keys", "keys": typed}]})
+        assert typed in got["error"]                                # the agent reads why (its own keys)
+        seen = (await c.get("/fd/mac-hands/activity", headers=deck["jwt"])).json()
+        words = json.dumps(seen, ensure_ascii=False)
+        assert typed not in words and key not in words and "fits 2 things" not in words
+        assert [r["error"] for r in seen["recent"]] == ["What should have followed didn't.", "More than one thing fitted."]
+        assert (await _act(c, wait=1, action="look")) is not None
+
+
+async def test_an_agents_run_stays_on_one_mac(deck):
+    c = deck["client"]
+    async with FakeMac(deck["ws"], await deck["pat"](name="Desktop · Studio Mac")) as first, \
+            FakeMac(deck["ws"], await deck["pat"](name="Desktop · Laptop")) as second:
+        await _act(c, "look", {"app": "Notes"})
+        on_first = bool(first.acts)
+        mine, other = (first, second) if on_first else (second, first)
+        for _ in range(3):
+            # The other Mac speaks last each time: the run doesn't move to it.
+            await other.send({"type": "ping"})
+            await asyncio.sleep(0.05)
+            await _act(c, "press", {"ref": "e12"})
+        assert len(mine.acts) == 4 and other.acts == []
+        # Another agent of the same person isn't tied to that choice, and each keeps its own.
+        await _act(c, "look", {}, slug="ledger")
+        await _act(c, "look", {}, slug="ledger")
+        assert len(mine.acts) + len(other.acts) == 6 and len(other.acts) in (0, 2)
+        # The run is over: the next one chooses afresh (a Mac with an unlocked screen first).
+        await c.post("/fd/mac-hands/agent/turn-over", headers=_agent())
+        assert ("alice", "scout") not in mh._PINNED
+        await mine.send({"type": "state", "working": None, "locked": True})
+        await asyncio.sleep(0.1)
+        await _act(c, "look", {"app": "Notes"})
+        assert len(other.acts) >= 1 and other.acts[-1]["agent"]["slug"] == "scout"
+    # Its Mac gone mid-run: the request goes to one that is there.
+    async with FakeMac(deck["ws"], await deck["pat"](name="Desktop · Third")) as third:
+        assert (await _act(c, "look", {}))["ok"] and len(third.acts) == 1

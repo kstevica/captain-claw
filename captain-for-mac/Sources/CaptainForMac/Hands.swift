@@ -57,6 +57,15 @@ final class HandsLink: ObservableObject {
     private var socket: URLSessionWebSocketTask?
     private var generation = 0
     private var retries = 0
+    /// Requests that came in and haven't been answered yet.
+    private var pending: Set<String> = []
+    /// Of those, the ones the deck no longer waits for (it gave up, or the connection went):
+    /// one not started yet isn't started, one that is running stops before its next step.
+    private var dropped: Set<String> = []
+    /// When each agent last asked for something. One that has been quiet this long has
+    /// finished its run as far as this Mac can tell, whether or not the deck said so.
+    private var lastAsked: [String: Date] = [:]
+    static let quietMeansOver: TimeInterval = 600
     private var lastHeard = Date()
     private var sessions: [String: HandsSession] = [:]
     private var queues: [String: Task<Void, Never>] = [:]
@@ -174,8 +183,23 @@ final class HandsLink: ObservableObject {
         lost(why)
     }
 
+    /// The runs this Mac was carrying are over: questions are taken back, the frame comes off,
+    /// and an app allowed "only now" has to be asked for again.
+    private func endRuns(_ slugs: [String]? = nil) {
+        for (slug, s) in sessions where slugs?.contains(slug) ?? true {
+            if slugs == nil { s.gate.asker.cancel() }
+            s.gate.release()
+            s.gate.once = preAllowed
+            lastAsked[slug] = nil
+        }
+    }
+
     private func lost(_ why: String) {
         socket = nil
+        // Nobody waits any more for what was asked over that connection, and the deck's word
+        // that a run is over can't arrive: this Mac takes the runs as over.
+        dropped.formUnion(pending)
+        endRuns()
         if case .denied = state { return }
         guard store.on, !token.isEmpty else { return }
         retries += 1
@@ -190,6 +214,9 @@ final class HandsLink: ObservableObject {
 
     /// Every 20 s: say we're here; a deck silent for a minute is gone.
     private func beat() {
+        let now = Date()
+        let quiet = lastAsked.filter { now.timeIntervalSince($0.value) > Self.quietMeansOver && current[$0.key] == nil }.map(\.key)
+        if !quiet.isEmpty { endRuns(quiet) }
         guard socket != nil else { return }
         if Date().timeIntervalSince(lastHeard) > 65 {
             generation += 1
@@ -225,13 +252,15 @@ final class HandsLink: ObservableObject {
             act(msg)
         case "cancel":
             // The deck stopped waiting for that request: a question it has open is taken back.
-            if let id = msg["id"] as? String, let slug = current.first(where: { $0.value == id })?.key {
-                sessions[slug]?.gate.asker.cancel()
+            // The request itself is dropped too: not started if it is still waiting its turn,
+            // stopped before its next step if it is running.
+            if let id = msg["id"] as? String, pending.contains(id) {
+                dropped.insert(id)
+                if let slug = current.first(where: { $0.value == id })?.key { sessions[slug]?.gate.asker.cancel() }
             }
         case "turn_over":
-            if let slug = (msg["agent"] as? [String: Any])?["slug"] as? String, let s = sessions[slug] {
-                s.gate.release()
-                s.gate.once = preAllowed
+            if let slug = (msg["agent"] as? [String: Any])?["slug"] as? String, sessions[slug] != nil {
+                endRuns([slug])
             }
         case "stop":
             // The person, from the deck. (There is no message that lets an agent again.)
@@ -279,14 +308,24 @@ final class HandsLink: ObservableObject {
         let s = session(for: slug)
         // One request of an agent at a time, in the order they came.
         let before = queues[slug]
+        pending.insert(id)
+        lastAsked[slug] = Date()
         queues[slug] = Task { @MainActor [weak self] in
             await before?.value
             guard let self else { return }
+            defer {
+                self.pending.remove(id)
+                self.dropped.remove(id)
+            }
+            if self.dropped.contains(id) { return }      // the deck gave up on it before its turn came
             s.gate.askTimeout = max(5, min(Self.longestAsk, wait - 8))
             self.current[slug] = id
+            s.dropped = { [weak self] in self?.dropped.contains(id) ?? true }
             let out = await s.run(req)
+            s.dropped = nil
             if self.current[slug] == id { self.current[slug] = nil }
-            self.send(Self.result(id, out))
+            self.lastAsked[slug] = Date()
+            if !self.dropped.contains(id) { self.send(Self.result(id, out)) }
         }
     }
 
