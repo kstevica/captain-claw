@@ -71,6 +71,12 @@ app's signature, so an ad-hoc build asks again after every rebuild.
 - `CaptainForMac --probe 2 [--app <bundle id>] [--shot window|screen --ocr accurate|fast] [--doc]`
   reads the screen once and prints what it got (timings, tree stats).
 - `CaptainForMac --selftest-hold` — the hold-key logic on synthetic events.
+- Hands plan H0 (measuring, before agents can act on the Mac):
+  `--outline <bundle id>` prints a window as an outline of things to point at (refs, roles, labels);
+  `--survey <bundle id,…> [--launch]` reads each app's front window and prints counts only (no text):
+  read time before and after the on-screen-first change, controls, how many have a label, which take a press;
+  `--hands-trial [--chrome] [--no-front]` opens a fixture window of its own (`--fixture`) and tries each way
+  of acting on it — in the back, minimized, hidden, in front; `--chrome` also in a throwaway Chrome.
 - `CAPTAIN_FOR_MAC_NO_BROWSER=1 CaptainForMac -deckURL <deck> --selftest "<task>" --followup "<q>" --pair --out <dir>`
   — pair, capture, send, follow the run, follow up; panel snapshots in `<dir>`.
   `-deckURL` is read for that run only; with `CAPTAIN_FOR_MAC_NO_BROWSER` the

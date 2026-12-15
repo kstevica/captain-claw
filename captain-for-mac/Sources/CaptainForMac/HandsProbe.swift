@@ -1,0 +1,874 @@
+import AppKit
+import ApplicationServices
+import SwiftUI
+import WebKit
+
+// Hands plan H0 — measure before building:
+//   --fixture --state <file>     a window of known controls that writes down what happened to it
+//   --hands-trial                opens that window (its own process) and tries each way of acting
+//                                on it: in the back, minimized, hidden, in front
+//   --survey <bundle,…> [--launch]   reads each app's front window and counts (numbers only, no text)
+//   --outline <bundle>           prints a window's outline as an agent would read it
+// With --chrome the trial also opens the same web page in a Chrome of its own
+// (a throwaway profile, never the person's), the stand-in for Electron apps.
+
+// ── The fixture ──────────────────────────────────────────────────────
+
+enum Fixture {
+    static var delegate: FixtureDelegate?
+
+    static func run(_ args: [String]) {
+        let path = HandsProbe.arg(args, "--state") ?? NSTemporaryDirectory() + "captain-fixture.json"
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let d = FixtureDelegate(path: path)
+        delegate = d
+        app.delegate = d
+        app.run()
+    }
+}
+
+/// The web controls: the page says what happened to it in its title (read
+/// from outside) and, in the fixture's own web view, to the app.
+let fixturePage = """
+<!doctype html><meta charset="utf-8"><title>FX {}</title>
+<body style="font:14px system-ui;margin:10px">
+<button id="b" onclick="bump('press')">Web press</button>
+<label><input type="checkbox" id="c" onchange="put('tick', this.checked)">Web tick</label>
+<a href="#" id="l" onclick="bump('link'); return false">Web link</a><br><br>
+<input id="i" aria-label="Web input" oninput="put('input', this.value)" style="width:300px"><br><br>
+<textarea id="t" aria-label="Web area" oninput="put('area', this.value)" style="width:300px;height:40px"></textarea>
+<script>
+const s = {press: 0, tick: false, link: 0, input: '', inputNow: '', area: '', areaNow: ''};
+function out() {
+  document.title = 'FX ' + JSON.stringify(s);
+  try { webkit.messageHandlers.fx.postMessage(JSON.stringify(s)); } catch (e) {}
+}
+function bump(k) { s[k]++; out(); }
+function put(k, v) { s[k] = v; out(); }
+setInterval(() => {
+  const i = document.getElementById('i').value, t = document.getElementById('t').value;
+  if (i !== s.inputNow || t !== s.areaNow) { s.inputNow = i; s.areaNow = t; out(); }
+}, 80);
+out();
+</script>
+"""
+
+final class FixtureState {
+    let path: String
+    var values: [String: Any] = [
+        "button": 0, "check": false, "field": "", "fieldEdits": 0, "textView": "start", "textViewEdits": 0,
+        "selectedRow": -1, "popup": "One", "suiButton": 0, "suiToggle": false, "suiField": "", "menu": 0,
+        "web": "{}",
+    ]
+
+    init(path: String) { self.path = path }
+
+    func set(_ key: String, _ value: Any) {
+        values[key] = value
+        write()
+    }
+
+    func bump(_ key: String) { set(key, ((values[key] as? Int) ?? 0) + 1) }
+
+    func write() {
+        var v = values
+        v["pid"] = ProcessInfo.processInfo.processIdentifier
+        v["active"] = NSApp.isActive
+        guard let data = try? JSONSerialization.data(withJSONObject: v, options: [.sortedKeys]) else { return }
+        try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+    }
+}
+
+struct FixtureSwiftUI: View {
+    let state: FixtureState
+    @State private var on = false
+    @State private var text = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button("SwiftUI press") { state.bump("suiButton") }
+                .accessibilityIdentifier("sui-button")
+            Toggle("SwiftUI toggle", isOn: Binding(get: { on }, set: { on = $0; state.set("suiToggle", $0) }))
+                .accessibilityIdentifier("sui-toggle")
+            TextField("SwiftUI field", text: Binding(get: { text }, set: { text = $0; state.set("suiField", $0) }))
+                .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("sui-field")
+        }
+        .padding(10)
+    }
+}
+
+final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate,
+                             NSTableViewDataSource, NSTableViewDelegate, WKScriptMessageHandler {
+    var web: WKWebView?
+
+    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+        if let body = message.body as? String { state.set("web", body) }
+    }
+
+    let state: FixtureState
+    var window: NSWindow?
+    var field: NSTextField?
+    var textView: NSTextView?
+    var table: NSTableView?
+
+    init(path: String) { state = FixtureState(path: path) }
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        let menu = NSMenu()
+        let appItem = NSMenuItem()
+        appItem.submenu = NSMenu(title: "Fixture App")
+        appItem.submenu?.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(appItem)
+        let fx = NSMenuItem()
+        let sub = NSMenu(title: "Fixture")
+        let bump = NSMenuItem(title: "Bump", action: #selector(menuBump), keyEquivalent: "b")
+        bump.keyEquivalentModifierMask = [.command, .option, .control]
+        bump.target = self
+        sub.addItem(bump)
+        fx.submenu = sub
+        menu.addItem(fx)
+        NSApp.mainMenu = menu
+
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 800),
+                         styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        w.title = "Captain hands fixture"
+        w.isReleasedWhenClosed = false
+        let c = NSView(frame: NSRect(x: 0, y: 0, width: 440, height: 800))
+        var y: CGFloat = 760
+
+        let b = NSButton(title: "Press me", target: self, action: #selector(pressed))
+        b.frame = NSRect(x: 16, y: y, width: 120, height: 28)
+        b.setAccessibilityIdentifier("button")
+        c.addSubview(b)
+        let ck = NSButton(checkboxWithTitle: "Tick me", target: self, action: #selector(ticked(_:)))
+        ck.frame = NSRect(x: 160, y: y, width: 120, height: 28)
+        ck.setAccessibilityIdentifier("check")
+        c.addSubview(ck)
+        y -= 36
+
+        let label = NSTextField(labelWithString: "Name")
+        label.frame = NSRect(x: 16, y: y, width: 60, height: 22)
+        c.addSubview(label)
+        let f = NSTextField(frame: NSRect(x: 80, y: y, width: 340, height: 24))
+        f.delegate = self
+        f.setAccessibilityIdentifier("field")
+        f.setAccessibilityTitleUIElement(label)
+        c.addSubview(f)
+        field = f
+        y -= 36
+
+        let pop = NSPopUpButton(frame: NSRect(x: 16, y: y, width: 160, height: 26))
+        pop.addItems(withTitles: ["One", "Two", "Three"])
+        pop.target = self
+        pop.action = #selector(popped(_:))
+        pop.setAccessibilityIdentifier("popup")
+        c.addSubview(pop)
+        y -= 96
+
+        let tvScroll = NSScrollView(frame: NSRect(x: 16, y: y, width: 404, height: 84))
+        tvScroll.hasVerticalScroller = true
+        tvScroll.borderType = .bezelBorder
+        let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 84))
+        tv.string = "start"
+        tv.delegate = self
+        tv.isRichText = false
+        tv.setAccessibilityIdentifier("textview")
+        tvScroll.documentView = tv
+        c.addSubview(tvScroll)
+        textView = tv
+        y -= 150
+
+        let tScroll = NSScrollView(frame: NSRect(x: 16, y: y, width: 404, height: 138))
+        tScroll.hasVerticalScroller = true
+        tScroll.borderType = .bezelBorder
+        let t = NSTableView(frame: tScroll.bounds)
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("c"))
+        col.title = "Rows"
+        col.width = 380
+        t.addTableColumn(col)
+        t.dataSource = self
+        t.delegate = self
+        t.setAccessibilityIdentifier("table")
+        tScroll.documentView = t
+        c.addSubview(tScroll)
+        table = t
+        y -= 130
+
+        let host = NSHostingView(rootView: FixtureSwiftUI(state: state))
+        host.frame = NSRect(x: 6, y: y, width: 420, height: 120)
+        c.addSubview(host)
+
+        let wcfg = WKWebViewConfiguration()
+        wcfg.userContentController.add(self, name: "fx")
+        let wv = WKWebView(frame: NSRect(x: 16, y: 16, width: 404, height: y - 28), configuration: wcfg)
+        wv.loadHTMLString(fixturePage, baseURL: nil)
+        c.addSubview(wv)
+        web = wv
+
+        w.contentView = c
+        if let vf = NSScreen.main?.visibleFrame {
+            w.setFrameOrigin(NSPoint(x: vf.maxX - 460, y: vf.maxY - 840))
+        }
+        w.orderFrontRegardless()
+        window = w
+        state.write()
+        // Never left behind when the one that opened it has gone.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 180) { NSApp.terminate(nil) }
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.state.write() }
+        NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.state.write() }
+    }
+
+    @objc func pressed() { state.bump("button") }
+    @objc func ticked(_ s: NSButton) { state.set("check", s.state == .on) }
+    @objc func popped(_ s: NSPopUpButton) { state.set("popup", s.titleOfSelectedItem ?? "") }
+    @objc func menuBump() { state.bump("menu") }
+
+    func controlTextDidChange(_ obj: Notification) {
+        state.values["fieldEdits"] = ((state.values["fieldEdits"] as? Int) ?? 0) + 1
+        state.set("field", field?.stringValue ?? "")
+    }
+
+    func textDidChange(_ notification: Notification) {
+        state.values["textViewEdits"] = ((state.values["textViewEdits"] as? Int) ?? 0) + 1
+        state.set("textView", textView?.string ?? "")
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { 6 }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        NSTextField(labelWithString: "Row \(row)")
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        state.set("selectedRow", table?.selectedRow ?? -1)
+    }
+}
+
+// ── The probe's own modes ────────────────────────────────────────────
+
+enum HandsProbe {
+    static func arg(_ args: [String], _ name: String) -> String? {
+        args.firstIndex(of: name).flatMap { i in i + 1 < args.count ? args[i + 1] : nil }
+    }
+
+    static func tool(_ body: @escaping @MainActor () async -> Void) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        DispatchQueue.main.async {
+            Task { @MainActor in
+                await body()
+                exit(0)
+            }
+        }
+        app.run()
+    }
+
+    static func nap(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
+
+    static func ms(_ since: Date) -> Int { Int(Date().timeIntervalSince(since) * 1000) }
+
+    static func app(_ id: String) -> NSRunningApplication? {
+        if id.hasPrefix("pid:"), let p = Int32(id.dropFirst(4)) { return NSRunningApplication(processIdentifier: p) }
+        return NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == id }
+    }
+
+    // ── --outline ──
+
+    static func outline(_ args: [String]) {
+        tool {
+            guard ScreenReader.trusted, let id = arg(args, "--outline"), let app = app(id) else {
+                print("{\"error\": \"not trusted, or the app isn't running\"}")
+                return
+            }
+            let reader = ScreenReader()
+            let (appEl, window) = ScreenReader.frontWindow(of: app)
+            if reader.openWebAccessibility(app, appEl) { await nap(0.6) }
+            guard let window else { print("{\"error\": \"no window\"}"); return }
+            let t0 = Date()
+            let w = ElementWalker(viewport: ScreenReader.viewport(of: window), detail: args.contains("--detail"))
+            w.walk(window)
+            print(w.outline())
+            var s = w.stats()
+            s["ms"] = ms(t0)
+            print(Probe.json(s))
+        }
+    }
+
+    // ── --survey ──
+
+    static func survey(_ args: [String]) {
+        tool {
+            let ids = (arg(args, "--survey") ?? "").split(separator: ",").map(String.init)
+            let launch = args.contains("--launch")
+            var rows: [[String: Any]] = []
+            let reader = ScreenReader()
+            for id in ids {
+                var row: [String: Any] = ["app": id]
+                var running = app(id)
+                var launched = false
+                if running == nil, launch, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+                    let cfg = NSWorkspace.OpenConfiguration()
+                    cfg.activates = false
+                    cfg.hides = true
+                    cfg.addsToRecentItems = false
+                    running = try? await NSWorkspace.shared.openApplication(at: url, configuration: cfg)
+                    launched = running != nil
+                }
+                guard let app = running else {
+                    row["state"] = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) == nil ? "not installed" : "not running"
+                    rows.append(row)
+                    continue
+                }
+                row["launched_by_probe"] = launched
+                row["hidden"] = app.isHidden
+                var (appEl, window) = ScreenReader.frontWindow(of: app)
+                var waited = 0.0
+                while window == nil && launched && waited < 10 {
+                    await nap(0.5)
+                    waited += 0.5
+                    (appEl, window) = ScreenReader.frontWindow(of: app)
+                }
+                let electron = app.bundleURL.map {
+                    FileManager.default.fileExists(atPath: $0.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path)
+                } ?? false
+                row["web_shell"] = electron ? "electron" : (ScreenReader.chromium.contains(id) ? "chromium" : "")
+                if reader.openWebAccessibility(app, appEl) { await nap(0.8) }
+                row["windows"] = AX.elements(AX.attr(appEl, kAXWindowsAttribute)).count
+                row["menus"] = AX.element(appEl, kAXMenuBarAttribute).map { AX.elements(AX.attr($0, kAXChildrenAttribute)).count } ?? -1
+                guard let window else {
+                    row["state"] = "no window"
+                    rows.append(row)
+                    if launched { app.terminate() }
+                    continue
+                }
+                if launched { await nap(1.5) }   // a new window fills in
+                row["minimized"] = (AX.attr(window, kAXMinimizedAttribute) as? Bool) ?? false
+                let viewport = ScreenReader.viewport(of: window)
+                row["window_px"] = "\(Int(viewport.width))x\(Int(viewport.height))"
+
+                // Warm up (a web page builds its tree when first asked), then measure.
+                let warm = ElementWalker(viewport: viewport, budget: 3.0)
+                warm.walk(window)
+                await nap(0.2)
+
+                func text(_ first: Bool) -> [String: Any] {
+                    TextWalker.onScreenFirst = first
+                    let t0 = Date()
+                    let w = TextWalker(viewport: viewport, tailFirst: ScreenReader.terminals.contains(id))
+                    w.walk(window)
+                    w.finish()
+                    let took = ms(t0)
+                    var out: [String: Any] = ["ms": took, "on_screen_chars": w.visibleText().count,
+                                              "rest_chars": w.hiddenText().count]
+                    for (k, v) in w.stats { out[k] = v }
+                    return out
+                }
+                row["text_before"] = text(false)
+                row["text_now"] = text(true)
+                TextWalker.onScreenFirst = true
+
+                var t0 = Date()
+                let plain = ElementWalker(viewport: viewport)
+                plain.walk(window)
+                var s = plain.stats()
+                s["ms"] = ms(t0)
+                s["ms_per_100_nodes"] = plain.nodes == 0 ? 0 : Int(Double(ms(t0)) / Double(plain.nodes) * 100)
+                row["outline"] = s
+
+                t0 = Date()
+                let full = ElementWalker(viewport: viewport, detail: true, budget: 4.0)
+                full.walk(window)
+                var d = full.stats()
+                d["ms"] = ms(t0)
+                row["outline_detail"] = d.filter { ["ms", "press_kind", "press_kind_take_press", "fields", "fields_settable", "rows",
+                                                    "other_sampled", "other_take_press", "controls", "hit_deadline", "no_press_take"].contains($0.key) }
+                rows.append(row)
+                if launched { app.terminate() }
+            }
+            print(Probe.json(rows))
+        }
+    }
+
+    // ── --hands-trial ──
+
+    struct Trial {
+        var ok = false
+        var ms = 0
+        var note = ""
+        var dict: [String: Any] { ["ok": ok, "ms": ms, "note": note] }
+    }
+
+    static func trial(_ args: [String]) {
+        tool {
+            var report: [String: Any] = ["trusted": ScreenReader.trusted]
+            guard ScreenReader.trusted else { print(Probe.json(report)); return }
+            let statePath = NSTemporaryDirectory() + "captain-fixture-\(ProcessInfo.processInfo.processIdentifier).json"
+            try? FileManager.default.removeItem(atPath: statePath)
+            let before = NSWorkspace.shared.frontmostApplication
+            let proc = Process()
+            proc.executableURL = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
+            proc.arguments = ["--fixture", "--state", statePath]
+            do { try proc.run() } catch {
+                report["error"] = "couldn't start the fixture: \(error.localizedDescription)"
+                print(Probe.json(report))
+                return
+            }
+            defer {
+                proc.terminate()
+                try? FileManager.default.removeItem(atPath: statePath)
+            }
+            let pid = proc.processIdentifier
+
+            func state() -> [String: Any] {
+                guard let d = FileManager.default.contents(atPath: statePath),
+                      let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [:] }
+                return o
+            }
+            var waited = 0.0
+            while state().isEmpty && waited < 8 { await nap(0.2); waited += 0.2 }
+            guard !state().isEmpty else {
+                report["error"] = "the fixture never came up"
+                print(Probe.json(report))
+                return
+            }
+            await nap(0.8)
+            let appEl = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(appEl, 1.2)
+            let running = NSRunningApplication(processIdentifier: pid)
+
+            /// The fixture's controls by their identifiers.
+            func find() -> ([String: AXUIElement], AXUIElement?) {
+                var out: [String: AXUIElement] = [:]
+                let window = AX.elements(AX.attr(appEl, kAXWindowsAttribute)).first
+                guard let window else { return (out, nil) }
+                var queue = [window]
+                var seen = 0
+                while !queue.isEmpty && seen < 2500 {
+                    let cur = queue.removeFirst()
+                    seen += 1
+                    let v = AX.many(cur, ["AXIdentifier", kAXChildrenAttribute, kAXRoleAttribute])
+                    if let id = v[0] as? String, !id.isEmpty, out[id] == nil { out[id] = cur }
+                    if (v[2] as? String) == "AXMenu" { continue }
+                    queue.append(contentsOf: AX.elements(v[1]))
+                }
+                return (out, window)
+            }
+
+            func until(_ limit: Double = 0.9, _ test: ([String: Any]) -> Bool) async -> Bool {
+                var t = 0.0
+                while t < limit {
+                    if test(state()) { return true }
+                    await nap(0.03)
+                    t += 0.03
+                }
+                return test(state())
+            }
+
+            func err(_ e: AXError) -> String { e == .success ? "" : "error \(e.rawValue)" }
+
+            func keys(_ text: String, to pid: pid_t) {
+                let src = CGEventSource(stateID: .hidSystemState)
+                for ch in text.utf16 {
+                    var u = ch
+                    for down in [true, false] {
+                        let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down)
+                        e?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u)
+                        e?.postToPid(pid)
+                    }
+                }
+            }
+
+            func run(_ cond: String, front: Bool) async -> [String: Any] {
+                var out: [String: Any] = [:]
+                let (els, window) = find()
+                out["controls_found"] = els.count
+                out["fixture_is_front"] = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+                guard window != nil else { out["error"] = "no window"; return out }
+
+                func go(_ name: String, _ act: () -> String, _ test: @escaping ([String: Any], [String: Any]) -> Bool) async {
+                    let was = state()
+                    let t0 = Date()
+                    let note = act()
+                    var t = Trial()
+                    t.ok = await until { test(was, $0) }
+                    t.ms = ms(t0)
+                    t.note = note
+                    out[name] = t.dict
+                }
+
+                func int(_ s: [String: Any], _ k: String) -> Int { (s[k] as? Int) ?? 0 }
+                func str(_ s: [String: Any], _ k: String) -> String { (s[k] as? String) ?? "" }
+                func flag(_ s: [String: Any], _ k: String) -> Bool { (s[k] as? Bool) ?? false }
+
+                if let b = els["button"] {
+                    await go("press_button", { err(AXUIElementPerformAction(b, kAXPressAction as CFString)) }) { int($1, "button") == int($0, "button") + 1 }
+                }
+                if let c = els["check"] {
+                    await go("tick", { err(AXUIElementPerformAction(c, kAXPressAction as CFString)) }) { flag($1, "check") != flag($0, "check") }
+                }
+                if let f = els["field"] {
+                    let want = "f-\(cond)"
+                    await go("set_field", { err(AXUIElementSetAttributeValue(f, kAXValueAttribute as CFString, want as CFTypeRef)) }) { _, _ in
+                        AX.string(f, kAXValueAttribute) == want
+                    }
+                    // Did the app's own code hear of it?
+                    var t = (out["set_field"] as? [String: Any]) ?? [:]
+                    t["app_was_told"] = str(state(), "field") == want
+                    out["set_field"] = t
+                }
+                if let tv = els["textview"] {
+                    let want = "tv-\(cond)"
+                    await go("set_textview", { err(AXUIElementSetAttributeValue(tv, kAXValueAttribute as CFString, want as CFTypeRef)) }) { _, _ in
+                        AX.string(tv, kAXValueAttribute) == want
+                    }
+                    var t = (out["set_textview"] as? [String: Any]) ?? [:]
+                    t["app_was_told"] = str(state(), "textView") == want
+                    out["set_textview"] = t
+                    let ins = "INS-\(cond)-"
+                    await go("insert_at_caret", {
+                        var r = CFRange(location: 0, length: 0)
+                        var note = ""
+                        if let rv = AXValueCreate(.cfRange, &r) {
+                            note = err(AXUIElementSetAttributeValue(tv, kAXSelectedTextRangeAttribute as CFString, rv))
+                        }
+                        let e = AXUIElementSetAttributeValue(tv, kAXSelectedTextAttribute as CFString, ins as CFTypeRef)
+                        return [note, err(e)].filter { !$0.isEmpty }.joined(separator: "; ")
+                    }) { _, _ in (AX.string(tv, kAXValueAttribute) ?? "").hasPrefix(ins) }
+                    var t2 = (out["insert_at_caret"] as? [String: Any]) ?? [:]
+                    t2["app_was_told"] = str(state(), "textView").hasPrefix(ins)
+                    out["insert_at_caret"] = t2
+                }
+                if let table = els["table"] {
+                    let rows = AX.elements(AX.attr(table, kAXRowsAttribute))
+                    let idx = ["back": 1, "minimized": 2, "hidden": 3, "front": 4][cond] ?? 1
+                    if rows.count > idx {
+                        await go("select_row", {
+                            let e = AXUIElementSetAttributeValue(rows[idx], kAXSelectedAttribute as CFString, kCFBooleanTrue)
+                            if e == .success { return "" }
+                            let e2 = AXUIElementSetAttributeValue(table, kAXSelectedRowsAttribute as CFString, [rows[idx]] as CFArray)
+                            return "row: \(err(e)); through the table: \(e2 == .success ? "ok" : err(e2))"
+                        }) { int($1, "selectedRow") == idx }
+                    } else {
+                        out["select_row"] = Trial(ok: false, ms: 0, note: "rows not listed (\(rows.count))").dict
+                    }
+                }
+                if let p = els["popup"] {
+                    let want = str(state(), "popup") == "Two" ? "Three" : "Two"
+                    await go("popup_pick", {
+                        func item() -> AXUIElement? {
+                            for m in AX.elements(AX.attr(p, kAXChildrenAttribute)) {
+                                for it in AX.elements(AX.attr(m, kAXChildrenAttribute)) where AX.string(it, kAXTitleAttribute) == want { return it }
+                            }
+                            return nil
+                        }
+                        if let it = item() {
+                            return "without opening: " + (AXUIElementPerformAction(it, kAXPressAction as CFString) == .success ? "ok" : "refused")
+                        }
+                        let open = AXUIElementPerformAction(p, kAXPressAction as CFString)
+                        Thread.sleep(forTimeInterval: 0.25)
+                        guard let it = item() else {
+                            for m in AX.elements(AX.attr(p, kAXChildrenAttribute)) { AXUIElementPerformAction(m, kAXCancelAction as CFString) }
+                            return "opened (\(err(open))) but no item to pick"
+                        }
+                        let e = AXUIElementPerformAction(it, kAXPressAction as CFString)
+                        return "opened first; pick: \(e == .success ? "ok" : err(e))"
+                    }) { str($1, "popup") == want }
+                    // Never leave a menu hanging open.
+                    for m in AX.elements(AX.attr(p, kAXChildrenAttribute)) where str(state(), "popup") != want {
+                        AXUIElementPerformAction(m, kAXCancelAction as CFString)
+                    }
+                }
+                if let b = els["sui-button"] {
+                    await go("swiftui_button", { err(AXUIElementPerformAction(b, kAXPressAction as CFString)) }) { int($1, "suiButton") == int($0, "suiButton") + 1 }
+                }
+                if let t = els["sui-toggle"] {
+                    await go("swiftui_toggle", { err(AXUIElementPerformAction(t, kAXPressAction as CFString)) }) { flag($1, "suiToggle") != flag($0, "suiToggle") }
+                }
+                if let f = els["sui-field"] {
+                    let want = "s-\(cond)"
+                    await go("swiftui_field_set", { err(AXUIElementSetAttributeValue(f, kAXValueAttribute as CFString, want as CFTypeRef)) }) { str($1, "suiField") == want }
+                    var t = (out["swiftui_field_set"] as? [String: Any]) ?? [:]
+                    t["note"] = "\(t["note"] ?? "") reads back: \(AX.string(f, kAXValueAttribute) == want ? "the new text" : "not the new text")"
+                    out["swiftui_field_set"] = t
+                    let ins = "i\(cond.prefix(1))q"
+                    await go("swiftui_field_insert", {
+                        let a = AXUIElementSetAttributeValue(f, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                        Thread.sleep(forTimeInterval: 0.12)
+                        let b = AXUIElementSetAttributeValue(f, kAXSelectedTextAttribute as CFString, ins as CFTypeRef)
+                        return [a == .success ? "" : "focus: \(err(a))", err(b)].filter { !$0.isEmpty }.joined(separator: "; ")
+                    }) { str($1, "suiField").contains(ins) }
+                    let typed = "y\(cond.prefix(1))w"
+                    await go("swiftui_field_keys", {
+                        let a = AXUIElementSetAttributeValue(f, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                        Thread.sleep(forTimeInterval: 0.12)
+                        keys(typed, to: pid)
+                        return a == .success ? "" : "focus: \(err(a))"
+                    }) { str($1, "suiField").contains(typed) }
+                }
+                // The web view inside the fixture (WebKit, as in Safari and Mail).
+                if let window {
+                    let w = await webTrials(cond, root: window, pid: pid, prefix: "webkit_") {
+                        guard let d = str(state(), "web").data(using: .utf8),
+                              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [:] }
+                        return o
+                    }
+                    for (k, v) in w { out[k] = v }
+                }
+                // A command by its place in the menu bar.
+                await go("menu_command", {
+                    guard let bar = AX.element(appEl, kAXMenuBarAttribute) else { return "no menu bar" }
+                    for top in AX.elements(AX.attr(bar, kAXChildrenAttribute)) where AX.string(top, kAXTitleAttribute) == "Fixture" {
+                        for m in AX.elements(AX.attr(top, kAXChildrenAttribute)) {
+                            for it in AX.elements(AX.attr(m, kAXChildrenAttribute)) where AX.string(it, kAXTitleAttribute) == "Bump" {
+                                return err(AXUIElementPerformAction(it, kAXPressAction as CFString))
+                            }
+                        }
+                    }
+                    return "command not found"
+                }) { int($1, "menu") == int($0, "menu") + 1 }
+                // Keys sent to the app alone (not to whatever is in front).
+                if let f = els["field"] {
+                    let typed = "k\(cond.prefix(1))z"
+                    await go("keys_to_app", {
+                        let e = AXUIElementSetAttributeValue(f, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                        Thread.sleep(forTimeInterval: 0.15)
+                        keys(typed, to: pid)
+                        return e == .success ? "" : "focus: \(err(e))"
+                    }) { str($1, "field").contains(typed) }
+                }
+                await go("shortcut_to_app", {
+                    let src = CGEventSource(stateID: .hidSystemState)
+                    for down in [true, false] {
+                        let e = CGEvent(keyboardEventSource: src, virtualKey: 11, keyDown: down)
+                        e?.flags = [.maskCommand, .maskAlternate, .maskControl]
+                        e?.postToPid(pid)
+                    }
+                    return ""
+                }) { int($1, "menu") == int($0, "menu") + 1 }
+                // A click sent to the app alone: no pointer moves.
+                if cond == "back" || cond == "front", let b = els["button"], let fr = AX.frame(b) {
+                    await go("click_to_app", {
+                        let pt = CGPoint(x: fr.midX, y: fr.midY)
+                        let src = CGEventSource(stateID: .hidSystemState)
+                        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+                            let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: pt, mouseButton: .left)
+                            e?.postToPid(pid)
+                        }
+                        return ""
+                    }) { int($1, "button") == int($0, "button") + 1 }
+                }
+                // A real click with the pointer: only on the fixture's own button, checked first.
+                if front, let b = els["button"], let fr = AX.frame(b) {
+                    let pt = CGPoint(x: fr.midX, y: fr.midY)
+                    var hit: AXUIElement?
+                    let sys = AXUIElementCreateSystemWide()
+                    let found = AXUIElementCopyElementAtPosition(sys, Float(pt.x), Float(pt.y), &hit) == .success
+                    if found, let hit, AX.pid(hit) == pid {
+                        await go("click_with_pointer", {
+                            let home = CGEvent(source: nil)?.location
+                            let src = CGEventSource(stateID: .hidSystemState)
+                            for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+                                CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: pt, mouseButton: .left)?
+                                    .post(tap: .cghidEventTap)
+                                Thread.sleep(forTimeInterval: 0.03)
+                            }
+                            if let home { CGWarpMouseCursorPosition(home) }
+                            return "target checked first; pointer put back"
+                        }) { int($1, "button") == int($0, "button") + 1 }
+                    } else {
+                        out["click_with_pointer"] = Trial(ok: false, ms: 0, note: "not tried: something else is at that point").dict
+                    }
+                }
+                return out
+            }
+
+            /// The same few acts on a web page under *root*; *read* gives the page's own account.
+            func webTrials(_ cond: String, root: AXUIElement, pid: pid_t, prefix: String,
+                           read: @escaping () -> [String: Any]) async -> [String: Any] {
+                var out: [String: Any] = [:]
+                var area: AXUIElement?
+                var queue = [root]
+                var seen = 0
+                while !queue.isEmpty && seen < 3000 && area == nil {
+                    let cur = queue.removeFirst()
+                    seen += 1
+                    let v = AX.many(cur, [kAXRoleAttribute, kAXChildrenAttribute, kAXTitleAttribute])
+                    if (v[0] as? String) == "AXWebArea", prefix == "webkit_" || (AX.text(v[2]) ?? "").hasPrefix("FX ") { area = cur; break }
+                    queue.append(contentsOf: AX.elements(v[1]))
+                }
+                guard let area else {
+                    out[prefix + "page"] = Trial(ok: false, ms: 0, note: "the page isn't in the tree").dict
+                    return out
+                }
+                var by: [String: AXUIElement] = [:]
+                queue = [area]
+                seen = 0
+                while !queue.isEmpty && seen < 400 {
+                    let cur = queue.removeFirst()
+                    seen += 1
+                    let v = AX.many(cur, [kAXRoleAttribute, kAXChildrenAttribute])
+                    if let r = v[0] as? String, by[r] == nil { by[r] = cur }
+                    queue.append(contentsOf: AX.elements(v[1]))
+                }
+                func go(_ name: String, _ act: () -> String, _ test: @escaping ([String: Any], [String: Any]) -> Bool) async {
+                    let was = read()
+                    let t0 = Date()
+                    let note = act()
+                    var t = Trial()
+                    var waited = 0.0
+                    // A page that isn't showing runs its timers once a second.
+                    while waited < 2.6 && !test(was, read()) { await nap(0.04); waited += 0.04 }
+                    t.ok = test(was, read())
+                    t.ms = ms(t0)
+                    t.note = note
+                    out[prefix + name] = t.dict
+                }
+                func int(_ s: [String: Any], _ k: String) -> Int { (s[k] as? Int) ?? 0 }
+                func str(_ s: [String: Any], _ k: String) -> String { (s[k] as? String) ?? "" }
+                func flag(_ s: [String: Any], _ k: String) -> Bool { (s[k] as? Bool) ?? false }
+                if let b = by["AXButton"] {
+                    await go("press", { err(AXUIElementPerformAction(b, kAXPressAction as CFString)) }) { int($1, "press") == int($0, "press") + 1 }
+                }
+                if let c = by["AXCheckBox"] {
+                    await go("tick", { err(AXUIElementPerformAction(c, kAXPressAction as CFString)) }) { flag($1, "tick") != flag($0, "tick") }
+                }
+                if let l = by["AXLink"] {
+                    await go("link", { err(AXUIElementPerformAction(l, kAXPressAction as CFString)) }) { int($1, "link") == int($0, "link") + 1 }
+                }
+                if let f = by["AXTextField"] {
+                    let want = "w-\(cond)"
+                    await go("set_input", { err(AXUIElementSetAttributeValue(f, kAXValueAttribute as CFString, want as CFTypeRef)) }) { str($1, "inputNow") == want }
+                    var t = (out[prefix + "set_input"] as? [String: Any]) ?? [:]
+                    t["app_was_told"] = str(read(), "input") == want
+                    t["note"] = "reads back: \(AX.string(f, kAXValueAttribute) == want ? "the new text" : "not the new text")"
+                    out[prefix + "set_input"] = t
+                    let typed = "x\(cond.prefix(1))v"
+                    await go("keys_to_app", {
+                        let e = AXUIElementSetAttributeValue(f, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                        Thread.sleep(forTimeInterval: 0.15)
+                        keys(typed, to: pid)
+                        return e == .success ? "" : "focus: \(err(e))"
+                    }) { str($1, "input").contains(typed) }
+                } else {
+                    out[prefix + "set_input"] = Trial(ok: false, ms: 0, note: "no text field in the tree").dict
+                }
+                if let a = by["AXTextArea"] {
+                    let ins = "A\(cond.prefix(1))-"
+                    await go("insert_at_caret", {
+                        let e1 = AXUIElementSetAttributeValue(a, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                        Thread.sleep(forTimeInterval: 0.1)
+                        let e2 = AXUIElementSetAttributeValue(a, kAXSelectedTextAttribute as CFString, ins as CFTypeRef)
+                        return [e1 == .success ? "" : "focus: \(err(e1))", err(e2)].filter { !$0.isEmpty }.joined(separator: "; ")
+                    }) { str($1, "areaNow").contains(ins) }
+                }
+                return out
+            }
+
+            var conds: [String: Any] = [:]
+            // In the back: the window shows, another app is the active one.
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { before?.activate(); await nap(0.5) }
+            conds["back"] = await run("back", front: false)
+
+            if let w = AX.elements(AX.attr(appEl, kAXWindowsAttribute)).first {
+                AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+                await nap(0.9)
+                conds["minimized"] = await run("minimized", front: false)
+                AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                await nap(0.9)
+            }
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { before?.activate(); await nap(0.4) }
+
+            running?.hide()
+            await nap(0.7)
+            conds["hidden"] = await run("hidden", front: false)
+            running?.unhide()
+            await nap(0.6)
+
+            if !args.contains("--no-front") {
+                AXUIElementSetAttributeValue(appEl, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                running?.activate()
+                var t = 0.0
+                while NSWorkspace.shared.frontmostApplication?.processIdentifier != pid && t < 2 { await nap(0.1); t += 0.1 }
+                await nap(0.3)
+                let isFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+                report["fixture_came_front"] = isFront
+                conds["front"] = await run("front", front: isFront)
+                // Back to where the person was.
+                if let before {
+                    let el = AXUIElementCreateApplication(before.processIdentifier)
+                    AXUIElementSetAttributeValue(el, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                    before.activate()
+                }
+                await nap(0.3)
+            }
+            report["conditions"] = conds
+
+            // The same page in a Chrome of its own: how Chromium (and so Electron) answers.
+            if args.contains("--chrome"), let chrome = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") {
+                let dir = NSTemporaryDirectory() + "captain-fixture-chrome-\(ProcessInfo.processInfo.processIdentifier)"
+                try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                let page = dir + "/fixture.html"
+                try? fixturePage.write(toFile: page, atomically: true, encoding: .utf8)
+                let cfg = NSWorkspace.OpenConfiguration()
+                cfg.activates = false
+                cfg.createsNewApplicationInstance = true
+                cfg.addsToRecentItems = false
+                cfg.arguments = ["--user-data-dir=\(dir)/profile", "--no-first-run", "--no-default-browser-check",
+                                 "--window-size=520,420", "file://" + page]
+                var web: [String: Any] = [:]
+                if let capp = try? await NSWorkspace.shared.openApplication(at: chrome, configuration: cfg) {
+                    let cpid = capp.processIdentifier
+                    let cEl = AXUIElementCreateApplication(cpid)
+                    AXUIElementSetMessagingTimeout(cEl, 1.2)
+                    var win: AXUIElement?
+                    var t = 0.0
+                    while win == nil && t < 12 { await nap(0.4); t += 0.4; win = AX.elements(AX.attr(cEl, kAXWindowsAttribute)).first }
+                    if AXUIElementSetAttributeValue(cEl, "AXManualAccessibility" as CFString, kCFBooleanTrue) != .success {
+                        AXUIElementSetAttributeValue(cEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+                    }
+                    await nap(1.5)
+                    if NSWorkspace.shared.frontmostApplication?.processIdentifier == cpid { before?.activate(); await nap(0.4) }
+                    if let win {
+                        func read() -> [String: Any] {
+                            var queue = [win]
+                            var seen = 0
+                            while !queue.isEmpty && seen < 3000 {
+                                let cur = queue.removeFirst()
+                                seen += 1
+                                let v = AX.many(cur, [kAXRoleAttribute, kAXChildrenAttribute, kAXTitleAttribute])
+                                if (v[0] as? String) == "AXWebArea", let title = AX.text(v[2]), title.hasPrefix("FX "),
+                                   let d = String(title.dropFirst(3)).data(using: .utf8),
+                                   let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { return o }
+                                queue.append(contentsOf: AX.elements(v[1]))
+                            }
+                            return [:]
+                        }
+                        web["is_front"] = NSWorkspace.shared.frontmostApplication?.processIdentifier == cpid
+                        web["back"] = await webTrials("back", root: win, pid: cpid, prefix: "", read: read)
+                        AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+                        await nap(0.9)
+                        web["minimized"] = await webTrials("minimized", root: win, pid: cpid, prefix: "", read: read)
+                        AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                        await nap(0.9)
+                        if NSWorkspace.shared.frontmostApplication?.processIdentifier == cpid { before?.activate(); await nap(0.4) }
+                        capp.hide()
+                        await nap(0.7)
+                        web["hidden"] = await webTrials("hidden", root: win, pid: cpid, prefix: "", read: read)
+                    } else {
+                        web["error"] = "Chrome's window never came up"
+                    }
+                    capp.terminate()
+                    await nap(1.0)
+                    if !capp.isTerminated { capp.forceTerminate() }
+                } else {
+                    web["error"] = "couldn't open Chrome"
+                }
+                try? FileManager.default.removeItem(atPath: dir)
+                report["chromium"] = web
+            }
+            print(Probe.json(report))
+        }
+    }
+}
