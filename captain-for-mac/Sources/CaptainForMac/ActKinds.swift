@@ -1,0 +1,739 @@
+import AppKit
+import ApplicationServices
+import Foundation
+
+// The acts. Each tries the gentlest way that works and says which it used
+// (hands plan, design §2; the order follows what H0 measured):
+//   1. ask the element (no pointer, no front window);
+//   2. a menu command or a shortcut, sent to that app alone;
+//   3. the pointer, with the target checked first and the pointer put back.
+// Text has a ladder of its own: insert at the caret → typing sent to that
+// app → set the value (which can show text the app never got, so it is last
+// and says so).
+
+extension HandsSession {
+    private static let pressWords: [String: String] = [
+        "press": kAXPressAction, "open": "AXOpen", "show menu": kAXShowMenuAction, "menu": kAXShowMenuAction,
+        "confirm": kAXConfirmAction, "cancel": kAXCancelAction, "pick": kAXPickAction, "raise": kAXRaiseAction,
+        "increment": kAXIncrementAction, "decrement": kAXDecrementAction,
+    ]
+
+    private func isOff(_ el: AXUIElement) -> Bool { (AX.attr(el, kAXEnabledAttribute) as? Bool) == false }
+
+    private func poll(_ limit: Double, _ test: @MainActor () -> Bool) async -> Bool {
+        let t0 = Date()
+        while Date().timeIntervalSince(t0) < limit {
+            if test() { return true }
+            await HandsCLI.nap(0.025)
+        }
+        return test()
+    }
+
+    // ── press ──
+
+    func press(_ req: [String: Any]) async throws -> [String: Any] {
+        let (_, entry) = try targetElement(req)
+        let t = try target(pid: entry.pid)
+        let win = windowOf(entry.ax)
+        let d = desc(entry)
+        if isOff(entry.ax) { throw Fail("off", "\(d) is off (greyed out).") }
+        let actions = ElementWalker.actionNames(entry.ax)
+        var wanted: String? = nil
+        if let how = (req["how"] as? String)?.lowercased(), how != "press" {
+            guard let name = Self.pressWords[how] else {
+                throw Fail("bad_request", "how can be: " + Self.pressWords.keys.sorted().joined(separator: ", ") + ".")
+            }
+            guard actions.contains(name) else {
+                let takes = actions.map { $0.hasPrefix("AX") ? String($0.dropFirst(2)) : $0 }.joined(separator: ", ")
+                throw Fail("cant", "\(d) doesn't take “\(how)”." + (takes.isEmpty ? "" : " It takes: \(takes)."))
+            }
+            wanted = name
+        }
+        return try await withEffects(t, window: win, target: entry) {
+            if let name = wanted ?? (actions.contains(kAXPressAction) ? kAXPressAction : nil) {
+                let e = AXUIElementPerformAction(entry.ax, name as CFString)
+                let verb = name == kAXPressAction ? "Pressed" : "Did “\(name.dropFirst(2))” on"
+                if e == .success { return Done(say: "\(verb) \(d).", way: "element") }
+                // A press that opens something modal answers late: it was pressed all the same.
+                if e == .cannotComplete { return Done(say: "\(verb) \(d); the app was slow to answer.", way: "element") }
+            }
+            if entry.role == "AXRow" {
+                try self.selectRow(entry)
+                return Done(say: "Selected \(d).", way: "element")
+            }
+            try await self.pointerClick(t, entry, win)
+            return Done(say: "Clicked \(d) with the pointer (it takes no press).", way: "pointer")
+        }
+    }
+
+    /// Ladder step 3: a real click. Needs the app in front; what's at the
+    /// point is checked before, the pointer and the front app are put back after.
+    func pointerClick(_ t: Target, _ entry: RefTable.Entry, _ win: AXUIElement?) async throws {
+        let d = desc(entry)
+        guard allowPointer else {
+            throw Fail("needs_pointer", "\(d) takes no press: only a click with the pointer works it, and the pointer isn't allowed here.")
+        }
+        guard onScreen(t, win) else {
+            throw Fail("needs_window", "\(d) takes no press and its window isn't on screen: show the window first.")
+        }
+        if ElementWalker.actionNames(entry.ax).contains("AXScrollToVisible") {
+            AXUIElementPerformAction(entry.ax, "AXScrollToVisible" as CFString)
+            await HandsCLI.nap(0.15)
+        }
+        guard let frame = AX.frame(entry.ax), frame.width > 2, frame.height > 2 else {
+            throw Fail("cant", "\(d) has no place on screen to click.")
+        }
+        let was = NSWorkspace.shared.frontmostApplication
+        let wasFront = was?.processIdentifier == t.pid
+        if !wasFront {
+            AXUIElementSetAttributeValue(t.appEl, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            t.app.activate()
+            _ = await poll(1.5) { NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid }
+        }
+        if let win { AXUIElementPerformAction(win, kAXRaiseAction as CFString) }
+        await HandsCLI.nap(0.15)
+        func back() async {
+            guard !wasFront, let was, !was.isTerminated else { return }
+            await HandsCLI.nap(0.15)
+            let el = AXUIElementCreateApplication(was.processIdentifier)
+            AXUIElementSetAttributeValue(el, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            was.activate()
+        }
+        let pt = CGPoint(x: frame.midX, y: frame.midY)
+        // Is the thing at that point the target, and not a sheet or another window over it?
+        var hit: AXUIElement?
+        let found = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(pt.x), Float(pt.y), &hit) == .success
+        guard found, let hit, AX.pid(hit) == t.pid, isSame(hit, entry.ax) else {
+            await back()
+            throw Fail("covered", "Something else is over \(d) at that point; nothing was clicked.")
+        }
+        let home = Synth.pointer
+        Synth.click(at: pt)
+        await HandsCLI.nap(0.05)
+        if let home { CGWarpMouseCursorPosition(home) }
+        await back()
+    }
+
+    /// *hit* is the target, or something inside it.
+    private func isSame(_ hit: AXUIElement, _ target: AXUIElement) -> Bool {
+        var cur: AXUIElement? = hit
+        var hops = 0
+        while let c = cur, hops < 12 {
+            if CFEqual(c, target) { return true }
+            cur = AX.element(c, kAXParentAttribute)
+            hops += 1
+        }
+        // Some toolkits hand back a twin of the element: the same kind in the same box.
+        if let a = AX.frame(hit), let b = AX.frame(target), AX.string(hit, kAXRoleAttribute) == AX.string(target, kAXRoleAttribute) {
+            return abs(a.minX - b.minX) < 2 && abs(a.minY - b.minY) < 2 && abs(a.width - b.width) < 2 && abs(a.height - b.height) < 2
+        }
+        return false
+    }
+
+    // ── tick ──
+
+    func tick(_ req: [String: Any]) async throws -> [String: Any] {
+        let (_, entry) = try targetElement(req)
+        let t = try target(pid: entry.pid)
+        let d = desc(entry)
+        guard ["AXCheckBox", "AXRadioButton", "AXSwitch", "AXToggle"].contains(entry.role) else {
+            throw Fail("cant", "\(d) isn't something to tick.")
+        }
+        if isOff(entry.ax) { throw Fail("off", "\(d) is off (greyed out).") }
+        let want = (req["on"] as? Bool) ?? true
+        func isOn() -> Bool { valueString(entry.ax) == "1" }
+        if isOn() == want { return ["say": "\(d) is already \(want ? "on" : "not on").", "way": "none"] }
+        let win = windowOf(entry.ax)
+        return try await withEffects(t, window: win, target: entry, quiet: 0.06, most: 0.3, reportValue: false) {
+            var way = "element"
+            if ElementWalker.actionNames(entry.ax).contains(kAXPressAction) {
+                AXUIElementPerformAction(entry.ax, kAXPressAction as CFString)
+            } else {
+                try await self.pointerClick(t, entry, win)
+                way = "pointer"
+            }
+            guard await self.poll(1.2, { isOn() == want }) else {
+                throw Fail("no_effect", "Pressed \(d), but it still reads \(want ? "not on" : "on").")
+            }
+            return Done(say: "\(d) is \(want ? "on" : "not on") now.", way: way, extra: ["quiet": true])
+        }
+    }
+
+    // ── text ──
+
+    private func setRange(_ el: AXUIElement, _ location: Int, _ length: Int) -> Bool {
+        guard let v = AX.cfValue(CFRange(location: location, length: length)) else { return false }
+        return AXUIElementSetAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, v) == .success
+    }
+
+    /// Keys go to the app's key window and to what has focus there: make the
+    /// field that, and say whether it worked.
+    private func focusForKeys(_ t: Target, _ el: AXUIElement, _ win: AXUIElement?) async -> Bool {
+        if let win, let fw = AX.element(t.appEl, kAXFocusedWindowAttribute), !CFEqual(fw, win) {
+            AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+            await HandsCLI.nap(0.1)
+            if let now = AX.element(t.appEl, kAXFocusedWindowAttribute), !CFEqual(now, win) { return false }
+        }
+        AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        return await poll(0.3) {
+            if (AX.attr(el, kAXFocusedAttribute) as? Bool) == true { return true }
+            if let f = AX.element(t.appEl, kAXFocusedUIElementAttribute) { return CFEqual(f, el) }
+            return false
+        }
+    }
+
+    private func refuseSecret(_ el: AXUIElement, _ d: String) throws {
+        if AX.string(el, kAXSubroleAttribute) == "AXSecureTextField" {
+            throw Fail("secret", "\(d) is a secret field: an agent never types into one. Ask the person to fill it, then go on.")
+        }
+    }
+
+    func setText(_ req: [String: Any]) async throws -> [String: Any] {
+        guard let text = req["text"] as? String else { throw Fail("bad_request", "set_text needs text.") }
+        let mode = (req["mode"] as? String) ?? "replace"
+        guard ["replace", "append", "insert"].contains(mode) else {
+            throw Fail("bad_request", "mode can be replace (the default), append or insert (at the caret).")
+        }
+        let (_, entry) = try targetElement(req)
+        let d = desc(entry)
+        if entry.secure { throw Fail("secret", "\(d) is a secret field: an agent never types into one. Ask the person to fill it, then go on.") }
+        try refuseSecret(entry.ax, d)
+        guard ElementWalker.texty.contains(entry.role) else { throw Fail("cant", "\(d) isn't a text field.") }
+        if isOff(entry.ax) { throw Fail("off", "\(d) is off (greyed out).") }
+        let t = try target(pid: entry.pid)
+        let win = windowOf(entry.ax)
+        let shown = onScreen(t, win)
+        let el = entry.ax
+        // A web page takes text only by typing, and typing needs the window on screen (H0).
+        if !shown, entry.inWeb {
+            throw Fail("needs_window", "\(d) is in a web page, and a page takes text only while its window is on screen. Show the window (show), then try again.")
+        }
+        return try await withEffects(t, window: win, target: entry, quiet: 0.06, most: 0.3, reportValue: false) {
+            let before = self.valueString(el)
+            let want: String? = mode == "replace" ? text : (mode == "append" ? before + text : nil)
+            @MainActor func reached() -> Bool {
+                let now = self.valueString(el)
+                if let want { return now == want }
+                return now != before && now.contains(text)
+            }
+            let wrote = text.isEmpty ? "Cleared \(d)." : "Wrote \(text.count) characters into \(d)."
+            if let want, before == want { return Done(say: "\(d) already reads that.", way: "none", extra: ["quiet": true]) }
+            var tried: [String] = []
+
+            // 1. Insert at the caret: goes through the app's own editing, so the app is told.
+            // The focus is never moved in a window that isn't on screen: doing that
+            // has brought an app down (H1: a framework's clean-up threw as the focus left a field).
+            if shown {
+                AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                await HandsCLI.nap(0.06)
+            }
+            let length = (before as NSString).length
+            var placed = true
+            if mode == "replace" { placed = self.setRange(el, 0, length) } else if mode == "append" { placed = self.setRange(el, length, 0) }
+            if placed, AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute as CFString, text as CFTypeRef) == .success,
+               await self.poll(0.3, reached) {
+                return Done(say: wrote, way: "insert", extra: ["quiet": true])
+            }
+            tried.append("inserting at the caret")
+
+            // 2. Typing, sent to this app alone. The window has to be on screen (it needn't be in front).
+            if shown, await self.focusForKeys(t, el, win) {
+                let now = (self.valueString(el) as NSString).length
+                if mode == "replace" {
+                    if entry.inWeb || !self.setRange(el, 0, now) {
+                        if let all = Synth.parse("cmd+a") { Synth.key(all, to: t.pid) }
+                        await HandsCLI.nap(0.05)
+                    }
+                    if text.isEmpty, let del = Synth.parse("delete") { Synth.key(del, to: t.pid) }
+                } else if mode == "append" {
+                    if entry.inWeb || !self.setRange(el, now, 0) {
+                        if let end = Synth.parse("cmd+down") { Synth.key(end, to: t.pid) }
+                        await HandsCLI.nap(0.05)
+                    }
+                }
+                Synth.type(text, to: t.pid)
+                if await self.poll(0.6 + Double(text.count) * 0.004, reached) {
+                    return Done(say: wrote, way: "typing", extra: ["quiet": true])
+                }
+                tried.append("typing sent to \(t.name)")
+            }
+
+            // 3. Set the value. Some toolkits show the new text and never tell the app.
+            if let want, AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, want as CFTypeRef) == .success,
+               await self.poll(0.3, reached) {
+                return Done(say: wrote + " The field shows it, but this way the app may not have been told: check before relying on it.",
+                            way: "value", unsure: true)
+            }
+            tried.append("setting its value")
+            if !shown {
+                throw Fail("needs_window", "Couldn't put text into \(d) while its window isn't on screen. Show the window (show), then try again.")
+            }
+            throw Fail("no_effect", "Couldn't put text into \(d): tried \(tried.joined(separator: ", ")).")
+        }
+    }
+
+    /// Typing into whatever has focus in the app (or into *ref* / *find*, focused first).
+    func typeText(_ req: [String: Any]) async throws -> [String: Any] {
+        guard let text = req["text"] as? String, !text.isEmpty else { throw Fail("bad_request", "type needs text.") }
+        var t: Target
+        var win: AXUIElement?
+        var entry: RefTable.Entry? = nil
+        if req["ref"] != nil || req["find"] != nil {
+            let e = try targetElement(req).entry
+            entry = e
+            t = try target(pid: e.pid)
+            win = windowOf(e.ax)
+            if e.secure { throw Fail("secret", "\(desc(e)) is a secret field: an agent never types into one. Ask the person to fill it, then go on.") }
+            try refuseSecret(e.ax, desc(e))
+        } else {
+            t = try targetApp(req)
+            win = try? window(t, req)
+        }
+        guard onScreen(t, win) else {
+            throw Fail("needs_window", "Typing reaches \(t.name) only while its window is on screen. Show the window (show), then try again.")
+        }
+        if let entry, !(await focusForKeys(t, entry.ax, win)) {
+            throw Fail("no_focus", "\(desc(entry)) didn't take the focus, so nothing was typed.")
+        }
+        guard let focused = AX.element(t.appEl, kAXFocusedUIElementAttribute) else {
+            throw Fail("no_focus", "Nothing in \(t.name) has the focus, so there is nowhere to type. Press or focus a field first.")
+        }
+        let d = desc(focused)
+        try refuseSecret(focused, d)
+        let into = entry ?? RefTable.Entry(ax: focused, pid: t.pid, role: AX.string(focused, kAXRoleAttribute) ?? "", subrole: "",
+                                           label: "", path: "", word: d, secure: false, inWeb: false)
+        return try await withEffects(t, window: win ?? windowOf(focused), target: into, reportValue: false) {
+            let before = self.valueString(focused)
+            Synth.type(text, to: t.pid)
+            let changed = await self.poll(0.5 + Double(text.count) * 0.004) { self.valueString(focused) != before }
+            return Done(say: "Typed \(text.count) characters into \(d)." + (changed ? "" : " Its text didn't change, as far as the app shows."),
+                        way: "typing", unsure: !changed, extra: ["quiet": true])
+        }
+    }
+
+    // ── keys, menu ──
+
+    func keys(_ req: [String: Any]) async throws -> [String: Any] {
+        var list: [String] = []
+        if let s = req["keys"] as? String { list = s.split(separator: " ").map(String.init) }
+        if let a = req["keys"] as? [String] { list = a }
+        guard !list.isEmpty, list.count <= 30 else { throw Fail("bad_request", "keys needs one to 30 keys: \"cmd+s\", or [\"down\", \"down\", \"return\"].") }
+        var combos: [Synth.Combo] = []
+        for k in list {
+            guard let c = Synth.parse(k) else { throw Fail("bad_request", "“\(k)” isn't a key. Like: cmd+shift+s, return, tab, esc, down, pagedown, a.") }
+            combos.append(c)
+        }
+        let t = try targetApp(req)
+        let win = try? window(t, req)
+        let focused = AX.element(t.appEl, kAXFocusedUIElementAttribute)
+        if let focused, combos.contains(where: \.printable) { try refuseSecret(focused, desc(focused)) }
+        let plain = combos.contains { $0.flags.isDisjoint(with: [.maskCommand, .maskControl]) }
+        if plain, !onScreen(t, win) {
+            throw Fail("needs_window", "Plain keys reach \(t.name) only while its window is on screen (a ⌘ shortcut works either way). Show the window (show), then try again.")
+        }
+        return try await withEffects(t, window: win) {
+            for c in combos {
+                Synth.key(c, to: t.pid)
+                await HandsCLI.nap(0.03)
+            }
+            return Done(say: "Sent \(combos.map(\.words).joined(separator: " ")) to \(t.name).", way: "keys")
+        }
+    }
+
+    private func menuTitle(_ el: AXUIElement) -> String { AX.string(el, kAXTitleAttribute) ?? "" }
+
+    private func menuShortcut(_ el: AXUIElement) -> String {
+        guard let ch = AX.string(el, "AXMenuItemCmdChar"), !ch.isEmpty else { return "" }
+        let mods = (AX.attr(el, "AXMenuItemCmdModifiers") as? Int) ?? 0
+        var s = ""
+        if mods & 16 != 0 { s += "fn " }
+        if mods & 4 != 0 { s += "⌃" }
+        if mods & 2 != 0 { s += "⌥" }
+        if mods & 1 != 0 { s += "⇧" }
+        if mods & 8 == 0 { s += "⌘" }
+        return s + ch
+    }
+
+    /// A command by its place in the menu bar: "File > Export as PDF…".
+    func menu(_ req: [String: Any]) async throws -> [String: Any] {
+        let t = try targetApp(req)
+        var parts: [String] = []
+        if let a = req["path"] as? [String] { parts = a }
+        if let s = req["path"] as? String {
+            parts = s.replacingOccurrences(of: "›", with: ">").split(separator: ">").map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+        guard let bar = AX.element(t.appEl, kAXMenuBarAttribute) else { throw Fail("cant", "\(t.name) has no menu bar.") }
+        var level = AX.elements(AX.attr(bar, kAXChildrenAttribute))
+        var item: AXUIElement?
+        var walked: [String] = []
+        func listing(_ items: [AXUIElement]) -> String {
+            items.compactMap { el -> String? in
+                let title = menuTitle(el)
+                guard !title.isEmpty, title != "Apple" else { return nil }
+                let key = menuShortcut(el)
+                let off = (AX.attr(el, kAXEnabledAttribute) as? Bool) == false
+                return title + (key.isEmpty ? "" : " (\(key))") + (off ? " [off]" : "")
+            }.prefix(60).joined(separator: ", ")
+        }
+        for name in parts {
+            let want = Self.norm(name)
+            guard let m = level.first(where: { Self.norm(menuTitle($0)) == want }) else {
+                let at = walked.isEmpty ? "\(t.name)'s menu bar" : "“\(walked.joined(separator: " › "))”"
+                throw Fail("not_found", "\(at) has no “\(name)”. It has: \(listing(level)).")
+            }
+            item = m
+            walked.append(menuTitle(m))
+            let sub = AX.elements(AX.attr(m, kAXChildrenAttribute)).first
+            level = sub.map { AX.elements(AX.attr($0, kAXChildrenAttribute)) } ?? []
+        }
+        // A menu, not a command: say what's in it.
+        guard let item, level.isEmpty else {
+            let at = walked.isEmpty ? "\(t.name)'s menus" : "“\(walked.joined(separator: " › "))” has"
+            return ["say": "\(at): \(listing(level)).", "way": "none"]
+        }
+        let path = walked.joined(separator: " › ")
+        if isOff(item) { throw Fail("off", "“\(path)” is off (greyed out) right now.") }
+        let win = try? window(t, req)
+        return try await withEffects(t, window: win) {
+            let e = AXUIElementPerformAction(item, kAXPressAction as CFString)
+            guard e == .success || e == .cannotComplete else {
+                throw Fail("no_effect", "\(t.name) refused “\(path)”.")
+            }
+            return Done(say: "Chose “\(path)” from \(t.name)'s menu.", way: "menu")
+        }
+    }
+
+    // ── select ──
+
+    func selectRow(_ entry: RefTable.Entry) throws {
+        if AXUIElementSetAttributeValue(entry.ax, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success { return }
+        var cur = AX.element(entry.ax, kAXParentAttribute)
+        var hops = 0
+        while let c = cur, hops < 6 {
+            if ElementWalker.rowed.contains(AX.string(c, kAXRoleAttribute) ?? "") {
+                if AXUIElementSetAttributeValue(c, kAXSelectedRowsAttribute as CFString, [entry.ax] as CFArray) == .success { return }
+                break
+            }
+            cur = AX.element(c, kAXParentAttribute)
+            hops += 1
+        }
+        throw Fail("no_effect", "\(desc(entry)) can't be selected this way.")
+    }
+
+    func select(_ req: [String: Any]) async throws -> [String: Any] {
+        let (_, entry) = try targetElement(req)
+        let t = try target(pid: entry.pid)
+        let win = windowOf(entry.ax)
+        let d = desc(entry)
+        if isOff(entry.ax) { throw Fail("off", "\(d) is off (greyed out).") }
+        if let option = req["option"] as? String {
+            guard ["AXPopUpButton", "AXMenuButton", "AXComboBox"].contains(entry.role) else {
+                throw Fail("cant", "\(d) has no options to choose from.")
+            }
+            return try await withEffects(t, window: win, target: entry, quiet: 0.06, most: 0.3, reportValue: false) {
+                try await self.pick(entry, option, d)
+            }
+        }
+        if entry.role == "AXRow" {
+            return try await withEffects(t, window: win, target: entry, quiet: 0.06, most: 0.3, reportValue: false) {
+                try self.selectRow(entry)
+                _ = await self.poll(0.4) { (AX.attr(entry.ax, kAXSelectedAttribute) as? Bool) == true }
+                return Done(say: "Selected \(d).", way: "element", extra: ["quiet": true])
+            }
+        }
+        if entry.role == "AXRadioButton" || entry.role == "AXTab" {
+            if valueString(entry.ax) == "1" { return ["say": "\(d) is already selected.", "way": "none"] }
+            return try await press(req)
+        }
+        throw Fail("cant", "\(d) isn't a row, a tab or a pop-up. Use press.")
+    }
+
+    /// A pop-up's option. Its menu has to open for that, so it shows for a moment.
+    private func pick(_ entry: RefTable.Entry, _ option: String, _ d: String) async throws -> Done {
+        let want = Self.norm(option)
+        func items() -> [AXUIElement] {
+            AX.elements(AX.attr(entry.ax, kAXChildrenAttribute)).flatMap { AX.elements(AX.attr($0, kAXChildrenAttribute)) }
+        }
+        func match(_ list: [AXUIElement]) -> AXUIElement? {
+            list.first { Self.norm(menuTitle($0)) == want } ?? {
+                let loose = list.filter { Self.norm(menuTitle($0)).contains(want) }
+                return loose.count == 1 ? loose[0] : nil
+            }()
+        }
+        func closeMenu() {
+            for m in AX.elements(AX.attr(entry.ax, kAXChildrenAttribute)) { AXUIElementPerformAction(m, kAXCancelAction as CFString) }
+        }
+        if Self.norm(valueString(entry.ax)) == want { return Done(say: "\(d) already says “\(option)”.", way: "none", extra: ["quiet": true]) }
+        var opened = false
+        if items().isEmpty {
+            AXUIElementPerformAction(entry.ax, kAXPressAction as CFString)
+            opened = true
+            _ = await poll(0.8) { !items().isEmpty }
+        }
+        let list = items()
+        guard let it = match(list) else {
+            if opened { closeMenu() }
+            let have = list.map(menuTitle).filter { !$0.isEmpty }.prefix(40).map { "“\($0)”" }.joined(separator: ", ")
+            throw Fail("not_found", "\(d) has no option “\(option)”." + (have.isEmpty ? "" : " It has: \(have)."))
+        }
+        let chosen = menuTitle(it)
+        let e = AXUIElementPerformAction(it, kAXPressAction as CFString)
+        let took = await poll(0.8) { Self.norm(self.valueString(entry.ax)) == Self.norm(chosen) }
+        if !took {
+            closeMenu()
+            if e != .success && e != .cannotComplete { throw Fail("no_effect", "\(d) didn't take “\(chosen)”.") }
+        }
+        return Done(say: "Chose “\(chosen)” in \(d)." + (took ? "" : " It doesn't show it yet."), way: "element", unsure: !took,
+                    extra: ["quiet": true])
+    }
+
+    // ── scroll ──
+
+    private func scrollArea(above el: AXUIElement) -> AXUIElement? {
+        var cur: AXUIElement? = el
+        var hops = 0
+        while let c = cur, hops < 40 {
+            if AX.string(c, kAXRoleAttribute) == "AXScrollArea" { return c }
+            cur = AX.element(c, kAXParentAttribute)
+            hops += 1
+        }
+        return nil
+    }
+
+    private func biggestScrollArea(in win: AXUIElement) -> AXUIElement? {
+        var best: (AXUIElement, CGFloat)?
+        var queue = [win]
+        var seen = 0
+        while !queue.isEmpty, seen < 1500 {
+            let cur = queue.removeFirst()
+            seen += 1
+            let v = AX.many(cur, [kAXRoleAttribute, kAXChildrenAttribute])
+            if (v[0] as? String) == "AXScrollArea", let f = AX.frame(cur), AX.element(cur, kAXVerticalScrollBarAttribute) != nil {
+                if best == nil || f.width * f.height > best!.1 { best = (cur, f.width * f.height) }
+                continue
+            }
+            queue.append(contentsOf: AX.elements(v[1]))
+        }
+        return best?.0
+    }
+
+    /// The thing that scrolls inside a scroll area.
+    private func document(of area: AXUIElement) -> AXUIElement? {
+        AX.elements(AX.attr(area, kAXContentsAttribute)).first
+            ?? AX.elements(AX.attr(area, kAXChildrenAttribute)).first { AX.string($0, kAXRoleAttribute) != "AXScrollBar" }
+    }
+
+    func scroll(_ req: [String: Any]) async throws -> [String: Any] {
+        let dir = (req["dir"] as? String)?.lowercased()
+        var entry: RefTable.Entry? = nil
+        if req["ref"] != nil || req["find"] != nil { entry = try targetElement(req).entry }
+        let t = try entry.map { try target(pid: $0.pid) } ?? targetApp(req)
+        let win = try entry.flatMap { windowOf($0.ax) } ?? window(t, req)
+
+        // Bring one thing into view.
+        if dir == nil {
+            guard let entry else { throw Fail("bad_request", "scroll needs a ref or find (bring that into view), or dir: up, down, left, right, top, bottom.") }
+            let d = desc(entry)
+            return try await withEffects(t, window: win) {
+                if ElementWalker.actionNames(entry.ax).contains("AXScrollToVisible"),
+                   AXUIElementPerformAction(entry.ax, "AXScrollToVisible" as CFString) == .success {
+                    return Done(say: "Scrolled to \(d).", way: "element")
+                }
+                guard let area = self.scrollArea(above: entry.ax), let areaFrame = AX.frame(area), let doc = self.document(of: area),
+                      let docFrame = AX.frame(doc), let el = AX.frame(entry.ax) else {
+                    throw Fail("cant", "\(d) isn't in something that scrolls.")
+                }
+                var moved = false
+                if let bar = AX.element(area, kAXVerticalScrollBarAttribute), docFrame.height > areaFrame.height + 1 {
+                    let v = (el.midY - docFrame.minY - areaFrame.height / 2) / (docFrame.height - areaFrame.height)
+                    moved = AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, NSNumber(value: Double(min(max(v, 0), 1)))) == .success
+                }
+                if let bar = AX.element(area, kAXHorizontalScrollBarAttribute), docFrame.width > areaFrame.width + 1,
+                   el.maxX < areaFrame.minX || el.minX > areaFrame.maxX {
+                    let v = (el.midX - docFrame.minX - areaFrame.width / 2) / (docFrame.width - areaFrame.width)
+                    moved = AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, NSNumber(value: Double(min(max(v, 0), 1)))) == .success || moved
+                }
+                guard moved else { throw Fail("no_effect", "Couldn't scroll to \(d).") }
+                let seen = await self.poll(0.5) { AX.frame(entry.ax).map { $0.intersects(areaFrame) } ?? false }
+                return Done(say: "Scrolled to \(d)." + (seen ? "" : " It may not be in view yet."), way: "element", unsure: !seen)
+            }
+        }
+
+        guard let dir, ["up", "down", "left", "right", "top", "bottom"].contains(dir) else {
+            throw Fail("bad_request", "dir can be up, down, left, right, top or bottom.")
+        }
+        let pages = min(max((req["pages"] as? Double) ?? Double((req["pages"] as? Int) ?? 1), 0.1), 50)
+        let area = entry.flatMap { scrollArea(above: $0.ax) } ?? biggestScrollArea(in: win)
+        return try await withEffects(t, window: win) {
+            let sideways = dir == "left" || dir == "right"
+            if let area, let bar = AX.element(area, sideways ? kAXHorizontalScrollBarAttribute : kAXVerticalScrollBarAttribute),
+               let was = AX.attr(bar, kAXValueAttribute) as? NSNumber {
+                var step = 0.25
+                if let a = AX.frame(area), let doc = self.document(of: area), let df = AX.frame(doc) {
+                    let (seen, whole) = sideways ? (a.width, df.width) : (a.height, df.height)
+                    if whole > seen + 1 { step = Double(seen / (whole - seen)) * 0.9 }
+                }
+                var v = was.doubleValue
+                switch dir {
+                case "top": v = 0
+                case "bottom": v = 1
+                case "up", "left": v -= step * pages
+                default: v += step * pages
+                }
+                v = min(max(v, 0), 1)
+                if abs(v - was.doubleValue) < 0.0005 {
+                    return Done(say: "Already at the \(dir == "up" || dir == "top" ? "top" : dir == "down" || dir == "bottom" ? "bottom" : dir) edge.", way: "none")
+                }
+                if AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, NSNumber(value: v)) == .success {
+                    return Done(say: "Scrolled \(dir).", way: "element")
+                }
+            }
+            // A web page shows no scroll bar to ask: page keys, to this app alone.
+            guard self.onScreen(t, win) else { throw Fail("needs_window", "This can only be scrolled with keys, and its window isn't on screen. Show the window first.") }
+            let key = ["up": "pageup", "down": "pagedown", "top": "cmd+up", "bottom": "cmd+down"][dir]
+            guard let key, let combo = Synth.parse(key) else { throw Fail("cant", "Nothing here scrolls \(dir).") }
+            for _ in 0..<max(1, Int(pages.rounded())) {
+                Synth.key(combo, to: t.pid)
+                await HandsCLI.nap(0.04)
+            }
+            return Done(say: "Scrolled \(dir) with keys sent to \(t.name).", way: "keys")
+        }
+    }
+
+    // ── show, open ──
+
+    /// Bring a window back on screen (not to the front, unless asked).
+    func show(_ req: [String: Any]) async throws -> [String: Any] {
+        let t = try targetApp(req)
+        let front = (req["front"] as? Bool) ?? false
+        var did: [String] = []
+        if t.app.isHidden {
+            t.app.unhide()
+            _ = await poll(1.0) { !t.app.isHidden }
+            did.append("unhidden")
+        }
+        let win = try window(t, req)
+        if minimized(win) {
+            AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            _ = await poll(1.2) { !self.minimized(win) }
+            await HandsCLI.nap(0.3)
+            did.append("out of the Dock")
+        }
+        if front {
+            AXUIElementSetAttributeValue(t.appEl, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            t.app.activate()
+            AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+            _ = await poll(1.5) { NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid }
+            did.append("in front")
+        }
+        let title = AX.string(win, kAXTitleAttribute) ?? ""
+        let state = windowState(t, win)
+        return ["say": did.isEmpty ? "\(t.name)'s window “\(title)” is already on screen (\(state))."
+                : "\(t.name)'s window “\(title)” is on screen now (\(state)).", "way": "element"]
+    }
+
+    private static func appURL(_ name: String) -> URL? {
+        if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: name) { return u }
+        let want = norm(name.hasSuffix(".app") ? String(name.dropLast(4)) : name)
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        for dir in ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities", home + "/Applications"] {
+            guard let items = try? FileManager.default.contentsOfDirectory(atPath: dir) else { continue }
+            if let hit = items.first(where: { $0.hasSuffix(".app") && norm(String($0.dropLast(4))) == want }) {
+                return URL(fileURLWithPath: dir).appendingPathComponent(hit)
+            }
+        }
+        return nil
+    }
+
+    /// Start an app, or open a file or an address. Not brought to the front unless asked.
+    func open(_ req: [String: Any]) async throws -> [String: Any] {
+        let cfg = NSWorkspace.OpenConfiguration()
+        let front = (req["front"] as? Bool) ?? false
+        cfg.activates = front
+        let where_ = front ? "in front" : "not in front"
+        if let address = req["url"] as? String {
+            guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+                throw Fail("bad_request", "open takes a web address that starts with http:// or https://.")
+            }
+            do { _ = try await NSWorkspace.shared.open(url, configuration: cfg) } catch {
+                throw Fail("no_effect", "Couldn't open that address: \(error.localizedDescription)")
+            }
+            return ["say": "Opened the address in the default browser (\(where_)).", "way": "element"]
+        }
+        if let path = req["path"] as? String {
+            let full = (path as NSString).expandingTildeInPath
+            guard FileManager.default.fileExists(atPath: full) else { throw Fail("not_found", "There is no file at \(path).") }
+            let file = URL(fileURLWithPath: full)
+            do {
+                if let with = req["with"] as? String {
+                    guard let appURL = Self.appURL(with) else { throw Fail("not_found", "No app “\(with)” on this Mac.") }
+                    _ = try await NSWorkspace.shared.open([file], withApplicationAt: appURL, configuration: cfg)
+                } else {
+                    _ = try await NSWorkspace.shared.open(file, configuration: cfg)
+                }
+            } catch let f as Fail { throw f } catch {
+                throw Fail("no_effect", "Couldn't open \(file.lastPathComponent): \(error.localizedDescription)")
+            }
+            return ["say": "Opened \(file.lastPathComponent) (\(where_)).", "way": "element"]
+        }
+        guard let name = req["app"] as? String, !name.isEmpty else {
+            throw Fail("bad_request", "open needs app (a name), path (a file) or url (an address).")
+        }
+        if let running = Self.findApp(name) {
+            _ = try target(pid: running.processIdentifier)
+            if front { return try await show(["app": "pid:\(running.processIdentifier)", "front": true]) }
+            return ["say": "\(running.localizedName ?? name) is already open.", "way": "none"]
+        }
+        guard let url = Self.appURL(name) else { throw Fail("not_found", "No app “\(name)” on this Mac.") }
+        do {
+            let app = try await NSWorkspace.shared.openApplication(at: url, configuration: cfg)
+            let t = try target(pid: app.processIdentifier)
+            _ = await poll(6) { !self.windows(t).isEmpty }
+            let n = windows(t).count
+            return ["say": "Opened \(t.name) (\(where_))" + (n == 0 ? "; it has no window yet." : "."), "way": "element"]
+        } catch let f as Fail { throw f } catch {
+            throw Fail("no_effect", "Couldn't open \(name): \(error.localizedDescription)")
+        }
+    }
+
+    // ── shot, clipboard ──
+
+    /// A picture of the window, with what's needed to turn a point in it into a point on screen.
+    func shot(_ req: [String: Any]) async throws -> [String: Any] {
+        let t = try targetApp(req)
+        let win = try window(t, req)
+        guard ScreenImage.allowed else {
+            throw Fail("no_permission", "Captain for Mac isn't allowed to record the screen (System Settings › Privacy & Security › Screen & System Audio Recording).")
+        }
+        guard onScreen(t, win), let frame = AX.frame(win) else { throw Fail("needs_window", "The window isn't on screen: there is nothing to picture.") }
+        let side = CGFloat(min(max((req["max_side"] as? Int) ?? 1600, 400), 2400))
+        guard let image = await ScreenImage.capture(mode: .window, pid: t.pid, windowFrame: frame, pointer: .zero, maxSide: side),
+              let png = ScreenImage.png(image) else {
+            throw Fail("no_effect", "Couldn't take a picture of that window.")
+        }
+        let path = (req["path"] as? String).map { ($0 as NSString).expandingTildeInPath }
+            ?? NSTemporaryDirectory() + "captain-shot-\(Int(Date().timeIntervalSince1970 * 1000)).png"
+        do { try png.write(to: URL(fileURLWithPath: path)) } catch {
+            throw Fail("no_effect", "Couldn't save the picture: \(error.localizedDescription)")
+        }
+        let scale = Double(image.width) / Double(max(frame.width, 1))
+        return ["say": "A picture of “\(AX.string(win, kAXTitleAttribute) ?? "")”: \(image.width)×\(image.height) pixels.", "path": path,
+                "pixels": [image.width, image.height],
+                "window": ["x": Double(frame.minX), "y": Double(frame.minY), "width": Double(frame.width), "height": Double(frame.height)],
+                "pixels_per_point": (scale * 1000).rounded() / 1000]
+    }
+
+    func clipboard(_ req: [String: Any]) throws -> [String: Any] {
+        let board = NSPasteboard.general
+        if let text = req["text"] as? String {
+            board.clearContents()
+            guard board.setString(text, forType: .string) else { throw Fail("no_effect", "Couldn't put that on the clipboard.") }
+            return ["say": "Put \(text.count) characters on the clipboard.", "way": "element"]
+        }
+        let text = board.string(forType: .string) ?? ""
+        if text.isEmpty { return ["say": "The clipboard holds no text.", "text": ""] }
+        let cap = 20_000
+        return ["say": "The clipboard holds \(text.count) characters" + (text.count > cap ? " (the first \(cap) given)." : "."),
+                "text": String(text.prefix(cap))]
+    }
+}

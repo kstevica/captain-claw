@@ -19,6 +19,18 @@ enum Main {
         if args.contains("--hands-trial") { HandsProbe.trial(args); return }
         if args.contains("--survey") { HandsProbe.survey(args); return }
         if args.contains("--outline") { HandsProbe.outline(args); return }
+        // Hands plan H1: the acts, from the command line — in a debug build only.
+        // The app people install has no way in to them: acting for an agent
+        // comes with the person's say (H2), never through a flag anyone can pass.
+        if args.contains("--act") || args.contains("--selftest-hands") {
+            #if DEBUG
+            if args.contains("--act") { HandsCLI.act(args) } else { HandsCLI.selftest(args) }
+            #else
+            FileHandle.standardError.write(Data("--act and --selftest-hands exist only in a debug build (swift build).\n".utf8))
+            exit(2)
+            #endif
+            return
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
