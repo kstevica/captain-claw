@@ -66,6 +66,166 @@ enum HandsCLI {
         }
     }
 
+    // ── --hands-link ──
+    //
+    // The channel (Hands.swift) against a deck, for a check that drives it from the deck's side:
+    //   -deckURL <address>  and  CAPTAIN_FOR_MAC_TOKEN  say which deck and this Mac's token for it;
+    //   --answers yes,no,…  what a stand-in answers to the questions, in order (then: no answer);
+    //   --off               the switch starts off (a line "on" / "off" on stdin flips it).
+    // It opens the fixture window, counts it as answered "only now", keeps nothing, and prints a line of
+    // JSON per event. The person's own switch, answers and clipboard are neither read nor changed.
+
+    static func link(_ args: [String]) {
+        HandsProbe.tool(windows: true) {
+            guard ScreenReader.trusted else { print(line(["event": "error", "say": "Accessibility isn't allowed for this binary"])); exit(2) }
+            guard let token = Captain.testToken, !Prefs.shared.deckBase.isEmpty else {
+                print(line(["event": "error", "say": "needs -deckURL and CAPTAIN_FOR_MAC_TOKEN"])); exit(2)
+            }
+            let statePath = NSTemporaryDirectory() + "captain-fixture-\(ProcessInfo.processInfo.processIdentifier).json"
+            try? FileManager.default.removeItem(atPath: statePath)
+            let proc = Process()
+            proc.executableURL = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
+            proc.arguments = ["--fixture", "--state", statePath]
+            do { try proc.run() } catch { print(line(["event": "error", "say": "couldn't start the fixture"])); exit(2) }
+            signal(SIGTERM, SIG_IGN)
+            let quit = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+            quit.setEventHandler {
+                proc.terminate()
+                try? FileManager.default.removeItem(atPath: statePath)
+                exit(0)
+            }
+            quit.resume()
+            let store = HandsStore(defaults: nil)
+            let asker = ScriptAsker()
+            asker.next = (HandsProbe.arg(args, "--answers") ?? "").split(separator: ",").map { $0 == "none" ? nil : String($0) }
+            let link = HandsLink(store: store)
+            link.makeAsker = { asker }
+            var fixtureApp: NSRunningApplication?
+            for _ in 0..<50 where fixtureApp == nil {
+                fixtureApp = NSRunningApplication(processIdentifier: proc.processIdentifier)
+                await nap(0.1)
+            }
+            guard let fixtureApp else { print(line(["event": "error", "say": "the fixture didn't start"])); exit(2) }
+            link.preAllowed = [HandsGate.key(fixtureApp)]
+            link.configure(base: Prefs.shared.deckBase, token: token)
+            store.on = !args.contains("--off")
+            print(line(["event": "started", "fixture": "pid:\(proc.processIdentifier)", "state": statePath]))
+            fflush(stdout)
+            var last = ""
+            Task { @MainActor in
+                while true {
+                    let now = link.state.words + " | asked \(asker.asked.count) | stopped \(store.stopped.joined(separator: ","))"
+                    if now != last {
+                        last = now
+                        print(line(["event": "state", "link": link.state.words, "asked": asker.asked.map(\.title),
+                                    "stopped": store.stopped, "record": store.log.map(\.words)]))
+                        fflush(stdout)
+                    }
+                    await nap(0.1)
+                }
+            }
+            do {
+                for try await raw in FileHandle.standardInput.bytes.lines {
+                    switch raw.trimmingCharacters(in: .whitespaces) {
+                    case "on": store.on = true
+                    case "off": store.on = false
+                    case "let": store.stopped = []
+                    case "quit":
+                        proc.terminate()
+                        try? FileManager.default.removeItem(atPath: statePath)
+                        return
+                    default: break
+                    }
+                }
+            } catch {}
+            proc.terminate()
+            try? FileManager.default.removeItem(atPath: statePath)
+        }
+    }
+
+    // ── --selftest-link ──
+    //
+    // How a request from the deck is fitted to this Mac and how an answer is packed for the deck
+    // (Hands.swift), and the refusals that need no window. Reads nothing on screen: it runs on a
+    // locked Mac too, without Accessibility.
+
+    static func linkSelftest() {
+        HandsProbe.tool {
+            var checks: [[String: Any]] = []
+            func check(_ name: String, _ ok: Bool, note: String = "") {
+                var c: [String: Any] = ["check": name, "ok": ok]
+                if !note.isEmpty { c["note"] = note }
+                checks.append(c)
+            }
+            // A request, fitted.
+            var shot: [String: Any] = ["action": "shot", "app": "Notes", "path": "/Users/someone/Desktop/x.png"]
+            HandsLink.fit(&shot)
+            check("a picture is asked to travel in the answer, and the agent's path is dropped", shot["path"] == nil && (shot["inline"] as? Bool) == true)
+            var batch: [String: Any] = ["action": "batch", "steps": [["action": "look"], ["action": "shot", "path": "/tmp/y.png"]]]
+            HandsLink.fit(&batch)
+            let steps = (batch["steps"] as? [[String: Any]]) ?? []
+            check("the same inside a batch", steps.count == 2 && steps[1]["path"] == nil && (steps[1]["inline"] as? Bool) == true && steps[0]["inline"] == nil)
+            var press: [String: Any] = ["action": "press", "app": "Notes", "find": "Done"]
+            HandsLink.fit(&press)
+            check("any other request goes as it came", press.count == 3 && (press["find"] as? String) == "Done")
+
+            // An answer, packed.
+            var r = HandsLink.result("ma_1", ["ok": true, "say": "Notes — window “Shopping”", "outline": "[1] button “Done”\n[2] text field “Title”",
+                                              "controls": 2, "off_screen": 0, "action": "look", "ms": 41])
+            check("a look: the first line and the outline are what the agent reads",
+                  (r["content"] as? String) == "Notes — window “Shopping”\n[1] button “Done”\n[2] text field “Title”" && (r["ok"] as? Bool) == true
+                      && (r["id"] as? String) == "ma_1" && (r["type"] as? String) == "result")
+            let data = (r["data"] as? [String: Any]) ?? [:]
+            check("the rest rides beside it, without repeating the outline", (data["controls"] as? Int) == 2 && data["outline"] == nil && data["say"] == nil
+                  && r["error"] == nil && r["says"] == nil)
+            r = HandsLink.result("ma_2", ["ok": true, "say": "2 match “Done”.", "found": ["[1] button “Done”", "[7] menu item “Done”"], "action": "find"])
+            check("a find: the matches follow the first line", (r["content"] as? String) == "2 match “Done”.\n[1] button “Done”\n[7] menu item “Done”")
+            r = HandsLink.result("ma_3", ["ok": true, "say": "Pressed button “Done”.", "way": "element", "changed": ["[3] text “Saved”"],
+                                          "record": "Pressed button “Done”.", "in_app": "Notes", "action": "press"])
+            check("an act: what changed follows, and the record's words go for the person's pages",
+                  (r["content"] as? String) == "Pressed button “Done”.\nChanged:\n[3] text “Saved”" && (r["says"] as? String) == "Pressed button “Done”."
+                      && ((r["data"] as? [String: Any])?["way"] as? String) == "element")
+            r = HandsLink.result("ma_4", ["ok": true, "say": "Typed “the plan for March” into text field “Title”.", "way": "insert",
+                                          "record": "Typed 18 characters into text field “Title”.", "action": "type"])
+            check("typing: the person's pages get the count, never the text", (r["says"] as? String) == "Typed 18 characters into text field “Title”."
+                  && !((r["says"] as? String) ?? "").contains("March"))
+            r = HandsLink.result("ma_5", ["ok": false, "code": "refused", "say": "The person said no: Scout may not press button “Send” in Mail.",
+                                          "record": "The person said no.", "action": "press"])
+            check("a refusal: the reason is the error, with its code", (r["ok"] as? Bool) == false && (r["code"] as? String) == "refused"
+                  && (r["error"] as? String) == "The person said no: Scout may not press button “Send” in Mail." && (r["says"] as? String) == "The person said no.")
+            r = HandsLink.result("ma_6", ["ok": true, "say": "A picture of “Shopping”: 800×600 pixels.", "image": "QUJD", "image_type": "image/jpeg",
+                                          "pixels": [800, 600], "action": "shot"])
+            check("a picture rides in the answer, not in its data", (r["image"] as? String) == "QUJD" && (r["image_type"] as? String) == "image/jpeg"
+                  && (r["data"] as? [String: Any])?["image"] == nil)
+            let packed = (try? JSONSerialization.data(withJSONObject: r)) != nil
+            check("an answer is plain data", packed)
+
+            // The gate, where no window is needed.
+            let store = HandsStore(defaults: nil)
+            let asker = ScriptAsker()
+            let gate = HandsGate(store: store, agent: "scout", asker: asker)
+            store.agentNames["scout"] = "Scout"
+            let s = HandsSession(gate: gate)
+            var out = await s.run(["action": "apps"])
+            check("off: nothing, whoever asks", (out["code"] as? String) == "switched_off" || (out["code"] as? String) == "no_permission")
+            store.on = true
+            store.stop("scout")
+            out = await s.run(["action": "apps"])
+            check("stopped by the agent's id, named by its name", ScreenReader.trusted ? ((out["code"] as? String) == "stopped" && ((out["say"] as? String) ?? "").contains("Scout")) : true,
+                  note: ScreenReader.trusted ? "" : "skipped: Accessibility isn't allowed")
+            store.letAgain("scout")
+            if ScreenLock.locked, ScreenReader.trusted {
+                out = await s.run(["action": "look", "app": "Finder"])
+                check("the screen is locked: refused, and nobody is asked", (out["code"] as? String) == "locked" && asker.asked.isEmpty
+                      && (out["record"] as? String) == "Refused: the screen is locked.")
+            }
+            check("the link says in words where it stands", HandsLink.State.off.words.contains("No agent") && HandsLink.State.connected("Ana").words.contains("Ana"))
+            let failed = checks.filter { ($0["ok"] as? Bool) != true }.compactMap { $0["check"] as? String }
+            print(Probe.json(["ok": failed.isEmpty, "passed": checks.count - failed.count, "failed": failed, "checks": checks]))
+            exit(failed.isEmpty ? 0 : 1)
+        }
+    }
+
     // ── --selftest-hands ──
 
     static func selftest(_ args: [String]) {
@@ -93,6 +253,7 @@ enum HandsCLI {
                 fflush(stdout)
             }
             guard ScreenReader.trusted else { finish("Accessibility isn't allowed for this binary"); exit(2) }
+            guard !ScreenLock.locked else { finish("the screen is locked: a locked Mac shows its windows to nobody. Unlock it and run this again"); exit(2) }
 
             let statePath = NSTemporaryDirectory() + "captain-fixture-\(ProcessInfo.processInfo.processIdentifier).json"
             try? FileManager.default.removeItem(atPath: statePath)

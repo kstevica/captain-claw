@@ -89,7 +89,16 @@ final class HandsSession {
     static let acts: Set<String> = ["press", "tick", "set_text", "type", "keys", "menu", "select", "scroll", "show", "open", "clipboard"]
     /// Refusals that are the person's rules, worth a line in the record whatever was asked.
     static let ruled: Set<String> = ["never", "not_allowed", "stopped", "switched_off", "paused", "refused", "no_answer", "alone",
-                                     "secret", "unknown_page"]
+                                     "secret", "unknown_page", "locked"]
+    /// A refusal by the person's rules, in a few words for the deck's Activity.
+    static let recordWords: [String: String] = [
+        "never": "Refused: that is never an agent's.", "not_allowed": "Refused: the person doesn't let it use that app.",
+        "stopped": "Refused: the person stopped it.", "switched_off": "Refused: agents can't use this Mac.",
+        "paused": "Paused: the person is using the window.", "refused": "The person said no.",
+        "no_answer": "The person didn't answer.", "alone": "Refused: a step that needs a yes was inside a batch.",
+        "secret": "Refused: a secret is never read or typed.", "unknown_page": "Refused: the page couldn't be told.",
+        "locked": "Refused: the screen is locked.",
+    ]
     let reader = ScreenReader()
     let refs = RefTable()
     let gate: HandsGate
@@ -153,16 +162,23 @@ final class HandsSession {
         // The record: what was done, in plain words; never what was typed.
         let ok = (out["ok"] as? Bool) == true
         let code = (out["code"] as? String) ?? ""
+        // The same words go back with the answer as "record": what the deck's Activity may show.
+        var record: String?
         if action != "batch" {
             if ok, Self.acts.contains(action), (out["way"] as? String) != "none" {
-                gate.store.note(gate.agent, lastApp, (out["log"] as? String) ?? (out["say"] as? String) ?? action)
+                record = (out["log"] as? String) ?? (out["say"] as? String) ?? action
+                gate.store.note(gate.agent, lastApp, record ?? "")
             } else if !ok, Self.ruled.contains(code) {
+                record = Self.recordWords[code] ?? code
                 gate.store.note(gate.agent, lastApp, (out["say"] as? String) ?? code, refused: true)
             } else if !ok, Self.acts.contains(action) {
-                gate.store.note(gate.agent, lastApp, "Couldn't \(action.replacingOccurrences(of: "_", with: " ")) (\(code)).", refused: true)
+                record = "Couldn't \(action.replacingOccurrences(of: "_", with: " ")) (\(code))."
+                gate.store.note(gate.agent, lastApp, record ?? "", refused: true)
             }
         }
         out["log"] = nil
+        out["record"] = record
+        if !lastApp.isEmpty { out["in_app"] = lastApp }
         out["action"] = action
         out["ms"] = Int(Date().timeIntervalSince(t0) * 1000)
         return out

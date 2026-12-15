@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
-import { AlertCircle, Check, Copy, Download, Globe, Loader2, Monitor, Trash2 } from 'lucide-react'
-import { EXTENSION_ZIP, MAC_APP_ZIP, listConnections, removeBrowser, type ConnectedBrowser } from '../../services/browserClip'
+import { AlertCircle, Check, Copy, Download, Globe, Hand, Loader2, Lock, Monitor, Square, Trash2 } from 'lucide-react'
+import {
+  EXTENSION_ZIP, MAC_APP_ZIP, listConnections, macActivity, removeBrowser, stopOnMac,
+  type ConnectedBrowser, type MacActivity,
+} from '../../services/browserClip'
 import BrowserRecordings from './BrowserRecordings'
 
 // Connections → Browser: Captain for Chrome — how to put it in Chrome — and
@@ -27,6 +30,74 @@ const ACTIONS: [string, string][] = [
   ['Watch it · Remember', 'a daily check; facts kept for later'],
 ]
 
+// A connected Mac and its agents: whether it lends its hands, what an agent is
+// doing there now, and Stop. Switching it on, answering for an app and letting
+// a stopped agent again happen at the Mac only.
+function MacHandsLine({ id, hands, onStop }: { id: string; hands: MacActivity | null; onStop: (agent: string) => void }) {
+  if (!hands) return null
+  const mac = hands.macs.find((m) => m.id === id)
+  if (!mac) {
+    return (
+      <div className="mt-0.5 text-[11px] text-zinc-500">
+        Agents can't use this Mac now — it lends its hands while Captain for Mac is open there with{' '}
+        <b className="text-zinc-400">Settings › Hands › Agents can use this Mac</b> switched on.
+      </div>
+    )
+  }
+  const now = hands.now.filter((a) => a.mac === mac.name)
+  const last = hands.recent.find((a) => a.mac === mac.name)
+  return (
+    <div className="mt-1 space-y-1">
+      <div className="flex items-center gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-400">
+        <Hand className="h-3 w-3" /> Your agents can use this Mac — each app only after you say so there.
+      </div>
+      {mac.locked && (
+        <div className="flex items-center gap-1.5 text-[11px] text-amber-600 dark:text-amber-400">
+          <Lock className="h-3 w-3" /> Its screen is locked: nothing is read or worked there until you unlock it.
+        </div>
+      )}
+      {now.map((a) => (
+        <div key={a.slug + (a.doing || '')} className="flex items-center gap-2 text-[11px] text-zinc-300">
+          <Loader2 className="h-3 w-3 animate-spin text-zinc-500" />
+          <span className="min-w-0 truncate">
+            <b>{a.agent}</b> — {a.paused ? 'paused: you are using the window' : a.doing}
+          </span>
+          <button
+            onClick={() => onStop(a.slug)}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-red-600 dark:text-red-400 hover:bg-red-500/10"
+          >
+            <Square className="h-3 w-3" /> Stop
+          </button>
+        </div>
+      ))}
+      {now.length === 0 && mac.working && (
+        <div className="flex items-center gap-2 text-[11px] text-zinc-400">
+          <span className="min-w-0 truncate">
+            An agent has a window of {mac.working.app || 'an app'} in hand{mac.working.paused ? ' (paused: you are using it)' : ''}.
+          </span>
+          <button
+            onClick={() => onStop(mac.working!.agent)}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-red-600 dark:text-red-400 hover:bg-red-500/10"
+          >
+            <Square className="h-3 w-3" /> Stop
+          </button>
+        </div>
+      )}
+      {mac.stopped.length > 0 && (
+        <div className="text-[11px] text-amber-600 dark:text-amber-400">
+          Stopped there: {mac.stopped.join(', ')}. Only you let it again, at the Mac (Settings › Hands).
+        </div>
+      )}
+      {now.length === 0 && last && (
+        <div className="text-[11px] text-zinc-500 truncate">
+          Last: <b className="text-zinc-400">{last.agent}</b> — {last.ok ? last.says : (last.error || last.says)}
+          {last.at ? ` · ${when(last.at)}` : ''}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export default function BrowserConnection({ active = true, onStatus }: { active?: boolean; onStatus?: (s: BrowsersStatus) => void }) {
   const [browsers, setBrowsers] = useState<ConnectedBrowser[] | null>(null)
   const [macApp, setMacApp] = useState(false)
@@ -34,6 +105,7 @@ export default function BrowserConnection({ active = true, onStatus }: { active?
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
   const [removing, setRemoving] = useState('')
+  const [hands, setHands] = useState<MacActivity | null>(null)
   const deck = window.location.origin
 
   const load = useCallback(async () => {
@@ -44,18 +116,32 @@ export default function BrowserConnection({ active = true, onStatus }: { active?
       setExtVersion(extensionVersion)
       setError('')
       onStatus?.({ connected: list.length })
+      // What a connected Mac does for the agents (a deck from before this has no such page).
+      if (list.some((b) => b.kind === 'desktop')) setHands(await macActivity().catch(() => null))
+      else setHands(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load browsers')
     }
   }, [onStatus])
 
-  // A browser connects from another tab: the list follows while it shows.
+  const stopAgent = async (mac: string, agent: string) => {
+    try {
+      await stopOnMac(mac, agent)
+      await load()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not stop it')
+    }
+  }
+
+  // A browser connects from another tab: the list follows while it shows
+  // (faster while an agent is working a Mac, so Stop is at hand).
+  const busy = !!hands && (hands.now.length > 0 || hands.macs.some((m) => m.working))
   useEffect(() => {
     load()
     if (!active) return
-    const t = setInterval(load, 10000)
+    const t = setInterval(load, busy ? 2500 : 10000)
     return () => clearInterval(t)
-  }, [active, load])
+  }, [active, load, busy])
 
   const copy = () => {
     navigator.clipboard?.writeText(deck).then(() => {
@@ -212,6 +298,7 @@ export default function BrowserConnection({ active = true, onStatus }: { active?
                       Connected {when(b.created_at)} · last used {when(b.last_used_at)}
                       {b.version ? ` · extension ${b.version}` : ''}
                     </div>
+                    {b.kind === 'desktop' && <MacHandsLine id={b.id} hands={hands} onStop={(agent) => stopAgent(b.id, agent)} />}
                     {b.version_state === 'update' && (
                       <div className="mt-0.5 text-[11px] text-amber-600 dark:text-amber-400">
                         Version {extVersion} is ready —{' '}

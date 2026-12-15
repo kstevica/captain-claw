@@ -939,7 +939,10 @@ async def list_browsers(user: dict = Depends(get_current_user)):
     from captain_claw.flight_deck.browser_hands import connected_token_ids, live_connections
 
     rows = await get_db().list_pats(str(user["id"]))
+    from captain_claw.flight_deck import mac_hands
+
     lent = connected_token_ids(str(user["id"]))   # open for the agents' browser tool now
+    lent |= mac_hands.connected_token_ids(str(user["id"]))   # … and the Macs that lend their hands now
     live = live_connections(str(user["id"]))
     searching = {c.token_id: list(c.search_engines) for c in live}
     reading = {c.token_id for c in live if c.reads_pages}
@@ -1013,9 +1016,11 @@ async def remove_browser(token_id: str, user: dict = Depends(get_current_user)):
     if not any(r["id"] == token_id and token_kind(r.get("name")) for r in rows):
         raise HTTPException(404, "No such browser")
     await db.revoke_pat(token_id, str(user["id"]))
+    from captain_claw.flight_deck import mac_hands
     from captain_claw.flight_deck.browser_hands import drop_token
 
     await drop_token(str(user["id"]), token_id)
+    await mac_hands.drop_token(str(user["id"]), token_id)
     forget_version(token_id)
     return {"ok": True}
 
@@ -1075,9 +1080,11 @@ async def disconnect_self(request: Request, user: dict = Depends(get_clip_caller
     row = await db.get_pat_by_hash(hash_token(raw))
     if row and token_kind(row.get("name")):
         await db.revoke_pat(row["id"], str(user["id"]))
+        from captain_claw.flight_deck import mac_hands
         from captain_claw.flight_deck.browser_hands import drop_token
 
         await drop_token(str(user["id"]), str(row["id"]))
+        await mac_hands.drop_token(str(user["id"]), str(row["id"]))
         forget_version(str(row["id"]))
     return {"ok": True}
 

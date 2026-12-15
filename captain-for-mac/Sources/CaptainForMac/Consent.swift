@@ -47,6 +47,8 @@ final class HandsStore: ObservableObject {
     @Published var names: [String: String] { didSet { d?.set(names, forKey: "handsAppNames") } }
     /// Agents the person stopped: nothing of theirs runs until "Let it again".
     @Published var stopped: [String] { didSet { d?.set(stopped, forKey: "handsStopped") } }
+    /// An agent's id → the name it goes by (the deck says both; answers are kept by id, so a rename keeps them).
+    @Published var agentNames: [String: String] { didSet { d?.set(agentNames, forKey: "handsAgentNames") } }
     @Published var working: Working?
     @Published var log: [Line] = []
     /// Agents with a session open on this Mac.
@@ -60,7 +62,11 @@ final class HandsStore: ObservableObject {
         answers = (defaults?.dictionary(forKey: "handsAnswers") as? [String: [String: String]]) ?? [:]
         names = (defaults?.dictionary(forKey: "handsAppNames") as? [String: String]) ?? [:]
         stopped = defaults?.stringArray(forKey: "handsStopped") ?? []
+        agentNames = (defaults?.dictionary(forKey: "handsAgentNames") as? [String: String]) ?? [:]
     }
+
+    /// The name *agent* goes by.
+    func label(_ agent: String) -> String { agentNames[agent] ?? agent }
 
     func answer(_ agent: String, _ app: String) -> String? { answers[agent]?[app] }
 
@@ -138,6 +144,17 @@ enum NeverList {
     }
 }
 
+/// Is the person's session locked (the lock screen is up, or the display sleeps behind a password)?
+enum ScreenLock {
+    static var locked: Bool {
+        guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (d["CGSSessionScreenIsLocked"] as? Bool) == true || (d["CGSSessionScreenIsLocked"] as? Int) == 1
+    }
+
+    static let lockedNote = Notification.Name("com.apple.screenIsLocked")
+    static let unlockedNote = Notification.Name("com.apple.screenIsUnlocked")
+}
+
 struct AskRequest {
     enum Kind { case app, yes }
     struct Answer {
@@ -176,7 +193,10 @@ final class HandsGate {
     enum Use { case read, act, keys }
 
     let store: HandsStore
+    /// The agent's id: what the person's answers are kept by.
     let agent: String
+    /// The name it goes by, for what the person and the agent read.
+    var who: String { store.label(agent) }
     var asker: Asker
     var askTimeout: Double = 60
     /// Apps allowed "only now": for this session, never kept.
@@ -203,9 +223,9 @@ final class HandsGate {
         self.decks = decks ?? [Prefs.shared.deckBase].filter { !$0.isEmpty }
         store.active.insert(agent)
         watching = NotificationCenter.default.addObserver(forName: .handsStopped, object: nil, queue: .main) { [weak self] n in
-            let who = n.object as? String
+            let stopped = n.object as? String
             MainActor.assumeIsolated {
-                guard let self, who == self.agent else { return }
+                guard let self, stopped == self.agent else { return }
                 self.asker.cancel()
                 self.release()
             }
@@ -225,10 +245,14 @@ final class HandsGate {
 
     func general() throws {
         if store.stopped.contains(agent) {
-            throw Fail("stopped", "The person stopped \(agent) on this Mac. Only they can let it work here again (Captain for Mac › Settings › Hands).")
+            throw Fail("stopped", "The person stopped \(who) on this Mac. Only they can let it work here again (Captain for Mac › Settings › Hands).")
         }
         guard store.on else {
             throw Fail("switched_off", "Agents can't use this Mac: the person hasn't switched it on (Captain for Mac › Settings › Hands › Agents can use this Mac).")
+        }
+        // A locked Mac shows its windows to nobody, and the person isn't there to see what is done.
+        if ScreenLock.locked {
+            throw Fail("locked", "This Mac's screen is locked. Nothing on it is read or worked until the person unlocks it. Tell them, and go on with what doesn't need the Mac.")
         }
     }
 
@@ -245,7 +269,7 @@ final class HandsGate {
         if let why = NeverList.why(bundle, name: name, terminalsOn: store.terminals) { throw Fail("never", why) }
         switch store.answer(agent, key) {
         case "always": return
-        case "never": throw Fail("not_allowed", "The person doesn't let \(agent) use \(name) on this Mac.")
+        case "never": throw Fail("not_allowed", "The person doesn't let \(who) use \(name) on this Mac.")
         default:
             if once.contains(key) { return }
             throw NeedAnswer(key: key, name: name)
@@ -263,7 +287,7 @@ final class HandsGate {
     /// Ask the person about an app, and keep what they said.
     func settle(_ need: NeedAnswer) async throws {
         let a = await asker.ask(AskRequest(
-            kind: .app, agent: agent, title: "Let \(agent) use \(need.name)?",
+            kind: .app, agent: agent, title: "Let \(who) use \(need.name)?",
             detail: "It could read what is in \(need.name)'s windows, and press, type and choose things there. Anything that can't be taken back still needs your yes each time.",
             answers: [.init(id: "never", title: "Never"), .init(id: "once", title: "Only now"), .init(id: "always", title: "Always")],
             timeout: askTimeout))
@@ -278,9 +302,9 @@ final class HandsGate {
         case "never":
             store.set(agent, need.key, name: need.name, "never")
             store.note(agent, need.name, "The person doesn't let it use \(need.name).", refused: true)
-            throw Fail("not_allowed", "The person doesn't let \(agent) use \(need.name) on this Mac.")
+            throw Fail("not_allowed", "The person doesn't let \(who) use \(need.name) on this Mac.")
         default:
-            throw Fail("no_answer", "The person hasn't answered whether \(agent) may use \(need.name). Nothing was read or done there.")
+            throw Fail("no_answer", "The person hasn't answered whether \(who) may use \(need.name). Nothing was read or done there.")
         }
     }
 
@@ -356,7 +380,7 @@ final class HandsGate {
             }
         }
         if use != .read, paused {
-            throw Fail("paused", "The person is using that window themself, so \(agent) is paused. It goes on when they say so (the label on the window, or Captain for Mac › Settings › Hands).")
+            throw Fail("paused", "The person is using that window themself, so \(who) is paused. It goes on when they say so (the label on the window, or Captain for Mac › Settings › Hands).")
         }
         workingWindow = win
         workingPid = app.processIdentifier
@@ -403,7 +427,7 @@ final class HandsGate {
         }
         store.note(agent, app, "Asked the person: may it \(what)?")
         let a = await asker.ask(AskRequest(
-            kind: .yes, agent: agent, title: "\(agent) wants to \(what) in \(app)",
+            kind: .yes, agent: agent, title: "\(who) wants to \(what) in \(app)",
             detail: "It asks first because \(why), and that may not be something you can take back.",
             answers: [.init(id: "no", title: "Don't"), .init(id: "yes", title: "Allow this once")],
             timeout: askTimeout))
@@ -412,9 +436,9 @@ final class HandsGate {
         case "yes": store.note(agent, app, "The person said yes.")
         case "no":
             store.note(agent, app, "The person said no.", refused: true)
-            throw Fail("refused", "The person said no: \(agent) may not \(what) in \(app).")
+            throw Fail("refused", "The person said no: \(who) may not \(what) in \(app).")
         default:
-            throw Fail("no_answer", "The person hasn't answered whether \(agent) may \(what) in \(app). It was not done.")
+            throw Fail("no_answer", "The person hasn't answered whether \(who) may \(what) in \(app). It was not done.")
         }
     }
 }

@@ -33,6 +33,26 @@ It needs a Flight Deck 0.8.8 or newer.
   (`vfs:screen-clips/<day>-<app>-<title>/`: screen.md, selection.md,
   screenshot.png, clip.json) and into the agent's own chat, as your words.
 
+## Agents working this Mac
+
+Off until you switch it on: **Settings → Hands → Agents can use this Mac**. With it on, the app keeps a
+connection open to your Flight Deck (`/fd/clip/desk/ws`, `captain_claw/flight_deck/mac_hands.py`) and your own
+agents can ask it to look at a window, find a control and work it. The Mac decides, not the deck:
+
+- **App by app.** The first time an agent wants an app, a small window asks you: Never / Only now / Always.
+  Only a click of your own mouse answers it.
+- **Never theirs:** password managers, the system's own prompts and settings, this app's windows, your Flight
+  Deck's pages. Terminal and scripting apps unless you turn them on.
+- **A yes first** for anything that can't be taken back (send, delete, pay, install…), each time.
+- **Your input wins:** click or type in the window an agent is working and it pauses until you say go on.
+- **Stop:** Esc twice, the label on the window, the menu-bar icon, the held key, or Flight Deck
+  (Connections → Browser). A stopped agent stays stopped until you let it again here.
+- **A locked screen:** nothing is read or worked until you unlock it.
+
+The deck carries requests and answers. Nothing it sends can switch this on, answer for an app, say yes to a
+step or let a stopped agent again; the one thing it can ask for is Stop. Only your own agents reach it, in
+their own turns: never a shared agent's member or a public page's visitor.
+
 ## Build
 
 ```bash
@@ -76,7 +96,7 @@ answer it.
 - `--probe 2 [--app <bundle id>] [--shot window|screen --ocr accurate|fast] [--doc]`
   reads the screen once and prints what it got (timings, tree stats).
 - `--selftest-hold` — the hold-key logic on synthetic events.
-- Hands plan H1 + H2 (looking and acting, and the person staying in charge of it; no agent can reach it yet):
+- Hands plan H1 + H2 (looking and acting, and the person staying in charge of it):
   `--selftest-hands [--no-front] [--verbose]` opens the fixture window as its own process and works it.
   Every act is checked against the fixture's own account of what happened to it, and every rule of the gate
   against what it must refuse: off until switched on; app by app (Never / Only now / Always, per agent);
@@ -93,6 +113,16 @@ answer it.
   Actions: `apps`, `look`, `find`, `press`, `tick`, `set_text`, `type`, `keys`, `menu`, `select`, `scroll`,
   `show`, `open`, `wait`, `shot`, `clipboard`, `batch` (up to 10 steps; a step can carry `then`: what must
   be true after it). An element is named by `ref` (from look or find) or by `find` (what it's called).
+- Hands plan H3 (the channel to the deck):
+  `--selftest-link` checks how a request from the deck is fitted to this Mac and how an answer is packed for
+  it, and the refusals that need no window. It reads nothing on screen, so it runs on a locked Mac too.
+  `checks/channel_check.py` (run with the repo's Python: `<repo>/.venv/bin/python captain-for-mac/checks/channel_check.py
+  [debug binary]`) is the channel end to end: it starts the deck's own routes for the Mac on a spare port with
+  a database of its own, starts the app against it (`--hands-link`: the real channel and gate, working the
+  fixture window, a stand-in answering the questions, nothing kept), and asks things of the Mac the way an
+  agent does. Each answer is checked against the fixture's own account. On a locked Mac it checks the
+  refusal and the connection, and says which checks it skipped.
+  The deck's side has its own tests: `tests/test_flight_deck/test_mac_hands.py`.
 - Hands plan H0 (measuring, before agents can act on the Mac):
   `--outline <bundle id>` prints a window as an outline of things to point at (refs, roles, labels);
   `--survey <bundle id,…> [--launch]` reads each app's front window and prints counts only (no text):
