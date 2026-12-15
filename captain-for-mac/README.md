@@ -42,7 +42,10 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
 - **App by app.** The first time an agent wants an app, a small window asks you: Never / Only now / Always.
   Only a click of your own mouse answers it.
 - **Never theirs:** password managers, the system's own prompts and settings, this app's windows, your Flight
-  Deck's pages. Terminal and scripting apps unless you turn them on.
+  Deck's pages.
+- **Apps that run commands** (Terminal, iTerm, Script Editor, Shortcuts…) are asked for like any app, and the
+  question says what a yes means there: nothing asks again before each command. One switch turns them all off
+  (Settings › Hands).
 - **A yes first** for anything that can't be taken back (send, delete, pay, install…), each time.
 - **Your input wins:** click or type in the window an agent is working and it pauses until you say go on.
 - **Stop:** Esc twice, the label on the window, the menu-bar icon, the held key, or Flight Deck
