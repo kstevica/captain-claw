@@ -132,8 +132,8 @@ answer it.
   `tests/test_flight_deck/test_mac_tool.py`):
   `checks/agent_run.py` is one real agent working this Mac, end to end: a private Flight Deck with its own
   data folder, the app's test mode connected to it, one agent on the model you name, one task. It prints each
-  tool call, the agent's answer and the Mac's own record. The test agent has only the `mac` tool and its own
-  files, so it has no other way to this Mac, and the check fails if the tool was never used. The model's key
+  tool call, the agent's answer and the Mac's own record. The test agent's shell refuses every
+  command, so no script of its own runs on this Mac, and the check fails if the `mac` tool was never used. The model's key
   comes from the environment and is removed from the run folder afterwards. See the top of the file.
 - Hands plan H0 (measuring, before agents can act on the Mac):
   `--outline <bundle id>` prints a window as an outline of things to point at (refs, roles, labels);

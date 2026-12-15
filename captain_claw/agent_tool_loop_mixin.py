@@ -2133,6 +2133,12 @@ class AgentToolLoopMixin:
                 if _tool_lower == "browser" and result.success and isinstance(arguments, dict):
                     loop_guards.forget_browser_looks_after_act(
                         getattr(self, "_turn_tool_call_counts", {}), str(arguments.get("action", "")))
+                # …and so does acting on the person's Mac: look → press → look
+                # is how a window is worked. An act that failed counts too (a
+                # batch that stopped half-way did its first steps).
+                if _tool_lower == "mac" and isinstance(arguments, dict):
+                    loop_guards.forget_mac_looks_after_act(
+                        getattr(self, "_turn_tool_call_counts", {}), str(arguments.get("action", "")))
                 # …and a spawn (or work handed out) makes the next agent list new.
                 if _tool_lower == "flight_deck" and result.success and isinstance(arguments, dict):
                     loop_guards.forget_fleet_looks_after_change(

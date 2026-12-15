@@ -12,8 +12,11 @@ the Mac's own record of what was done.
       <repo>/.venv/bin/python captain-for-mac/checks/agent_run.py <run folder> <debug binary> "<task>"
 
 Run it from the repo's root (the deck and the agent run this checkout's code).
-Optional: E2E_TOOLS (the test agent's tools; default mac,read,write, so it has
-no other way to this Mac; "all" for the agent's own), E2E_ARCHETYPE (a store
+Optional: E2E_SHELL (default off: the test agent's shell refuses every
+command, so the run shows what the `mac` tool does and no script of the
+agent's own runs on this Mac; "on" for the agent's own shell), E2E_TOOLS (the
+tools it is given on top of the ones every agent has; default mac,read,write;
+"all" for a new agent's own list), E2E_ARCHETYPE (a store
 agent's id, e.g. computer-user), E2E_ANSWERS
 (the stand-in's answers in order: yes,no,none…), E2E_TIMEOUT (seconds),
 E2E_CONTEXT (the model's context size). The model's key is read from the
@@ -68,11 +71,18 @@ async def main() -> int:
         mac = (state.get("macs") or [{}])[0]
         out["mac"] = {"state": state.get("state"), "locked": mac.get("locked"), "version": mac.get("version")}
         config = agent_config(args, workspace, "mac-e2e")
-        # The test agent has only these tools, so the run shows what the `mac` tool does and the
-        # agent has no other way to this Mac (no shell, no scripts). E2E_TOOLS=all: the agent's own.
+        # A short tool list: none of the tools that drive a computer besides `mac`. (The tools
+        # every agent has, the shell among them, come with any list.) E2E_TOOLS=all: a new agent's own.
         only = os.environ.get("E2E_TOOLS", "mac,read,write").strip()
         if only != "all":
             config["tools"] = [t.strip() for t in only.split(",") if t.strip()]
+        # The shell refuses every command (its deny patterns are read first), so the run shows
+        # what the `mac` tool does and no script of the agent's own runs on this Mac.
+        shell_on = os.environ.get("E2E_SHELL", "off").strip().lower() in ("on", "1", "true", "yes")
+        if not shell_on:
+            config["env_vars"] = [*config.get("env_vars", []),
+                                  {"key": "CLAW_TOOLS__SHELL__DENY_PATTERNS", "value": '["*"]'}]
+        out["shell"] = "the agent's own" if shell_on else "refuses every command"
         spawned = await client.spawn_agent(config)
         slug = spawned["slug"]
         info = await client.wait_agent(slug)
