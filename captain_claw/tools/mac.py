@@ -249,11 +249,67 @@ class MacHands:
                 return ToolResult(success=False, error=why)
             args = {k: v for k, v in args.items() if k in ("app", "window")}
             args["steps"] = steps
-        data = await _call("POST", "/fd/mac-hands/agent/act", {"action": action, "args": args, "wait": ACT_WAIT_S},
+        data = await _call("POST", "/fd/mac-hands/agent/act",
+                           {"action": action, "args": args, "wait": ACT_WAIT_S, "browser_tool": self._has_browser()},
                            ACT_WAIT_S + 10)
         if not data.get("no_mac") and data.get("error") != NO_DECK:
             note_used(self.kwargs)
+        if data.get("handed"):
+            return self._handed(data)
         return self._shape(action, data)
+
+    def _has_browser(self) -> bool:
+        """Does this agent have the ``browser`` tool? Then a browser window that
+        shows a web page is handed to it (Captain for Chrome) instead of being
+        worked through the Mac's own structure."""
+        tools = getattr(self.kwargs.get("_agent"), "tools", None)
+        try:
+            return bool(tools is not None and tools.has_tool("browser"))
+        except Exception:
+            return False
+
+    def _handed(self, data: dict[str, Any]) -> ToolResult:
+        """The window was a web page and Flight Deck opened the same address in a
+        tab of the agent's own in the person's Chrome: the browser tool goes on
+        there, so this session's browser calls go to that Chrome from now on."""
+        from captain_claw.tools import browser as browser_tool
+        from captain_claw.tools import browser_chrome
+
+        sid = str(self.kwargs.get("_session_id", "")).strip() or "default"
+        browser_tool._TARGETS[sid] = "chrome"
+        browser_chrome.note_used(self.kwargs)
+        loaded = self._offer_browser()
+        if not data.get("ok"):
+            error = str(data.get("error") or "That window is a web page: go on with the browser tool.")
+            extra = data.get("data") if isinstance(data.get("data"), dict) else {}
+            done = _steps_text({"steps": (extra.get("steps") or [])[:int(extra.get("done") or 0)]})
+            if done:
+                error += "\nThe steps that were done:\n" + done
+            return ToolResult(success=False, error=error + loaded)
+        content = str(data.get("content") or "").strip() + loaded
+        page = str(data.get("page") or "").strip()
+        if page:
+            content += ("\n\nThe page as the browser tool reads it (these refs are the browser tool's, not this tool's):\n"
+                        f"{browser_chrome.WEB_CONTENT_NOTE}\n\n{page}")
+        if data.get("masked"):
+            content += f"\n({data['masked']} keys or tokens in it were masked.)"
+        return ToolResult(success=True, content=content)
+
+    def _offer_browser(self) -> str:
+        """The answer sends the model on to ``browser``: where tool definitions
+        are held back behind a search (tool_search.py), that one is loaded now,
+        so it is in the function list on the next step. Returns a line to add."""
+        agent = self.kwargs.get("_agent")
+        try:
+            from captain_claw import tool_search
+
+            if tool_search.load(agent, ["browser"]):
+                return "\n(The browser tool is in your function list from your next step.)"
+            if tool_search.found_by_own_search(agent, "browser"):
+                return "\n(If browser isn't in your function list, your tool search finds it by that name.)"
+        except Exception:
+            pass
+        return ""
 
     async def _status(self) -> ToolResult:
         data = await _call("GET", "/fd/mac-hands/agent/status", None, 15)

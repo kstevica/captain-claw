@@ -295,3 +295,113 @@ process.exit(0)   // the worker's ping timers would keep node up
     assert got["again"] == 1
     assert got["forgot"] == {"lends": False, "kept": {}}
     assert got["left"] == ["tp"]
+
+
+def test_a_page_from_the_mac_opens_in_a_tab_of_the_agents_own():
+    """``take_page`` (Flight Deck's question, for a web page handed over from the
+    person's Mac): only when a tab of this browser shows that address does the
+    agent get it — in a tab of its own group, the person's tab untouched — and
+    a page that isn't here leaves no tab and no line in the panel's log."""
+    got = _node(r"""
+const api = await import(root + 'lib/api.js')
+await chrome.storage.local.set({ hands: { on: true, front: false } })
+await api.saveDeck({ url: 'https://work.example.com', token: 'tw', user: {} })
+// Chrome's tabs, groups and windows, as far as the worker asks. The debugger is kept off every tab
+// (as where another extension's frame is in the page), so pages open the plain way.
+const SHOP = 'https://shop.example.com/orders?open=1'
+let nextTab = 10, nextGroup = 100
+const tabs = [
+  { id: 1, windowId: 1, groupId: -1, incognito: false, active: true, status: 'complete', title: 'Orders', url: SHOP + '#top' },
+  { id: 2, windowId: 2, groupId: -1, incognito: true, active: true, status: 'complete', title: 'Private', url: 'https://private.example.com/' },
+  { id: 3, windowId: 1, groupId: -1, incognito: false, active: false, status: 'complete', title: 'News', url: 'https://news.example.com/' },
+  { id: 4, windowId: 3, groupId: -1, incognito: false, active: true, status: 'complete', title: 'Slow', url: 'https://slow.example.com/' },
+]
+const groupOf = {}
+chrome.tabs.query = async (q = {}) => tabs.filter((t) => (q.groupId == null || t.groupId === q.groupId)
+  && (q.active == null || t.active === q.active) && (q.windowId == null || t.windowId === q.windowId)).map((t) => ({ ...t }))
+chrome.tabs.get = async (id) => { const t = tabs.find((x) => x.id === id); if (!t) throw new Error('No tab'); return { ...t } }
+chrome.tabs.create = async ({ windowId, url, active }) => {
+  const t = { id: nextTab++, windowId, groupId: -1, incognito: false, active: !!active, status: 'complete', title: '', url }
+  tabs.push(t); return { ...t }
+}
+// A page on slow.example.com never finishes loading.
+chrome.tabs.update = async (id, change) => {
+  Object.assign(tabs.find((x) => x.id === id), change, change.url ? { title: 'Orders' } : {},
+                /slow\.example/.test(change.url || '') ? { status: 'loading' } : {})
+}
+chrome.tabs.group = async ({ groupId, tabIds, createProperties }) => {
+  const g = groupId ?? nextGroup++
+  if (groupId == null) groupOf[g] = { windowId: createProperties.windowId, title: '' }
+  for (const id of tabIds) tabs.find((x) => x.id === id).groupId = g
+  return g
+}
+chrome.tabGroups.get = async (id) => { if (!groupOf[id]) throw new Error('No group'); return { ...groupOf[id] } }
+chrome.tabGroups.update = async (id, change) => { Object.assign(groupOf[id], change) }
+chrome.windows.getLastFocused = async () => ({ id: 1 })
+chrome.debugger.attach = async () => { throw new Error('Cannot access a chrome-extension:// URL of different extension') }
+chrome.scripting = { executeScript: async () => { throw new Error('no scripting here') } }
+
+const hands = await import(root + 'hands.js')
+await hands.startHands()
+await tick()
+const work = sockets.find((s) => s.url === 'wss://work.example.com/fd/clip/hands/ws')
+work.open()
+work.say({ type: 'welcome', search_pick: '', fetch_mode: '' })
+await tick()
+const agent = { slug: 'researcher', name: 'Researcher' }
+const ask = async (id, url, ms = 300, within) => {
+  work.say({ type: 'act', id, agent, action: 'take_page', args: within ? { url, within } : { url } })
+  for (let waited = 0; waited < ms + 6000; waited += 100) {
+    await tick(100)
+    const r = work.sent.find((m) => m.type === 'result' && m.id === id)
+    if (r) return { ok: r.ok, data: r.data, content: r.content || '', error: r.error || '' }
+  }
+  return null
+}
+const out = {}
+out.nowhere = await ask('t1', 'https://nowhere.example.com/')
+out.private = await ask('t2', 'https://private.example.com/')
+out.behind = await ask('t2b', 'https://news.example.com/')
+out.tabsAfterNo = tabs.length
+out.taken = await ask('t3', SHOP)
+const mine = tabs.find((t) => t.id === out.taken?.data?.tab)
+out.mine = mine && { url: mine.url, group: mine.groupId !== -1, title: groupOf[mine.groupId]?.title }
+out.theirs = { url: tabs[0].url, groupId: tabs[0].groupId }
+out.again = await ask('t4', SHOP + '#elsewhere')
+out.tabsAfter = tabs.length
+out.deck = await ask('t5', 'https://work.example.com/console')
+out.file = await ask('t6', 'file:///etc/hosts')
+const t0 = Date.now()
+out.slow = await ask('t8', 'https://slow.example.com/', 300, 6)
+out.slowMs = Date.now() - t0
+await chrome.storage.local.set({ handsStopped: ['https://work.example.com|researcher'] })
+await tick()
+out.stopped = await ask('t7', SHOP)
+const log = (await chrome.storage.session.get('handsLog')).handsLog
+out.log = log.map((e) => [e.text, e.state])
+console.log(JSON.stringify(out))
+process.exit(0)
+""")
+    no = {"ok": True, "data": {"here": False}, "content": "No window of this browser shows that address.", "error": ""}
+    assert got["nowhere"] == no
+    assert got["private"] == no                       # a private window's tab is never matched
+    assert got["behind"] == no                        # nor a tab in the background: a window shows its active tab
+    assert got["tabsAfterNo"] == 4
+    shop = "https://shop.example.com/orders?open=1"
+    assert got["taken"]["ok"] and got["taken"]["data"] == {"here": True, "tab": 10, "opened": True}
+    assert got["taken"]["content"].startswith(f"Opened in tab 10: Orders — {shop}")
+    assert got["mine"] == {"url": shop, "group": True, "title": "Researcher"}
+    assert got["theirs"] == {"url": shop + "#top", "groupId": -1}      # the person's tab is left as it was
+    # Asked again (another place on the same page): the agent's own tab already shows it.
+    assert got["again"]["data"] == {"here": True, "tab": 10, "opened": False} and "already yours" in got["again"]["content"]
+    assert got["tabsAfter"] == 5
+    assert got["deck"]["ok"] is False and "off-limits" in got["deck"]["error"]
+    # A page that is slow to load: the answer comes while Flight Deck still waits, saying the tab is the agent's.
+    assert got["slow"]["ok"] and got["slow"]["data"]["here"] is True and got["slow"]["data"]["opened"] is True
+    assert "still loading" in got["slow"]["content"] and got["slowMs"] < 5000
+    assert got["file"]["ok"] is False and "Only web pages" in got["file"]["error"]
+    assert got["stopped"]["ok"] is False and "stopped you" in got["stopped"]["error"]
+    took = "Took over shop.example.com from the Mac, in a tab of its own"
+    assert [row for row in got["log"] if row[1] == "done"] == [
+        [took, "done"], [took, "done"], [took.replace("shop.", "slow."), "done"]]
+    assert not [row for row in got["log"] if "nowhere" in row[0] or "private" in row[0]]

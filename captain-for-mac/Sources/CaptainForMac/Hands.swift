@@ -51,6 +51,8 @@ final class HandsLink: ObservableObject {
     var makeAsker: (() -> Asker)?
     /// Apps counted as answered "only now" for every agent (the checks' own fixture).
     var preAllowed: Set<String> = []
+    /// Apps that count as browsers besides the known ones (the checks' own test window).
+    var alsoBrowsers: Set<pid_t> = []
 
     private var base = ""
     private var token = ""
@@ -276,6 +278,7 @@ final class HandsLink: ObservableObject {
         if let s = sessions[slug] { return s }
         let gate = HandsGate(store: store, agent: slug, asker: makeAsker?())
         gate.once = preAllowed
+        gate.alsoBrowsers = alsoBrowsers
         let s = HandsSession(gate: gate)
         sessions[slug] = s
         return s
@@ -306,6 +309,11 @@ final class HandsLink: ObservableObject {
         req["action"] = action
         Self.fit(&req)
         let wait = (msg["wait"] as? Double) ?? 50
+        // Whether a web page goes to Captain for Chrome is the deck's to say, never the agent's:
+        // it rides beside the agent's arguments, not in them.
+        let web = msg["web"] as? [String: Any]
+        let handWeb = (web?["hand"] as? Bool) == true
+        let webKept = Set(((web?["keep"] as? [Any]) ?? []).compactMap { $0 as? String }.prefix(8))
         let s = session(for: slug)
         // One request of an agent at a time, in the order they came.
         let before = queues[slug]
@@ -320,6 +328,8 @@ final class HandsLink: ObservableObject {
             }
             if self.dropped.contains(id) { return }      // the deck gave up on it before its turn came
             s.gate.askTimeout = max(5, min(Self.longestAsk, wait - 8))
+            s.gate.handWeb = handWeb
+            s.gate.webKept = webKept
             self.current[slug] = id
             s.dropped = { [weak self] in self?.dropped.contains(id) ?? true }
             let out = await s.run(req)

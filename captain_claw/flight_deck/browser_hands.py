@@ -151,6 +151,13 @@ VISITOR_ACTIONS = frozenset({
 VISITOR_REFUSED = ("“{action}” isn't something you can do in a visitor's Chrome: there you open, read and "
                    "work on pages in your own tabs — no scripts, logs, downloads or uploads.")
 MEMBER_REFUSED = "Not available during a shared-agent member's turn"
+# Asked by Flight Deck itself (a web page handed over from the person's Mac —
+# :func:`take_page`), never by an agent: it would tell an agent whether the
+# person has a given address open.
+DECK_ONLY = frozenset({"take_page"})
+TAKES_PAGES_FROM = "0.14.0"  # Captain for Chrome answers ``take_page`` from this version on
+TAKE_WAIT_S = 40.0           # the page opens in the agent's tab (a slow one is still loading after 30 s)
+READ_WAIT_S = 12.0           # … and is read there for a ``look``
 GUEST_PREFIX = "guest:"        # a visitor's sockets: _CONNS key "guest:<guest id>"
 # The agent's calls that act for the visitor whose turn it is (speaker_grants
 # GRANT_AWARE_PATHS and GUEST_GRANT_PATHS hold them too; a test keeps them so).
@@ -332,6 +339,9 @@ def act_words(action: str, args: dict | None = None) -> tuple[str, str, str]:
             return f"Opening {site}", f"Opened {site}", site
     if action in ("back", "forward"):
         return f"Going {action}", f"Went {action}", ""
+    if action == "take_page":
+        # No site yet: the browser may not have the page at all (``finish`` reads where the tab landed).
+        return "Taking a page over from the Mac", "Took a page over from the Mac", ""
     if action in _ACT_WORDS:
         doing, did = _ACT_WORDS[action]
         return doing, did, ""
@@ -527,6 +537,8 @@ def finish(act: _Act, result: dict | None) -> None:
     answered = result if isinstance(result, dict) else {}
     ok = bool(answered.get("ok"))
     data = answered.get("data") if isinstance(answered.get("data"), dict) else {}
+    if act.action == "take_page" and data.get("here") is not True:
+        return                  # the page isn't in that browser: nothing happened there
     content = answered.get("content") if isinstance(answered.get("content"), str) else ""
     site, page, title = act.site, act.page, act.title
     if act.action not in BACKGROUND_ACTS:
@@ -1029,6 +1041,8 @@ async def agent_act(body: ActBody, request: Request) -> dict:
     owner, slug = caller.key, caller.slug
     if caller.visitor is not None and body.action not in VISITOR_ACTIONS:
         return {"ok": False, "refused": True, "error": VISITOR_REFUSED.format(action=body.action)}
+    if body.action in DECK_ONLY:
+        return {"ok": False, "refused": True, "error": f"“{body.action}” isn't something the browser tool does."}
     try:
         size = len(json.dumps(body.args, ensure_ascii=False))
     except (TypeError, ValueError):
@@ -1064,16 +1078,21 @@ async def agent_act(body: ActBody, request: Request) -> dict:
         from captain_claw.flight_deck.agent_names import display_name
 
         name = await display_name(slug, owner) or slug or "Agent"
+    return await _run(conn, owner, slug, name, body.action, body.args, body.wait)
+
+
+async def _run(conn: _Conn, owner: str, slug: str, name: str, action: str, args: dict, wait: float) -> dict:
+    """One act in *conn*'s browser and its answer, noted for the person's Activity."""
     act = _Act(id="ha_" + secrets.token_hex(10), user_id=owner, slug=slug, agent_name=name,
-               action=body.action, conn=conn, future=asyncio.get_running_loop().create_future())
-    describe(act, *act_words(body.action, body.args), **act_says(body.action, body.args))
+               action=action, conn=conn, future=asyncio.get_running_loop().create_future())
+    describe(act, *act_words(action, args), **act_says(action, args))
     _ACTS[act.id] = act
     result: dict | None = None
     try:
         answered = await link.round_trip(
             conn, act, {"type": "act", "id": act.id, "agent": {"slug": slug, "name": name},
-                        "action": body.action, "args": body.args, "wait": body.wait}, body.wait,
-            timed_out=f"The browser didn't finish in {int(body.wait)} s (the page may still be loading). "
+                        "action": action, "args": args, "wait": wait}, wait,
+            timed_out=f"The browser didn't finish in {int(wait)} s (the page may still be loading). "
                       "Take a screenshot or read the page to see where it is.")
         if answered is None:
             return {"ok": False, "error": "Couldn't reach the browser; it may have just closed."}
@@ -1088,6 +1107,103 @@ async def agent_act(body: ActBody, request: Request) -> dict:
     finally:
         _ACTS.pop(act.id, None)
         finish(act, result)
+
+
+# ── A web page handed over from the person's Mac (mac_hands.py) ───────
+
+
+# A browser on the Mac, by bundle id → how Captain for Chrome in it names itself (what its label
+# starts with; one that passes for Chrome says "Chrome"). A window is asked about only in the
+# browser it belongs to: what another browser has open is none of that window's business.
+_LABELS_OF = {
+    "com.google.Chrome": ("chrome",), "com.google.Chrome.beta": ("chrome",), "com.google.Chrome.dev": ("chrome",),
+    "com.google.Chrome.canary": ("chrome",), "org.chromium.Chromium": ("chromium", "chrome"),
+    "com.microsoft.edgemac": ("microsoft edge", "edge"), "com.brave.Browser": ("brave",),
+    "com.operasoftware.Opera": ("opera",), "com.vivaldi.Vivaldi": ("vivaldi", "chrome"),
+    "company.thebrowser.Browser": ("arc", "chrome"), "company.thebrowser.dia": ("dia", "chrome"),
+}
+
+
+def _is_browser(conn: _Conn, bundle: str) -> bool:
+    """Is *conn* Captain for Chrome in the Mac browser *bundle* names?"""
+    label = str(conn.browser or "").strip().lower()
+    return " on macos" in label and label.startswith(_LABELS_OF.get(bundle, ()) or ("\0",))
+
+
+def _takes_pages(owner: str, slug: str, bundle: str | None = None) -> list[_Conn]:
+    """The person's own browsers that can be asked about a page from the Mac:
+    connected for *slug*'s browser tool, and a Captain for Chrome new enough
+    to answer — with *bundle*, only the browser that window belongs to. (The
+    agent's own headless browser doesn't count: the person's pages aren't there.)"""
+    from captain_claw.flight_deck.browser_clip import _version_key
+
+    need = _version_key(TAKES_PAGES_FROM)
+    return [c for c in usable_by(owner, slug) if not c.agent_slug and _version_key(c.version) >= need
+            and (bundle is None or _is_browser(c, bundle))]
+
+
+def lent_to(owner: str, slug: str) -> bool:
+    """Can a web page on the person's Mac be handed to a browser of theirs for *slug*?"""
+    return bool(_takes_pages(owner, slug))
+
+
+async def take_page(owner: str, slug: str, url: str, *, bundle: str = "", read: bool = False,
+                    budget_s: float = TAKE_WAIT_S) -> dict:
+    """A window of the browser *bundle* on the person's Mac shows *url*. If
+    Captain for Chrome is in that browser and one of its windows shows that
+    address, the agent gets the same address there in a tab of its own (the
+    person's tab is left as it is) and the answer is ``{"state": "taken", "content", "tab",
+    "browser", "opened", "page"}`` — ``page`` is the page as the browser tool
+    reads it, when *read* is asked and there was time. ``{"state": "stopped",
+    "error"}``: the person stopped this agent in their browser, which holds
+    for pages reached from the Mac too. ``{"state": "absent"}``: no browser of
+    theirs shows it (or none could be asked) — the Mac works the window.
+    ``{"state": "unsure"}``: a browser didn't answer in time, so it can't be
+    said either way (a tab may have been opened).
+
+    The agent learns nothing about the person's tabs from this beyond what it
+    was told by the Mac already: the address of a window the person let it use.
+    """
+    from captain_claw.flight_deck.agent_names import display_name
+
+    deadline = _now() + max(float(budget_s), 1.0)
+    stopped = unsure = False
+    name = ""
+    for conn in _takes_pages(owner, slug, bundle)[:4]:
+        if slug in conn.stopped:
+            stopped = True
+            continue
+        left = deadline - _now()
+        if left < 2 or sum(1 for a in _ACTS.values() if a.conn is conn) >= MAX_ACTS_PER_CONN:
+            continue
+        if not await _still_valid(conn):
+            conn.closed = True
+            await _close(conn.ws, 4401, "Disconnected.")
+            continue
+        name = name or await display_name(slug, owner) or slug or "Agent"
+        wait = min(TAKE_WAIT_S, left)
+        got = await _run(conn, owner, slug, name, "take_page", {"url": url, "within": int(wait)}, wait)
+        data = got.get("data") if isinstance(got.get("data"), dict) else {}
+        if got.get("timeout"):
+            unsure = True
+            continue
+        if not got.get("ok") or data.get("here") is not True:
+            continue            # not there (or it couldn't say)
+        out = {"state": "taken", "content": str(got.get("content") or ""), "tab": data.get("tab"),
+               "browser": conn.browser, "opened": bool(data.get("opened")), "page": ""}
+        left = deadline - _now()
+        if read and left >= 3:
+            args = {"tab_id": data["tab"]} if isinstance(data.get("tab"), int) else {}
+            page = await _run(conn, owner, slug, name, "read_page", args, min(READ_WAIT_S, left))
+            if page.get("ok") and isinstance(page.get("content"), str):
+                out["page"] = page["content"]
+        return out
+    if stopped:
+        return {"state": "stopped",
+                "error": "The person stopped you using their browser (Stop in the Captain for Chrome panel), and that "
+                         "holds for a web page reached from their Mac too. They let you go on with “Let it again” "
+                         "there: ask them to, and don't try again until they say so."}
+    return {"state": "unsure" if unsure else "absent"}
 
 
 # ── An agent pairs its own browser (the person approves) ─────────────

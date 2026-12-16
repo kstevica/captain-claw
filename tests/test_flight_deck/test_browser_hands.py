@@ -729,3 +729,16 @@ def test_an_act_is_said_in_full_from_what_the_agent_asked():
     assert bh.element_said('textbox "' + "x" * 41 + '" [ref_2]')[0] == "textbox"
     assert bh.element_said("the point (3, 4)")[0] == ""
     assert bh.page_of("https://www.x.com/") == "x.com" and bh.page_of("back") == ""
+
+
+async def test_an_agent_cant_ask_whether_the_person_has_an_address_open(deck):
+    """``take_page`` is Flight Deck's own question to the extension (a web page
+    handed over from the person's Mac): asked by an agent it never reaches a browser."""
+    c = deck["client"]
+    raw = await deck["pat"]()
+    async with FakeBrowser(deck["ws"], raw) as browser:
+        r = await c.post("/fd/browser-hands/agent/act", headers=_agent(),
+                         json={"action": "take_page", "args": {"url": "https://bank.example.com/"}})
+        assert r.status_code == 200 and r.json() == {
+            "ok": False, "refused": True, "error": "“take_page” isn't something the browser tool does."}
+        assert browser.acts == []

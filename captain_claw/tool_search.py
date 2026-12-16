@@ -470,6 +470,60 @@ def _summary(defn: dict[str, Any]) -> str:
     return _short_tool_desc(str(defn.get("description", ""))) or str(defn.get("name", ""))
 
 
+def load(agent: Any, names: Iterable[str]) -> list[str]:
+    """Load *names* for this session without a search, and say which were
+    newly loaded. For a tool whose answer sends the model on to another tool
+    (the Mac hands a web page to ``browser``): that tool's definition has to
+    be in the function list on the next step, not behind a search the model
+    may not think to make — and Eco mode, which sends a small model a core
+    set only, has no search at all. Nothing to load when no definition is
+    held back, or with Anthropic's own search (see :func:`found_by_own_search`)."""
+    wanted = list(dict.fromkeys(str(n) for n in names))
+    eco = _eco_load(agent, wanted)
+    pool: dict[str, dict[str, Any]] = getattr(agent, "_tool_search_pool", None) or {}
+    sent: frozenset[str] = getattr(agent, "_tool_search_sent", None) or frozenset()
+    new = [n for n in wanted if n in pool and n not in sent]
+    if not new:
+        return eco
+    state = _get_state(agent) or {"budget": budget_tokens(), "loaded": sorted(sent)}
+    _set_state(agent, {**state, "loaded": sorted(set(state.get("loaded") or []) | set(new))})
+    agent._tool_search_sent = sent | set(new)
+    log.info("Tool search: loaded tools", by="a tool's answer", loaded=new)
+    return list(dict.fromkeys([*eco, *new]))
+
+
+def _eco_load(agent: Any, names: list[str]) -> list[str]:
+    """Eco mode's side of :func:`load`: its kept set for the session grows by
+    the tools among *names* the agent has (agent_orchestration_mixin.py)."""
+    if getattr(getattr(agent, "instructions", None), "use_micro", False) is not True:
+        return []
+    grow = getattr(agent, "_eco_kept_tools", None)
+    has = getattr(getattr(agent, "tools", None), "has_tool", None)
+    if not callable(grow) or not callable(has):
+        return []
+    try:
+        kept = grow(set())
+        new = [n for n in names if n not in kept and has(n)]
+        if new:
+            grow(set(new))
+            log.info("Eco mode: loaded tools", by="a tool's answer", loaded=new)
+        return new
+    except Exception:
+        return []
+
+
+def found_by_own_search(agent: Any, name: str) -> bool:
+    """With Anthropic's own tool search every definition is sent and the held
+    back ones are marked: is *name* one the model has to search for?"""
+    try:
+        if not budget_tokens() or not uses_native(agent):
+            return False
+    except Exception:
+        return False
+    state = _get_state(agent)
+    return bool(state) and str(name) not in (state.get("loaded") or [])
+
+
 def run(agent: Any, arguments: dict[str, Any]) -> Any:
     """Execute ``search_tools``: load the matching tools for this session.
     The result names them with a one-line summary; their definitions arrive

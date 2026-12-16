@@ -64,9 +64,14 @@ final class HandsSession {
     struct Fail: Error {
         let code: String
         let say: String
-        init(_ code: String, _ say: String) {
+        /// "use_browser": the address of the page the window shows, and whose window it is (a bundle id).
+        let url: String
+        let bundle: String
+        init(_ code: String, _ say: String, url: String = "", bundle: String = "") {
             self.code = code
             self.say = say
+            self.url = url
+            self.bundle = bundle
         }
     }
 
@@ -98,6 +103,7 @@ final class HandsSession {
         "never": "Refused: that is never an agent's.", "not_allowed": "Refused: the person doesn't let it use that app.",
         "stopped": "Refused: the person stopped it.", "switched_off": "Refused: agents can't use this Mac.",
         "paused": "Paused: the person is using the window.", "refused": "The person said no.",
+        "use_browser": "that window is a web page, which goes to Captain for Chrome.",
         "no_answer": "The person didn't answer.", "alone": "Refused: a step that needs a yes was inside a batch.",
         "secret": "Refused: a secret is never read or typed.", "unknown_page": "Refused: the page couldn't be told.",
         "locked": "Refused: the screen is locked.", "dropped": "nobody was waiting for it any more.",
@@ -228,6 +234,8 @@ final class HandsSession {
             }
         } catch let f as Fail {
             out = ["ok": false, "code": f.code, "say": f.say]
+            if !f.url.isEmpty { out["url"] = f.url }
+            if !f.bundle.isEmpty { out["bundle"] = f.bundle }
         } catch {
             out = ["ok": false, "code": "error", "say": error.localizedDescription]
         }
@@ -255,6 +263,10 @@ final class HandsSession {
             } else if !ok, Self.ruled.contains(code) {
                 record = Self.recordWords[code] ?? code
                 gate.store.note(gate.agent, lastApp, (out["say"] as? String) ?? code, refused: true)
+            } else if !ok, code == "use_browser" {
+                // Not a failure and no rule of the person's: the page is worked through Captain for Chrome
+                // (or here after all, when the deck finds it in no browser of the extension's).
+                record = nil
             } else if !ok, Self.acts.contains(action) {
                 record = "Couldn't \(action.replacingOccurrences(of: "_", with: " ")) (\(code))."
                 gate.store.note(gate.agent, lastApp, record ?? "", refused: true)
@@ -518,7 +530,14 @@ final class HandsSession {
         // What's on screen first; everything only when nothing there fits.
         for everything in [false, true] where fits.isEmpty {
             for win in AX.elements(AX.attr(appEl, kAXWindowsAttribute)).prefix(6) {
-                let w = try walkWindow(win, all: everything, assign: false)
+                let w: ElementWalker
+                do {
+                    w = try walkWindow(win, all: everything, assign: false)
+                } catch let f as Fail where f.code == "use_browser" {
+                    // A web page in one of the app's windows, which may not be the one the ref was in:
+                    // nothing of it is searched. A ref that was in it reads as gone, and a look says why.
+                    continue
+                }
                 fits += w.elements.filter {
                     $0.kind == .control && $0.role == entry.role && $0.label == entry.label && $0.path == entry.path
                 }
@@ -534,7 +553,13 @@ final class HandsSession {
 
     /// The element a step means: by ref, or by what it's called (find).
     func targetElement(_ req: [String: Any]) throws -> (ref: String, entry: RefTable.Entry) {
-        if let ref = req["ref"] as? String, !ref.isEmpty { return (ref, try resolve(ref)) }
+        if let ref = req["ref"] as? String, !ref.isEmpty {
+            let entry = try resolve(ref)
+            // The window's own gate before anything of the element is read or focused: a ref can be
+            // older than what its window shows now.
+            if let t = try? target(pid: entry.pid) { try gate.enter(t.app, windowOf(entry.ax), .read) }
+            return (ref, entry)
+        }
         guard let q = req["find"] as? String, !q.isEmpty else {
             throw Fail("bad_request", "Say which element: ref (from look) or find (what it's called).")
         }
@@ -691,6 +716,7 @@ final class HandsSession {
         }
         let t = try targetApp(req)
         if reader.openWebAccessibility(t.app, t.appEl) { await HandsCLI.nap(0.6) }
+        gate.looked.insert(t.app.processIdentifier)
         let win = try window(t, req)
         try gate.enter(t.app, win, .read)
         let all = (req["all"] as? Bool) ?? false
@@ -790,6 +816,7 @@ final class HandsSession {
         }
         let t = try targetApp(req)
         if reader.openWebAccessibility(t.app, t.appEl) { await HandsCLI.nap(0.6) }
+        gate.looked.insert(t.app.processIdentifier)
         let win = try window(t, req)
         try gate.enter(t.app, win, .read)
         // A quick walk of everything (a list of a thousand rows is all read), then only
@@ -890,6 +917,13 @@ final class HandsSession {
         return gone + added
     }
 
+    /// Why a window that was just worked isn't read back, in the agent's words.
+    static func notRead(_ error: Error) -> String {
+        (error as? Fail)?.code == "use_browser"
+            ? "The window now shows a web page, which isn't read here: look at it to go on."
+            : "The window now shows the person's Flight Deck, which an agent never reads."
+    }
+
     /// Run an act and answer with what it changed: the app's own signals say
     /// when it has settled, then the window is read again and compared.
     func withEffects(_ t: Target, window: AXUIElement?, target: RefTable.Entry? = nil, quiet: Double = 0.2, most: Double = 0.45,
@@ -977,25 +1011,30 @@ final class HandsSession {
             // page is read all the same: whose page it shows now is checked before the next step.
             let key = AXKey(el: window)
             baselines[key] = nil
-            if !pageless.contains(key), AX.raw(window, kAXRoleAttribute).0 == .success, (try? walkWindow(window)) == nil {
-                told[key] = nil
-                say.append("The window now shows the person's Flight Deck, which an agent never reads.")
+            if !pageless.contains(key), AX.raw(window, kAXRoleAttribute).0 == .success {
+                do { _ = try walkWindow(window) } catch {
+                    told[key] = nil
+                    say.append(Self.notRead(error))
+                }
             }
         } else if let window, let beforeLines {
             let key = AXKey(el: window)
             if closed.contains(key) || AX.raw(window, kAXRoleAttribute).0 != .success {
                 baselines[key] = nil
                 told[key] = nil
-            } else if let lines = try? walkWindow(window).lines() {
-                let bare = Self.bare(lines)
-                baselines[key] = (bare, Date())
-                changed = Self.diff(beforeLines, bare, shown: lines)
-                heard(key, before: beforeLines, after: lines, all: changed.count <= Self.maxChanged)
             } else {
-                // It was done; what the window shows now isn't an agent's to read.
-                baselines[key] = nil
-                told[key] = nil
-                say.append("The window now shows the person's Flight Deck, which an agent never reads.")
+                do {
+                    let lines = try walkWindow(window).lines()
+                    let bare = Self.bare(lines)
+                    baselines[key] = (bare, Date())
+                    changed = Self.diff(beforeLines, bare, shown: lines)
+                    heard(key, before: beforeLines, after: lines, all: changed.count <= Self.maxChanged)
+                } catch {
+                    // It was done; what the window shows now isn't an agent's to read.
+                    baselines[key] = nil
+                    told[key] = nil
+                    say.append(Self.notRead(error))
+                }
             }
         }
         if let target {
@@ -1182,11 +1221,14 @@ final class HandsSession {
                 unread += 1
                 continue
             }
-            guard let lines = try? walkWindow(key.el).lines() else {
+            let lines: [String]
+            do {
+                lines = try walkWindow(key.el).lines()
+            } catch {
                 baselines[key] = nil
                 told[key] = nil
                 unread += 1
-                say += " A window now shows the person's Flight Deck, which an agent never reads."
+                say += " " + Self.notRead(error).replacingOccurrences(of: "The window now", with: "A window now")
                 continue
             }
             read += 1
@@ -1210,6 +1252,8 @@ final class HandsSession {
         out["say"] = say
         // Why it stopped is the batch's own reason too (a stop by the person reads as one).
         if !ok, let why = results.last?["code"] as? String { out["code"] = why }
+        if !ok, let page = results.last?["url"] as? String { out["url"] = page }
+        if !ok, let whose = results.last?["bundle"] as? String { out["bundle"] = whose }
         return out
     }
 }

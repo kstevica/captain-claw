@@ -342,6 +342,7 @@ function describeAct(action, a) {
   switch (action) {
     case 'navigate': return a.url === 'back' ? 'Went back' : a.url === 'forward' ? 'Went forward' : `Opened ${hostOf(a.url) || a.url}`
     case 'tab_new': return a.url ? `New tab: ${hostOf(a.url) || a.url}` : 'New tab'
+    case 'take_page': return `Took over ${hostOf(a.url) || 'a page'} from the Mac, in a tab of its own`
     case 'click': return `Clicked${at || (a.text ? ` “${clip(a.text, 40)}”` : '')}`
     case 'double_click': return `Double-clicked${at}`
     case 'right_click': return `Right-clicked${at}`
@@ -415,6 +416,8 @@ async function runAct(msg, link) {
     }
     result = { ok: true, ...result }
     entry.state = 'done'
+    // A page that isn't in this browser: nothing happened here, so the panel's log says nothing.
+    if (action === 'take_page' && result.data?.here === false) log = log.filter((e) => e !== entry)
   } catch (e) {
     result = { ok: false, error: cleanError(e) }
     entry.state = 'failed'
@@ -1599,6 +1602,15 @@ async function uploadFiles(ctx, files, page) {
 
 // ── the actions ──
 
+/** An address without its fragment, as Chrome writes it ('' when it isn't one): two tabs on the same page compare equal. */
+function samePage(raw) {
+  try {
+    const u = new URL(String(raw || ''))
+    u.hash = ''
+    return u.href
+  } catch { return '' }
+}
+
 function tabLine(t, current) {
   return `- tab ${t.id}${t.id === current ? ' (current)' : ''}: ${clip(oneLine(t.title || '(loading)'), 100)} — ${t.url || t.pendingUrl || ''}`
 }
@@ -1631,6 +1643,46 @@ const ACTIONS = {
     const done = await navigateTab(tab.id, url)
     const t = await chrome.tabs.get(tab.id)
     return { content: `Opened tab ${t.id} (now current): ${clip(t.title || '', 120)} — ${t.url}${done ? '' : '\n(It was still loading after 30 s.)'}${await debuggerNote(t.id)}` }
+  },
+
+  // Asked by Flight Deck itself, never by an agent (browser_hands.DECK_ONLY): a window on the
+  // person's Mac shows this address. Is it open in this browser? Then the agent gets the same
+  // address in a tab of its own. The person's tab is left as it is, and what they typed into
+  // their page isn't in the agent's. Nothing about the person's tabs is said beyond that yes or no.
+  async take_page(ctx, args = ctx.args) {
+    if (ctx.conn?.agent || ctx.conn?.visitor) throw new Refusal("Only the person's own browser takes a page over.")
+    const url = checkUrl(args.url, ctx.conn)
+    const want = samePage(url)
+    const g = await agentGroup(ctx.agent)
+    const mine = g ? (await groupTabs(g)).find((t) => samePage(t.url) === want) : null
+    // A window shows its active tab: only those are matched, never a tab in the background.
+    const shown = mine || (await chrome.tabs.query({ active: true, windowType: 'normal' }))
+      .some((t) => !t.incognito && samePage(t.url) === want)
+    if (!shown) return { content: 'No window of this browser shows that address.', data: { here: false } }
+    if (mine) {
+      g.current = mine.id
+      saveGroups()
+      return { content: `Tab ${mine.id} is already yours and shows it: ${clip(mine.title || '', 120)} — ${mine.url}`,
+               data: { here: true, tab: mine.id, opened: false } }
+    }
+    const tab = await newTab(ctx.agent)
+    // Answered while Flight Deck still waits for it: a page that loads slowly is read once it has.
+    const within = Math.max(2, Math.min(Number(args.within) || 30, 30) - 4) * 1000
+    const going = ACTIONS.navigate({ ...ctx, args: { url, tab_id: tab.id } })
+    going.catch(() => {})
+    let got
+    try {
+      got = await Promise.race([going, sleep(within).then(() => null)])
+    } catch (e) {
+      // It couldn't be opened after all: no empty tab is left behind.
+      await detach(tab.id).catch(() => {})
+      await chrome.tabs.remove(tab.id).catch(() => {})
+      const left = await agentGroup(ctx.agent)
+      if (left && left.current === tab.id) { left.current = null; saveGroups() }
+      throw e
+    }
+    return { content: got ? got.content : `Opening in tab ${tab.id}: ${url}\n(It was still loading — read the page to see it.)`,
+             data: { here: true, tab: tab.id, opened: true } }
   },
 
   async tab_close(ctx, args = ctx.args) {

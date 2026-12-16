@@ -8,7 +8,10 @@ carry on in Flight Deck.
 
 Works in Chrome, Edge, Brave and Arc (Chromium 116+).
 
-This is version **0.13.0**, shipped with Captain Claw 0.9.4. New in 0.13: on a
+This is version **0.14.0**. New in 0.14: with [Captain for Mac](../../captain-for-mac/README.md)
+connected too, a web page an agent meets in a browser window on your Mac is
+[opened for it in a tab of its own here](#a-page-from-your-mac), so it works the
+page itself rather than the window. 0.13 (shipped with Captain Claw 0.9.4): on a
 [public page](#on-an-agents-public-page)'s connection, the visitor can let
 that page's agent use this browser ("Let <agent> use this browser"), so it
 reads sites that block it, in tabs of its own while they watch. 0.12: a
@@ -88,7 +91,7 @@ on `chrome://extensions`). If the extension is newer than the deck's copy, it
 says that instead — the deck needs updating.
 
 Coming from 0.9.0 (Captain Claw 0.9.3): update and restart Flight Deck and the
-agents first, then download 0.13.0 from **Connections → Browser**, unzip it over
+agents first, then download the current version from **Connections → Browser**, unzip it over
 the folder Chrome loaded and press **Reload**. Your connection carries over as
 the first of your Flight Decks.
 
@@ -193,6 +196,24 @@ works here (`target="chrome"`), signed in as you, while you watch:
 - **Back where you were** — when an agent's tab took the front (that switch,
   or a link it clicked opening a new tab), the tab you were on comes back when
   the agent's run is over. If you picked another tab meanwhile, it stays.
+
+### A page from your Mac
+
+With [Captain for Mac](../../captain-for-mac/README.md) connected and its
+**Agents can use this Mac** on, an agent may be pointed at a browser window on
+your Mac. When that window is this browser's and shows a web page, Flight Deck
+asks this browser whether one of its windows shows that address. If one does,
+the agent gets **the same address in a new tab of its own group** and works it
+there with the `browser` tool; the panel's activity says "Took over <site> from the Mac". Your
+own tab isn't touched or moved, so anything you had typed into it stays yours
+alone — the agent starts from the page as it loads.
+
+Only the tab a window is showing is matched: never a tab in the background,
+never a private (incognito) window, and never for a window of another browser
+on your Mac. If no window here shows the address, nothing is opened and nothing
+is noted, and the agent works the window through Captain for Mac as before. An agent can't ask this itself: only
+Flight Deck does, and only for a page the Mac already had in front of that
+agent. An agent you **Stop** here isn't given that window on the Mac either.
 
 Pages that draw themselves after they load (LinkedIn, Facebook, most web
 apps) are waited for: after opening a page or a click that changed it, and

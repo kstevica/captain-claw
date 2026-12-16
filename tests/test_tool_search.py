@@ -346,3 +346,70 @@ async def test_search_tools_when_nothing_is_deferred(monkeypatch: pytest.MonkeyP
     agent = _agent(_ScriptedProvider([]), frob, monkeypatch)
     result = tool_search.run(agent, {"query": "frobnicate"})
     assert result.success and "already in your function list" in result.content
+
+
+class _PointerTool(Tool):
+    """A tool whose answer sends the model on to another tool (as the Mac hands a web page to ``browser``)."""
+
+    name = "pointer"
+    description = "Says which tool to go on with."
+    parameters = {"type": "object", "properties": {"again": {"type": "boolean"}}}
+
+    def __init__(self) -> None:
+        self.loaded: list[list[str]] = []
+
+    async def execute(self, **kwargs: Any) -> ToolResult:
+        self.loaded.append(tool_search.load(kwargs.get("_agent"), ["frobnicate", "no_such_tool", "read"]))
+        return ToolResult(success=True, content="Go on with frobnicate.")
+
+
+@pytest.mark.asyncio
+async def test_a_tools_answer_loads_the_tool_it_points_at(monkeypatch: pytest.MonkeyPatch) -> None:
+    frob, pointer = _FrobTool(), _PointerTool()
+    provider = _ScriptedProvider([
+        LLMResponse(content="", tool_calls=[ToolCall(id="p1", name="pointer", arguments={})]),
+        LLMResponse(content="", tool_calls=[ToolCall(id="p2", name="pointer", arguments={"again": True})]),
+        LLMResponse(content="", tool_calls=[ToolCall(id="f1", name="frobnicate", arguments={"widget": "w-5"})]),
+        LLMResponse(content="Done."),
+    ])
+    agent = _agent(provider, frob, monkeypatch)
+    agent.tools.register(pointer)
+
+    assert await agent.complete("do the thing") == "Done."
+    # Held back at first, like any definition past the budget…
+    assert "frobnicate" not in provider.tools_per_call[0] and tool_search.SEARCH_TOOLS_NAME in provider.tools_per_call[0]
+    # …and in the function list from the step after the answer that named it, with no search made.
+    assert "frobnicate" in provider.tools_per_call[1] and "frobnicate" in provider.tools_per_call[2]
+    # Only what was held back is loaded, once: not a tool already sent, not a name that is no tool.
+    assert pointer.loaded == [["frobnicate"], []]
+    assert "frobnicate" in agent.session.metadata[tool_search.STATE_KEY]["loaded"]
+    assert frob.calls == [{"widget": "w-5"}]
+
+
+def test_loading_by_a_tools_answer_does_nothing_where_nothing_is_held_back() -> None:
+    import types
+
+    bare = types.SimpleNamespace()
+    assert tool_search.load(bare, ["browser"]) == [] and tool_search.load(None, ["browser"]) == []
+    assert not hasattr(bare, "_tool_search_sent")
+    assert tool_search.found_by_own_search(bare, "browser") is False
+
+
+@pytest.mark.asyncio
+async def test_a_tools_answer_loads_the_tool_it_points_at_in_eco_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Eco mode sends a small model its core set and no search: the tool an answer points at is sent from the next step."""
+    frob, pointer = _FrobTool(), _PointerTool()
+    provider = _ScriptedProvider([
+        LLMResponse(content="", tool_calls=[ToolCall(id="p1", name="pointer", arguments={})]),
+        LLMResponse(content="", tool_calls=[ToolCall(id="p2", name="pointer", arguments={"again": True})]),
+        LLMResponse(content="Done."),
+    ])
+    agent = _agent(provider, frob, monkeypatch)
+    agent.tools.register(pointer)
+    agent.instructions.use_micro = True
+    monkeypatch.setattr(tool_search, "budget_tokens", lambda: 0)
+
+    assert await agent.complete("do the thing") == "Done."
+    assert "frobnicate" not in provider.tools_per_call[0] and "read" in provider.tools_per_call[0]
+    assert "frobnicate" in provider.tools_per_call[1] and "frobnicate" in provider.tools_per_call[2]
+    assert pointer.loaded == [["frobnicate"], []]

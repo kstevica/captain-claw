@@ -38,6 +38,7 @@ from fastapi import FastAPI, HTTPException  # noqa: E402
 from captain_claw.flight_deck import agent_identity, agent_names, speaker_grants  # noqa: E402
 from captain_claw.flight_deck import auth as fd_auth  # noqa: E402
 from captain_claw.flight_deck import browser_clip as bc  # noqa: E402
+from captain_claw.flight_deck import browser_hands as bh  # noqa: E402
 from captain_claw.flight_deck import mac_hands as mh  # noqa: E402
 from captain_claw.flight_deck.agent_identity import AgentCaller  # noqa: E402
 from captain_claw.flight_deck.auth import create_access_token, hash_token, new_pat, set_auth_db  # noqa: E402
@@ -76,7 +77,7 @@ class App:
     async def start(self) -> None:
         env = {**os.environ, "CAPTAIN_FOR_MAC_TOKEN": self.token, "CAPTAIN_FOR_MAC_NO_BROWSER": "1"}
         self.proc = await asyncio.create_subprocess_exec(
-            self.binary, "--hands-link", "-deckURL", self.deck, "--answers", self.answers,
+            self.binary, "--hands-link", "--as-browser", "-deckURL", self.deck, "--answers", self.answers,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env)
         self.reader = asyncio.create_task(self._read())
 
@@ -108,6 +109,52 @@ class App:
                 self.proc.kill()
         if self.reader:
             self.reader.cancel()
+
+
+class Chrome:
+    """A stand-in for Captain for Chrome on its own socket: says hello, and answers Flight Deck's
+    question about a page from the Mac (``take_page``) as told — *has* says whether "its browser" shows it."""
+
+    def __init__(self, url: str, token: str):
+        self.url, self.token = url, token
+        self.has = False
+        self.acts: list[dict] = []
+        self.ws = None
+        self.task: asyncio.Task | None = None
+
+    async def start(self) -> None:
+        import websockets
+
+        self.ws = await websockets.connect(self.url)
+        await self.ws.send(json.dumps({"type": "hello", "token": self.token, "browser": "Chrome on macOS", "version": "0.14.0",
+                                       "stopped": [], "hands": True}))
+        await self.ws.recv()
+        self.task = asyncio.create_task(self._serve())
+
+    async def _serve(self) -> None:
+        try:
+            async for raw in self.ws:
+                msg = json.loads(raw)
+                if msg.get("type") != "act":
+                    continue
+                self.acts.append(msg)
+                if msg["action"] == "take_page":
+                    out = ({"ok": True, "content": f"Opened in tab 7: Fixture — {msg['args']['url']}",
+                            "data": {"here": True, "tab": 7, "opened": True}} if self.has else
+                           {"ok": True, "content": "No tab of this browser shows that address.", "data": {"here": False}})
+                elif msg["action"] == "read_page":
+                    out = {"ok": True, "content": 'button "Web press" [ref_1]'}
+                else:
+                    out = {"ok": False, "error": "not something this stand-in does"}
+                await self.ws.send(json.dumps({"type": "result", "id": msg["id"], **out}))
+        except Exception:
+            pass
+
+    async def stop(self) -> None:
+        if self.ws is not None:
+            await self.ws.close()
+        if self.task:
+            await asyncio.wait([self.task], timeout=2)
 
 
 async def until(what, seconds: float = 12.0) -> bool:
@@ -149,7 +196,7 @@ async def main(binary: str) -> int:
 
     app = FastAPI()
     app.add_middleware(speaker_grants.GrantGuardMiddleware)
-    for router in (bc.router, bc.owner_router, mh.router, mh.agent_router, mh.owner_router):
+    for router in (bc.router, bc.owner_router, bh.router, mh.router, mh.agent_router, mh.owner_router):
         app.include_router(router)
     port = free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off"))
@@ -162,10 +209,11 @@ async def main(binary: str) -> int:
     token = new_pat()
     await db.create_pat("person", hash_token(token), "Desktop · Check Mac")
 
-    async def act(action: str, args: dict | None = None, *, slug: str = "scout", wait: float = 20) -> dict:
+    async def act(action: str, args: dict | None = None, *, slug: str = "scout", wait: float = 20,
+                  browser_tool: bool = False) -> dict:
         t0 = time.monotonic()
         r = await client.post("/fd/mac-hands/agent/act", headers={"X-Agent-Auth": f"person:{slug}"},
-                              json={"action": action, "args": args or {}, "wait": wait})
+                              json={"action": action, "args": args or {}, "wait": wait, "browser_tool": browser_tool})
         out = r.json() if r.status_code == 200 else {"ok": False, "code": f"http_{r.status_code}", "error": r.text}
         out["_ms"] = int((time.monotonic() - t0) * 1000)
         return out
@@ -285,6 +333,61 @@ async def main(binary: str) -> int:
             check("what was typed is nowhere in it, nor in the Mac's own record",
                   typed_text not in text and typed_text not in json.dumps(mac.last().get("record", []), ensure_ascii=False))
 
+        if not locked:
+            # A web page in a browser window goes to Captain for Chrome (hands plan H7c). The test window
+            # counts as a browser's here (--as-browser), and the page inside it has a web address.
+            page = "http://fixture.invalid:8123/"
+            chrome_token = new_pat()
+            await db.create_pat("person", hash_token(chrome_token), "Browser · Check Chrome")
+            chrome = Chrome(base.replace("http://", "ws://") + "/fd/clip/hands/ws", chrome_token)
+            asked = len(mac.last().get("asked", []))
+            noted = len((await client.get("/fd/mac-hands/activity", headers=person)).json().get("recent", []))
+            n = int(state().get("button") or 0)
+            await act("press", {"app": fx, "find": "Press me"}, browser_tool=True)
+            check("no Captain for Chrome connected: the Mac works a browser window as before",
+                  int(state().get("button") or 0) == n + 1)
+            try:
+                await chrome.start()
+                await until(lambda: bh.lent_to("person", "scout"), 5)
+                # Its browser doesn't show that address (another browser, another profile).
+                there = await act("press", {"app": fx, "find": "Press me"}, browser_tool=True)
+                check("a page Captain for Chrome's browser doesn't show: asked there once, then done on the Mac",
+                      there.get("ok") and int(state().get("button") or 0) == n + 2
+                      and [(a["action"], a["args"].get("url")) for a in chrome.acts] == [("take_page", page)], there.get("error", ""), there["_ms"])
+                again = await act("press", {"app": fx, "find": "Press me"}, browser_tool=True)
+                check("and for a while it isn't asked again", again.get("ok") and int(state().get("button") or 0) == n + 3
+                      and len(chrome.acts) == 1, again.get("error", ""), again["_ms"])
+                # Its browser shows it.
+                mh._WEB_KEPT.clear()
+                chrome.has = True
+                looked = await act("look", {"app": fx}, browser_tool=True)
+                check("a page it does show: not read on the Mac; the agent gets it in a tab of its own, with the page as the browser reads it",
+                      looked.get("ok") and looked.get("handed") and looked.get("url") == page and looked.get("tab") == 7
+                      and looked.get("content", "").startswith(f"That CaptainForMac window shows a web page: {page}")
+                      and "Press me" not in looked.get("content", "") and 'button "Web press" [ref_1]' in looked.get("page", ""),
+                      looked.get("error", "") or looked.get("content", "")[:300], looked["_ms"])
+                pressed = await act("press", {"app": fx, "find": "Press me"}, browser_tool=True)
+                check("and nothing in that window is pressed from the Mac", pressed.get("ok") is False and pressed.get("handed")
+                      and int(state().get("button") or 0) == n + 3 and "Nothing was done on the Mac" in pressed.get("error", ""),
+                      pressed.get("error", "")[:200], pressed["_ms"])
+                batch = await act("batch", {"app": fx, "steps": [{"action": "press", "find": "Press me"},
+                                                                   {"action": "press", "find": "Press me"}]}, browser_tool=True)
+                check("nor by a batch", batch.get("ok") is False and batch.get("handed") and int(state().get("button") or 0) == n + 3,
+                      batch.get("error", "")[:200], batch["_ms"])
+                plain = await act("press", {"app": fx, "find": "Press me"})
+                check("an agent without the browser tool has nowhere to go: the Mac works the window",
+                      plain.get("ok") and int(state().get("button") or 0) == n + 4, plain.get("error", ""))
+                rows = (await client.get("/fd/mac-hands/activity", headers=person)).json().get("recent", [])
+                rows = rows[:len(rows) - noted]              # newest first: the ones since this part began
+                check("handing a page over asks the person nothing, and the Mac's Activity holds only what the Mac did",
+                      len(mac.last().get("asked", [])) == asked and len(rows) == 4
+                      and all(r.get("ok") and r.get("says", "").startswith("Pressed") for r in rows),
+                      " | ".join(str(r.get("says")) for r in rows))
+            finally:
+                await chrome.stop()
+                await until(lambda: not bh.lent_to("person", "scout"), 5)
+                mh._WEB_KEPT.clear()
+
         # Someone else's turn.
         ref = "process:scout:0123456789abcdef"
         speaker_grants.mint(agent_ref=ref, owner="person", speaker="member", lane="l", turn="t", conn_id="c")
@@ -336,7 +439,7 @@ async def main(binary: str) -> int:
         check("the switch on again: it is back", back_on and (after.get("ok") or (locked and after.get("code") == "locked")),
               after.get("error", ""))
         listed = (await client.get("/fd/browsers", headers=person)).json()["browsers"]
-        await client.delete(f"/fd/browsers/{listed[0]['id']}", headers=person)
+        await client.delete(f"/fd/browsers/{next(r['id'] for r in listed if r.get('kind') == 'desktop')}", headers=person)
         cut = await until(lambda: not mh.connections("person"), 8)
         await asyncio.sleep(5)
         check("the Mac removed on the deck: cut off, and it doesn't come back", cut and not mh.connections("person")
