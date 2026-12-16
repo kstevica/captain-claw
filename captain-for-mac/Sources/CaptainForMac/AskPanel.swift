@@ -51,6 +51,7 @@ final class PanelAsker: NSObject, Asker {
     func ask(_ r: AskRequest) async -> String? {
         finish(nil)
         build(r)
+        Speaker.shared.question(r)
         return await withCheckedContinuation { c in
             waiting = c
             timer = Timer.scheduledTimer(withTimeInterval: r.timeout, repeats: false) { [weak self] _ in
@@ -64,6 +65,7 @@ final class PanelAsker: NSObject, Asker {
     private func finish(_ answer: String?) {
         timer?.invalidate()
         timer = nil
+        if window != nil { Speaker.shared.questionOver() }
         window?.orderOut(nil)
         window = nil
         buttons = [:]

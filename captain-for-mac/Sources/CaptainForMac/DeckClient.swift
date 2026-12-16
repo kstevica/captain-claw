@@ -115,6 +115,13 @@ struct RunState: Decodable {
     let folder: String?
 }
 
+/// The deck's voice for this Mac's owner.
+struct VoiceInfo: Decodable {
+    let connected: Bool
+    let voices: [String]
+    let voice: String
+}
+
 struct DeckError: LocalizedError {
     let message: String
     let status: Int
@@ -231,6 +238,17 @@ final class DeckClient {
 
     func run(_ id: String, since: Int) async throws -> RunState {
         try json(RunState.self, try await request("GET", "/fd/clip/runs/\(id)?since=\(since)", timeout: 20))
+    }
+
+    // ── The short line Captain says aloud, in the deck's voice ──
+
+    func speak(_ text: String, language: String?, voice: String) async throws -> Data {
+        try await request("POST", "/fd/clip/speak", body: body(["text": text, "language": language ?? "", "voice": voice]),
+                          type: "application/json", timeout: 8)
+    }
+
+    func voiceInfo() async throws -> VoiceInfo {
+        try json(VoiceInfo.self, try await request("GET", "/fd/clip/voice", timeout: 10))
     }
 
     func stop(_ id: String) async {

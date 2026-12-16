@@ -19,6 +19,7 @@ final class Captain: ObservableObject {
     let deck = DeckClient()
     let reader = ScreenReader()
     let voice = VoiceInput()
+    let speaker = Speaker.shared
 
     enum Phase { case capturing, compose, sending, running, finished }
 
@@ -68,6 +69,11 @@ final class Captain: ObservableObject {
     private var lastApp: NSRunningApplication?
     private var sourceApp: NSRunningApplication?
     private var bag: Set<AnyCancellable> = []
+    // The voice (Speech.swift): a run asked by voice ends with a short spoken line.
+    private var byVoice = false          // words of what is being written came by voice
+    private(set) var runByVoice = false  // … and so did the run that is going on
+    private var stopAsked = false        // the person stopped this run: they know how it ended
+    private let over = OverSpeech()
     private var captureSerial = 0
 
     private init() {
@@ -87,6 +93,18 @@ final class Captain: ObservableObject {
             }
             .store(in: &bag)
         voice.onFinish = { [weak self] text, _ in self?.voiceDone(text) }
+        voice.$text.sink { [weak self] heard in self?.heardOver(heard) }.store(in: &bag)
+        speaker.fetch = { [weak self] text, language in
+            guard let self else { throw DeckError(message: "Captain is closing.", status: 0) }
+            return try await self.deck.speak(text, language: language, voice: self.prefs.speakVoice)
+        }
+        speaker.useDeck = { [weak self] in self.map { $0.prefs.speakWith == .deck && $0.connected } ?? false }
+        speaker.speaksQuestions = { [weak self] in
+            self.map { $0.prefs.speakMode.speaks(askedByVoice: $0.runByVoice && $0.phase == .running) } ?? false
+        }
+        speaker.micOn = { [weak self] in self?.voice.busy ?? false }
+        speaker.onStart = { [weak self] line, kind in self?.listenOver(line, kind) }
+        speaker.onEnd = { [weak self] _, why in self?.spoke(why) }
         lastApp = NSWorkspace.shared.frontmostApplication
         linkHands()
     }
@@ -332,6 +350,7 @@ final class Captain: ObservableObject {
 
     func startVoice() {
         guard prefs.voiceMode != .off else { return }
+        speaker.stop()                  // the microphone is for the person, not for Captain's own voice
         voice.start(locale: prefs.voiceLocale, onDevice: prefs.onDeviceSpeech)
     }
 
@@ -344,8 +363,66 @@ final class Captain: ObservableObject {
         if voice.listening { voice.stop() }
     }
 
-    private func voiceDone(_ text: String) {
+    // ── Captain's own voice (hands plan H7d) ──
+
+    /// Captain began to say how a run ended: listen for the person over it — where they asked for that,
+    /// have let the microphone in already, and the recognizer listens in the line's own language (in
+    /// another, every word of Captain's own would come back as somebody else's). A question on the Mac
+    /// and the sample in Settings are never listened over.
+    private func listenOver(_ line: String, _ kind: Speaker.Kind) {
+        guard kind == .status, phase == .finished, prefs.speakInterrupt, prefs.voiceMode != .off,
+              VoiceInput.speechAllowed, VoiceInput.micAllowed, !voice.busy,
+              BargeIn.hears(line, locale: prefs.voiceLocale) else { return }
+        over.began()
+        voice.hold = true
+        voice.start(locale: prefs.voiceLocale, onDevice: prefs.onDeviceSpeech)
+    }
+
+    private func heardOver(_ heard: String) {
+        if over.heard(heard, saying: speaker.line) { speaker.stop(.voice) }
+    }
+
+    private func spoke(_ why: Speaker.End) {
+        guard over.listening else { return }
+        voice.hold = false              // the person's pause counts from now
+        if over.ended(why) { voice.cancel() }   // also a start still on its way
+    }
+
+    /// Stop listening and use none of it — whoever turned the microphone on.
+    private func dropVoice() {
+        over.reset()
+        voice.hold = false
+        voice.cancel()
+    }
+
+    /// The run ended: say so, shortly, when it was asked by voice (or always, as set).
+    private func ended() {
+        guard !stopAsked, prefs.speakMode.speaks(askedByVoice: runByVoice),
+              let line = SpokenLine.done(answer: answer, error: runError) else { return }
+        speaker.say(line)
+    }
+
+    private func voiceDone(_ heard: String) {
+        if over.listening {
+            // Said over Captain's voice. Only the person's own words are kept; they are shown in the
+            // message box and never sent by themselves: what the microphone took for the person while
+            // Captain was talking is theirs to look at first. "Stop" alone only meant the voice.
+            voice.hold = false
+            let onlyStop = BargeIn.stopOver(heard: heard, spoken: over.over ?? "")
+            let theirs = over.done(heard)
+            guard !theirs.isEmpty, !onlyStop, phase == .finished else { return }
+            byVoice = true
+            followUp = followUp.isEmpty ? theirs : followUp + " " + theirs
+            showPanel?(nil)
+            return
+        }
+        let text = heard
         guard !text.isEmpty else { return }
+        if phase == .running && BargeIn.isStop(text) {
+            stop()
+            return
+        }
+        byVoice = true
         switch phase {
         case .compose:
             task = task.isEmpty ? text : task.trimmingCharacters(in: .whitespaces) + " " + text
@@ -362,10 +439,14 @@ final class Captain: ObservableObject {
 
     func send(action: String? = nil) {
         guard phase == .compose, let cap = capture else { return }
+        if over.listening { dropVoice() }
         if voice.listening {
             let heard = voice.text
             voice.cancel()
-            if !heard.isEmpty { task = task.isEmpty ? heard : task + " " + heard }
+            if !heard.isEmpty {
+                task = task.isEmpty ? heard : task + " " + heard
+                byVoice = true
+            }
         }
         guard connected else {
             error = "Connect Captain to your Flight Deck first."
@@ -418,7 +499,7 @@ final class Captain: ObservableObject {
     func sendFollowUp() {
         let note = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !note.isEmpty, let folder, let agent, phase == .finished else { return }
-        if voice.listening { voice.cancel() }
+        dropVoice()
         let cap = capture ?? ScreenCapture()
         // About a recording the agent ran: its name stands where the window's would.
         let about: [String: Any] = recordingName.map { ["app": "", "window": $0] } ?? ["app": cap.appName, "window": cap.windowTitle]
@@ -452,7 +533,8 @@ final class Captain: ObservableObject {
             // run goes on, and its answer is in the agent's chat and under the recording's runs.
             throw DeckError(message: "It was started, but the panel is following what you sent meanwhile. Its answer will be in the agent's chat and in Flight Deck › Connections › Browser › Recordings.", status: 0)
         }
-        if voice.listening { voice.cancel() }
+        dropVoice()
+        byVoice = false                        // a recording is run with a click
         prefs.agentSlug = slug                 // a follow-up goes to the agent that ran it
         capture = nil
         folder = r.folder
@@ -473,6 +555,10 @@ final class Captain: ObservableObject {
         files = []
         nextEvent = 0
         startedAt = Date()
+        runByVoice = byVoice
+        byVoice = false
+        stopAsked = false
+        speaker.stop(.replaced)
         phase = .running
         pollTask?.cancel()
         pollTask = Task { [weak self] in
@@ -485,6 +571,7 @@ final class Captain: ObservableObject {
                     self.apply(r)
                     if r.done {
                         self.phase = .finished
+                        self.ended()
                         return
                     }
                 } catch {
@@ -492,6 +579,7 @@ final class Captain: ObservableObject {
                     if misses > 10 {
                         self.runError = error.localizedDescription
                         self.phase = .finished
+                        self.ended()
                         return
                     }
                 }
@@ -512,6 +600,8 @@ final class Captain: ObservableObject {
 
     func stop() {
         guard let id = clipID else { return }
+        stopAsked = true
+        speaker.stop()
         Task { await deck.stop(id) }
     }
 
@@ -530,11 +620,13 @@ final class Captain: ObservableObject {
         followUp = ""
         note = nil
         recordingName = nil
-        if voice.listening { voice.cancel() }
+        byVoice = false
+        speaker.stop()
+        dropVoice()
     }
 
     func close() {
-        if voice.listening { voice.cancel() }
+        dropVoice()
         hidePanel?()
     }
 

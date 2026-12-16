@@ -1,0 +1,168 @@
+"""Captain for Mac's voice against a deck, end to end (hands plan H7d).
+
+Starts the deck's own route for the Mac's spoken line (``mac_voice.py``) on a
+spare port with a database of its own, and a stand-in for the speech service
+beside it (it answers with a moment of silence and keeps what it was sent).
+Then runs a debug build's voice self-test against that deck twice: once with
+a key for the Mac's owner on the deck (the line must come back as sound and
+be played, in the deck's voice) and once with none (the Mac's own voice must
+say it). Everything is played at volume 0: nothing is heard, no microphone is
+used, nothing of the person's is read.
+
+    swift build
+    <repo>/.venv/bin/python captain-for-mac/checks/voice_check.py [path to the debug binary]
+
+Exit code 0 when every check passes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import os
+import socket
+import sys
+import tempfile
+import wave
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+import httpx  # noqa: E402
+import uvicorn  # noqa: E402
+from fastapi import FastAPI, Request, Response  # noqa: E402
+
+from captain_claw.flight_deck import auth as fd_auth  # noqa: E402
+from captain_claw.flight_deck import mac_voice as mv  # noqa: E402
+from captain_claw.flight_deck import soniox_routes as sr  # noqa: E402
+from captain_claw.flight_deck.auth import hash_token, new_pat, set_auth_db  # noqa: E402
+from captain_claw.flight_deck.db import FlightDeckDB  # noqa: E402
+
+CHECKS: list[dict] = []
+KEY = "sk-check-0000000000000000"
+
+
+def check(name: str, ok: bool, note: str = "") -> bool:
+    row = {"check": name, "ok": bool(ok)}
+    if note:
+        row["note"] = note
+    CHECKS.append(row)
+    return bool(ok)
+
+
+def free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def silence(seconds: float = 0.5) -> bytes:
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\x00\x00" * int(16000 * seconds))
+    return out.getvalue()
+
+
+async def serve(app: FastAPI, port: int) -> tuple[uvicorn.Server, asyncio.Task]:
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off"))
+    task = asyncio.create_task(server.serve())
+    for _ in range(200):
+        if server.started:
+            break
+        await asyncio.sleep(0.02)
+    return server, task
+
+
+async def selftest(binary: str, deck: str, token: str, expect: str) -> dict:
+    proc = await asyncio.create_subprocess_exec(
+        binary, "--selftest-voice", "--deck", deck, "--token", token, "--expect", expect,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    out, _ = await asyncio.wait_for(proc.communicate(), 240)
+    try:
+        return json.loads(out.decode())
+    except ValueError:
+        return {"ok": False, "failed": ["the self-test's report couldn't be read"], "checks": []}
+
+
+async def main(binary: str) -> int:
+    tmp = Path(tempfile.mkdtemp(prefix="captain-voice-check-"))
+    os.environ["FD_AUTH_ENABLED"] = "true"
+    os.environ["CAPTAIN_CLAW_FD_HOME"] = str(tmp / "fd-home")
+    for var in ("SONIOX_API_KEY", "SONIOX_API_BASE", "FD_LOCKDOWN"):
+        os.environ.pop(var, None)
+    db = FlightDeckDB(str(tmp / "fd.db"))
+    await db.init()
+    prev = fd_auth._db
+    set_auth_db(db)
+    await db._db.execute(
+        "INSERT INTO users (id, email, password_hash, display_name, role, created_at, updated_at)"
+        " VALUES ('pat', 'pat@example.invalid', 'x', 'Pat', 'user', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')")
+    await db._db.commit()
+
+    # The speech service, standing in: sound for whoever shows the key.
+    sent: list[dict] = []
+    speech = FastAPI()
+
+    @speech.post("/tts")
+    async def tts(request: Request) -> Response:
+        body = await request.json()
+        sent.append({"auth": request.headers.get("authorization", ""), **body})
+        if request.headers.get("authorization") != f"Bearer {KEY}":
+            return Response(status_code=401, content=b'{"message": "bad key"}')
+        return Response(content=silence(), media_type="audio/wav")
+
+    speech_port, deck_port = free_port(), free_port()
+    os.environ["SONIOX_TTS_URL"] = f"http://127.0.0.1:{speech_port}/tts"
+    deck_app = FastAPI()
+    deck_app.include_router(mv.router)
+    servers = [await serve(speech, speech_port), await serve(deck_app, deck_port)]
+    deck = f"http://127.0.0.1:{deck_port}"
+
+    mac = new_pat()
+    await db.create_pat("pat", hash_token(mac), "Desktop · Check Mac")
+    browser = new_pat()
+    await db.create_pat("pat", hash_token(browser), "Browser · Chrome on macOS")
+    try:
+        async with httpx.AsyncClient(base_url=deck, timeout=20) as client:
+            r = await client.post("/fd/clip/speak", headers={"Authorization": f"Bearer {browser}"}, json={"text": "Done."})
+            check("a browser's token isn't answered", r.status_code == 401 and not sent, str(r.status_code))
+
+        # No key on the deck: the Mac's own voice.
+        report = await selftest(binary, deck, mac, "mac")
+        check("with no voice on the deck, the app's self-test passes and the Mac's own voice says the line",
+              report.get("ok") is True, "; ".join(report.get("failed") or []))
+        check("… and nothing was sent to the speech service", not sent, str(len(sent)))
+
+        # A key for the Mac's owner: the deck's voice.
+        await sr._write("pat", {sr._K_KEY: KEY, sr._K_META: json.dumps({"verified": True})})
+        report = await selftest(binary, deck, mac, "deck")
+        check("with a voice on the deck, the app's self-test passes and the line is played in the deck's voice",
+              report.get("ok") is True, "; ".join(report.get("failed") or []))
+        line = next((s for s in sent if s.get("text") == "Saved. Two files changed."), None)
+        check("the speech service got the line with the owner's key, and the line's language",
+              line is not None and line["auth"] == f"Bearer {KEY}" and line.get("language") == "en"
+              and line.get("audio_format") == "mp3", json.dumps({k: v for k, v in (line or {}).items() if k != "auth"}))
+        check("the app's own checks all ran", len(report.get("checks") or []) >= 40, str(len(report.get("checks") or [])))
+    finally:
+        for server, task in servers:
+            server.should_exit = True
+            await task
+        await db.close()
+        set_auth_db(prev)
+
+    failed = [c["check"] for c in CHECKS if not c["ok"]]
+    print(json.dumps({"ok": not failed, "passed": len(CHECKS) - len(failed), "failed": failed, "checks": CHECKS}, indent=2))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    here = Path(__file__).resolve().parents[1]
+    binary = sys.argv[1] if len(sys.argv) > 1 else str(here / ".build" / "debug" / "CaptainForMac")
+    sys.exit(asyncio.run(main(binary)))

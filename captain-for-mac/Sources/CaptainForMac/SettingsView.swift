@@ -224,7 +224,17 @@ struct CaptureTab: View {
 
 struct VoiceTab: View {
     @EnvironmentObject var prefs: Prefs
+    @ObservedObject private var speaker = Speaker.shared
+    @State private var deckVoice: VoiceInfo?
     private let locales = VoiceInput.locales()
+
+    private var deckNote: String {
+        guard prefs.speakWith == .deck else { return "This Mac's own voice makes the sound; nothing leaves the Mac for it." }
+        guard let info = deckVoice else { return "Flight Deck's voice needs Soniox connected there; without it this Mac's own voice speaks." }
+        return info.connected
+            ? "Flight Deck makes the sound with your Soniox connection: the line that is spoken goes to Soniox."
+            : "Your Flight Deck has no Soniox connection (Connections → Soniox), so this Mac's own voice speaks."
+    }
 
     var body: some View {
         Form {
@@ -238,6 +248,41 @@ struct VoiceTab: View {
                 Text("Say the task")
             } footer: {
                 Text("Your words go into the task box as you speak; a pause ends it. With “Send when I stop talking”, a pause (or letting go of the held key) sends it.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Picker("Speak", selection: $prefs.speakMode) {
+                    ForEach(SpeakMode.allCases) { m in Text(m.label).tag(m) }
+                }
+                Picker("Voice", selection: $prefs.speakWith) {
+                    ForEach(SpeakWith.allCases) { w in Text(w.label).tag(w) }
+                }
+                .disabled(prefs.speakMode == .never)
+                if prefs.speakWith == .deck, let info = deckVoice, info.connected {
+                    Picker("Flight Deck's voice", selection: $prefs.speakVoice) {
+                        Text("The usual one (\(info.voice))").tag("")
+                        ForEach(info.voices, id: \.self) { v in Text(v).tag(v) }
+                    }
+                    .disabled(prefs.speakMode == .never)
+                }
+                Toggle("Stop talking when I speak", isOn: $prefs.speakInterrupt)
+                    .disabled(prefs.speakMode == .never || prefs.voiceMode == .off)
+                HStack {
+                    Button(speaker.speaking ? "Stop" : "Try it") {
+                        speaker.speaking ? speaker.stop() : speaker.say("This is how Captain sounds when a task is done.", kind: .sample)
+                    }
+                    if speaker.speaking || !speaker.through.isEmpty {
+                        Text(speaker.through == "deck" ? "Flight Deck's voice" : (speaker.through == "mac" ? "This Mac's voice" : "…"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if let problem = speaker.problem {
+                    Text(problem).font(.caption).foregroundStyle(.orange)
+                }
+            } header: {
+                Text("Hear how it went")
+            } footer: {
+                Text("When a task ends or waits for your answer on the Mac, Captain says one or two sentences; the whole answer stays in the panel. Esc stops the voice. With “Stop talking when I speak”, the microphone listens while Captain tells how a task ended (when your dictation language is the answer's), and what you say then is put in the message box for you to send. A question on the Mac is answered with a click, never by voice. \(deckNote)")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Language") {
@@ -254,6 +299,7 @@ struct VoiceTab: View {
         }
         .formStyle(.grouped)
         .disabled(false)
+        .task { deckVoice = try? await Captain.shared.deck.voiceInfo() }
     }
 }
 

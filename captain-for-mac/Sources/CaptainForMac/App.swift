@@ -15,7 +15,7 @@ enum Main {
         // Reading and acting from the command line exist in a debug build only (swift build).
         #if !DEBUG
         let devOnly = ["--probe", "--fixture", "--hands-trial", "--survey", "--outline", "--act", "--selftest-hands", "--selftest", "--demo",
-                       "--hands-link", "--selftest-link", "--selftest-record"]
+                       "--hands-link", "--selftest-link", "--selftest-record", "--selftest-voice", "--say"]
         if let flag = devOnly.first(where: args.contains) {
             FileHandle.standardError.write(Data("\(flag) exists only in a debug build (swift build).\n".utf8))
             exit(2)
@@ -39,6 +39,9 @@ enum Main {
         if args.contains("--selftest-link") { HandsCLI.linkSelftest(); return }
         // Hands plan H7a: the recorder, against the fixture.
         if args.contains("--selftest-record") { RecordCLI.selftest(args); return }
+        // Hands plan H7d: the voice (a short status, spoken).
+        if args.contains("--selftest-voice") { VoiceCLI.selftest(args); return }
+        if args.contains("--say") { VoiceCLI.say(args); return }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

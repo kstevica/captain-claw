@@ -29,6 +29,14 @@ It needs a Flight Deck 0.8.8 or newer.
   reply, Improve, Translate, What's wrong?, Make tasks, Remember, Save it.
 - The agent's steps and answer show in the panel; **Copy** or **Paste into
   <app>** puts it back where you were; ask follow-ups about the same capture.
+- **Hear how it went.** When a task you asked by voice ends, or waits for your answer on the Mac,
+  Captain says one or two sentences — the whole answer stays in the panel (Settings → Voice: never,
+  when asked by voice, always). **Esc** stops the voice. With "Stop talking when I speak" (off until you
+  turn it on) **speaking** stops it too: while Captain tells how a task ended the microphone listens, its
+  own words coming back are not taken for you, and what you said is put in the message box for you to
+  send. The voice is your Flight Deck's (its Soniox connection; the spoken line goes there) and, where
+  the deck has none or is slow, this Mac's own. A question on the Mac is answered with a click, never by
+  voice. Dictating "stop" alone while a task runs stops it.
 - Captures go to the **screen-clips** shared folder
   (`vfs:screen-clips/<day>-<app>-<title>/`: screen.md, selection.md,
   screenshot.png, clip.json) and into the agent's own chat, as your words.
@@ -253,6 +261,16 @@ answer it.
   to press a button and fill a field in the page inside the test window: done only when the `mac` tool
   handed the page over, the `browser` tool then did both in the stand-in page, and the test window's own
   page was never touched.
+- Hands plan H7d (voice): `--selftest-voice` makes no sound and uses no microphone — everything is said
+  at volume 0, and the person's voice is given as the words a recognizer would have heard. It checks what
+  is said (markup, code, tables and addresses are never read out; one or two whole sentences), whose
+  words are whose when Captain's own line comes back through the microphone, the listening-over state
+  from start to end, and the voice itself: the deck's sound, this Mac's own when the deck has none, is
+  late or sends something that isn't sound, Esc (the person's, not a key this app pressed), one line at a
+  time, nothing played after a stop. `checks/voice_check.py [debug binary]` runs the same against the
+  deck's real route with a stand-in speech service: no voice on the deck → this Mac's own; a voice →
+  the line comes back as sound made with the owner's key. `--say "A line." [--mac]` is for your ears.
+  Not covered by either: a real voice over real speakers, which only a person at the Mac can try.
 - Hands plan H0 (measuring, before agents can act on the Mac):
   `--outline <bundle id>` prints a window as an outline of things to point at (refs, roles, labels);
   `--survey <bundle id,…> [--launch]` reads each app's front window and prints counts only (no text):
