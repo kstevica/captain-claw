@@ -64,6 +64,7 @@ _TOOL_RISK: dict[str, str] = {
     # run
     "shell": "exec", "terminal": "exec", "desktop_action": "exec", "scripts": "exec",
     "app_runner": "exec", "code": "exec", "termux": "exec", "pinchtab": "exec", "browser": "exec", "web_playbook": "exec",
+    "mac": "exec",
     "vatra": "exec", "basna": "exec", "bat": "exec", "crew": "exec", "captain_swarm": "exec", "first_mate": "exec",
     # out
     "send_mail": "send", "google_mail": "write", "microsoft_mail": "write", "imap_mail": "write",
@@ -85,6 +86,8 @@ _READ_ACTIONS = frozenset({
     "sheet_read", "changes", "export", "wait", "ls", "tree", "stat",
 })
 _READ_PREFIXES = ("list_", "get_", "search_", "read_")
+# The person's Mac: what only looks (tools/mac.py).
+_MAC_READS = frozenset({"status", "apps", "look", "find", "wait", "shot"})
 
 # Actions that reach outside on a tool that is otherwise a "write".
 _SEND_ACTIONS: dict[str, frozenset[str]] = {
@@ -125,6 +128,9 @@ def risk_for(tool: str, params: Any = None) -> str:
     action = _action(params)
     if not action:
         return base
+    if name == "mac":
+        # "show" brings a window back on screen: an act there, not a look.
+        return "read" if action in _MAC_READS else base
     if _is_read_action(action):
         return "read"
     if action in _SEND_ACTIONS.get(name, frozenset()):

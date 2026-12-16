@@ -478,6 +478,74 @@ def test_what_a_fleet_change_forgets():
                               'shell|{"command": "ls"}']
 
 
+# ── The person's Mac: a window changes when it is worked ──────────────
+
+class _Mac(Tool):
+    """A window with a counter: a press adds one, a look reads it."""
+
+    name = "mac"
+    description = "mac"
+    parameters = {"type": "object", "properties": {"action": {"type": "string"}, "app": {"type": "string"},
+                                                   "ref": {"type": "string"}, "steps": {"type": "array"}}}
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    async def execute(self, action: str = "", ref: str = "", steps=None, **kwargs) -> ToolResult:
+        if action == "press":
+            if ref == "gone":
+                return ToolResult(success=False, error="That isn't in the window any more.")
+            self.count += 1
+        if action == "batch":
+            for step in steps or []:
+                if step.get("ref") == "gone":
+                    return ToolResult(success=False, error="Stopped at a step.")
+                self.count += 1
+        return ToolResult(success=True, content=f"count {self.count}")
+
+
+async def test_looking_at_a_window_after_working_it_is_new(agent):
+    """An agent that looked, typed and pressed in one batch, then looked again
+    to see what its presses did, was told the look "already ran"."""
+    agent.tools.register(_Mac())
+    first = await _call(agent, "mac", action="look", app="Notes")
+    assert first[0]["content"] == "count 0"
+    # The batch and the look after it, asked for in one reply.
+    both = await agent._handle_tool_calls([
+        ToolCall(id="m-1", name="mac", arguments={"action": "batch", "app": "Notes",
+                                                  "steps": [{"action": "press", "ref": "e1"},
+                                                            {"action": "press", "ref": "e1"}]}),
+        ToolCall(id="m-2", name="mac", arguments={"action": "look", "app": "Notes"})])
+    assert not _blocked(both) and both[-1]["content"] == "count 2"
+    # A batch that stopped half-way did its first step: the next look is new too.
+    await _call(agent, "mac", action="batch", app="Notes",
+                steps=[{"action": "press", "ref": "e1"}, {"action": "press", "ref": "gone"}])
+    after = await _call(agent, "mac", action="look", app="Notes")
+    assert not _blocked(after) and after[0]["content"] == "count 3"
+
+
+async def test_looking_again_with_nothing_done_on_the_mac_is_still_a_repeat(agent):
+    agent.tools.register(_Mac())
+    await _call(agent, "mac", action="look", app="Notes")
+    assert _blocked(await _call(agent, "mac", action="look", app="Notes"))
+    # Other looks change nothing.
+    await _call(agent, "mac", action="apps")
+    await _call(agent, "mac", action="find", app="Notes")
+    assert _blocked(await _call(agent, "mac", action="look", app="Notes"))
+
+
+def test_what_an_act_on_the_mac_forgets():
+    counts = {'mac|{"action": "look", "app": "Notes"}': 1,
+              'mac|{"action": "find", "app": "Notes", "find": "Send"}': 1,
+              'browser|{"action": "read_page"}': 1,
+              'shell|{"command": "ls"}': 1}
+    for look in sorted(lg.MAC_LOOK_ACTIONS):
+        lg.forget_mac_looks_after_act(counts, look)
+    assert len(counts) == 4
+    lg.forget_mac_looks_after_act(counts, "wait")
+    assert sorted(counts) == ['browser|{"action": "read_page"}', 'shell|{"command": "ls"}']
+
+
 # ── In a whole turn: a write the tool refused ─────────────────────────
 
 ROW = "Company {i}\tCountry\t2026-01-0{d}\tr1\tr2\tr3\tr4\tr5\tnote {i}"

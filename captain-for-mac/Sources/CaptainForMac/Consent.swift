@@ -58,7 +58,8 @@ final class HandsStore: ObservableObject {
     init(defaults: UserDefaults?) {
         d = defaults
         on = defaults?.bool(forKey: "handsOn") ?? false
-        terminals = defaults?.bool(forKey: "handsTerminals") ?? false
+        // On unless the person turned them off: a terminal is asked for like any app, with its own words.
+        terminals = (defaults?.object(forKey: "handsTerminals") as? Bool) ?? true
         answers = (defaults?.dictionary(forKey: "handsAnswers") as? [String: [String: String]]) ?? [:]
         names = (defaults?.dictionary(forKey: "handsAppNames") as? [String: String]) ?? [:]
         stopped = defaults?.stringArray(forKey: "handsStopped") ?? []
@@ -138,7 +139,7 @@ enum NeverList {
         }
         if captain.contains(bundle) { return "\(name) is where the person answers their agents: an agent never works it." }
         if terminals.contains(bundle), !terminalsOn {
-            return "\(name) runs commands, and such apps are off for agents unless the person turns them on (Captain for Mac › Settings › Hands)."
+            return "\(name) runs commands, and the person has such apps switched off for agents (Captain for Mac › Settings › Hands)."
         }
         return nil
     }
@@ -284,11 +285,20 @@ final class HandsGate {
         return store.answer(agent, key) == "always" || once.contains(key)
     }
 
+    /// What the "let it use this app?" question says under its title. An app that runs
+    /// commands gets its own words: there, nothing asks again before each command.
+    static func appDetail(_ name: String, key: String) -> String {
+        if NeverList.terminals.contains(key) {
+            return "\(name) runs commands. It could read what is there and type and run anything you can run in it, without asking you before each command."
+        }
+        return "It could read what is in \(name)'s windows, and press, type and choose things there. Anything that can't be taken back still needs your yes each time."
+    }
+
     /// Ask the person about an app, and keep what they said.
     func settle(_ need: NeedAnswer) async throws {
         let a = await asker.ask(AskRequest(
             kind: .app, agent: agent, title: "Let \(who) use \(need.name)?",
-            detail: "It could read what is in \(need.name)'s windows, and press, type and choose things there. Anything that can't be taken back still needs your yes each time.",
+            detail: Self.appDetail(need.name, key: need.key),
             answers: [.init(id: "never", title: "Never"), .init(id: "once", title: "Only now"), .init(id: "always", title: "Always")],
             timeout: askTimeout))
         try general()

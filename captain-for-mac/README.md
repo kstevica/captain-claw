@@ -42,7 +42,10 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
 - **App by app.** The first time an agent wants an app, a small window asks you: Never / Only now / Always.
   Only a click of your own mouse answers it.
 - **Never theirs:** password managers, the system's own prompts and settings, this app's windows, your Flight
-  Deck's pages. Terminal and scripting apps unless you turn them on.
+  Deck's pages.
+- **Apps that run commands** (Terminal, iTerm, Script Editor, Shortcuts…) are asked for like any app, and the
+  question says what a yes means there: nothing asks again before each command. One switch turns them all off
+  (Settings › Hands).
 - **A yes first** for anything that can't be taken back (send, delete, pay, install…), each time.
 - **Your input wins:** click or type in the window an agent is working and it pauses until you say go on.
 - **Stop:** Esc twice, the label on the window, the menu-bar icon, the held key, or Flight Deck
@@ -128,6 +131,13 @@ answer it.
   agent does. Each answer is checked against the fixture's own account. On a locked Mac it checks the
   refusal and the connection, and says which checks it skipped.
   The deck's side has its own tests: `tests/test_flight_deck/test_mac_hands.py`.
+- Hands plan H4 (the agents' tool, `mac`: `captain_claw/tools/mac.py`, tests in
+  `tests/test_flight_deck/test_mac_tool.py`):
+  `checks/agent_run.py` is one real agent working this Mac, end to end: a private Flight Deck with its own
+  data folder, the app's test mode connected to it, one agent on the model you name, one task. It prints each
+  tool call, the agent's answer and the Mac's own record. The test agent's shell refuses every
+  command, so no script of its own runs on this Mac, and the check fails if the `mac` tool was never used. The model's key
+  comes from the environment and is removed from the run folder afterwards. See the top of the file.
 - Hands plan H0 (measuring, before agents can act on the Mac):
   `--outline <bundle id>` prints a window as an outline of things to point at (refs, roles, labels);
   `--survey <bundle id,…> [--launch]` reads each app's front window and prints counts only (no text):

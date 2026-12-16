@@ -1,0 +1,275 @@
+"""The ``mac`` tool (tools/mac.py) against Flight Deck's real routes for the Mac.
+
+Pinned here:
+
+* a request reaches the owner's Mac with the arguments Captain for Mac reads,
+  and the answer comes back as words, marked as what is on a screen;
+* a batch goes as one request and comes back step by step — also when it
+  stopped half-way;
+* a picture is kept as a file of the agent's;
+* the end of the run reaches the Mac, and only when the Mac was used;
+* a refusal from the Mac is passed on with what to do next, never worked
+  around;
+* a member's or a visitor's turn, and an agent without a deck, never call;
+* the tool is listed where the deck needs it, and nowhere a member reaches.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import types
+
+import pytest
+
+from captain_claw import safety_guard, speaker
+from captain_claw.flight_deck import tool_risk
+from captain_claw.rehearsal_turn import EXEC_REFUSED_TOOLS
+from captain_claw.team_up import _HELPER_REFUSED_TOOLS
+from captain_claw.tools import mac as mac_tool
+from captain_claw.tools.mac import MacTool
+
+from .test_mac_hands import FakeMac, _until, deck  # noqa: F401 — the deck fixture and the stand-in Mac
+
+
+@pytest.fixture
+def agent_of(deck, monkeypatch):  # noqa: F811
+    """The tool, calling as alice's agent "scout" (or another)."""
+    base = str(deck["client"].base_url).rstrip("/")
+    who = {"auth": "alice:scout"}
+    monkeypatch.setattr(mac_tool, "_fd", lambda: (base, {"X-Agent-Auth": who["auth"]}))
+    return who
+
+
+def _kwargs(tmp_path, **extra):
+    return {"_agent": types.SimpleNamespace(), "_runtime_base_path": str(tmp_path), "_session_id": "s-1", **extra}
+
+
+async def test_a_look_and_an_act_go_to_the_mac_and_come_back_in_words(deck, agent_of, tmp_path):  # noqa: F811
+    def answer(act):
+        if act["action"] == "look":
+            return {"ok": True, "content": "Notes — window “Shopping”\n[e1] button “Done”\n[e2] text field “Title”",
+                    "data": {"controls": 2}}
+        return {"ok": True, "content": "Pressed button “Done”.\nChanged:\n[e3] text “Saved”",
+                "says": "Pressed button “Done”.", "data": {"way": "element", "then": "Already: “Saved” is there."}}
+
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=answer) as mac:
+        kw = _kwargs(tmp_path)
+        got = await MacTool().execute(action="look", app="Notes", window="2", **kw)
+        assert got.success and got.content.startswith(mac_tool.SCREEN_NOTE)
+        assert "[e1] button “Done”" in got.content
+        sent = mac.acts[0]
+        assert sent["action"] == "look" and sent["args"] == {"app": "Notes", "window": 2}   # "2" = its second window
+        assert sent["agent"] == {"slug": "scout", "name": "Scout"} and sent["wait"] == mac_tool.ACT_WAIT_S
+        assert kw["_agent"]._mac_used_turn is True
+
+        got = await MacTool().execute(action="press", ref="e1", then={"text": "Saved", "timeout": 3, "junk": 1}, **kw)
+        assert got.success and got.content == "Pressed button “Done”.\nChanged:\n[e3] text “Saved”\nThen: Already: “Saved” is there."
+        assert mac.acts[1]["args"] == {"ref": "e1", "then": {"text": "Saved", "timeout": 3}}
+
+        # Only what Captain for Mac reads travels; the runtime's own keys and anything else stay here.
+        await MacTool().execute(action="open", path="~/Documents/plan.pdf", with_app="Preview", front=False,
+                                surprise="x", **kw)
+        assert mac.acts[2]["args"] == {"path": "~/Documents/plan.pdf", "front": False, "with": "Preview"}
+        assert not any(k.startswith("_") for act in mac.acts for k in act["args"])
+
+
+async def test_a_batch_is_one_request_and_comes_back_step_by_step(deck, agent_of, tmp_path):  # noqa: F811
+    def answer(act):
+        steps = act["args"]["steps"]
+        if any(s.get("find") == "Send" for s in steps):
+            return {"ok": False, "code": "alone", "content": "Stopped at step 2 of 2: press button “Send” needs the person's yes.",
+                    "data": {"done": 1, "steps": [{"ok": True, "say": "Set text field “To”."},
+                                                  {"ok": False, "code": "alone", "say": "It needs the person's yes."}]}}
+        return {"ok": True, "content": "All 2 steps done. Last: Ticked checkbox “Urgent”.",
+                "data": {"done": 2, "steps": [{"ok": True, "say": "Set text field “Name”.", "changed": ["[e4] text “1 item”"]},
+                                              {"ok": True, "say": "Ticked checkbox “Urgent”.", "then": "“Urgent” is there."}]}}
+
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=answer) as mac:
+        kw = _kwargs(tmp_path)
+        got = await MacTool().execute(action="batch", app="Notes", steps=[
+            {"action": "set_text", "find": "Name", "text": "Milk", "with_app": "x"},
+            {"action": "TICK", "find": "Urgent", "window": "1"}], **kw)
+        assert got.success
+        assert "All 2 steps done." in got.content and "1. Set text field “Name”.\nChanged:\n[e4] text “1 item”" in got.content
+        assert "2. Ticked checkbox “Urgent”.\nThen: “Urgent” is there." in got.content
+        assert len(mac.acts) == 1 and mac.acts[0]["args"] == {"app": "Notes", "steps": [
+            {"action": "set_text", "find": "Name", "text": "Milk", "with": "x"},
+            {"action": "tick", "find": "Urgent", "window": 1}]}
+
+        got = await MacTool().execute(action="batch", steps=[{"action": "set_text", "find": "To", "text": "a@x.co"},
+                                                             {"action": "press", "find": "Send"}], **kw)
+        assert not got.success and got.error.startswith("Stopped at step 2 of 2")
+        assert "1. Set text field “To”." in got.error and "2. It needs the person's yes." in got.error
+
+        # What can't be a batch never leaves the agent.
+        before = len(mac.acts)
+        for steps, word in (([], "needs steps"), ([{"action": "look"}] * 11, "at most 10"),
+                            ([{"action": "batch", "steps": []}], "can't be a batch's step"),
+                            ([{"action": "status"}], "can't be a batch's step"),
+                            ([{"action": "shot"}], "on its own"), (["press"], "isn't an action")):
+            got = await MacTool().execute(action="batch", steps=steps, **kw)
+            assert not got.success and word in got.error, steps
+        assert len(mac.acts) == before
+
+
+async def test_a_picture_is_kept_as_the_agents_file(deck, agent_of, tmp_path):  # noqa: F811
+    jpeg = b"\xff\xd8\xff\xe0" + b"picture" * 10
+    shot = {"ok": True, "content": "A picture of “Shopping”: 800×600 pixels.", "image": base64.b64encode(jpeg).decode(),
+            "image_type": "image/jpeg", "data": {"pixels": [800, 600]}}
+    registered = []
+    registry = types.SimpleNamespace(register=lambda **kw: registered.append(kw))
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=lambda a: shot) as mac:
+        got = await MacTool().execute(action="shot", app="Notes", path="/Users/someone/x.png",
+                                      **_kwargs(tmp_path, _file_registry=registry, _look_inline=True))
+        assert got.success and len(got.images) == 1
+        kept = tmp_path / "saved" / "media" / "s-1"
+        files = list(kept.glob("mac_*.jpg"))
+        assert len(files) == 1 and files[0].read_bytes() == jpeg and got.images == [str(files[0])]
+        assert registered and registered[0]["physical_path"] == str(files[0])
+        assert mac_tool.SCREEN_NOTE not in got.content and "attached below" in got.content
+        got = await MacTool().execute(action="shot", **_kwargs(tmp_path))
+        assert got.success and got.images == [] and "image_vision" in got.content
+
+
+async def test_the_end_of_the_run_reaches_the_mac_only_when_it_was_used(deck, agent_of, tmp_path):  # noqa: F811
+    async with FakeMac(deck["ws"], await deck["pat"]()) as mac:
+        agent = types.SimpleNamespace()
+        agent_of["auth"] = "bob:scout"                 # an agent whose owner has no Mac here
+        await MacTool().execute(action="look", _agent=agent)
+        assert not hasattr(agent, "_mac_used_turn")    # no Mac answered: nothing to tell at the end
+        agent_of["auth"] = "alice:scout"
+        mac_tool.turn_over(agent)                      # never used: nothing is said
+        await MacTool().execute(action="status", _agent=agent)
+        mac_tool.turn_over(agent)                      # asking whether a Mac is there isn't using it
+        assert not mac_tool._PENDING
+        await MacTool().execute(action="apps", _agent=agent)
+        mac_tool.turn_over(agent)
+        await _until(lambda: {"type": "turn_over", "agent": {"slug": "scout"}} in mac.other)
+        assert agent._mac_used_turn is False
+        n = len(mac.other)
+        mac_tool.turn_over(agent)                      # told once
+        assert not mac_tool._PENDING or len(mac.other) == n
+
+
+async def test_what_the_mac_refuses_is_passed_on_with_what_to_do_next(deck, agent_of, tmp_path):  # noqa: F811
+    said = {"stopped": "The person stopped Scout.", "refused": "The person said no.", "never": "1Password is never worked.",
+            "locked": "This Mac's screen is locked."}
+    code = {"now": "stopped"}
+    async with FakeMac(deck["ws"], await deck["pat"](),
+                       answer=lambda a: {"ok": False, "code": code["now"], "error": said[code["now"]]}):
+        for c in said:
+            code["now"] = c
+            got = await MacTool().execute(action="press", find="Send", **_kwargs(tmp_path))
+            assert not got.success and got.error.startswith(said[c]), c
+        assert "Don't try again" in (await _refused(code, "stopped", tmp_path))
+        assert "Don't ask for the same step again" in (await _refused(code, "refused", tmp_path))
+        assert "off limits" in (await _refused(code, "never", tmp_path))
+        assert (await _refused(code, "locked", tmp_path)) == said["locked"]
+
+
+async def _refused(code, name, tmp_path) -> str:
+    code["now"] = name
+    return (await MacTool().execute(action="look", **_kwargs(tmp_path))).error
+
+
+async def test_status_says_where_things_stand(deck, agent_of, tmp_path):  # noqa: F811
+    got = await MacTool().execute(action="status")
+    assert got.success and "No Mac is connected" in got.content and "Connections → Browser" in got.content
+    raw = await deck["pat"]()
+    got = await MacTool().execute(action="status")
+    assert "No Mac lends its hands now" in got.content and "Agents can use this Mac" in got.content
+    async with FakeMac(deck["ws"], raw, hello={"locked": True}, stopped=["scout"]) as mac:
+        got = await MacTool().execute(action="status")
+        assert "“Studio Mac” lends its hands (Captain for Mac 0.3.0)" in got.content
+        assert "locked" in got.content and "stopped you there" in got.content
+        agent_of["auth"] = "alice:ledger"
+        got = await MacTool().execute(action="status")
+        assert "stopped you" not in got.content and "locked" in got.content and "action='look'" not in got.content
+        await mac.send({"type": "state", "working": None, "locked": False})
+        await asyncio.sleep(0.1)
+        got = await MacTool().execute(action="status")
+        assert "locked" not in got.content and "action='look'" in got.content
+    # Nobody's Mac but the owner's.
+    agent_of["auth"] = "bob:scout"
+    async with FakeMac(deck["ws"], raw) as mac:
+        got = await MacTool().execute(action="look", **_kwargs(tmp_path))
+        assert not got.success and "hasn't connected a Mac" in got.error and mac.acts == []
+
+
+async def test_nobody_elses_turn_and_no_deck_never_call(deck, agent_of, tmp_path, monkeypatch):  # noqa: F811
+    async with FakeMac(deck["ws"], await deck["pat"]()) as mac:
+        token = speaker.bind(types.SimpleNamespace(user_id="member-1", kind="member"))
+        try:
+            for action in ("status", "look", "press", "batch"):
+                got = await MacTool().execute(action=action, steps=[{"action": "look"}], **_kwargs(tmp_path))
+                assert not got.success and got.error == mac_tool.NOT_YOURS, action
+        finally:
+            speaker.reset(token)
+        monkeypatch.setattr(speaker, "identity_lost", lambda: True)
+        got = await MacTool().execute(action="look", **_kwargs(tmp_path))
+        assert not got.success and got.error == mac_tool.NOT_YOURS
+        monkeypatch.setattr(speaker, "identity_lost", lambda: False)
+        got = await MacTool().execute(action="dance", **_kwargs(tmp_path))
+        assert not got.success and "Unknown action" in got.error
+        assert mac.acts == []
+        for fd in (("", {}), ("http://127.0.0.1:9", {})):
+            monkeypatch.setattr(mac_tool, "_fd", lambda fd=fd: fd)
+            got = await MacTool().execute(action="look", **_kwargs(tmp_path))
+            assert not got.success and got.error == mac_tool.NO_DECK
+        assert mac.acts == []
+
+
+def test_the_tool_is_listed_where_the_deck_needs_it_and_nowhere_a_member_reaches():
+    from captain_claw.agent_orchestration_mixin import _eco_select_tools_by_intent
+    from captain_claw.flight_deck import mac_hands
+
+    assert MacTool.name == "mac"
+    # The tool asks for what the deck carries, no more.
+    assert mac_tool.ACTIONS == mac_hands.ACTIONS and mac_tool.MAX_BATCH_STEPS == mac_hands.MAX_BATCH_STEPS
+    assert set(MacTool.parameters["properties"]["action"]["enum"]) == mac_tool.ACTIONS | {"status"}
+    assert mac_tool.ACT_WAIT_S <= mac_hands.ACT_WAIT_MAX and MacTool.timeout_seconds > mac_tool.ACT_WAIT_S + 10
+    # Looking is a read; anything that touches a window is not ("show" brings one back on screen).
+    for action in ("status", "apps", "look", "find", "wait", "shot"):
+        assert tool_risk.risk_for("mac", {"action": action}) == "read", action
+    for action in sorted(mac_tool.ACTS | {"show"}):
+        assert tool_risk.risk_for("mac", {"action": action}) == "exec", action
+    assert tool_risk.risk_for("mac") == "exec"
+    # What it reads is content; a helper and a rehearsal never get it; no member's or visitor's turn does.
+    assert "mac" in safety_guard.CONTENT_TOOLS
+    assert "mac" in _HELPER_REFUSED_TOOLS and "mac" in EXEC_REFUSED_TOOLS
+    # Its path and url are the Mac's, not this deck's: nothing of the deck's disk or network is named.
+    from captain_claw import deck_confine
+
+    assert deck_confine.NON_PATH_PARAMS["mac"] == {"path", "url", "dir"} and "mac" not in deck_confine.PATH_RULES
+    assert "mac" not in deck_confine.EXEC_TOOLS     # a `user` agent works its own person's Mac
+    for name in dir(speaker):
+        value = getattr(speaker, name)
+        if isinstance(value, frozenset) and name.isupper() and "TOOL" in name:
+            assert "mac" not in value, name
+    # The person's words point at it.
+    for words in ("rename the files on my Mac", "open Finder and move it", "do it on my laptop",
+                  "napravi to na mom Macu", "click the button on the screen",
+                  # Said without the word Mac: an app and what to do in its window.
+                  "In the app CaptainForMac, type Ana into the field Name and press Press me",
+                  "in the Notes app, make a new note", "upiši to u aplikaciji Bilješke",
+                  "pick Export from the menu bar"):
+        assert "mac" in _eco_select_tools_by_intent(words), words
+    for words in ("summarize this pdf", "what does MacDonald say in the report", "write an essay about apps"):
+        assert "mac" not in _eco_select_tools_by_intent(words), words
+
+
+def test_every_agent_under_a_deck_has_the_tool_and_the_computer_user_knows_it():
+    import json
+    from pathlib import Path
+
+    import captain_claw
+    from captain_claw.agent_context_mixin import _TOOL_PROMPT_DESCRIPTIONS, _TOOL_PROMPT_DESCRIPTIONS_MICRO
+
+    assert "Captain for Mac" in _TOOL_PROMPT_DESCRIPTIONS["mac"] and "mac" in _TOOL_PROMPT_DESCRIPTIONS_MICRO
+    raw = json.loads((Path(captain_claw.__file__).parent / "instructions" / "archetypes.json").read_text())
+    cards = raw if isinstance(raw, list) else raw["archetypes"]
+    card = next(a for a in cards if a["id"] == "computer-user")
+    assert "mac" in card["tools"] and "`mac`" in card["fleet_instructions"]
+    # A long description costs every agent tokens on every call: keep it in hand.
+    assert len(MacTool.description) < 2600

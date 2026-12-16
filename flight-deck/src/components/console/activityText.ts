@@ -183,6 +183,7 @@ const TOOL_ACTIVITY: Record<string, string | ((args: Args) => string)> = {
   docx: 'putting a document together', xlsx: 'building a spreadsheet', pptx: 'putting slides together',
   web_search: 'searching the web', web_fetch: 'reading a web page', web_fetch_batch: 'reading a few web pages',
   web_get: 'reading a web page', browser: 'browsing the web', pinchtab: 'browsing the web',
+  mac: 'working on your Mac',
   consult_peer: 'checking with a teammate', colleagues: 'checking with a teammate', crew: 'working with the crew',
   captain_swarm: 'working with the crew', botport: 'checking with another agent',
   shell: 'running a quick task', terminal: 'running a quick task', code: 'running a quick task',

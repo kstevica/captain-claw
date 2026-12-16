@@ -302,3 +302,20 @@ def forget_browser_looks_after_act(counts: dict[str, int], action: str) -> None:
     for key in [k for k in counts if k.lower().startswith("browser|")]:
         counts.pop(key, None)
 
+
+# `mac` actions that only look at the Mac (nothing on it is changed by them).
+MAC_LOOK_ACTIONS = frozenset({"status", "apps", "look", "find", "shot"})
+
+
+def forget_mac_looks_after_act(counts: dict[str, int], action: str) -> None:
+    """After a `mac` call that did something on the Mac, or waited for something
+    there, the looks counted so far this turn are forgotten: look → act → look
+    again is how a window is worked, and the second look is of a changed
+    window. Whether the act succeeded doesn't matter: a batch that stopped at
+    its third step did the first two. Back-to-back looks with nothing done in
+    between still count up."""
+    if str(action or "").strip().lower() in MAC_LOOK_ACTIONS:
+        return
+    for key in [k for k in counts if k.lower().startswith("mac|")]:
+        counts.pop(key, None)
+

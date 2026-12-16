@@ -596,12 +596,18 @@ enum HandsCLI {
                 store.set("Test agent", bundle, name: what, nil)
                 check("never, whatever the answer: " + what, plain && evenWithAlways)
             }
-            check("a terminal: never, unless the person turns terminals on", refusedAsNever("com.apple.Terminal"))
+            check("terminal and scripting apps: on until the person turns them off", store.terminals)
+            check("the question for an app that runs commands says so, and promises no yes each time",
+                  HandsGate.appDetail("Terminal", key: "com.apple.Terminal").contains("runs commands")
+                      && !HandsGate.appDetail("Terminal", key: "com.apple.Terminal").contains("your yes each time")
+                      && HandsGate.appDetail("Mail", key: "com.apple.mail").contains("your yes each time"))
+            store.terminals = false
+            check("terminals turned off: a terminal is never an agent's", refusedAsNever("com.apple.Terminal"))
             store.terminals = true
             var askedLikeAny = false
             do { try gate.admit(bundle: "com.apple.Terminal", key: "com.apple.Terminal", name: "Terminal") } catch is HandsGate.NeedAnswer { askedLikeAny = true } catch {}
             store.terminals = false
-            check("terminals turned on: asked for like any app", askedLikeAny)
+            check("terminals on: asked for like any app", askedLikeAny)
             var ordinary = false
             do { try gate.admit(bundle: "com.apple.mail", key: "com.apple.mail", name: "Mail") } catch is HandsGate.NeedAnswer { ordinary = true } catch {}
             check("an ordinary app isn't on the never list: the person is asked", ordinary)
