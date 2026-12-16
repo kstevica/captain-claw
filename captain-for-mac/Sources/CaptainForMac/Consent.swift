@@ -49,6 +49,12 @@ final class HandsStore: ObservableObject {
     @Published var stopped: [String] { didSet { d?.set(stopped, forKey: "handsStopped") } }
     /// An agent's id → the name it goes by (the deck says both; answers are kept by id, so a rename keeps them).
     @Published var agentNames: [String: String] { didSet { d?.set(agentNames, forKey: "handsAgentNames") } }
+    /// Away mode is on until then (nil: off). Turned on only here, at the Mac; kept across a restart.
+    @Published var awayUntil: Date? { didSet { d?.set(awayUntil, forKey: "handsAwayUntil") } }
+    /// How long away mode stays on once turned on, in hours (0: until it is turned off).
+    @Published var awayHours: Double { didSet { d?.set(awayHours, forKey: "handsAwayHours") } }
+    /// Keep the display awake while away mode is on (a Mac that locks itself can't be worked).
+    @Published var awayKeepAwake: Bool { didSet { d?.set(awayKeepAwake, forKey: "handsAwayKeepAwake") } }
     @Published var working: Working?
     @Published var log: [Line] = []
     /// Agents with a session open on this Mac.
@@ -64,6 +70,28 @@ final class HandsStore: ObservableObject {
         names = (defaults?.dictionary(forKey: "handsAppNames") as? [String: String]) ?? [:]
         stopped = defaults?.stringArray(forKey: "handsStopped") ?? []
         agentNames = (defaults?.dictionary(forKey: "handsAgentNames") as? [String: String]) ?? [:]
+        awayUntil = defaults?.object(forKey: "handsAwayUntil") as? Date
+        awayHours = (defaults?.object(forKey: "handsAwayHours") as? Double) ?? 8
+        awayKeepAwake = defaults?.bool(forKey: "handsAwayKeepAwake") ?? false
+    }
+
+    /// Away mode: questions also go to the person's phone, and a task that came from there may use this Mac.
+    var away: Bool { on && (awayUntil.map { $0 > Date() } ?? false) }
+
+    func setAway(_ wanted: Bool) {
+        if wanted, !on { return }                  // it is part of agents using this Mac at all
+        if !wanted, awayUntil == nil { return }
+        awayUntil = wanted ? (awayHours > 0 ? Date().addingTimeInterval(awayHours * 3600) : .distantFuture) : nil
+        note("", "", wanted ? "The person turned away mode on." : "Away mode is off.")
+    }
+
+    /// The time the person chose is over: away mode turns itself off. True when it just did.
+    @discardableResult
+    func awayTick() -> Bool {
+        guard let until = awayUntil, until <= Date() else { return false }
+        awayUntil = nil
+        note("", "", "Away mode turned itself off: its time is over.")
+        return true
     }
 
     /// The name *agent* goes by.
@@ -215,6 +243,9 @@ final class HandsGate {
     var webKept: Set<String> = []
     /// Apps that count as browsers besides the known ones (the checks' own test window).
     var alsoBrowsers: Set<pid_t> = []
+    /// Where this request's task came from when it didn't start at the Mac ("Telegram", "a scheduled task");
+    /// nil for one that did. The deck says it for each request; such a task needs away mode.
+    var remote: String?
     /// Apps this agent has looked at or searched: a browser's page can be told only after that.
     var looked: Set<pid_t> = []
     private(set) var paused = false
@@ -252,6 +283,17 @@ final class HandsGate {
         app.bundleIdentifier ?? app.executableURL?.path ?? "pid:\(app.processIdentifier)"
     }
 
+    /// What an agent is told when the question went to the person's phone and no answer came yet.
+    static func askedAway(_ what: String) -> String {
+        "Away mode is on: the person may not be at the Mac. They have been asked \(what), on the Mac and through their Flight Deck, and haven't answered yet. Nothing was done. Send this same step again, unchanged, as your next step on the Mac: it waits for their answer, and uses it if it has come. Any other step that changes something on the Mac or in their browser takes the question back. Don't ask them the same thing yourself."
+    }
+
+    /// The same, for a step of a batch that earlier steps came before: those are done, and sending the batch
+    /// again would do them twice. The question is taken back; the step alone asks again.
+    static func askedInBatch(done: Int) -> String {
+        "Away mode is on: the person was asked, on the Mac and through their Flight Deck, and hasn't answered yet. The \(done == 1 ? "step" : "\(done) steps") before this one \(done == 1 ? "was" : "were") done: don't send \(done == 1 ? "it" : "them") again. The question was taken back. Send this step by itself, not in a batch: it asks again and waits for their answer."
+    }
+
     // ── Before anything ──
 
     func general() throws {
@@ -262,6 +304,9 @@ final class HandsGate {
             throw Fail("switched_off", "Agents can't use this Mac: the person hasn't switched it on (Captain for Mac › Settings › Hands › Agents can use this Mac).")
         }
         // A locked Mac shows its windows to nobody, and the person isn't there to see what is done.
+        if let remote, !store.away {
+            throw Fail("away_off", "This task came from \(remote), not from the Mac, and away mode is off there. Nothing on the Mac is read or worked for it. The person turns it on at the Mac: Captain for Mac › Settings › Hands › Away mode.")
+        }
         if ScreenLock.locked {
             throw Fail("locked", "This Mac's screen is locked. Nothing on it is read or worked until the person unlocks it. Tell them, and go on with what doesn't need the Mac.")
         }
@@ -278,6 +323,9 @@ final class HandsGate {
 
     func admit(bundle: String, key: String, name: String) throws {
         if let why = NeverList.why(bundle, name: name, terminalsOn: store.terminals) { throw Fail("never", why) }
+        if remote != nil, NeverList.terminals.contains(bundle) {
+            throw Fail("never", "\(name) runs commands: for a task that didn't start at the Mac it is never used.")
+        }
         switch store.answer(agent, key) {
         case "always": return
         case "never": throw Fail("not_allowed", "The person doesn't let \(who) use \(name) on this Mac.")
@@ -306,6 +354,7 @@ final class HandsGate {
 
     /// Ask the person about an app, and keep what they said.
     func settle(_ need: NeedAnswer) async throws {
+        (asker as? AwayAsker)?.about(need.name, target: need.key, onlyHere: NeverList.terminals.contains(need.key))
         let a = await asker.ask(AskRequest(
             kind: .app, agent: agent, title: "Let \(who) use \(need.name)?",
             detail: Self.appDetail(need.name, key: need.key),
@@ -319,11 +368,15 @@ final class HandsGate {
         case "once":
             once.insert(need.key)
             store.note(agent, need.name, "The person lets it use \(need.name), only now.")
+        case "not_now":
+            store.note(agent, need.name, "The person said not now.", refused: true)
+            throw Fail("not_allowed", "The person said not now: \(who) may not use \(need.name) for this.")
         case "never":
             store.set(agent, need.key, name: need.name, "never")
             store.note(agent, need.name, "The person doesn't let it use \(need.name).", refused: true)
             throw Fail("not_allowed", "The person doesn't let \(who) use \(need.name) on this Mac.")
         default:
+            if (asker as? AwayAsker)?.wentOut == true { throw Fail("asked", Self.askedAway("whether \(who) may use \(need.name)")) }
             throw Fail("no_answer", "The person hasn't answered whether \(who) may use \(need.name). Nothing was read or done there.")
         }
     }
@@ -476,11 +529,14 @@ final class HandsGate {
     // ── A yes before what can't be taken back ──
 
     /// *what*: "press button “Send”"; *why*: "it says “send”".
-    func yes(_ what: String, why: String, in app: String) async throws {
+    /// *bundle* and *window* say where the step lands (a kept answer from away is for that app and window only);
+    /// *onlyHere*: a question that never leaves the Mac, away mode or not.
+    func yes(_ what: String, why: String, in app: String, bundle: String = "", window: String = "", onlyHere: Bool = false) async throws {
         if inBatch {
             throw Fail("alone", "To \(what) in \(app) needs the person's yes (\(why)), and such a step is never inside a batch. Send it on its own.")
         }
         store.note(agent, app, "Asked the person: may it \(what)?")
+        (asker as? AwayAsker)?.about(app, target: bundle + "\n" + window, onlyHere: onlyHere || NeverList.terminals.contains(bundle))
         let a = await asker.ask(AskRequest(
             kind: .yes, agent: agent, title: "\(who) wants to \(what) in \(app)",
             detail: "It asks first because \(why), and that may not be something you can take back.",
@@ -493,6 +549,7 @@ final class HandsGate {
             store.note(agent, app, "The person said no.", refused: true)
             throw Fail("refused", "The person said no: \(who) may not \(what) in \(app).")
         default:
+            if (asker as? AwayAsker)?.wentOut == true { throw Fail("asked", Self.askedAway("whether \(who) may \(what) in \(app)")) }
             throw Fail("no_answer", "The person hasn't answered whether \(who) may \(what) in \(app). It was not done.")
         }
     }

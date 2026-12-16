@@ -401,6 +401,32 @@ struct HandsTab: View {
                 Text("Off: no agent reads or works anything here, and this Mac isn't on your Flight Deck's list for agents. On: your own agents can, app by app — the first time one wants an app, this Mac asks you. Anything that can't be taken back (send, delete, pay, install…) needs your yes each time. Password managers, System Settings, the system's own prompts, Captain's windows and your Flight Deck are never theirs. Esc twice stops an agent.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section {
+                Toggle("Away mode", isOn: Binding(get: { store.away }, set: { store.setAway($0) }))
+                    .disabled(!store.on)
+                Picker("Stays on for", selection: $store.awayHours) {
+                    Text("1 hour").tag(1.0)
+                    Text("4 hours").tag(4.0)
+                    Text("8 hours").tag(8.0)
+                    Text("24 hours").tag(24.0)
+                    Text("Until I turn it off").tag(0.0)
+                }
+                .disabled(!store.on || store.away)
+                Toggle("Keep the display awake while it is on", isOn: $store.awayKeepAwake)
+                    .disabled(!store.on)
+                if case .connected = link.state, !link.deckAway {
+                    Text("Your Flight Deck is older and doesn't know away mode yet: until it is updated, questions stay on this Mac and a task from your phone isn't told apart from one you start here.")
+                        .font(.callout).foregroundStyle(.orange)
+                }
+                if store.away, let until = store.awayUntil, until < Date.distantFuture {
+                    Text("On until \(until.formatted(date: .omitted, time: .shortened)).").font(.callout).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("When you're not at the Mac")
+            } footer: {
+                Text("Off: a task you send from your phone, or one that runs on a schedule, doesn't touch this Mac, and questions are asked only here. On: such a task can use this Mac, and each question also goes to your phone through Flight Deck — from there you can say “Only now” or “Not now” for an app, and “Allow this once” or “Don't” for something that can't be taken back. “Always” and “Never” are still said here. Apps that run commands are never used for a task that didn't start at the Mac. It can only be turned on here, and turns itself off after the time you chose. A locked Mac can't be worked: keeping the display awake keeps it from locking by itself — and leaves it open to anyone who walks up to it.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if let w = store.working {
                 Section("Now") {
                     HStack {

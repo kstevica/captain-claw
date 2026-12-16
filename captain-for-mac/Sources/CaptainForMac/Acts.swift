@@ -93,11 +93,13 @@ final class HandsSession {
     }
 
     static let maxSteps = 10
+    /// Requests that change nothing.
+    static let reads: Set<String> = ["apps", "look", "find", "see", "wait", "shot"]
     /// Acts whose refusal or doing goes in the record.
     static let acts: Set<String> = ["press", "tick", "set_text", "type", "keys", "menu", "select", "scroll", "show", "open", "clipboard"]
     /// Refusals that are the person's rules, worth a line in the record whatever was asked.
     static let ruled: Set<String> = ["never", "not_allowed", "stopped", "switched_off", "paused", "refused", "no_answer", "alone",
-                                     "secret", "unknown_page", "locked"]
+                                     "secret", "unknown_page", "locked", "away_off", "asked"]
     /// A refusal by the person's rules, in a few words for the deck's Activity.
     static let recordWords: [String: String] = [
         "never": "Refused: that is never an agent's.", "not_allowed": "Refused: the person doesn't let it use that app.",
@@ -106,6 +108,8 @@ final class HandsSession {
         "use_browser": "that window is a web page, which goes to Captain for Chrome.",
         "no_answer": "The person didn't answer.", "alone": "Refused: a step that needs a yes was inside a batch.",
         "secret": "Refused: a secret is never read or typed.", "unknown_page": "Refused: the page couldn't be told.",
+        "away_off": "Refused: the task didn't start at the Mac, and away mode is off.",
+        "asked": "The person was asked, here and through Flight Deck, and hasn't answered yet.",
         "locked": "Refused: the screen is locked.", "dropped": "nobody was waiting for it any more.",
     ]
     let reader = ScreenReader()
@@ -194,6 +198,8 @@ final class HandsSession {
         var out: [String: Any]
         let action = (req["action"] as? String) ?? ""
         if !inBatch {
+            // Away mode: a question asked for another request of this agent's is over once it goes on to change something.
+            (gate.asker as? AwayAsker)?.step(agent: gate.agent, req, acts: !Self.reads.contains(action))
             walks = 0
             walkMs = 0
             reused = 0
@@ -1188,7 +1194,16 @@ final class HandsSession {
             let own = step["app"] != nil
             if !own, let app = req["app"] { step["app"] = app }
             if !own, step["window"] == nil, let window = req["window"] { step["window"] = window }
-            let r = await run(step, inBatch: true)
+            var r = await run(step, inBatch: true)
+            if (r["code"] as? String) == "asked" {
+                if results.isEmpty {
+                    r["say"] = ((r["say"] as? String) ?? "") + " (This step is the first of a batch: send the whole batch again, unchanged.)"
+                } else {
+                    // Steps before it are done: a kept answer would be for a batch that must not be sent again.
+                    (gate.asker as? AwayAsker)?.desk.drop(agent: gate.agent, why: "moved_on")
+                    r["say"] = HandsGate.askedInBatch(done: results.count)
+                }
+            }
             results.append(r)
             if (r["ok"] as? Bool) != true {
                 ok = false

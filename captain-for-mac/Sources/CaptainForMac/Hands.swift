@@ -49,6 +49,8 @@ final class HandsLink: ObservableObject {
     let store: HandsStore
     /// Who answers the questions (nil: a window of this app). The checks use a stand-in.
     var makeAsker: (() -> Asker)?
+    /// Away mode (Away.swift): the questions that went out to the person's phone.
+    let desk = AwayDesk()
     /// Apps counted as answered "only now" for every agent (the checks' own fixture).
     var preAllowed: Set<String> = []
     /// Apps that count as browsers besides the known ones (the checks' own test window).
@@ -86,11 +88,30 @@ final class HandsLink: ObservableObject {
         let store = store ?? HandsStore.shared
         self.store = store
         store.$on.dropFirst().removeDuplicates()
-            .sink { [weak self] _ in DispatchQueue.main.async { self?.reconnect() } }
+            .sink { [weak self] on in
+                DispatchQueue.main.async {
+                    // Agents can't use this Mac any more: away mode goes with it, and doesn't come back by itself.
+                    if !on, let self, self.store.awayUntil != nil { self.store.setAway(false) }
+                    self?.reconnect()
+                }
+            }
             .store(in: &bag)
         store.$stopped.dropFirst().removeDuplicates()
-            .sink { [weak self] list in self?.send(["type": "stopped", "agents": list]) }
+            .sink { [weak self] list in
+                self?.send(["type": "stopped", "agents": list])
+                DispatchQueue.main.async { for agent in list { self?.desk.drop(agent: agent) } }
+            }
             .store(in: &bag)
+        // Away mode on or off (or its time over): the deck hears it, and the display is kept awake if asked.
+        store.$awayUntil.dropFirst().removeDuplicates()
+            .sink { [weak self] _ in DispatchQueue.main.async { self?.awayChanged() } }
+            .store(in: &bag)
+        store.$awayKeepAwake.dropFirst().removeDuplicates()
+            .sink { [weak self] _ in DispatchQueue.main.async { self?.awayChanged() } }
+            .store(in: &bag)
+        desk.send = { [weak self] message in self?.send(message) }
+        desk.reaches = { [weak self] in self?.socket != nil && self?.deckAway == true }
+        if store.away, store.awayKeepAwake { AwayPower.shared.set(true) }      // kept across a restart
         store.$working.dropFirst().removeDuplicates()
             .sink { [weak self] w in self?.sendState(working: .some(w)) }
             .store(in: &bag)
@@ -122,9 +143,23 @@ final class HandsLink: ObservableObject {
         reconnect()
     }
 
+    /// The deck this Mac is connected to knows away mode (its welcome says so): questions can go out,
+    /// and it says which tasks didn't start at a computer.
+    @Published private(set) var deckAway = false
+
+    /// Whether this Mac keeps its display awake is the person's choice, and only while away mode is on.
+    var keepsAwake = true
+
+    private func awayChanged() {
+        if !store.away { desk.drop(why: "away_off") }
+        if keepsAwake { AwayPower.shared.set(store.away && store.awayKeepAwake) }
+        sendState()
+    }
+
     /// What this Mac is doing for an agent now, and whether its screen is locked.
     private func sendState(working: HandsStore.Working?? = nil, locked: Bool? = nil) {
-        send(["type": "state", "working": Self.working(working ?? store.working), "locked": locked ?? ScreenLock.locked])
+        send(["type": "state", "working": Self.working(working ?? store.working), "locked": locked ?? ScreenLock.locked,
+              "away": store.away])
     }
 
     private static func working(_ w: HandsStore.Working?) -> Any {
@@ -144,6 +179,8 @@ final class HandsLink: ObservableObject {
     /// Close what is open and, if the person lends this Mac, connect.
     func reconnect() {
         generation += 1
+        desk.forget()          // the deck closes its copies when the old connection ends
+        deckAway = false
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         guard store.on else {
@@ -165,7 +202,7 @@ final class HandsLink: ObservableObject {
         send(["type": "hello", "token": token, "mac": Host.current().localizedName ?? "Mac",
               "version": (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "dev",
               "protocol": Self.protocolVersion, "stopped": store.stopped, "working": Self.working(store.working),
-              "locked": ScreenLock.locked])
+              "locked": ScreenLock.locked, "away": store.away])
         Task { await self.listen(task, gen) }
     }
 
@@ -193,6 +230,7 @@ final class HandsLink: ObservableObject {
             s.gate.release()
             s.gate.once = preAllowed
             s.turnOver()
+            desk.drop(agent: slug, why: "run_over")      // an answer is for the run that asked
             lastAsked[slug] = nil
         }
     }
@@ -203,6 +241,7 @@ final class HandsLink: ObservableObject {
         // that a run is over can't arrive: this Mac takes the runs as over.
         dropped.formUnion(pending)
         endRuns()
+        desk.drop(why: "lost")        // no answer can come back over a connection that is gone
         if case .denied = state { return }
         guard store.on, !token.isEmpty else { return }
         retries += 1
@@ -220,6 +259,8 @@ final class HandsLink: ObservableObject {
         let now = Date()
         let quiet = lastAsked.filter { now.timeIntervalSince($0.value) > Self.quietMeansOver && current[$0.key] == nil }.map(\.key)
         if !quiet.isEmpty { endRuns(quiet) }
+        if store.awayTick() { desk.drop(why: "away_off") }
+        desk.sweep()
         guard socket != nil else { return }
         if Date().timeIntervalSince(lastHeard) > 65 {
             generation += 1
@@ -245,6 +286,7 @@ final class HandsLink: ObservableObject {
         case "welcome":
             retries = 0
             state = .connected((msg["user"] as? String) ?? "")
+            deckAway = (msg["away"] as? Bool) == true
         case "denied":
             // The token was removed on the deck: no retry until the Mac is connected again.
             state = .denied("Flight Deck doesn't know this Mac any more — connect it again (Settings › Flight Deck).")
@@ -265,10 +307,28 @@ final class HandsLink: ObservableObject {
             if let slug = (msg["agent"] as? [String: Any])?["slug"] as? String, sessions[slug] != nil {
                 endRuns([slug])
             }
+        case "ask_out":
+            if let id = msg["id"] as? String { desk.isOut(id: id) }
+        case "moved_on":
+            // The agent went on to change something in the person's browser: what it asked here is over,
+            // a kept answer included.
+            if let agent = msg["agent"] as? String, !agent.isEmpty { desk.drop(agent: agent, why: "moved_on") }
+        case "ask_closed":
+            // The deck doesn't have that question (any more): it isn't out on the person's phone.
+            if let id = msg["id"] as? String { desk.closed(id: id) }
+        case "away_off":
+            // The person, from the deck: away mode goes off. (No message turns it on.)
+            if store.awayUntil != nil { store.setAway(false) }
         case "stop":
             // The person, from the deck. (There is no message that lets an agent again.)
             let slug = (msg["agent"] as? String) ?? ""
             if slug.isEmpty { store.stopAll() } else { store.stop(slug) }
+            desk.drop(agent: slug.isEmpty ? nil : slug)
+        case "answer":
+            // The person, from away, through the deck — counted only while away mode is on here, for a
+            // question this Mac sent, with an answer that question can have from away (Away.swift).
+            guard store.away, let id = msg["id"] as? String, let answer = msg["answer"] as? String else { break }
+            desk.answered(id: id, answer: answer, via: (msg["via"] as? String) ?? "")
         default:
             break
         }
@@ -276,7 +336,7 @@ final class HandsLink: ObservableObject {
 
     private func session(for slug: String) -> HandsSession {
         if let s = sessions[slug] { return s }
-        let gate = HandsGate(store: store, agent: slug, asker: makeAsker?())
+        let gate = HandsGate(store: store, agent: slug, asker: AwayAsker(makeAsker?() ?? PanelAsker(), desk: desk, store: store))
         gate.once = preAllowed
         gate.alsoBrowsers = alsoBrowsers
         let s = HandsSession(gate: gate)
@@ -314,6 +374,8 @@ final class HandsLink: ObservableObject {
         let web = msg["web"] as? [String: Any]
         let handWeb = (web?["hand"] as? Bool) == true
         let webKept = Set(((web?["keep"] as? [Any]) ?? []).compactMap { $0 as? String }.prefix(8))
+        // Where the task came from when it didn't start at the Mac: the deck's to say, like the above.
+        let from = (msg["from"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(60)) }
         let s = session(for: slug)
         // One request of an agent at a time, in the order they came.
         let before = queues[slug]
@@ -330,6 +392,7 @@ final class HandsLink: ObservableObject {
             s.gate.askTimeout = max(5, min(Self.longestAsk, wait - 8))
             s.gate.handWeb = handWeb
             s.gate.webKept = webKept
+            s.gate.remote = from
             self.current[slug] = id
             s.dropped = { [weak self] in self?.dropped.contains(id) ?? true }
             let out = await s.run(req)

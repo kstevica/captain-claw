@@ -560,6 +560,15 @@ async def route_update(db, update: dict[str, Any]) -> str:
         return "ignored"
     chat_id = chat.get("id") or sender.get("id")
 
+    if isinstance(cbq, dict) and str(cbq.get("data") or "").startswith("mh:"):
+        # A button under a question of the person's Mac (away mode): Flight Deck's own, never an agent's.
+        from captain_claw.flight_deck import mac_away
+
+        pressed = await mac_away.telegram_pressed(cbq, tg_user)
+        if pressed is not None:
+            return pressed
+        return "ignored"
+
     text = str((msg or {}).get("text") or "").strip()
     if isinstance(msg, dict) and (text == "/start" or text.startswith("/start ")):
         code = text[len("/start"):].strip()

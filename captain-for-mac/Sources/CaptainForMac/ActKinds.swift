@@ -757,7 +757,12 @@ extension HandsSession {
                 || (!isDir.boolValue && file.pathExtension.isEmpty && FileManager.default.isExecutableFile(atPath: full))
             if runs, !(isApp && Self.standardApp(file)) {
                 if gate.inBatch { throw Fail("alone", "Opening \(file.lastPathComponent) runs it: that needs the person's yes, and such a step is never inside a batch.") }
-                try await gate.yes("open \(file.lastPathComponent)", why: "opening that kind of file runs it", in: "Finder")
+                if gate.remote != nil {
+                    throw Fail("never", "Opening \(file.lastPathComponent) runs it: for a task that didn't start at the Mac that is never done.")
+                }
+                // Asked at the Mac only, like an app that runs commands.
+                try await gate.yes("open \(file.lastPathComponent)", why: "opening that kind of file runs it", in: "Finder",
+                                   window: full, onlyHere: true)
             }
             do {
                 if let with = req["with"] as? String {

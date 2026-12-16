@@ -83,6 +83,7 @@ from pydantic import BaseModel, Field
 
 from captain_claw.flight_deck import browser_waits as waits
 from captain_claw.flight_deck import hands_link as link
+from captain_claw.flight_deck import mac_away
 from captain_claw.flight_deck import person_asks as asks
 from captain_claw.flight_deck.auth import get_db, get_mcp_user, hash_token
 from captain_claw.flight_deck.browser_clip import (
@@ -1038,6 +1039,16 @@ async def agent_act(body: ActBody, request: Request) -> dict:
     """Do one thing in the person's browser and answer with what happened —
     in a public page's visitor's turn, in that visitor's (plan §5.6d)."""
     caller = await _caller(request, "the person's browser")
+    if caller.visitor is None and body.action not in mac_away.BROWSER_READS:
+        # Away mode: the agent goes on to change something in the browser, so a question its Mac
+        # request left with the person is taken back first, and none is put while the step runs —
+        # what it does here is never the answer.
+        async with mac_away.acting(caller.key, caller.slug):
+            return await _agent_act(body, caller)
+    return await _agent_act(body, caller)
+
+
+async def _agent_act(body: ActBody, caller: Any) -> dict:
     owner, slug = caller.key, caller.slug
     if caller.visitor is not None and body.action not in VISITOR_ACTIONS:
         return {"ok": False, "refused": True, "error": VISITOR_REFUSED.format(action=body.action)}

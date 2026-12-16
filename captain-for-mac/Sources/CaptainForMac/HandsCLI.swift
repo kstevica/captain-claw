@@ -101,26 +101,32 @@ enum HandsCLI {
             let asker = ScriptAsker()
             asker.next = (HandsProbe.arg(args, "--answers") ?? "").split(separator: ",").map { $0 == "none" ? nil : String($0) }
             let link = HandsLink(store: store)
-            link.makeAsker = { asker }
+            link.keepsAwake = false
+            // --nobody: nobody is at the Mac — its questions run out unanswered (away mode's checks).
+            let nobody = WaitAsker()
+            let atMac: Asker = args.contains("--nobody") ? nobody : asker
+            link.makeAsker = { atMac }
             var fixtureApp: NSRunningApplication?
             for _ in 0..<50 where fixtureApp == nil {
                 fixtureApp = NSRunningApplication(processIdentifier: proc.processIdentifier)
                 await nap(0.1)
             }
             guard let fixtureApp else { print(line(["event": "error", "say": "the fixture didn't start"])); exit(2) }
-            link.preAllowed = [HandsGate.key(fixtureApp)]
+            // --ask-app: the fixture has to be asked for, like any app.
+            if !args.contains("--ask-app") { link.preAllowed = [HandsGate.key(fixtureApp)] }
             if args.contains("--as-browser") { link.alsoBrowsers = [fixtureApp.processIdentifier] }
             link.configure(base: Prefs.shared.deckBase, token: token)
             store.on = !args.contains("--off")
+            if args.contains("--away") { store.setAway(true) }
             print(line(["event": "started", "fixture": "pid:\(proc.processIdentifier)", "state": statePath]))
             fflush(stdout)
             var last = ""
             Task { @MainActor in
                 while true {
-                    let now = link.state.words + " | asked \(asker.asked.count) | stopped \(store.stopped.joined(separator: ","))"
+                    let now = link.state.words + " | asked \(asker.asked.count + nobody.asked.count) | stopped \(store.stopped.joined(separator: ",")) | away \(store.away) | \(store.log.count)"
                     if now != last {
                         last = now
-                        print(line(["event": "state", "link": link.state.words, "asked": asker.asked.map(\.title),
+                        print(line(["event": "state", "link": link.state.words, "asked": (asker.asked + nobody.asked).map(\.title), "away": store.away,
                                     "stopped": store.stopped, "record": store.log.map(\.words)]))
                         fflush(stdout)
                     }
@@ -133,6 +139,9 @@ enum HandsCLI {
                     case "on": store.on = true
                     case "off": store.on = false
                     case "let": store.stopped = []
+                    case "away": store.setAway(true)
+                    case "back": store.setAway(false)
+                    case let word where word.hasPrefix("click:"): nobody.click(String(word.dropFirst(6)))
                     case "quit":
                         proc.terminate()
                         try? FileManager.default.removeItem(atPath: statePath)

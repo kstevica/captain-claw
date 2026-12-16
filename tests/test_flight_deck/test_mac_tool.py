@@ -44,7 +44,9 @@ def agent_of(deck, monkeypatch):  # noqa: F811
 
 
 def _kwargs(tmp_path, **extra):
-    return {"_agent": types.SimpleNamespace(), "_runtime_base_path": str(tmp_path), "_session_id": "s-1", **extra}
+    # A turn in Flight Deck's own chat, unless a test says otherwise.
+    return {"_agent": types.SimpleNamespace(_turn_source=("web", "Flight Deck")), "_runtime_base_path": str(tmp_path),
+            "_session_id": "s-1", **extra}
 
 
 async def test_a_look_and_an_act_go_to_the_mac_and_come_back_in_words(deck, agent_of, tmp_path):  # noqa: F811
@@ -257,6 +259,10 @@ async def test_what_the_mac_refuses_is_passed_on_with_what_to_do_next(deck, agen
         assert "Don't ask for the same step again" in (await _refused(code, "refused", tmp_path))
         assert "off limits" in (await _refused(code, "never", tmp_path))
         assert (await _refused(code, "locked", tmp_path)) == said["locked"]
+        # Away mode (H7b): asked on their phone → the same step again; a turn from the phone with it off → not again.
+        said.update(asked="They have been asked on their phone.", away_off="Away mode is off on their Mac.")
+        assert "after a few tries, go on with what doesn't need it" in (await _refused(code, "asked", tmp_path))
+        assert "Don't try the Mac again in this run" in (await _refused(code, "away_off", tmp_path))
 
 
 async def _refused(code, name, tmp_path) -> str:
@@ -371,7 +377,7 @@ def test_every_agent_under_a_deck_has_the_tool_and_the_computer_user_knows_it():
 
 def _with_browser_tool(tmp_path, has=True, **extra):
     tools = types.SimpleNamespace(has_tool=lambda name: has and name == "browser")
-    return {"_agent": types.SimpleNamespace(tools=tools), "_runtime_base_path": str(tmp_path), "_session_id": "s-web", **extra}
+    return {"_agent": types.SimpleNamespace(tools=tools, _turn_source=("web", "Flight Deck")), "_runtime_base_path": str(tmp_path), "_session_id": "s-web", **extra}
 
 
 async def test_a_web_page_is_handed_to_the_browser_tool(deck, agent_of, tmp_path, monkeypatch):  # noqa: F811
@@ -434,3 +440,30 @@ async def test_a_batch_handed_over_midway_says_what_was_done(deck, agent_of, tmp
                                       **_with_browser_tool(tmp_path))
         assert not got.success and "stopped at step 2: steps 1 to 1 were done" in got.error
         assert got.error.endswith("The steps that were done:\n1. Pressed button “Done”.")
+
+
+async def test_the_turns_origin_goes_with_the_request_and_a_phones_turn_needs_away_mode(deck, agent_of, tmp_path):  # noqa: F811
+    from_phone = types.SimpleNamespace(_turn_source=("telegram", "Telegram"))
+    async with FakeMac(deck["ws"], await deck["pat"](), hello={"away": False}) as mac:
+        got = await MacTool().execute(action="look", app="Notes", **_kwargs(tmp_path, _agent=from_phone))
+        assert not got.success and "away mode is off" in got.error and "Don't try the Mac again in this run" in got.error
+        assert mac.acts == []
+        # At a computer, as before.
+        assert (await MacTool().execute(action="look", app="Notes", **_kwargs(tmp_path))).success
+        assert "from" not in mac.acts[-1]
+        # Nothing says where the call came from (no turn, no automation): not known to be at a computer.
+        nowhere = await MacTool().execute(action="look", app="Notes", **_kwargs(tmp_path, _agent=types.SimpleNamespace()))
+        assert not nowhere.success and "came from somewhere else" in nowhere.error and len(mac.acts) == 1
+    async with FakeMac(deck["ws"], await deck["pat"](), hello={"away": True}) as mac:
+        assert (await MacTool().execute(action="look", app="Notes", **_kwargs(tmp_path, _agent=from_phone))).success
+        assert mac.acts[-1]["from"] == "Telegram"
+        status = await MacTool().execute(action="status", **_kwargs(tmp_path))
+        assert "Away mode is on there" in status.content
+        # A scheduled job says so itself: the agent's own word is still its last chat's.
+        from captain_claw import mail_authority
+        at_desk = types.SimpleNamespace(_turn_source=("web", "Flight Deck"))
+        with mail_authority.bound(mail_authority.automated("cron")):
+            assert (await MacTool().execute(action="look", app="Notes", **_kwargs(tmp_path, _agent=at_desk))).success
+        assert mac.acts[-1]["from"] == "a scheduled task"
+        assert (await MacTool().execute(action="look", app="Notes", **_kwargs(tmp_path, _agent=at_desk))).success
+        assert "from" not in mac.acts[-1]
