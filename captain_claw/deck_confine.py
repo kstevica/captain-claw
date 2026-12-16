@@ -162,8 +162,8 @@ NON_PATH_PARAMS: dict[str, frozenset[str]] = {
     "browser": frozenset({"url_pattern", "pattern"}),
     # The person's own Mac, not this deck's disk or network: a menu command's place or a file
     # there, and an address their Mac opens in its own browser. Captain for Mac rules on both.
-    # dir: which way to scroll.
-    "mac": frozenset({"path", "url", "dir"}),
+    # dir: which way to scroll. paths: files there to drop into a window.
+    "mac": frozenset({"path", "paths", "url", "dir"}),
 }
 
 # Tool arguments that carry an OUTBOUND address (not a file path). For a

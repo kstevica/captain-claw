@@ -105,7 +105,7 @@ extension HandsSession {
         return out
     }
 
-    private static func near(_ a: CGRect, _ b: CGRect) -> Bool {
+    static func near(_ a: CGRect, _ b: CGRect) -> Bool {
         hypot(a.midX - b.midX, a.midY - b.midY) <= max(6, min(a.height, b.height) * 0.7)
     }
 
@@ -392,19 +392,33 @@ extension HandsSession {
                                       also: [hits[0].line.text], named: "“\(ElementWalker.cut(hits[0].at.text, 60))”")
     }
 
-    private static func pair(_ v: Any?) -> CGPoint? {
+    static func pair(_ v: Any?) -> CGPoint? {
         guard let a = v as? [Any], a.count == 2, let x = (a[0] as? NSNumber)?.doubleValue, let y = (a[1] as? NSNumber)?.doubleValue else { return nil }
         return CGPoint(x: x, y: y)
     }
 
     /// press at=[x, y]: a place in the last picture of the window the agent was given.
     func pressAt(_ req: [String: Any]) async throws -> [String: Any] {
-        guard let at = Self.pair(req["at"]) else {
-            throw Fail("bad_request", "at is a point in the last picture of the window: [x, y] in its pixels.")
-        }
         let t = try targetApp(req)
         let win = try window(t, req)
         try gate.enter(t.app, win, .read)
+        let p = try picturePlace(t, win, at: req["at"], of: req["of"]).p
+        let at = Self.pair(req["at"]) ?? .zero
+        let read = try await readWindow(t, win)
+        _ = assignSeen(read.texts, win: win, pid: t.pid)
+        let near = Geometry.text(at: p, in: read.texts)
+        let named = near.map { "“\(ElementWalker.cut($0.text, 60))”" } ?? "the point (\(Int(at.x)), \(Int(at.y)))"
+        // A point may be on a picture that has its words beside it: those words count too.
+        let around = read.texts.filter { $0.box.insetBy(dx: -28, dy: -28).contains(p) }.map(\.text)
+        return try await clickPicture(t, win, read, at: p, text: near?.text, also: around, named: named)
+    }
+
+    /// at=[x, y] (of = the size it was read in): a place in the last picture of *win* the agent was given.
+    /// Answers in points from the window's corner, with the window's place and how many points one of the picture's pixels is.
+    func picturePlace(_ t: Target, _ win: AXUIElement, at rawAt: Any?, of rawOf: Any?) throws -> (p: CGPoint, frame: CGRect, scale: CGFloat) {
+        guard let at = Self.pair(rawAt) else {
+            throw Fail("bad_request", "at is a point in the last picture of the window: [x, y] in its pixels.")
+        }
         guard let pic = pictures[AXKey(el: win)] else {
             throw Fail("bad_request", "A point is a place in a picture of the window, and none was taken yet: take one (shot), or read the window (see) and press a text by its ref.")
         }
@@ -417,17 +431,10 @@ extension HandsSession {
             pictures[AXKey(el: win)] = nil
             throw Fail("look_again", "That picture is over ten minutes old. Take another before pointing into it.")
         }
-        let of = Self.pair(req["of"]).map { CGSize(width: $0.x, height: $0.y) } ?? pic.pixels
+        let of = Self.pair(rawOf).map { CGSize(width: $0.x, height: $0.y) } ?? pic.pixels
         guard of.width > 0, of.height > 0, at.x >= 0, at.y >= 0, at.x <= of.width, at.y <= of.height else {
             throw Fail("bad_request", "That point is outside the picture (\(Int(of.width))×\(Int(of.height))).")
         }
-        let p = CGPoint(x: at.x / of.width * frame.width, y: at.y / of.height * frame.height)
-        let read = try await readWindow(t, win)
-        _ = assignSeen(read.texts, win: win, pid: t.pid)
-        let near = Geometry.text(at: p, in: read.texts)
-        let named = near.map { "“\(ElementWalker.cut($0.text, 60))”" } ?? "the point (\(Int(at.x)), \(Int(at.y)))"
-        // A point may be on a picture that has its words beside it: those words count too.
-        let around = read.texts.filter { $0.box.insetBy(dx: -28, dy: -28).contains(p) }.map(\.text)
-        return try await clickPicture(t, win, read, at: p, text: near?.text, also: around, named: named)
+        return (CGPoint(x: at.x / of.width * frame.width, y: at.y / of.height * frame.height), frame, frame.width / of.width)
     }
 }

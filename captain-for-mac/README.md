@@ -94,6 +94,17 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   the pointer doesn't jump: it travels there in a second or so, wearing a larger pointer in Captain's colour with
   the agent's name, clicks, and travels back to where you had it. Move your mouse on the way and the real pointer
   is yours again; only the mark goes on to the target (`AgentPointer.swift`).
+- **Drag, and drop.** An agent can pick a thing up and let it go somewhere else (`drag`): a slider's knob, a card
+  on a board, a file's icon, a window by its title bar — onto a thing it names, a point, or by a distance, in
+  the same window or another. And it can drop files from the Mac's disk into a window (`drop`): an attachment
+  into a message, a file into a folder. Both are done with the real pointer, which travels with the button held
+  the way it travels to a click, so you see what is carried where. The rules: both windows must show (nothing
+  is dropped on a place another window covers; `show` with `side` puts two windows side by side); a place whose
+  words say it can't be taken back (Trash, Delete…), and a web page in a browser when the thing comes from
+  elsewhere, need your yes first; a dropped file is a copy, never a move, and the app has to take it — the agent
+  is told when it doesn't. Keys and sign-ins (`~/.ssh`, keychains, `.env`, what apps keep in the Library) and the
+  home folder as a whole are never dropped. Move your mouse while the button is held and the thing is carried
+  back to where it was and let go there (`Drag.swift`).
 - **Your input wins:** click or type in the window an agent is working and it pauses until you say go on.
 - **Stop:** Esc twice, the label on the window, the menu-bar icon, the held key, or Flight Deck
   (Connections → Browser). A stopped agent stays stopped until you let it again here.
@@ -296,6 +307,10 @@ answer it.
   never holds what was typed. The test answers the questions through a stand-in and keeps nothing: the
   person's own answers and clipboard are neither read nor changed. It ends with real clicks on the fixture
   and on the question window (`--no-front` skips those). Exit code 0 when every check passes.
+  Drag and drop are checked there too, on a pad the fixture opens (a slider, a card, places to drop on): by a
+  distance, onto a named place, by points in a picture, into another window, a file from the disk, a place that
+  takes no files, the files never dropped, a place that says "Delete", the mouse moved by hand and a stop while
+  the button is held, and two windows put side by side.
   `--act '<json>'` runs one request (`{"action": "look", "app": "Calculator"}`; a batch counts as one) and
   `--act -` takes a request per line on stdin and answers each on a line; `--plain` prints the words only.
   The gate is the real one: without `--on` the person's switch in Settings decides; `--on` acts as switched

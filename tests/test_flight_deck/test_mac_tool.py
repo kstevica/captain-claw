@@ -31,7 +31,11 @@ from captain_claw.team_up import _HELPER_REFUSED_TOOLS
 from captain_claw.tools import mac as mac_tool
 from captain_claw.tools.mac import MacTool
 
-from .test_mac_hands import FakeMac, _until, deck  # noqa: F401 — the deck fixture and the stand-in Mac
+from .test_mac_hands import (  # noqa: F401 — the deck fixture and the stand-in Mac
+    FakeMac,
+    _until,
+    deck,
+)
 
 
 @pytest.fixture
@@ -338,7 +342,7 @@ def test_the_tool_is_listed_where_the_deck_needs_it_and_nowhere_a_member_reaches
     # Its path and url are the Mac's, not this deck's: nothing of the deck's disk or network is named.
     from captain_claw import deck_confine
 
-    assert deck_confine.NON_PATH_PARAMS["mac"] == {"path", "url", "dir"} and "mac" not in deck_confine.PATH_RULES
+    assert deck_confine.NON_PATH_PARAMS["mac"] == {"path", "paths", "url", "dir"} and "mac" not in deck_confine.PATH_RULES
     assert "mac" not in deck_confine.EXEC_TOOLS     # a `user` agent works its own person's Mac
     for name in dir(speaker):
         value = getattr(speaker, name)
@@ -356,12 +360,47 @@ def test_the_tool_is_listed_where_the_deck_needs_it_and_nowhere_a_member_reaches
         assert "mac" not in _eco_select_tools_by_intent(words), words
 
 
+def test_a_drag_and_a_drop_are_fitted_as_the_mac_reads_them():
+    from captain_claw.flight_deck import mac_hands
+
+    fit = mac_tool.fit
+    # A place by ref or by name stays text; a point however it was written is a pair of numbers.
+    assert fit({"find": "Card A", "to": "Done", "to_window": "Board", "to_kind": "button"}) == {
+        "find": "Card A", "to": "Done", "to_window": "Board", "to_kind": "button"}
+    assert fit({"ref": "e4", "to": "e14", "to_app": "Finder"}) == {"ref": "e4", "to": "e14", "to_app": "Finder"}
+    assert fit({"at": "120, 44", "to": "[300, 200]", "to_of": "800x600"}) == {
+        "at": [120.0, 44.0], "to": [300.0, 200.0], "to_of": [800.0, 600.0]}
+    assert fit({"to": {"x": 3, "y": 4}})["to"] == [3.0, 4.0]
+    assert fit({"to": [300, 200]})["to"] == [300.0, 200.0]
+    assert fit({"to": "Chapter 12, part 3"})["to"] == "Chapter 12, part 3"
+    assert fit({"find": "Level", "by": [90, 0], "hover": 1.5}) == {"find": "Level", "by": [90.0, 0.0], "hover": 1.5}
+    assert fit({"path": "~/a.pdf", "paths": ["~/b.pdf"], "find": "Message"}) == {
+        "path": "~/a.pdf", "paths": ["~/b.pdf"], "find": "Message"}
+    assert fit({"app": "Mail", "side": "left"}) == {"app": "Mail", "side": "left"}
+    # Both can be a batch's steps.
+    steps, why = mac_tool.fit_steps([{"action": "drag", "find": "Card A", "to": "Done"},
+                                     {"action": "drop", "path": "~/a.pdf", "find": "Message"}])
+    assert not why and [s["action"] for s in steps] == ["drag", "drop"]
+    assert {"drag", "drop"} <= mac_tool.ACTS and {"drag", "drop"} <= mac_hands.ACTS
+    for name in ("to", "to_app", "to_window", "to_kind", "by", "hover", "side", "paths"):
+        assert name in MacTool.parameters["properties"], name
+    # What the person's pages say of them names neither the thing nor the file.
+    assert mac_hands.act_words("drag", {"app": "Finder", "find": "salaries.xlsx", "to": "Trash"}) == (
+        "Dragging something in Finder", "Dragged something in Finder")
+    assert mac_hands.act_words("drop", {"app": "Mail", "path": "~/salaries.xlsx"}) == (
+        "Dropping a file in Mail", "Dropped a file in Mail")
+    assert "interrupted" in mac_tool._NEXT
+
+
 def test_every_agent_under_a_deck_has_the_tool_and_the_computer_user_knows_it():
     import json
     from pathlib import Path
 
     import captain_claw
-    from captain_claw.agent_context_mixin import _TOOL_PROMPT_DESCRIPTIONS, _TOOL_PROMPT_DESCRIPTIONS_MICRO
+    from captain_claw.agent_context_mixin import (
+        _TOOL_PROMPT_DESCRIPTIONS,
+        _TOOL_PROMPT_DESCRIPTIONS_MICRO,
+    )
 
     assert "Captain for Mac" in _TOOL_PROMPT_DESCRIPTIONS["mac"] and "mac" in _TOOL_PROMPT_DESCRIPTIONS_MICRO
     raw = json.loads((Path(captain_claw.__file__).parent / "instructions" / "archetypes.json").read_text())
@@ -369,7 +408,7 @@ def test_every_agent_under_a_deck_has_the_tool_and_the_computer_user_knows_it():
     card = next(a for a in cards if a["id"] == "computer-user")
     assert "mac" in card["tools"] and "`mac`" in card["fleet_instructions"]
     # A long description costs every agent tokens on every call: keep it in hand.
-    assert len(MacTool.description) < 2600
+    assert len(MacTool.description) < 2750        # two more acts (drag, drop) since it was 2600
 
 
 # ── a web page goes to the browser tool ───────────────────────────────

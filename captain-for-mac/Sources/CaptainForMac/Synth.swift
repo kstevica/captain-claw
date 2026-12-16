@@ -163,5 +163,17 @@ enum Synth {
         e.post(tap: .cghidEventTap)
     }
 
+    /// One event of the left button at *pt*: down, dragged (with how far it moved), up. A drag is made of these.
+    static func mouse(_ type: CGEventType, at pt: CGPoint, delta: CGPoint = .zero) {
+        guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: pt, mouseButton: .left) else { return }
+        e.setIntegerValueField(.mouseEventClickState, value: 1)
+        if delta != .zero {
+            e.setIntegerValueField(.mouseEventDeltaX, value: Int64(delta.x.rounded()))
+            e.setIntegerValueField(.mouseEventDeltaY, value: Int64(delta.y.rounded()))
+        }
+        e.setIntegerValueField(.eventSourceUserData, value: mark)
+        e.post(tap: .cghidEventTap)
+    }
+
     static var pointer: CGPoint? { CGEvent(source: nil)?.location }
 }
