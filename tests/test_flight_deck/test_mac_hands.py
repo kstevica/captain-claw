@@ -325,6 +325,49 @@ async def test_what_cant_be_asked_of_a_mac_never_reaches_it(deck):
 # ── only the person's own agents, in their own turns ──────────────────
 
 
+async def test_a_file_rides_beside_the_arguments_and_beside_the_answer(deck):
+    c = deck["client"]
+    data = base64.b64encode(b"the report").decode()
+
+    def answer(act):
+        if act["action"] == "get_file":
+            return {"ok": True, "content": "A copy of “plan.txt”.", "file": base64.b64encode(b"the plan").decode(),
+                    "file_name": "plan.txt\nsecond line", "data": {"way": "file"}}
+        return {"ok": True, "content": "Saved.", "says": "Saved “report.pdf” (10 bytes) from it in ~/Downloads/Captain."}
+
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=answer, hello={"files": True}) as mac:
+        # To the Mac: only put_file carries one, and only beside the arguments.
+        r = await c.post("/fd/mac-hands/agent/act", headers=_agent(),
+                         json={"action": "put_file", "args": {"_file": "from the agent", "name": "x"}, "wait": 5,
+                               "file": {"name": "report.pdf", "data": data}})
+        assert r.status_code == 200 and r.json()["ok"] is True, r.text
+        assert mac.acts[-1]["file"] == {"name": "report.pdf", "data": data}
+        r = await c.post("/fd/mac-hands/agent/act", headers=_agent(),
+                         json={"action": "look", "args": {"app": "Notes"}, "wait": 5, "file": {"name": "x", "data": data}})
+        assert r.json()["ok"] is True and "file" not in mac.acts[-1]
+        # From the Mac: the bytes as they are, the name on one line.
+        got = await _act(c, "get_file", {"path": "plan.txt"})
+        assert got["ok"] is True and base64.b64decode(got["file"]) == b"the plan" and got["file_name"] == "plan.txt second line"
+        assert "file" not in (got.get("data") or {})
+        # Never without its file, never as a batch's step, never over the size.
+        asked = len(mac.acts)
+        got = await _act(c, "put_file", {})
+        assert got["ok"] is False and got["code"] == "bad_request" and "needs the file" in got["error"]
+        got = await _act(c, "batch", {"steps": [{"action": "get_file", "path": "plan.txt"}]})
+        assert got["ok"] is False and "get_file" not in got["error"].split("one of:")[1]
+        r = await c.post("/fd/mac-hands/agent/act", headers=_agent(),
+                         json={"action": "put_file", "args": {}, "wait": 5,
+                               "file": {"name": "big.bin", "data": "A" * (mh.MAX_FILE_CHARS + 4)}})
+        assert r.status_code == 422 and len(mac.acts) == asked
+        # What the person's pages show names no file.
+        assert mh.act_words("get_file", {"path": "~/Documents/salaries.xlsx"}) == (
+            "Taking a copy of a file from the Mac", "Took a copy of a file from the Mac")
+        assert mh.act_words("put_file", {}) == ("Saving a file on the Mac", "Saved a file on the Mac")
+    async with FakeMac(deck["ws"], await deck["pat"]()) as old:              # an app that says nothing about files
+        got = await _act(c, "get_file", {"path": "plan.txt"})
+        assert got["ok"] is False and got["code"] == "old_mac" and old.acts == []
+
+
 def test_no_route_of_the_mac_takes_a_members_or_visitors_turn():
     paths = {"/fd/mac-hands/agent/act", "/fd/mac-hands/agent/status", "/fd/mac-hands/agent/turn-over"}
     assert not paths & speaker_grants.GRANT_AWARE_PATHS

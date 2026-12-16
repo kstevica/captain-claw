@@ -47,6 +47,10 @@ final class HandsStore: ObservableObject {
     /// No yes-question before a step that can't be taken back (off until the person turns it on here, and says so
     /// twice). What it doesn't lift: see `HandsGate.goesUnasked`.
     @Published var noAsk: Bool { didSet { d?.set(noAsk, forKey: "handsNoAsk") } }
+    /// Files pass between this Mac and an agent (Files.swift). On unless the person turns it off.
+    @Published var files: Bool { didSet { d?.set(files, forKey: "handsFiles") } }
+    /// The folder files from agents are saved in; what is in it an agent takes without a question.
+    @Published var filesFolder: String { didSet { d?.set(filesFolder, forKey: "handsFilesFolder") } }
     /// agent → app → "always" | "never". "Only now" is never kept.
     @Published var answers: [String: [String: String]] { didSet { d?.set(answers, forKey: "handsAnswers") } }
     /// app → its name, for the list in Settings.
@@ -74,6 +78,8 @@ final class HandsStore: ObservableObject {
         terminals = (defaults?.object(forKey: "handsTerminals") as? Bool) ?? true
         anyApp = defaults?.bool(forKey: "handsAnyApp") ?? false
         noAsk = defaults?.bool(forKey: "handsNoAsk") ?? false
+        files = (defaults?.object(forKey: "handsFiles") as? Bool) ?? true
+        filesFolder = defaults?.string(forKey: "handsFilesFolder") ?? HandsStore.usualFilesFolder
         answers = (defaults?.dictionary(forKey: "handsAnswers") as? [String: [String: String]]) ?? [:]
         names = (defaults?.dictionary(forKey: "handsAppNames") as? [String: String]) ?? [:]
         stopped = defaults?.stringArray(forKey: "handsStopped") ?? []
@@ -615,8 +621,10 @@ final class HandsGate {
         store.noAsk && remote == nil && !onlyHere
     }
 
-    func yes(_ what: String, why: String, in app: String, bundle: String = "", window: String = "", onlyHere: Bool = false) async throws {
-        if goesUnasked(onlyHere: onlyHere) {
+    /// *always*: asked whatever is switched off (a file that leaves this Mac).
+    func yes(_ what: String, why: String, in app: String, bundle: String = "", window: String = "", onlyHere: Bool = false,
+             always: Bool = false) async throws {
+        if !always, goesUnasked(onlyHere: onlyHere) {
             // What would have been asked is written down instead: the person can read what went without their yes.
             store.note(agent, app, "Not asked (asking is switched off): it went on to \(what) — \(why).")
             return

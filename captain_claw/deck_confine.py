@@ -106,6 +106,8 @@ PATH_RULES: dict[str, tuple[tuple[str, str], ...]] = {
     "datastore": (("file_path", "datastore"), ("path", "datastore"), ("file", "datastore"),
                   ("filename", "datastore")),
     "flight_deck": (("file", "read"),),
+    # put_file: one of the agent's own files, sent to its person's Mac.
+    "mac": (("file", "read"),),
     "crew": (("attachments", "read"),),
     "google_drive": (("local_path", "read"), ("output_path", "write")),
     "google_mail": (("attachments", "read"),),

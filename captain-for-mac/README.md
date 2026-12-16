@@ -105,6 +105,15 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   is told when it doesn't. Keys and sign-ins (`~/.ssh`, keychains, `.env`, what apps keep in the Library) and the
   home folder as a whole are never dropped. Move your mouse while the button is held and the thing is carried
   back to where it was and let go there (`Drag.swift`).
+- **Files, both ways.** An agent can send you a file (`put_file`) and get a copy of one of yours (`get_file`).
+  What it sends is saved in one folder — `~/Downloads/Captain` unless you choose another in Settings › Hands —
+  never anywhere else and never over a file that is there (a second "report.pdf" becomes "report 2.pdf"); it is
+  marked as downloaded, so macOS checks it when you open it, and it can't run by itself. What is in that folder
+  the agent may take without asking, so putting a file there is how you hand one over. For a file anywhere else
+  you are asked each time, with its name, size and folder — also when "Don't ask" is on: a copy that left can't
+  be taken back. Keys, sign-ins, what apps keep in the Library and system files are never passed, a file can be
+  8 MB at most, and the record says which file left and which arrived. "Agents can pass files" in Settings
+  turns all of it off (`Files.swift`).
 - **Your input wins:** click or type in the window an agent is working and it pauses until you say go on.
 - **Stop:** Esc twice, the label on the window, the menu-bar icon, the held key, or Flight Deck
   (Connections → Browser). A stopped agent stays stopped until you let it again here.
