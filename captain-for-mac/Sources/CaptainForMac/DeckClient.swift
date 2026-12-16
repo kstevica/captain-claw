@@ -36,6 +36,14 @@ struct MeInfo: Decodable {
     let deck: Deck
     let agents: [Agent]
     let screen: Screen?
+    /// The Captain for Mac this deck hands out, against the version the app said (About.swift).
+    struct MacApp: Decodable {
+        let version: String?
+        let notarized: Bool?
+        let download: Bool?
+        var own: Bool? = nil
+    }
+    var mac_app: MacApp? = nil
 }
 
 struct PairStart: Decodable {
@@ -213,7 +221,9 @@ final class DeckClient {
     // ── What the app needs ──
 
     func me() async throws -> MeInfo {
-        try json(MeInfo.self, try await request("GET", "/fd/clip/me", timeout: 20))
+        // The app's own version goes along: the deck keeps it for Connections and answers with its own copy's.
+        let v = AppInfo.version.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "."))) ?? ""
+        return try json(MeInfo.self, try await request("GET", "/fd/clip/me?v=\(v)", timeout: 20))
     }
 
     func send(meta: [String: Any], parts: [FormPart]) async throws -> SendResult {

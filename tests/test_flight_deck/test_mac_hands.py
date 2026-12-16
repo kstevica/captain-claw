@@ -240,7 +240,8 @@ async def test_an_agents_request_runs_on_its_owners_mac_and_comes_back(deck):
     off = await _act(c)
     assert off["no_mac"] and "Agents can use this Mac" in off["error"]
     async with FakeMac(deck["ws"], raw, answer=lambda a: answers[a["action"]]) as mac:
-        assert mac.welcome == {"type": "welcome", "protocol": 1, "away": True, "user": "Alice"}
+        assert {k: v for k, v in mac.welcome.items() if k != "app"} == {
+            "type": "welcome", "protocol": 1, "away": True, "user": "Alice"}
         status = (await c.get("/fd/mac-hands/agent/status", headers=_agent())).json()
         assert status["connected"] and status["set_up"] and status["macs"][0]["mac"] == "Studio Mac"
         got = await _act(c, "shot", {"app": "Notes"})
@@ -918,3 +919,35 @@ async def test_a_browser_that_doesnt_answer_in_time_isnt_taken_for_a_no(deck, mo
         got = await _web_act(c, "press", {"app": "Google Chrome", "find": "Ship"})
         assert got["ok"] is False and got["code"] == "look_again" and "didn't say in time" in got["error"]
         assert len(mac.acts) == 1 and mh._WEB_KEPT == {}
+
+
+# ── the app's version (hands plan H8) ─────────────────────────────────
+
+
+async def test_the_mac_says_its_version_on_connecting_and_hears_the_decks(deck, tmp_path, monkeypatch):
+    import hashlib
+
+    from captain_claw.flight_deck import browser_clip as bc
+
+    built = tmp_path / "Captain-for-Mac.zip"
+    built.write_bytes(b"PK-local")
+    (tmp_path / "Captain-for-Mac.json").write_text(json.dumps({
+        "version": "0.4.0", "build": "1", "signed": "", "notarized": False,
+        "sha256": hashlib.sha256(b"PK-local").hexdigest()}), encoding="utf-8")
+    monkeypatch.setattr(bc, "_mac_app_seen", None)
+    monkeypatch.setattr(bc, "mac_app_zip", lambda: built)
+    raw = await deck["pat"]()
+    async with FakeMac(deck["ws"], raw) as mac:               # says 0.3.0
+        assert mac.welcome["app"] == {"version": "0.4.0", "yours": "0.3.0", "state": "update", "notarized": False, "download": True,
+                                      "own": True}
+        token_id = next(iter(mh._CONNS["alice"])).token_id
+        assert bc.seen_versions()[token_id]["version"] == "0.3.0"   # kept: Connections shows it when the Mac is closed too
+    async with FakeMac(deck["ws"], raw, hello={"version": "dev"}) as mac:
+        assert mac.welcome["app"]["state"] == "" and mac.welcome["app"]["version"] == "0.4.0"
+        assert bc.seen_versions()[token_id]["version"] == "0.3.0"   # a development build's word isn't a version
+    # A deck that hands out no app says so, and the connection is as before.
+    monkeypatch.setattr(bc, "mac_app_zip", lambda: None)
+    monkeypatch.setenv("FD_MAC_APP_URL", "")
+    async with FakeMac(deck["ws"], raw) as mac:
+        assert mac.welcome["app"] == {"version": "", "yours": "0.3.0", "state": "", "notarized": False, "download": False,
+                                      "own": False}

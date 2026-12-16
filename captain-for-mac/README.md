@@ -10,6 +10,8 @@ Download it from GitHub — [Captain for Mac releases](https://github.com/kstevi
 (tags `mac-v*`, e.g. [`mac-v0.1.1`](https://github.com/kstevica/captain-claw/releases/tag/mac-v0.1.1)), or from your
 deck: Connections → Browser → Download Captain for Mac (the deck's own build when it has one, else that release).
 It needs a Flight Deck 0.8.8 or newer.
+Settings → About says which version you have and who signed it; when your deck hands out a newer one, the
+menu says so ([Updates](#updates)).
 
 ## Use
 
@@ -153,28 +155,104 @@ answer and the extra data every run reads first.
 ## Build
 
 ```bash
-./build.sh            # → out/Captain for Mac.app + out/Captain-for-Mac.zip (universal, ad-hoc signed)
-SIGN_ID="Developer ID Application: …" ./build.sh
+./build.sh
 ```
+
+makes `out/Captain for Mac.app` and `out/Captain-for-Mac.zip` — universal (Apple silicon and Intel),
+hardened runtime on, signed **ad hoc**: right for the Mac it was built on. Beside the zip it writes
+`out/Captain-for-Mac.json` (version, build, who signed it, whether it is notarized, the zip's sha256),
+and `out/Captain-for-Mac-<version>.zip` with its `.sha256` for a GitHub release.
 
 Needs Xcode's Swift (macOS 14+). A deck running from a checkout that has
 `out/Captain-for-Mac.zip` hands that out in Connections → Browser
-(`/fd/clip/mac-app.zip`); any other deck sends people to the GitHub release
-(`MAC_APP_RELEASE_URL` in `browser_clip.py`; `FD_MAC_APP_URL` overrides it, empty
-turns the download off).
+(`/fd/clip/mac-app.zip`) and reads the `.json` beside it to know which version that is; any other
+deck sends people to the GitHub release (`MAC_APP_RELEASE_URL` in `browser_clip.py`; `FD_MAC_APP_URL`
+overrides it, empty turns the download off). The `.json` describes one zip: a deck says nothing about
+the version of a zip whose sha256 it doesn't match.
+
+### Signing with a Developer ID, and notarizing
+
+An ad-hoc build works, with two costs: macOS won't open it on another Mac without **Open Anyway**,
+and it ties the permissions (Accessibility, Screen Recording, Microphone) to that one build, so every
+new build asks again. A Developer ID ends both, and lets anyone see who made the app.
+
+```bash
+SIGN_ID="Developer ID Application: Your Name (TEAMID)" ./build.sh
+SIGN_ID="Developer ID Application: Your Name (TEAMID)" NOTARY_PROFILE="captain-notary" ./build.sh
+```
+
+- `SIGN_ID` is a *Developer ID Application* identity in your keychain (Apple Developer Program;
+  `security find-identity -v -p codesigning` lists what you have). The build is then signed with
+  Apple's timestamp.
+- `NOTARY_PROFILE` is a keychain profile you make once, yourself, in Terminal:
+
+  ```bash
+  xcrun notarytool store-credentials captain-notary --apple-id <your Apple ID> --team-id <TEAMID>
+  ```
+
+  It asks for an app-specific password (appleid.apple.com → Sign-In and Security) and keeps it in your
+  keychain; `build.sh` only names the profile. With it the script sends the zip to Apple, waits,
+  staples the ticket into the app and makes the zip again.
+- The app asks for one entitlement, the microphone (`Support/CaptainForMac.entitlements`): the hardened
+  runtime needs it for saying the task. Nothing else — no unsigned code, no other process's memory.
+  Reading the screen and acting in other apps are permissions the person gives in System Settings, not
+  entitlements.
+- If Apple doesn't accept the build, the script stops, removes the zip and says how to read Apple's log.
+
+```bash
+checks/release_check.sh            # is the build in out/ what it says it is?
+checks/release_check.sh --release  # …and fit to hand out: Developer ID, notarized
+```
+
+checks the version, bundle id, both architectures, that the signature is whole, the hardened runtime,
+that the microphone is the only entitlement, that the app reads itself the same way (`--about`), that it
+answers no development flag, and that the zip, its description and its `.sha256` are one and the same
+app. With a Developer ID it also checks the timestamp, the stapled ticket and what Gatekeeper says.
+
+**Not tried yet:** the two signed paths. There is no Developer ID for this project yet, so only the
+ad-hoc build and its checks have run.
 
 ## Releasing a new version
 
 A release of its own, never "latest" (the desktop app reads latest for its updates):
-bump `VERSION` in `build.sh` (and `CFBundleShortVersionString` follows), build, then
+
+1. Bump `VERSION` in `build.sh` (`CFBundleShortVersionString` follows).
+2. Build — signed and notarized when you can — and run `checks/release_check.sh --release`
+   (without `--release` for an ad-hoc build; say so in the release notes then).
+3. Publish:
+
+   ```bash
+   cd out && gh release create mac-v<version> --target <commit> --title "Captain for Mac <version>" --prerelease --latest=false \
+     Captain-for-Mac-<version>.zip Captain-for-Mac-<version>.zip.sha256 Captain-for-Mac.zip
+   ```
+
+4. Point `MAC_APP_RELEASE_URL` at the new tag (the deck reads the version out of that address), and set
+   `MAC_APP_RELEASE_NOTARIZED` to what the release is.
+
+A `mac-v*` tag doesn't start build-binaries.yml (that one runs on `v*`).
+
+## Updates
+
+The app asks nobody on the internet. Its Flight Deck says which Captain for Mac it hands out — when
+the app starts, when it connects, and every six hours — and the app compares that with its
+own version itself. A newer one shows as a line in the menu ("Captain for Mac 0.3.0 is ready…") and
+in **Settings → About**, with **Download** (the deck's own `/fd/clip/mac-app.zip`, on the address you
+connected to, opened in your browser) and **Later** (not brought up again for that version). Nothing
+installs itself: unzip, quit Captain, replace the app in Applications, open it. Connections → Browser
+in Flight Deck shows each Mac's version and the same note. If the app is newer than the deck's own build it
+says the deck needs updating instead. A development build (`swift build`) is never compared.
+
+## Who made this copy
+
+**Settings → About** says the version and build, and who signed this copy as macOS reads its
+signature: a Developer ID's name and team, and whether Apple notarized it — or that it is an ad-hoc
+build. To check it without trusting the app:
 
 ```bash
-gh release create mac-v<version> --target <commit> --title "Captain for Mac <version>" --prerelease --latest=false \
-  Captain-for-Mac-<version>.zip Captain-for-Mac-<version>.zip.sha256 Captain-for-Mac.zip
+codesign -dv --verbose=2 "/Applications/Captain for Mac.app"     # Authority=…, TeamIdentifier=…
+spctl -a -t exec -vv "/Applications/Captain for Mac.app"         # accepted, source=Notarized Developer ID
+"/Applications/Captain for Mac.app/Contents/MacOS/CaptainForMac" --about
 ```
-
-and point `MAC_APP_RELEASE_URL` at the new tag. A `mac-v*` tag doesn't start
-build-binaries.yml (that one runs on `v*`).
 
 ## Permissions
 
@@ -182,7 +260,8 @@ Accessibility (read the screen, the selection, the held key) — required.
 Screen Recording (screenshot, OCR; for agents: pictures of a window and reading
 a window that shares little), Microphone and Speech Recognition — only
 for those features. Settings → Permissions shows each. macOS ties them to the
-app's signature, so an ad-hoc build asks again after every rebuild.
+app's signature: a build signed with a Developer ID keeps them across updates, an
+ad-hoc build asks again after every rebuild (Settings says which this is).
 
 ## Checking it
 
@@ -306,6 +385,13 @@ answer it.
   the Mac: a turn from Telegram, its question answered in Flight Deck's dialog the way a phone would,
   the question taken back by another step and by the end of the run.
   Not covered by either: a real phone and a real Telegram chat, and the display kept awake over hours.
+- Hands plan H8 (shipping): `--selftest-ship` opens no window and asks no deck. It checks what counts as
+  a version and which of two is newer, that a newer one is offered and "Later" puts off only that one,
+  that a deck without a download offers none, that a development build is offered nothing, that the
+  download is only ever the deck's own address, and that this binary's signature is read without help.
+  `--about` (any build) prints the version and who signed it. `checks/release_check.sh` checks a built
+  app (above). Not covered: a build signed with a Developer ID, and notarization — there is no
+  identity to sign with yet.
 - Hands plan H0 (measuring, before agents can act on the Mac):
   `--outline <bundle id>` prints a window as an outline of things to point at (refs, roles, labels);
   `--survey <bundle id,…> [--launch]` reads each app's front window and prints counts only (no text):

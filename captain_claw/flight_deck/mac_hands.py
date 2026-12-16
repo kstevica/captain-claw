@@ -456,8 +456,14 @@ async def desk_ws(ws: WebSocket) -> None:
     conn.knows_away = "away" in first
     _register(conn)
     log.info("Mac hands connected: user=%s mac=%s", conn.user_id, conn.mac)
+    app_note: dict = {}
+    with contextlib.suppress(Exception):   # the app's version: kept for Connections, answered with the deck's
+        from captain_claw.flight_deck import browser_clip
+
+        browser_clip.note_version(conn.token_id, conn.version)
+        app_note = browser_clip.mac_app_note(conn.version)
     try:
-        await conn.send({"type": "welcome", "protocol": PROTOCOL, "away": True,
+        await conn.send({"type": "welcome", "protocol": PROTOCOL, "away": True, "app": app_note,
                          "user": str(user.get("display_name") or user.get("email") or "")})
         while True:
             raw = await ws.receive_text()

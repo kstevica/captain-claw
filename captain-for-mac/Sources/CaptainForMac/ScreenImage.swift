@@ -207,14 +207,19 @@ enum ScreenImage {
         NSGraphicsContext.current = ns
         let colour = NSColor(calibratedRed: 0.86, green: 0.0, blue: 0.55, alpha: 1)
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.boldSystemFont(ofSize: max(11, 11 * scale)), .foregroundColor: NSColor.white,
+            // Monospaced: its 1 has a foot and its 0 a slash, so a ref isn't read as "e6!" or "eO".
+            .font: NSFont.monospacedSystemFont(ofSize: max(11, 11 * scale), weight: .bold), .foregroundColor: NSColor.white,
         ]
+        // Every box first, then every tag: a neighbour's border is never drawn across a ref.
         for m in marks {
             let box = CGRect(x: m.box.minX, y: CGFloat(h) - m.box.maxY, width: m.box.width, height: m.box.height)
             colour.setStroke()
             let path = NSBezierPath(rect: box.insetBy(dx: 1, dy: 1))
             path.lineWidth = max(1.5, scale)
             path.stroke()
+        }
+        for m in marks {
+            let box = CGRect(x: m.box.minX, y: CGFloat(h) - m.box.maxY, width: m.box.width, height: m.box.height)
             let size = (m.ref as NSString).size(withAttributes: attrs)
             // The tag sits on the box's top-left corner, outside it when there is room above.
             var tag = CGRect(x: box.minX, y: box.maxY, width: size.width + 6, height: size.height + 2)

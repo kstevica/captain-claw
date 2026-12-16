@@ -32,6 +32,7 @@ struct SettingsView: View {
             PermissionsTab().tabItem { Label("Permissions", systemImage: "lock.shield") }.tag("permissions")
             HandsTab().tabItem { Label("Hands", systemImage: "hand.point.up.left") }.tag("hands")
             RecordingsTab().tabItem { Label("Recordings", systemImage: "record.circle") }.tag("recordings")
+            AboutTab().tabItem { Label("About", systemImage: "info.circle") }.tag("about")
         }
         .padding(18)
         .frame(width: 660, height: 470)
@@ -321,7 +322,10 @@ struct PermissionsTab: View {
             } header: {
                 Text("What macOS lets Captain do")
             } footer: {
-                Text("Screen Recording takes effect after Captain restarts. A new build of the app asks again.")
+                Text("Screen Recording takes effect after Captain restarts. "
+                     + (AppSignature.current.keepsPermissions
+                        ? "An update keeps what you allowed."
+                        : "This build isn't signed with a Developer ID, so a new build of the app asks again."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             .id(tick)

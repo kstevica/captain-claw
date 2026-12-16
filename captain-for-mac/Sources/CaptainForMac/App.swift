@@ -15,7 +15,7 @@ enum Main {
         // Reading and acting from the command line exist in a debug build only (swift build).
         #if !DEBUG
         let devOnly = ["--probe", "--fixture", "--hands-trial", "--survey", "--outline", "--act", "--selftest-hands", "--selftest", "--demo",
-                       "--hands-link", "--selftest-link", "--selftest-record", "--selftest-voice", "--say", "--selftest-away"]
+                       "--hands-link", "--selftest-link", "--selftest-record", "--selftest-voice", "--say", "--selftest-away", "--selftest-ship"]
         if let flag = devOnly.first(where: args.contains) {
             FileHandle.standardError.write(Data("\(flag) exists only in a debug build (swift build).\n".utf8))
             exit(2)
@@ -44,6 +44,10 @@ enum Main {
         if args.contains("--say") { VoiceCLI.say(args); return }
         // Hands plan H7b: away mode.
         if args.contains("--selftest-away") { AwayCLI.selftest(args); return }
+        // Hands plan H8: shipping (the version, who signed it, the update note).
+        if args.contains("--selftest-ship") { ShipCLI.selftest(args); return }
+        // What a person or a release script can ask any build: its version and who signed it.
+        if args.contains("--about") { ShipCLI.about(); return }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -63,6 +67,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ note: Notification) {
         setUp()
+        // At start and a few times a day: does the deck hand out a newer Captain for Mac? (About.swift)
+        Task { @MainActor in await Captain.shared.checkForUpdate() }
+        Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { _ in
+            Task { @MainActor in await Captain.shared.checkForUpdate() }
+        }
     }
 
     private func setUp() {
@@ -212,6 +221,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         recs.target = self
         menu.addItem(recs)
         menu.addItem(.separator())
+        if Updates.shared.offer {
+            let update = NSMenuItem(title: "Captain for Mac \(Updates.shared.served) is ready…", action: #selector(menuAbout), keyEquivalent: "")
+            update.target = self
+            menu.addItem(update)
+        }
         let deck = NSMenuItem(title: "Open Flight Deck", action: #selector(menuDeck), keyEquivalent: "")
         deck.target = self
         menu.addItem(deck)
@@ -235,6 +249,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuSettings() { showSettings() }
     @objc private func menuRecord() {
         if RecordingUI.shared.recording { RecordingUI.shared.stop() } else { RecordingUI.shared.start() }
+    }
+
+    @objc private func menuAbout() {
+        Captain.shared.settingsTab = "about"
+        showSettings()
     }
 
     @objc private func menuRecordings() {
