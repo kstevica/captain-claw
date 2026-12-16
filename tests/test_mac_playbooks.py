@@ -31,9 +31,9 @@ def _swift_set(source: str, name: str) -> set[str]:
     return set(re.findall(r'"([^"]+)"', source[at:source.index("]", at)]))
 
 
-def test_there_is_a_playbook_for_each_of_sixty_apps_and_each_reads_well():
+def test_there_is_a_playbook_for_each_app_and_each_reads_well():
     books = pb.every()
-    assert len(books) == len(list(pb.DIR.glob("*.md"))) == 60
+    assert len(books) == len(list(pb.DIR.glob("*.md"))) == 86
     for book in books:
         assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", book.slug), book.slug
         assert book.name and book.bundles, book.slug
@@ -97,7 +97,7 @@ def test_every_shortcut_in_a_playbook_is_one_the_mac_reads():
             total += 1
         # Other spellings of a modifier would be typed as letters.
         assert not re.search(r"\b(command|control|alt|opt|⌘|⌥|⌃)\+", book.text), book.slug
-    assert total > 400
+    assert total > 600
 
 
 def test_an_app_is_found_by_its_id_its_name_or_another_name_for_it():
@@ -114,6 +114,32 @@ def test_an_app_is_found_by_its_id_its_name_or_another_name_for_it():
     # What an agent types when it asks: a part of the name is enough when it fits one app only.
     assert pb.asked_for("excel").name == "Microsoft Excel" and pb.asked_for("Acrobat").slug == "acrobat-reader"
     assert pb.asked_for("microsoft") is None and pb.asked_for("zz") is None and pb.asked_for("") is None
+
+
+def test_an_app_that_carries_its_version_in_its_name_or_id_is_found():
+    assert pb.for_app(name="Adobe Photoshop 2026").slug == "adobe-photoshop"
+    assert pb.for_app(name="Adobe Photoshop (Beta)").slug == pb.for_app(name="Adobe Photoshop 2027 (Beta).app").slug == "adobe-photoshop"
+    assert pb.for_app(bundle="com.adobe.PremierePro.25").slug == "adobe-premiere-pro"
+    assert pb.for_app(bundle="com.adobe.ame.application.24.1").slug == "adobe-media-encoder"
+    assert pb.for_app(bundle="com.captureone.captureone16").slug == "capture-one"
+    assert pb.for_app(bundle="org.gimp.gimp-3.2").slug == "gimp"
+    # The two Lightrooms are two apps, worked by different keys.
+    assert pb.for_app(bundle="com.adobe.lightroomCC").slug == pb.asked_for("lightroom").slug == "adobe-lightroom"
+    assert pb.for_app(bundle="com.adobe.LightroomClassicCC7").slug == pb.asked_for("Lightroom Classic").slug == "adobe-lightroom-classic"
+    assert pb.asked_for("davinci").slug == "davinci-resolve" and pb.asked_for("final cut").slug == "final-cut-pro"
+    # A number that is part of the name stays, and a version never makes one app into another.
+    assert pb._norm("Things 3") == "things 3" and pb._norm("2026") == "2026"
+    assert pb.for_app(bundle="com.example.unknown.25", name="Some App 2026") is None
+    assert pb.for_app(bundle="25") is None
+
+
+def test_what_records_goes_live_or_costs_is_left_to_the_person():
+    """The Mac asks before it sends or deletes; it has no word for a microphone, a live
+    stream or paid credits, so the playbooks of the apps that have them say it."""
+    for slug in ("obs-studio", "garageband", "logic-pro", "audacity", "adobe-audition", "ableton-live", "imovie",
+                 "adobe-photoshop", "pixelmator-pro", "canva", "capcut"):
+        text = next(b.text for b in pb.every() if b.slug == slug)
+        assert "only when the person asked" in text, slug
 
 
 def test_a_file_that_is_no_playbook_is_left_out(tmp_path, monkeypatch):

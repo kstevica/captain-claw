@@ -24,6 +24,7 @@ to decide (Consent.swift), whatever a playbook says.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -48,8 +49,17 @@ class Playbook:
 
 
 def _norm(name: str) -> str:
+    """A name as it is compared: no case, no ".app", and not the year or "(Beta)" some
+    apps carry in it ("Adobe Photoshop 2026"). Other numbers stay: they can be the name."""
     out = " ".join(str(name or "").lower().split())
-    return out[:-4] if out.endswith(".app") else out
+    out = out[:-4] if out.endswith(".app") else out
+    return re.sub(r"(?<=\S) (?:20\d\d|\(beta\))$", "", re.sub(r"(?<=\S) \(beta\)$", "", out))
+
+
+def _unversioned(bundle: str) -> str:
+    """An app's id without the version some carry at its end ("com.adobe.PremierePro.25",
+    "com.captureone.captureone16", "org.gimp.gimp-3.2")."""
+    return re.sub(r"[.-]?\d+(?:\.\d+)*$", "", bundle)
 
 
 def _parse(path: Path) -> Playbook | None:
@@ -95,9 +105,9 @@ def names() -> list[str]:
 def for_app(*, bundle: str = "", name: str = "") -> Playbook | None:
     """The playbook for the app the Mac worked: by its id there, else by its name as the Mac gave it."""
     bundle = str(bundle or "").strip().lower()
-    if bundle:
+    for one in dict.fromkeys((bundle, _unversioned(bundle))) if bundle else ():
         for book in every():
-            if bundle in book.bundles:
+            if one in book.bundles:
                 return book
     want = _norm(name)
     if want:
