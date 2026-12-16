@@ -136,7 +136,8 @@ export function pairCodeFromLocation(): string {
 
 // ── Recordings (captain_claw/flight_deck/browser_recordings.py) ──
 //
-// A process the person recorded in Captain for Chrome, an agent does again.
+// A process the person recorded in Captain for Chrome — or, on a Mac, in
+// Captain for Mac (where: 'mac', its steps in apps) — an agent does again.
 // Kept on the deck: its steps, the extra data every run reads first, and how
 // its runs went.
 
@@ -146,6 +147,10 @@ export interface RecordingSummary {
   id: string
   name: string
   about: string
+  /** 'mac': shown in apps on the person's Mac; else in the browser. */
+  where?: string
+  /** A Mac recording's apps, in the order they come up. */
+  apps?: string[]
   site: string
   start_url: string
   steps: number

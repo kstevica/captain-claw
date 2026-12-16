@@ -568,3 +568,32 @@ async def test_where_the_dialog_cant_reach_them_an_out_of_range_number_stops_the
     assert "in your reply (the dialog can't reach them: They're in whatsapp)" in res.error
     # A suggestion out of range is dropped, never offered.
     assert pb.suggestions(pb.wp.by_id("googleflights.cheapest_dates"), {"nights": -3}) == {}
+
+
+async def test_a_recording_shown_on_the_mac_is_handed_to_the_mac_tool(monkeypatch, browser):
+    """No page is opened and no browser picked: the steps, for the mac tool."""
+    _no_deck(monkeypatch, {"person_connected": False})
+    mac = {**REC, "id": "rec_aa11bb22cc33", "title": "Monthly invoice", "where": "mac", "sites": [], "open": "",
+           "apps": ["Ledger"], "inputs": {"m3": {"label": "Customer", "kind": "text", "required": True, "ask": "before"}}}
+
+    async def _recs():
+        return [mac]
+
+    async def _one(pid):
+        return mac if pid == mac["id"] else None
+
+    async def _words(pid, values):
+        return [f"1. Put “{values.get('m3')}” into the text field “Customer” — in Ledger"]
+
+    monkeypatch.setattr(pb, "_recordings", _recs)
+    monkeypatch.setattr(pb, "_recording", _one)
+    monkeypatch.setattr(pb, "_recording_words", _words)
+    found = await pb.WebPlaybookTool().execute(action="find", query="monthly invoice")
+    assert "- rec_aa11bb22cc33 — Monthly invoice (recording; their Mac, with the mac tool)" in found.content
+    res = await _run(id=mac["id"], inputs={"m3": "Globex"})
+    assert res.success and not browser["calls"]
+    assert res.content.startswith("Recording rec_aa11bb22cc33 — Monthly invoice\nOn the person's Mac, in “Ledger”.")
+    assert "with the mac tool" in res.content and "not with the browser tool" in res.content
+    assert "in their Chrome" not in res.content                          # the browser's hand-off isn't given
+    assert "1. Put “Globex” into the text field “Customer” — in Ledger" in res.content
+    assert 'target="chrome"' not in res.content

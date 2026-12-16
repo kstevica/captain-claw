@@ -70,6 +70,43 @@ The deck carries requests and answers. Nothing it sends can switch this on, answ
 step or let a stopped agent again; the one thing it can ask for is Stop. Only your own agents reach it, in
 their own turns: never a shared agent's member or a public page's visitor.
 
+## Recordings: show it once, an agent does it again
+
+Menu-bar icon → **Record what I do** (or Settings → Recordings → Record). Do the thing in your apps as you
+usually do; a strip at the top of the screen counts the steps. **Stop**, and the steps are listed for you to
+look over before anything is saved:
+
+- remove a step, move it, add your instruction to it ("only when this month's isn't there yet"), or add a
+  step in your own words;
+- for a value that differs each time, say where it comes from: the same every time, asked before the run,
+  asked at that step, or the agent's own call;
+- give it a name, and **Save**. Until then nothing has left the Mac.
+
+Run one from Settings → Recordings → **Run…** (which agent, the values it asks for, what is different this
+time); the panel follows it like anything you send. An agent you ask in chat ("do my Monthly invoice
+recording") finds it too. Flight Deck lists them under Connections → Browser → Recordings, with each run's
+answer and the extra data every run reads first.
+
+- **What is noted:** an app brought up, a press, a tick, what a field reads when you leave it, a choice in
+  a pop-up, a menu command, a shortcut — each by the kind and name of the thing and the window it is in,
+  as the agent's outline of that window names it. Never a place on the screen.
+- **What is never noted:** your keystrokes; anything typed into a secret field (only that something
+  was); anything in a password manager, System Settings or the system's own prompts (left out, and
+  counted so you see it); anything before Record or after Stop.
+- **A secret field** is one the system marks as such, one that was marked so at any moment of the
+  recording (a password you chose to show is still a password), or one whose name says so (password,
+  PIN, code, token…). The system hides the keys pressed in such a field from every other app, this one
+  included: a Return pressed there isn't seen, so add it as a step in your own words if one followed.
+- **A terminal's window is never read.** It is its whole screen, prompt and output, not a field: what
+  you type in an app that runs commands becomes a step for you to write in words.
+- **What couldn't be named** (a click on a canvas, typing outside a field, a long text) becomes a step for
+  you to write in words, marked in the list. Left empty, it isn't saved.
+- **What a field read is quoted, not said.** The agent is given a field's text as text to put in, marked
+  as coming from an app — never as your instruction, whatever it says.
+- **A recording is what to do, not permission to do it.** When it runs, every step passes what any step
+  passes: the switch, your answer for each app, a yes before what can't be taken back, your own input
+  first, Stop.
+
 ## Build
 
 ```bash
@@ -170,6 +207,20 @@ answer it.
   again). `checks/bench.py` is the benchmark: twenty window tasks, each given to a new agent in one
   sentence, done-or-not decided by the test window's own record; it writes down seconds, model rounds,
   tokens, `mac` calls and questions asked (`BENCH_REPO` + an older binary run the same tasks on older code).
+- Hands plan H7a (recordings): `--selftest-record` opens the test window, changes it the way a hand would
+  and tells the recorder what the mouse and keyboard did; it checks the steps noted (a press, a
+  double-click, a tick both ways, a field read when it is left, a secret field without its value, a pop-up
+  with what it offers, a menu command, shortcuts, Return in a field, a paste), that a secret field changed
+  with no key seen is still noted without its value, that editing shortcuts inside a field aren't steps,
+  that a field is closed when the keyboard goes to another app, that nothing is noted before Record or
+  after Stop, that a click and keys in an app no agent may use are left out and counted once, that a click
+  the app made itself isn't the person's, that a step the person didn't write isn't sent, and that every
+  thing a step names is found again by that name by the hands.
+  `checks/record_check.py <run folder> <debug binary>` is the whole way round with a real agent: the
+  recording is saved to a private deck as the app saves it, handed to a new agent as the app hands it, and
+  done again in a fresh test window, whose own record says whether it was. The recording ends with a
+  press of “Send”, which the Mac asks the person about: the check fails unless that question was asked
+  during the run (a recording is what to do, not permission to do it).
 - Hands plan H0 (measuring, before agents can act on the Mac):
   `--outline <bundle id>` prints a window as an outline of things to point at (refs, roles, labels);
   `--survey <bundle id,…> [--launch]` reads each app's front window and prints counts only (no text):

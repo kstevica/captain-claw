@@ -515,6 +515,12 @@ struct RunView: View {
                     Button("New capture") { captain.trigger() }
                         .buttonStyle(.borderless).font(.caption).disabled(running)
                 }
+            } else if let name = captain.recordingName {
+                HStack(spacing: 6) {
+                    Image(systemName: "record.circle").foregroundStyle(.secondary)
+                    Text("Your recording “\(name)”").lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).font(.caption)
+                    Spacer()
+                }
             }
             ScrollViewReader { proxy in
                 ScrollView {
@@ -653,7 +659,7 @@ struct FilesList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("In the capture's folder").font(.caption).foregroundStyle(.secondary)
+            Text(captain.recordingName == nil ? "In the capture's folder" : "In the run's folder").font(.caption).foregroundStyle(.secondary)
             ForEach(captain.files) { f in
                 Button {
                     captain.open(f)

@@ -43,6 +43,10 @@ staged uploads, a file, delete.
 
 from __future__ import annotations
 
+# What is shown on the Mac (Captain for Mac) is kept here too, marked
+# ``where: "mac"``: the same store, extra data, runs and history. What a Mac
+# step holds and how a run reads is in ``mac_recordings.py``.
+
 import asyncio
 import json
 import logging
@@ -57,6 +61,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 
 from captain_claw.flight_deck import browser_clip as bc
+from captain_claw.flight_deck import mac_recordings as mr
 from captain_claw.flight_deck.auth import get_current_user, get_db
 from captain_claw.flight_deck.browser_clip import one_line
 
@@ -217,6 +222,14 @@ def clean_recording(raw: Any) -> dict[str, Any]:
     name = one_line(raw.get("name"), MAX_NAME_CHARS)
     if not name:
         raise HTTPException(400, "Give the recording a name.")
+    if raw.get("where") == mr.WHERE:
+        # Shown on the Mac (Captain for Mac): its steps are in apps, not on pages.
+        steps = mr.clean_steps(raw.get("steps"))
+        if not steps:
+            raise HTTPException(400, "The recording has no steps.")
+        rec = {"name": name, "about": _text(raw.get("about"), MAX_ABOUT_CHARS), "where": mr.WHERE,
+               "start_url": "", "site": "", "steps": steps}
+        return {**rec, "apps": mr.apps_of(rec)}
     taken: set[str] = set()
     raw_steps = raw.get("steps") if isinstance(raw.get("steps"), list) else []
     steps = [s for s in (clean_step(x, taken) for x in raw_steps[: MAX_STEPS * 2]) if s][:MAX_STEPS]
@@ -250,6 +263,8 @@ def ask_label(step: dict) -> str:
 def step_text(step: dict, given: str | None = None) -> str:
     """What was done, as one sentence. *given*: this run's value for a step
     that asks for it each time."""
+    if step.get("mac"):
+        return mr.step_text(step, given)
     kind = step.get("kind")
     what = target_text(step.get("target"))
     if kind == "do":
@@ -290,6 +305,8 @@ def step_text(step: dict, given: str | None = None) -> str:
 def step_lines(step: dict, n: int, given: str | None = None, *, detail: bool = False) -> list[str]:
     """A numbered step: the sentence, where it is, the person's instruction,
     where it leads — and with *detail* the hints for finding it again."""
+    if step.get("mac"):
+        return mr.step_lines(step, n, given, detail=detail)
     head = f"{n}. {step_text(step, given)}"
     near = (step.get("target") or {}).get("near")
     if near:
@@ -333,6 +350,8 @@ def asks(rec: dict, mode: str = ASK_BEFORE) -> list[dict[str, str]]:
 
 def recording_markdown(rec: dict, inputs: dict[str, str] | None = None, note: str = "") -> str:
     """``recording.md``: the whole recording with every hint, for the agent."""
+    if mr.is_mac(rec):
+        return mr.recording_markdown(rec, inputs, note)
     lines = [f"# {rec['name']}", ""]
     if rec.get("start_url"):
         lines += [f"Starts at {rec['start_url']}", ""]
@@ -544,7 +563,8 @@ def data_drop(user_id: str, rec_id: str, item_id: str) -> None:
     shutil.rmtree(_data_dir(user_id, rec_id) / item_id, ignore_errors=True)
 
 
-def place_extra(root: Path, folder: str, user_id: str, sources: list[tuple[str, Path | bytes, str]]) -> list[dict[str, Any]]:
+def place_extra(root: Path, folder: str, user_id: str, sources: list[tuple[str, Path | bytes, str]],
+                project: str = bc.CLIP_PROJECT) -> list[dict[str, Any]]:
     """Copies ``(name, file or bytes, origin)`` into a run's ``extra/``, each
     under a name of its own there: [{name, size, origin}]."""
     from captain_claw.flight_deck import crew_attach, vfs_routes
@@ -563,7 +583,7 @@ def place_extra(root: Path, folder: str, user_id: str, sources: list[tuple[str, 
         else:
             shutil.copyfile(source, target)
         try:
-            vfs_routes._dm().on_write(user_id, bc.CLIP_PROJECT, f"{folder}/{EXTRA_DIR}/{item['as']}")
+            vfs_routes._dm().on_write(user_id, project, f"{folder}/{EXTRA_DIR}/{item['as']}")
         except Exception:
             pass
         out.append({"name": item["as"], "size": target.stat().st_size, "origin": origin})
@@ -619,17 +639,18 @@ def run_views(user_id: str, rec_id: str = "", limit: int = 50) -> list[dict]:
         view = dict(r)
         if view.get("status") in ("starting", "thinking") and view["id"] not in bc._runs:
             view["status"] = "lost"
-        view["vfs"] = f"vfs:{bc.CLIP_PROJECT}/{view.get('folder', '')}/"
+        view["vfs"] = f"vfs:{view.get('project') or bc.CLIP_PROJECT}/{view.get('folder', '')}/"
         out.append(view)
         if len(out) >= limit:
             break
     return out
 
 
-async def _follow(run: Any, turn: dict, host: str, port: int, auth: str, browser: str) -> None:
+async def _follow(run: Any, turn: dict, host: str, port: int, auth: str, browser: str,
+                  source: str = "browser") -> None:
     """The run, and then its line in the history says how it ended."""
     try:
-        await bc._run_clip(run, turn, host, port, auth, b"", browser)
+        await bc._run_clip(run, turn, host, port, auth, b"", browser, source=source)
     finally:
         keep_run(run.user_id, {
             "id": run.id, "status": run.status if run.status != "thinking" else "stopped",
@@ -655,8 +676,9 @@ def as_playbook(rec: dict) -> dict[str, Any]:
         inputs[ask["id"]] = spec
     about = one_line(rec.get("about"), 160)
     return {"id": rec["id"], "title": rec["name"], "category": "mine", "says": [about or rec["name"]],
-            "kind": "recording", "where": "recording", "region": "global",
+            "kind": "recording", "where": mr.WHERE if mr.is_mac(rec) else "recording", "region": "global",
             "sites": [rec["site"]] if rec.get("site") else [], "inputs": inputs, "open": rec.get("start_url", ""),
+            "apps": mr.apps_of(rec) if mr.is_mac(rec) else [],
             "steps": [], "read": {}, "answer": "", "stop": "", "needs": [], "tags": [],
             "about": rec.get("about", ""), "step_count": len(rec["steps"])}
 
@@ -674,6 +696,7 @@ def playbook_words(rec: dict, inputs: dict[str, Any] | None = None) -> dict[str,
 
 def _summary(rec: dict) -> dict[str, Any]:
     return {"id": rec["id"], "name": rec["name"], "about": rec.get("about", ""), "site": rec.get("site", ""),
+            "where": mr.WHERE if mr.is_mac(rec) else "browser", "apps": mr.apps_of(rec) if mr.is_mac(rec) else [],
             "start_url": rec.get("start_url", ""), "steps": len(rec["steps"]), "asks": asks(rec),
             "asks_during": [a["label"] for a in asks(rec, ASK_DURING)],
             "agent_decides": [a["label"] for a in asks(rec, ASK_AGENT)],
@@ -693,9 +716,12 @@ def _find(user_id: str, rec_id: str) -> tuple[list[dict], dict]:
 
 
 @router.get("")
-async def list_recordings(user: dict = Depends(bc.get_clip_user)):
-    """The person's recordings, the newest first."""
-    items = sorted(load_all(str(user["id"])), key=lambda r: str(r.get("updated_at") or ""), reverse=True)
+async def list_recordings(where: str = "", user: dict = Depends(bc.get_clip_user)):
+    """The person's recordings, the newest first: the browser's — or, with
+    ``where=mac``, what was shown on the Mac (each app lists its own)."""
+    on_mac = where == mr.WHERE
+    items = sorted((r for r in load_all(str(user["id"])) if mr.is_mac(r) == on_mac),
+                   key=lambda r: str(r.get("updated_at") or ""), reverse=True)
     return {"recordings": [_summary(r) for r in items]}
 
 
@@ -721,11 +747,13 @@ async def save_recording(body: dict[str, Any] = Body(...), user: dict = Depends(
             raise HTTPException(409, f"You have {MAX_RECORDINGS} recordings — delete one first.")
         rec = {"id": "rec_" + secrets.token_hex(6), "created_at": now, "runs": 0}
         items.append(rec)
+    elif mr.is_mac(rec) != mr.is_mac(clean):
+        raise HTTPException(400, "A recording stays where it was shown: save this one as a new recording.")
     rec.update(clean)
     rec["updated_at"] = now
     save_all(user_id, items)
     try:
-        await get_db().log_usage(user_id, "browser_recording_saved",
+        await get_db().log_usage(user_id, "mac_recording_saved" if mr.is_mac(rec) else "browser_recording_saved",
                                  json.dumps({"site": rec.get("site", ""), "steps": len(rec["steps"])}))
     except Exception:
         pass
@@ -795,8 +823,10 @@ async def start_run(user: dict, rec_id: str, body: dict[str, Any],
         raise HTTPException(400, "Fill in: " + ", ".join(missing[:6]) + ".")
     note = _text(body.get("note"), bc.MAX_TEXT_CHARS)
     browser = bc.browser_label(body.get("browser"))
+    on_mac = mr.is_mac(rec)
+    project = bc.SCREEN_PROJECT if on_mac else bc.CLIP_PROJECT
     now = datetime.now(UTC)
-    root = bc._clip_root(user_id)
+    root = bc._clip_root(user_id, project)
     folder = bc._new_folder(root, bc.clip_folder_name(f"run {rec['name']}", rec.get("start_url"), now))
     owner = str(user.get("display_name") or "").strip() or "the person"
     try:
@@ -808,43 +838,52 @@ async def start_run(user: dict, rec_id: str, body: dict[str, Any],
                 continue
             sources.append((meta["name"], path, str(meta.get("origin") or "Uploaded")))
         sources += list(files or [])
-        extra = place_extra(root, folder, user_id, sources)
-        turn = compose_run_turn(rec, folder, note=note, inputs=inputs, owner=owner, browser=browser,
-                                hands=body.get("hands") is not False, extra=extra)
+        extra = place_extra(root, folder, user_id, sources, project)
+        if on_mac:
+            turn = mr.compose_run_turn(rec, f"vfs:{project}/{folder}/", note=note, inputs=inputs, owner=owner,
+                                       mac=browser, hands=body.get("hands") is not False,
+                                       steps_in_turn=STEPS_IN_TURN, extra=extra)
+        else:
+            turn = compose_run_turn(rec, folder, note=note, inputs=inputs, owner=owner, browser=browser,
+                                    hands=body.get("hands") is not False, extra=extra)
         allowed, quota = await usage_quota.admit_message(user, turn["content"])
         if not allowed:
             raise HTTPException(429, usage_quota.limit_text(quota or {}))
     except Exception:
         shutil.rmtree(root / folder, ignore_errors=True)   # nothing kept for a turn that didn't go
         raise
-    bc._write(root, folder, "recording.md", recording_markdown(rec, inputs, note).encode("utf-8"), user_id)
+    bc._write(root, folder, "recording.md", recording_markdown(rec, inputs, note).encode("utf-8"), user_id, project)
     record = {"kind": "recording", "recording": rec["id"], "name": rec["name"], "url": rec.get("start_url", ""),
               "site": rec.get("site", ""), "saved_at": now.isoformat(), "browser": browser,
               "agent": agent.get("name"), "note": note, "steps": len(rec["steps"]),
               "extra": [e["name"] for e in extra]}
-    bc._write(root, folder, "clip.json", json.dumps(record, indent=2, ensure_ascii=False).encode("utf-8"), user_id)
+    if on_mac:
+        record.update(where=mr.WHERE, apps=mr.apps_of(rec))
+    bc._write(root, folder, "clip.json", json.dumps(record, indent=2, ensure_ascii=False).encode("utf-8"), user_id, project)
 
     bc._prune_runs()
     run = bc._ClipRun(id=secrets.token_hex(12), user_id=user_id, agent=agent, folder=folder,
-                      title=rec["name"], url=rec.get("start_url", ""), action="recording")
+                      title=rec["name"], url=rec.get("start_url", ""), action="recording", project=project)
     bc._runs[run.id] = run
     keep_run(user_id, {
         "id": run.id, "recording": rec["id"], "name": rec["name"], "site": rec.get("site", ""),
         "agent": agent.get("name"), "agent_slug": agent.get("slug"), "browser": browser, "started_at": now.isoformat(),
         "ended_at": "", "status": "thinking", "note": note, "inputs": said, "folder": folder,
         "extra": [e["name"] for e in extra], "steps": len(rec["steps"]), "result": "", "error": "",
+        **({"where": mr.WHERE, "project": project} if on_mac else {}),
     })
     host, port = str(agent.get("host") or "localhost"), int(agent["port"])
-    run.aio = asyncio.create_task(_follow(run, turn, host, port, bc._agent_auth(port), browser))
+    run.aio = asyncio.create_task(_follow(run, turn, host, port, bc._agent_auth(port), browser,
+                                          bc.SCREEN_SOURCE if on_mac else "browser"))
     rec["runs"] = int(rec.get("runs") or 0) + 1
     rec["last_run_at"] = bc._now_iso()
     try:
         save_all(user_id, items)
-        await get_db().log_usage(user_id, "browser_recording_run", json.dumps(
+        await get_db().log_usage(user_id, "mac_recording_run" if on_mac else "browser_recording_run", json.dumps(
             {"agent": agent.get("slug"), "site": rec.get("site", ""), "steps": len(rec["steps"])}))
     except Exception:
         log.debug("browser recording: run not counted", exc_info=True)
-    return {"clip_id": run.id, "folder": folder, "vfs": f"vfs:{bc.CLIP_PROJECT}/{folder}/", "agent": agent.get("name"),
+    return {"clip_id": run.id, "folder": folder, "vfs": f"vfs:{project}/{folder}/", "agent": agent.get("name"),
             "extra": [e["name"] for e in extra]}
 
 

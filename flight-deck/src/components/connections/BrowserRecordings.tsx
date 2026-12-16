@@ -8,10 +8,13 @@ import { AddDataPanel } from '../context/AddData'
 import { sizeText } from '../../utils/format'
 
 // Connections → Browser → Recordings: what the person recorded in Captain for
-// Chrome. Each one opens to its steps, the extra data every run reads first
-// (added here from uploads, pasted text, links, agents' files, Flight Deck
-// files or a conversation), and how its runs went. Recording and running
-// happen in the extension, in the browser the agent works in.
+// Chrome, and on a Mac in Captain for Mac. Each one opens to its steps, the
+// extra data every run reads first (added here from uploads, pasted text,
+// links, agents' files, Flight Deck files or a conversation), and how its runs
+// went. Recording and running happen where the agent works: in the extension
+// for the browser's, in Captain for Mac for the Mac's.
+
+const onMac = (r: { where?: string }) => r.where === 'mac'
 
 const STATUS: Record<string, [string, string]> = {
   done: ['Done', 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'],
@@ -110,7 +113,7 @@ function Detail({ id, onChanged, onGone }: { id: string; onChanged: () => void; 
   }
 
   const remove = async () => {
-    if (!rec || !confirm(`Delete “${rec.name}”? Its extra data goes with it; what its runs made stays in web-clips.`)) return
+    if (!rec || !confirm(`Delete “${rec.name}”? Its extra data goes with it; what its runs made stays in ${onMac(rec) ? 'screen-clips' : 'web-clips'}.`)) return
     setDeleting(true)
     try {
       await deleteRecording(id)
@@ -180,7 +183,7 @@ function Detail({ id, onChanged, onGone }: { id: string; onChanged: () => void; 
       <section className="space-y-2">
         <h5 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">Runs ({rec.history.length})</h5>
         {rec.history.length === 0
-          ? <p className="text-xs text-zinc-500">Not run yet. Run it from Captain for Chrome → Recordings.</p>
+          ? <p className="text-xs text-zinc-500">Not run yet. Run it from {onMac(rec) ? 'Captain for Mac → Settings → Recordings' : 'Captain for Chrome → Recordings'}.</p>
           : <ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800">{rec.history.map((r) => <RunRow key={r.id} run={r} />)}</ul>}
       </section>
 
@@ -239,6 +242,7 @@ export default function BrowserRecordings({ active = true }: { active?: boolean 
       <p className="text-xs text-zinc-500">
         In Captain for Chrome press <b className="text-zinc-300">Record what I do</b>, do the thing on the site, and say what matters at each step.
         Run it from <b className="text-zinc-300">Recordings</b> there: the agent works in that browser, signed in as you. Here you give it what to go by, and see how each run went.
+        On a Mac, <b className="text-zinc-300">Captain for Mac</b> records what you do in your apps the same way (its menu → Record what I do) and runs it from its Settings → Recordings.
       </p>
       {error && <div className="flex items-center gap-2 text-xs text-red-500 dark:text-red-400"><AlertCircle className="h-3.5 w-3.5" />{error}</div>}
       {recs === null ? (
@@ -255,7 +259,7 @@ export default function BrowserRecordings({ active = true }: { active?: boolean 
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm text-zinc-200">{r.name}</div>
                   <div className="truncate text-[11px] text-zinc-500">
-                    {[r.site, `${r.steps} step${r.steps === 1 ? '' : 's'}`, r.data ? `${r.data} file${r.data === 1 ? '' : 's'} of extra data` : '',
+                    {[onMac(r) ? ['On the Mac', ...(r.apps || []).slice(0, 4)].join(', ') : r.site, `${r.steps} step${r.steps === 1 ? '' : 's'}`, r.data ? `${r.data} file${r.data === 1 ? '' : 's'} of extra data` : '',
                       r.runs ? `ran ${r.runs}× · last ${when(r.last_run_at)}` : 'not run yet'].filter(Boolean).join(' · ')}
                   </div>
                 </div>
