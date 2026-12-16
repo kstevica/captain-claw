@@ -621,6 +621,41 @@ enum HandsCLI {
             r = await other.run(["action": "look", "app": app])
             check("one agent's Always isn't another agent's", !ok(r) && code(r) == "no_answer" && otherAsker.asked.count == 1, r)
             other.gate.release()
+
+            // ── Any app, without asking for each ──
+            store.anyApp = true
+            let freeAsker = ScriptAsker()
+            let free = HandsSession(gate: HandsGate(store: store, agent: "Free agent", asker: freeAsker, decks: []))
+            let logBefore = store.log.count
+            r = await free.run(["action": "look", "app": app])
+            let r2 = await free.run(["action": "look", "app": app])
+            check("any app on: an app nobody answered for is used without the question, nothing is kept, and the record says so once",
+                  ok(r) && ok(r2) && freeAsker.asked.isEmpty && store.answer("Free agent", fixtureKey) == nil
+                    && store.log.dropFirst(logBefore).filter { $0.words.contains("without asking") }.count == 1, r)
+            @MainActor func admitted(_ g: HandsGate, _ bundle: String) -> String {
+                do { try g.admit(bundle: bundle, key: bundle, name: "it") } catch let f as Fail { return f.code } catch is HandsGate.NeedAnswer { return "ask" } catch {}
+                return "in"
+            }
+            check("any app on: an app that runs commands is still asked for",
+                  admitted(free.gate, "com.apple.Terminal") == "ask" && admitted(free.gate, "com.apple.ScriptEditor2") == "ask"
+                    && admitted(free.gate, "com.example.notes") == "in")
+            check("any app on: what is never an agent's is still never",
+                  admitted(free.gate, "com.1password.1password") == "never" && admitted(free.gate, "com.apple.systempreferences") == "never"
+                    && admitted(free.gate, "com.captainclaw.formac") == "never")
+            store.set("Free agent", "com.example.mail", name: "Mail", "never")
+            check("any app on: an app answered Never stays never", admitted(free.gate, "com.example.mail") == "not_allowed")
+            store.set("Free agent", "com.example.mail", name: "", nil)
+            free.gate.remote = "Telegram"
+            check("any app on: a task that didn't start at the Mac is still asked app by app", admitted(free.gate, "com.example.other") == "ask")
+            free.gate.remote = nil
+            let n0 = int("sent")
+            freeAsker.next = ["no"]
+            r = await free.run(["action": "press", "find": "Send", "kind": "button", "app": app])
+            check("any app on: a step that can't be taken back still needs a yes",
+                  !ok(r) && code(r) == "refused" && freeAsker.asked.count == 1 && freeAsker.asked.last?.kind == .yes && int("sent") == n0, r)
+            store.anyApp = false
+            check("any app off again: an app nobody answered for is asked for", admitted(free.gate, "com.example.other") == "ask")
+            free.gate.release()
             store.set("Test agent", fixtureKey, name: "", nil)
             gate.once.insert(fixtureKey)
 
@@ -934,13 +969,65 @@ enum HandsCLI {
                 let home = Synth.pointer
                 let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier
                 n = int("pointer")
+                // While it runs: is the agent's mark up, and where is the real pointer?
+                var markSeen = false
+                var seen: [CGPoint] = []
+                let watch = Task { @MainActor in
+                    while !Task.isCancelled {
+                        if AgentPointer.shared.showing {
+                            markSeen = true
+                            if let p = Synth.pointer { seen.append(p) }
+                        }
+                        await nap(0.04)
+                    }
+                }
+                let t0 = Date()
                 r = await act(["action": "press", "find": "Pointer only"])
+                let took = Date().timeIntervalSince(t0)
+                watch.cancel()
                 let clicked = await until { int("pointer") == n + 1 }
                 check("a press-less button is clicked with the pointer", ok(r) && way(r) == "pointer" && clicked, r)
-                await nap(0.6)
+                let path = AgentPointer.shared.lastPath
+                let hop = zip(path, path.dropFirst()).map { hypot($1.x - $0.x, $1.y - $0.y) }.max() ?? 0
+                let far = (home != nil && path.last != nil) ? hypot(path.last!.x - home!.x, path.last!.y - home!.y) : 0
+                let places = Set(seen.map { "\(Int($0.x / 4)),\(Int($0.y / 4))" }).count
+                check("the pointer travels there in a second or more, it doesn't jump",
+                      took >= 1.0 && path.count >= 40 && hop <= max(40, far / 8) && (AgentPointer.shared.lastGaveWay || far < 40 || places >= 6),
+                      note: "took \(String(format: "%.2f", took)) s, \(path.count) places, longest hop \(Int(hop)) of \(Int(far)) pt, the real pointer seen at \(places)"
+                        + (AgentPointer.shared.lastGaveWay ? " — the mouse was moved by hand on the way" : ""))
+                check("on the way it wears the agent's mark, and the mark goes when it is back", markSeen && !AgentPointer.shared.showing)
+                #if DEBUG
+                if let to = ProcessInfo.processInfo.environment["CAPTAIN_POINTER_SHOT"], let png = AgentPointer.picture(name: "Scout") {
+                    try? png.write(to: URL(fileURLWithPath: to))
+                }
+                #endif
+                await nap(0.2)
                 let now = Synth.pointer
-                check("the pointer is put back", home != nil && now != nil && abs(home!.x - now!.x) < 3 && abs(home!.y - now!.y) < 3)
+                check("the pointer is put back", AgentPointer.shared.lastGaveWay || (home != nil && now != nil && abs(home!.x - now!.x) < 3 && abs(home!.y - now!.y) < 3))
                 check("the front app is put back", NSWorkspace.shared.frontmostApplication?.processIdentifier == frontBefore)
+
+                // The person's mouse wins: moved by hand on the way, the real pointer is left where they put it.
+                if let home {
+                    let theirs = CGPoint(x: home.x + (home.x > 500 ? -260 : 260), y: home.y + (home.y > 400 ? -180 : 180))
+                    n = int("pointer")
+                    let hand = Task { @MainActor in
+                        _ = await until(2) { AgentPointer.shared.showing }
+                        await nap(0.25)
+                        // As the mouse itself would: no mark of this app's on it.
+                        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: theirs, mouseButton: .left)?.post(tap: .cghidEventTap)
+                    }
+                    r = await act(["action": "press", "find": "Pointer only"])
+                    _ = await hand.value
+                    let clicked2 = await until { int("pointer") == n + 1 }
+                    await nap(0.2)
+                    let end = Synth.pointer
+                    check("the mouse moved by hand on the way: the click still lands, and the pointer is left where the person put it",
+                          ok(r) && clicked2 && AgentPointer.shared.lastGaveWay && !AgentPointer.shared.showing
+                            && end != nil && abs(end!.x - theirs.x) < 6 && abs(end!.y - theirs.y) < 6, r,
+                          note: "put at \(Int(theirs.x)),\(Int(theirs.y)); ended at \(end.map { "\(Int($0.x)),\(Int($0.y))" } ?? "?")")
+                    Synth.move(to: home)
+                    await nap(0.1)
+                }
 
                 // The real question window: only the real mouse answers it.
                 func madeUpClick(at pt: CGPoint) {

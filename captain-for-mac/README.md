@@ -51,6 +51,11 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
 
 - **App by app.** The first time an agent wants an app, a small window asks you: Never / Only now / Always.
   Only a click of your own mouse answers it.
+- **Or any app, without asking for each** (Settings → Hands, off until you turn it on at the Mac). It lifts
+  that one question and nothing else: a step that can't be taken back still needs your yes each time, apps
+  that run commands are still asked for one by one, a task that didn't start at the Mac (away mode) is still
+  asked app by app, an app you answered Never for stays never, and what is never theirs stays so. The record
+  says which apps were used this way.
 - **Never theirs:** password managers, the system's own prompts and settings, this app's windows, your Flight
   Deck's pages.
 - **Apps that run commands** (Terminal, iTerm, Script Editor, Shortcuts…) are asked for like any app, and the
@@ -81,6 +86,10 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   after each step. A second look at a window it already has lists only what is different. A batch of up to
   ten steps is one round: it answers once, with what the steps changed all told, and a step the next one
   depends on can say what must be true after it — the batch stops there when it isn't.
+- **You see the pointer go.** Most of what an agent does needs no pointer. When it has to click with the real one,
+  the pointer doesn't jump: it travels there in a second or so, wearing a larger pointer in Captain's colour with
+  the agent's name, clicks, and travels back to where you had it. Move your mouse on the way and the real pointer
+  is yours again; only the mark goes on to the target (`AgentPointer.swift`).
 - **Your input wins:** click or type in the window an agent is working and it pauses until you say go on.
 - **Stop:** Esc twice, the label on the window, the menu-bar icon, the held key, or Flight Deck
   (Connections → Browser). A stopped agent stays stopped until you let it again here.
