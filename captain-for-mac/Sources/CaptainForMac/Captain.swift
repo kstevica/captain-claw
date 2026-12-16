@@ -48,6 +48,10 @@ final class Captain: ObservableObject {
     @Published var history: [Exchange] = []
     @Published var followUp = ""
     @Published var note: String?          // a passing line ("Copied")
+    /// The run in the panel is a recording an agent is doing again (its name), not something sent from the screen.
+    @Published var recordingName: String?
+    /// The Settings tab to show ("recordings": the menu's Recordings… opens there).
+    @Published var settingsTab = "deck"
 
     // Pairing
     @Published var pairing: PairStart?
@@ -94,7 +98,7 @@ final class Captain: ObservableObject {
     static let testToken = ProcessInfo.processInfo.environment["CAPTAIN_FOR_MAC_TOKEN"]
     static let testing = ProcessInfo.processInfo.environment["CAPTAIN_FOR_MAC_NO_BROWSER"] == "1"
 
-    static let sentFiles: Set<String> = ["clip.json", "screen.md", "selection.md", "screenshot.png"]
+    static let sentFiles: Set<String> = ["clip.json", "screen.md", "selection.md", "screenshot.png", "recording.md"]
 
     static var label: String { "Captain for Mac on \(Host.current().localizedName ?? "this Mac")" }
 
@@ -416,9 +420,11 @@ final class Captain: ObservableObject {
         guard !note.isEmpty, let folder, let agent, phase == .finished else { return }
         if voice.listening { voice.cancel() }
         let cap = capture ?? ScreenCapture()
+        // About a recording the agent ran: its name stands where the window's would.
+        let about: [String: Any] = recordingName.map { ["app": "", "window": $0] } ?? ["app": cap.appName, "window": cap.windowTitle]
         let meta: [String: Any] = [
             "kind": "screen", "agent": agent.slug, "action": "ask", "note": note, "browser": Self.label,
-            "follow_up": ["folder": folder], "screen": ["app": cap.appName, "window": cap.windowTitle],
+            "follow_up": ["folder": folder], "screen": about,
         ]
         history.append(Exchange(asked: asked, answer: answer.isEmpty ? (runError ?? "") : answer, failed: answer.isEmpty))
         followUp = ""
@@ -432,6 +438,29 @@ final class Captain: ObservableObject {
                 phase = .finished
             }
         }
+    }
+
+    /// Hand one of the person's recordings to an agent, and follow it in the panel like anything sent.
+    func runRecording(_ rec: RecordingInfo, agent slug: String, inputs: [String: String], note: String) async throws {
+        guard phase != .sending && phase != .running else {
+            throw DeckError(message: "An agent is still working on what you sent. Wait for it, or stop it in the panel.", status: 0)
+        }
+        let r = try await deck.runRecording(rec.id, agent: slug, inputs: inputs, note: note, label: Self.label,
+                                            hands: HandsStore.shared.on)
+        guard phase != .sending && phase != .running else {
+            // Something else was sent while this one was starting: the panel stays with that; this
+            // run goes on, and its answer is in the agent's chat and under the recording's runs.
+            throw DeckError(message: "It was started, but the panel is following what you sent meanwhile. Its answer will be in the agent's chat and in Flight Deck › Connections › Browser › Recordings.", status: 0)
+        }
+        if voice.listening { voice.cancel() }
+        prefs.agentSlug = slug                 // a follow-up goes to the agent that ran it
+        capture = nil
+        folder = r.folder
+        history = []
+        followUp = ""
+        recordingName = rec.name
+        begin(r.clip_id, asked: "▶ " + rec.name)
+        showPanel?(Self.mouseTopLeft())
     }
 
     private func begin(_ id: String, asked: String) {
@@ -500,6 +529,7 @@ final class Captain: ObservableObject {
         history = []
         followUp = ""
         note = nil
+        recordingName = nil
         if voice.listening { voice.cancel() }
     }
 

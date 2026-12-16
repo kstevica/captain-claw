@@ -24,16 +24,17 @@ struct SettingsView: View {
     @EnvironmentObject var prefs: Prefs
 
     var body: some View {
-        TabView {
-            ConnectionTab().tabItem { Label("Flight Deck", systemImage: "antenna.radiowaves.left.and.right") }
-            TriggerTab().tabItem { Label("Trigger", systemImage: "keyboard") }
-            CaptureTab().tabItem { Label("What it reads", systemImage: "text.viewfinder") }
-            VoiceTab().tabItem { Label("Voice", systemImage: "mic") }
-            PermissionsTab().tabItem { Label("Permissions", systemImage: "lock.shield") }
-            HandsTab().tabItem { Label("Hands", systemImage: "hand.point.up.left") }
+        TabView(selection: $captain.settingsTab) {
+            ConnectionTab().tabItem { Label("Flight Deck", systemImage: "antenna.radiowaves.left.and.right") }.tag("deck")
+            TriggerTab().tabItem { Label("Trigger", systemImage: "keyboard") }.tag("trigger")
+            CaptureTab().tabItem { Label("What it reads", systemImage: "text.viewfinder") }.tag("capture")
+            VoiceTab().tabItem { Label("Voice", systemImage: "mic") }.tag("voice")
+            PermissionsTab().tabItem { Label("Permissions", systemImage: "lock.shield") }.tag("permissions")
+            HandsTab().tabItem { Label("Hands", systemImage: "hand.point.up.left") }.tag("hands")
+            RecordingsTab().tabItem { Label("Recordings", systemImage: "record.circle") }.tag("recordings")
         }
         .padding(18)
-        .frame(width: 560, height: 470)
+        .frame(width: 660, height: 470)
     }
 }
 

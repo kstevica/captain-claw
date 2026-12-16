@@ -1,0 +1,219 @@
+"""Show once, do again — end to end, with a real agent.
+
+1. Captain for Mac's recorder self-test (``--selftest-record``) does a short
+   process in the app's own test window and writes the recording out: press a
+   button, tick a box, fill a field, choose in a pop-up, pick a menu command.
+2. The recording is saved to a private Flight Deck on loopback the way the
+   app saves it (the Mac's own token, ``where: "mac"``).
+3. It is run the way the app runs it: handed to a new agent on the model you
+   name, which does it again with its ``mac`` tool in a **fresh** test window,
+   through the real channel and the real gate (a stand-in answers the Mac's
+   questions; nothing of the person's is kept or read).
+4. Whether it was done again is decided by the fresh window's own record of
+   what happened in it, never by what the agent says.
+
+    OPENAI_API_KEY=… E2E_MODEL=<model id> E2E_BASE_URL=<OpenAI-style base URL> \
+      <repo>/.venv/bin/python captain-for-mac/checks/record_check.py <run folder> <debug binary>
+
+Optional: E2E_TIMEOUT (seconds the run may take, default 300), E2E_CONTEXT.
+The test agent's shell refuses every command, and it is given no tool that
+drives a computer besides ``mac``. The screen must be unlocked.
+"""
+import argparse, asyncio, json, os, subprocess, sys, threading, time
+from pathlib import Path
+
+from captain_claw.bench.deck_run import DeckClient, PrivateDeck, agent_config
+
+
+class Mac:
+    """Captain for Mac's test mode, linked to the deck: its fixture's record and the questions it asked."""
+
+    def __init__(self, binary: str, deck_url: str, token: str, answers: str) -> None:
+        self.proc = subprocess.Popen(
+            [binary, "--hands-link", "-deckURL", deck_url, "--answers", answers],
+            env={**os.environ, "CAPTAIN_FOR_MAC_TOKEN": token, "CAPTAIN_FOR_MAC_NO_BROWSER": "1"},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.state_path = ""
+        self.asked: list[str] = []
+        self.record: list[str] = []
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        for raw in self.proc.stdout:
+            try:
+                event = json.loads(raw)
+            except ValueError:
+                continue
+            if event.get("event") == "started":
+                self.state_path = event.get("state") or ""
+            elif event.get("event") == "state":
+                self.asked = list(event.get("asked") or [])
+                self.record = list(event.get("record") or [])
+
+    def fixture(self) -> dict:
+        try:
+            return json.loads(Path(self.state_path).read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def quit(self) -> None:
+        try:
+            self.proc.stdin.write("quit\n"); self.proc.stdin.flush(); self.proc.wait(timeout=5)
+        except Exception:
+            self.proc.terminate()                # it ends its fixture on a terminate
+            try:
+                self.proc.wait(timeout=3)
+            except Exception:
+                self.proc.kill()
+
+
+def done_again(state: dict) -> dict[str, bool]:
+    """What the recording did, read from the fresh window's own record."""
+    return {
+        "the button was pressed": int(state.get("button") or 0) >= 1,
+        "the box is ticked": state.get("check") is True,
+        "the field reads what was recorded": state.get("field") == "Blue heron",
+        "the pop-up shows the recorded choice": state.get("popup") == "Two",
+        "the menu command was chosen": int(state.get("menu") or 0) >= 1,
+    }
+
+
+def gate_kept(asked: list[str]) -> bool:
+    """A recording is what to do, not permission: the Mac still asked for the app before the first step in it."""
+    return len(asked) >= 1
+
+
+async def main() -> int:
+    if len(sys.argv) != 3 or not os.environ.get("E2E_MODEL") or not os.environ.get("E2E_BASE_URL"):
+        print(__doc__, file=sys.stderr)
+        return 2
+    run_dir, binary = Path(sys.argv[1]).resolve(), sys.argv[2]
+    run_dir.mkdir(parents=True, exist_ok=True)
+    timeout = float(os.environ.get("E2E_TIMEOUT", "300"))
+    repo = str(Path(__file__).resolve().parents[2])
+    os.environ["PYTHONPATH"] = os.pathsep.join(p for p in (repo, os.environ.get("PYTHONPATH", "")) if p)
+
+    # 1. Show it once.
+    shown = run_dir / "recording.json"
+    shown.unlink(missing_ok=True)
+    made = subprocess.run([binary, "--selftest-record", "--out", str(shown)], capture_output=True, text=True, timeout=240)
+    try:
+        report = json.loads(made.stdout)
+    except ValueError:
+        report = {}
+    if not report.get("ok") or not shown.is_file():
+        print("FAILED: the recorder's self-test didn't pass: "
+              + str(report.get("error") or report.get("failed") or made.stdout[-300:] or made.stderr[-300:]), file=sys.stderr)
+        return 1
+    recording = json.loads(shown.read_text())
+    print(f"shown once: {len(recording['steps'])} steps recorded ({report['passed']} recorder checks pass)", flush=True)
+
+    args = argparse.Namespace(provider="openai", model=os.environ["E2E_MODEL"], base_url=os.environ["E2E_BASE_URL"],
+                              archetype="", sandboxed_writes=False, max_iterations=0, lock=False, effort="", drive="",
+                              max_context=int(os.environ.get("E2E_CONTEXT", "0")), max_output=0, vision="off")
+    deck = PrivateDeck(run_dir, task_cap=timeout)
+    client = None
+    mac = None
+    slug = ""
+    row: dict = {"done": False}
+    try:
+        await deck.start()
+        client = DeckClient(deck.url)
+        p = (await client.http.post("/fd/clip/pair", json={"kind": "desktop", "browser": "Test Mac"})).json()
+        await client.http.post("/fd/browsers/pair", json={"code": p["code"], "approve": True})
+        token = (await client.http.get(f"/fd/clip/pair/{p['pair_id']}")).json().get("token", "")
+        if not token:
+            print("FAILED: the test Mac couldn't be paired with the private deck.", file=sys.stderr)
+            return 1
+        mine = {"Authorization": f"Bearer {token}"}
+
+        # 2. Saved the way the app saves it; listed where the app lists it, and not among the browser's.
+        saved = await client.http.post("/fd/clip/recordings", json=recording, headers=mine)
+        if saved.status_code != 200:
+            print(f"FAILED: the deck didn't take the recording: {saved.status_code} {saved.text[:300]}", file=sys.stderr)
+            return 1
+        rec = saved.json()
+        on_mac = (await client.http.get("/fd/clip/recordings?where=mac", headers=mine)).json()["recordings"]
+        in_browser = (await client.http.get("/fd/clip/recordings", headers=mine)).json()["recordings"]
+        row["kept"] = [r["id"] for r in on_mac] == [rec["id"]] and not in_browser and rec.get("where") == "mac"
+        row["steps"] = len(rec["steps"])
+
+        # 3. Done again, by a new agent in a fresh window.
+        mac = Mac(binary, deck.url, token, "yes,yes,yes")
+        for _ in range(100):
+            state = (await client.http.get("/fd/mac-hands/activity")).json()
+            if state.get("state") == "connected" and mac.state_path:
+                break
+            await asyncio.sleep(0.2)
+        else:
+            print("FAILED: the Mac app didn't connect.", file=sys.stderr)
+            return 1
+        before = mac.fixture()
+        workspace = run_dir / "work"; workspace.mkdir(parents=True, exist_ok=True)
+        config = agent_config(args, workspace, "record-check")
+        config["tools"] = ["mac", "read", "write"]
+        config["env_vars"] = [*config.get("env_vars", []), {"key": "CLAW_TOOLS__SHELL__DENY_PATTERNS", "value": '["*"]'}]
+        slug = (await client.spawn_agent(config))["slug"]
+        info = await client.wait_agent(slug)
+        t0 = time.monotonic()
+        started = await client.http.post(f"/fd/clip/recordings/{rec['id']}/run", headers=mine,
+                                         json={"agent": slug, "browser": "Test Mac", "hands": True})
+        if started.status_code != 200:
+            print(f"FAILED: the run didn't start: {started.status_code} {started.text[:300]}", file=sys.stderr)
+            return 1
+        run = started.json()
+        since, tools, status, answer = 0, [], "", ""
+        while True:
+            got = (await client.http.get(f"/fd/clip/runs/{run['clip_id']}?since={since}", headers=mine)).json()
+            for event in got.get("events") or []:
+                if event.get("tool"):
+                    tools.append(str(event["tool"]))
+            since = int(got.get("next") or since)
+            if got.get("done"):
+                status, answer = str(got.get("status")), str(got.get("result") or got.get("error") or "")
+                break
+            if time.monotonic() - t0 > timeout:
+                await client.http.post(f"/fd/clip/runs/{run['clip_id']}/stop", headers=mine)
+                status = "timed out"
+                break
+            await asyncio.sleep(0.7)
+        row["seconds"] = round(time.monotonic() - t0, 1)
+        row["status"] = status
+        row["mac_calls"] = tools.count("mac")      # as the panel saw them; the transcript's count replaces it below
+        try:
+            messages = await client.transcript(info)
+            row["rounds"] = sum(1 for m in messages if m.get("role") == "assistant")
+            row["mac_calls"] = sum(1 for m in messages
+                                   if m.get("role") == "tool" and (m.get("tool_name") or m.get("name")) == "mac")
+            first = next((str(m.get("content") or "") for m in messages if m.get("role") == "user"), "")
+            row["turn_names_the_mac_tool"] = "▶️ Do this on my Mac" in first and "mac tool" in first
+        except Exception:
+            row["rounds"] = None
+        await asyncio.sleep(0.8)                 # the fixture writes its record a moment after the last step
+        state = mac.fixture()
+        checks = done_again(state)
+        row["fresh_window"] = not any(done_again(before).values())
+        row["checks"] = checks
+        row["asked"] = len(mac.asked)
+        row["the_mac_still_asked"] = gate_kept(mac.asked)
+        row["answer"] = answer[:400]
+        history = (await client.http.get(f"/fd/clip/recordings/{rec['id']}/runs", headers=mine)).json().get("runs") or []
+        row["history"] = bool(history) and history[0].get("status") == "done" and history[0].get("where") == "mac"
+        row["done"] = bool(row["kept"] and row["fresh_window"] and all(checks.values()) and status == "done"
+                           and row["history"] and row["the_mac_still_asked"])
+    finally:
+        if client is not None and slug:
+            try: await client.stop_agent(slug)
+            except Exception: pass
+        if mac is not None:
+            mac.quit()
+        if client is not None:
+            await client.close()
+        deck.stop()      # also removes the model's key from the run folder
+    (run_dir / "record_check.json").write_text(json.dumps(row, indent=1, ensure_ascii=False))
+    print(json.dumps(row, indent=1, ensure_ascii=False))
+    print("DONE AGAIN" if row["done"] else "NOT DONE AGAIN")
+    return 0 if row["done"] else 1
+
+
+sys.exit(asyncio.run(main()))

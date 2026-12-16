@@ -59,6 +59,37 @@ struct SendResult: Decodable {
     let agent: String?
 }
 
+/// A value a recording asks for before it runs.
+struct RecordingAsk: Decodable, Hashable, Identifiable {
+    let id: String
+    let label: String
+    let was: String?
+    let options: [String]?
+}
+
+/// One of the person's Mac recordings, as the deck lists it.
+struct RecordingInfo: Decodable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let about: String?
+    let steps: Int
+    let apps: [String]?
+    let asks: [RecordingAsk]?
+    let asks_during: [String]?
+    let agent_decides: [String]?
+    let runs: Int?
+    let last_run_at: String?
+}
+
+struct RecordingList: Decodable {
+    let recordings: [RecordingInfo]
+}
+
+struct SavedRecording: Decodable {
+    let id: String
+    let name: String
+}
+
 struct RunEvent: Decodable, Hashable {
     let kind: String
     let text: String
@@ -209,6 +240,30 @@ final class DeckClient {
     func file(_ id: String, path: String) async throws -> Data {
         let q = path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+"))) ?? path
         return try await request("GET", "/fd/clip/runs/\(id)/file?path=\(q)", timeout: 120)
+    }
+
+    // ── Recordings shown on this Mac (the deck keeps them with the browser's) ──
+
+    func recordings() async throws -> [RecordingInfo] {
+        try json(RecordingList.self, try await request("GET", "/fd/clip/recordings?where=mac", timeout: 20)).recordings
+    }
+
+    /// *payload*: ``Recorder.payload`` — name, about, where, steps.
+    func saveRecording(_ payload: [String: Any]) async throws -> SavedRecording {
+        try json(SavedRecording.self, try await request("POST", "/fd/clip/recordings", body: body(payload),
+                                                        type: "application/json", timeout: 30))
+    }
+
+    func deleteRecording(_ id: String) async throws {
+        _ = try await request("POST", "/fd/clip/recordings/\(id)/delete", timeout: 20)
+    }
+
+    /// Hand a recording to an agent. *inputs*: this run's values for the steps that ask before it, by step id.
+    func runRecording(_ id: String, agent: String, inputs: [String: String], note: String, label: String,
+                      hands: Bool) async throws -> SendResult {
+        let meta: [String: Any] = ["agent": agent, "inputs": inputs, "note": note, "browser": label, "hands": hands]
+        return try json(SendResult.self, try await request("POST", "/fd/clip/recordings/\(id)/run", body: body(meta),
+                                                           type: "application/json", timeout: 60))
     }
 
     func newTopic(_ slug: String) async throws {

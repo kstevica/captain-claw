@@ -15,7 +15,7 @@ enum Main {
         // Reading and acting from the command line exist in a debug build only (swift build).
         #if !DEBUG
         let devOnly = ["--probe", "--fixture", "--hands-trial", "--survey", "--outline", "--act", "--selftest-hands", "--selftest", "--demo",
-                       "--hands-link", "--selftest-link"]
+                       "--hands-link", "--selftest-link", "--selftest-record"]
         if let flag = devOnly.first(where: args.contains) {
             FileHandle.standardError.write(Data("\(flag) exists only in a debug build (swift build).\n".utf8))
             exit(2)
@@ -37,6 +37,8 @@ enum Main {
         // Hands plan H3: the channel to a deck, against the fixture (checks/channel_check.py drives it).
         if args.contains("--hands-link") { HandsCLI.link(args); return }
         if args.contains("--selftest-link") { HandsCLI.linkSelftest(); return }
+        // Hands plan H7a: the recorder, against the fixture.
+        if args.contains("--selftest-record") { RecordCLI.selftest(args); return }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -93,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .receive(on: RunLoop.main)
             .sink { [weak self] w in self?.showWorking(w) }
             .store(in: &bag)
+        RecordingUI.shared.onChange = { [weak self] in self?.showWorking(HandsStore.shared.working) }
         hold.onReleaseAfterFire = { MainActor.assumeIsolated { Captain.shared.keyReleased() } }
         applyHold(prefs)
         hold.start()
@@ -134,6 +137,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let who = HandsStore.shared.label(w.agent)
             b.toolTip = w.paused ? "\(who) is paused in \(w.app) — right-click to stop it"
                 : "\(who) is working in \(w.app) — right-click to stop it, or press Esc twice"
+        } else if RecordingUI.shared.recording {
+            b.image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: "Recording what you do")
+            b.toolTip = "Recording what you do — right-click to stop"
         } else {
             b.image = NSImage(systemSymbolName: "dot.viewfinder", accessibilityDescription: "Captain")
             b.toolTip = "Captain — click to ask about what's on screen"
@@ -191,6 +197,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(hint)
         }
         menu.addItem(.separator())
+        // Show a process once, an agent does it again (hands plan H7a).
+        let steps = Recorder.shared.steps.filter { $0.kind != "open" }.count
+        let record = NSMenuItem(title: RecordingUI.shared.recording ? "Stop recording (\(steps) step\(steps == 1 ? "" : "s"))" : "Record what I do",
+                                action: #selector(menuRecord), keyEquivalent: "")
+        record.target = self
+        menu.addItem(record)
+        let recs = NSMenuItem(title: "Recordings…", action: #selector(menuRecordings), keyEquivalent: "")
+        recs.target = self
+        menu.addItem(recs)
+        menu.addItem(.separator())
         let deck = NSMenuItem(title: "Open Flight Deck", action: #selector(menuDeck), keyEquivalent: "")
         deck.target = self
         menu.addItem(deck)
@@ -212,6 +228,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuAsk() { Captain.shared.trigger() }
     @objc private func menuDeck() { Captain.shared.openDeck() }
     @objc private func menuSettings() { showSettings() }
+    @objc private func menuRecord() {
+        if RecordingUI.shared.recording { RecordingUI.shared.stop() } else { RecordingUI.shared.start() }
+    }
+
+    @objc private func menuRecordings() {
+        Captain.shared.settingsTab = "recordings"
+        showSettings()
+    }
 
     func showSettings() {
         if settings == nil {
