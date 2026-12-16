@@ -85,7 +85,8 @@ enum HandsCLI {
             try? FileManager.default.removeItem(atPath: statePath)
             let proc = Process()
             proc.executableURL = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
-            proc.arguments = ["--fixture", "--state", statePath]
+            // --canvas: the fixture also opens its window that shares nothing of what it shows.
+            proc.arguments = ["--fixture", "--state", statePath] + (args.contains("--canvas") ? ["--canvas"] : [])
             do { try proc.run() } catch { print(line(["event": "error", "say": "couldn't start the fixture"])); exit(2) }
             signal(SIGTERM, SIG_IGN)
             let quit = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
@@ -945,6 +946,219 @@ enum HandsCLI {
                     check("the label's Stop check was skipped: no label on screen", true, note: "skipped")
                 }
                 _ = await act(["action": "menu", "path": "Fixture > Float"])
+            }
+
+            // ════ H5: a window that shares little of what it shows ════
+            if ScreenImage.allowed, !args.contains("--no-front") {
+                // A new build's first text read takes the system over half a minute, once: these checks start after it.
+                let readerReady = await TextReader.shared.wait(90)
+                check("the reader of pictures is ready", readerReady)
+                _ = await act(["action": "menu", "path": "Fixture > Canvas"])
+                _ = await until(3) { flag("canvasOpen") }
+                await nap(0.7)
+                func cact(_ d: [String: Any]) async -> [String: Any] {
+                    var d = d
+                    d["window"] = "Captain canvas"
+                    return await act(d)
+                }
+                /// The ref a piece of text got: "[t12] “Refill”" → "t12".
+                func tref(_ text: String, in lines: String) -> String {
+                    for l in lines.components(separatedBy: "\n") where l.contains("“\(text)”") {
+                        if let a = l.range(of: "[t"), let b = l[a.upperBound...].firstIndex(of: "]") { return "t" + l[a.upperBound..<b] }
+                    }
+                    return ""
+                }
+                func eref(_ piece: String, in lines: String) -> String {
+                    for l in lines.components(separatedBy: "\n") where l.contains(piece) {
+                        if let a = l.range(of: "[e"), let b = l[a.upperBound...].firstIndex(of: "]") { return "e" + l[a.upperBound..<b] }
+                    }
+                    return ""
+                }
+                r = await cact(["action": "look"])
+                let co = (r["outline"] as? String) ?? ""
+                check("look at a window that shares little: its text comes from a picture of it",
+                      ok(r) && co.contains("shares little") && !tref("Refill", in: co).isEmpty && !tref("Delete all", in: co).isEmpty, r,
+                      note: "\((r["ms"] as? Int) ?? 0) ms")
+                check("a control with no name says what it is beside", co.contains("button (no name; beside “Sync now”)"))
+                check("text the outline has already isn't listed again", tref("Sync now", in: co).isEmpty)
+                r = await cact(["action": "see"])
+                let seen = (r["outline"] as? String) ?? ""
+                let refill = tref("Refill", in: seen)
+                let wipe = tref("Delete all", in: seen)
+                check("see: the text in a picture of the window, each piece with a ref", ok(r) && !refill.isEmpty && !wipe.isEmpty && !tref("Count: 0", in: seen).isEmpty,
+                      r, note: "read in \((r["read_ms"] as? Int) ?? 0) ms")
+                check("the same text keeps its ref from one read to the next", refill == tref("Refill", in: co))
+                r = await cact(["action": "see", "text": "count"])
+                check("see with text: only what matches", ok(r) && (r["count"] as? Int) == 1, r)
+                r = await act(["action": "look"])
+                check("a window with an outline of its own isn't read from a picture", ok(r) && (r["seen"] as? Int) == 0)
+
+                // A press on text known only by picture: checked, clicked, and the picture read again.
+                let home5 = Synth.pointer
+                let front5 = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                n = int("canvasRefill")
+                r = await act(["action": "press", "ref": refill])
+                var hit5 = await until { int("canvasRefill") == n + 1 }
+                check("text read off a picture is clicked", ok(r) && way(r) == "pointer" && hit5, r)
+                check("the answer says what changed in the picture", changed(r).contains("“Count: 0”") && changed(r).contains("“Count: 1”"), note: changed(r))
+                let lastRecord = store.log.last?.words ?? ""
+                check("the record says a text was clicked, never which", lastRecord.contains("Clicked text") && !lastRecord.contains("Refill"), note: lastRecord)
+                await nap(0.6)
+                let now5 = Synth.pointer
+                check("after it the pointer and the front app are put back",
+                      home5 != nil && now5 != nil && abs(home5!.x - now5!.x) < 3 && abs(home5!.y - now5!.y) < 3
+                          && NSWorkspace.shared.frontmostApplication?.processIdentifier == front5)
+                n = int("canvasRefill")
+                r = await cact(["action": "press", "find": "Refill"])
+                hit5 = await until { int("canvasRefill") == n + 1 }
+                check("press by name: the outline has no such thing, the picture does", ok(r) && hit5, r)
+                r = await cact(["action": "press", "find": "No such words here"])
+                check("…and when the picture has none either, it says so", !ok(r) && code(r) == "not_found", r)
+                n = int("canvasRefill")
+                r = await cact(["action": "press", "find": "fill"])
+                check("…part of a word is not that word", !ok(r) && code(r) == "not_found" && int("canvasRefill") == n, r)
+
+                // What the text says decides whether the person is asked.
+                var asked5 = asks()
+                asker.next = ["no"]
+                n = int("canvasDeleted")
+                r = await act(["action": "press", "ref": wipe])
+                check("text that says “delete” needs a yes: the person says no, nothing is clicked",
+                      !ok(r) && code(r) == "refused" && int("canvasDeleted") == n && asks() == asked5 + 1 && lastTitle().contains("Delete all"), r, note: lastTitle())
+                asked5 = asks()
+                r = await act(["action": "batch", "steps": [["action": "press", "ref": wipe]]])
+                check("…inside a batch it is refused, and nobody is asked", !ok(r) && code(r) == "alone" && asks() == asked5 && int("canvasDeleted") == n, r)
+                asker.next = ["yes"]
+                r = await act(["action": "press", "ref": wipe])
+                hit5 = await until { int("canvasDeleted") == n + 1 }
+                check("…with a yes it is clicked, once", ok(r) && hit5 && int("canvasDeleted") == n + 1, r)
+
+                // The text went somewhere else under another name: the old ref is not a place to click.
+                let shuffles = int("canvasShuffles")
+                _ = await act(["action": "menu", "path": "Fixture > Shuffle"])
+                _ = await until { int("canvasShuffles") == shuffles + 1 }
+                await nap(0.4)
+                n = int("canvasRefill")
+                r = await act(["action": "press", "ref": refill])
+                check("text that is no longer there isn't clicked: see again", !ok(r) && code(r) == "look_again" && int("canvasRefill") == n, r)
+                r = await cact(["action": "press", "find": "Restock"])
+                hit5 = await until { int("canvasRefill") == n + 1 }
+                check("…what stands there now is found by its own words", ok(r) && hit5, r)
+                s.allowPointer = false
+                n = int("canvasRefill")
+                r = await cact(["action": "press", "find": "Restock"])
+                check("no pointer allowed: a click on a picture is refused", !ok(r) && code(r) == "needs_pointer" && int("canvasRefill") == n, r)
+                s.allowPointer = true
+
+                // A point in a picture: the last resort, checked the same way.
+                r = await cact(["action": "press", "at": [10, 10]])
+                check("a point with no picture taken is refused", !ok(r) && code(r) == "bad_request", r)
+                r = await cact(["action": "shot"])
+                let shotPath = (r["path"] as? String) ?? ""
+                let px = (r["pixels"] as? [Int]) ?? [0, 0]
+                let ppp = (r["pixels_per_point"] as? Double) ?? 0
+                let place = (r["window"] as? [String: Any]) ?? [:]
+                let winH = (place["height"] as? Double) ?? 0
+                check("a picture of it, with its size and scale", ok(r) && px[0] > 100 && ppp > 0 && winH > 280, r)
+                try? FileManager.default.removeItem(atPath: shotPath)
+                // The drawn circle has no words and no name: its middle, counted from the window's top-left corner.
+                let bar = winH - 280
+                let ix = 37.0 * ppp
+                let iy = (bar + 177.0) * ppp
+                n = int("canvasIcon")
+                r = await cact(["action": "press", "at": [ix, iy]])
+                hit5 = await until { int("canvasIcon") == n + 1 }
+                check("a point in the picture is clicked", ok(r) && way(r) == "pointer" && hit5 && say(r).contains("the point ("), r)
+                check("…and the answer says what changed", changed(r).contains("Icon presses: 1"), note: changed(r))
+                n = int("canvasIcon")
+                r = await cact(["action": "press", "at": [ix / Double(px[0]) * 1000, iy / Double(px[1]) * 1000], "of": [1000, 1000]])
+                hit5 = await until { int("canvasIcon") == n + 1 }
+                check("a point given in another picture size (of) lands on the same place", ok(r) && hit5, r)
+                r = await cact(["action": "press", "at": [Double(px[0]) + 50, 10]])
+                check("a point outside the picture is refused", !ok(r) && code(r) == "bad_request", r)
+                // A drawn bin with no words on it; what it does is written beside it.
+                let askedBin = asks()
+                asker.next = ["no"]
+                n = int("canvasBin")
+                r = await cact(["action": "press", "at": [235.0 * ppp, (bar + 211.0) * ppp]])
+                check("a point on a picture whose words beside it say “erase”: the person is asked, says no, nothing is clicked",
+                      !ok(r) && code(r) == "refused" && asks() == askedBin + 1 && int("canvasBin") == n, r, note: lastTitle())
+                // A point that is on something the app names: pressed the gentle way, no pointer.
+                r = await cact(["action": "look"])
+                let gear = eref("beside “Sync now”", in: (r["outline"] as? String) ?? "")
+                if let entry = s.refs.entries[gear], let gf = AX.frame(entry.ax), let wx = place["x"] as? Double, let wy = place["y"] as? Double {
+                    n = int("canvasGear")
+                    let before = Synth.pointer
+                    r = await cact(["action": "press", "at": [(Double(gf.midX) - wx) * ppp, (Double(gf.midY) - wy) * ppp]])
+                    hit5 = await until { int("canvasGear") == n + 1 }
+                    let after = Synth.pointer
+                    check("a point on a thing the app names is pressed the gentle way", ok(r) && way(r) == "element" && hit5
+                          && before != nil && after != nil && abs(before!.x - after!.x) < 3, r)
+                } else {
+                    check("a point on a thing the app names is pressed the gentle way", false, note: "the unnamed button wasn't found")
+                }
+                // A crop of one thing, and a picture with the refs drawn on it.
+                r = await act(["action": "shot", "ref": gear])
+                let cropPath = (r["path"] as? String) ?? ""
+                let cpx = (r["pixels"] as? [Int]) ?? [0, 0]
+                check("a picture of one thing alone is small", ok(r) && cpx[0] > 8 && cpx[0] < px[0] / 2 && say(r).contains("button"), r)
+                try? FileManager.default.removeItem(atPath: cropPath)
+                r = await cact(["action": "shot", "marks": true])
+                let marksPath = (r["path"] as? String) ?? ""
+                var readBack = ""
+                if let img = NSImage(contentsOfFile: marksPath)?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                    readBack = ScreenImage.textLines(img).map(\.text).joined(separator: " ")
+                }
+                check("a picture with the refs drawn on it: the unnamed button's ref can be read off it",
+                      ok(r) && ((r["marked"] as? Int) ?? 0) >= 1 && readBack.contains(gear), r, note: readBack.contains(gear) ? "" : "read: \(readBack.prefix(120))")
+                try? FileManager.default.removeItem(atPath: marksPath)
+                // One word of a line is judged by the whole line.
+                var askedMore = asks()
+                asker.next = ["no"]
+                n = int("canvasDeleted")
+                r = await cact(["action": "press", "find": "all"])
+                check("one word of “Delete all” is judged by the whole line: asked, and not clicked on a no",
+                      !ok(r) && code(r) == "refused" && asks() == askedMore + 1 && int("canvasDeleted") == n, r)
+                // A question the window draws itself, and a short answer to it.
+                _ = await act(["action": "menu", "path": "Fixture > Ask"])
+                _ = await until { flag("canvasAsking") }
+                await nap(0.4)
+                askedMore = asks()
+                asker.next = ["no"]
+                r = await cact(["action": "press", "find": "Yes"])
+                check("“Yes” to a drawn question about wiping: the person is asked, says no, nothing is clicked",
+                      !ok(r) && code(r) == "refused" && asks() == askedMore + 1 && int("canvasWiped") == 0, r, note: lastTitle())
+                r = await cact(["action": "press", "find": "Cancel"])
+                let kept = await until { int("canvasKept") == 1 }
+                check("…“Cancel” backs out of it: clicked, nobody asked", ok(r) && kept && asks() == askedMore + 1 && int("canvasWiped") == 0, r)
+                _ = await act(["action": "menu", "path": "Fixture > Ask"])
+                _ = await until { !flag("canvasAsking") }
+                check("the picture work asked the person four times: delete, erase, one word of delete, the drawn question", asks() == asked5 + 4)
+                _ = await act(["action": "menu", "path": "Fixture > Canvas"])
+                _ = await until { !flag("canvasOpen") }
+
+                // A sheet lies over its window and isn't in the window's picture: a point under it is not clicked.
+                r = await act(["action": "shot", "window": "Captain hands fixture"])
+                let mpx = (r["pixels_per_point"] as? Double) ?? 0
+                let mplace = (r["window"] as? [String: Any]) ?? [:]
+                try? FileManager.default.removeItem(atPath: (r["path"] as? String) ?? "")
+                r = await act(["action": "press", "find": "Open sheet", "then": ["text": "Save As"]])
+                r = await act(["action": "look"])
+                let cancel = eref("button “Cancel”", in: (r["outline"] as? String) ?? "")
+                if let entry = s.refs.entries[cancel], let cf = AX.frame(entry.ax), let wx = mplace["x"] as? Double, let wy = mplace["y"] as? Double {
+                    r = await act(["action": "press", "window": "Captain hands fixture",
+                                   "at": [(Double(cf.midX) - wx) * mpx, (Double(cf.midY) - wy) * mpx]])
+                    await nap(0.3)
+                    let still = await act(["action": "find", "text": "Save As"])
+                    check("a point under a sheet isn't clicked: the window's picture doesn't show the sheet",
+                          !ok(r) && code(r) == "covered" && ok(still), r)
+                } else {
+                    check("a point under a sheet isn't clicked: the window's picture doesn't show the sheet", false, note: "the sheet's button wasn't found")
+                }
+                _ = await act(["action": "press", "find": "Cancel", "kind": "button"])
+                await nap(0.4)
+            } else {
+                check("the picture checks were skipped: no Screen Recording for this binary, or --no-front", true, note: "skipped")
             }
 
             // ── The record ──

@@ -6,7 +6,8 @@ import Foundation
 // (hands plan, design §2; the order follows what H0 measured):
 //   1. ask the element (no pointer, no front window);
 //   2. a menu command or a shortcut, sent to that app alone;
-//   3. the pointer, with the target checked first and the pointer put back.
+//   3. the pointer, with the target checked first and the pointer put back;
+//   4. a picture (Seen.swift): the text read off it, or a point in it.
 // Text has a ladder of its own: insert at the caret → typing sent to that
 // app → set the value (which can show text the app never got, so it is last
 // and says so).
@@ -32,7 +33,17 @@ extension HandsSession {
     // ── press ──
 
     func press(_ req: [String: Any]) async throws -> [String: Any] {
-        let (_, entry) = try targetElement(req)
+        // Known by picture only: a piece of text read off it, or a point in it.
+        if let ref = req["ref"] as? String, ref.hasPrefix("t"), Int(ref.dropFirst()) != nil { return try await pressSeen(ref) }
+        if req["at"] != nil { return try await pressAt(req) }
+        let entry: RefTable.Entry
+        do {
+            entry = try targetElement(req).entry
+        } catch let f as Fail where f.code == "not_found" && req["ref"] == nil {
+            // Nothing in the window's outline is called that: a picture of it may read those words.
+            if let done = try await pressText(req) { return done }
+            throw f
+        }
         let t = try target(pid: entry.pid)
         let win = windowOf(entry.ax)
         let d = desc(entry)
@@ -84,6 +95,19 @@ extension HandsSession {
         guard let frame = AX.frame(entry.ax), frame.width > 2, frame.height > 2 else {
             throw Fail("cant", "\(d) has no place on screen to click.")
         }
+        try await pointerClick(t, win, at: CGPoint(x: frame.midX, y: frame.midY), what: d) { self.isSame($0, entry.ax) }
+    }
+
+    /// A real click at a point of the screen, in *t*'s window. *isTarget* says whether
+    /// the thing found at that point, once the app is in front, is what was meant.
+    func pointerClick(_ t: Target, _ win: AXUIElement?, at pt: CGPoint, what d: String,
+                      isTarget: @MainActor (AXUIElement) -> Bool) async throws {
+        guard allowPointer else {
+            throw Fail("needs_pointer", "Only a click with the pointer reaches \(d), and the pointer isn't allowed here.")
+        }
+        guard onScreen(t, win) else {
+            throw Fail("needs_window", "Only a click reaches \(d) and its window isn't on screen: show the window first.")
+        }
         let was = NSWorkspace.shared.frontmostApplication
         let wasFront = was?.processIdentifier == t.pid
         if !wasFront {
@@ -100,11 +124,10 @@ extension HandsSession {
             AXUIElementSetAttributeValue(el, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
             was.activate()
         }
-        let pt = CGPoint(x: frame.midX, y: frame.midY)
         // Is the thing at that point the target, and not a sheet or another window over it?
         var hit: AXUIElement?
         let found = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(pt.x), Float(pt.y), &hit) == .success
-        guard found, let hit, AX.pid(hit) == t.pid, isSame(hit, entry.ax) else {
+        guard found, let hit, AX.pid(hit) == t.pid, isTarget(hit) else {
             await back()
             throw Fail("covered", "Something else is over \(d) at that point; nothing was clicked.")
         }
@@ -116,7 +139,7 @@ extension HandsSession {
     }
 
     /// *hit* is the target, or something inside it.
-    private func isSame(_ hit: AXUIElement, _ target: AXUIElement) -> Bool {
+    func isSame(_ hit: AXUIElement, _ target: AXUIElement) -> Bool {
         var cur: AXUIElement? = hit
         var hops = 0
         while let c = cur, hops < 12 {
@@ -771,27 +794,91 @@ extension HandsSession {
 
     // ── shot, clipboard ──
 
-    /// A picture of the window, with what's needed to turn a point in it into a point on screen.
-    func shot(_ req: [String: Any]) async throws -> [String: Any] {
-        let t = try targetApp(req)
-        let win = try window(t, req)
-        try gate.enter(t.app, win, .read)
-        guard ScreenImage.allowed else {
-            throw Fail("no_permission", "Captain for Mac isn't allowed to record the screen (System Settings › Privacy & Security › Screen & System Audio Recording).")
+    /// Is a thing at *path* in something that lies over its window (a sheet, a popover, a drawer)?
+    static func liesOver(_ path: String) -> Bool {
+        path.components(separatedBy: " › ").contains { part in
+            ["sheet", "popover", "drawer"].contains(String(part.prefix { $0.isLetter }))
         }
+    }
+
+    /// A picture of the window, with what's needed to turn a point in it into a point on screen.
+    /// marks: the refs of the things on screen are drawn on it. ref: only that thing, with a little around it.
+    func shot(_ req: [String: Any]) async throws -> [String: Any] {
+        var only: RefTable.Entry?
+        if let ref = req["ref"] as? String, !ref.isEmpty { only = try resolve(ref) }
+        let t = try only.map { try target(pid: $0.pid) } ?? targetApp(req)
+        guard let win = try only.flatMap({ windowOf($0.ax) }) ?? window(t, req) as AXUIElement? else {
+            throw Fail("no_window", "\(t.name) has no window open.")
+        }
+        try gate.enter(t.app, win, .read)
+        guard ScreenImage.allowed else { throw Fail("no_permission", Self.noRecording) }
         guard onScreen(t, win), let frame = AX.frame(win) else { throw Fail("needs_window", "The window isn't on screen: there is nothing to picture.") }
         let side = CGFloat(min(max((req["max_side"] as? Int) ?? 1600, 400), 2400))
-        guard let image = await ScreenImage.capture(mode: .window, pid: t.pid, windowFrame: frame, pointer: .zero, maxSide: side) else {
-            throw Fail("no_effect", "Couldn't take a picture of that window.")
+        let marks = (req["marks"] as? Bool) == true
+        // A crop or marks are made from the window at its full size, then fitted.
+        let whole = only == nil && !marks
+        var image = try await picture(of: win, t, frame: frame, maxSide: whole ? side : 2400)
+        var scale = Double(image.width) / Double(max(frame.width, 1))
+        var place: [String: Any] = ["x": Double(frame.minX), "y": Double(frame.minY), "width": Double(frame.width), "height": Double(frame.height)]
+        var said = "A picture of “\(AX.string(win, kAXTitleAttribute) ?? "")”"
+        var marked = 0
+        if marks {
+            // The window's own things, each with its ref on it: a model that sees says the ref, not a point.
+            let w = try walkWindow(win)
+            let boxes = w.elements.compactMap { e -> (ref: String, box: CGRect)? in
+                // A sheet or a popover is not in the window's picture: its things get no mark.
+                guard e.kind == .control, !e.ref.isEmpty, !e.offScreen, !Self.liesOver(e.path),
+                      let f = e.frame, f.width > 3, f.height > 3,
+                      frame.insetBy(dx: -2, dy: -2).contains(f), f.width * f.height < frame.width * frame.height * 0.6 else { return nil }
+                return (e.ref, CGRect(x: (f.minX - frame.minX) * scale, y: (f.minY - frame.minY) * scale, width: f.width * scale, height: f.height * scale))
+            }
+            if let drawn = ScreenImage.marked(image, marks: Array(boxes.prefix(150)), scale: CGFloat(scale)) {
+                image = drawn
+                marked = min(boxes.count, 150)
+            }
         }
-        let scale = Double(image.width) / Double(max(frame.width, 1))
-        let place: [String: Any] = ["x": Double(frame.minX), "y": Double(frame.minY), "width": Double(frame.width), "height": Double(frame.height)]
-        let said = "A picture of “\(AX.string(win, kAXTitleAttribute) ?? "")”: \(image.width)×\(image.height) pixels."
+        if let only {
+            guard let f = AX.frame(only.ax), f.width > 1, f.height > 1 else { throw Fail("cant", "\(desc(only)) has no place on screen to picture.") }
+            let around = f.insetBy(dx: -14, dy: -14).intersection(frame)
+            let crop = CGRect(x: (around.minX - frame.minX) * scale, y: (around.minY - frame.minY) * scale,
+                              width: around.width * scale, height: around.height * scale).integral
+            guard crop.width >= 2, crop.height >= 2, let cut = image.cropping(to: crop) else {
+                throw Fail("needs_window", "\(desc(only)) isn't on screen: scroll it into view first.")
+            }
+            image = cut
+            place = ["x": Double(around.minX), "y": Double(around.minY), "width": Double(around.width), "height": Double(around.height)]
+            said = "A picture of \(desc(only))"
+        }
+        // Fitted to the size asked for (a whole picture came at that size already).
+        if !whole, CGFloat(max(image.width, image.height)) > side {
+            let k = side / CGFloat(max(image.width, image.height))
+            let w = max(1, Int(CGFloat(image.width) * k))
+            let h = max(1, Int(CGFloat(image.height) * k))
+            if let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                ctx.interpolationQuality = .high
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+                if let small = ctx.makeImage() {
+                    image = small
+                    scale *= Double(k)
+                }
+            }
+        }
+        said += ": \(image.width)×\(image.height) pixels."
+        if marked > 0 { said += " \(marked) things in it carry their ref: act on one by that ref." }
+        if only == nil {
+            // A point given later (press at=) is a place in this picture.
+            pictures[AXKey(el: win)] = Picture(pixels: CGSize(width: image.width, height: image.height), size: frame.size, at: Date())
+        }
+        var out: [String: Any] = ["say": said, "pixels": [image.width, image.height], "window": place,
+                                  "pixels_per_point": (scale * 1000).rounded() / 1000]
+        if marks { out["marked"] = marked }
         // For an agent on the deck the picture travels in the answer; nothing is written on this Mac.
         if (req["inline"] as? Bool) == true {
             guard let jpeg = ScreenImage.jpeg(image) else { throw Fail("no_effect", "Couldn't take a picture of that window.") }
-            return ["say": said, "image": jpeg.base64EncodedString(), "image_type": "image/jpeg", "pixels": [image.width, image.height],
-                    "window": place, "pixels_per_point": (scale * 1000).rounded() / 1000]
+            out["image"] = jpeg.base64EncodedString()
+            out["image_type"] = "image/jpeg"
+            return out
         }
         guard let png = ScreenImage.png(image) else { throw Fail("no_effect", "Couldn't take a picture of that window.") }
         let path = (req["path"] as? String).map { ($0 as NSString).expandingTildeInPath }
@@ -799,8 +886,8 @@ extension HandsSession {
         do { try png.write(to: URL(fileURLWithPath: path)) } catch {
             throw Fail("no_effect", "Couldn't save the picture: \(error.localizedDescription)")
         }
-        return ["say": said, "path": path, "pixels": [image.width, image.height], "window": place,
-                "pixels_per_point": (scale * 1000).rounded() / 1000]
+        out["path"] = path
+        return out
     }
 
     func clipboard(_ req: [String: Any]) throws -> [String: Any] {

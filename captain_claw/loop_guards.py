@@ -304,7 +304,7 @@ def forget_browser_looks_after_act(counts: dict[str, int], action: str) -> None:
 
 
 # `mac` actions that only look at the Mac (nothing on it is changed by them).
-MAC_LOOK_ACTIONS = frozenset({"status", "apps", "look", "find", "shot"})
+MAC_LOOK_ACTIONS = frozenset({"status", "apps", "look", "find", "see", "shot"})
 
 
 def forget_mac_looks_after_act(counts: dict[str, int], action: str) -> None:

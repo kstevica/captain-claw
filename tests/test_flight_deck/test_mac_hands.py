@@ -504,6 +504,11 @@ def test_the_words_never_carry_what_is_typed_or_asked_for():
         assert secret not in doing + did and doing and did, action
     assert mh.act_words("look", {"app": "x" * 200})[0] == "Looking at " + "x" * 39 + "…"
     assert mh.act_words("look", {"app": {"not": "a name"}})[0] == "Looking at a window"
+    assert mh.act_words("see", {"app": "Board", "text": secret}) == ("Reading Board from a picture", "Read Board from a picture")
+    # A press that failed on a picture is said by its kind, never in the Mac's sentence (that can quote the window).
+    for code in ("look_again", "covered", "needs_pointer", "not_ready", "no_permission"):
+        assert mh._error_said({"ok": False, "code": code, "error": secret}) != "It didn't work." and \
+            secret not in mh._error_said({"ok": False, "code": code, "error": secret})
 
 
 # ── found in review ───────────────────────────────────────────────────
