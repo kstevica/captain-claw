@@ -153,10 +153,19 @@ final class Captain: ObservableObject {
         pairState = ""
         deck.base = prefs.deckBase
         deck.token = Keychain.token(for: prefs.deckBase)
+        Updates.shared.forget()          // another deck: what the last one handed out isn't this one's
         linkHands()
         me = nil
         meError = nil
         if connected { Task { await refreshMe() } }
+    }
+
+    /// Ask the deck which Captain for Mac it hands out (Settings › About, and a few times a day).
+    func checkForUpdate() async {
+        guard connected, !Updates.shared.checking else { return }
+        Updates.shared.checking = true
+        await refreshMe()
+        Updates.shared.checking = false
     }
 
     func refreshMe() async {
@@ -170,6 +179,10 @@ final class Captain: ObservableObject {
             let info = try await deck.me()
             me = info
             meError = nil
+            if let app = info.mac_app {      // a deck from before H8 says nothing: what is known stays
+                Updates.shared.heard(["version": app.version ?? "", "notarized": app.notarized ?? false, "download": app.download ?? false,
+                                       "own": app.own ?? false])
+            }
             if !info.agents.contains(where: { $0.slug == prefs.agentSlug }),
                let pick = info.agents.first(where: { $0.running }) ?? info.agents.first {
                 prefs.agentSlug = pick.slug
@@ -177,6 +190,7 @@ final class Captain: ObservableObject {
         } catch let e as DeckError where e.status == 401 {
             Keychain.removeToken(for: deck.base)
             deck.token = nil
+            Updates.shared.forget()
             linkHands()
             me = nil
             meError = "Flight Deck doesn't know this Mac any more — connect it again."
@@ -254,6 +268,7 @@ final class Captain: ObservableObject {
             await deck.disconnect()
             Keychain.removeToken(for: base)
             deck.token = nil
+            Updates.shared.forget()
             linkHands()
             me = nil
         }

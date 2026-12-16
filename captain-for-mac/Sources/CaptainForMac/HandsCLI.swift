@@ -123,10 +123,12 @@ enum HandsCLI {
             var last = ""
             Task { @MainActor in
                 while true {
-                    let now = link.state.words + " | asked \(asker.asked.count + nobody.asked.count) | stopped \(store.stopped.joined(separator: ",")) | away \(store.away) | \(store.log.count)"
+                    let up = Updates.shared
+                    let now = link.state.words + " | asked \(asker.asked.count + nobody.asked.count) | stopped \(store.stopped.joined(separator: ",")) | away \(store.away) | \(store.log.count) | \(up.served) \(up.state.rawValue) \(up.offer)"
                     if now != last {
                         last = now
                         print(line(["event": "state", "link": link.state.words, "asked": (asker.asked + nobody.asked).map(\.title), "away": store.away,
+                                    "update": ["mine": up.mine, "served": up.served, "state": up.state.rawValue, "offer": up.offer, "line": up.line] as [String: Any],
                                     "stopped": store.stopped, "record": store.log.map(\.words)]))
                         fflush(stdout)
                     }
@@ -141,6 +143,7 @@ enum HandsCLI {
                     case "let": store.stopped = []
                     case "away": store.setAway(true)
                     case "back": store.setAway(false)
+                    case "later": Updates.shared.later = Updates.shared.served
                     case let word where word.hasPrefix("click:"): nobody.click(String(word.dropFirst(6)))
                     case "quit":
                         proc.terminate()

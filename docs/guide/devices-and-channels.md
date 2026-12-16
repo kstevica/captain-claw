@@ -212,9 +212,48 @@ Captures go to `vfs:screen-clips/<day>-<app>-<title>/` (`screen.md`, `selection.
 
 **Get it:**
 1. Download it from the [GitHub release](https://github.com/kstevica/captain-claw/releases/tag/mac-v0.1.1), or from **Flight Deck → Connections → Browser → Download Captain for Mac** (the deck's own build if it has one, else that release).
-2. Unzip it into Applications. It isn't notarized yet: if macOS won't open it, press **Open Anyway** in System Settings → Privacy & Security.
+2. Unzip it into Applications. A copy that isn't notarized needs one more step: if macOS won't open it, press **Open Anyway** in System Settings → Privacy & Security. Flight Deck's download says which kind its copy is.
 3. Allow **Accessibility**. Screen Recording, Microphone and Speech Recognition are needed only for the screenshot, OCR and voice; Settings → Permissions shows each.
 4. In Settings → Flight Deck, type the deck's address, press **Connect** and approve the code. The token, `Desktop · Captain for Mac on <Mac>`, sits in the Keychain.
+
+### Agents working your Mac
+
+*Needs Captain for Mac 0.2.0 or newer — Settings → About says which you have.* Your own agents can look at a window on your Mac, find a button or a field and work it — the `mac` tool. It is off until you switch it on at the Mac: **Settings → Hands → Agents can use this Mac**. The Mac decides what happens, not Flight Deck.
+
+- **App by app.** The first time an agent wants an app, a small window on the Mac asks: **Never**, **Only now** or **Always**. Only a click of your own mouse answers it.
+- **A yes first** for anything that can't be taken back — send, delete, pay, install — each time.
+- **Never an agent's:** password managers, the system's own prompts and settings, Captain's own windows, your Flight Deck's pages. Apps that run commands (Terminal and the like) are asked for like any app, with their own warning; one switch turns them all off.
+- **Your input wins.** Click or type in the window an agent is working and it pauses until you say go on.
+- **Stop:** Esc twice, the label on the window, the menu-bar icon, or Connections → Browser in Flight Deck. A stopped agent stays stopped until you let it again, at the Mac.
+- **A locked Mac** is never read or worked.
+- **A record** of what each agent did is in Settings → Hands and under Connections → Browser.
+- A web page in Chrome, Edge or Brave goes to [Captain for Chrome](#captain-for-chrome) when it is connected from that same browser: the agent gets the same address in a tab of its own, and yours is left as it is.
+
+### Away mode
+
+Off: only a chat you are having at a computer — Flight Deck's pages, the browser extension, Captain for Mac — reaches your Mac. A task from Telegram, WhatsApp or the phone app, a scheduled task, a flow, and one an agent got from another agent don't touch it.
+
+Turn it on at the Mac (**Settings → Hands → Away mode**) before you leave; it turns itself off after the time you chose (8 hours unless you change it). Then such a task can use the Mac, and every question it has also comes to you: the question dialog in Flight Deck, your bell, and your Telegram with buttons when it is linked to the deck's bot.
+
+- From away you can say **Only now** or **Not now** for an app, and **Allow this once** or **Don't** for a step that can't be taken back. **Always** and **Never** are said at the Mac.
+- The first answer counts, at the Mac or from away. An answer that comes late — up to ten minutes after you were asked — is used once, for the very step you were shown; if the agent does anything else first, it asks again.
+- Apps that run commands are never used for a task that didn't start at the Mac.
+- A locked Mac still can't be worked. *Keep the display awake* keeps it from locking by itself, and leaves it open to anyone who walks up to it.
+- Flight Deck can turn away mode off, never on.
+
+### Recordings: show it once
+
+Menu-bar icon → **Record what I do**, do the thing in your apps, **Stop**. The steps are listed for you to look over — remove one, add your own words, say where a value that changes each time comes from — before anything is saved. Run one from Settings → Recordings, or ask an agent for it by name. Your keystrokes are never noted, nor anything typed into a secret field; a terminal's window is never read. A recording is what to do, not permission to do it: every step passes the same questions as any other.
+
+### Hearing how it went
+
+When a task you asked by voice ends, or waits for your answer on the Mac, Captain says one or two sentences (Settings → Voice: never, when asked by voice, always). **Esc** stops the voice; with *Stop talking when I speak* on, speaking stops it too. A question on the Mac is answered with a click, never by voice.
+
+### Updates and who made your copy
+
+**Settings → About** shows the version and who signed this copy, as macOS reads it: a Developer ID's name and whether Apple notarized it, or that it is a build made on a Mac for that Mac. A copy signed with a Developer ID keeps the permissions you gave across updates; any other is asked for them again.
+
+Captain asks only your Flight Deck whether there is a newer version — when it starts, when it connects and a few times a day. When there is, the menu says "Captain for Mac <new> is ready…": **Download** fetches it from your deck, **Later** hides the note for that version. Nothing installs itself: unzip it, quit Captain, put the new app in Applications in place of the old one, and open it. **Connections → Browser** shows each connected Mac's version with the same note.
 
 [The app's README](../../captain-for-mac/README.md) · [design](../captain-for-mac.md)
 

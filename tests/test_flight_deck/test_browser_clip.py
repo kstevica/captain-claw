@@ -1015,3 +1015,116 @@ async def test_the_extension_anonymizes_a_page_into_its_sites_vault(deck, tmp_pa
         anonymize_vault.set_store(None)
         await store.close()
         fd_crypto.reset_for_tests()
+
+
+# ── Captain for Mac: which version the deck hands out, and each Mac's own (hands plan H8) ──
+
+
+def _built_mac_app(tmp_path, monkeypatch, body=b"PK-local", **told):
+    """A deck with its own build: the zip, and the file build.sh writes beside it."""
+    import hashlib
+
+    built = tmp_path / "Captain-for-Mac.zip"
+    built.write_bytes(body)
+    desc = {"version": "0.2.0", "build": "202612160900", "signed": "Developer ID Application: Example (ABCDE12345)",
+            "notarized": True, "sha256": hashlib.sha256(body).hexdigest(), **told}
+    (tmp_path / "Captain-for-Mac.json").write_text(json.dumps(desc), encoding="utf-8")
+    monkeypatch.setattr(bc, "_mac_app_seen", None)
+    monkeypatch.setattr(bc, "mac_app_zip", lambda: built)
+    return built, desc
+
+
+def test_the_deck_knows_which_mac_app_it_hands_out(tmp_path, monkeypatch):
+    built, desc = _built_mac_app(tmp_path, monkeypatch)
+    assert bc.mac_app_info() == {**desc, "source": "build"}
+    assert bc.mac_app_note("0.1.1") == {"version": "0.2.0", "yours": "0.1.1", "state": "update", "notarized": True, "download": True,
+                                        "own": True}
+    assert bc.mac_app_note("0.2")["state"] == "same" and bc.mac_app_note("0.3.0")["state"] == "ahead"
+    assert bc.mac_app_note("dev")["state"] == "" and bc.mac_app_note(None)["yours"] == ""
+    # The file describes one zip. Another zip beside it — copied in, rebuilt by hand — isn't described:
+    # nothing is said of its version, and it is never called notarized.
+    built.write_bytes(b"PK-something-else-entirely")
+    monkeypatch.setattr(bc, "_mac_app_seen", None)
+    other = bc.mac_app_info()
+    assert other["version"] == "" and other["notarized"] is False and other["signed"] == "" and other["source"] == "build"
+    assert bc.mac_app_note("0.1.1") == {"version": "", "yours": "0.1.1", "state": "", "notarized": False, "download": True, "own": True}
+    # The description can come after the zip (a build in progress, a copy to the deck's host): it is read when it does.
+    (tmp_path / "Captain-for-Mac.json").unlink()
+    assert bc.mac_app_info()["version"] == ""
+    import hashlib
+
+    (tmp_path / "Captain-for-Mac.json").write_text(json.dumps(
+        {"version": "0.2.1", "sha256": hashlib.sha256(built.read_bytes()).hexdigest()}), encoding="utf-8")
+    assert bc.mac_app_info()["version"] == "0.2.1"
+    # Digits that aren't plain ones aren't a version (and don't break the comparison).
+    assert bc._version_key("0.\u00b2") == () and bc.mac_app_note("\u00b2")["state"] == ""
+    # A description that says odd things says nothing.
+    for told in ({"version": "<b>9</b>"}, {"version": "1.2.3.4.5"}, {"notarized": "yes"}):
+        _built_mac_app(tmp_path, monkeypatch, **told)
+        info = bc.mac_app_info()
+        assert (info["version"] == "" if "version" in told else info["notarized"] is False), told
+    (tmp_path / "Captain-for-Mac.json").write_text("not json", encoding="utf-8")
+    monkeypatch.setattr(bc, "_mac_app_seen", None)
+    assert bc.mac_app_info()["version"] == ""
+    (tmp_path / "Captain-for-Mac.json").unlink()
+    monkeypatch.setattr(bc, "_mac_app_seen", None)
+    assert bc.mac_app_info()["version"] == ""
+
+    # No build of its own: the release people are sent to, its version read from the address.
+    monkeypatch.setattr(bc, "mac_app_zip", lambda: None)
+    monkeypatch.delenv("FD_MAC_APP_URL", raising=False)
+    release = bc.mac_app_info()
+    assert release["source"] == "release" and release["version"] and bc._version_key(release["version"])
+    assert f"/mac-v{release['version']}/" in bc.MAC_APP_RELEASE_URL and release["notarized"] is bc.MAC_APP_RELEASE_NOTARIZED
+    monkeypatch.setenv("FD_MAC_APP_URL", "https://downloads.example.com/mac-v0.9.0/Captain-for-Mac.zip")
+    assert bc.mac_app_info()["version"] == "0.9.0" and bc.mac_app_info()["notarized"] is False
+    # A deck that only links to a release isn't behind because the link is: a newer app is told nothing of it.
+    assert bc.mac_app_note("0.8.0")["state"] == "update" and bc.mac_app_note("0.9.0")["state"] == "same"
+    assert bc.mac_app_note("1.0.0")["state"] == "" and bc.mac_app_note("1.0.0")["own"] is False
+    monkeypatch.setenv("FD_MAC_APP_URL", "https://downloads.example.com/latest.zip")
+    assert bc.mac_app_info()["version"] == "" and bc.mac_app_note("0.1.1")["download"] is True
+    monkeypatch.setenv("FD_MAC_APP_URL", "")
+    assert bc.mac_app_info() == {} and bc.mac_app_note("0.1.1") == {
+        "version": "", "yours": "0.1.1", "state": "", "notarized": False, "download": False, "own": False}
+
+
+@pytest.mark.asyncio
+async def test_a_mac_says_its_version_and_hears_the_decks(deck, tmp_path, monkeypatch):
+    c, jwt = deck["client"], deck["jwt"]
+    _built_mac_app(tmp_path, monkeypatch)
+    start = (await c.post("/fd/clip/pair", json={"browser": "Captain for Mac on Studio", "kind": "desktop"})).json()
+    await c.post("/fd/browsers/pair", json={"code": start["code"]}, headers=jwt)
+    token = (await c.get(f"/fd/clip/pair/{start['pair_id']}")).json()["token"]
+    mac = {"Authorization": f"Bearer {token}"}
+    browser = {"Authorization": f"Bearer {await _pair(c, jwt)}"}
+
+    # Before it said anything: nothing is known of it.
+    listed = (await c.get("/fd/browsers", headers=jwt)).json()
+    row = next(b for b in listed["browsers"] if b["kind"] == "desktop")
+    assert row["version"] == "" and row["version_state"] == ""
+    assert listed["mac_app_version"] == "0.2.0" and listed["mac_app_notarized"] is True
+
+    me = (await c.get("/fd/clip/me?v=0.1.1", headers=mac)).json()
+    assert me["mac_app"] == {"version": "0.2.0", "yours": "0.1.1", "state": "update", "notarized": True, "download": True, "own": True}
+    assert (await c.get("/fd/clip/me?v=%C2%B2", headers=mac)).status_code == 200
+    # The app's version is the app's: it is never read as an extension's.
+    assert me["extension"]["yours"] == "" and me["extension"]["state"] == ""
+    row = next(b for b in (await c.get("/fd/browsers", headers=jwt)).json()["browsers"] if b["kind"] == "desktop")
+    assert row["version"] == "0.1.1" and row["version_state"] == "update"
+
+    # An app that says nothing (an older one), or something that isn't a version: asked as before, nothing kept.
+    assert (await c.get("/fd/clip/me", headers=mac)).json()["mac_app"]["yours"] == ""
+    assert (await c.get("/fd/clip/me?v=dev", headers=mac)).json()["mac_app"]["state"] == ""
+    row = next(b for b in (await c.get("/fd/browsers", headers=jwt)).json()["browsers"] if b["kind"] == "desktop")
+    assert row["version"] == "0.1.1"
+    # Up to date, then ahead of the deck.
+    assert (await c.get("/fd/clip/me?v=0.2.0", headers=mac)).json()["mac_app"]["state"] == "same"
+    assert (await c.get("/fd/clip/me?v=0.3.0", headers=mac)).json()["mac_app"]["state"] == "ahead"
+    row = next(b for b in (await c.get("/fd/browsers", headers=jwt)).json()["browsers"] if b["kind"] == "desktop")
+    assert row["version"] == "0.3.0" and row["version_state"] == "ahead"
+
+    # A browser is told nothing about the Mac app, and its own version stands against the extension's.
+    theirs = (await c.get("/fd/clip/me?v=0.0.1", headers=browser)).json()
+    assert "mac_app" not in theirs and theirs["extension"]["yours"] == "0.0.1"
+    rows = {b["kind"]: b for b in (await c.get("/fd/browsers", headers=jwt)).json()["browsers"]}
+    assert rows["browser"]["version"] == "0.0.1" and rows["desktop"]["version"] == "0.3.0"

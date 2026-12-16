@@ -45,9 +45,9 @@ export interface ConnectedBrowser {
   name: string
   created_at: string
   last_used_at: string | null
-  /** The extension's version as this browser last said it ('' = not said yet). */
+  /** The extension's version as this browser last said it — for a Mac, Captain for Mac's ('' = not said yet). */
   version?: string
-  /** Against this deck's copy: 'update' = the deck has a newer one, 'ahead' = the browser's is newer. */
+  /** Against this deck's copy: 'update' = the deck has a newer one, 'ahead' = the browser's (or Mac's) is newer. */
   version_state?: '' | 'same' | 'update' | 'ahead'
 }
 
@@ -70,8 +70,14 @@ export const listBrowsers = () => fdFetch<{ browsers: ConnectedBrowser[] }>('/fd
 
 /** The connected browsers and Macs, and whether this deck has Captain for Mac to hand out. */
 export const listConnections = () =>
-  fdFetch<{ browsers: ConnectedBrowser[]; mac_app?: boolean; extension_version?: string }>('/fd/browsers')
-    .then((r) => ({ browsers: r.browsers, macApp: !!r.mac_app, extensionVersion: r.extension_version || '' }))
+  fdFetch<{
+    browsers: ConnectedBrowser[]; mac_app?: boolean; mac_app_version?: string; mac_app_notarized?: boolean; extension_version?: string
+  }>('/fd/browsers')
+    .then((r) => ({
+      browsers: r.browsers, macApp: !!r.mac_app, extensionVersion: r.extension_version || '',
+      // The Captain for Mac this deck hands out ('' = it doesn't know which), and whether Apple checked that copy.
+      macAppVersion: r.mac_app_version || '', macAppNotarized: !!r.mac_app_notarized,
+    }))
 
 /** A Mac that lends its hands to the person's agents now (Captain for Mac › Settings › Hands). */
 export interface MacHands {

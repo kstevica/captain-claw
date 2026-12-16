@@ -958,6 +958,7 @@ async def list_browsers(user: dict = Depends(get_current_user)):
     searching = {c.token_id: list(c.search_engines) for c in live}
     reading = {c.token_id for c in live if c.reads_pages}
     served, seen = extension_version(), seen_versions()
+    mac_app = mac_app_info()
     out = []
     for r in rows:
         kind = token_kind(r.get("name"))
@@ -971,6 +972,10 @@ async def list_browsers(user: dict = Depends(get_current_user)):
         if kind == "browser":
             row["version"] = str((seen.get(str(r["id"])) or {}).get("version") or "")
             row["version_state"] = version_state(row["version"], served)
+        elif kind == "desktop":
+            # Captain for Mac says its version when it connects (mac_hands) and when it asks who it is.
+            row["version"] = str((seen.get(str(r["id"])) or {}).get("version") or "")
+            row["version_state"] = mac_app_state(row["version"], mac_app)
         out.append(row)
     from captain_claw.flight_deck.agent_names import display_name
     from captain_claw.flight_deck.browser_hands import agent_browser_rows
@@ -981,6 +986,7 @@ async def list_browsers(user: dict = Depends(get_current_user)):
                     "created_at": r.get("created_at"), "last_used_at": None,
                     "agents_can_use": r["id"] in lent, "agent": r.get("slug")})
     return {"browsers": out, "mac_app": mac_app_zip() is not None or bool(mac_app_url()),
+            "mac_app_version": mac_app.get("version", ""), "mac_app_notarized": bool(mac_app.get("notarized")),
             "extension_version": served}
 
 
@@ -1130,13 +1136,19 @@ async def clip_me(request: Request, v: str = "", user: dict = Depends(get_clip_c
         from captain_claw.flight_deck.visitor_browsers import hands_allowed, me
 
         return me(visitor, v, hands=await hands_allowed(visitor))
-    if v:
-        try:   # which browser said so; never a reason for this call to fail
-            row = await get_db().get_pat_by_hash(hash_token(_bearer(request)))
-            if row and token_kind(row.get("name")) == "browser":
-                note_version(str(row["id"]), v)
-        except Exception:
-            pass
+    kind = ""
+    try:   # which browser or Mac said so; never a reason for this call to fail
+        row = await get_db().get_pat_by_hash(hash_token(_bearer(request)))
+        kind = token_kind(row.get("name")) if row else ""
+        if v and kind in ("browser", "desktop"):
+            note_version(str(row["id"]), v)
+    except Exception:
+        pass
+    if kind == "desktop":
+        # Captain for Mac: ``v`` is the app's version, answered with the app this deck hands out.
+        mac_note, v = mac_app_note(v), ""
+    else:
+        mac_note = None
 
     try:
         cfg = await srv._get_system_config()
@@ -1149,6 +1161,7 @@ async def clip_me(request: Request, v: str = "", user: dict = Depends(get_clip_c
         "folder": CLIP_PROJECT,
         "limits": {"file_bytes": MAX_FILE_BYTES, "clip_bytes": MAX_CLIP_BYTES, "files": MAX_FILES},
         "extension": extension_note(v),
+        **({"mac_app": mac_note} if mac_note is not None else {}),
         # Searches through this browser: the engine the person picked in Flight
         # Deck (None = off), so the panel can ask Chrome for that site once.
         "search": await search_note(str(user["id"])),
@@ -2063,7 +2076,7 @@ def extension_version() -> str:
 def _version_key(version: str) -> tuple[int, ...]:
     """"0.5.0" → (0, 5); () for anything that isn't dotted numbers."""
     parts = str(version or "").strip().split(".")
-    if not all(p.isdigit() for p in parts) or len(parts) > 4:
+    if not all(p.isascii() and p.isdigit() and len(p) <= 6 for p in parts) or len(parts) > 4:
         return ()
     key = [int(p) for p in parts]
     while len(key) > 1 and key[-1] == 0:
@@ -2150,6 +2163,81 @@ def mac_app_url() -> str:
 
     url = os.environ.get("FD_MAC_APP_URL", MAC_APP_RELEASE_URL).strip()
     return url if url.startswith("https://") else ""
+
+
+# What is known of that release (a deck's own build says it in the file build.sh writes beside the zip).
+MAC_APP_RELEASE_NOTARIZED = False
+_MAC_RELEASE_VERSION_RE = re.compile(r"/mac-v(\d+(?:\.\d+){0,3})/")
+_mac_app_seen: tuple[tuple[str, float, int], dict] | None = None
+
+
+def mac_app_info() -> dict:
+    """The Captain for Mac this deck hands out: ``{"version", "build", "signed",
+    "notarized", "sha256", "source"}`` — ``source`` is ``build`` (this checkout's
+    own, described by ``Captain-for-Mac.json`` beside the zip) or ``release``
+    (the address people are sent to, its version read from the address).
+    ``{}`` when the deck hands out nothing; ``version`` "" when it isn't known."""
+    global _mac_app_seen
+    src = mac_app_zip()
+    if src is None:
+        url = mac_app_url()
+        if not url:
+            return {}
+        m = _MAC_RELEASE_VERSION_RE.search(url)
+        return {"version": m.group(1) if m else "", "build": "", "signed": "", "sha256": "", "source": "release",
+                "notarized": MAC_APP_RELEASE_NOTARIZED and url == MAC_APP_RELEASE_URL}
+    try:
+        stat = src.stat()
+    except OSError:
+        return {}
+    try:   # the description is part of the key: it can arrive after the zip (a build, a copy to the deck's host)
+        told_at = src.with_suffix(".json").stat().st_mtime
+    except OSError:
+        told_at = None
+    key = (str(src), stat.st_mtime, stat.st_size, told_at)
+    if _mac_app_seen is not None and _mac_app_seen[0] == key:
+        return dict(_mac_app_seen[1])
+    info = {"version": "", "build": "", "signed": "", "notarized": False, "sha256": "", "source": "build"}
+    try:
+        told = json.loads(src.with_suffix(".json").read_text("utf-8"))
+    except (OSError, ValueError):
+        told = None
+    if isinstance(told, dict):
+        import hashlib
+
+        digest = hashlib.sha256()
+        try:
+            with src.open("rb") as fh:
+                for block in iter(lambda: fh.read(1 << 20), b""):
+                    digest.update(block)
+        except OSError:
+            return {}
+        info["sha256"] = digest.hexdigest()
+        # The file describes one zip: another zip beside it (rebuilt by hand, copied in) isn't described.
+        if str(told.get("sha256") or "").lower() == info["sha256"]:
+            version = one_line(told.get("version"), 20)
+            info.update(version=version if _version_key(version) else "", build=one_line(told.get("build"), 20),
+                        signed=one_line(told.get("signed"), 120), notarized=told.get("notarized") is True)
+    _mac_app_seen = (key, info)
+    return dict(info)
+
+
+def mac_app_state(yours: str, info: dict) -> str:
+    """How a Mac's app stands against the one this deck hands out. "ahead"
+    is said only of the deck's own build: a deck that only links to a release
+    isn't behind because the link is."""
+    state = version_state(yours, info.get("version", ""))
+    return "" if state == "ahead" and info.get("source") != "build" else state
+
+
+def mac_app_note(yours: Any) -> dict:
+    """What Captain for Mac is told about itself: the version this deck hands
+    out and how its own stands against it (as :func:`extension_note`)."""
+    info = mac_app_info()
+    served = info.get("version", "")
+    yours = one_line(yours, 20)
+    return {"version": served, "yours": yours, "state": mac_app_state(yours, info),
+            "notarized": bool(info.get("notarized")), "download": bool(info), "own": info.get("source") == "build"}
 
 
 def mac_app_zip() -> Path | None:

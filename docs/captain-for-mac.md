@@ -70,9 +70,11 @@ redirects to `MAC_APP_RELEASE_URL` (`FD_MAC_APP_URL` overrides; empty = none).
 
 ## Known limits
 
-- Unsigned/ad-hoc build: Gatekeeper needs Open Anyway the first time, and
-  permissions are asked again after each rebuild. Developer ID + notarization
-  would end both (`SIGN_ID=… ./build.sh`).
+- Until there is a Developer ID for the project, builds are ad hoc: Gatekeeper
+  needs Open Anyway the first time, and permissions are asked again after each
+  rebuild. The signed and notarized path is in `build.sh`
+  (`SIGN_ID=… NOTARY_PROFILE=… ./build.sh`, checked by
+  `checks/release_check.sh --release`) and ends both; it hasn't run yet.
 - VS Code's editor text needs its own `editor.accessibilitySupport: on`;
   otherwise only its chrome is read (OCR steps in when that's thin).
 - Apps that answer Accessibility slowly (Notes) hit the 1.6 s budget and send

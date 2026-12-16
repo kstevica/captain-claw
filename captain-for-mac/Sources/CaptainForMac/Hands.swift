@@ -200,7 +200,7 @@ final class HandsLink: ObservableObject {
         lastHeard = Date()
         task.resume()
         send(["type": "hello", "token": token, "mac": Host.current().localizedName ?? "Mac",
-              "version": (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "dev",
+              "version": AppInfo.version,
               "protocol": Self.protocolVersion, "stopped": store.stopped, "working": Self.working(store.working),
               "locked": ScreenLock.locked, "away": store.away])
         Task { await self.listen(task, gen) }
@@ -287,6 +287,7 @@ final class HandsLink: ObservableObject {
             retries = 0
             state = .connected((msg["user"] as? String) ?? "")
             deckAway = (msg["away"] as? Bool) == true
+            if let app = msg["app"] as? [String: Any] { Updates.shared.heard(app) }
         case "denied":
             // The token was removed on the deck: no retry until the Mac is connected again.
             state = .denied("Flight Deck doesn't know this Mac any more — connect it again (Settings › Flight Deck).")
