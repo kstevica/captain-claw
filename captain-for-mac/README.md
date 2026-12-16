@@ -71,6 +71,18 @@ app's signature, so an ad-hoc build asks again after every rebuild.
 - `CaptainForMac --probe 2 [--app <bundle id>] [--shot window|screen --ocr accurate|fast] [--doc]`
   reads the screen once and prints what it got (timings, tree stats).
 - `CaptainForMac --selftest-hold` — the hold-key logic on synthetic events.
+- Hands plan H1 (the acts, before any agent can reach them) — in a debug build only (`swift build`); the
+  app `build.sh` makes refuses these two flags:
+  `--selftest-hands [--no-front] [--verbose]` opens the fixture window as its own process and works it:
+  look, find, press, tick, text (native, SwiftUI, web), select, menu, keys, scroll, wait, batch, refs that
+  outlive their element, the refusals (secret fields, greyed-out controls, a window that isn't on screen).
+  Every act is checked against the fixture's own account of what happened to it. It ends with one real
+  click on the fixture's own button (`--no-front` skips that). Exit code 0 when every check passes.
+  `--act '<json>'` runs one request (`{"action": "look", "app": "Calculator"}`; a batch counts as one) and
+  `--act -` takes a request per line on stdin and answers each on a line; `--plain` prints the words only.
+  Actions: `apps`, `look`, `find`, `press`, `tick`, `set_text`, `type`, `keys`, `menu`, `select`, `scroll`,
+  `show`, `open`, `wait`, `shot`, `clipboard`, `batch` (up to 10 steps; a step can carry `then`: what must
+  be true after it). An element is named by `ref` (from look or find) or by `find` (what it's called).
 - Hands plan H0 (measuring, before agents can act on the Mac):
   `--outline <bundle id>` prints a window as an outline of things to point at (refs, roles, labels);
   `--survey <bundle id,…> [--launch]` reads each app's front window and prints counts only (no text):

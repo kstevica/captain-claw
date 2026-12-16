@@ -59,7 +59,8 @@ final class FixtureState {
     var values: [String: Any] = [
         "button": 0, "check": false, "field": "", "fieldEdits": 0, "textView": "start", "textViewEdits": 0,
         "selectedRow": -1, "popup": "One", "suiButton": 0, "suiToggle": false, "suiField": "", "menu": 0,
-        "web": "{}",
+        "web": "{}", "pointer": 0, "secretEdits": 0, "sheetSaved": "", "later": false, "second": 0, "thanks": 0,
+        "fresh": 0, "twins": 0, "rebuilds": 0, "rowButton": 0,
     ]
 
     init(path: String) { self.path = path }
@@ -99,6 +100,30 @@ struct FixtureSwiftUI: View {
     }
 }
 
+/// Looks like a button and says it is one, but takes no press: only a real click works it.
+final class PointerOnly: NSView {
+    var onClick: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) { onClick?() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.controlColor.setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6).fill()
+        ("Pointer only" as NSString).draw(at: NSPoint(x: 12, y: 6), withAttributes: [
+            .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor,
+        ])
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { "Pointer only" }
+    override func accessibilityIdentifier() -> String { "pointer-only" }
+    override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+        if selector == #selector(NSAccessibilityProtocol.accessibilityPerformPress) { return false }
+        return super.isAccessibilitySelectorAllowed(selector)
+    }
+}
+
 final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate,
                              NSTableViewDataSource, NSTableViewDelegate, WKScriptMessageHandler {
     var web: WKWebView?
@@ -112,6 +137,12 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
     var field: NSTextField?
     var textView: NSTextView?
     var table: NSTableView?
+    var secret: NSSecureTextField?
+    var content: NSView?
+    var sheet: NSWindow?
+    var sheetField: NSTextField?
+    var second: NSWindow?
+    var rebuilt: [NSView] = []
 
     init(path: String) { state = FixtureState(path: path) }
 
@@ -131,12 +162,14 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         menu.addItem(fx)
         NSApp.mainMenu = menu
 
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 800),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 800),
                          styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         w.title = "Captain hands fixture"
         w.isReleasedWhenClosed = false
-        let c = NSView(frame: NSRect(x: 0, y: 0, width: 440, height: 800))
+        let c = NSView(frame: NSRect(x: 0, y: 0, width: 760, height: 800))
+        content = c
         var y: CGFloat = 760
+        buildRightColumn(c)
 
         let b = NSButton(title: "Press me", target: self, action: #selector(pressed))
         b.frame = NSRect(x: 16, y: y, width: 120, height: 28)
@@ -209,7 +242,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
 
         w.contentView = c
         if let vf = NSScreen.main?.visibleFrame {
-            w.setFrameOrigin(NSPoint(x: vf.maxX - 460, y: vf.maxY - 840))
+            w.setFrameOrigin(NSPoint(x: vf.maxX - 780, y: vf.maxY - 840))
         }
         w.orderFrontRegardless()
         window = w
@@ -220,12 +253,134 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.state.write() }
     }
 
+    // The right column: what the acts' self-test needs beyond plain controls.
+    func buildRightColumn(_ c: NSView) {
+        let x: CGFloat = 456
+        var y: CGFloat = 760
+        func button(_ title: String, _ id: String, _ action: Selector, at px: CGFloat, width: CGFloat = 130) -> NSButton {
+            let b = NSButton(title: title, target: self, action: action)
+            b.frame = NSRect(x: px, y: y, width: width, height: 28)
+            b.setAccessibilityIdentifier(id)
+            c.addSubview(b)
+            return b
+        }
+        let po = PointerOnly(frame: NSRect(x: x, y: y, width: 130, height: 28))
+        po.onClick = { [weak self] in self?.state.bump("pointer") }
+        c.addSubview(po)
+        let off = button("Not now", "off", #selector(pressed), at: x + 150)
+        off.isEnabled = false
+        y -= 36
+        let s = NSSecureTextField(frame: NSRect(x: x, y: y, width: 280, height: 24))
+        s.placeholderString = "Password"
+        s.delegate = self
+        s.setAccessibilityIdentifier("secret")
+        c.addSubview(s)
+        secret = s
+        y -= 36
+        _ = button("Open sheet", "sheet-open", #selector(openSheet), at: x)
+        _ = button("Later", "later", #selector(later), at: x + 150)
+        y -= 36
+        _ = button("New window", "new-window", #selector(newWindow), at: x)
+        _ = button("Rebuild", "rebuild", #selector(rebuild), at: x + 150)
+        y -= 36
+        buildReplaceable()
+    }
+
+    /// Three buttons the app throws away and makes again (Rebuild): one of a kind, and two alike.
+    func buildReplaceable() {
+        guard let c = content else { return }
+        rebuilt.forEach { $0.removeFromSuperview() }
+        rebuilt = []
+        let x: CGFloat = 456
+        let y: CGFloat = 760 - 36 * 4
+        for (i, (title, action)) in [("Fresh", #selector(fresh)), ("Twin", #selector(twin)), ("Twin", #selector(twin))].enumerated() {
+            let b = NSButton(title: title, target: self, action: action)
+            b.frame = NSRect(x: x + CGFloat(i) * 96, y: y, width: 90, height: 28)
+            c.addSubview(b)
+            rebuilt.append(b)
+        }
+    }
+
+    @objc func fresh() { state.bump("fresh") }
+    @objc func twin() { state.bump("twins") }
+    @objc func rebuild() {
+        buildReplaceable()
+        state.bump("rebuilds")
+    }
+
+    @objc func later() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self, let c = self.content else { return }
+            let l = NSTextField(labelWithString: "Done later")
+            l.frame = NSRect(x: 456, y: 760 - 36 * 5, width: 200, height: 22)
+            c.addSubview(l)
+            self.state.set("later", true)
+        }
+    }
+
+    @objc func openSheet() {
+        guard let window, sheet == nil else { return }
+        let s = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 120))
+        let label = NSTextField(labelWithString: "Save As")
+        label.frame = NSRect(x: 16, y: 80, width: 70, height: 22)
+        v.addSubview(label)
+        let f = NSTextField(frame: NSRect(x: 90, y: 78, width: 250, height: 24))
+        f.setAccessibilityIdentifier("sheet-field")
+        f.setAccessibilityTitleUIElement(label)
+        v.addSubview(f)
+        sheetField = f
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(closeSheet))
+        cancel.frame = NSRect(x: 170, y: 16, width: 80, height: 28)
+        v.addSubview(cancel)
+        let save = NSButton(title: "Save", target: self, action: #selector(saveSheet))
+        save.frame = NSRect(x: 260, y: 16, width: 80, height: 28)
+        v.addSubview(save)
+        s.contentView = v
+        sheet = s
+        window.beginSheet(s)
+    }
+
+    @objc func saveSheet() {
+        state.set("sheetSaved", sheetField?.stringValue ?? "")
+        closeSheet()
+    }
+
+    @objc func closeSheet() {
+        if let sheet { window?.endSheet(sheet) }
+        sheet = nil
+    }
+
+    @objc func newWindow() {
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 110), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        w.title = "Second window"
+        w.isReleasedWhenClosed = false
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 110))
+        let l = NSTextField(labelWithString: "A second window")
+        l.frame = NSRect(x: 16, y: 70, width: 200, height: 22)
+        v.addSubview(l)
+        let b = NSButton(title: "Thanks", target: self, action: #selector(thanks))
+        b.frame = NSRect(x: 16, y: 20, width: 90, height: 28)
+        v.addSubview(b)
+        w.contentView = v
+        if let f = window?.frame { w.setFrameOrigin(NSPoint(x: f.minX - 320, y: f.maxY - 200)) }
+        w.orderFrontRegardless()
+        second = w
+        state.bump("second")
+    }
+
+    @objc func thanks() { state.bump("thanks") }
+    @objc func rowButton() { state.bump("rowButton") }
+
     @objc func pressed() { state.bump("button") }
     @objc func ticked(_ s: NSButton) { state.set("check", s.state == .on) }
     @objc func popped(_ s: NSPopUpButton) { state.set("popup", s.titleOfSelectedItem ?? "") }
     @objc func menuBump() { state.bump("menu") }
 
     func controlTextDidChange(_ obj: Notification) {
+        // Counted, never kept: what goes into a secret field is nobody's to write down.
+        if let s = secret, (obj.object as? NSTextField) === s { state.bump("secretEdits"); return }
+        guard (obj.object as? NSTextField) === field else { return }
         state.values["fieldEdits"] = ((state.values["fieldEdits"] as? Int) ?? 0) + 1
         state.set("field", field?.stringValue ?? "")
     }
@@ -235,10 +390,12 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         state.set("textView", textView?.string ?? "")
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int { 6 }
+    func numberOfRows(in tableView: NSTableView) -> Int { 40 }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        NSTextField(labelWithString: "Row \(row)")
+        // Every tenth row holds a button and no text of its own.
+        if row % 10 == 9 { return NSButton(title: "Act \(row)", target: self, action: #selector(rowButton)) }
+        return NSTextField(labelWithString: "Row \(row)")
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
@@ -289,6 +446,7 @@ enum HandsProbe {
             let t0 = Date()
             let w = ElementWalker(viewport: ScreenReader.viewport(of: window), detail: args.contains("--detail"))
             w.walk(window)
+            w.assignRefs()
             print(w.outline())
             var s = w.stats()
             s["ms"] = ms(t0)
@@ -372,6 +530,7 @@ enum HandsProbe {
                 var t0 = Date()
                 let plain = ElementWalker(viewport: viewport)
                 plain.walk(window)
+                plain.assignRefs()
                 var s = plain.stats()
                 s["ms"] = ms(t0)
                 s["ms_per_100_nodes"] = plain.nodes == 0 ? 0 : Int(Double(ms(t0)) / Double(plain.nodes) * 100)
@@ -380,6 +539,7 @@ enum HandsProbe {
                 t0 = Date()
                 let full = ElementWalker(viewport: viewport, detail: true, budget: 4.0)
                 full.walk(window)
+                full.assignRefs()
                 var d = full.stats()
                 d["ms"] = ms(t0)
                 row["outline_detail"] = d.filter { ["ms", "press_kind", "press_kind_take_press", "fields", "fields_settable", "rows",
