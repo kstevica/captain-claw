@@ -1,0 +1,640 @@
+"""Mac hands — the person's own agents working the person's Mac.
+
+Captain for Mac (``captain-for-mac/``) can lend the Mac it runs on to the
+person's agents. With **Agents can use this Mac** on in its settings, the app
+keeps a socket open here (``/fd/clip/desk/ws``) and does what an agent asks —
+look at a window, find a control, press it, type, pick a menu command — in the
+apps the person allowed, while they watch:
+
+  agent
+      POST /fd/mac-hands/agent/act  {action, args}
+  → Flight Deck picks that agent's owner's Mac (the one heard from last)
+      {"type": "act", id, agent: {slug, name}, action, args, wait}   over the socket
+  ← {"type": "result", id, ok, content, code?, says?, data?, image?}
+  → the agent gets the answer (a picture of a window as a base64 JPEG)
+
+**The Mac decides.** Whether it is switched on, which apps an agent may use,
+what is never an agent's (password managers, the system's own prompts and
+settings, the deck's pages), which steps need the person's yes first, pausing
+when the person uses the window, Stop, nothing at all while its screen is
+locked: all of it is code in the app
+(``Consent.swift``), asked of the person at the Mac. Flight Deck carries
+requests and answers; it has no message that allows anything. The one thing it
+can ask of the Mac on the person's behalf is to stop an agent
+(``/fd/mac-hands/stop``): stopping never needs the Mac's window, letting an
+agent again always does.
+
+**Who may ask.** Only the person's own agents, in their own turns:
+
+* the caller is resolved from Flight Deck's own records
+  (``require_agent_caller``) and the Mac used is its owner's — never one named
+  in the request;
+* these routes are not grant-aware: a request marked as a shared agent's
+  member's or a public page's visitor's is refused before it gets here
+  (``speaker_grants.GrantGuardMiddleware``), and one that carries a grant
+  anyway is refused here;
+* while that agent is answering anyone but its owner — a turn's grant is open
+  for it — it doesn't reach the Mac at all, marked or not (:func:`_others_turn`).
+
+Only a Mac's own token (``Desktop · …``, still unrevoked) may offer a Mac.
+
+**What an agent reads there is content.** Keys and tokens in an answer are
+masked here, before the answer leaves Flight Deck (``safety_guard``).
+
+**Activity.** What the Mac does for the person's agents now and did last, in
+plain words (``/fd/mac-hands/activity``). The words for something done come
+from the Mac's own record, which never holds typed text or a field's value;
+the words for what is running are made here from the action and the app's
+name alone.
+
+The socket's table, an act's way there and back and the bounded answer are the
+ones Captain for Chrome's channel uses (``hands_link``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import secrets
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field
+
+from captain_claw.flight_deck import hands_link as link
+from captain_claw.flight_deck.auth import get_current_user, get_db, hash_token
+from captain_claw.flight_deck.browser_clip import one_line, token_kind
+
+log = logging.getLogger(__name__)
+
+# The app's side (/fd/clip/ is the devices' own part of the deck).
+router = APIRouter(prefix="/fd/clip/desk", tags=["mac-hands"])
+# The agent's side (require_agent_caller: never a browser).
+agent_router = APIRouter(prefix="/fd/mac-hands/agent", tags=["mac-hands"])
+# The person's own pages.
+owner_router = APIRouter(prefix="/fd/mac-hands", tags=["mac-hands"])
+
+PROTOCOL = 1
+HELLO_WAIT_S = 10.0
+STALE_S = 75.0               # a Mac silent this long is gone (it pings every 20 s)
+ACT_WAIT_DEFAULT = 50.0      # the Mac may be asking the person something
+ACT_WAIT_MAX = 55.0
+MAX_CONNS_PER_USER = 4
+MAX_ACTS_PER_CONN = 8
+MAX_ARGS_BYTES = 256 * 1024
+MAX_CONTENT_CHARS = 200_000
+MAX_IMAGE_CHARS = 12_000_000        # base64 JPEG
+RECENT_KEEP = 60
+
+# What an agent can ask of a Mac. Anything else never reaches it.
+READS = frozenset({"apps", "look", "find", "wait", "shot"})
+ACTS = frozenset({"press", "tick", "set_text", "type", "keys", "menu", "select", "scroll", "show", "open",
+                  "clipboard", "batch"})
+ACTIONS = READS | ACTS
+MAX_BATCH_STEPS = 10
+
+NO_MAC = (
+    "The person's Mac isn't connected for agents. Captain for Mac has to be running there, connected to this "
+    "Flight Deck, with “Agents can use this Mac” switched on in its Settings › Hands — only the person can do "
+    "that, at the Mac. Tell them, and go on without the Mac until they say it's on."
+)
+NOT_SET_UP = (
+    "The person hasn't connected a Mac to this Flight Deck (Captain for Mac, from Connections › Browser). "
+    "Tell them; nothing on a Mac can be done until they do."
+)
+STOPPED = (
+    "The person stopped you on their Mac. Only they can let you work there again (Captain for Mac › Settings › "
+    "Hands › Let it again): ask them to, and don't try again until they say so."
+)
+OTHERS_TURN = (
+    "The person's Mac is only for their own agent's own work, and you are answering someone else right now. "
+    "It can't be used in this turn."
+)
+MEMBER_REFUSED = "Not available during a shared-agent member's or a visitor's turn"
+
+_now = link.now
+
+
+@dataclass(eq=False)
+class _Conn:
+    ws: WebSocket
+    user_id: str
+    token_id: str
+    token_hash: str
+    mac: str
+    version: str
+    connected_at: float = field(default_factory=_now)
+    last_seen: float = field(default_factory=_now)
+    stopped: tuple[str, ...] = ()       # agents the person stopped at the Mac
+    working: dict | None = None         # {"agent", "app", "paused"}: what the Mac says it is doing
+    locked: bool = False                # its screen is locked: nothing there is read or worked till the person unlocks it
+    closed: bool = False
+    send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    async def send(self, msg: dict) -> None:
+        async with self.send_lock:
+            await self.ws.send_text(json.dumps(msg, ensure_ascii=False))
+
+    def view(self) -> dict:
+        return {"mac": self.mac, "version": self.version, "connected_s": int(_now() - self.connected_at),
+                "token_id": self.token_id, "locked": self.locked}
+
+
+@dataclass(eq=False)
+class _Act:
+    id: str
+    user_id: str
+    slug: str
+    agent_name: str
+    action: str
+    conn: _Conn
+    future: asyncio.Future
+    started: float = field(default_factory=_now)
+    app: str = ""
+    doing: str = ""
+    did: str = ""
+
+
+_CONNS: dict[str, list[_Conn]] = {}
+_ACTS: dict[str, _Act] = {}
+_RECENT: dict[str, Any] = {}
+
+
+# ── In plain words ────────────────────────────────────────────────────
+#
+# Made from the action and the app's name only — never from text to type, a
+# field's value, keys, or what is on the clipboard.
+
+
+def app_said(args: dict | None) -> str:
+    args = args if isinstance(args, dict) else {}
+    return one_line(args.get("app"), 40) if isinstance(args.get("app"), str) else ""
+
+
+def _in(app: str) -> str:
+    return f" in {app}" if app else ""
+
+
+def act_words(action: str, args: dict | None = None) -> tuple[str, str]:
+    """``(doing, did)`` for one request."""
+    args = args if isinstance(args, dict) else {}
+    app = app_said(args)
+    if action == "apps":
+        return "Seeing which apps are open", "Saw which apps are open"
+    if action == "look":
+        return f"Looking at {app or 'a window'}", f"Looked at {app or 'a window'}"
+    if action == "find":
+        return f"Looking for something{_in(app)}", f"Looked for something{_in(app)}"
+    if action == "wait":
+        return f"Waiting for {app or 'a window'}", f"Waited for {app or 'a window'}"
+    if action == "shot":
+        return f"Taking a picture of {app or 'a window'}", f"Took a picture of {app or 'a window'}"
+    if action == "press":
+        return f"Pressing something{_in(app)}", f"Pressed something{_in(app)}"
+    if action == "tick":
+        return f"Ticking a box{_in(app)}", f"Ticked a box{_in(app)}"
+    if action in ("type", "set_text"):
+        return f"Typing{_in(app)}", f"Typed{_in(app)}"
+    if action == "keys":
+        return f"Pressing keys{_in(app)}", f"Pressed keys{_in(app)}"
+    if action == "menu":
+        return f"Choosing a menu command{_in(app)}", f"Chose a menu command{_in(app)}"
+    if action == "select":
+        return f"Choosing an option{_in(app)}", f"Chose an option{_in(app)}"
+    if action == "scroll":
+        return f"Scrolling{_in(app)}", f"Scrolled{_in(app)}"
+    if action == "show":
+        return f"Bringing {app or 'a window'} into view", f"Brought {app or 'a window'} into view"
+    if action == "open":
+        return (f"Opening {app}", f"Opened {app}") if app else ("Opening something", "Opened something")
+    if action == "clipboard":
+        return "Using the clipboard", "Used the clipboard"
+    if action == "batch":
+        steps = args.get("steps")
+        n = len(steps) if isinstance(steps, list) else 0
+        return f"Doing {n} steps{_in(app)}", f"Did {n} steps{_in(app)}"
+    return "Working", "Worked"
+
+
+# Why an act didn't happen, for the person's pages, by its code. Never the Mac's own
+# sentence: that can name what is in a window, or what a step of a batch typed.
+_FAILED_WORDS = {
+    "not_found": "It didn't find that.", "ambiguous": "More than one thing fitted.",
+    "then_failed": "What should have followed didn't.", "no_effect": "Nothing changed.",
+    "off": "That control is off.", "cant": "That can't be done to it.", "needs_window": "The window isn't on screen.",
+    "bad_request": "The request made no sense.", "dropped": "Dropped: nobody was waiting for it any more.",
+    "stopped": "Refused: the person stopped it.", "locked": "Refused: the screen is locked.",
+    "others_turn": "Refused: the agent was answering someone else.",
+}
+
+
+def _error_said(result: dict | None) -> str:
+    if result is None:
+        return "No answer from the Mac."
+    if result.get("timeout"):
+        return "It didn't finish in time."
+    return _FAILED_WORDS.get(str(result.get("code") or ""), "It didn't work.")
+
+
+def finish(act: _Act, result: dict | None) -> None:
+    """Note an act that ended (``result`` None: it never got an answer)."""
+    answered = result if isinstance(result, dict) else {}
+    ok = bool(answered.get("ok"))
+    # The Mac's own record of it (never typed text): said only for what it did or refused by the person's rules.
+    says = one_line(answered.get("says"), 160) if isinstance(answered.get("says"), str) else ""
+    row = {"agent": act.agent_name, "slug": act.slug, "did": act.did, "says": says or act.did, "app": act.app,
+           "at": datetime.now(UTC).isoformat(), "took_s": round(_now() - act.started, 1), "ok": ok,
+           "mac": act.conn.mac}
+    if not ok:
+        row["error"] = says or _error_said(result)
+        if isinstance(answered.get("code"), str):
+            row["code"] = answered["code"][:40]
+    link.keep_recent(_RECENT, act.user_id, row, RECENT_KEEP)
+
+
+def activity(user_id: str, recent: int = RECENT_KEEP) -> dict:
+    """What the person's Mac does for their agents now, and did last (newest first)."""
+    now = _now()
+    acts = sorted((a for a in _ACTS.values() if a.user_id == str(user_id)), key=lambda a: a.started)
+    done = list(reversed(_RECENT.get(str(user_id)) or ()))
+    return {
+        "now": [{"agent": a.agent_name, "slug": a.slug, "doing": a.doing, "app": a.app,
+                 "for_s": int(now - a.started), "mac": a.conn.mac,
+                 "paused": bool((a.conn.working or {}).get("paused") and (a.conn.working or {}).get("agent") == a.slug)}
+                for a in acts],
+        "recent": done[:max(0, recent)],
+    }
+
+
+# ── The Macs that are connected ───────────────────────────────────────
+
+
+def connections(user_id: str) -> list[_Conn]:
+    """The person's Macs that lend their hands now, the one connected longest first
+    (an order that doesn't change from one request to the next)."""
+    return sorted(link.live(_CONNS, user_id, STALE_S), key=lambda c: c.connected_at)
+
+
+# (owner, agent) → the Mac (its token's id) that agent's run works on. A run stays on one
+# Mac: a ref from a look means nothing on another. Forgotten when the run is over.
+_PINNED: dict[tuple[str, str], str] = {}
+
+
+def _for_agent(owner: str, slug: str) -> list[_Conn]:
+    """The person's Macs in the order this agent tries them: the one its run is on,
+    then one whose screen isn't locked."""
+    pinned = _PINNED.get((str(owner), str(slug)))
+    return sorted(connections(owner), key=lambda c: (c.token_id != pinned, bool(c.locked)))
+
+
+def connected_token_ids(user_id: str) -> set[str]:
+    return {c.token_id for c in connections(user_id)}
+
+
+def _register(conn: _Conn) -> None:
+    link.register(_CONNS, _ACTS, conn, limit=MAX_CONNS_PER_USER, what="Mac")
+
+
+def _unregister(conn: _Conn) -> None:
+    link.unregister(_CONNS, _ACTS, conn, what="Mac")
+
+
+async def drop_token(user_id: str, token_id: str) -> None:
+    """A Mac's token was revoked: its socket closes now."""
+    for conn in [c for c in _CONNS.get(str(user_id), []) if c.token_id == str(token_id)]:
+        _unregister(conn)
+        await link.close(conn.ws, 4401, "Disconnected.")
+
+
+async def _mac_token(raw: str) -> tuple[dict, dict] | None:
+    """``(user, token row)`` for a Mac's own unrevoked token, else None."""
+    from captain_claw.flight_deck import auth as fd_auth
+
+    raw = str(raw or "").strip()
+    if not raw.startswith(fd_auth.PAT_PREFIX):
+        return None
+    db = get_db()
+    row = await db.get_pat_by_hash(hash_token(raw))
+    if not row or token_kind(row.get("name")) != "desktop":
+        return None
+    uid = str(row.get("user_id") or "")
+    user = await db.get_user_by_id(uid) if uid else None
+    if not user:
+        if fd_auth._fd_auth_enabled() or not uid:
+            return None
+        user = {**fd_auth._LOCAL_USER, "id": uid}
+    return user, row
+
+
+async def _still_valid(conn: _Conn) -> bool:
+    """The Mac's token wasn't revoked since it connected."""
+    try:
+        row = await get_db().get_pat_by_hash(conn.token_hash)
+    except Exception:
+        return True   # a database hiccup doesn't cut the person off
+    return bool(row) and str(row.get("id")) == conn.token_id
+
+
+def _working(raw: Any) -> dict | None:
+    if not isinstance(raw, dict) or not isinstance(raw.get("agent"), str) or not raw.get("agent"):
+        return None
+    return {"agent": raw["agent"][:80], "app": one_line(raw.get("app"), 40), "paused": bool(raw.get("paused"))}
+
+
+def _masked(result: dict) -> dict:
+    """*result* with keys and tokens masked in what was read on the Mac."""
+    from captain_claw import safety_guard
+
+    found: list = []
+
+    def walk(value: Any, depth: int = 0) -> Any:
+        if isinstance(value, str):
+            text, hits = safety_guard.mask_secrets(value)
+            found.extend(hits)
+            return text
+        if depth < 6 and isinstance(value, dict):
+            return {k: walk(v, depth + 1) for k, v in value.items()}
+        if depth < 6 and isinstance(value, list):
+            return [walk(v, depth + 1) for v in value]
+        return value
+
+    for key in ("content", "data", "error"):
+        if key in result:
+            result[key] = walk(result[key])
+    if found:
+        result["masked"] = len(found)
+    return result
+
+
+def _clean_result(msg: dict) -> dict:
+    """What the agent gets from the Mac's answer — bounded, known keys only,
+    keys and tokens masked."""
+    out = link.clean_result(msg, content_limit=MAX_CONTENT_CHARS, data_limit=MAX_CONTENT_CHARS,
+                            image_limit=MAX_IMAGE_CHARS, failed="The Mac couldn't do that.")
+    if isinstance(msg.get("code"), str) and msg["code"]:
+        out["code"] = msg["code"][:40]
+    if isinstance(msg.get("says"), str) and msg["says"]:
+        out["says"] = one_line(msg["says"], 200)
+    if not out["ok"] and "error" not in msg and isinstance(out.get("content"), str) and out["content"]:
+        out["error"] = link.clip_text(out["content"], 4000)   # the Mac says why in its content
+    return _masked(out)
+
+
+# ── The app's socket ──────────────────────────────────────────────────
+
+
+@router.websocket("/ws")
+async def desk_ws(ws: WebSocket) -> None:
+    """One Mac lending itself to the person's agents. The first message says
+    who it is: ``{"type": "hello", "token", "mac", "version", "stopped"}``."""
+    first = await link.read_hello(ws, HELLO_WAIT_S)
+    if first is None:
+        return
+    found = await _mac_token(str(first.get("token") or ""))
+    if found is None:
+        await link.deny(ws, "This Mac isn't connected to Flight Deck.")
+        return
+    user, row = found
+    prefix = "Desktop · "
+    named = str(row.get("name") or "")
+    conn = _Conn(ws=ws, user_id=str(user["id"]), token_id=str(row["id"]),
+                 token_hash=str(row.get("token_hash") or ""),
+                 mac=one_line(first.get("mac") or (named[len(prefix):] if named.startswith(prefix) else "") or "Mac", 80),
+                 version=one_line(first.get("version"), 20))
+    conn.stopped = link.stopped_list(first.get("stopped"))
+    conn.working = _working(first.get("working"))
+    conn.locked = bool(first.get("locked"))
+    _register(conn)
+    log.info("Mac hands connected: user=%s mac=%s", conn.user_id, conn.mac)
+    try:
+        await conn.send({"type": "welcome", "protocol": PROTOCOL,
+                         "user": str(user.get("display_name") or user.get("email") or "")})
+        while True:
+            raw = await ws.receive_text()
+            conn.last_seen = _now()
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(msg, dict):
+                continue
+            kind = msg.get("type")
+            if kind == "ping":
+                await conn.send({"type": "pong"})
+            elif kind == "stopped":
+                conn.stopped = link.stopped_list(msg.get("agents"))
+            elif kind == "state":
+                conn.working = _working(msg.get("working"))
+                if "locked" in msg:
+                    conn.locked = bool(msg.get("locked"))
+            elif kind == "result":
+                act = _ACTS.get(str(msg.get("id") or ""))
+                if act is not None and act.conn is conn and not act.future.done():
+                    act.future.set_result(_clean_result(msg))
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    except Exception:
+        log.warning("Mac hands socket failed", exc_info=True)
+    finally:
+        _unregister(conn)
+        log.info("Mac hands disconnected: user=%s mac=%s", conn.user_id, conn.mac)
+
+
+# ── The agent's calls ─────────────────────────────────────────────────
+
+
+def _others_turn(owner: str, slug: str) -> bool:
+    """Is *slug* answering anyone but its owner right now — a shared agent's
+    member or a public page's visitor? A turn's grant is open for it then."""
+    from captain_claw.flight_deck import speaker_grants
+    from captain_claw.flight_deck.agent_sharing import parse_ref
+
+    for grant in speaker_grants.open_grants():
+        if grant.owner != owner:
+            continue
+        try:
+            _runtime, its_slug, _instance = parse_ref(grant.agent_ref)
+        except ValueError:
+            continue
+        if its_slug == slug:
+            return True
+    return False
+
+
+def _owner_of(request: Request) -> tuple[str, str]:
+    """``(person, agent slug)``: the calling agent's owner, from Flight Deck's
+    records. Never a member's or a visitor's turn."""
+    from captain_claw.flight_deck import speaker_grants
+    from captain_claw.flight_deck.agent_identity import require_agent_caller
+    from captain_claw.flight_deck.auth import _fd_auth_enabled
+
+    if speaker_grants.member_request(request):
+        raise HTTPException(403, MEMBER_REFUSED)
+    caller = require_agent_caller(request, what="the person's Mac")
+    owner = caller.owner or ("" if _fd_auth_enabled() else "local")
+    if not owner:
+        raise HTTPException(403, "This agent has no owner on record, so it has no Mac to use.")
+    return owner, caller.slug
+
+
+class ActBody(BaseModel):
+    action: str = Field(..., pattern=r"^[a-z_]{1,40}$")
+    args: dict[str, Any] = Field(default_factory=dict)
+    wait: float = Field(ACT_WAIT_DEFAULT, ge=1, le=ACT_WAIT_MAX)
+
+
+async def _set_up(owner: str) -> bool:
+    try:
+        rows = await get_db().list_pats(owner)
+    except Exception:
+        return True
+    return any(token_kind(r.get("name")) == "desktop" for r in rows)
+
+
+@agent_router.get("/status")
+async def agent_status(request: Request) -> dict:
+    owner, slug = _owner_of(request)
+    conns = _for_agent(owner, slug)
+    return {"connected": bool(conns), "macs": [c.view() for c in conns], "set_up": await _set_up(owner),
+            "stopped": any(slug in c.stopped for c in conns[:1]),
+            "others_turn": _others_turn(owner, slug)}
+
+
+def _refusal(action: str, args: dict) -> str:
+    """Why this request never goes to a Mac ("" when it may)."""
+    if action not in ACTIONS:
+        return (f"“{action}” isn't something to ask of a Mac. What can be asked: "
+                + ", ".join(sorted(ACTIONS)) + ".")
+    if action == "batch":
+        steps = args.get("steps")
+        if not isinstance(steps, list) or not steps:
+            return "A batch needs its steps."
+        if len(steps) > MAX_BATCH_STEPS:
+            return f"A batch holds at most {MAX_BATCH_STEPS} steps."
+        for step in steps:
+            if not isinstance(step, dict) or step.get("action") not in ACTIONS - {"batch"}:
+                return "Each step of a batch is one of: " + ", ".join(sorted(ACTIONS - {"batch"})) + "."
+    return ""
+
+
+@agent_router.post("/act")
+async def agent_act(body: ActBody, request: Request) -> dict:
+    """Do one thing on the person's Mac and answer with what happened."""
+    owner, slug = _owner_of(request)
+    if _others_turn(owner, slug):
+        return {"ok": False, "refused": True, "code": "others_turn", "error": OTHERS_TURN}
+    why = _refusal(body.action, body.args)
+    if why:
+        return {"ok": False, "refused": True, "code": "bad_request", "error": why}
+    try:
+        size = len(json.dumps(body.args, ensure_ascii=False))
+    except (TypeError, ValueError):
+        raise HTTPException(422, "The arguments aren't plain data.") from None
+    if size > MAX_ARGS_BYTES:
+        raise HTTPException(413, "The arguments are too large.")
+    conn = None
+    for cand in _for_agent(owner, slug):
+        if await _still_valid(cand):
+            conn = cand
+            _PINNED[(owner, slug)] = cand.token_id
+            break
+        cand.closed = True
+        await link.close(cand.ws, 4401, "Disconnected.")
+    if conn is None:
+        return {"ok": False, "no_mac": True, "code": "no_mac",
+                "error": NO_MAC if await _set_up(owner) else NOT_SET_UP}
+    if slug in conn.stopped:
+        return {"ok": False, "stopped": True, "code": "stopped", "error": STOPPED}
+    if sum(1 for a in _ACTS.values() if a.conn is conn) >= MAX_ACTS_PER_CONN:
+        return {"ok": False, "code": "busy", "error": "The Mac is busy with other requests; try again in a moment."}
+    from captain_claw.flight_deck.agent_names import display_name
+
+    name = await display_name(slug, owner) or slug or "Agent"
+    act = _Act(id="ma_" + secrets.token_hex(10), user_id=owner, slug=slug, agent_name=name,
+               action=body.action, conn=conn, future=asyncio.get_running_loop().create_future(),
+               app=app_said(body.args))
+    act.doing, act.did = act_words(body.action, body.args)
+    _ACTS[act.id] = act
+    result: dict | None = None
+    try:
+        answered = await link.round_trip(
+            conn, act, {"type": "act", "id": act.id, "agent": {"slug": slug, "name": name},
+                        "action": body.action, "args": body.args, "wait": body.wait}, body.wait,
+            timed_out=f"The Mac didn't finish in {int(body.wait)} s (it may be waiting for the person to answer "
+                      "a question there). Look at the window to see where it is before trying again.")
+        if answered is None:
+            return {"ok": False, "code": "unreachable", "error": "Couldn't reach the Mac; the app may have just closed."}
+        result = answered
+        out = {k: v for k, v in result.items() if k != "says"}
+        out["mac"] = conn.mac
+        return out
+    finally:
+        _ACTS.pop(act.id, None)
+        finish(act, result)
+
+
+@agent_router.post("/turn-over")
+async def agent_turn_over(request: Request) -> dict:
+    """The agent's run is over: the Mac hears it, takes the frame off the
+    window it worked and forgets the apps it was let use "only now"."""
+    owner, slug = _owner_of(request)
+    _PINNED.pop((owner, slug), None)
+    told = 0
+    for conn in connections(owner):
+        try:
+            await conn.send({"type": "turn_over", "agent": {"slug": slug}})
+            told += 1
+        except Exception:
+            pass
+    return {"ok": True, "macs": told}
+
+
+# ── The person's own pages ────────────────────────────────────────────
+
+
+@owner_router.get("/activity")
+async def mac_activity(user: dict = Depends(get_current_user), recent: int | None = None):
+    """Captain for Mac for the person's pages: whether a Mac of theirs is
+    connected for agents, what it does for them now, and what it did last.
+
+    ``state``: ``connected`` (a Mac of theirs lends its hands now), ``offline``
+    (one is paired, but none lends its hands — the app is closed, or the
+    switch is off there) or ``not_set_up``."""
+    uid = str(user["id"])
+    live = connections(uid)
+    macs = [{"id": c.token_id, "name": c.mac, "version": c.version, "connected_s": int(_now() - c.connected_at),
+             "stopped": list(c.stopped), "working": c.working, "locked": c.locked} for c in live]
+    state = "connected" if live else "offline" if await _set_up(uid) else "not_set_up"
+    keep = RECENT_KEEP if recent is None else max(0, min(int(recent), RECENT_KEEP))
+    return {"state": state, "macs": macs, **activity(uid, keep)}
+
+
+class StopBody(BaseModel):
+    agent: str = Field("", max_length=80)     # an agent's slug; "": every agent working there
+    mac: str = Field("", max_length=80)       # a Mac's id; "": every Mac of theirs
+
+
+@owner_router.post("/stop")
+async def mac_stop(body: StopBody, user: dict = Depends(get_current_user)) -> dict:
+    """Stop an agent on the person's Mac, from Flight Deck. The Mac holds it
+    stopped until the person lets it again there."""
+    uid = str(user["id"])
+    told = 0
+    for conn in connections(uid):
+        if body.mac and conn.token_id != body.mac:
+            continue
+        try:
+            await conn.send({"type": "stop", "agent": body.agent})
+            told += 1
+        except Exception:
+            continue
+        if body.agent and body.agent not in conn.stopped:
+            conn.stopped = (*conn.stopped, body.agent)   # until the Mac says its own list
+        # Its requests in flight get their answer now, not when they time out.
+        for act in list(_ACTS.values()):
+            if act.conn is conn and (not body.agent or act.slug == body.agent) and not act.future.done():
+                act.future.set_result({"ok": False, "stopped": True, "code": "stopped", "error": STOPPED})
+    return {"ok": True, "macs": told}

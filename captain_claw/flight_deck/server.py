@@ -2462,6 +2462,9 @@ from captain_claw.flight_deck.browser_clip import owner_router as browser_owner_
 from captain_claw.flight_deck.browser_clip import router as browser_clip_router
 from captain_claw.flight_deck.browser_hands import agent_router as browser_hands_agent_router
 from captain_claw.flight_deck.browser_hands import router as browser_hands_router
+from captain_claw.flight_deck.mac_hands import agent_router as mac_hands_agent_router
+from captain_claw.flight_deck.mac_hands import owner_router as mac_hands_owner_router
+from captain_claw.flight_deck.mac_hands import router as mac_hands_router
 from captain_claw.flight_deck.browser_recordings import owner_router as browser_recordings_owner_router
 from captain_claw.flight_deck.browser_recordings import router as browser_recordings_router
 from captain_claw.flight_deck.browser_playbooks import router as browser_playbooks_router
@@ -2660,6 +2663,10 @@ app.include_router(browser_owner_router)
 # … and the person's Chrome lent to their agents' browser tool (browser_hands.py).
 app.include_router(browser_hands_router)
 app.include_router(browser_hands_agent_router)
+# … and the person's Mac lent to their own agents (mac_hands.py; Captain for Mac's socket).
+app.include_router(mac_hands_router)
+app.include_router(mac_hands_agent_router)
+app.include_router(mac_hands_owner_router)
 # … and the agents' web searches run there, on the engine the person picked (browser_search.py).
 app.include_router(browser_search_owner_router)
 # … and the web pages read there for their web_fetch, when the person turned that on (browser_fetch.py).

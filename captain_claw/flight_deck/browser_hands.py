@@ -82,6 +82,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
 from captain_claw.flight_deck import browser_waits as waits
+from captain_claw.flight_deck import hands_link as link
 from captain_claw.flight_deck import person_asks as asks
 from captain_claw.flight_deck.auth import get_db, get_mcp_user, hash_token
 from captain_claw.flight_deck.browser_clip import (
@@ -161,8 +162,7 @@ CONNECT_WAIT_S = 600.0
 MINTED_KEEP_S = 600.0
 
 
-def _now() -> float:
-    return time.monotonic()
+_now = link.now
 
 
 @dataclass(eq=False)
@@ -549,10 +549,7 @@ def finish(act: _Act, result: dict | None) -> None:
         row["error"] = _error_said(result)
     if robot.get("outcome"):
         row["robot"] = {"site": str(robot.get("site") or ""), "outcome": str(robot.get("outcome") or "")}
-    kept = _RECENT.get(act.user_id)
-    if kept is None:
-        kept = _RECENT[act.user_id] = deque(maxlen=RECENT_KEEP)
-    kept.append(row)
+    link.keep_recent(_RECENT, act.user_id, row, RECENT_KEEP)
 
 
 def activity(user_id: str, recent: int = RECENT_KEEP) -> dict:
@@ -578,8 +575,7 @@ def live_connections(user_id: str) -> list[_Conn]:
     agents' browser tool, running their web searches, or both. First the
     browsers where this deck is the one in use (Captain for Chrome can be on
     several decks; extensions before 0.11.1 don't say), then freshest first."""
-    now = _now()
-    live = [c for c in _CONNS.get(str(user_id), []) if not c.closed and now - c.last_seen < STALE_S]
+    live = link.live(_CONNS, user_id, STALE_S)
     return sorted(live, key=lambda c: (c.primary, max(c.focused_at, c.connected_at)), reverse=True)
 
 
@@ -666,36 +662,21 @@ async def drop_agent_browser(user_id: str, row_id: str = "", slug: str = "") -> 
     return True
 
 
+# The table of sockets and an act's way there and back are shared with the
+# person's Mac (``hands_link``, ``mac_hands``); the tables here are this module's own.
+
+
 def _register(conn: _Conn) -> None:
-    mine = [c for c in _CONNS.get(conn.user_id, []) if not c.closed]
     # The same browser reconnecting replaces its old socket.
-    for old in [c for c in mine if c.token_id == conn.token_id]:
-        old.closed = True
-        _fail_acts(old, "The browser reconnected; ask again.")
-    mine = [c for c in mine if not c.closed]
-    while len(mine) >= MAX_CONNS_PER_USER:
-        oldest = min(mine, key=lambda c: c.last_seen)
-        oldest.closed = True
-        _fail_acts(oldest, "The browser was replaced by another.")
-        mine.remove(oldest)
-    mine.append(conn)
-    _CONNS[conn.user_id] = mine
+    link.register(_CONNS, _ACTS, conn, limit=MAX_CONNS_PER_USER)
 
 
 def _unregister(conn: _Conn) -> None:
-    conn.closed = True
-    left = [c for c in _CONNS.get(conn.user_id, []) if c is not conn and not c.closed]
-    if left:
-        _CONNS[conn.user_id] = left
-    else:
-        _CONNS.pop(conn.user_id, None)
-    _fail_acts(conn, "The browser disconnected before it answered.")
+    link.unregister(_CONNS, _ACTS, conn)
 
 
 def _fail_acts(conn: _Conn, why: str) -> None:
-    for act in list(_ACTS.values()):
-        if act.conn is conn and not act.future.done():
-            act.future.set_result({"ok": False, "error": why})
+    link.fail_acts(_ACTS, conn, why)
 
 
 async def drop_token(user_id: str, token_id: str) -> None:
@@ -777,33 +758,13 @@ async def _still_valid(conn: _Conn) -> bool:
     return bool(row) and str(row.get("id")) == conn.token_id
 
 
-def _clip_text(value: Any, limit: int) -> str:
-    s = value if isinstance(value, str) else ("" if value is None else str(value))
-    return s if len(s) <= limit else s[: limit - 40] + f"\n… (cut at {limit:,} characters)"
+_clip_text = link.clip_text
 
 
 def _clean_result(msg: dict, content_limit: int = MAX_CONTENT_CHARS) -> dict:
     """What the agent gets from the browser's answer — bounded, known keys only."""
-    out: dict[str, Any] = {"ok": bool(msg.get("ok"))}
-    if msg.get("content") is not None:
-        out["content"] = _clip_text(msg.get("content"), content_limit)
-    if msg.get("error"):
-        out["error"] = _clip_text(msg.get("error"), 4000)
-    image = msg.get("image")
-    if isinstance(image, str) and image and len(image) <= MAX_IMAGE_CHARS:
-        out["image"] = image
-        out["image_type"] = "image/png" if msg.get("image_type") == "image/png" else "image/jpeg"
-    data = msg.get("data")
-    if isinstance(data, dict):
-        try:
-            text = json.dumps(data, ensure_ascii=False)
-        except (TypeError, ValueError):
-            text = ""
-        if text and len(text) <= MAX_CONTENT_CHARS:
-            out["data"] = data
-    if not out["ok"] and not out.get("error"):
-        out["error"] = "The browser couldn't do that."
-    return out
+    return link.clean_result(msg, content_limit=content_limit, data_limit=MAX_CONTENT_CHARS,
+                             image_limit=MAX_IMAGE_CHARS)
 
 
 # ── The extension's socket ────────────────────────────────────────────
@@ -813,22 +774,12 @@ def _clean_result(msg: dict, content_limit: int = MAX_CONTENT_CHARS) -> dict:
 async def hands_ws(ws: WebSocket) -> None:
     """One browser lending itself to the person's agents. The first message
     says who it is: ``{"type": "hello", "token", "browser", "version"}``."""
-    await ws.accept()
-    try:
-        first = json.loads(await asyncio.wait_for(ws.receive_text(), HELLO_WAIT_S))
-    except (asyncio.TimeoutError, ValueError, WebSocketDisconnect, RuntimeError, KeyError):
-        await _close(ws, 4400, "Say hello first.")
-        return
-    if not isinstance(first, dict) or first.get("type") != "hello":
-        await _close(ws, 4400, "Say hello first.")
+    first = await link.read_hello(ws, HELLO_WAIT_S)
+    if first is None:
         return
     found = await _browser_token(str(first.get("token") or ""))
     if found is None:
-        try:
-            await ws.send_text(json.dumps({"type": "denied", "error": "This browser isn't connected to Flight Deck."}))
-        except Exception:
-            pass
-        await _close(ws, 4401, "Not connected.")
+        await link.deny(ws, "This browser isn't connected to Flight Deck.")
         return
     user, row = found
     conn = _Conn(ws=ws, user_id=str(user["id"]), token_id=str(row["id"]),
@@ -915,17 +866,8 @@ def _apply_prefs(conn: _Conn, msg: dict) -> None:
         conn.search_engines = tuple(e for e in dict.fromkeys(str(x) for x in raw[:20]) if e in ENGINES)
 
 
-def _stopped_list(raw: Any) -> tuple[str, ...]:
-    if not isinstance(raw, list):
-        return ()
-    return tuple(str(s)[:80] for s in raw[:200] if isinstance(s, str) and s)
-
-
-async def _close(ws: WebSocket, code: int, reason: str) -> None:
-    try:
-        await ws.close(code=code, reason=reason)
-    except Exception:
-        pass
+_stopped_list = link.stopped_list
+_close = link.close
 
 
 class _FilesMeta(BaseModel):
@@ -1128,21 +1070,14 @@ async def agent_act(body: ActBody, request: Request) -> dict:
     _ACTS[act.id] = act
     result: dict | None = None
     try:
-        try:
-            await conn.send({"type": "act", "id": act.id, "agent": {"slug": slug, "name": name},
-                             "action": body.action, "args": body.args, "wait": body.wait})
-        except Exception:
+        answered = await link.round_trip(
+            conn, act, {"type": "act", "id": act.id, "agent": {"slug": slug, "name": name},
+                        "action": body.action, "args": body.args, "wait": body.wait}, body.wait,
+            timed_out=f"The browser didn't finish in {int(body.wait)} s (the page may still be loading). "
+                      "Take a screenshot or read the page to see where it is.")
+        if answered is None:
             return {"ok": False, "error": "Couldn't reach the browser; it may have just closed."}
-        try:
-            result = await asyncio.wait_for(asyncio.shield(act.future), body.wait)
-        except asyncio.TimeoutError:
-            try:
-                await conn.send({"type": "cancel", "id": act.id})
-            except Exception:
-                pass
-            result = {"ok": False, "timeout": True,
-                      "error": f"The browser didn't finish in {int(body.wait)} s (the page may still be loading). "
-                               "Take a screenshot or read the page to see where it is."}
+        result = answered
         if act.files:
             result["files"] = list(act.files)
             result["folder"] = f"vfs:{CLIP_PROJECT}/{act.folder}/"

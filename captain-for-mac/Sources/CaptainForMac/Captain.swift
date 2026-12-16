@@ -84,7 +84,11 @@ final class Captain: ObservableObject {
             .store(in: &bag)
         voice.onFinish = { [weak self] text, _ in self?.voiceDone(text) }
         lastApp = NSWorkspace.shared.frontmostApplication
+        linkHands()
     }
+
+    /// The channel agents' requests come over (Hands.swift) uses the same deck and token.
+    private func linkHands() { HandsLink.shared.configure(base: deck.base, token: deck.token) }
 
     /// For checking the app against a test deck: a token that never touches the Keychain.
     static let testToken = ProcessInfo.processInfo.environment["CAPTAIN_FOR_MAC_TOKEN"]
@@ -127,6 +131,7 @@ final class Captain: ObservableObject {
         pairState = ""
         deck.base = prefs.deckBase
         deck.token = Keychain.token(for: prefs.deckBase)
+        linkHands()
         me = nil
         meError = nil
         if connected { Task { await refreshMe() } }
@@ -150,6 +155,7 @@ final class Captain: ObservableObject {
         } catch let e as DeckError where e.status == 401 {
             Keychain.removeToken(for: deck.base)
             deck.token = nil
+            linkHands()
             me = nil
             meError = "Flight Deck doesn't know this Mac any more — connect it again."
         } catch {
@@ -184,6 +190,7 @@ final class Captain: ObservableObject {
                         guard let token = r.token else { break }
                         if !Self.testing { Keychain.setToken(token, for: base) }
                         self.deck.token = token
+                        self.linkHands()
                         self.pairing = nil
                         self.pairState = ""
                         await self.refreshMe()
@@ -225,6 +232,7 @@ final class Captain: ObservableObject {
             await deck.disconnect()
             Keychain.removeToken(for: base)
             deck.token = nil
+            linkHands()
             me = nil
         }
     }

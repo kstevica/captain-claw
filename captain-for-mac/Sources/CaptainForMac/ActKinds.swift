@@ -781,19 +781,25 @@ extension HandsSession {
         }
         guard onScreen(t, win), let frame = AX.frame(win) else { throw Fail("needs_window", "The window isn't on screen: there is nothing to picture.") }
         let side = CGFloat(min(max((req["max_side"] as? Int) ?? 1600, 400), 2400))
-        guard let image = await ScreenImage.capture(mode: .window, pid: t.pid, windowFrame: frame, pointer: .zero, maxSide: side),
-              let png = ScreenImage.png(image) else {
+        guard let image = await ScreenImage.capture(mode: .window, pid: t.pid, windowFrame: frame, pointer: .zero, maxSide: side) else {
             throw Fail("no_effect", "Couldn't take a picture of that window.")
         }
+        let scale = Double(image.width) / Double(max(frame.width, 1))
+        let place: [String: Any] = ["x": Double(frame.minX), "y": Double(frame.minY), "width": Double(frame.width), "height": Double(frame.height)]
+        let said = "A picture of “\(AX.string(win, kAXTitleAttribute) ?? "")”: \(image.width)×\(image.height) pixels."
+        // For an agent on the deck the picture travels in the answer; nothing is written on this Mac.
+        if (req["inline"] as? Bool) == true {
+            guard let jpeg = ScreenImage.jpeg(image) else { throw Fail("no_effect", "Couldn't take a picture of that window.") }
+            return ["say": said, "image": jpeg.base64EncodedString(), "image_type": "image/jpeg", "pixels": [image.width, image.height],
+                    "window": place, "pixels_per_point": (scale * 1000).rounded() / 1000]
+        }
+        guard let png = ScreenImage.png(image) else { throw Fail("no_effect", "Couldn't take a picture of that window.") }
         let path = (req["path"] as? String).map { ($0 as NSString).expandingTildeInPath }
             ?? NSTemporaryDirectory() + "captain-shot-\(Int(Date().timeIntervalSince1970 * 1000)).png"
         do { try png.write(to: URL(fileURLWithPath: path)) } catch {
             throw Fail("no_effect", "Couldn't save the picture: \(error.localizedDescription)")
         }
-        let scale = Double(image.width) / Double(max(frame.width, 1))
-        return ["say": "A picture of “\(AX.string(win, kAXTitleAttribute) ?? "")”: \(image.width)×\(image.height) pixels.", "path": path,
-                "pixels": [image.width, image.height],
-                "window": ["x": Double(frame.minX), "y": Double(frame.minY), "width": Double(frame.width), "height": Double(frame.height)],
+        return ["say": said, "path": path, "pixels": [image.width, image.height], "window": place,
                 "pixels_per_point": (scale * 1000).rounded() / 1000]
     }
 

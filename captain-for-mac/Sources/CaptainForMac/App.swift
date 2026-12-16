@@ -14,7 +14,8 @@ enum Main {
         // something any program on the Mac can pass, and the app's permissions would answer it.
         // Reading and acting from the command line exist in a debug build only (swift build).
         #if !DEBUG
-        let devOnly = ["--probe", "--fixture", "--hands-trial", "--survey", "--outline", "--act", "--selftest-hands", "--selftest", "--demo"]
+        let devOnly = ["--probe", "--fixture", "--hands-trial", "--survey", "--outline", "--act", "--selftest-hands", "--selftest", "--demo",
+                       "--hands-link", "--selftest-link"]
         if let flag = devOnly.first(where: args.contains) {
             FileHandle.standardError.write(Data("\(flag) exists only in a debug build (swift build).\n".utf8))
             exit(2)
@@ -33,6 +34,9 @@ enum Main {
         // (Consent.swift), here as anywhere.
         if args.contains("--act") { HandsCLI.act(args); return }
         if args.contains("--selftest-hands") { HandsCLI.selftest(args); return }
+        // Hands plan H3: the channel to a deck, against the fixture (checks/channel_check.py drives it).
+        if args.contains("--hands-link") { HandsCLI.link(args); return }
+        if args.contains("--selftest-link") { HandsCLI.linkSelftest(); return }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -127,8 +131,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let b = status?.button else { return }
         if let w {
             b.image = NSImage(systemSymbolName: w.paused ? "hand.raised" : "hand.point.up.left.fill", accessibilityDescription: "An agent is working this Mac")
-            b.toolTip = w.paused ? "\(w.agent) is paused in \(w.app) — right-click to stop it"
-                : "\(w.agent) is working in \(w.app) — right-click to stop it, or press Esc twice"
+            let who = HandsStore.shared.label(w.agent)
+            b.toolTip = w.paused ? "\(who) is paused in \(w.app) — right-click to stop it"
+                : "\(who) is working in \(w.app) — right-click to stop it, or press Esc twice"
         } else {
             b.image = NSImage(systemSymbolName: "dot.viewfinder", accessibilityDescription: "Captain")
             b.toolTip = "Captain — click to ask about what's on screen"
@@ -164,13 +169,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let prefs = Prefs.shared
         let hands = HandsStore.shared
         if let w = hands.working {
-            let stop = NSMenuItem(title: "Stop \(w.agent)", action: #selector(menuStop), keyEquivalent: "")
+            let stop = NSMenuItem(title: "Stop \(hands.label(w.agent))", action: #selector(menuStop), keyEquivalent: "")
             stop.target = self
             menu.addItem(stop)
             menu.addItem(.separator())
         }
         for agent in hands.stopped {
-            let again = NSMenuItem(title: "Let \(agent) work here again", action: #selector(menuLetAgain(_:)), keyEquivalent: "")
+            let again = NSMenuItem(title: "Let \(hands.label(agent)) work here again", action: #selector(menuLetAgain(_:)), keyEquivalent: "")
             again.target = self
             again.representedObject = agent
             menu.addItem(again)

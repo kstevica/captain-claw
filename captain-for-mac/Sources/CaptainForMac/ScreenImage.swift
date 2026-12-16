@@ -69,6 +69,10 @@ enum ScreenImage {
         NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
     }
 
+    static func jpeg(_ image: CGImage, quality: Double = 0.72) -> Data? {
+        NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: quality])
+    }
+
     /// The text in *image*, top to bottom, on this Mac (Vision).
     static func ocr(_ image: CGImage, mode: String = "accurate") -> String {
         let req = VNRecognizeTextRequest()

@@ -73,6 +73,50 @@ export const listConnections = () =>
   fdFetch<{ browsers: ConnectedBrowser[]; mac_app?: boolean; extension_version?: string }>('/fd/browsers')
     .then((r) => ({ browsers: r.browsers, macApp: !!r.mac_app, extensionVersion: r.extension_version || '' }))
 
+/** A Mac that lends its hands to the person's agents now (Captain for Mac › Settings › Hands). */
+export interface MacHands {
+  id: string
+  name: string
+  version: string
+  /** Agents the person stopped there (their ids). Only the Mac lets one again. */
+  stopped: string[]
+  working: { agent: string; app: string; paused: boolean } | null
+  /** Its screen is locked: nothing there is read or worked until the person unlocks it. */
+  locked: boolean
+}
+
+export interface MacAct {
+  agent: string
+  slug: string
+  app: string
+  mac: string
+  doing?: string
+  paused?: boolean
+  for_s?: number
+  says?: string
+  ok?: boolean
+  error?: string
+  at?: string
+}
+
+export interface MacActivity {
+  state: 'connected' | 'offline' | 'not_set_up'
+  macs: MacHands[]
+  now: MacAct[]
+  recent: MacAct[]
+}
+
+/** What the person's Macs do for their agents now, and did last. */
+export const macActivity = (recent = 5) => fdFetch<MacActivity>(`/fd/mac-hands/activity?recent=${recent}`)
+
+/** Stop an agent on a Mac (agent '' = every agent working there). Only the Mac lets it again. */
+export const stopOnMac = (mac: string, agent = '') =>
+  fdFetch<{ ok: boolean; macs: number }>('/fd/mac-hands/stop', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mac, agent }),
+  })
+
 export const removeBrowser = (id: string) =>
   fdFetch<{ ok: boolean }>(`/fd/browsers/${encodeURIComponent(id)}`, { method: 'DELETE' })
 

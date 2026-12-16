@@ -166,7 +166,7 @@ final class HandsOverlay: NSObject {
             frameView.color = color
             frameView.needsDisplay = true
         }
-        let text = g.paused ? "\(g.agent) is paused — you're using this window" : "\(g.agent) is working here"
+        let text = g.paused ? "\(g.who) is paused — you're using this window" : "\(g.who) is working here"
         if words.stringValue != text { words.stringValue = text }
         goOn.isHidden = !g.paused
         label.contentView?.layer?.backgroundColor = color.blended(withFraction: 0.35, of: .black)?.cgColor
