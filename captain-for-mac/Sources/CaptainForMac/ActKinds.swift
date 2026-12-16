@@ -49,6 +49,7 @@ extension HandsSession {
             }
             wanted = name
         }
+        try await confirm(t, win, "press \(d)", risk(ofPressing: entry))
         return try await withEffects(t, window: win, target: entry) {
             if let name = wanted ?? (actions.contains(kAXPressAction) ? kAXPressAction : nil) {
                 let e = AXUIElementPerformAction(entry.ax, name as CFString)
@@ -144,6 +145,7 @@ extension HandsSession {
         func isOn() -> Bool { valueString(entry.ax) == "1" }
         if isOn() == want { return ["say": "\(d) is already \(want ? "on" : "not on").", "way": "none"] }
         let win = windowOf(entry.ax)
+        try await confirm(t, win, "turn \(d) \(want ? "on" : "off")", Risk.hit(entry.label).map { "it says “\($0)”" })
         return try await withEffects(t, window: win, target: entry, quiet: 0.06, most: 0.3, reportValue: false) {
             var way = "element"
             if ElementWalker.actionNames(entry.ax).contains(kAXPressAction) {
@@ -208,7 +210,12 @@ extension HandsSession {
         if !shown, entry.inWeb {
             throw Fail("needs_window", "\(d) is in a web page, and a page takes text only while its window is on screen. Show the window (show), then try again.")
         }
-        return try await withEffects(t, window: win, target: entry, quiet: 0.06, most: 0.3, reportValue: false) {
+        // A page takes text as typing, and a line break typed is a Return pressed.
+        if entry.inWeb, text.contains("\n") {
+            try await confirm(t, win, "type text with a line break into \(d)", returnRisk(t, win, el), use: .keys)
+        }
+        return try await withEffects(t, window: win, target: entry, quiet: 0.06, most: 0.3, reportValue: false,
+                                     use: entry.inWeb ? .keys : .act) {
             let before = self.valueString(el)
             let want: String? = mode == "replace" ? text : (mode == "append" ? before + text : nil)
             @MainActor func reached() -> Bool {
@@ -275,6 +282,9 @@ extension HandsSession {
     /// Typing into whatever has focus in the app (or into *ref* / *find*, focused first).
     func typeText(_ req: [String: Any]) async throws -> [String: Any] {
         guard let text = req["text"] as? String, !text.isEmpty else { throw Fail("bad_request", "type needs text.") }
+        if let tab = text.firstIndex(of: "\t"), text[tab...].contains(where: \.isNewline) {
+            throw Fail("bad_request", "A Tab and then a Return in one text can't be judged in advance (the Tab moves the focus): send them as two steps.")
+        }
         var t: Target
         var win: AXUIElement?
         var entry: RefTable.Entry? = nil
@@ -302,7 +312,10 @@ extension HandsSession {
         try refuseSecret(focused, d)
         let into = entry ?? RefTable.Entry(ax: focused, pid: t.pid, role: AX.string(focused, kAXRoleAttribute) ?? "", subrole: "",
                                            label: "", path: "", word: d, secure: false, inWeb: false)
-        return try await withEffects(t, window: win ?? windowOf(focused), target: into, reportValue: false) {
+        if text.contains("\n") {
+            try await confirm(t, win ?? windowOf(focused), "type text that presses Return in \(d)", returnRisk(t, win ?? windowOf(focused), focused), use: .keys)
+        }
+        return try await withEffects(t, window: win ?? windowOf(focused), target: into, reportValue: false, use: .keys) {
             let before = self.valueString(focused)
             Synth.type(text, to: t.pid)
             let changed = await self.poll(0.5 + Double(text.count) * 0.004) { self.valueString(focused) != before }
@@ -331,12 +344,32 @@ extension HandsSession {
         if plain, !onScreen(t, win) {
             throw Fail("needs_window", "Plain keys reach \(t.name) only while its window is on screen (a ⌘ shortcut works either way). Show the window (show), then try again.")
         }
-        return try await withEffects(t, window: win) {
+        // In a browser a shortcut can change the page; what the next keys would land on is checked first.
+        let shortcutFirst = combos.dropLast().contains { !$0.flags.isDisjoint(with: [.maskCommand, .maskControl]) }
+        if shortcutFirst, ScreenReader.browsers.contains(t.app.bundleIdentifier ?? "") {
+            throw Fail("bad_request", "In a browser a shortcut goes on its own: where the keys after it would land has to be checked first.")
+        }
+        // What Return or Space would press is read before any key goes out. After a key that moves
+        // the focus or opens something (a shortcut, Tab, an arrow, Esc) it can't be read in advance.
+        var moved = false
+        for c in combos {
+            let presses = c.text == nil && ["return", "enter", "space"].contains(c.key) && c.flags.isDisjoint(with: [.maskCommand, .maskControl])
+            if presses, moved {
+                throw Fail("bad_request", "Return or Space after a shortcut, Tab or an arrow goes in its own step: what it would press has to be read first.")
+            }
+            if c.text == nil, !presses { moved = true }
+        }
+        let sent = combos.map(\.words).joined(separator: " ")
+        try await confirm(t, win, "send \(combos.contains { $0.text != nil } ? "keys" : sent)", risk(ofKeys: combos, t, win, focused), use: .keys)
+        // The record never holds what was typed.
+        let typed = combos.filter(\.printable).count
+        let log = typed == 0 ? "Sent \(sent) to \(t.name)." : "Sent \(combos.count) keys to \(t.name)."
+        return try await withEffects(t, window: win, use: .keys) {
             for c in combos {
                 Synth.key(c, to: t.pid)
                 await HandsCLI.nap(0.03)
             }
-            return Done(say: "Sent \(combos.map(\.words).joined(separator: " ")) to \(t.name).", way: "keys")
+            return Done(say: "Sent \(sent) to \(t.name).", way: "keys", log: log)
         }
     }
 
@@ -388,12 +421,14 @@ extension HandsSession {
         }
         // A menu, not a command: say what's in it.
         guard let item, level.isEmpty else {
+            try gate.enter(t.app, try? window(t, req), .read)
             let at = walked.isEmpty ? "\(t.name)'s menus" : "“\(walked.joined(separator: " › "))” has"
             return ["say": "\(at): \(listing(level)).", "way": "none"]
         }
         let path = walked.joined(separator: " › ")
         if isOff(item) { throw Fail("off", "“\(path)” is off (greyed out) right now.") }
         let win = try? window(t, req)
+        try await confirm(t, win, "choose “\(path)” from the menu", Risk.hit(walked.last ?? "").map { "the command says “\($0)”" })
         return try await withEffects(t, window: win) {
             let e = AXUIElementPerformAction(item, kAXPressAction as CFString)
             guard e == .success || e == .cannotComplete else {
@@ -430,6 +465,7 @@ extension HandsSession {
             guard ["AXPopUpButton", "AXMenuButton", "AXComboBox"].contains(entry.role) else {
                 throw Fail("cant", "\(d) has no options to choose from.")
             }
+            try await confirm(t, win, "choose “\(option)” in \(d)", Risk.hit(option).map { "the option says “\($0)”" })
             return try await withEffects(t, window: win, target: entry, quiet: 0.06, most: 0.3, reportValue: false) {
                 try await self.pick(entry, option, d)
             }
@@ -607,6 +643,7 @@ extension HandsSession {
         let t = try targetApp(req)
         let front = (req["front"] as? Bool) ?? false
         var did: [String] = []
+        try gate.enter(t.app, try? window(t, req), .act)
         if t.app.isHidden {
             t.app.unhide()
             _ = await poll(1.0) { !t.app.isHidden }
@@ -632,6 +669,25 @@ extension HandsSession {
                 : "\(t.name)'s window “\(title)” is on screen now (\(state)).", "way": "element"]
     }
 
+    /// May this agent use the app at *url*? Asked before the app is started.
+    private func admit(at url: URL?, _ fallback: String) throws {
+        guard let url else { return }
+        let bundle = Bundle(url: url)?.bundleIdentifier ?? ""
+        let name = FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+        if let running = NSWorkspace.shared.runningApplications.first(where: { $0.bundleURL?.standardizedFileURL == url.standardizedFileURL }) {
+            try gate.admit(running)
+            return
+        }
+        try gate.admit(bundle: bundle, key: bundle.isEmpty ? url.appendingPathComponent("Contents/MacOS").path : bundle,
+                       name: name.isEmpty ? fallback : name)
+    }
+
+    /// An app from where apps are installed (not one that just arrived in Downloads).
+    private static func standardApp(_ url: URL) -> Bool {
+        let path = url.standardizedFileURL.path
+        return ["/Applications/", "/System/Applications/", "/System/Library/CoreServices/"].contains { path.hasPrefix($0) }
+    }
+
     private static func appURL(_ name: String) -> URL? {
         if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: name) { return u }
         let want = norm(name.hasSuffix(".app") ? String(name.dropLast(4)) : name)
@@ -655,6 +711,10 @@ extension HandsSession {
             guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
                 throw Fail("bad_request", "open takes a web address that starts with http:// or https://.")
             }
+            if gate.showsDeck(address) {
+                throw Fail("never", "That address is the person's Flight Deck. An agent never opens or works the deck's own pages.")
+            }
+            try admit(at: NSWorkspace.shared.urlForApplication(toOpen: url), "the browser")
             do { _ = try await NSWorkspace.shared.open(url, configuration: cfg) } catch {
                 throw Fail("no_effect", "Couldn't open that address: \(error.localizedDescription)")
             }
@@ -664,6 +724,18 @@ extension HandsSession {
             let full = (path as NSString).expandingTildeInPath
             guard FileManager.default.fileExists(atPath: full) else { throw Fail("not_found", "There is no file at \(path).") }
             let file = URL(fileURLWithPath: full)
+            let with = (req["with"] as? String).flatMap(Self.appURL)
+            let isApp = file.pathExtension.lowercased() == "app"
+            try admit(at: isApp ? file : (with ?? NSWorkspace.shared.urlForApplication(toOpen: file)), isApp ? file.lastPathComponent : "the app that opens it")
+            // Opening some files runs them.
+            var isDir: ObjCBool = false
+            FileManager.default.fileExists(atPath: full, isDirectory: &isDir)
+            let runs = Risk.runnable.contains(file.pathExtension.lowercased())
+                || (!isDir.boolValue && file.pathExtension.isEmpty && FileManager.default.isExecutableFile(atPath: full))
+            if runs, !(isApp && Self.standardApp(file)) {
+                if gate.inBatch { throw Fail("alone", "Opening \(file.lastPathComponent) runs it: that needs the person's yes, and such a step is never inside a batch.") }
+                try await gate.yes("open \(file.lastPathComponent)", why: "opening that kind of file runs it", in: "Finder")
+            }
             do {
                 if let with = req["with"] as? String {
                     guard let appURL = Self.appURL(with) else { throw Fail("not_found", "No app “\(with)” on this Mac.") }
@@ -685,6 +757,7 @@ extension HandsSession {
             return ["say": "\(running.localizedName ?? name) is already open.", "way": "none"]
         }
         guard let url = Self.appURL(name) else { throw Fail("not_found", "No app “\(name)” on this Mac.") }
+        try admit(at: url, name)
         do {
             let app = try await NSWorkspace.shared.openApplication(at: url, configuration: cfg)
             let t = try target(pid: app.processIdentifier)
@@ -702,6 +775,7 @@ extension HandsSession {
     func shot(_ req: [String: Any]) async throws -> [String: Any] {
         let t = try targetApp(req)
         let win = try window(t, req)
+        try gate.enter(t.app, win, .read)
         guard ScreenImage.allowed else {
             throw Fail("no_permission", "Captain for Mac isn't allowed to record the screen (System Settings › Privacy & Security › Screen & System Audio Recording).")
         }
@@ -724,11 +798,15 @@ extension HandsSession {
     }
 
     func clipboard(_ req: [String: Any]) throws -> [String: Any] {
-        let board = NSPasteboard.general
         if let text = req["text"] as? String {
             board.clearContents()
             guard board.setString(text, forType: .string) else { throw Fail("no_effect", "Couldn't put that on the clipboard.") }
             return ["say": "Put \(text.count) characters on the clipboard.", "way": "element"]
+        }
+        // What a password manager put there is marked as not to be read.
+        let marks = (board.types ?? []).map(\.rawValue)
+        if marks.contains(where: { $0 == "org.nspasteboard.ConcealedType" || $0.hasPrefix("com.agilebits.onepassword") }) {
+            throw Fail("secret", "What is on the clipboard is marked as a secret: an agent never reads it.")
         }
         let text = board.string(forType: .string) ?? ""
         if text.isEmpty { return ["say": "The clipboard holds no text.", "text": ""] }

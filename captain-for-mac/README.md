@@ -68,18 +68,28 @@ app's signature, so an ad-hoc build asks again after every rebuild.
 
 ## Checking it
 
-- `CaptainForMac --probe 2 [--app <bundle id>] [--shot window|screen --ocr accurate|fast] [--doc]`
+Reading the screen or acting from the command line exists in a debug build only (`swift build`, then
+`.build/debug/CaptainForMac <flag>`). The app `build.sh` makes refuses every flag below except
+`--selftest-hold`: a flag is something any program on the Mac can pass, and the app's permissions would
+answer it.
+
+- `--probe 2 [--app <bundle id>] [--shot window|screen --ocr accurate|fast] [--doc]`
   reads the screen once and prints what it got (timings, tree stats).
-- `CaptainForMac --selftest-hold` — the hold-key logic on synthetic events.
-- Hands plan H1 (the acts, before any agent can reach them) — in a debug build only (`swift build`); the
-  app `build.sh` makes refuses these two flags:
-  `--selftest-hands [--no-front] [--verbose]` opens the fixture window as its own process and works it:
-  look, find, press, tick, text (native, SwiftUI, web), select, menu, keys, scroll, wait, batch, refs that
-  outlive their element, the refusals (secret fields, greyed-out controls, a window that isn't on screen).
-  Every act is checked against the fixture's own account of what happened to it. It ends with one real
-  click on the fixture's own button (`--no-front` skips that). Exit code 0 when every check passes.
+- `--selftest-hold` — the hold-key logic on synthetic events.
+- Hands plan H1 + H2 (looking and acting, and the person staying in charge of it; no agent can reach it yet):
+  `--selftest-hands [--no-front] [--verbose]` opens the fixture window as its own process and works it.
+  Every act is checked against the fixture's own account of what happened to it, and every rule of the gate
+  against what it must refuse: off until switched on; app by app (Never / Only now / Always, per agent);
+  the never list (password managers, the system's prompts and settings, this app, the Flight Deck's pages);
+  a yes before anything that can't be taken back, never inside a batch; the person's own click pausing the
+  agent; Esc twice stopping it until the person lets it again; the frame on the window; the record, which
+  never holds what was typed. The test answers the questions through a stand-in and keeps nothing: the
+  person's own answers and clipboard are neither read nor changed. It ends with real clicks on the fixture
+  and on the question window (`--no-front` skips those). Exit code 0 when every check passes.
   `--act '<json>'` runs one request (`{"action": "look", "app": "Calculator"}`; a batch counts as one) and
   `--act -` takes a request per line on stdin and answers each on a line; `--plain` prints the words only.
+  The gate is the real one: without `--on` the person's switch in Settings decides; `--on` acts as switched
+  on and keeps nothing; `--allow <bundle id,…>` counts those apps as answered "Only now"; `--agent <name>`.
   Actions: `apps`, `look`, `find`, `press`, `tick`, `set_text`, `type`, `keys`, `menu`, `select`, `scroll`,
   `show`, `open`, `wait`, `shot`, `clipboard`, `batch` (up to 10 steps; a step can carry `then`: what must
   be true after it). An element is named by `ref` (from look or find) or by `find` (what it's called).

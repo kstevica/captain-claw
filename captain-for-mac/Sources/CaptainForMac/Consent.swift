@@ -1,0 +1,420 @@
+import AppKit
+import ApplicationServices
+import Combine
+import Foundation
+
+// Hands plan H2: the person stays in charge. Everything an agent asks of this
+// Mac passes the gate first:
+//   · off until switched on;
+//   · app by app — Never / Only now / Always, asked in a window of this app;
+//   · never, whatever the answers: password managers, the system's own prompts
+//     and settings, this app's windows, the person's Flight Deck;
+//   · a yes before anything that can't be taken back (Risk.swift says which);
+//   · the person's own input in the window pauses the agent;
+//   · Stop, which holds until the person lets the agent again.
+// The decisions are code in this app. No request can change them.
+
+extension Notification.Name {
+    static let handsStopped = Notification.Name("captain.hands.stopped")
+}
+
+/// What the person has decided, and what is going on now.
+@MainActor
+final class HandsStore: ObservableObject {
+    static let shared = HandsStore(defaults: .standard)
+
+    struct Working: Equatable {
+        var agent: String
+        var app: String
+        var paused: Bool
+    }
+
+    struct Line: Identifiable {
+        let id = UUID()
+        let at: Date
+        let agent: String
+        let app: String
+        let words: String
+        let refused: Bool
+    }
+
+    private let d: UserDefaults?
+    @Published var on: Bool { didSet { d?.set(on, forKey: "handsOn") } }
+    @Published var terminals: Bool { didSet { d?.set(terminals, forKey: "handsTerminals") } }
+    /// agent → app → "always" | "never". "Only now" is never kept.
+    @Published var answers: [String: [String: String]] { didSet { d?.set(answers, forKey: "handsAnswers") } }
+    /// app → its name, for the list in Settings.
+    @Published var names: [String: String] { didSet { d?.set(names, forKey: "handsAppNames") } }
+    /// Agents the person stopped: nothing of theirs runs until "Let it again".
+    @Published var stopped: [String] { didSet { d?.set(stopped, forKey: "handsStopped") } }
+    @Published var working: Working?
+    @Published var log: [Line] = []
+    /// Agents with a session open on this Mac.
+    var active: Set<String> = []
+
+    /// *defaults* nil: nothing is kept (the self-test never touches the person's own answers).
+    init(defaults: UserDefaults?) {
+        d = defaults
+        on = defaults?.bool(forKey: "handsOn") ?? false
+        terminals = defaults?.bool(forKey: "handsTerminals") ?? false
+        answers = (defaults?.dictionary(forKey: "handsAnswers") as? [String: [String: String]]) ?? [:]
+        names = (defaults?.dictionary(forKey: "handsAppNames") as? [String: String]) ?? [:]
+        stopped = defaults?.stringArray(forKey: "handsStopped") ?? []
+    }
+
+    func answer(_ agent: String, _ app: String) -> String? { answers[agent]?[app] }
+
+    func set(_ agent: String, _ app: String, name: String, _ answer: String?) {
+        var mine = answers[agent] ?? [:]
+        mine[app] = answer
+        answers[agent] = mine.isEmpty ? nil : mine
+        if answer != nil { names[app] = name }
+    }
+
+    func stop(_ agent: String) {
+        if !stopped.contains(agent) { stopped.append(agent) }
+        if working?.agent == agent { working = nil }
+        note(agent, "", "Stopped by the person.", refused: true)
+        NotificationCenter.default.post(name: .handsStopped, object: agent)
+    }
+
+    /// Stop from anywhere: every agent with a session here.
+    func stopAll() {
+        var all = active
+        if let w = working { all.insert(w.agent) }
+        all.forEach(stop)
+    }
+
+    func letAgain(_ agent: String) { stopped.removeAll { $0 == agent } }
+
+    /// The record: plain words, never typed text or a field's value.
+    func note(_ agent: String, _ app: String, _ words: String, refused: Bool = false) {
+        log.append(Line(at: Date(), agent: agent, app: app, words: words, refused: refused))
+        if log.count > 200 { log.removeFirst(log.count - 200) }
+    }
+}
+
+/// Apps no answer can open to an agent.
+enum NeverList {
+    static let passwords: Set<String> = [
+        "com.apple.Passwords", "com.apple.Passwords.MenuBarExtra", "com.apple.keychainaccess", "com.1password.1password",
+        "com.agilebits.onepassword7", "com.agilebits.onepassword-osx", "com.bitwarden.desktop", "com.dashlane.Dashlane",
+        "com.dashlane.dashlanephonefinal", "com.lastpass.LastPass", "com.lastpass.lastpassmacdesktop", "org.keepassxc.keepassxc",
+        "in.sinew.Enpass-Desktop", "com.callpod.keepermac.lite", "me.proton.pass.electron", "com.nordpass.macos.nordpass",
+        "com.markmcguill.strongbox.mac", "com.siber.roboform",
+    ]
+
+    /// The system's own prompts (passwords, permissions, "are you sure you want to open…"), and its settings.
+    static let system: Set<String> = [
+        "com.apple.SecurityAgent", "com.apple.coreservices.uiagent", "com.apple.UserNotificationCenter",
+        "com.apple.LocalAuthentication.UIAgent", "com.apple.loginwindow", "com.apple.systempreferences",
+        "com.apple.AuthenticationServicesCore.AuthenticationServicesAgent", "com.apple.accessibility.universalAccessAuthWarn",
+        "com.apple.AskPermissionUI", "com.apple.security.Keychain-Circle-Notification", "com.apple.ScreenTimeAgent",
+        "com.apple.installer", "com.apple.SoftwareUpdate",
+    ]
+
+    /// This app, and the app that shows the person's Flight Deck.
+    static let captain: Set<String> = ["com.captainclaw.formac", "com.captainclaw.desktop"]
+
+    static let terminals: Set<String> = [
+        "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "net.kovidgoyal.kitty", "com.github.wez.wezterm",
+        "org.alacritty", "io.alacritty", "co.zeit.hyper", "com.mitchellh.ghostty", "org.tabby", "com.apple.ScriptEditor2",
+        "com.apple.Automator", "com.apple.shortcuts",
+    ]
+
+    /// Why *bundle* is never an agent's to use (nil: it can be asked for).
+    static func why(_ bundle: String, name: String, terminalsOn: Bool) -> String? {
+        if passwords.contains(bundle) { return "\(name) keeps passwords: an agent never reads or works it." }
+        if system.contains(bundle) {
+            return bundle == "com.apple.systempreferences"
+                ? "System Settings is the person's to change: an agent never works it."
+                : "\(name) is the system asking the person something: only the person answers it."
+        }
+        if captain.contains(bundle) { return "\(name) is where the person answers their agents: an agent never works it." }
+        if terminals.contains(bundle), !terminalsOn {
+            return "\(name) runs commands, and such apps are off for agents unless the person turns them on (Captain for Mac › Settings › Hands)."
+        }
+        return nil
+    }
+}
+
+struct AskRequest {
+    enum Kind { case app, yes }
+    struct Answer {
+        let id: String
+        let title: String
+    }
+
+    let kind: Kind
+    let agent: String
+    let title: String
+    let detail: String
+    /// The first is the one that changes nothing.
+    let answers: [Answer]
+    let timeout: Double
+}
+
+/// Where a question to the person goes. At the Mac it is a window of this app
+/// that only real mouse input answers (AskPanel.swift).
+@MainActor
+protocol Asker: AnyObject {
+    /// The answer's id; nil when the person didn't answer in time or the question was taken back.
+    func ask(_ r: AskRequest) async -> String?
+    func cancel()
+}
+
+@MainActor
+final class HandsGate {
+    typealias Fail = HandsSession.Fail
+
+    /// The person hasn't said yet whether this agent may use this app.
+    struct NeedAnswer: Error {
+        let key: String
+        let name: String
+    }
+
+    enum Use { case read, act, keys }
+
+    let store: HandsStore
+    let agent: String
+    var asker: Asker
+    var askTimeout: Double = 60
+    /// Apps allowed "only now": for this session, never kept.
+    var once: Set<String> = []
+    /// This app's own windows are never an agent's.
+    var ownPids: Set<pid_t> = [getpid()]
+    /// Where the person's Flight Deck is (its pages are never an agent's).
+    var decks: [String]
+    var inBatch = false
+    private(set) var paused = false
+    private(set) var pausedBy = ""
+    private(set) var workingWindow: AXUIElement?
+    private(set) var workingPid: pid_t = 0
+    private(set) var workingName = ""
+    private(set) var lastUse = Date.distantPast
+    private var pages: [AXKey: [AXUIElement]] = [:]
+    private var watching: NSObjectProtocol?
+
+    init(store: HandsStore? = nil, agent: String, asker: Asker? = nil, decks: [String]? = nil) {
+        let store = store ?? HandsStore.shared
+        self.store = store
+        self.agent = agent
+        self.asker = asker ?? PanelAsker()
+        self.decks = decks ?? [Prefs.shared.deckBase].filter { !$0.isEmpty }
+        store.active.insert(agent)
+        watching = NotificationCenter.default.addObserver(forName: .handsStopped, object: nil, queue: .main) { [weak self] n in
+            let who = n.object as? String
+            MainActor.assumeIsolated {
+                guard let self, who == self.agent else { return }
+                self.asker.cancel()
+                self.release()
+            }
+        }
+        InputWatch.shared.add(self)
+    }
+
+    deinit {
+        if let watching { NotificationCenter.default.removeObserver(watching) }
+    }
+
+    static func key(_ app: NSRunningApplication) -> String {
+        app.bundleIdentifier ?? app.executableURL?.path ?? "pid:\(app.processIdentifier)"
+    }
+
+    // ── Before anything ──
+
+    func general() throws {
+        if store.stopped.contains(agent) {
+            throw Fail("stopped", "The person stopped \(agent) on this Mac. Only they can let it work here again (Captain for Mac › Settings › Hands).")
+        }
+        guard store.on else {
+            throw Fail("switched_off", "Agents can't use this Mac: the person hasn't switched it on (Captain for Mac › Settings › Hands › Agents can use this Mac).")
+        }
+    }
+
+    // ── Which app ──
+
+    func admit(_ app: NSRunningApplication) throws {
+        if ownPids.contains(app.processIdentifier) {
+            throw Fail("never", "Captain for Mac's own windows are never an agent's to read or work.")
+        }
+        try admit(bundle: app.bundleIdentifier ?? "", key: Self.key(app), name: app.localizedName ?? "that app")
+    }
+
+    func admit(bundle: String, key: String, name: String) throws {
+        if let why = NeverList.why(bundle, name: name, terminalsOn: store.terminals) { throw Fail("never", why) }
+        switch store.answer(agent, key) {
+        case "always": return
+        case "never": throw Fail("not_allowed", "The person doesn't let \(agent) use \(name) on this Mac.")
+        default:
+            if once.contains(key) { return }
+            throw NeedAnswer(key: key, name: name)
+        }
+    }
+
+    /// May its name and window titles be told? Without asking the person anything.
+    func mayList(_ app: NSRunningApplication) -> Bool {
+        if ownPids.contains(app.processIdentifier) { return false }
+        let key = Self.key(app)
+        if NeverList.why(app.bundleIdentifier ?? "", name: "", terminalsOn: store.terminals) != nil { return false }
+        return store.answer(agent, key) == "always" || once.contains(key)
+    }
+
+    /// Ask the person about an app, and keep what they said.
+    func settle(_ need: NeedAnswer) async throws {
+        let a = await asker.ask(AskRequest(
+            kind: .app, agent: agent, title: "Let \(agent) use \(need.name)?",
+            detail: "It could read what is in \(need.name)'s windows, and press, type and choose things there. Anything that can't be taken back still needs your yes each time.",
+            answers: [.init(id: "never", title: "Never"), .init(id: "once", title: "Only now"), .init(id: "always", title: "Always")],
+            timeout: askTimeout))
+        try general()
+        switch a {
+        case "always":
+            store.set(agent, need.key, name: need.name, "always")
+            store.note(agent, need.name, "The person lets it use \(need.name), always.")
+        case "once":
+            once.insert(need.key)
+            store.note(agent, need.name, "The person lets it use \(need.name), only now.")
+        case "never":
+            store.set(agent, need.key, name: need.name, "never")
+            store.note(agent, need.name, "The person doesn't let it use \(need.name).", refused: true)
+            throw Fail("not_allowed", "The person doesn't let \(agent) use \(need.name) on this Mac.")
+        default:
+            throw Fail("no_answer", "The person hasn't answered whether \(agent) may use \(need.name). Nothing was read or done there.")
+        }
+    }
+
+    // ── Which window ──
+
+    private static func url(_ area: AXUIElement) -> String? {
+        let (err, v) = AX.raw(area, "AXURL")
+        guard err == .success else { return nil }
+        if let u = v as? URL { return u.absoluteString }
+        return v as? String
+    }
+
+    private static func areas(in win: AXUIElement) -> [AXUIElement] {
+        var found: [AXUIElement] = []
+        var queue = [win]
+        var seen = 0
+        while !queue.isEmpty, seen < 900, found.count < 4 {
+            let cur = queue.removeFirst()
+            seen += 1
+            let v = AX.many(cur, [kAXRoleAttribute, kAXChildrenAttribute])
+            if (v[0] as? String) == "AXWebArea" {
+                found.append(cur)
+                continue
+            }
+            queue.append(contentsOf: AX.elements(v[1]))
+        }
+        return found
+    }
+
+    private static func origin(_ s: String) -> String? {
+        guard let u = URL(string: s), let scheme = u.scheme?.lowercased(), var host = u.host?.lowercased() else { return nil }
+        if ["127.0.0.1", "::1", "[::1]", "0.0.0.0"].contains(host) { host = "localhost" }
+        let port = u.port ?? (scheme == "https" ? 443 : 80)
+        return "\(host):\(port)"
+    }
+
+    func showsDeck(_ address: String) -> Bool {
+        guard let o = Self.origin(address) else { return false }
+        return decks.contains { Self.origin($0) == o }
+    }
+
+    /// Pages a walk of *win* met: remembered, and refused when one is the deck's.
+    func saw(_ win: AXUIElement, pages met: [AXUIElement]) throws {
+        if !met.isEmpty { pages[AXKey(el: win)] = met }
+        for area in met {
+            if let u = Self.url(area), showsDeck(u) { throw Self.deckFail }
+        }
+    }
+
+    private static let deckFail = Fail("never", "That window shows the person's Flight Deck. An agent never reads or works the deck's own pages (it would be answering itself).")
+
+    /// The addresses the window shows now (empty: no page in it that can be told).
+    private func addresses(_ win: AXUIElement) -> [String] {
+        let k = AXKey(el: win)
+        var urls = (pages[k] ?? []).compactMap(Self.url)
+        if urls.isEmpty {
+            let found = Self.areas(in: win)
+            pages[k] = found
+            urls = found.compactMap(Self.url)
+        }
+        if urls.isEmpty, let doc = AX.string(win, kAXDocumentAttribute) { urls = [doc] }
+        return urls
+    }
+
+    /// Entering a window, to read it or to act in it.
+    func enter(_ app: NSRunningApplication, _ win: AXUIElement?, _ use: Use) throws {
+        let name = app.localizedName ?? "the app"
+        if let win {
+            let urls = addresses(win)
+            if urls.contains(where: showsDeck) { throw Self.deckFail }
+            if use == .keys, urls.isEmpty, ScreenReader.browsers.contains(app.bundleIdentifier ?? "") {
+                throw Fail("unknown_page", "It can't be told yet which page that \(name) window shows, so no keys are sent to it. Look at the window first.")
+            }
+        }
+        if use != .read, paused {
+            throw Fail("paused", "The person is using that window themself, so \(agent) is paused. It goes on when they say so (the label on the window, or Captain for Mac › Settings › Hands).")
+        }
+        workingWindow = win
+        workingPid = app.processIdentifier
+        workingName = name
+        lastUse = Date()
+        store.working = .init(agent: agent, app: name, paused: paused)
+        HandsOverlay.shared.show(self)
+    }
+
+    /// The agent's turn here is over, or it was stopped: the frame goes.
+    func release() {
+        workingWindow = nil
+        workingPid = 0
+        if store.working?.agent == agent { store.working = nil }
+        HandsOverlay.shared.hide(self)
+    }
+
+    // ── The person's own input ──
+
+    /// *how*: "clicked", "typed", "scrolled".
+    func pause(_ how: String = "is working") {
+        guard !paused else { return }
+        paused = true
+        pausedBy = how
+        store.working = .init(agent: agent, app: workingName, paused: true)
+        store.note(agent, workingName, "Paused: the person \(how) in the window.", refused: true)
+        HandsOverlay.shared.refresh()
+    }
+
+    func goOn() {
+        guard paused else { return }
+        paused = false
+        if store.working?.agent == agent { store.working?.paused = false }
+        store.note(agent, workingName, "The person let it go on.")
+        HandsOverlay.shared.refresh()
+    }
+
+    // ── A yes before what can't be taken back ──
+
+    /// *what*: "press button “Send”"; *why*: "it says “send”".
+    func yes(_ what: String, why: String, in app: String) async throws {
+        if inBatch {
+            throw Fail("alone", "To \(what) in \(app) needs the person's yes (\(why)), and such a step is never inside a batch. Send it on its own.")
+        }
+        store.note(agent, app, "Asked the person: may it \(what)?")
+        let a = await asker.ask(AskRequest(
+            kind: .yes, agent: agent, title: "\(agent) wants to \(what) in \(app)",
+            detail: "It asks first because \(why), and that may not be something you can take back.",
+            answers: [.init(id: "no", title: "Don't"), .init(id: "yes", title: "Allow this once")],
+            timeout: askTimeout))
+        try general()
+        switch a {
+        case "yes": store.note(agent, app, "The person said yes.")
+        case "no":
+            store.note(agent, app, "The person said no.", refused: true)
+            throw Fail("refused", "The person said no: \(agent) may not \(what) in \(app).")
+        default:
+            throw Fail("no_answer", "The person hasn't answered whether \(agent) may \(what) in \(app). It was not done.")
+        }
+    }
+}

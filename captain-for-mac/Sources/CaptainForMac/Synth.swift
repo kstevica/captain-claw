@@ -67,6 +67,8 @@ enum Synth {
         var words: String
         /// A character on its own: sent as that character, whatever key makes it.
         var text: String? = nil
+        /// The key by name ("return", "s"), without its modifiers.
+        var key = ""
     }
 
     /// "cmd+shift+s", "return", "pagedown", "a".
@@ -96,14 +98,14 @@ enum Synth {
         let name = words.joined() + (key.count == 1 ? key.uppercased() : key)
         if let code = named[key] {
             return Combo(code: code, flags: flags, printable: key == "space" && flags.isDisjoint(with: [.maskCommand, .maskControl]),
-                         words: name)
+                         words: name, key: key)
         }
         guard key.count == 1 else { return nil }
         if let code = layout[key] {
-            return Combo(code: code, flags: flags, printable: flags.isDisjoint(with: [.maskCommand, .maskControl]), words: name)
+            return Combo(code: code, flags: flags, printable: flags.isDisjoint(with: [.maskCommand, .maskControl]), words: name, key: key)
         }
         guard let code = shifted[key] else { return nil }
-        return Combo(code: code, flags: flags.union(.maskShift), printable: flags.isDisjoint(with: [.maskCommand, .maskControl]), words: name)
+        return Combo(code: code, flags: flags.union(.maskShift), printable: flags.isDisjoint(with: [.maskCommand, .maskControl]), words: name, key: key)
     }
 
     static func key(_ combo: Combo, to pid: pid_t) {
@@ -124,9 +126,9 @@ enum Synth {
         var n = 0
         for ch in text {
             if ch == "\n" || ch == "\r\n" {
-                key(Combo(code: 36, flags: [], printable: true, words: "return"), to: pid)
+                key(Combo(code: 36, flags: [], printable: true, words: "return", key: "return"), to: pid)
             } else if ch == "\t" {
-                key(Combo(code: 48, flags: [], printable: true, words: "tab"), to: pid)
+                key(Combo(code: 48, flags: [], printable: true, words: "tab", key: "tab"), to: pid)
             } else {
                 var units = Array(String(ch).utf16)
                 for down in [true, false] {

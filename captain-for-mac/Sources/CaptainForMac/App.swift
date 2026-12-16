@@ -10,6 +10,16 @@ import SwiftUI
 enum Main {
     static func main() {
         let args = CommandLine.arguments
+        // The app people install has no command line into the screen or into acting: a flag is
+        // something any program on the Mac can pass, and the app's permissions would answer it.
+        // Reading and acting from the command line exist in a debug build only (swift build).
+        #if !DEBUG
+        let devOnly = ["--probe", "--fixture", "--hands-trial", "--survey", "--outline", "--act", "--selftest-hands", "--selftest", "--demo"]
+        if let flag = devOnly.first(where: args.contains) {
+            FileHandle.standardError.write(Data("\(flag) exists only in a debug build (swift build).\n".utf8))
+            exit(2)
+        }
+        #endif
         if args.contains("--probe") {
             Probe.run(args)
             return
@@ -19,18 +29,10 @@ enum Main {
         if args.contains("--hands-trial") { HandsProbe.trial(args); return }
         if args.contains("--survey") { HandsProbe.survey(args); return }
         if args.contains("--outline") { HandsProbe.outline(args); return }
-        // Hands plan H1: the acts, from the command line — in a debug build only.
-        // The app people install has no way in to them: acting for an agent
-        // comes with the person's say (H2), never through a flag anyone can pass.
-        if args.contains("--act") || args.contains("--selftest-hands") {
-            #if DEBUG
-            if args.contains("--act") { HandsCLI.act(args) } else { HandsCLI.selftest(args) }
-            #else
-            FileHandle.standardError.write(Data("--act and --selftest-hands exist only in a debug build (swift build).\n".utf8))
-            exit(2)
-            #endif
-            return
-        }
+        // Hands plan H1 + H2: the acts, from the command line. Every request passes the gate
+        // (Consent.swift), here as anywhere.
+        if args.contains("--act") { HandsCLI.act(args); return }
+        if args.contains("--selftest-hands") { HandsCLI.selftest(args); return }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -73,7 +75,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         status = item
 
-        hold.onFire = { MainActor.assumeIsolated { Captain.shared.trigger() } }
+        // While an agent is working this Mac, the held key is Stop.
+        hold.onFire = {
+            MainActor.assumeIsolated {
+                if HandsStore.shared.working != nil {
+                    HandsStore.shared.stopAll()
+                } else {
+                    Captain.shared.trigger()
+                }
+            }
+        }
+        HandsStore.shared.$working
+            .receive(on: RunLoop.main)
+            .sink { [weak self] w in self?.showWorking(w) }
+            .store(in: &bag)
         hold.onReleaseAfterFire = { MainActor.assumeIsolated { Captain.shared.keyReleased() } }
         applyHold(prefs)
         hold.start()
@@ -107,6 +122,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The menu-bar icon says when an agent has this Mac in hand.
+    private func showWorking(_ w: HandsStore.Working?) {
+        guard let b = status?.button else { return }
+        if let w {
+            b.image = NSImage(systemSymbolName: w.paused ? "hand.raised" : "hand.point.up.left.fill", accessibilityDescription: "An agent is working this Mac")
+            b.toolTip = w.paused ? "\(w.agent) is paused in \(w.app) — right-click to stop it"
+                : "\(w.agent) is working in \(w.app) — right-click to stop it, or press Esc twice"
+        } else {
+            b.image = NSImage(systemSymbolName: "dot.viewfinder", accessibilityDescription: "Captain")
+            b.toolTip = "Captain — click to ask about what's on screen"
+        }
+        b.image?.isTemplate = true
+    }
+
     private func applyHold(_ prefs: Prefs) {
         hold.key = prefs.holdKey
         hold.seconds = prefs.holdSeconds
@@ -133,6 +162,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showMenu() {
         let menu = NSMenu()
         let prefs = Prefs.shared
+        let hands = HandsStore.shared
+        if let w = hands.working {
+            let stop = NSMenuItem(title: "Stop \(w.agent)", action: #selector(menuStop), keyEquivalent: "")
+            stop.target = self
+            menu.addItem(stop)
+            menu.addItem(.separator())
+        }
+        for agent in hands.stopped {
+            let again = NSMenuItem(title: "Let \(agent) work here again", action: #selector(menuLetAgain(_:)), keyEquivalent: "")
+            again.target = self
+            again.representedObject = agent
+            menu.addItem(again)
+        }
+        if !hands.stopped.isEmpty { menu.addItem(.separator()) }
         let ask = NSMenuItem(title: "Ask about the screen", action: #selector(menuAsk), keyEquivalent: "")
         ask.target = self
         menu.addItem(ask)
@@ -154,6 +197,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status?.menu = menu
         status?.button?.performClick(nil)
         status?.menu = nil
+    }
+
+    @objc private func menuStop() { HandsStore.shared.stopAll() }
+    @objc private func menuLetAgain(_ sender: NSMenuItem) {
+        if let agent = sender.representedObject as? String { HandsStore.shared.letAgain(agent) }
     }
 
     @objc private func menuAsk() { Captain.shared.trigger() }

@@ -148,6 +148,8 @@ final class ElementWalker {
     private(set) var deferred = 0          // off-screen parts left for later (find reads them)
     private(set) var hitDeadline = false
     private(set) var webAreas = 0
+    /// The pages met on the way (the gate checks whose pages they are).
+    private(set) var pages: [AXUIElement] = []
     private(set) var hollow = 0            // big parts with nothing inside yet (a web view not built)
     private(set) var otherPressable = 0    // groups, pictures and texts that take a press
     private(set) var otherSampled = 0
@@ -256,7 +258,10 @@ final class ElementWalker {
             if !t.isEmpty { fold(t, into: sink) }
             return
         }
-        if role == "AXWebArea" { webAreas += 1 }
+        if role == "AXWebArea" {
+            webAreas += 1
+            if pages.count < 8 { pages.append(el) }
+        }
         if children.isEmpty, let f = frame, f.width >= 120, f.height >= 80,
            role == "AXGroup" || role == "AXScrollArea" || role == "AXWebArea" || role == "AXUnknown" { hollow += 1 }
 
