@@ -52,6 +52,10 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   text to point at, not a picture to study. A press on one is checked first — the text must still be at
   that place, nothing may lie over it, and what the words say decides whether you are asked — then done
   the gentlest way that works. A point in a picture is the last resort and is checked the same way.
+- **Few rounds, short answers.** Every act answers with what it changed, so the agent doesn't look again
+  after each step. A second look at a window it already has lists only what is different. A batch of up to
+  ten steps is one round: it answers once, with what the steps changed all told, and a step the next one
+  depends on can say what must be true after it — the batch stops there when it isn't.
 - **Your input wins:** click or type in the window an agent is working and it pauses until you say go on.
 - **Stop:** Esc twice, the label on the window, the menu-bar icon, the held key, or Flight Deck
   (Connections → Browser). A stopped agent stays stopped until you let it again here.
@@ -158,6 +162,14 @@ answer it.
   `E2E_CANVAS=on` gives `checks/agent_run.py` that window. The first text read of a newly built or
   updated app takes the system over half a minute, once; the app starts its reader ahead of need and a
   `look` never waits for it.
+- Hands plan H6 (the speed pass): `--selftest-hands` also checks that a second look at an unchanged window
+  is one line, that what an act answered counts as told, that a change nobody announced is listed, that the
+  turn's end brings the whole outline back, that a batch reads its window once and says what is different
+  after all its steps (and so far, when it stopped), and that a reading used again is never trusted to say
+  something isn't there. Every answer carries `cost` (window reads, their milliseconds, readings used
+  again). `checks/bench.py` is the benchmark: twenty window tasks, each given to a new agent in one
+  sentence, done-or-not decided by the test window's own record; it writes down seconds, model rounds,
+  tokens, `mac` calls and questions asked (`BENCH_REPO` + an older binary run the same tasks on older code).
 - Hands plan H0 (measuring, before agents can act on the Mac):
   `--outline <bundle id>` prints a window as an outline of things to point at (refs, roles, labels);
   `--survey <bundle id,…> [--launch]` reads each app's front window and prints counts only (no text):

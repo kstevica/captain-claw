@@ -585,6 +585,10 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         let b = NSButton(title: "Thanks", target: self, action: #selector(thanks))
         b.frame = NSRect(x: 16, y: 20, width: 90, height: 28)
         v.addSubview(b)
+        // H6: a thing that turns up a moment later, with no word from the app that anything changed.
+        let n = NSButton(title: "Note later", target: self, action: #selector(noteLater))
+        n.frame = NSRect(x: 116, y: 20, width: 110, height: 28)
+        v.addSubview(n)
         w.contentView = v
         if let f = window?.frame { w.setFrameOrigin(NSPoint(x: f.minX - 320, y: f.maxY - 200)) }
         w.orderFrontRegardless()
@@ -593,6 +597,15 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
     }
 
     @objc func thanks() { state.bump("thanks") }
+    @objc func noteLater() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            guard let self, let v = self.second?.contentView else { return }
+            let l = NSTextField(labelWithString: "Note added")
+            l.frame = NSRect(x: 150, y: 70, width: 140, height: 22)
+            v.addSubview(l)
+            self.state.bump("notes")
+        }
+    }
     @objc func rowButton() { state.bump("rowButton") }
 
     @objc func pressed() { state.bump("button") }

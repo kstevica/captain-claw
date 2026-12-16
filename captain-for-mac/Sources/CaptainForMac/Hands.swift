@@ -190,6 +190,7 @@ final class HandsLink: ObservableObject {
             if slugs == nil { s.gate.asker.cancel() }
             s.gate.release()
             s.gate.once = preAllowed
+            s.turnOver()
             lastAsked[slug] = nil
         }
     }

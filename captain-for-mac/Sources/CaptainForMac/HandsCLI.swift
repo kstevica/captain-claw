@@ -444,10 +444,22 @@ enum HandsCLI {
             let steps = (r["steps"] as? [[String: Any]]) ?? []
             check("a batch: open a sheet, fill it, save it — one round", ok(r) && saved && steps.count == 3, r,
                   note: saved ? "" : "the app has: " + str("sheetSaved"))
-            check("the answer says a sheet appeared", steps.first.map { changed($0).contains("+ sheet") } ?? false,
-                  note: steps.first.map(changed) ?? "")
-            check("the answer says the sheet went", steps.last.map { changed($0).contains("− sheet") } ?? false,
-                  note: steps.last.map(changed) ?? "")
+            // H6: a batch answers once, with the whole difference; a sheet that came and went isn't in it.
+            check("a batch says what is different after all its steps, not after each",
+                  !changed(r).contains("sheet") && steps.allSatisfy { $0["changed"] == nil }, r, note: changed(r))
+            r = await act(["action": "batch", "steps": [
+                ["action": "press", "find": "Open sheet", "then": "Save As"],
+                ["action": "press", "find": "No such button anywhere"],
+            ]])
+            check("a batch stopped half-way says what is different so far: the sheet is there",
+                  !ok(r) && code(r) == "not_found" && changed(r).contains("+ sheet"), r, note: changed(r))
+            check("what must follow a step can be plain words", (((r["steps"] as? [[String: Any]])?.first?["then"] as? String) ?? "").contains("Save As"), r)
+            r = await act(["action": "wait", "text": "Save As", "kind": "text field", "in": "sheet", "timeout": 1.0])
+            check("…or a kind of thing in a place: a text field in a sheet", ok(r), r)
+            r = await act(["action": "wait", "text": "Save As", "kind": "checkbox", "timeout": 0.4])
+            check("…and it fails when the thing there is of another kind", !ok(r) && code(r) == "timeout", r)
+            _ = await act(["action": "press", "find": "Cancel", "kind": "button"])
+            await nap(0.4)
 
             r = await act(["action": "press", "find": "Later"])
             r = await act(["action": "wait", "text": "Done later", "timeout": 4.0])
@@ -491,10 +503,10 @@ enum HandsCLI {
 
             // ── Scrolling ──
             r = await act(["action": "scroll", "find": "Row 30", "kind": "row"])
-            var look = await act(["action": "look"])
+            var look = await act(["action": "look", "full": true])
             check("scroll a row into view", ok(r) && ((look["outline"] as? String) ?? "").contains("row “Row 30”"), r)
             r = await act(["action": "scroll", "find": "Row 30", "kind": "row", "dir": "top"])
-            look = await act(["action": "look"])
+            look = await act(["action": "look", "full": true])
             check("scroll a list to its top", ok(r) && ((look["outline"] as? String) ?? "").contains("row “Row 0”"), r)
 
             n = int("button")
@@ -634,7 +646,7 @@ enum HandsCLI {
             r = await act(["action": "keys", "keys": "a"])
             check("a window showing the deck: no keys", !ok(r) && code(r) == "never", r)
             gate.decks = ["http://deck.invalid:25080"]
-            r = await act(["action": "look"])
+            r = await act(["action": "look", "full": true])
             check("the same window with another page: read as before", ok(r) && r["outline"] != nil, r)
 
             // ── A yes before what can't be taken back ──
@@ -1161,11 +1173,112 @@ enum HandsCLI {
                 check("the picture checks were skipped: no Screen Recording for this binary, or --no-front", true, note: "skipped")
             }
 
+            // ════ H6: fewer rounds, smaller answers ════
+            do {
+                let main = "Captain hands fixture"
+                func cost(_ r: [String: Any], _ k: String) -> Int { ((r["cost"] as? [String: Any])?[k] as? Int) ?? -1 }
+                func eref(_ piece: String, in lines: String) -> String {
+                    for l in lines.components(separatedBy: "\n") where l.contains(piece) {
+                        if let a = l.range(of: "[e"), let b = l[a.upperBound...].firstIndex(of: "]") { return "e" + l[a.upperBound..<b] }
+                    }
+                    return ""
+                }
+                r = await act(["action": "look", "window": main, "full": true])
+                let whole = (r["outline"] as? String) ?? ""
+                r = await act(["action": "look", "window": main])
+                check("a second look at a window that hasn't changed says so in a line, and sends no outline",
+                      ok(r) && r["outline"] == nil && (r["same"] as? Bool) == true && say(r).contains("full=true"), r)
+                r = await act(["action": "set_text", "window": main, "find": "Name", "text": "Mira"])
+                let toldByAct = changed(r).contains("Name")
+                r = await act(["action": "look", "window": main])
+                check("what an act answered counts as told: the look after it has nothing new",
+                      toldByAct && ok(r) && (r["same"] as? Bool) == true, r, note: changed(r))
+                // The window changes by itself (a label turns up a moment after a press).
+                _ = await act(["action": "press", "window": main, "find": "Later"])
+                await nap(1.3)
+                r = await act(["action": "look", "window": main])
+                check("what changed without an act is listed, and the rest is left out",
+                      ok(r) && r["outline"] == nil && changed(r).contains("Done later") && ((r["changed"] as? [String]) ?? []).count <= 3, r,
+                      note: changed(r))
+                r = await act(["action": "look", "window": main, "all": true])
+                check("a look that asks for more than the last one gives the window whole", ok(r) && r["outline"] != nil, r)
+                r = await act(["action": "look", "window": main, "full": true])
+                check("full=true gives the window whole", ok(r) && ((r["outline"] as? String) ?? "").count >= whole.count / 2, r)
+                s.turnOver()
+                r = await act(["action": "look", "window": main])
+                check("after the agent's turn is over, its next look gives the window whole", ok(r) && r["outline"] != nil, r)
+
+                // A window that holds a page is read after every step of a batch all the same:
+                // whose page it shows is checked before the next step.
+                let o = (r["outline"] as? String) ?? ""
+                let pressRef = eref("button “Press me”", in: o), tickRef = eref("checkbox “Tick me”", in: o)
+                n = int("button")
+                r = await act(["action": "batch", "steps": [
+                    ["action": "press", "ref": pressRef], ["action": "tick", "ref": tickRef, "on": false],
+                    ["action": "press", "ref": pressRef], ["action": "tick", "ref": tickRef, "on": true],
+                ]])
+                check("a batch in a window that holds a page: read after every step, one answer",
+                      ok(r) && int("button") == n + 2 && cost(r, "walks") >= 4
+                      && ((r["steps"] as? [[String: Any]]) ?? []).allSatisfy { $0["changed"] == nil }, r, note: "walks \(cost(r, "walks"))")
+
+                // Nobody waits any more after the first step: nothing is read for an answer nobody gets.
+                var asks = 0
+                s.dropped = { asks += 1; return asks > 1 }
+                r = await act(["action": "batch", "window": main, "steps": [
+                    ["action": "set_text", "find": "Name", "text": "Zora"], ["action": "press", "ref": pressRef],
+                ]])
+                s.dropped = nil
+                check("a batch that stopped because nobody waits: the window isn't read again",
+                      !ok(r) && code(r) == "dropped" && str("field") == "Zora" && r["changed"] == nil && cost(r, "walks") <= 2, r,
+                      note: "walks \(cost(r, "walks"))")
+
+                // A window with no page in it: the batch reads it once, for its answer.
+                _ = await act(["action": "press", "window": main, "find": "New window"])
+                _ = await until { int("second") >= 2 }
+                r = await act(["action": "look", "window": "Second window", "full": true])
+                let thanksRef = eref("button “Thanks”", in: (r["outline"] as? String) ?? "")
+                n = int("thanks")
+                r = await act(["action": "batch", "steps": [
+                    ["action": "press", "ref": thanksRef], ["action": "press", "ref": thanksRef], ["action": "press", "ref": thanksRef],
+                ]])
+                check("three steps by ref in a window with no page: it is read once, for the batch's answer",
+                      ok(r) && int("thanks") == n + 3 && cost(r, "walks") == 1, r, note: "walks \(cost(r, "walks"))")
+                // A ref whose element the app made anew is found again, and the answer's changes stay true.
+                r = await act(["action": "look", "window": main, "full": true])
+                let freshAgain = eref("button “Fresh”", in: (r["outline"] as? String) ?? "")
+                _ = await act(["action": "press", "window": main, "find": "Rebuild"])
+                await nap(2.2)
+                r = await act(["action": "press", "ref": freshAgain])
+                check("a ref found again: the answer doesn't call the whole window changed",
+                      ok(r) && ((r["changed"] as? [String]) ?? []).count <= 6, r, note: changed(r))
+
+                // A reading is used again while the app has said nothing since.
+                n = int("thanks")
+                r = await act(["action": "press", "find": "Thanks", "window": "Second window"])
+                await nap(2.3)
+                r = await act(["action": "press", "find": "Thanks", "window": "Second window"])
+                check("a step by name soon after another: the reading before is used again",
+                      ok(r) && int("thanks") == n + 2 && cost(r, "reused") >= 1 && cost(r, "walks") <= 2, r,
+                      note: "walks \(cost(r, "walks")), used again \(cost(r, "reused"))")
+                r = await act(["action": "find", "text": "Thanks", "window": "Second window"])
+                r = await act(["action": "find", "text": "Thanks", "window": "Second window"])
+                check("the same search again: nothing is read", ok(r) && (r["count"] as? Int) == 1 && cost(r, "walks") == 0, r,
+                      note: "walks \(cost(r, "walks"))")
+                // …and never trusted to say something isn't there: a thing that turned up unannounced is found.
+                _ = await act(["action": "press", "find": "Note later", "window": "Second window"])
+                r = await act(["action": "find", "text": "Thanks", "window": "Second window"])
+                _ = await until(2.0) { int("notes") >= 1 }
+                r = await act(["action": "find", "text": "Note added", "window": "Second window"])
+                check("a thing that turned up without the app saying so is found all the same", ok(r) && (r["count"] as? Int) == 1, r)
+                r = await act(["action": "press", "find": "Close", "kind": "button", "window": "Second window"])
+                await nap(0.3)
+            }
+
             // ── The record ──
             let record = store.log.map(\.words).joined(separator: "\n")
             check("the record says what was done and what was refused, in words",
                   record.contains("Pressed button “Press me”") && record.contains("The person said no") && record.contains("Stopped by the person"))
-            let typed = ["Ada Lovelace", "Grace Hopper", "Katherine Johnson", "report.pdf", "Zed", "In the Dock", "hello", "not-a-real-secret", "plain words"]
+            let typed = ["Ada Lovelace", "Grace Hopper", "Katherine Johnson", "report.pdf", "Zed", "In the Dock", "hello", "not-a-real-secret", "plain words", "Mira", "Zora"]
             let leaked = typed.filter { record.contains($0) }
             check("the record never holds what was typed", leaked.isEmpty, note: leaked.joined(separator: ", "))
             gate.release()
