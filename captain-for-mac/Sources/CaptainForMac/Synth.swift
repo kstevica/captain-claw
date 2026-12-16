@@ -156,5 +156,12 @@ enum Synth {
         }
     }
 
+    /// The pointer is put at *pt* (no button). Marked as this app's own, like its clicks.
+    static func move(to pt: CGPoint) {
+        guard let e = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left) else { return }
+        e.setIntegerValueField(.eventSourceUserData, value: mark)
+        e.post(tap: .cghidEventTap)
+    }
+
     static var pointer: CGPoint? { CGEvent(source: nil)?.location }
 }

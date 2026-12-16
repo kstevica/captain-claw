@@ -969,13 +969,65 @@ enum HandsCLI {
                 let home = Synth.pointer
                 let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier
                 n = int("pointer")
+                // While it runs: is the agent's mark up, and where is the real pointer?
+                var markSeen = false
+                var seen: [CGPoint] = []
+                let watch = Task { @MainActor in
+                    while !Task.isCancelled {
+                        if AgentPointer.shared.showing {
+                            markSeen = true
+                            if let p = Synth.pointer { seen.append(p) }
+                        }
+                        await nap(0.04)
+                    }
+                }
+                let t0 = Date()
                 r = await act(["action": "press", "find": "Pointer only"])
+                let took = Date().timeIntervalSince(t0)
+                watch.cancel()
                 let clicked = await until { int("pointer") == n + 1 }
                 check("a press-less button is clicked with the pointer", ok(r) && way(r) == "pointer" && clicked, r)
-                await nap(0.6)
+                let path = AgentPointer.shared.lastPath
+                let hop = zip(path, path.dropFirst()).map { hypot($1.x - $0.x, $1.y - $0.y) }.max() ?? 0
+                let far = (home != nil && path.last != nil) ? hypot(path.last!.x - home!.x, path.last!.y - home!.y) : 0
+                let places = Set(seen.map { "\(Int($0.x / 4)),\(Int($0.y / 4))" }).count
+                check("the pointer travels there in a second or more, it doesn't jump",
+                      took >= 1.0 && path.count >= 40 && hop <= max(40, far / 8) && (AgentPointer.shared.lastGaveWay || far < 40 || places >= 6),
+                      note: "took \(String(format: "%.2f", took)) s, \(path.count) places, longest hop \(Int(hop)) of \(Int(far)) pt, the real pointer seen at \(places)"
+                        + (AgentPointer.shared.lastGaveWay ? " — the mouse was moved by hand on the way" : ""))
+                check("on the way it wears the agent's mark, and the mark goes when it is back", markSeen && !AgentPointer.shared.showing)
+                #if DEBUG
+                if let to = ProcessInfo.processInfo.environment["CAPTAIN_POINTER_SHOT"], let png = AgentPointer.picture(name: "Scout") {
+                    try? png.write(to: URL(fileURLWithPath: to))
+                }
+                #endif
+                await nap(0.2)
                 let now = Synth.pointer
-                check("the pointer is put back", home != nil && now != nil && abs(home!.x - now!.x) < 3 && abs(home!.y - now!.y) < 3)
+                check("the pointer is put back", AgentPointer.shared.lastGaveWay || (home != nil && now != nil && abs(home!.x - now!.x) < 3 && abs(home!.y - now!.y) < 3))
                 check("the front app is put back", NSWorkspace.shared.frontmostApplication?.processIdentifier == frontBefore)
+
+                // The person's mouse wins: moved by hand on the way, the real pointer is left where they put it.
+                if let home {
+                    let theirs = CGPoint(x: home.x + (home.x > 500 ? -260 : 260), y: home.y + (home.y > 400 ? -180 : 180))
+                    n = int("pointer")
+                    let hand = Task { @MainActor in
+                        _ = await until(2) { AgentPointer.shared.showing }
+                        await nap(0.25)
+                        // As the mouse itself would: no mark of this app's on it.
+                        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: theirs, mouseButton: .left)?.post(tap: .cghidEventTap)
+                    }
+                    r = await act(["action": "press", "find": "Pointer only"])
+                    _ = await hand.value
+                    let clicked2 = await until { int("pointer") == n + 1 }
+                    await nap(0.2)
+                    let end = Synth.pointer
+                    check("the mouse moved by hand on the way: the click still lands, and the pointer is left where the person put it",
+                          ok(r) && clicked2 && AgentPointer.shared.lastGaveWay && !AgentPointer.shared.showing
+                            && end != nil && abs(end!.x - theirs.x) < 6 && abs(end!.y - theirs.y) < 6, r,
+                          note: "put at \(Int(theirs.x)),\(Int(theirs.y)); ended at \(end.map { "\(Int($0.x)),\(Int($0.y))" } ?? "?")")
+                    Synth.move(to: home)
+                    await nap(0.1)
+                }
 
                 // The real question window: only the real mouse answers it.
                 func madeUpClick(at pt: CGPoint) {

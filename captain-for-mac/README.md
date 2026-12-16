@@ -86,6 +86,10 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   after each step. A second look at a window it already has lists only what is different. A batch of up to
   ten steps is one round: it answers once, with what the steps changed all told, and a step the next one
   depends on can say what must be true after it — the batch stops there when it isn't.
+- **You see the pointer go.** Most of what an agent does needs no pointer. When it has to click with the real one,
+  the pointer doesn't jump: it travels there in a second or so, wearing a larger pointer in Captain's colour with
+  the agent's name, clicks, and travels back to where you had it. Move your mouse on the way and the real pointer
+  is yours again; only the mark goes on to the target (`AgentPointer.swift`).
 - **Your input wins:** click or type in the window an agent is working and it pauses until you say go on.
 - **Stop:** Esc twice, the label on the window, the menu-bar icon, the held key, or Flight Deck
   (Connections → Browser). A stopped agent stays stopped until you let it again here.

@@ -131,10 +131,35 @@ extension HandsSession {
             await back()
             throw Fail("covered", "Something else is over \(d) at that point; nothing was clicked.")
         }
+        // The pointer is seen travelling there as this agent's (AgentPointer), not jumping.
         let home = Synth.pointer
+        let pointer = AgentPointer.shared
+        let went = await pointer.travel(to: pt, as: gate.who) { !self.gate.store.stopped.contains(self.gate.agent) && !self.gate.paused }
+        func leave(_ fail: Fail) async -> Fail {
+            await pointer.back(to: home, withPointer: went)
+            await back()
+            return fail
+        }
+        // A second has passed: the person may have stopped the agent or taken the window, and the window may have changed.
+        do { try gate.general() } catch let f as Fail { throw await leave(f) }
+        if gate.paused {
+            throw await leave(Fail("paused", "The person is using that window themself, so \(gate.who) is paused. Nothing was clicked."))
+        }
+        var now: AXUIElement?
+        let still = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(pt.x), Float(pt.y), &now) == .success
+        guard still, let now, AX.pid(now) == t.pid, isTarget(now) else {
+            throw await leave(Fail("covered", "Something else came over \(d) at that point; nothing was clicked."))
+        }
+        // Where the person has the pointer now, when they took it on the way: it goes back there.
+        let theirs = went ? home : Synth.pointer
         Synth.click(at: pt)
         await HandsCLI.nap(0.05)
-        if let home { CGWarpMouseCursorPosition(home) }
+        if went {
+            await pointer.back(to: home, withPointer: true)
+        } else {
+            if let theirs { CGWarpMouseCursorPosition(theirs) }
+            await pointer.back(to: theirs, withPointer: false)
+        }
         await back()
     }
 
