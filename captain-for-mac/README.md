@@ -52,6 +52,21 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   text to point at, not a picture to study. A press on one is checked first — the text must still be at
   that place, nothing may lie over it, and what the words say decides whether you are asked — then done
   the gentlest way that works. A point in a picture is the last resort and is checked the same way.
+- **A web page goes to Captain for Chrome.** When a window of Chrome, Edge, Brave or another browser
+  the extension runs in shows a web page, and [Captain for Chrome](../browser-extension/chrome/README.md)
+  (0.14.0 or later) is connected from **that same browser** with **Agents can use this browser** on, the
+  agent isn't given the window here. Flight Deck asks that browser whether one of its windows shows the
+  address; if so the agent gets **the same address in a tab of its own**, in its own tab group, and goes
+  on there with its `browser` tool, which reads the page itself instead of what the window tells the Mac
+  about it. Your tab is left exactly as it is, so what you had typed into it or opened on it is not in
+  the agent's tab. If no window of that browser shows the address (another profile, a private window),
+  the agent works the window here as before. A window of a browser the extension isn't in (Safari,
+  Firefox, or a second browser of yours) is always worked here: what another browser has open is never
+  asked. An agent you stopped in the Chrome panel isn't given the window here either. Without Captain for
+  Chrome, or for an agent without the `browser` tool, nothing changes.
+- **A browser is looked at before anything else.** Which page a browser's window shows can only be told
+  once the agent has looked at it (`look` or `find`). Until then nothing there is pictured, pressed or
+  typed into: the agent is told to look first.
 - **Few rounds, short answers.** Every act answers with what it changed, so the agent doesn't look again
   after each step. A second look at a window it already has lists only what is different. A batch of up to
   ten steps is one round: it answers once, with what the steps changed all told, and a step the next one
@@ -221,6 +236,23 @@ answer it.
   done again in a fresh test window, whose own record says whether it was. The recording ends with a
   press of “Send”, which the Mac asks the person about: the check fails unless that question was asked
   during the run (a recording is what to do, not permission to do it).
+- Hands plan H7c (a web page goes to Captain for Chrome): `--selftest-hands` also checks that the deck's
+  word alone hands nothing over (the window must be a browser's and show a web page), that such a window
+  is refused for every way of using it (look, find, press, keys, a picture, a batch at its first step)
+  with the page's address and nothing of the window, including the first reading of a window whose page
+  wasn't known before it and an act by a ref from before; that nothing is asked and no line is added to
+  the record; that the deck's own pages stay "never"; that a page the deck says to keep is worked as
+  before, by its whole address only; and that a browser window nobody has looked at yet is neither
+  pictured nor read off a picture until it has been.
+  `checks/channel_check.py` adds a stand-in Captain for Chrome on the deck's real socket and checks the
+  three outcomes with the real app (`--hands-link --as-browser` makes the test window count as a
+  browser's): no extension → worked on the Mac; the browser doesn't show the page → asked once, done on
+  the Mac, not asked again for 30 s; the browser shows it → handed over with the page as the browser tool
+  reads it, and nothing pressed from the Mac, singly or in a batch.
+  `checks/web_check.py <run folder> <debug binary>` is the same with a real agent, told in one sentence
+  to press a button and fill a field in the page inside the test window: done only when the `mac` tool
+  handed the page over, the `browser` tool then did both in the stand-in page, and the test window's own
+  page was never touched.
 - Hands plan H0 (measuring, before agents can act on the Mac):
   `--outline <bundle id>` prints a window as an outline of things to point at (refs, roles, labels);
   `--survey <bundle id,…> [--launch]` reads each app's front window and prints counts only (no text):

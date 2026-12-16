@@ -207,6 +207,16 @@ final class HandsGate {
     /// Where the person's Flight Deck is (its pages are never an agent's).
     var decks: [String]
     var inBatch = false
+    /// The deck says Captain for Chrome is connected for this agent: a browser window that shows a web
+    /// page isn't worked here; the answer names the page and the deck sees to it there (Hands.swift
+    /// sets this for each request; a request from the command line never has it).
+    var handWeb = false
+    /// Pages the deck found no browser of Captain for Chrome's showing: worked here after all.
+    var webKept: Set<String> = []
+    /// Apps that count as browsers besides the known ones (the checks' own test window).
+    var alsoBrowsers: Set<pid_t> = []
+    /// Apps this agent has looked at or searched: a browser's page can be told only after that.
+    var looked: Set<pid_t> = []
     private(set) var paused = false
     private(set) var pausedBy = ""
     private(set) var workingWindow: AXUIElement?
@@ -351,17 +361,47 @@ final class HandsGate {
         return "\(host):\(port)"
     }
 
+    /// A web page's address (not a browser's own page, a file or an extension's).
+    static func isWeb(_ address: String) -> Bool {
+        guard let scheme = URL(string: address)?.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+
     func showsDeck(_ address: String) -> Bool {
         guard let o = Self.origin(address) else { return false }
         return decks.contains { Self.origin($0) == o }
     }
 
-    /// Pages a walk of *win* met: remembered, and refused when one is the deck's.
+    /// Pages a walk of *win* met: remembered, and refused when one is the deck's — or handed to
+    /// Captain for Chrome: a browser window's page often can't be told before the window was read
+    /// once, so what that reading met is never given out either.
     func saw(_ win: AXUIElement, pages met: [AXUIElement]) throws {
         if !met.isEmpty { pages[AXKey(el: win)] = met }
-        for area in met {
-            if let u = Self.url(area), showsDeck(u) { throw Self.deckFail }
-        }
+        let urls = met.compactMap(Self.url)
+        if urls.contains(where: showsDeck) { throw Self.deckFail }
+        var pid: pid_t = 0
+        AXUIElementGetPid(win, &pid)
+        if pid > 0, let app = NSRunningApplication(processIdentifier: pid) { try handOver(app, urls) }
+    }
+
+    private func isBrowser(_ app: NSRunningApplication) -> Bool {
+        ScreenReader.browsers.contains(app.bundleIdentifier ?? "") || alsoBrowsers.contains(app.processIdentifier)
+    }
+
+    /// The browser Captain for Chrome can be in, by bundle id ("" for any other app). The deck asks
+    /// only that browser about the page: another browser's tabs are none of this window's business.
+    private func takesExtension(_ app: NSRunningApplication) -> String {
+        let bundle = app.bundleIdentifier ?? ""
+        if ScreenReader.chromium.contains(bundle) { return bundle }
+        return alsoBrowsers.contains(app.processIdentifier) ? "com.google.Chrome" : ""
+    }
+
+    /// A window of a browser Captain for Chrome can be in, showing a web page, goes there when the deck says it is.
+    private func handOver(_ app: NSRunningApplication, _ urls: [String]) throws {
+        guard handWeb, let page = urls.first(where: Self.isWeb), !webKept.contains(page) else { return }
+        let bundle = takesExtension(app)
+        guard !bundle.isEmpty else { return }
+        throw Fail("use_browser", "That \(app.localizedName ?? "browser") window shows a web page, and web pages are worked through Captain for Chrome, not here.", url: page, bundle: bundle)
     }
 
     private static let deckFail = Fail("never", "That window shows the person's Flight Deck. An agent never reads or works the deck's own pages (it would be answering itself).")
@@ -385,8 +425,13 @@ final class HandsGate {
         if let win {
             let urls = addresses(win)
             if urls.contains(where: showsDeck) { throw Self.deckFail }
-            if use == .keys, urls.isEmpty, ScreenReader.browsers.contains(app.bundleIdentifier ?? "") {
-                throw Fail("unknown_page", "It can't be told yet which page that \(name) window shows, so no keys are sent to it. Look at the window first.")
+            try handOver(app, urls)
+            // A browser builds its page's tree when a look or a find asks for it. Before that the page
+            // can't be told, so nothing is pictured, pressed or typed there either.
+            if urls.isEmpty, isBrowser(app), use == .keys || !looked.contains(app.processIdentifier) {
+                throw Fail("unknown_page", use == .keys
+                    ? "It can't be told yet which page that \(name) window shows, so no keys are sent to it. Look at the window first."
+                    : "It can't be told yet which page that \(name) window shows. Look at the window first (look).")
             }
         }
         if use != .read, paused {

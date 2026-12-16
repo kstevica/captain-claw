@@ -364,3 +364,73 @@ def test_every_agent_under_a_deck_has_the_tool_and_the_computer_user_knows_it():
     assert "mac" in card["tools"] and "`mac`" in card["fleet_instructions"]
     # A long description costs every agent tokens on every call: keep it in hand.
     assert len(MacTool.description) < 2600
+
+
+# ── a web page goes to the browser tool ───────────────────────────────
+
+
+def _with_browser_tool(tmp_path, has=True, **extra):
+    tools = types.SimpleNamespace(has_tool=lambda name: has and name == "browser")
+    return {"_agent": types.SimpleNamespace(tools=tools), "_runtime_base_path": str(tmp_path), "_session_id": "s-web", **extra}
+
+
+async def test_a_web_page_is_handed_to_the_browser_tool(deck, agent_of, tmp_path, monkeypatch):  # noqa: F811
+    from captain_claw.flight_deck import mac_hands as mh
+    from captain_claw.tools import browser as browser_tool
+    from captain_claw.tools import browser_chrome
+
+    from .test_mac_hands import PAGE, FakeChrome, _chrome_with, _web_mac
+
+    monkeypatch.setattr(mh, "_WEB_KEPT", {})
+    monkeypatch.setattr(browser_tool, "_TARGETS", {})
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=_web_mac()) as mac, \
+            FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=_chrome_with(PAGE)) as chrome:
+        # An agent without the browser tool has nowhere to be handed to: the Mac works the window.
+        kw = _with_browser_tool(tmp_path, has=False)
+        got = await MacTool().execute(action="look", app="Google Chrome", **kw)
+        assert got.success and "did look on the Mac" in got.content and "web" not in mac.acts[-1] and chrome.acts == []
+        assert browser_tool._TARGETS == {}
+        got = await MacTool().execute(action="look", app="Google Chrome", **_kwargs(tmp_path))   # no tool list at all
+        assert got.success and "web" not in mac.acts[-1]
+
+        kw = _with_browser_tool(tmp_path)
+        got = await MacTool().execute(action="look", app="Google Chrome", **kw)
+        assert got.success and mac.acts[-1]["web"]["hand"] is True
+        first, _, rest = got.content.partition("\n")
+        assert first == f"That Google Chrome window shows a web page: {PAGE}"
+        assert "your browser tool does (another tool of yours, not an app on the Mac)" in rest and "(tab 412, " in rest
+        assert "Go on with the browser tool" in rest
+        # The page follows, marked as a web page's content and as the browser tool's refs — not as the Mac's screen.
+        assert browser_chrome.WEB_CONTENT_NOTE in got.content and mac_tool.SCREEN_NOTE not in got.content
+        assert got.content.index("these refs are the browser tool's") < got.content.index('button "Ship" [ref_3]')
+        assert "sk-ant-api03" not in got.content and "1 keys or tokens in it were masked" in got.content
+        # From here on this session's browser calls go to the person's Chrome, and the run's end tells both.
+        assert browser_tool._TARGETS == {"s-web": "chrome"}
+        assert kw["_agent"]._chrome_used_turn is True and kw["_agent"]._mac_used_turn is True
+
+        got = await MacTool().execute(action="press", app="Google Chrome", find="Ship", **kw)
+        assert not got.success and got.error.startswith(f"That Google Chrome window shows a web page: {PAGE}\n")
+        assert "Nothing was done on the Mac" in got.error and "read_page first" in got.error
+
+
+async def test_a_batch_handed_over_midway_says_what_was_done(deck, agent_of, tmp_path, monkeypatch):  # noqa: F811
+    from captain_claw.flight_deck import mac_hands as mh
+
+    from .test_mac_hands import PAGE, FakeChrome, _chrome_with
+
+    monkeypatch.setattr(mh, "_WEB_KEPT", {})
+
+    def midway(act):
+        if (act.get("web") or {}).get("hand"):
+            return {"ok": False, "code": "use_browser", "error": "Stopped at step 2 of 2.",
+                    "data": {"url": PAGE, "bundle": "com.google.Chrome", "in_app": "Google Chrome", "done": 1,
+                             "steps": [{"ok": True, "say": "Pressed button “Done”."}, {"ok": False, "code": "use_browser", "say": "A web page."}]}}
+        return {"ok": True, "content": "All steps done."}
+
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=midway), \
+            FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=_chrome_with(PAGE)):
+        got = await MacTool().execute(action="batch", steps=[{"action": "press", "app": "Notes", "find": "Done"},
+                                                              {"action": "press", "app": "Google Chrome", "find": "Ship"}],
+                                      **_with_browser_tool(tmp_path))
+        assert not got.success and "stopped at step 2: steps 1 to 1 were done" in got.error
+        assert got.error.endswith("The steps that were done:\n1. Pressed button “Done”.")

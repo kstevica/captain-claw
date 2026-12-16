@@ -562,3 +562,359 @@ async def test_an_agents_run_stays_on_one_mac(deck):
     # Its Mac gone mid-run: the request goes to one that is there.
     async with FakeMac(deck["ws"], await deck["pat"](name="Desktop · Third")) as third:
         assert (await _act(c, "look", {}))["ok"] and len(third.acts) == 1
+
+
+# ── a web page goes to Captain for Chrome ─────────────────────────────
+
+PAGE = "https://shop.example.com/orders?open=1"
+
+
+class FakeChrome:
+    """Captain for Chrome's side of its socket: says hello, answers acts as told."""
+
+    def __init__(self, url: str, token: str, *, answer, stopped=(), version="0.14.0", browser="Chrome on macOS"):
+        self.url, self.token, self.answer, self.stopped, self.version = url, token, answer, list(stopped), version
+        self.browser = browser
+        self.acts: list[dict] = []
+        self.ws = None
+        self.task: asyncio.Task | None = None
+
+    async def __aenter__(self):
+        self.ws = await websockets.connect(self.url)
+        await self.ws.send(json.dumps({"type": "hello", "token": self.token, "browser": self.browser,
+                                       "version": self.version, "stopped": self.stopped, "hands": True}))
+        assert json.loads(await self.ws.recv())["type"] == "welcome"
+        self.task = asyncio.create_task(self._serve())
+        return self
+
+    async def _serve(self):
+        try:
+            async for raw in self.ws:
+                msg = json.loads(raw)
+                if msg.get("type") == "act":
+                    self.acts.append(msg)
+                    answer = self.answer(msg)
+                    if answer is not None:          # None: it never answers
+                        await self.ws.send(json.dumps({"type": "result", "id": msg["id"], **answer}))
+        except websockets.ConnectionClosed:
+            pass
+
+    async def __aexit__(self, *exc):
+        await self.ws.close()
+        if self.task:
+            await asyncio.wait([self.task], timeout=2)
+        await asyncio.sleep(0.05)
+
+
+def _web_mac(page=PAGE, bundle="com.google.Chrome"):
+    """A Mac whose Chrome window shows *page*: handed over when the deck says so, unless the deck says keep."""
+    def answer(act):
+        web = act.get("web") or {}
+        if web.get("hand") and page not in (web.get("keep") or []):
+            if act["action"] == "batch":
+                return {"ok": False, "code": "use_browser", "error": "Stopped at step 1 of 2: a web page.",
+                        "data": {"url": page, "bundle": bundle, "in_app": "Google Chrome",
+                                 "steps": [{"ok": False, "code": "use_browser"}], "done": 0}}
+            return {"ok": False, "code": "use_browser", "error": "That Google Chrome window shows a web page.",
+                    "data": {"url": page, "bundle": bundle, "in_app": "Google Chrome"}}
+        return {"ok": True, "content": f"did {act['action']} on the Mac", "says": f"Did {act['action']}."}
+    return answer
+
+
+def _chrome_with(*open_pages, tab=412):
+    def answer(act):
+        if act["action"] == "take_page":
+            if act["args"]["url"] not in open_pages:
+                return {"ok": True, "content": "No tab of this browser shows that address.", "data": {"here": False}}
+            return {"ok": True, "content": f"Opened in tab {tab}: Orders — {act['args']['url']}",
+                    "data": {"here": True, "tab": tab, "opened": True}}
+        if act["action"] == "read_page":
+            return {"ok": True, "content": 'button "Ship" [ref_3]\nkey sk-ant-api03-' + "a" * 40}
+        return {"ok": False, "error": f"“{act['action']}” isn't something this browser does."}
+    return answer
+
+
+async def _web_act(c, action="look", args=None, *, browser_tool=True, slug="scout"):
+    r = await c.post("/fd/mac-hands/agent/act", headers=_agent("alice", slug),
+                     json={"action": action, "args": {"app": "Google Chrome"} if args is None else args, "wait": 30,
+                           "browser_tool": browser_tool})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_a_web_page_in_a_browser_window_goes_to_captain_for_chrome(deck, monkeypatch):
+    monkeypatch.setattr(mh, "_WEB_KEPT", {})
+    c = deck["client"]
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=_web_mac()) as mac:
+        # No Captain for Chrome connected, or an agent without the browser tool: the Mac hears no word
+        # about web pages and works the window as it always did.
+        got = await _web_act(c)
+        assert got["ok"] and "web" not in mac.acts[-1] and got["content"] == "did look on the Mac"
+        async with FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=_chrome_with(PAGE)) as chrome:
+            got = await _web_act(c, browser_tool=False)
+            assert got["ok"] and "web" not in mac.acts[-1] and chrome.acts == []
+            # Both there: the Mac is told to hand a web page over, and does.
+            got = await _web_act(c)
+            assert mac.acts[-1]["web"] == {"hand": True, "keep": []} and mac.acts[-1]["args"] == {"app": "Google Chrome"}
+            assert got["ok"] and got["handed"] and got["code"] == "use_browser" and got["url"] == PAGE and got["tab"] == 412
+            assert got["mac"] == "Studio Mac" and got["browser"] == "Chrome on macOS"
+            assert got["content"].startswith(f"That Google Chrome window shows a web page: {PAGE}\n")
+            assert "a tab of your own (tab 412, through Captain for Chrome, in the person's Chrome on macOS)" in got["content"]
+            assert "not in yours" in got["content"] and 'target="chrome"' in got["content"]
+            # A look comes with the page as the browser tool reads it — keys in it masked like anything read.
+            assert 'button "Ship" [ref_3]' in got["page"] and "sk-ant-api03" not in got["page"] and got["masked"] == 1
+            assert [(a["action"], a["args"]) for a in chrome.acts] == [("take_page", {"url": PAGE, "within": chrome.acts[0]["args"]["within"]}), ("read_page", {"tab_id": 412})]
+            assert 5 <= chrome.acts[0]["args"]["within"] <= 30
+            assert chrome.acts[0]["agent"] == {"slug": "scout", "name": "Scout"}
+            n = len(mac.acts)
+            # Anything else there isn't done on the Mac, and the answer says where to do it.
+            got = await _web_act(c, "press", {"app": "Google Chrome", "find": "Ship"})
+            assert got["ok"] is False and got["handed"] and got["code"] == "use_browser" and "page" not in got
+            assert "Nothing was done on the Mac" in got["error"] and "read_page first" in got["error"]
+            got = await _web_act(c, "find", {"app": "Google Chrome", "text": "Ship"})
+            assert got["ok"] is False and "Nothing was read on the Mac" in got["error"]
+            assert len(mac.acts) == n + 2 and [a["action"] for a in chrome.acts[2:]] == ["take_page", "take_page"]
+            # The Mac did nothing for these: its Activity says nothing of them; Chrome's says what it did.
+            did = (await c.get("/fd/mac-hands/activity", headers=deck["jwt"])).json()["recent"]
+            assert len(did) == 2 and all(row["ok"] for row in did)
+            in_chrome = bh.activity("alice")["recent"]
+            assert [row["did"] for row in in_chrome if row["did"].startswith("Took")] == ["Took a page over from the Mac"] * 3
+            assert in_chrome[0]["site"] == "shop.example.com"
+    assert mh._ACTS == {} and bh._ACTS == {}
+
+
+async def test_a_page_in_no_browser_of_the_extensions_is_worked_on_the_mac(deck, monkeypatch):
+    monkeypatch.setattr(mh, "_WEB_KEPT", {})
+    c = deck["client"]
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=_web_mac()) as mac, \
+            FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=_chrome_with()) as chrome:
+        # Safari's window, say, or another Chrome profile: Captain for Chrome doesn't show that address.
+        got = await _web_act(c, "press", {"app": "Safari", "find": "Ship"})
+        assert got == {"ok": True, "content": "did press on the Mac", "mac": "Studio Mac"}
+        assert [a.get("web") for a in mac.acts] == [{"hand": True, "keep": []}, {"hand": True, "keep": [PAGE]}]
+        assert mac.acts[0]["args"] == mac.acts[1]["args"] and [a["action"] for a in chrome.acts] == ["take_page"]
+        # For a while the Mac is told at once, and the extension isn't asked again.
+        got = await _web_act(c)
+        assert got["ok"] and mac.acts[-1]["web"]["keep"] == [PAGE] and len(mac.acts) == 3 and len(chrome.acts) == 1
+        # Another agent's kept pages are its own.
+        await _web_act(c, slug="ledger")
+        assert mac.acts[3]["web"]["keep"] == [] and mac.acts[4]["web"]["keep"] == [PAGE]
+        # Only the act that was done is in the Mac's Activity, once.
+        did = (await c.get("/fd/mac-hands/activity", headers=deck["jwt"])).json()["recent"]
+        assert len(did) == 3 and not [row for row in bh.activity("alice")["recent"]]
+        # … and after that while, the extension is asked again.
+        mh._WEB_KEPT[("alice", "scout")][PAGE] -= mh.WEB_KEEP_S + 1
+        await _web_act(c)
+        assert mac.acts[-2]["web"]["keep"] == [] and len(chrome.acts) == 3
+    # A Captain for Chrome from before it could be asked isn't asked: the Mac hears no word about web pages.
+    monkeypatch.setattr(mh, "_WEB_KEPT", {})
+    for version in ("0.13.0", "", "new"):
+        async with FakeMac(deck["ws"], await deck["pat"](), answer=_web_mac()) as mac, \
+                FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=_chrome_with(PAGE),
+                           version=version) as chrome:
+            got = await _web_act(c)
+            assert got["ok"] and got["content"] == "did look on the Mac", version
+            assert len(mac.acts) == 1 and "web" not in mac.acts[0] and chrome.acts == []
+    # One that answers anything but a plain yes is the same as one that doesn't show the page.
+    for odd in ({"ok": False, "error": "This browser isn't lent to agents."}, {"ok": True, "content": "?"},
+                {"ok": True, "data": {"here": "yes", "tab": 1}}):
+        monkeypatch.setattr(mh, "_WEB_KEPT", {})
+        async with FakeMac(deck["ws"], await deck["pat"](), answer=_web_mac()) as mac, \
+                FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=lambda act, odd=odd: dict(odd)):
+            got = await _web_act(c)
+            assert got["ok"] and got["content"] == "did look on the Mac" and len(mac.acts) == 2, odd
+
+
+async def test_a_stop_in_the_browser_holds_for_a_page_reached_from_the_mac(deck, monkeypatch):
+    monkeypatch.setattr(mh, "_WEB_KEPT", {})
+    c = deck["client"]
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=_web_mac()) as mac, \
+            FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=_chrome_with(PAGE),
+                       stopped=["scout"]) as chrome:
+        got = await _web_act(c, "press", {"app": "Google Chrome", "find": "Ship"})
+        # Not the Mac's own "stopped" (which closes the whole Mac to the agent): only web pages are closed to it.
+        assert got["ok"] is False and got["code"] == "stopped_in_browser" and "stopped" not in got
+        assert "stopped you using their browser" in got["error"] and "web page" in got["error"]
+        assert "still yours to work on the Mac" in got["error"]
+        assert len(mac.acts) == 1 and chrome.acts == []          # not asked of the Mac again, nor of the browser
+        # Another agent isn't stopped there.
+        got = await _web_act(c, slug="ledger")
+        assert got["ok"] and got["handed"]
+
+
+async def test_an_agents_own_headless_browser_takes_no_page_from_the_mac(deck, monkeypatch):
+    monkeypatch.setattr(mh, "_WEB_KEPT", {})
+    c = deck["client"]
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=_web_mac()) as mac, \
+            FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=_chrome_with(PAGE)) as chrome:
+        bh.connections("alice")[0].agent_slug = "scout"       # the only browser there is the agent's own
+        got = await _web_act(c)
+        assert got["ok"] and "web" not in mac.acts[-1] and chrome.acts == []
+
+
+async def test_a_batch_meets_a_web_page(deck, monkeypatch):
+    monkeypatch.setattr(mh, "_WEB_KEPT", {})
+    c = deck["client"]
+    steps = {"steps": [{"action": "press", "app": "Notes", "find": "Done"}, {"action": "press", "app": "Safari", "find": "Ship"}]}
+
+    def midway(act):
+        web = act.get("web") or {}
+        if act["action"] == "batch" and web.get("hand") and PAGE not in (web.get("keep") or []):
+            return {"ok": False, "code": "use_browser", "error": "Stopped at step 2 of 2: a web page.",
+                    "content": "Stopped at step 2 of 2.\nChanged:\n[e3] text “Saved”",
+                    "data": {"url": PAGE, "bundle": "com.google.Chrome", "in_app": "Google Chrome", "done": 1,
+                             "steps": [{"ok": True, "say": "Pressed button “Done”."}, {"ok": False, "code": "use_browser", "url": PAGE}]}}
+        return {"ok": True, "content": "All steps done."}
+
+    # Its first step ran, the second is a page the Mac is to work itself: never sent whole again.
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=midway) as mac, \
+            FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=_chrome_with()):
+        got = await _web_act(c, "batch", steps)
+        assert got["ok"] is False and got["code"] == "look_again" and len(mac.acts) == 1
+        assert "steps 1 to 1 were done" in got["error"] and "without the ones already done" in got["error"]
+        assert got["data"]["done"] == 1 and "Changed:" in got["content"]
+    # … or a page Captain for Chrome has: handed over, saying how far the batch got.
+    monkeypatch.setattr(mh, "_WEB_KEPT", {})
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=midway) as mac, \
+            FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=_chrome_with(PAGE)) as chrome:
+        got = await _web_act(c, "batch", steps)
+        assert got["ok"] is False and got["handed"] and "stopped at step 2: steps 1 to 1 were done" in got["error"]
+        assert got["data"] == {"steps": [{"ok": True, "say": "Pressed button “Done”."}, {"ok": False, "code": "use_browser", "url": PAGE}], "done": 1}
+        assert len(mac.acts) == 1 and [a["action"] for a in chrome.acts] == ["take_page"]
+    # Nothing ran yet: the whole batch goes to the Mac again.
+    monkeypatch.setattr(mh, "_WEB_KEPT", {})
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=_web_mac()) as mac, \
+            FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=_chrome_with()):
+        got = await _web_act(c, "batch", steps)
+        assert got["ok"] and len(mac.acts) == 2 and mac.acts[1]["web"]["keep"] == [PAGE]
+
+
+async def test_the_decks_word_about_web_pages_only_ever_asks_the_mac_for_less(deck, monkeypatch):
+    """Nothing an agent sends becomes that word, a Mac that names no address or a
+    strange one is asked again without it, and a window that keeps changing ends
+    in "look again" — never in a loop."""
+    monkeypatch.setattr(mh, "_WEB_KEPT", {})
+    c = deck["client"]
+    seen: list[str] = []
+
+    def restless(act):
+        if (act.get("web") or {}).get("hand"):
+            seen.append("asked")
+            return {"ok": False, "code": "use_browser", "error": "A web page.",
+                    "data": {"url": f"https://shop.example.com/p{len(seen)}", "bundle": "com.google.Chrome",
+                             "in_app": "Google Chrome"}}
+        return {"ok": True, "content": "did it on the Mac"}
+
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=restless) as mac, \
+            FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=_chrome_with()) as chrome:
+        got = await _web_act(c, "look", {"app": "Safari", "web": {"hand": False, "keep": ["x"]}, "keep": ["x"]})
+        assert mac.acts[0]["web"] == {"hand": True, "keep": []}         # the agent's own "web" stays an argument
+        assert got == {"ok": False, "code": "look_again", "mac": "Studio Mac",
+                       "error": "That window went to another page while it was being asked about. Look at it again."}
+        assert len(mac.acts) == 3 and len(chrome.acts) == 2
+    for strange in ({}, {"url": "file:///etc/hosts"}, {"url": "javascript:alert(1)"}, {"url": 7}, {"url": "https://x/" + "a" * 5000}):
+        strange = {"bundle": "com.google.Chrome", **strange}
+        monkeypatch.setattr(mh, "_WEB_KEPT", {})
+
+        def odd(act, data=strange):
+            if act.get("web"):
+                return {"ok": False, "code": "use_browser", "error": "A web page.", "data": dict(data)}
+            return {"ok": True, "content": "did it on the Mac"}
+
+        async with FakeMac(deck["ws"], await deck["pat"](), answer=odd) as mac, \
+                FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=_chrome_with(PAGE)) as chrome:
+            got = await _web_act(c)
+            assert got["ok"] and got["content"] == "did it on the Mac", strange
+            assert len(mac.acts) == 2 and "web" not in mac.acts[1] and chrome.acts == []
+
+
+async def test_a_window_is_asked_about_only_in_the_browser_it_belongs_to(deck, monkeypatch):
+    """What another browser has open is none of that window's business: a page
+    in Edge, Safari or an app the deck doesn't know is never asked of Chrome,
+    nor is a Chrome that isn't on a Mac asked about a Mac's window."""
+    c = deck["client"]
+    for bundle, browser, asked in (
+            ("com.google.Chrome", "Chrome on macOS", True), ("com.microsoft.edgemac", "Microsoft Edge on macOS", True),
+            ("company.thebrowser.Browser", "Chrome on macOS", True),        # passes for Chrome
+            ("com.microsoft.edgemac", "Chrome on macOS", False), ("com.google.Chrome", "Brave on macOS", False),
+            ("com.apple.Safari", "Chrome on macOS", False), ("", "Chrome on macOS", False),
+            ("com.example.unknown", "Chrome on macOS", False), ("com.google.Chrome", "Chrome on Windows", False),
+            ("com.google.Chrome", "", False)):
+        monkeypatch.setattr(mh, "_WEB_KEPT", {})
+        async with FakeMac(deck["ws"], await deck["pat"](), answer=_web_mac(bundle=bundle)) as mac, \
+                FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=_chrome_with(PAGE),
+                           browser=browser) as chrome:
+            got = await _web_act(c, "press", {"app": "A browser", "find": "Ship"})
+            if asked:
+                assert got.get("handed") and [a["action"] for a in chrome.acts] == ["take_page"], (bundle, browser)
+            else:       # the Mac works it, as when no browser shows the page
+                assert got["ok"] and chrome.acts == [] and mac.acts[1]["web"]["keep"] == [PAGE], (bundle, browser)
+
+
+async def test_an_address_with_a_key_in_it_is_asked_about_as_it_is(deck, monkeypatch):
+    """The agent's copy of the address has the key masked; the browser and the
+    Mac are asked about the address itself, or neither would ever match it."""
+    monkeypatch.setattr(mh, "_WEB_KEPT", {})
+    c = deck["client"]
+    key = "sk-ant-api03-" + "b" * 40
+    page = f"https://console.example.com/run?key={key}"
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=_web_mac(page)) as mac, \
+            FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=_chrome_with(page)) as chrome:
+        got = await _web_act(c, "press", {"app": "Google Chrome", "find": "Run"})
+        assert chrome.acts[0]["args"]["url"] == page and got["handed"]
+        assert key not in json.dumps(got) and "masked" in got["url"] and got["masked"] >= 1
+    monkeypatch.setattr(mh, "_WEB_KEPT", {})
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=_web_mac(page)) as mac, \
+            FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=_chrome_with()) as chrome:
+        got = await _web_act(c, "press", {"app": "Google Chrome", "find": "Run"})
+        assert got["ok"] and len(mac.acts) == 2 and mac.acts[1]["web"]["keep"] == [page]
+
+
+async def test_a_batch_that_partly_ran_is_never_sent_again(deck, monkeypatch):
+    """Whatever comes of asking the browser — an address too long to ask about,
+    no answer in time, a stop there — the steps that ran are told, not run twice."""
+    c = deck["client"]
+    steps = {"steps": [{"action": "press", "app": "Notes", "find": "Done"}, {"action": "press", "app": "Google Chrome", "find": "Ship"}]}
+    ran = [{"ok": True, "say": "Pressed button “Done”."}, {"ok": False, "code": "use_browser"}]
+
+    def midway(url):
+        def answer(act):
+            if (act.get("web") or {}).get("hand"):
+                return {"ok": False, "code": "use_browser", "error": "Stopped at step 2 of 2: a web page.",
+                        "says": "Pressed button “Done”.",
+                        "data": {"url": url, "bundle": "com.google.Chrome", "in_app": "Google Chrome", "done": 1, "steps": ran}}
+            return {"ok": True, "content": "All steps done."}
+        return answer
+
+    async def recent():
+        return (await c.get("/fd/mac-hands/activity", headers=deck["jwt"])).json()["recent"]
+
+    for url, chrome_answer, stopped, code in (
+            ("https://x.example.com/" + "a" * 5000, _chrome_with(PAGE), (), "look_again"),      # can't be asked about
+            (PAGE, lambda act: None, (), "look_again"),                                           # never answers
+            (PAGE, _chrome_with(PAGE), ("scout",), "stopped_in_browser")):
+        monkeypatch.setattr(mh, "_WEB_KEPT", {})
+        monkeypatch.setattr(bh, "TAKE_WAIT_S", 0.4)
+        before = len(await recent())
+        async with FakeMac(deck["ws"], await deck["pat"](), answer=midway(url)) as mac, \
+                FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=chrome_answer,
+                           stopped=stopped):
+            got = await _web_act(c, "batch", steps)
+            assert got["ok"] is False and got["code"] == code and len(mac.acts) == 1, (url[:30], code, got)
+            assert "steps 1 to 1 were done" in got["error"] and got["data"]["done"] == 1
+        # The step that ran is in the person's Activity: it happened.
+        rows = (await recent())[:len(await recent()) - before]
+        assert len(rows) == 1 and rows[0]["ok"] is False and rows[0]["code"] == "use_browser", rows
+
+
+async def test_a_browser_that_doesnt_answer_in_time_isnt_taken_for_a_no(deck, monkeypatch):
+    """It may have opened the tab: the Mac isn't asked to work the person's
+    window on the strength of silence, and the page isn't kept for it."""
+    monkeypatch.setattr(mh, "_WEB_KEPT", {})
+    monkeypatch.setattr(bh, "TAKE_WAIT_S", 0.4)
+    c = deck["client"]
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=_web_mac()) as mac, \
+            FakeChrome(deck["browser_ws"], await deck["pat"](name="Browser · Chrome"), answer=lambda act: None):
+        got = await _web_act(c, "press", {"app": "Google Chrome", "find": "Ship"})
+        assert got["ok"] is False and got["code"] == "look_again" and "didn't say in time" in got["error"]
+        assert len(mac.acts) == 1 and mh._WEB_KEPT == {}

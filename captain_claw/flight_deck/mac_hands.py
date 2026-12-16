@@ -41,6 +41,22 @@ Only a Mac's own token (``Desktop · …``, still unrevoked) may offer a Mac.
 **What an agent reads there is content.** Keys and tokens in an answer are
 masked here, before the answer leaves Flight Deck (``safety_guard``).
 
+**A web page goes to Captain for Chrome.** A browser window that shows a web
+page is better worked through the extension (the page's own structure, tabs
+of the agent's own). When the calling agent has the ``browser`` tool and one
+of the person's own browsers is connected for it, the request carries
+``web: {hand: true}`` beside the agent's arguments, and the Mac answers such a
+window with ``code: "use_browser"`` and the page's address instead of reading
+or working it. Flight Deck then asks the extension whether that address is
+open in its browser (:func:`browser_hands.take_page`): if so the agent gets
+the same address there in a tab of its own, and the answer says to go on with
+the browser tool (a ``look`` comes with the page as that tool reads it); if
+not — another browser, another profile — the request goes to the Mac again
+with that address under ``web.keep`` and is done there as before. The word
+only ever asks the Mac for less: with ``keep`` it does what it does with no
+word at all. A stop in Captain for Chrome's panel holds for a page reached
+from the Mac.
+
 **Activity.** What the Mac does for the person's agents now and did last, in
 plain words (``/fd/mac-hands/activity``). The words for something done come
 from the Mac's own record, which never holds typed text or a field's value;
@@ -88,6 +104,8 @@ MAX_ARGS_BYTES = 256 * 1024
 MAX_CONTENT_CHARS = 200_000
 MAX_IMAGE_CHARS = 12_000_000        # base64 JPEG
 RECENT_KEEP = 60
+WEB_KEEP_S = 30.0            # a page found in no browser of the extension's is worked on the Mac this long unasked
+MAX_URL_CHARS = 4000
 
 # What an agent can ask of a Mac. Anything else never reaches it.
 READS = frozenset({"apps", "look", "find", "see", "wait", "shot"})
@@ -156,11 +174,17 @@ class _Act:
     app: str = ""
     doing: str = ""
     did: str = ""
+    # "use_browser": the page's address and the browser's bundle id as the Mac sent them. The
+    # agent's copy of the address has keys and tokens masked; the browser is asked about this one.
+    page: str = ""
+    bundle: str = ""
 
 
 _CONNS: dict[str, list[_Conn]] = {}
 _ACTS: dict[str, _Act] = {}
 _RECENT: dict[str, Any] = {}
+# (person, agent) → {address: when}: pages the extension's browsers didn't show (see WEB_KEEP_S).
+_WEB_KEPT: dict[tuple[str, str], dict[str, float]] = {}
 
 
 # ── In plain words ────────────────────────────────────────────────────
@@ -232,6 +256,8 @@ _FAILED_WORDS = {
     "needs_pointer": "Only a click reaches it, and the pointer isn't allowed.", "no_permission": "The Mac isn't allowed to picture the screen.",
     "not_ready": "The Mac's reader of pictures was still starting.",
     "stopped": "Refused: the person stopped it.", "locked": "Refused: the screen is locked.",
+    "use_browser": "Stopped at a web page, which goes to Captain for Chrome.",
+    "unknown_page": "Refused: the page couldn't be told.",
     "others_turn": "Refused: the agent was answering someone else.",
 }
 
@@ -366,7 +392,7 @@ def _masked(result: dict) -> dict:
             return [walk(v, depth + 1) for v in value]
         return value
 
-    for key in ("content", "data", "error"):
+    for key in ("content", "data", "error", "page", "url"):
         if key in result:
             result[key] = walk(result[key])
     if found:
@@ -438,6 +464,10 @@ async def desk_ws(ws: WebSocket) -> None:
             elif kind == "result":
                 act = _ACTS.get(str(msg.get("id") or ""))
                 if act is not None and act.conn is conn and not act.future.done():
+                    raw = msg.get("data") if isinstance(msg.get("data"), dict) else {}
+                    if msg.get("code") == "use_browser":
+                        act.page = raw["url"] if isinstance(raw.get("url"), str) else ""
+                        act.bundle = raw["bundle"][:80] if isinstance(raw.get("bundle"), str) else ""
                     act.future.set_result(_clean_result(msg))
     except (WebSocketDisconnect, RuntimeError):
         pass
@@ -489,6 +519,9 @@ class ActBody(BaseModel):
     action: str = Field(..., pattern=r"^[a-z_]{1,40}$")
     args: dict[str, Any] = Field(default_factory=dict)
     wait: float = Field(ACT_WAIT_DEFAULT, ge=1, le=ACT_WAIT_MAX)
+    # Said by the agent's ``mac`` tool, not by the model: this agent has the ``browser``
+    # tool, so a web page can be handed to it. Without it the Mac works browser windows itself.
+    browser_tool: bool = False
 
 
 async def _set_up(owner: str) -> bool:
@@ -558,27 +591,193 @@ async def agent_act(body: ActBody, request: Request) -> dict:
     from captain_claw.flight_deck.agent_names import display_name
 
     name = await display_name(slug, owner) or slug or "Agent"
+    started = _now()
+    hand = body.browser_tool and _browser_lent(owner, slug)
+    answered, page = await _ask_mac(conn, owner, slug, name, body, _web_word(owner, slug) if hand else None, body.wait)
+    for _ in range(2):          # the window may show another page by the time it is asked again
+        if not hand or not isinstance(answered, dict) or answered.get("code") != "use_browser":
+            break
+        url = _page_url(page[0])
+        left = body.wait - (_now() - started)
+        took = (await _take_page(owner, slug, url, page[1], read=body.action == "look", budget_s=left - 8)
+                if url and left > 12 else None)
+        if took is not None and took["state"] in ("taken", "stopped"):
+            return _handed(body, answered, took, url, conn)
+        if _steps_done(body, answered):
+            # Earlier steps ran: sending the batch again, in whatever way, would do them twice.
+            return _stopped_midway(answered, conn)
+        if took is not None and took["state"] == "unsure":
+            return {"ok": False, "code": "look_again", "mac": conn.mac,
+                    "error": "That window shows a web page, and Captain for Chrome didn't say in time whether its "
+                             "browser shows it too. Nothing was done. Look at the window again."}
+        left = body.wait - (_now() - started)
+        if took is None:
+            # No address to ask about, or no time left to ask: the Mac does it, as it would with no word of ours.
+            answered, page = await _ask_mac(conn, owner, slug, name, body, None, max(left, 5.0))
+            break
+        _keep_web(owner, slug, url)
+        answered, page = await _ask_mac(conn, owner, slug, name, body, _web_word(owner, slug), max(left, 5.0))
+    if answered is None:
+        return {"ok": False, "code": "unreachable", "error": "Couldn't reach the Mac; the app may have just closed."}
+    if answered.get("code") == "use_browser":
+        # Twice a page that isn't the one just asked about: the window is changing under the agent.
+        return {"ok": False, "code": "look_again", "mac": conn.mac,
+                "error": "That window went to another page while it was being asked about. Look at it again."}
+    out = {k: v for k, v in answered.items() if k != "says"}
+    out["mac"] = conn.mac
+    return out
+
+
+async def _ask_mac(conn: _Conn, owner: str, slug: str, name: str, body: ActBody, web: dict | None,
+                   wait: float) -> tuple[dict | None, tuple[str, str]]:
+    """One request to the Mac and its answer (None: it couldn't be sent), noted
+    for the person's Activity — unless the Mac answers that the window is a
+    web page for the browser and did nothing before that: that is no act of
+    the Mac's, done or failed. With the answer: the page's address and the
+    browser's bundle id as the Mac sent them (the answer's own copy is masked)."""
     act = _Act(id="ma_" + secrets.token_hex(10), user_id=owner, slug=slug, agent_name=name,
                action=body.action, conn=conn, future=asyncio.get_running_loop().create_future(),
                app=app_said(body.args))
     act.doing, act.did = act_words(body.action, body.args)
     _ACTS[act.id] = act
+    message = {"type": "act", "id": act.id, "agent": {"slug": slug, "name": name},
+               "action": body.action, "args": body.args, "wait": wait}
+    if web:
+        message["web"] = web
     result: dict | None = None
     try:
-        answered = await link.round_trip(
-            conn, act, {"type": "act", "id": act.id, "agent": {"slug": slug, "name": name},
-                        "action": body.action, "args": body.args, "wait": body.wait}, body.wait,
-            timed_out=f"The Mac didn't finish in {int(body.wait)} s (it may be waiting for the person to answer "
+        result = await link.round_trip(
+            conn, act, message, wait,
+            timed_out=f"The Mac didn't finish in {int(wait)} s (it may be waiting for the person to answer "
                       "a question there). Look at the window to see where it is before trying again.")
-        if answered is None:
-            return {"ok": False, "code": "unreachable", "error": "Couldn't reach the Mac; the app may have just closed."}
-        result = answered
-        out = {k: v for k, v in result.items() if k != "says"}
-        out["mac"] = conn.mac
-        return out
+        return result, (act.page, act.bundle)
     finally:
         _ACTS.pop(act.id, None)
-        finish(act, result)
+        if not (isinstance(result, dict) and result.get("code") == "use_browser" and not _steps_done(body, result)):
+            finish(act, result)
+
+
+# ── A web page goes to Captain for Chrome ─────────────────────────────
+
+
+def _browser_lent(owner: str, slug: str) -> bool:
+    from captain_claw.flight_deck import browser_hands
+
+    return browser_hands.lent_to(owner, slug)
+
+
+async def _take_page(owner: str, slug: str, url: str, bundle: str, *, read: bool, budget_s: float) -> dict:
+    from captain_claw.flight_deck import browser_hands
+
+    return await browser_hands.take_page(owner, slug, url, bundle=bundle, read=read, budget_s=budget_s)
+
+
+def _web_word(owner: str, slug: str) -> dict:
+    """What rides beside an agent's request: hand a web page over, except the
+    pages the extension's browsers were just found not to show."""
+    kept = _WEB_KEPT.get((owner, slug)) or {}
+    fresh = {url: at for url, at in kept.items() if _now() - at < WEB_KEEP_S}
+    if fresh:
+        _WEB_KEPT[(owner, slug)] = fresh
+    else:
+        _WEB_KEPT.pop((owner, slug), None)
+    return {"hand": True, "keep": sorted(fresh, key=fresh.get)[-8:]}
+
+
+def _keep_web(owner: str, slug: str, url: str) -> None:
+    kept = _WEB_KEPT.setdefault((owner, slug), {})
+    kept[url] = _now()
+    for old in sorted(kept, key=kept.get)[:-8]:
+        del kept[old]
+
+
+def _page_url(url: str) -> str:
+    """The address the Mac says the window shows — a web address, or nothing."""
+    if not isinstance(url, str) or len(url) > MAX_URL_CHARS:
+        return ""
+    return url if url.lower().startswith(("http://", "https://")) else ""
+
+
+def _steps_done(body: ActBody, answered: dict) -> int:
+    """How many steps of a batch ran before the one that met the web page."""
+    if body.action != "batch":
+        return 0
+    data = answered.get("data") if isinstance(answered.get("data"), dict) else {}
+    try:
+        return max(int(data.get("done") or 0), 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _where(body: ActBody, answered: dict) -> str:
+    data = answered.get("data") if isinstance(answered.get("data"), dict) else {}
+    app = one_line(data.get("in_app"), 40) if isinstance(data.get("in_app"), str) else ""
+    return app or app_said(body.args) or "browser"
+
+
+# "Chrome" alone reads as the app on the Mac, which a model then asks this tool for.
+_NOT_HERE = ("This tool doesn't work web pages, in any browser's window: your browser tool does (another tool of "
+             "yours, not an app on the Mac).")
+
+
+def _handed(body: ActBody, answered: dict, took: dict, url: str, conn: _Conn) -> dict:
+    """The agent's answer when the page went to Captain for Chrome (or the
+    person stopped the agent there)."""
+    done = _steps_done(body, answered)
+    if took["state"] == "stopped":
+        # Not the Mac's "stopped": the person stopped the agent in their browser, so only web pages are closed to it.
+        ran = f" The batch stopped at step {done + 1}: steps 1 to {done} were done, the rest were not." if done else ""
+        out = {"ok": False, "code": "stopped_in_browser", "mac": conn.mac,
+               "error": f"That {_where(body, answered)} window shows a web page, and nothing {'more ' if done else ''}was "
+                        f"done there.{ran} " + str(took.get("error") or "")
+                        + " Windows that show no web page are still yours to work on the Mac."}
+        if body.action == "batch" and isinstance(answered.get("data"), dict):
+            out["data"] = {"steps": answered["data"].get("steps"), "done": done}
+        return _masked(out)
+    tab = took.get("tab")
+    tab_said = f"tab {tab}" if isinstance(tab, int) else "your current tab"
+    through = f"through Captain for Chrome, in the person's {took.get('browser') or 'browser'}"
+    where = (f"The page is open for it in a tab of your own ({tab_said}, {through}), at the same address and signed in "
+             "as them" if took.get("opened") else
+             f"A tab of your own already shows the page ({tab_said}, {through})")
+    lost = (" Their own tab is left as it is: what they had typed or opened on their page is not in yours."
+            if took.get("opened") else "")
+    out: dict[str, Any] = {"ok": False, "code": "use_browser", "handed": True, "url": url, "mac": conn.mac,
+                           "browser": str(took.get("browser") or "")}
+    if isinstance(tab, int):
+        out["tab"] = tab
+    first = f"That {_where(body, answered)} window shows a web page: {url}\n"
+    if body.action == "look":
+        out["ok"] = True
+        out["content"] = (first + f"{_NOT_HERE} {where}.{lost} Go on with the browser tool "
+                          "(target=\"chrome\": read_page, find, click, type, …), not with this one.")
+        if took.get("page"):
+            out["page"] = link.clip_text(took["page"], MAX_CONTENT_CHARS)
+        return _masked(out)
+    what = ("Nothing was read" if body.action in READS else
+            f"The batch stopped at step {done + 1}: steps 1 to {done} were done, the rest were not" if done else
+            "Nothing was done")
+    out["error"] = (first + f"{what} on the Mac. {_NOT_HERE} {where}.{lost} Do it with the browser tool "
+                    "(target=\"chrome\"): read_page first, its refs are not this tool's. Asking this tool again, "
+                    "for this window or the browser's, gets the same answer.")
+    if body.action == "batch" and isinstance(answered.get("data"), dict):
+        out["data"] = {"steps": answered["data"].get("steps"), "done": done}
+        if isinstance(answered.get("content"), str):
+            out["content"] = answered["content"]
+    return _masked(out)
+
+
+def _stopped_midway(answered: dict, conn: _Conn) -> dict:
+    """A batch whose earlier steps ran, then met a web page the Mac is to work
+    itself: sending the whole batch again would do those steps twice."""
+    data = answered.get("data") if isinstance(answered.get("data"), dict) else {}
+    done = int(data.get("done") or 0)
+    out = {k: v for k, v in answered.items() if k not in ("says", "error", "code")}
+    out.update({"ok": False, "code": "look_again", "mac": conn.mac,
+                "error": f"The batch stopped at step {done + 1}: steps 1 to {done} were done, and the next one is in a "
+                         "window that shows a web page, which starts a batch of its own. Send the steps that are left "
+                         "again, without the ones already done."})
+    return out
 
 
 @agent_router.post("/turn-over")

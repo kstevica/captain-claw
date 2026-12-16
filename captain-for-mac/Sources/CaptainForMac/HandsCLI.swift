@@ -71,7 +71,8 @@ enum HandsCLI {
     // The channel (Hands.swift) against a deck, for a check that drives it from the deck's side:
     //   -deckURL <address>  and  CAPTAIN_FOR_MAC_TOKEN  say which deck and this Mac's token for it;
     //   --answers yes,no,…  what a stand-in answers to the questions, in order (then: no answer);
-    //   --off               the switch starts off (a line "on" / "off" on stdin flips it).
+    //   --off               the switch starts off (a line "on" / "off" on stdin flips it);
+    //   --as-browser        the fixture counts as a browser (its window shows a web page).
     // It opens the fixture window, counts it as answered "only now", keeps nothing, and prints a line of
     // JSON per event. The person's own switch, answers and clipboard are neither read nor changed.
 
@@ -108,6 +109,7 @@ enum HandsCLI {
             }
             guard let fixtureApp else { print(line(["event": "error", "say": "the fixture didn't start"])); exit(2) }
             link.preAllowed = [HandsGate.key(fixtureApp)]
+            if args.contains("--as-browser") { link.alsoBrowsers = [fixtureApp.processIdentifier] }
             link.configure(base: Prefs.shared.deckBase, token: token)
             store.on = !args.contains("--off")
             print(line(["event": "started", "fixture": "pid:\(proc.processIdentifier)", "state": statePath]))
@@ -341,6 +343,24 @@ enum HandsCLI {
                     if let a = l.range(of: "[e"), let b = l[a.upperBound...].firstIndex(of: "]") { return "e" + l[a.upperBound..<b] }
                 }
                 return ""
+            }
+
+            // ── First of all: a browser window nobody has read yet ──
+            // A page often can't be told before its window was read once. That first reading is not
+            // given out either when the deck says web pages go to Captain for Chrome.
+            do {
+                let firstGate = HandsGate(store: store, agent: "First look", asker: asker, decks: ["http://deck.invalid:25080"])
+                firstGate.once.insert(fixtureKey)
+                firstGate.handWeb = true
+                firstGate.alsoBrowsers = [pid]
+                let first = HandsSession(gate: firstGate)
+                let fr = await first.run(["action": "look", "app": app, "full": true])
+                check("a first look at a browser window whose page wasn't known yet: handed over, nothing of the window given out",
+                      !ok(fr) && code(fr) == "use_browser" && (fr["url"] as? String) == "http://fixture.invalid:8123/"
+                      && fr["outline"] == nil, fr)
+                let ff = await first.run(["action": "find", "app": app, "text": "Web press"])
+                check("nor by a search", !ok(ff) && code(ff) == "use_browser" && ff["found"] == nil, ff)
+                firstGate.release()
             }
 
             // ── Looking ──
@@ -1273,6 +1293,82 @@ enum HandsCLI {
                 r = await act(["action": "press", "find": "Close", "kind": "button", "window": "Second window"])
                 await nap(0.3)
             }
+
+            // ── A web page in a browser window goes to Captain for Chrome, when the deck says it is there ──
+            _ = await act(["action": "show"])
+            let pageURL = "http://fixture.invalid:8123/"
+            let askedBefore = asker.asked.count
+            let notedBefore = store.log.count
+            let oldRef = firstRef(await act(["action": "find", "text": "Tick me"]))
+            gate.handWeb = true
+            r = await act(["action": "look", "full": true])
+            check("the deck's word alone hands nothing over: the window must be a browser's", ok(r) && r["outline"] != nil, r)
+            gate.alsoBrowsers = [proc.processIdentifier]
+            n = int("button")
+            // A ref from before: whether the box is on is not said either way, and nothing is focused.
+            var byRef: [[String: Any]] = []
+            for on in [true, false] { byRef.append(await act(["action": "tick", "ref": oldRef, "on": on])) }
+            byRef.append(await act(["action": "type", "ref": oldRef, "text": "x"]))
+            check("a ref from before the hand-over tells nothing more of the window",
+                  !oldRef.isEmpty && byRef.allSatisfy { !ok($0) && code($0) == "use_browser" }, byRef.last ?? [:])
+            r = await act(["action": "look"])
+            check("a browser window with a web page: not read here, and the answer names the page",
+                  !ok(r) && code(r) == "use_browser" && (r["url"] as? String) == pageURL && r["outline"] == nil, r)
+            r = await act(["action": "find", "text": "Web press"])
+            check("nor searched", !ok(r) && code(r) == "use_browser" && r["found"] == nil, r)
+            r = await act(["action": "press", "find": "Press me"])
+            check("nor worked", !ok(r) && code(r) == "use_browser" && int("button") == n, r)
+            r = await act(["action": "keys", "keys": "a"])
+            check("nor sent keys", !ok(r) && code(r) == "use_browser", r)
+            r = await act(["action": "shot"])
+            check("nor pictured", !ok(r) && code(r) == "use_browser" && r["image"] == nil && r["path"] == nil, r)
+            r = await act(["action": "batch", "steps": [["action": "press", "find": "Press me"], ["action": "press", "find": "Press me"]]])
+            check("a batch stops at its first step there, with the page's address",
+                  !ok(r) && code(r) == "use_browser" && (r["url"] as? String) == pageURL && (r["done"] as? Int) == 0 && int("button") == n, r)
+            check("handing a page over asks the person nothing and is no refusal of theirs in the record",
+                  asker.asked.count == askedBefore && store.log.count == notedBefore)
+            gate.decks = ["http://fixture.invalid:8123"]
+            r = await act(["action": "look"])
+            check("the deck's own page is refused as the deck's, not handed over", !ok(r) && code(r) == "never" && r["url"] == nil, r)
+            gate.decks = ["http://deck.invalid:25080"]
+            gate.webKept = [pageURL]
+            r = await act(["action": "press", "find": "Press me"])
+            check("a page the deck found in no browser of Captain for Chrome's is worked here after all", ok(r) && int("button") == n + 1, r)
+            gate.webKept = ["http://fixture.invalid:8123/other"]
+            r = await act(["action": "look"])
+            check("kept by its whole address: another page is still handed over", !ok(r) && code(r) == "use_browser", r)
+            gate.webKept = []
+            gate.handWeb = false
+            r = await act(["action": "look", "full": true])
+            check("without the deck's word a browser window is read here as before", ok(r) && r["outline"] != nil, r)
+            gate.alsoBrowsers = []
+            // A browser's window whose page can't be told yet (nothing has looked at that browser):
+            // nothing of it is pictured or worked before a look. The deck's word has no part in this.
+            if ScreenImage.allowed, !args.contains("--no-front") {
+                if !flag("canvasOpen") {
+                    _ = await act(["action": "menu", "path": "Fixture > Canvas"])
+                    _ = await until(3) { flag("canvasOpen") }
+                    await nap(0.7)
+                }
+                let newGate = HandsGate(store: store, agent: "New here", asker: asker, decks: ["http://deck.invalid:25080"])
+                newGate.once.insert(fixtureKey)
+                newGate.alsoBrowsers = [pid]
+                let fresh = HandsSession(gate: newGate)
+                var fr = await fresh.run(["action": "shot", "app": app, "window": "Captain canvas"])
+                check("a browser window nobody has looked at yet isn't pictured: look first",
+                      !ok(fr) && code(fr) == "unknown_page" && fr["image"] == nil && fr["path"] == nil, fr)
+                fr = await fresh.run(["action": "see", "app": app, "window": "Captain canvas"])
+                check("nor read off a picture", !ok(fr) && code(fr) == "unknown_page", fr)
+                fr = await fresh.run(["action": "look", "app": app, "window": "Captain canvas"])
+                let looked = ok(fr)
+                fr = await fresh.run(["action": "shot", "app": app, "window": "Captain canvas"])
+                check("after a look it is", looked && ok(fr), fr)
+                newGate.release()
+            }
+            check("a file's, an extension's or a browser's own page is no web page",
+                  HandsGate.isWeb("https://example.com/a") && HandsGate.isWeb("HTTP://example.com") && !HandsGate.isWeb("file:///a.html")
+                  && !HandsGate.isWeb("chrome://newtab/") && !HandsGate.isWeb("chrome-extension://abc/panel.html") && !HandsGate.isWeb("about:blank")
+                  && !HandsGate.isWeb(""))
 
             // ── The record ──
             let record = store.log.map(\.words).joined(separator: "\n")
