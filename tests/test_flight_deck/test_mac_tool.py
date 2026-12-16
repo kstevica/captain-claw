@@ -14,6 +14,8 @@ Pinned here:
   around;
 * a file passes both ways: the agent's own file to the Mac, a copy of the Mac's
   file kept among the agent's files — never to a Mac whose app can't take one;
+* the first answer of a run that comes from an app carries that app's playbook,
+  once; asked for by name it is answered here, without the Mac;
 * a member's or a visitor's turn, and an agent without a deck, never call;
 * the tool is listed where the deck needs it, and nowhere a member reaches.
 """
@@ -330,7 +332,7 @@ def test_the_tool_is_listed_where_the_deck_needs_it_and_nowhere_a_member_reaches
     assert MacTool.name == "mac"
     # The tool asks for what the deck carries, no more.
     assert mac_tool.ACTIONS == mac_hands.ACTIONS and mac_tool.MAX_BATCH_STEPS == mac_hands.MAX_BATCH_STEPS
-    assert set(MacTool.parameters["properties"]["action"]["enum"]) == mac_tool.ACTIONS | {"status"}
+    assert set(MacTool.parameters["properties"]["action"]["enum"]) == mac_tool.ACTIONS | {"status"} | mac_tool.LOCAL_ACTIONS
     assert mac_tool.ACT_WAIT_S <= mac_hands.ACT_WAIT_MAX and MacTool.timeout_seconds > mac_tool.ACT_WAIT_S + 10
     # Looking is a read; anything that touches a window is not ("show" brings one back on screen).
     for action in ("status", "apps", "look", "find", "see", "wait", "shot"):
@@ -472,6 +474,63 @@ async def test_a_mac_that_never_heard_of_files_is_not_sent_one(deck, agent_of, t
         assert got.success and len(mac.acts) == 1
 
 
+async def test_the_first_answer_from_an_app_carries_its_playbook_once_a_run(deck, agent_of, tmp_path):  # noqa: F811
+    where = {"in_app": "Notes", "in_bundle": "com.apple.Notes"}
+    state = {"ok": True}
+
+    def answer(act):
+        if not state["ok"]:
+            return {"ok": False, "code": "not_found", "content": "There is no “Nothing”.", "data": dict(where)}
+        return {"ok": True, "content": f"did {act['action']}", "data": dict(where)}
+
+    agent = types.SimpleNamespace(_turn_source=("web", "Flight Deck"))
+    kw = _kwargs(tmp_path, _agent=agent)
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=answer) as mac:
+        # A refusal carries none, and doesn't use the run's one time up.
+        state["ok"] = False
+        got = await MacTool().execute(action="press", find="Nothing", **kw)
+        assert not got.success and "Playbook" not in (got.error or "") + (got.content or "")
+        state["ok"] = True
+        got = await MacTool().execute(action="look", **kw)
+        assert got.success and got.content.count("Playbook for Notes (") == 1
+        assert "hints written ahead of time" in got.content and "REPLACES the whole note" in got.content
+        assert got.content.index("did look") < got.content.index("Playbook for Notes")
+        # Once in a run…
+        got = await MacTool().execute(action="look", **kw)
+        assert got.success and "Playbook" not in got.content
+        # …another app gets its own, an app without one gets none…
+        where.update(in_app="Mail", in_bundle="com.apple.mail")
+        got = await MacTool().execute(action="look", **kw)
+        assert "Playbook for Mail (" in got.content and "Playbook for Notes" not in got.content
+        where.update(in_app="Some App", in_bundle="com.example.some")
+        got = await MacTool().execute(action="look", **kw)
+        assert got.success and "Playbook" not in got.content
+        # …and an older app on the Mac, which names the app only, is matched by that name.
+        where.pop("in_bundle")
+        where["in_app"] = "Keynote"
+        got = await MacTool().execute(action="look", **kw)
+        assert "Playbook for Keynote (" in got.content
+        # The next run gets it again.
+        mac_tool.turn_over(agent)
+        where.update(in_app="Notes", in_bundle="com.apple.Notes")
+        got = await MacTool().execute(action="look", **kw)
+        assert "Playbook for Notes (" in got.content
+
+        # Asked for by name: answered here, the Mac hears nothing of it.
+        asked = len(mac.acts)
+        got = await MacTool().execute(action="playbook", app="excel", **kw)
+        assert got.success and got.content.startswith("Playbook for Microsoft Excel (")
+        got = await MacTool().execute(action="playbook", **kw)
+        assert got.success and "Finder" in got.content and "Slack" in got.content and got.content.count(",") >= 59
+        got = await MacTool().execute(action="playbook", app="No Such App", **kw)
+        assert got.success and "no playbook" in got.content
+        assert len(mac.acts) == asked
+        # What was asked for by name isn't given again with the app's first answer.
+        where.update(in_app="Microsoft Excel", in_bundle="com.microsoft.Excel")
+        got = await MacTool().execute(action="look", **kw)
+        assert got.success and "Playbook" not in got.content
+
+
 def test_every_agent_under_a_deck_has_the_tool_and_the_computer_user_knows_it():
     import json
     from pathlib import Path
@@ -488,7 +547,7 @@ def test_every_agent_under_a_deck_has_the_tool_and_the_computer_user_knows_it():
     card = next(a for a in cards if a["id"] == "computer-user")
     assert "mac" in card["tools"] and "`mac`" in card["fleet_instructions"]
     # A long description costs every agent tokens on every call: keep it in hand.
-    assert len(MacTool.description) < 3050        # four more acts (drag, drop, get_file, put_file) since it was 2600
+    assert len(MacTool.description) < 3250        # four more acts (drag, drop, get_file, put_file) and the playbooks since it was 2600
 
 
 # ── a web page goes to the browser tool ───────────────────────────────
