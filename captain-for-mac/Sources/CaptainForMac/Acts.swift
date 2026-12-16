@@ -28,6 +28,8 @@ final class Watch {
 
     private var observer: AXObserver?
     private(set) var total = 0
+    /// Every signal since the watch began. Never set back: "has the app said anything since then?"
+    private(set) var ever = 0
     private(set) var last: Date?
 
     init?(pid: pid_t, appEl: AXUIElement) {
@@ -36,6 +38,7 @@ final class Watch {
             guard let refcon else { return }
             let me = Unmanaged<Watch>.fromOpaque(refcon).takeUnretainedValue()
             me.total += 1
+            me.ever += 1
             me.last = Date()
         }
         guard AXObserverCreate(pid, callback, &obs) == .success, let obs else { return nil }
@@ -114,6 +117,36 @@ final class HandsSession {
     private var currentPid: pid_t?
     private var watches: [pid_t: Watch] = [:]
     private var baselines: [AXKey: (lines: [String], at: Date)] = [:]
+    /// H6: the last reading of a window, used again while its app has said nothing since.
+    struct Kept {
+        let walker: ElementWalker
+        let all: Bool
+        let detail: Bool
+        let at: Date
+        let ever: Int
+    }
+    private var kept: [AXKey: [Kept]] = [:]
+    /// Windows whose last reading held no page. Any other window is read after every step,
+    /// batch or not: whose page it shows is checked on each reading.
+    private var pageless: Set<AXKey> = []
+    /// How long a reading is used again when the app has signalled nothing.
+    static let keptFor = 6.0
+    /// Readings used again instead of reading the window (a request's cost).
+    var reused = 0
+    /// H6: what the agent has been told of each window: its last look, brought up to date by
+    /// what each act answered. A later look answers with the difference.
+    struct Told {
+        var lines: [String]
+        var fullAt: Date
+        var at: Date
+        let all: Bool
+    }
+    private var told: [AXKey: Told] = [:]
+    /// A whole outline given this long ago is taken as still known to the agent.
+    static let toldFor = 240.0
+    /// While a batch runs: each window its steps touched, as it read before the first of them.
+    private var batchBefore: [AXKey: [String]]? = nil
+    private var batchOrder: [AXKey] = []
     /// Windows looked at before: only a first look waits for a web view to fill in.
     private var seen: Set<AXKey> = []
     /// H5: pieces of text read off a picture of a window, by ref (t1, t2, …).
@@ -121,6 +154,9 @@ final class HandsSession {
     var nextSeen = 1
     /// The last whole picture given of each window: a point (press at=) is a place in it.
     var pictures: [AXKey: Picture] = [:]
+    /// What a request cost: how many times a window was read, and how long that took.
+    var walks = 0
+    var walkMs = 0.0
 
     /// A picture of exactly *win*. When another window of the app has the same place and
     /// title, *win* is brought in front of it first (within the app; the app stays where it is).
@@ -151,6 +187,11 @@ final class HandsSession {
         let t0 = Date()
         var out: [String: Any]
         let action = (req["action"] as? String) ?? ""
+        if !inBatch {
+            walks = 0
+            walkMs = 0
+            reused = 0
+        }
         do {
             guard ScreenReader.trusted else {
                 throw Fail("no_permission", "Captain for Mac isn't allowed to use Accessibility yet (System Settings › Privacy & Security › Accessibility).")
@@ -171,7 +212,8 @@ final class HandsSession {
             }
             if out["ok"] == nil { out["ok"] = true }
             // What must be true after it.
-            if (out["ok"] as? Bool) == true, let then = req["then"] as? [String: Any] {
+            let after = (req["then"] as? [String: Any]) ?? (req["then"] as? String).flatMap { $0.isEmpty ? nil : ["text": $0] }
+            if (out["ok"] as? Bool) == true, let then = after {
                 var cond = then
                 if cond["timeout"] == nil { cond["timeout"] = 2.0 }
                 if cond["app"] == nil, let app = req["app"] { cond["app"] = app }
@@ -223,6 +265,7 @@ final class HandsSession {
         if !lastApp.isEmpty { out["in_app"] = lastApp }
         out["action"] = action
         out["ms"] = Int(Date().timeIntervalSince(t0) * 1000)
+        if !inBatch { out["cost"] = ["walks": walks, "walk_ms": Int(walkMs), "reused": reused] }
         return out
     }
 
@@ -351,14 +394,69 @@ final class HandsSession {
 
     /// Read a window. A window that shows the person's Flight Deck is refused: nothing of it is kept.
     func walkWindow(_ win: AXUIElement, all: Bool = false, detail: Bool = true, assign: Bool = true) throws -> ElementWalker {
+        let t0 = Date()
+        defer {
+            walks += 1
+            walkMs += Date().timeIntervalSince(t0) * 1000
+        }
+        // The app's signals are counted from before the reading: one that comes during it makes it old.
+        var pid: pid_t = 0
+        AXUIElementGetPid(win, &pid)
+        let ever = pid > 0 ? watch(pid: pid)?.ever : nil
         let w = ElementWalker(viewport: ScreenReader.viewport(of: win), detail: detail, all: all, budget: all ? 2.5 : 1.5,
                               maxNodes: all ? 20_000 : 7000)
         w.walk(win)
-        try gate.saw(win, pages: w.pages)
+        let key = AXKey(el: win)
+        do {
+            try gate.saw(win, pages: w.pages)
+        } catch {
+            kept[key] = nil
+            throw error
+        }
         // On every walk, so an answer's "what changed" compares like with like.
         w.nameByNeighbours()
         if assign { w.assignRefs(refs) }
+        // Kept for the next step, unless it holds a page (a page doesn't always say it changed,
+        // and whose page it is gets checked on every reading) or wasn't read to the end.
+        var mine = (kept[key] ?? []).filter { $0.all != all || $0.detail != detail }
+        let plain = w.webAreas == 0 && w.pages.isEmpty
+        // (A reading with the extra questions is the window's outline: kept only with its refs.)
+        if let ever, plain, !w.hitDeadline, w.hollow == 0, assign || !detail {
+            mine.append(Kept(walker: w, all: all, detail: detail, at: Date(), ever: ever))
+        }
+        kept[key] = mine.isEmpty ? nil : mine
+        if plain { pageless.insert(key) } else { pageless.remove(key) }
+        if pageless.count > 64 { pageless = [key] }
+        if kept.count > 24 { kept = kept.filter { Date().timeIntervalSince($0.value.first?.at ?? .distantPast) < 60 } }
         return w
+    }
+
+    /// The last reading of *win* of this kind, when the app has signalled nothing since and it is recent.
+    /// (A window that changes without saying so is read again by anything that finds nothing in this.)
+    func keptWalk(_ win: AXUIElement, all: Bool = false, detail: Bool = true) -> ElementWalker? {
+        let key = AXKey(el: win)
+        guard let k = kept[key]?.first(where: { $0.all == all && $0.detail == detail }) else { return nil }
+        var pid: pid_t = 0
+        AXUIElementGetPid(win, &pid)
+        guard let now = watches[pid]?.ever, now == k.ever, Date().timeIntervalSince(k.at) < Self.keptFor else {
+            kept[key] = kept[key]?.filter { !($0.all == all && $0.detail == detail) }
+            return nil
+        }
+        reused += 1
+        return k.walker
+    }
+
+    /// Nothing read of this window is used again (an act was just done in it).
+    func forgetKept(_ win: AXUIElement?) {
+        if let win { kept[AXKey(el: win)] = nil }
+    }
+
+    /// The agent's turn is over: what it was told of the windows is taken as forgotten,
+    /// so the next turn's first look gives a whole outline.
+    func turnOver() {
+        told = [:]
+        kept = [:]
+        pageless = []
     }
 
     static func webShell(_ app: NSRunningApplication) -> Bool {
@@ -444,6 +542,20 @@ final class HandsSession {
         let win = try window(t, req)
         let kind = req["kind"] as? String
         try gate.enter(t.app, win, .read)
+        // The reading kept from the step before, when the app has said nothing since and exactly
+        // one thing in it fits and is still there. Anything else is settled by reading the window.
+        if let k = keptWalk(win) {
+            let had = matches(k, q, kind, controlsOnly: true)
+            var one = had.exact.isEmpty ? had.loose : had.exact
+            if one.count > 1 {
+                let shown = one.filter { !$0.offScreen && $0.enabled }
+                if shown.count == 1 { one = shown }
+            }
+            if one.count == 1, let entry = refs.entries[one[0].ref], AX.raw(entry.ax, kAXRoleAttribute).0 == .success {
+                return (one[0].ref, entry)
+            }
+            reused -= 1
+        }
         // What's on screen first; the whole window only when that finds nothing.
         var hits = matches(try walkWindow(win), q, kind, controlsOnly: true)
         if hits.exact.isEmpty && hits.loose.isEmpty {
@@ -592,9 +704,34 @@ final class HandsSession {
             tries += 1
         }
         var lines = w.lines()
-        baselines[AXKey(el: win)] = (Self.bare(lines), Date())
+        let key = AXKey(el: win)
+        let bare = Self.bare(lines)
+        baselines[key] = (bare, Date())
         let title = AX.string(win, kAXTitleAttribute) ?? ""
         var head = "\(t.name) — window “\(title)” (\(windowState(t, win)))"
+        // A window the agent was given whole a moment ago: only what is different now.
+        let whole = (req["full"] as? Bool) ?? false
+        // (Not a window read by picture: what it shows isn't in these lines. And not one whose
+        // lines came in another order: the outline is given again.)
+        if !whole, let was = told[key], was.all == all, Date().timeIntervalSince(was.fullAt) < Self.toldFor,
+           lines.count >= Self.shortFrom, !w.hitDeadline, !thin(w), let changed = Self.delta(was.lines, lines) {
+            if changed.count * 3 <= max(lines.count, was.lines.count) {
+                let ago = Self.ago(Date().timeIntervalSince(was.at))
+                told[key]?.lines = lines
+                told[key]?.at = Date()
+                var out: [String: Any] = ["controls": w.elements.filter { $0.kind == .control }.count, "off_screen": w.deferred,
+                                          "seen": 0, "same": changed.isEmpty]
+                if changed.isEmpty {
+                    out["say"] = head + "\nNothing in it has changed since you last read it (\(ago)): the outline and the refs you have still hold. (full=true lists the whole window again.)"
+                } else {
+                    out["say"] = head + "\n\(changed.count) \(changed.count == 1 ? "line has" : "lines have") changed since you last read it (\(ago)); the rest, and its refs, are as they were. (full=true lists the whole window again.)"
+                    out["changed"] = changed
+                }
+                return out
+            }
+        }
+        told[key] = Told(lines: lines, fullAt: Date(), at: Date(), all: all)
+        if told.count > 24 { told = told.filter { Date().timeIntervalSince($0.value.at) < Self.toldFor } }
         let others = windows(t).filter { !CFEqual($0, win) }.compactMap { AX.string($0, kAXTitleAttribute) }.filter { !$0.isEmpty }
         if !others.isEmpty { head += "\nOther windows: " + others.prefix(6).map { "“\($0)”" }.joined(separator: ", ") }
         if w.deferred > 0 { head += "\n\(w.deferred) parts or rows are off screen: find reads them, scroll brings them in." }
@@ -608,6 +745,45 @@ final class HandsSession {
                 "seen": beyond.lines.count]
     }
 
+    /// An outline shorter than this is always given whole: the difference would save nothing.
+    static let shortFrom = 12
+
+    /// What is different between two outlines as they were shown (refs and depth count: a thing the
+    /// app made anew, or moved to another group, is a changed line). Nil when the lines that stayed
+    /// came in another order: that isn't told in a few lines.
+    static func delta(_ before: [String], _ after: [String]) -> [String]? {
+        var have: [String: Int] = [:]
+        for l in before { have[l, default: 0] += 1 }
+        var added: [String] = []
+        var stayedAfter: [String] = []
+        for l in after {
+            if let n = have[l], n > 0 {
+                have[l] = n - 1
+                stayedAfter.append(l)
+            } else {
+                added.append("+ " + l.trimmingCharacters(in: .whitespaces))
+            }
+        }
+        var now: [String: Int] = [:]
+        for l in after { now[l, default: 0] += 1 }
+        var gone: [String] = []
+        var stayedBefore: [String] = []
+        for l in before {
+            if let n = now[l], n > 0 {
+                now[l] = n - 1
+                stayedBefore.append(l)
+            } else {
+                gone.append("− " + l.trimmingCharacters(in: .whitespaces))
+            }
+        }
+        guard stayedBefore == stayedAfter else { return nil }
+        return gone + added
+    }
+
+    static func ago(_ s: TimeInterval) -> String {
+        s < 90 ? "\(max(1, Int(s))) s ago" : "\(Int(s / 60)) min ago"
+    }
+
     func find(_ req: [String: Any]) async throws -> [String: Any] {
         guard let q = (req["text"] as? String) ?? (req["find"] as? String), !q.isEmpty else {
             throw Fail("bad_request", "find needs text: what to look for.")
@@ -618,8 +794,22 @@ final class HandsSession {
         try gate.enter(t.app, win, .read)
         // A quick walk of everything (a list of a thousand rows is all read), then only
         // the matches are asked what they take.
-        let w = try walkWindow(win, all: true, detail: false, assign: false)
-        let hits = matches(w, q, req["kind"] as? String, controlsOnly: false)
+        var w: ElementWalker
+        var hits: (exact: [Element], loose: [Element])
+        if let k = keptWalk(win, all: true, detail: false) {
+            w = k
+            hits = matches(w, q, req["kind"] as? String, controlsOnly: false)
+            // "Nothing" is never said from memory, and neither is a thing that has gone.
+            let some = (hits.exact + hits.loose).prefix(25)
+            if some.isEmpty || some.contains(where: { AX.raw($0.ax, kAXRoleAttribute).0 != .success }) {
+                reused -= 1
+                w = try walkWindow(win, all: true, detail: false, assign: false)
+                hits = matches(w, q, req["kind"] as? String, controlsOnly: false)
+            }
+        } else {
+            w = try walkWindow(win, all: true, detail: false, assign: false)
+            hits = matches(w, q, req["kind"] as? String, controlsOnly: false)
+        }
         let limit = min(max((req["limit"] as? Int) ?? 25, 1), 100)
         let found = (hits.exact + hits.loose).sorted { ($0.kind == .control ? 0 : 1) < ($1.kind == .control ? 0 : 1) }
         let lines = found.prefix(limit).map { e -> String in
@@ -657,10 +847,17 @@ final class HandsSession {
         return s
     }
 
-    private func watch(_ t: Target) -> Watch? {
-        if let w = watches[t.pid] { return w }
-        let w = Watch(pid: t.pid, appEl: t.appEl)
-        watches[t.pid] = w
+    private func watch(_ t: Target) -> Watch? { watch(pid: t.pid) }
+
+    private func watch(pid: pid_t) -> Watch? {
+        if let w = watches[pid] { return w }
+        // Watches of apps that have quit are let go.
+        if watches.count > 16 {
+            watches = watches.filter { NSRunningApplication(processIdentifier: $0.key)?.isTerminated == false }
+        }
+        let appEl = AXUIElementCreateApplication(pid)
+        let w = Watch(pid: pid, appEl: appEl)
+        watches[pid] = w
         return w
     }
 
@@ -703,19 +900,41 @@ final class HandsSession {
         if let target, let f = AX.frame(target.ax) { HandsOverlay.shared.flash(f) }
         let watcher = watch(t)
         var beforeLines: [String]? = nil
+        let batching = batchBefore != nil
         if let window {
             let key = AXKey(el: window)
-            if let b = baselines[key], Date().timeIntervalSince(b.at) < 2 {
-                beforeLines = b.lines
+            if batching, batchBefore?[key] != nil {
+                // Read before an earlier step of this batch: the batch answers with the whole difference.
             } else {
-                beforeLines = Self.bare(try walkWindow(window).lines())
+                let lines: [String]
+                if let b = baselines[key], Date().timeIntervalSince(b.at) < 2 {
+                    lines = b.lines
+                } else if let k = keptWalk(window) {
+                    lines = Self.bare(k.lines())
+                } else {
+                    lines = Self.bare(try walkWindow(window).lines())
+                }
+                if batching {
+                    batchBefore?[key] = lines
+                    batchOrder.append(key)
+                } else {
+                    beforeLines = lines
+                }
             }
         }
         let before = snap(t)
         let valueBefore = target.flatMap { $0.secure ? nil : valueString($0.ax) }
         watcher?.reset()
 
-        let done = try await body()
+        let done: Done
+        do {
+            done = try await body()
+        } catch {
+            kept = [:]
+            throw error
+        }
+        // Nothing read before this is used again.
+        kept = [:]
 
         let t0 = Date()
         while true {
@@ -753,17 +972,29 @@ final class HandsSession {
         if after.active, !before.active { say.append("\(t.name) came to the front.") }
 
         var changed: [String] = []
-        if let window, let beforeLines {
+        if let window, batching {
+            // The batch reads the window once, when its steps are over. A window that may hold a
+            // page is read all the same: whose page it shows now is checked before the next step.
+            let key = AXKey(el: window)
+            baselines[key] = nil
+            if !pageless.contains(key), AX.raw(window, kAXRoleAttribute).0 == .success, (try? walkWindow(window)) == nil {
+                told[key] = nil
+                say.append("The window now shows the person's Flight Deck, which an agent never reads.")
+            }
+        } else if let window, let beforeLines {
             let key = AXKey(el: window)
             if closed.contains(key) || AX.raw(window, kAXRoleAttribute).0 != .success {
                 baselines[key] = nil
+                told[key] = nil
             } else if let lines = try? walkWindow(window).lines() {
                 let bare = Self.bare(lines)
                 baselines[key] = (bare, Date())
                 changed = Self.diff(beforeLines, bare, shown: lines)
+                heard(key, before: beforeLines, after: lines, all: changed.count <= Self.maxChanged)
             } else {
                 // It was done; what the window shows now isn't an agent's to read.
                 baselines[key] = nil
+                told[key] = nil
                 say.append("The window now shows the person's Flight Deck, which an agent never reads.")
             }
         }
@@ -784,18 +1015,40 @@ final class HandsSession {
             }
         }
         if !changed.isEmpty {
-            if changed.count > 30 {
-                out["changed"] = Array(changed.prefix(30))
-                say.append("\(changed.count) lines of the window changed (the first 30 are listed): look again for the rest.")
+            if changed.count > Self.maxChanged {
+                out["changed"] = Array(changed.prefix(Self.maxChanged))
+                say.append("\(changed.count) lines of the window changed (the first \(Self.maxChanged) are listed): look again for the rest.")
             } else {
                 out["changed"] = changed
             }
-        } else if say.count == 1, !done.unsure, done.extra["quiet"] == nil {
-            say.append("Nothing else changed that the app reported.")
+        } else if say.count == 1, !done.unsure, done.extra["quiet"] == nil, !batching {
+            // Compared and found the same: said so plainly, so the agent doesn't spend a round on a look.
+            say.append(window != nil && beforeLines != nil
+                       ? "The window's outline is the same as before it, so a look now would show nothing new."
+                       : "Nothing else changed that the app reported.")
         }
         out["quiet"] = nil
         out["say"] = say.joined(separator: " ")
         return out
+    }
+
+    static let maxChanged = 30
+
+    /// A path's kinds of place without their names: “window “Budget sheet” › sheet” → “window › sheet”.
+    static func kinds(inPath path: String) -> String {
+        var out = ""
+        var quoted = 0
+        for ch in path {
+            if ch == "“" { quoted += 1 } else if ch == "”" { quoted = max(0, quoted - 1) } else if quoted == 0 { out.append(ch) }
+        }
+        return out
+    }
+
+    /// The agent has now been told how *key* reads (an act's answer listed every difference),
+    /// or not all of it (*all* false: its next look compares with what it knew before).
+    private func heard(_ key: AXKey, before: [String], after shown: [String], all: Bool) {
+        guard all, let was = told[key], !was.all, Self.bare(was.lines) == before else { return }
+        told[key]?.lines = shown
     }
 
     // ── wait ──
@@ -820,8 +1073,15 @@ final class HandsSession {
                 return (false, "“\(text)”")
             }
             let q = Self.norm(text)
-            let has = w.elements.contains { Self.norm($0.label).contains(q) || (!$0.secure && Self.norm($0.value).contains(q)) }
-            return (has, "“\(text)”")
+            let kind = (cond["kind"] as? String).map(Self.norm) ?? ""
+            let place = (cond["in"] as? String).map(Self.norm) ?? ""
+            let has = w.elements.contains { e in
+                guard Self.norm(e.label).contains(q) || (!e.secure && Self.norm(e.value).contains(q)) else { return false }
+                if !kind.isEmpty, !ElementWalker.word(e).contains(kind) { return false }
+                if !place.isEmpty, !Self.norm(Self.kinds(inPath: e.path)).contains(place) { return false }
+                return true
+            }
+            return (has, (kind.isEmpty ? "" : "a \(kind) ") + "“\(text)”" + (place.isEmpty ? "" : " in a \(place)"))
         }
         return (false, "")
     }
@@ -872,7 +1132,13 @@ final class HandsSession {
         var ok = true
         // A step that needs the person's yes is never inside a batch.
         gate.inBatch = true
-        defer { gate.inBatch = false }
+        batchBefore = [:]
+        batchOrder = []
+        defer {
+            gate.inBatch = false
+            batchBefore = nil
+            batchOrder = []
+        }
         for var step in steps {
             if dropped?() == true {
                 results.append(["ok": false, "code": "dropped", "say": Self.droppedSay])
@@ -891,8 +1157,57 @@ final class HandsSession {
             }
         }
         var say = ok ? "All \(steps.count) steps done." : "Stopped at step \(results.count) of \(steps.count): \((results.last?["say"] as? String) ?? "")"
-        if ok, let last = results.last?["say"] as? String { say += " Last: " + last }
-        var out: [String: Any] = ["ok": ok, "say": say, "steps": results, "done": ok ? results.count : results.count - 1]
+        var out: [String: Any] = ["ok": ok, "steps": results, "done": ok ? results.count : results.count - 1]
+        // What the steps changed, all told: each window they worked is read once and
+        // compared with how it read before the first of them.
+        var changed: [String] = []
+        var cut = false
+        var read = 0
+        var unread = 0
+        for key in batchOrder {
+            guard let before = batchBefore?[key] else { continue }
+            guard AX.raw(key.el, kAXRoleAttribute).0 == .success else {
+                baselines[key] = nil
+                told[key] = nil
+                unread += 1
+                continue
+            }
+            // This reading passes the gate like any other: after a stop, a lock, the switch going
+            // off or nobody waiting any more, nothing is read.
+            var pid: pid_t = 0
+            AXUIElementGetPid(key.el, &pid)
+            guard dropped?() != true, let t = try? target(pid: pid), (try? gate.general()) != nil,
+                  (try? gate.enter(t.app, key.el, .read)) != nil else {
+                baselines[key] = nil
+                unread += 1
+                continue
+            }
+            guard let lines = try? walkWindow(key.el).lines() else {
+                baselines[key] = nil
+                told[key] = nil
+                unread += 1
+                say += " A window now shows the person's Flight Deck, which an agent never reads."
+                continue
+            }
+            read += 1
+            let bare = Self.bare(lines)
+            baselines[key] = (bare, Date())
+            var mine = Self.diff(before, bare, shown: lines)
+            heard(key, before: before, after: lines, all: mine.count <= Self.maxChanged)
+            if mine.count > Self.maxChanged {
+                mine = Array(mine.prefix(Self.maxChanged))
+                cut = true
+            }
+            if batchOrder.count > 1, !mine.isEmpty { changed.append("In “\(AX.string(key.el, kAXTitleAttribute) ?? "")”:") }
+            changed += mine
+        }
+        if !changed.isEmpty {
+            out["changed"] = changed
+            if cut { say += " More lines changed than are listed: look again for the rest." }
+        } else if read > 0, unread == 0 {
+            say += " The window reads the same as before the steps."
+        }
+        out["say"] = say
         // Why it stopped is the batch's own reason too (a stop by the person reads as one).
         if !ok, let why = results.last?["code"] as? String { out["code"] = why }
         return out

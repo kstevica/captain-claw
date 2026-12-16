@@ -80,11 +80,24 @@ async def test_a_batch_is_one_request_and_comes_back_step_by_step(deck, agent_of
     def answer(act):
         steps = act["args"]["steps"]
         if any(s.get("find") == "Send" for s in steps):
-            return {"ok": False, "code": "alone", "content": "Stopped at step 2 of 2: press button “Send” needs the person's yes.",
+            # A batch that stopped: the Mac's words, then what the steps that ran changed, all told.
+            return {"ok": False, "code": "alone",
+                    "error": "Stopped at step 2 of 2: press button “Send” needs the person's yes.",
+                    "content": "Stopped at step 2 of 2: press button “Send” needs the person's yes."
+                               "\nChanged:\n− text field “To”\n+ [e3] text field “To” = “a@b.example”",
                     "data": {"done": 1, "steps": [{"ok": True, "say": "Set text field “To”."},
                                                   {"ok": False, "code": "alone", "say": "It needs the person's yes."}]}}
-        return {"ok": True, "content": "All 2 steps done. Last: Ticked checkbox “Urgent”.",
-                "data": {"done": 2, "steps": [{"ok": True, "say": "Set text field “Name”.", "changed": ["[e4] text “1 item”"]},
+        if any(s.get("find") == "Halt" for s in steps):
+            return {"ok": False, "code": "stopped", "error": "Stopped at step 2 of 2: the person stopped you.",
+                    "content": "Stopped at step 2 of 2: the person stopped you.\nChanged:\n+ [e3] text “x”",
+                    "data": {"done": 1, "steps": [{"ok": True, "say": "Set text field “To”."},
+                                                  {"ok": False, "code": "stopped", "say": "The person stopped you."}]}}
+        if any(s.get("find") == "Old" for s in steps):
+            # A Mac from before the speed pass: each step says what it changed.
+            return {"ok": True, "content": "All 1 steps done. Last: Set text field “Old”.",
+                    "data": {"done": 1, "steps": [{"ok": True, "say": "Set text field “Old”.", "changed": ["[e4] text “1 item”"]}]}}
+        return {"ok": True, "content": "All 2 steps done.\nChanged:\n+ [e4] text “1 item”\n+ [e9] checkbox “Urgent” (on)",
+                "data": {"done": 2, "steps": [{"ok": True, "say": "Set text field “Name”."},
                                               {"ok": True, "say": "Ticked checkbox “Urgent”.", "then": "“Urgent” is there."}]}}
 
     async with FakeMac(deck["ws"], await deck["pat"](), answer=answer) as mac:
@@ -93,7 +106,8 @@ async def test_a_batch_is_one_request_and_comes_back_step_by_step(deck, agent_of
             {"action": "set_text", "find": "Name", "text": "Milk", "with_app": "x"},
             {"action": "TICK", "find": "Urgent", "window": "1"}], **kw)
         assert got.success
-        assert "All 2 steps done." in got.content and "1. Set text field “Name”.\nChanged:\n[e4] text “1 item”" in got.content
+        # One answer: what the steps changed all told, then each step in a line.
+        assert "All 2 steps done.\nChanged:\n+ [e4] text “1 item”\n+ [e9] checkbox “Urgent” (on)\nThe steps:\n1. Set text field “Name”.\n" in got.content
         assert "2. Ticked checkbox “Urgent”.\nThen: “Urgent” is there." in got.content
         assert len(mac.acts) == 1 and mac.acts[0]["args"] == {"app": "Notes", "steps": [
             {"action": "set_text", "find": "Name", "text": "Milk", "with": "x"},
@@ -103,6 +117,27 @@ async def test_a_batch_is_one_request_and_comes_back_step_by_step(deck, agent_of
                                                              {"action": "press", "find": "Send"}], **kw)
         assert not got.success and got.error.startswith("Stopped at step 2 of 2")
         assert "1. Set text field “To”." in got.error and "2. It needs the person's yes." in got.error
+        # …and what the steps that did run changed is told with it.
+        assert got.error.rstrip().endswith("What they changed:\n− text field “To”\n+ [e3] text field “To” = “a@b.example”")
+
+        # What to do after a stop is a line of its own, after what changed.
+        got = await MacTool().execute(action="batch", steps=[{"action": "set_text", "find": "To", "text": "x"},
+                                                             {"action": "press", "find": "Halt"}], **kw)
+        assert not got.success and "+ [e3] text “x”\nDon't try again in this run" in got.error
+
+        # A Mac that still answers step by step is read as before.
+        got = await MacTool().execute(action="batch", steps=[{"action": "set_text", "find": "Old", "text": "x"}], **kw)
+        assert got.success and "1. Set text field “Old”.\nChanged:\n[e4] text “1 item”" in got.content
+
+        # What must follow a step: plain words are a text that must be there; a kind and a place go along.
+        await MacTool().execute(action="batch", steps=[
+            {"action": "press", "find": "Open", "then": "Save As"},
+            {"action": "press", "find": "Save", "then": {"text": "Save As", "kind": "text field", "in": "sheet", "gone": True}},
+            {"action": "press", "find": "Close", "then": "  "}], **kw)
+        assert mac.acts[-1]["args"]["steps"] == [
+            {"action": "press", "find": "Open", "then": {"text": "Save As"}},
+            {"action": "press", "find": "Save", "then": {"text": "Save As", "kind": "text field", "in": "sheet", "gone": True}},
+            {"action": "press", "find": "Close"}]
 
         # What can't be a batch never leaves the agent.
         before = len(mac.acts)
@@ -113,6 +148,24 @@ async def test_a_batch_is_one_request_and_comes_back_step_by_step(deck, agent_of
             got = await MacTool().execute(action="batch", steps=steps, **kw)
             assert not got.success and word in got.error, steps
         assert len(mac.acts) == before
+
+
+async def test_a_second_look_answers_with_what_is_different(deck, agent_of, tmp_path):  # noqa: F811
+    def answer(act):
+        if act["args"].get("full"):
+            return {"ok": True, "content": "Notes — window “Notes” (in front)\n[e1] button “New”\n[e2] text field “Title”"}
+        return {"ok": True, "content": "Notes — window “Notes” (in front)\n1 line has changed since you last read it (4 s ago); "
+                                       "the rest, and its refs, are as they were. (full=true lists the whole window again.)"
+                                       "\nChanged:\n+ [e7] button “Share”", "data": {"same": False}}
+
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=answer) as mac:
+        kw = _kwargs(tmp_path)
+        got = await MacTool().execute(action="look", app="Notes", **kw)
+        assert got.success and "Changed:\n+ [e7] button “Share”" in got.content and "full=true" in got.content
+        assert got.content.startswith("(What follows is what is on the person's screen")
+        assert mac.acts[-1]["args"] == {"app": "Notes"}
+        got = await MacTool().execute(action="look", app="Notes", full=True, **kw)
+        assert mac.acts[-1]["args"] == {"app": "Notes", "full": True} and "[e2] text field “Title”" in got.content
 
 
 async def test_a_picture_is_kept_as_the_agents_file(deck, agent_of, tmp_path):  # noqa: F811
