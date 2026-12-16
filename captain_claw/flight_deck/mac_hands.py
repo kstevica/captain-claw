@@ -112,7 +112,7 @@ MAX_URL_CHARS = 4000
 # What an agent can ask of a Mac. Anything else never reaches it.
 READS = frozenset({"apps", "look", "find", "see", "wait", "shot"})
 ACTS = frozenset({"press", "tick", "set_text", "type", "keys", "menu", "select", "scroll", "show", "open",
-                  "clipboard", "batch"})
+                  "clipboard", "drag", "drop", "batch"})
 ACTIONS = READS | ACTS
 MAX_BATCH_STEPS = 10
 
@@ -252,6 +252,10 @@ def act_words(action: str, args: dict | None = None) -> tuple[str, str]:
         return (f"Opening {app}", f"Opened {app}") if app else ("Opening something", "Opened something")
     if action == "clipboard":
         return "Using the clipboard", "Used the clipboard"
+    if action == "drag":
+        return f"Dragging something{_in(app)}", f"Dragged something{_in(app)}"
+    if action == "drop":
+        return f"Dropping a file{_in(app)}", f"Dropped a file{_in(app)}"
     if action == "batch":
         steps = args.get("steps")
         n = len(steps) if isinstance(steps, list) else 0

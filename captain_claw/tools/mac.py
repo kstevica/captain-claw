@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -36,7 +37,7 @@ log = get_logger(__name__)
 
 READS = frozenset({"apps", "look", "find", "see", "wait", "shot"})
 ACTS = frozenset({"press", "tick", "set_text", "type", "keys", "menu", "select", "scroll", "show", "open",
-                  "clipboard", "batch"})
+                  "clipboard", "drag", "drop", "batch"})
 ACTIONS = READS | ACTS
 MAX_BATCH_STEPS = 10
 # How long Flight Deck waits for the Mac (the person may be asked a question there).
@@ -46,7 +47,7 @@ ACT_WAIT_S = 55.0
 _PASS_ARGS = (
     "app", "window", "ref", "find", "kind", "text", "mode", "how", "on", "keys", "path", "option", "dir",
     "pages", "front", "url", "with", "all", "limit", "gone", "timeout", "then", "max_side", "at", "of", "marks",
-    "full", "in",
+    "full", "in", "to", "to_app", "to_window", "to_kind", "to_of", "by", "hover", "side", "paths",
 )
 # A picture's longer side when the agent names none: what a model is shown is never larger,
 # so a point it reads off the picture is a point in the picture the Mac took.
@@ -85,6 +86,7 @@ _NEXT = {
     "paused": " Wait for them: don't act in that window until they say go on.",
     "asked": " If it still isn't answered after a few tries, go on with what doesn't need it and say what is waiting for them.",
     "away_off": " Don't try the Mac again in this run.",
+    "interrupted": " If it happens again, tell the person you will wait until they have finished with the mouse.",
 }
 
 
@@ -165,6 +167,10 @@ async def _call(method: str, path: str, body: dict[str, Any] | None, timeout: fl
     return data if isinstance(data, dict) else {"ok": False, "error": "Flight Deck's answer made no sense."}
 
 
+# "120, 44", "[120, 44]", "120x44": a point written as text.
+_POINT = re.compile(r"^\s*[\[(]?\s*-?\d+(\.\d+)?\s*[,x×]\s*-?\d+(\.\d+)?\s*[\])]?\s*$")
+
+
 def _pair(value: Any) -> Any:
     """A point or a size as ``[x, y]`` numbers, however it was written ("120, 44", {"x": …, "y": …})."""
     if isinstance(value, dict):
@@ -186,7 +192,11 @@ def fit(raw: dict[str, Any]) -> dict[str, Any]:
         value = raw.get("with_app") if key == "with" and raw.get("with") in (None, "") else raw.get(key)
         if value is None or value == "":
             continue
-        out[key] = _pair(value) if key in ("at", "of") else value
+        if key in ("at", "of", "by", "to_of"):
+            value = _pair(value)
+        elif key == "to" and (not isinstance(value, str) or _POINT.match(value)):
+            value = _pair(value)                  # a point; any other text is a ref or a name
+        out[key] = value
     window = out.get("window")
     if isinstance(window, str) and window.strip().isdigit():
         out["window"] = int(window.strip())       # "2" = the app's second window
@@ -453,7 +463,9 @@ class MacTool(Tool):
         "PDF…') · select (a row, tab or radio button; option='…' picks from a pop-up) · scroll (ref/find "
         "brings it into view; or dir=up|down|left|right|top|bottom with pages) · show (the app's "
         "window back on screen; front=true to the front) · open (app, or path = a file with "
-        "optional with_app, or url) · clipboard (text sets it; none reads it).\n"
+        "optional with_app, or url) · clipboard (text sets it; none reads it) · drag (ref/find/at, let go "
+        "at to= or by=: a slider, a card, a file's icon) · drop (path = a file on the Mac, onto "
+        "ref/find/at: an attachment).\n"
         "Reads: look (ref opens one list or group; all=true includes what is off screen) · find (text: "
         "searches the whole window) · wait (window, text or ref to appear; gone=true: to go; timeout "
         "s) · see (a window whose outline says little: its text read off a picture, each piece "
@@ -470,8 +482,8 @@ class MacTool(Tool):
         "type": "object",
         "properties": {
             "action": {"type": "string", "enum": ["look", "find", "see", "press", "tick", "set_text", "type", "keys",
-                                                  "menu", "select", "scroll", "show", "open", "wait", "shot",
-                                                  "clipboard", "batch", "apps", "status"],
+                                                  "menu", "select", "scroll", "show", "open", "drag", "drop",
+                                                  "wait", "shot", "clipboard", "batch", "apps", "status"],
                        "description": "What to do."},
             "app": {"type": "string",
                     "description": "The app, by name as `apps` shows it (\"Notes\"). Left out: the app you last "
@@ -501,7 +513,28 @@ class MacTool(Tool):
                                     "(\"down down return\"; tab, esc, pagedown, a letter)."},
             "path": {"type": "string",
                      "description": "menu: the command's place in the menu bar (\"File > Export as PDF…\"). "
-                                    "open: a file or folder on the Mac (\"~/Documents/plan.pdf\")."},
+                                    "open: a file or folder on the Mac (\"~/Documents/plan.pdf\"). drop: the "
+                                    "file on the Mac to drop — as a copy, where the app takes files (a message, "
+                                    "a folder, a list); the answer says when the app didn't take it."},
+            "paths": {"type": "array", "items": {"type": "string"},
+                      "description": "drop: several files on the Mac at once, instead of path."},
+            "to": {"type": ["string", "array"],
+                   "description": "drag: where to let go — a ref (\"e14\"), what the place is called (\"Done\"), or "
+                                  "a point [x, y] in the last picture of that window. It can be in another window "
+                                  "(to_app, to_window): both must show, so put them side by side first (show with "
+                                  "side). A drop on Trash or on a web page asks the person first."},
+            "to_app": {"type": "string", "description": "drag: the app the drag ends in, when it isn't the one it begins in."},
+            "to_window": {"type": "string",
+                          "description": "drag: the window the drag ends in (title or number), when it isn't the one it begins in."},
+            "to_kind": {"type": "string", "description": "drag: the kind of thing `to` names, when the name fits several."},
+            "by": {"type": "array", "items": {"type": "number"},
+                   "description": "drag: how far instead of where to — [dx, dy], right and down counted up, in screen "
+                                  "points (with at: in that picture's pixels). A slider's knob, a divider, a window."},
+            "hover": {"type": "number",
+                      "description": "drag/drop: seconds to hold over the place before letting go (default 0.3; more "
+                                     "for a folder that opens when something is held over it)."},
+            "side": {"type": "string", "enum": ["left", "right", "full"],
+                     "description": "show: put the window on that half of its screen, or all of it."},
             "with_app": {"type": "string", "description": "open: the app to open the file with."},
             "url": {"type": "string", "description": "open: a web address (http/https), in the default browser."},
             "option": {"type": "string", "description": "select: the option to pick in a pop-up or combo box."},
@@ -530,8 +563,8 @@ class MacTool(Tool):
             "marks": {"type": "boolean",
                       "description": "shot: draw each control's ref on the picture, so what you see can be named by its ref."},
             "at": {"type": "array", "items": {"type": "number"},
-                   "description": "press: a point [x, y] in the last picture (shot) of the window, in its pixels. "
-                                  "Only for what has no ref and no text."},
+                   "description": "press/drag/drop: a point [x, y] in the last picture (shot) of the window, in its "
+                                  "pixels. Only for what has no ref and no text."},
             "of": {"type": "array", "items": {"type": "number"},
                    "description": "press with at: the size [width, height] of the picture the point was read in, "
                                   "when it isn't the size shot reported."},

@@ -711,10 +711,44 @@ extension HandsSession {
             _ = await poll(1.5) { NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid }
             did.append("in front")
         }
+        if let side = (req["side"] as? String)?.lowercased(), !side.isEmpty {
+            did.append(try await place(win, side))
+        }
         let title = AX.string(win, kAXTitleAttribute) ?? ""
         let state = windowState(t, win)
         return ["say": did.isEmpty ? "\(t.name)'s window “\(title)” is already on screen (\(state))."
                 : "\(t.name)'s window “\(title)” is on screen now (\(state)).", "way": "element"]
+    }
+
+    /// The window on one half of its screen, or all of it: two windows side by side are what a drag between them needs.
+    private func place(_ win: AXUIElement, _ side: String) async throws -> String {
+        guard ["left", "right", "full"].contains(side) else {
+            throw Fail("bad_request", "side can be: left, right (that half of the screen) or full.")
+        }
+        let now = AX.frame(win) ?? .zero
+        let screens = NSScreen.screens.map { Self.top($0.visibleFrame) }
+        guard let screen = screens.first(where: { $0.contains(CGPoint(x: now.midX, y: now.midY)) }) ?? screens.first else {
+            throw Fail("cant", "There is no screen to put it on.")
+        }
+        var want = screen
+        if side != "full" {
+            want.size.width = (screen.width / 2).rounded(.down)
+            if side == "right" { want.origin.x = screen.maxX - want.width }
+        }
+        func set(_ attr: String, _ type: AXValueType, _ value: UnsafeRawPointer) {
+            if let v = AXValueCreate(type, value) { AXUIElementSetAttributeValue(win, attr as CFString, v) }
+        }
+        var origin = want.origin
+        var size = want.size
+        set(kAXPositionAttribute, .cgPoint, &origin)
+        set(kAXSizeAttribute, .cgSize, &size)
+        set(kAXPositionAttribute, .cgPoint, &origin)          // a window that was too wide to fit moves only once it is narrower
+        await HandsCLI.nap(0.25)
+        let words = side == "full" ? "filling the screen" : "on the \(side) half of the screen"
+        guard let got = AX.frame(win), abs(got.minX - want.minX) < 12, abs(got.minY - want.minY) < 12 else {
+            throw Fail("cant", "That window can't be moved.")
+        }
+        return abs(got.width - want.width) < 12 && abs(got.height - want.height) < 12 ? words : words + " (it keeps its own size)"
     }
 
     /// May this agent use the app at *url*? Asked before the app is started.

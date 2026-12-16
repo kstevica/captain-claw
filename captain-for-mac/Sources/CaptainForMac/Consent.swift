@@ -165,6 +165,56 @@ enum NeverList {
         "com.apple.Automator", "com.apple.shortcuts",
     ]
 
+    // ── Files ──
+
+    /// Folders whose contents are keys or sign-ins, wherever they are.
+    static let secretFolders: Set<String> = [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".password-store", "keychains", ".1password"]
+    static let secretNames: Set<String> = [
+        ".netrc", ".npmrc", ".pypirc", ".git-credentials", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "cookies", "cookies.binarycookies",
+        "login data", "logins.json", "key4.db", "credentials", "credentials.json", "htpasswd", ".htpasswd",
+    ]
+    static let secretKinds: Set<String> = ["pem", "p12", "pfx", "keychain", "keychain-db", "kdbx", "kdb", "1pux", "opvault",
+                                            "agilekeychain", "ovpn", "jks", "keystore"]
+    /// In ~/Library, the two places that hold the person's own documents (iCloud Drive, other cloud drives).
+    static let libraryDocuments: Set<String> = ["mobile documents", "cloudstorage"]
+
+    /// Why the file at *url* is never an agent's to hand to an app or to take (nil: it may be).
+    /// Keys and sign-ins by where they are kept or what they are called, what apps keep for themselves, and
+    /// the whole home folder at once.
+    static func file(_ url: URL) -> String? {
+        let real = url.resolvingSymlinksInPath().standardizedFileURL
+        let home = FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().standardizedFileURL
+        let parts = real.pathComponents.map { $0.lowercased() }
+        let name = real.lastPathComponent.lowercased()
+        let label = "“\(url.lastPathComponent)”"
+        if home.path.hasPrefix(real.path), home.path == real.path || home.path.hasPrefix(real.path == "/" ? "/" : real.path + "/") {
+            return "\(label) holds the whole home folder: an agent never handles that at once."
+        }
+        // ".key" is a private key, and also a Keynote presentation: a key is a small plain file.
+        var keyFile = false
+        if real.pathExtension.lowercased() == "key" {
+            var isDir: ObjCBool = false
+            let there = FileManager.default.fileExists(atPath: real.path, isDirectory: &isDir)
+            let size = ((try? FileManager.default.attributesOfItem(atPath: real.path))?[.size] as? NSNumber)?.intValue ?? 0
+            keyFile = !there || (!isDir.boolValue && size < 64 * 1024)
+        }
+        if parts.contains(where: secretFolders.contains) || secretNames.contains(name) || secretKinds.contains(real.pathExtension.lowercased())
+            || keyFile || name == ".env" || name.hasPrefix(".env.") {
+            return "\(label) looks like a key or a sign-in: an agent never handles such a file."
+        }
+        let inHome = real.path.hasPrefix(home.path + "/") ? Array(real.pathComponents.dropFirst(home.pathComponents.count)) : nil
+        if let inHome, inHome.first?.lowercased() == "library", !(inHome.count > 1 && libraryDocuments.contains(inHome[1].lowercased())) {
+            return "\(label) is in the Library, where apps keep what is theirs (sign-ins among it): an agent never handles files from there."
+        }
+        // (Temporary files are nobody's: /tmp and the per-user folders, with or without /private before them.)
+        let path = real.path.hasPrefix("/private/") ? String(real.path.dropFirst(8)) : real.path
+        if inHome == nil, ["library", "system", "private", "etc", "var", "usr", "bin", "sbin"].contains(parts.dropFirst().first ?? ""),
+           !path.hasPrefix("/tmp/"), !path.hasPrefix("/var/folders/") {
+            return "\(label) belongs to the system: an agent never handles files from there."
+        }
+        return nil
+    }
+
     /// Why *bundle* is never an agent's to use (nil: it can be asked for).
     static func why(_ bundle: String, name: String, terminalsOn: Bool) -> String? {
         if passwords.contains(bundle) { return "\(name) keeps passwords: an agent never reads or works it." }

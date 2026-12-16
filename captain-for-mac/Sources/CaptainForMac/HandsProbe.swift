@@ -65,6 +65,8 @@ final class FixtureState {
         // H2: things that can't be taken back.
         "sent": 0, "deleted": 0, "confirmed": 0, "allowed": false, "messages": 0, "message": "",
         // H5: a window that draws what it shows and shares none of it.
+        // Drag and drop.
+        "level": 0, "drops": 0, "dropped": "", "fileDrops": 0, "droppedFile": "", "padOpen": false,
         "canvasRefill": 0, "canvasDeleted": 0, "canvasIcon": 0, "canvasGear": 0, "canvasShuffles": 0, "canvasOpen": false, "canvasBin": 0, "canvasWiped": 0, "canvasKept": 0, "canvasAsking": false,
     ]
 
@@ -207,6 +209,84 @@ final class CanvasView: NSView {
     }
 }
 
+/// A thing to pick up: dragged, it carries a word.
+final class DragCard: NSView, NSDraggingSource {
+    let word: String
+    let title: String
+
+    init(frame: NSRect, word: String, title: String) {
+        self.word = word
+        self.title = title
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { title }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(calibratedRed: 0.98, green: 0.86, blue: 0.4, alpha: 1).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        (title as NSString).draw(at: NSPoint(x: 14, y: bounds.midY - 9), withAttributes: [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.black])
+    }
+
+    private var down: NSEvent?
+    override func mouseDown(with event: NSEvent) { down = event }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let from = down else { return }
+        guard hypot(event.locationInWindow.x - from.locationInWindow.x, event.locationInWindow.y - from.locationInWindow.y) > 3 else { return }
+        down = nil
+        let item = NSDraggingItem(pasteboardWriter: word as NSString)
+        item.setDraggingFrame(bounds, contents: NSImage(size: bounds.size, flipped: false) { r in
+            NSColor(calibratedRed: 0.98, green: 0.86, blue: 0.4, alpha: 0.8).setFill()
+            NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8).fill()
+            return true
+        })
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+
+    override func mouseUp(with event: NSEvent) { down = nil }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+}
+
+/// A place to drop on: it writes down what it was given. *files*: it takes files too, not only a word.
+final class DropZone: NSButton {
+    let name: String
+    let record: FixtureState
+
+    init(name: String, state: FixtureState, files: Bool) {
+        self.name = name
+        self.record = state
+        super.init(frame: .zero)
+        title = name
+        bezelStyle = .regularSquare
+        registerForDraggedTypes(files ? [.string, .fileURL] : [.string])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let board = sender.draggingPasteboard
+        if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            record.set("droppedFile", name + ":" + urls.map(\.lastPathComponent).joined(separator: ","))
+            record.bump("fileDrops")
+            return true
+        }
+        guard let word = board.string(forType: .string) else { return false }
+        record.set("dropped", word + ">" + name)
+        record.bump("drops")
+        return true
+    }
+}
+
 final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate,
                              NSTableViewDataSource, NSTableViewDelegate, WKScriptMessageHandler {
     var web: WKWebView?
@@ -230,6 +310,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
     var canvasAtStart = false
     var canvasWindow: NSWindow?
     var canvas: CanvasView?
+    var padWindow: NSWindow?
 
     init(path: String) { state = FixtureState(path: path) }
 
@@ -275,6 +356,45 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
 
     @objc func canvasGear() { state.bump("canvasGear") }
 
+    /// The drag pad: a slider, a card to pick up, and places to drop it.
+    @objc func menuPad() {
+        if let w = padWindow {
+            w.close()
+            padWindow = nil
+            state.set("padOpen", false)
+            return
+        }
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 250),
+                         styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        w.title = "Captain drag pad"
+        w.isReleasedWhenClosed = false
+        let c = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 250))
+        let label = NSTextField(labelWithString: "Level")
+        label.frame = NSRect(x: 16, y: 208, width: 50, height: 22)
+        c.addSubview(label)
+        let slider = NSSlider(value: 0, minValue: 0, maxValue: 100, target: self, action: #selector(slid(_:)))
+        slider.frame = NSRect(x: 70, y: 206, width: 300, height: 26)
+        slider.isContinuous = true
+        slider.setAccessibilityLabel("Level")
+        c.addSubview(slider)
+        let card = DragCard(frame: NSRect(x: 20, y: 120, width: 110, height: 50), word: "card-a", title: "Card A")
+        c.addSubview(card)
+        for (i, name) in ["Inbox", "Done", "Delete forever"].enumerated() {
+            let zone = DropZone(name: name, state: state, files: name != "Inbox")
+            zone.frame = NSRect(x: 16 + CGFloat(i) * 126, y: 20, width: 118, height: 64)
+            c.addSubview(zone)
+        }
+        w.contentView = c
+        if let vf = NSScreen.main?.visibleFrame {
+            w.setFrameOrigin(NSPoint(x: max(vf.minX + 20, vf.maxX - 780 - 430), y: vf.maxY - 360 - 330))
+        }
+        w.orderFrontRegardless()
+        padWindow = w
+        state.set("padOpen", true)
+    }
+
+    @objc func slid(_ sender: NSSlider) { state.set("level", Int(sender.doubleValue.rounded())) }
+
     /// The canvas draws a question of its own, or stops.
     @objc func menuAsk() {
         guard let canvas else { return }
@@ -319,6 +439,9 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         let ask = NSMenuItem(title: "Ask", action: #selector(menuAsk), keyEquivalent: "")
         ask.target = self
         sub.addItem(ask)
+        let pad = NSMenuItem(title: "Drag pad", action: #selector(menuPad), keyEquivalent: "")
+        pad.target = self
+        sub.addItem(pad)
         fx.submenu = sub
         menu.addItem(fx)
         NSApp.mainMenu = menu

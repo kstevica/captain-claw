@@ -67,6 +67,8 @@ final class AgentPointer {
     private(set) var lastPath: [CGPoint] = []
     /// The person moved their mouse on the last way: the real pointer was left to them.
     private(set) var lastGaveWay = false
+    /// A button is held and something is being carried (the self-test waits for this).
+    private(set) var carrying = false
 
     func duration(from a: CGPoint, to b: CGPoint) -> Double {
         let far = min(1, hypot(b.x - a.x, b.y - a.y) / 1400)
@@ -101,6 +103,33 @@ final class AgentPointer {
     func hide() {
         panel?.orderOut(nil)
         showing = false
+    }
+
+    /// A button is held at *from* and the pointer carries what it holds to *to*. *put* moves the real pointer (the
+    /// caller's own events: it knows which button). False: it was ended (*goOn*), or the person's hand moved the
+    /// mouse — a held button can't be shared, so the caller lets go.
+    func carry(from: CGPoint, to: CGPoint, goOn: () -> Bool, put: (CGPoint, CGPoint) -> Void) async -> Bool {
+        carrying = true
+        defer { carrying = false }
+        let seconds = duration(from: from, to: to) * 0.8
+        let steps = max(1, Int(seconds * 60))
+        var last = from
+        for i in 1...steps {
+            guard goOn() else { return false }
+            if i > 2, let now = Synth.pointer, hypot(now.x - last.x, now.y - last.y) > 28 {
+                lastGaveWay = true
+                return false
+            }
+            let t = Double(i) / Double(steps)
+            let e = t * t * (3 - 2 * t)
+            let p = CGPoint(x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e)
+            place(p)
+            lastPath.append(p)
+            put(p, CGPoint(x: p.x - last.x, y: p.y - last.y))
+            last = p
+            await HandsCLI.nap(seconds / Double(steps))
+        }
+        return true
     }
 
     #if DEBUG

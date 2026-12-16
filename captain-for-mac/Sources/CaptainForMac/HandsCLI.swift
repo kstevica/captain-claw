@@ -1051,8 +1051,11 @@ enum HandsCLI {
                     let hand = Task { @MainActor in
                         _ = await until(2) { AgentPointer.shared.showing }
                         await nap(0.25)
-                        // As the mouse itself would: no mark of this app's on it.
-                        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: theirs, mouseButton: .left)?.post(tap: .cghidEventTap)
+                        // As the mouse itself would: no mark of this app's on it, and not one event but a run of them.
+                        for _ in 0..<5 {
+                            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: theirs, mouseButton: .left)?.post(tap: .cghidEventTap)
+                            await nap(0.012)
+                        }
                     }
                     r = await act(["action": "press", "find": "Pointer only"])
                     _ = await hand.value
@@ -1065,6 +1068,150 @@ enum HandsCLI {
                           note: "put at \(Int(theirs.x)),\(Int(theirs.y)); ended at \(end.map { "\(Int($0.x)),\(Int($0.y))" } ?? "?")")
                     Synth.move(to: home)
                     await nap(0.1)
+                }
+
+                // ── Drag, and drop: the pad's slider, its card and the places to drop on ──
+                do {
+                    let pad = "Captain drag pad"
+                    r = await act(["action": "menu", "path": "Fixture > Drag pad"])
+                    let padUp = await until(3) { flag("padOpen") }
+                    await nap(0.6)
+                    check("the drag pad opens", ok(r) && padUp, r)
+                    let home = Synth.pointer
+                    @MainActor func backHome() -> Bool {
+                        guard let home, let now = Synth.pointer else { return false }
+                        return AgentPointer.shared.lastGaveWay || (abs(home.x - now.x) < 3 && abs(home.y - now.y) < 3)
+                    }
+
+                    r = await act(["action": "drag", "find": "Level", "window": pad, "by": [90, 0]])
+                    let slid = await until { (70...97).contains(int("level")) }
+                    check("drag by a distance: a slider's knob is carried", ok(r) && way(r) == "pointer" && slid, r, note: "level \(int("level"))")
+                    await nap(0.2)
+                    check("after a drag the pointer is back where it was and the mark is gone", backHome() && !AgentPointer.shared.showing)
+                    check("a drag is seen: the pointer travels with the button held, it doesn't jump",
+                          AgentPointer.shared.lastPath.count >= 30, note: "\(AgentPointer.shared.lastPath.count) places")
+
+                    n = int("drops")
+                    r = await act(["action": "drag", "find": "Card A", "window": pad, "to": "Done"])
+                    var landed = await until { str("dropped") == "card-a>Done" && int("drops") == n + 1 }
+                    check("drag a thing onto another: it is dropped there", ok(r) && landed && say(r).contains("Card A") && say(r).contains("Done"), r,
+                          note: "the pad has: " + str("dropped"))
+
+                    // A place whose name says it can't be taken back: the person is asked first.
+                    n = int("drops")
+                    var asks = asker.asked.count
+                    asker.next = ["no"]
+                    r = await act(["action": "drag", "find": "Card A", "window": pad, "to": "Delete forever"])
+                    await nap(0.3)
+                    check("a drop on a place that says “Delete”: asked first, and a no means nothing is dragged",
+                          !ok(r) && code(r) == "refused" && asker.asked.count == asks + 1 && asker.asked.last?.kind == .yes && int("drops") == n, r)
+                    asker.next = ["yes"]
+                    r = await act(["action": "drag", "find": "Card A", "window": pad, "to": "Delete forever"])
+                    landed = await until { str("dropped") == "card-a>Delete forever" }
+                    check("with a yes it is dropped there", ok(r) && landed, r)
+                    r = await act(["action": "batch", "window": pad, "steps": [["action": "drag", "find": "Card A", "to": "Delete forever"]]])
+                    check("such a drag is never inside a batch", !ok(r) && int("drops") == n + 1, r)
+
+                    r = await act(["action": "batch", "window": pad, "steps": [["action": "drag", "find": "Card A", "to": "Inbox"]]])
+                    landed = await until { str("dropped") == "card-a>Inbox" }
+                    check("a plain drag runs inside a batch", ok(r) && landed, r)
+
+                    // By points in a picture of the window.
+                    r = await act(["action": "shot", "window": pad])
+                    let padWin = AX.elements(AX.attr(AXUIElementCreateApplication(pid), kAXWindowsAttribute)).first { AX.string($0, kAXTitleAttribute) == pad }
+                    if let f = padWin.flatMap({ AX.frame($0) }) {
+                        let bar = f.height - 250
+                        r = await act(["action": "drag", "window": pad, "at": [75, bar + 105], "to": [201, bar + 198], "of": [f.width, f.height]])
+                        landed = await until { str("dropped") == "card-a>Done" }
+                        check("drag from a point to a point in the window's picture", ok(r) && landed, r, note: "the pad has: " + str("dropped"))
+                    } else {
+                        check("drag from a point to a point in the window's picture", false, note: "the pad's window wasn't found")
+                    }
+                    r = await act(["action": "drag", "find": "Card A", "window": pad])
+                    check("a drag with no end is refused in words", !ok(r) && code(r) == "bad_request", r)
+
+                    // Into another window: the card's word lands in the text view of the main window, when nothing covers it.
+                    let before = str("textView")
+                    r = await act(["action": "drag", "find": "Card A", "window": pad, "to": "start", "to_kind": "text area", "to_window": "Captain hands fixture"])
+                    let crossed = await until(2) { str("textView") != before && str("textView").contains("card-a") }
+                    check("drag into another window", (ok(r) && crossed) || code(r) == "covered", r,
+                          note: code(r) == "covered" ? "the pad lies over the text view on this screen: refused as covered" : "")
+
+                    // Files from the disk.
+                    let file = NSTemporaryDirectory() + "captain-drop-\(getpid()).txt"
+                    try? "dropped by the self-test".write(toFile: file, atomically: true, encoding: .utf8)
+                    let fileName = (file as NSString).lastPathComponent
+                    n = int("fileDrops")
+                    r = await act(["action": "drop", "path": file, "find": "Done", "window": pad])
+                    landed = await until(2) { int("fileDrops") == n + 1 && str("droppedFile") == "Done:" + fileName }
+                    check("drop a file from the disk on a place in a window", ok(r) && way(r) == "pointer" && landed, r, note: "the pad has: " + str("droppedFile"))
+                    check("the record of a drop doesn't name the file", !((r["log"] as? String) ?? "").contains(fileName))
+                    await nap(0.2)
+                    check("after a drop the pointer is back where it was and the mark is gone", backHome() && !AgentPointer.shared.showing)
+                    n = int("fileDrops")
+                    r = await act(["action": "drop", "path": file, "find": "Inbox", "window": pad])
+                    await nap(0.3)
+                    check("a place that takes no files: the agent is told, nothing is dropped", !ok(r) && code(r) == "cant" && int("fileDrops") == n, r)
+                    for never in ["~/.ssh/id_ed25519", "~/Library/Application Support/Google/Chrome/Default/Cookies", NSHomeDirectory(), "~/Documents/server.pem", "~/Documents/server.key", "~/work/.env"] {
+                        r = await act(["action": "drop", "path": never, "find": "Done", "window": pad])
+                        check("a key, a sign-in or the whole home folder is never dropped (\((never as NSString).lastPathComponent))",
+                              !ok(r) && code(r) == "never" && int("fileDrops") == n, r)
+                    }
+                    let homeURL = FileManager.default.homeDirectoryForCurrentUser
+                    check("the person's documents may be dropped, in their cloud drive too",
+                          NeverList.file(homeURL.appendingPathComponent("Documents/plan.pdf")) == nil
+                            && NeverList.file(homeURL.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/plan.pdf")) == nil
+                            && NeverList.file(URL(fileURLWithPath: file)) == nil)
+                    r = await act(["action": "drop", "path": "/no/such/file.txt", "find": "Done", "window": pad])
+                    check("a file that isn't there: said in words", !ok(r) && code(r) == "not_found", r)
+                    try? FileManager.default.removeItem(atPath: file)
+
+                    // The person's mouse wins: moved by hand while the button is held, the thing goes back and nothing is dropped.
+                    if let home {
+                        let theirs = CGPoint(x: home.x + (home.x > 500 ? -260 : 260), y: home.y + (home.y > 400 ? -180 : 180))
+                        n = int("drops")
+                        let hand = Task { @MainActor in
+                            _ = await until(5) { AgentPointer.shared.carrying }
+                            await nap(0.12)
+                            for _ in 0..<5 {
+                                CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: theirs, mouseButton: .left)?.post(tap: .cghidEventTap)
+                                await nap(0.012)
+                            }
+                        }
+                        r = await act(["action": "drag", "find": "Card A", "window": pad, "to": "Done"])
+                        _ = await hand.value
+                        await nap(0.3)
+                        check("the mouse moved by hand during a drag: the thing is put back, nothing is dropped, and the agent is told",
+                              !ok(r) && code(r) == "interrupted" && int("drops") == n && !AgentPointer.shared.showing, r)
+                        Synth.move(to: home)
+                        await nap(0.1)
+                    }
+                    // Stopped while it carries.
+                    n = int("drops")
+                    let stopper = Task { @MainActor in
+                        _ = await until(5) { AgentPointer.shared.carrying }
+                        await nap(0.1)
+                        store.stop("Test agent")
+                    }
+                    r = await act(["action": "drag", "find": "Card A", "window": pad, "to": "Done"])
+                    _ = await stopper.value
+                    await nap(0.3)
+                    check("stopped during a drag: nothing is dropped", !ok(r) && code(r) == "stopped" && int("drops") == n, r)
+                    store.stopped.removeAll { $0 == "Test agent" }
+                    if let home { Synth.move(to: home); await nap(0.1) }
+
+                    // Side by side.
+                    r = await act(["action": "show", "window": pad, "side": "left"])
+                    let placed = AX.elements(AX.attr(AXUIElementCreateApplication(pid), kAXWindowsAttribute)).first { AX.string($0, kAXTitleAttribute) == pad }.flatMap { AX.frame($0) }
+                    let screen = NSScreen.screens.map { HandsSession.top($0.visibleFrame) }.first { s in placed.map { s.intersects($0) } ?? false }
+                    check("show side=left: the window takes the left half of its screen",
+                          ok(r) && placed != nil && screen != nil && abs(placed!.minX - screen!.minX) < 12 && abs(placed!.width - screen!.width / 2) < 12, r,
+                          note: placed.map { "at \(Int($0.minX)), \(Int($0.width)) wide" } ?? "")
+                    r = await act(["action": "show", "window": pad, "side": "sideways"])
+                    check("a side that isn't one is refused in words", !ok(r) && code(r) == "bad_request", r)
+                    r = await act(["action": "menu", "path": "Fixture > Drag pad"])
+                    _ = await until(2) { !flag("padOpen") }
+                    if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { wasFront?.activate(); await nap(0.4) }
                 }
 
                 // The real question window: only the real mouse answers it.
