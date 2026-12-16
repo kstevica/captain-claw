@@ -14,6 +14,11 @@ enum Main {
             Probe.run(args)
             return
         }
+        // Hands plan H0: measuring what a window gives and which ways of acting work.
+        if args.contains("--fixture") { Fixture.run(args); return }
+        if args.contains("--hands-trial") { HandsProbe.trial(args); return }
+        if args.contains("--survey") { HandsProbe.survey(args); return }
+        if args.contains("--outline") { HandsProbe.outline(args); return }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

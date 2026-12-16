@@ -155,7 +155,7 @@ final class ScreenReader {
 
     /// Chromium browsers and Electron apps build their accessibility tree only
     /// when asked; ask once per process (and give it a moment the first time).
-    private func openWebAccessibility(_ app: NSRunningApplication, _ appEl: AXUIElement) -> Bool {
+    func openWebAccessibility(_ app: NSRunningApplication, _ appEl: AXUIElement) -> Bool {
         let bundle = app.bundleIdentifier ?? ""
         let electron = app.bundleURL.map {
             FileManager.default.fileExists(atPath: $0.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path)
@@ -218,6 +218,7 @@ final class ScreenReader {
             let walker = TextWalker(viewport: viewport.isNull ? screenRect : viewport,
                                     tailFirst: Self.terminals.contains(cap.bundleID))
             walker.walk(window)
+            walker.finish()
             cap.visibleText = walker.visibleText()
             cap.moreText = walker.hiddenText()
             web = walker.webArea
@@ -446,8 +447,25 @@ final class TextWalker {
     private var visibleChars = 0
     private var hiddenChars = 0
     private var nodes = 0
+    private let started = Date()
     private let deadline = Date().addingTimeInterval(1.6)
+    private lazy var stopAt = deadline
     private let maxNodes = 9000
+    /// What's on screen is read first; the parts that aren't, after it and for
+    /// less long (false: in the order the app gives them, as it used to be).
+    static var onScreenFirst = true
+    /// From the start: how long the off-screen parts of a page or document are
+    /// read for, and the off-screen rows of a long list.
+    static var partsBudget = 1.1
+    static var rowsBudget = 0.6
+    private enum Later {
+        case part(AXUIElement, Int, CGRect?)
+        case rows(AXUIElement, Int, CGRect?, [AXUIElement])   // a long list: its rows that weren't on screen
+    }
+    private var later: [Later] = []
+    private var draining = false
+    private var firstPassMs = 0
+    private static let rowed: Set<String> = ["AXTable", "AXOutline"]
     private let maxVisible = 40_000
     private let maxHidden = 60_000
 
@@ -465,14 +483,15 @@ final class TextWalker {
     }
 
     var stats: [String: Int] {
-        ["nodes": nodes, "max_depth": maxDepth, "depth_cuts": depthCuts, "pieces": visible.count + hidden.count]
+        ["nodes": nodes, "max_depth": maxDepth, "depth_cuts": depthCuts, "pieces": visible.count + hidden.count,
+         "left_for_later": later.count, "on_screen_ms": firstPassMs]
     }
 
     private var full: Bool { visibleChars >= maxVisible && hiddenChars >= maxHidden }
 
     func walk(_ el: AXUIElement, depth: Int = 0, parentFrame: CGRect? = nil) {
         guard depth < 120 else { depthCuts += 1; return }
-        guard nodes < maxNodes, !full, Date() < deadline else { return }
+        guard nodes < maxNodes, !full, Date() < stopAt else { return }
         nodes += 1
         maxDepth = max(maxDepth, depth)
         let v = AX.many(el, Self.names)
@@ -481,6 +500,12 @@ final class TextWalker {
         if role == "AXWebArea" && webArea == nil { webArea = el }
         var frame: CGRect? = nil
         if let p = AX.point(v[5]), let s = AX.size(v[6]) { frame = CGRect(origin: p, size: s) }
+        // A part that isn't on screen waits until what is has been read.
+        if Self.onScreenFirst, !draining, depth > 0, let f = frame, f.width > 1, f.height > 1,
+           !f.intersects(viewport.insetBy(dx: -2, dy: -2)) {
+            if later.count < 6000 { later.append(.part(el, depth, parentFrame)) }
+            return
+        }
         let box = frame ?? parentFrame
 
         switch role {
@@ -498,6 +523,7 @@ final class TextWalker {
                 return
             }
             let sub = TextWalker(viewport: viewport)
+            sub.draining = true
             for c in AX.elements(v[4]) { sub.walk(c, depth: depth + 1, parentFrame: box) }
             let t = (sub.visible + sub.hidden).map(\.text).joined(separator: " ")
             nodes += sub.nodes
@@ -506,10 +532,50 @@ final class TextWalker {
         default:
             break
         }
-        for c in AX.elements(v[4]) {
-            walk(c, depth: depth + 1, parentFrame: box)
-            if nodes >= maxNodes || Date() >= deadline { return }
+        var children = AX.elements(v[4])
+        // A long list: the rows on screen now, the others later.
+        if Self.onScreenFirst, !draining, Self.rowed.contains(role) {
+            var shown = AX.elements(AX.attr(el, kAXVisibleRowsAttribute))
+            if !shown.isEmpty && shown.count < children.count {
+                if let h = AX.element(el, kAXHeaderAttribute) { shown.insert(h, at: 0) }
+                if later.count < 6000 { later.append(.rows(el, depth, box, shown)) }
+                children = shown
+            }
         }
+        for c in children {
+            walk(c, depth: depth + 1, parentFrame: box)
+            if nodes >= maxNodes || Date() >= stopAt { return }
+        }
+    }
+
+    /// After the walk: the parts that weren't on screen, while there's time —
+    /// a page's or a document's first, then a long list's other rows.
+    func finish() {
+        firstPassMs = Int(Date().timeIntervalSince(started) * 1000)
+        guard !later.isEmpty else { return }
+        draining = true
+        let all = later
+        later = []
+        var left = all.count
+        stopAt = min(deadline, started.addingTimeInterval(Self.partsBudget))
+        for item in all {
+            guard case let .part(el, depth, parentFrame) = item else { continue }
+            if Date() >= stopAt || nodes >= maxNodes || hiddenChars >= maxHidden { break }
+            walk(el, depth: depth, parentFrame: parentFrame)
+            left -= 1
+        }
+        stopAt = min(deadline, started.addingTimeInterval(Self.rowsBudget))
+        for item in all {
+            guard case let .rows(el, depth, box, shown) = item else { continue }
+            if Date() >= stopAt || nodes >= maxNodes || hiddenChars >= maxHidden { break }
+            for c in AX.elements(AX.attr(el, kAXChildrenAttribute)) where !shown.contains(where: { CFEqual($0, c) }) {
+                walk(c, depth: depth + 1, parentFrame: box)
+                if nodes >= maxNodes || Date() >= stopAt { break }
+            }
+            left -= 1
+        }
+        // What there was no time for (the probe says how much).
+        later = Array(all.suffix(max(0, left)))
     }
 
     private func textField(_ el: AXUIElement, value: String, frame: CGRect?) {
