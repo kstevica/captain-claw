@@ -386,6 +386,11 @@ enum HandsCLI {
             r = await act(["action": "look"])
             let outline = (r["outline"] as? String) ?? ""
             check("look: the window as an outline", ok(r) && say(r).contains("Captain hands fixture") && say(r).contains("behind another app"), r)
+            // Which app it was goes back with the answer: the agent's notes on an app (its playbook) are found by it.
+            let workedName = (r["in_app"] as? String) ?? ""
+            let worked = NSWorkspace.shared.runningApplications.first { $0.localizedName == workedName && !workedName.isEmpty }
+            check("the answer says which app was worked, with the app's id when it has one",
+                  worked != nil && (r["in_bundle"] as? String) == worked?.bundleIdentifier, note: workedName + " " + ((r["in_bundle"] as? String) ?? "(no id)"))
             for (name, piece) in [
                 ("a button with its ref", "button “Press me”"), ("a checkbox with its state", "checkbox “Tick me” (not on)"),
                 ("a field named by the label beside it", "text field “Name”"), ("a long list with its count", "40 rows"),

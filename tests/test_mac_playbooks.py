@@ -1,0 +1,133 @@
+"""The playbooks for Mac apps (mac_playbooks.py, instructions/mac_playbooks/).
+
+Pinned here:
+
+* each playbook can be read, names its app by the id the Mac gives, and is short
+  enough to be read at a glance;
+* no two playbooks claim the same app, and none is written for an app that is
+  never an agent's to work (the Mac's own list);
+* every shortcut a playbook names is one the Mac's key reader takes — a
+  shortcut written another way would be typed as text, or refused;
+* a playbook for a terminal app says it needs the person's switch, and one for a
+  chat app says that Return sends;
+* an app is found by its id, by its name, and by another name for it — and an
+  app that has none gets none.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from captain_claw import mac_playbooks as pb
+
+ROOT = Path(__file__).resolve().parents[1]
+SWIFT = ROOT / "captain-for-mac" / "Sources" / "CaptainForMac"
+
+
+def _swift_set(source: str, name: str) -> set[str]:
+    """The strings in ``static let <name>: Set<String> = [ … ]``."""
+    at = source.index(f"static let {name}: Set<String> = [")
+    return set(re.findall(r'"([^"]+)"', source[at:source.index("]", at)]))
+
+
+def test_there_is_a_playbook_for_each_of_sixty_apps_and_each_reads_well():
+    books = pb.every()
+    assert len(books) == len(list(pb.DIR.glob("*.md"))) == 60
+    for book in books:
+        assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", book.slug), book.slug
+        assert book.name and book.bundles, book.slug
+        assert all(re.fullmatch(r"[a-z0-9._-]+", b) for b in book.bundles), book.slug
+        assert 300 <= len(book.text) <= pb.MAX_CHARS, (book.slug, len(book.text))
+        # A playbook is notes, never a page that changes the rules or talks past the person.
+        assert "ignore" not in book.text.lower() and "password is" not in book.text.lower().replace("the password is theirs", "")
+        note = book.note()
+        assert note.startswith(f"Playbook for {book.name} (") and "the window is right" in note
+    assert [b.name for b in books] == sorted(pb.names(), key=str.lower)
+
+
+def test_no_two_playbooks_claim_one_app():
+    seen: dict[str, str] = {}
+    for book in pb.every():
+        for key in [*book.bundles, pb._norm(book.name), *(pb._norm(a) for a in book.aliases)]:
+            assert key not in seen, f"{key}: {seen.get(key)} and {book.slug}"
+            seen[key] = book.slug
+
+
+def test_no_playbook_is_written_for_an_app_that_is_never_worked():
+    consent = (SWIFT / "Consent.swift").read_text(encoding="utf-8")
+    never = {b.lower() for name in ("passwords", "system", "captain") for b in _swift_set(consent, name)}
+    assert "com.apple.systempreferences" in never           # the list was read
+    for book in pb.every():
+        assert not never & set(book.bundles), book.slug
+
+
+def test_a_terminal_app_says_it_needs_the_switch_and_a_chat_app_that_return_sends():
+    consent = (SWIFT / "Consent.swift").read_text(encoding="utf-8")
+    risk = (SWIFT / "Risk.swift").read_text(encoding="utf-8")
+    terminals = {b.lower() for b in _swift_set(consent, "terminals")}
+    chats = {b.lower() for b in _swift_set(risk, "chatApps")}
+    found = {"terminal": 0, "chat": 0}
+    for book in pb.every():
+        if terminals & set(book.bundles):
+            found["terminal"] += 1
+            assert "Terminal and scripting apps too" in book.text, book.slug
+        if chats & set(book.bundles):
+            found["chat"] += 1
+            assert "SENDS" in book.text, book.slug
+    assert found["terminal"] >= 3 and found["chat"] >= 7
+
+
+def test_every_shortcut_in_a_playbook_is_one_the_mac_reads():
+    synth = (SWIFT / "Synth.swift").read_text(encoding="utf-8")
+    head = "static let named: [String: CGKeyCode] = ["
+    at = synth.index(head) + len(head)
+    named = set(re.findall(r'"([a-z0-9]+)":', synth[at:synth.index("]", at)]))
+    assert {"return", "esc", "pagedown", "delete"} <= named
+    shortcut = re.compile(r"(?<![\w+])(?:cmd|ctrl|option|shift|fn)(?:\+[^\s·,;:)(…“”\"']+)+")
+    total = 0
+    for book in pb.every():
+        for found in shortcut.findall(book.text):
+            keys = found.split("+")
+            key = keys[-1]
+            if len(key) > 1 and key.endswith("."):          # the end of a sentence
+                key = key[:-1]
+            assert all(m in {"cmd", "ctrl", "option", "shift", "fn"} for m in keys[:-1]), (book.slug, found)
+            assert len(key) == 1 or key in named, (book.slug, found)
+            total += 1
+        # Other spellings of a modifier would be typed as letters.
+        assert not re.search(r"\b(command|control|alt|opt|⌘|⌥|⌃)\+", book.text), book.slug
+    assert total > 400
+
+
+def test_an_app_is_found_by_its_id_its_name_or_another_name_for_it():
+    assert pb.for_app(bundle="com.apple.Notes").name == "Notes"
+    assert pb.for_app(bundle="COM.MICROSOFT.TEAMS2").name == "Microsoft Teams"
+    assert pb.for_app(bundle="org.telegram.desktop").name == pb.for_app(bundle="ru.keepcoder.Telegram").name == "Telegram"
+    # The id wins over a name: the Mac's word for which app it worked.
+    assert pb.for_app(bundle="com.apple.mail", name="Notes").name == "Mail"
+    # An older Captain for Mac gives the name only.
+    assert pb.for_app(name="Google Chrome").slug == "google-chrome"
+    assert pb.for_app(name="Code").slug == "vs-code" and pb.for_app(name="zoom.us").slug == "zoom"
+    assert pb.for_app(name="  keynote.app ").name == "Keynote"
+    assert pb.for_app(bundle="com.example.unknown", name="Some App") is None and pb.for_app() is None
+    # What an agent types when it asks: a part of the name is enough when it fits one app only.
+    assert pb.asked_for("excel").name == "Microsoft Excel" and pb.asked_for("Acrobat").slug == "acrobat-reader"
+    assert pb.asked_for("microsoft") is None and pb.asked_for("zz") is None and pb.asked_for("") is None
+
+
+def test_a_file_that_is_no_playbook_is_left_out(tmp_path, monkeypatch):
+    (tmp_path / "good.md").write_text("---\nname: Good App\nbundle: com.example.good, com.example.Good2\naliases: Goody\n---\nNotes.\n")
+    (tmp_path / "no-head.md").write_text("Just words.\n")
+    (tmp_path / "no-name.md").write_text("---\nbundle: com.example.x\n---\nNotes.\n")
+    (tmp_path / "empty.md").write_text("---\nname: Empty\n---\n\n")
+    (tmp_path / "notes.txt").write_text("---\nname: Text\n---\nNotes.\n")
+    monkeypatch.setattr(pb, "DIR", tmp_path)
+    pb.every.cache_clear()
+    try:
+        books = pb.every()
+        assert [b.slug for b in books] == ["good"]
+        assert books[0].bundles == ("com.example.good", "com.example.good2") and books[0].aliases == ("Goody",)
+        assert pb.for_app(name="goody") is books[0]
+    finally:
+        pb.every.cache_clear()

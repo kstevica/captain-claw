@@ -119,6 +119,7 @@ final class HandsSession {
     /// The clipboard (the self-test uses one of its own, never the person's).
     var board = NSPasteboard.general
     private var lastApp = ""
+    private var lastBundle = ""
     /// The pointer way takes the person's pointer and front app for a moment.
     var allowPointer = true
     /// True once nobody waits for the request being run (the deck gave up, or the connection
@@ -211,6 +212,7 @@ final class HandsSession {
             }
             try gate.general()
             lastApp = ""
+            lastBundle = ""
             // An app the person hasn't answered for yet: ask them, then do it.
             var asked = 0
             while true {
@@ -282,6 +284,7 @@ final class HandsSession {
         out["log"] = nil
         out["record"] = record
         if !lastApp.isEmpty { out["in_app"] = lastApp }
+        if !lastBundle.isEmpty { out["in_bundle"] = lastBundle }       // which app it was, for the notes the agent has on it
         out["action"] = action
         out["ms"] = Int(Date().timeIntervalSince(t0) * 1000)
         if !inBatch { out["cost"] = ["walks": walks, "walk_ms": Int(walkMs), "reused": reused] }
@@ -353,6 +356,7 @@ final class HandsSession {
     /// Every way to an app goes through here: the gate says whether this agent may use it.
     private func make(_ app: NSRunningApplication) throws -> Target {
         lastApp = app.localizedName ?? ""
+        lastBundle = app.bundleIdentifier ?? ""
         try gate.admit(app)
         let appEl = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(appEl, 1.0)
@@ -531,6 +535,7 @@ final class HandsSession {
         }
         if let app = Self.findApp("pid:\(entry.pid)") {
             lastApp = app.localizedName ?? ""
+            lastBundle = app.bundleIdentifier ?? ""
             try gate.admit(app)
         }
         let (err, role) = AX.raw(entry.ax, kAXRoleAttribute)
