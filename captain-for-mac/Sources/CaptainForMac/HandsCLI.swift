@@ -621,6 +621,41 @@ enum HandsCLI {
             r = await other.run(["action": "look", "app": app])
             check("one agent's Always isn't another agent's", !ok(r) && code(r) == "no_answer" && otherAsker.asked.count == 1, r)
             other.gate.release()
+
+            // ── Any app, without asking for each ──
+            store.anyApp = true
+            let freeAsker = ScriptAsker()
+            let free = HandsSession(gate: HandsGate(store: store, agent: "Free agent", asker: freeAsker, decks: []))
+            let logBefore = store.log.count
+            r = await free.run(["action": "look", "app": app])
+            let r2 = await free.run(["action": "look", "app": app])
+            check("any app on: an app nobody answered for is used without the question, nothing is kept, and the record says so once",
+                  ok(r) && ok(r2) && freeAsker.asked.isEmpty && store.answer("Free agent", fixtureKey) == nil
+                    && store.log.dropFirst(logBefore).filter { $0.words.contains("without asking") }.count == 1, r)
+            @MainActor func admitted(_ g: HandsGate, _ bundle: String) -> String {
+                do { try g.admit(bundle: bundle, key: bundle, name: "it") } catch let f as Fail { return f.code } catch is HandsGate.NeedAnswer { return "ask" } catch {}
+                return "in"
+            }
+            check("any app on: an app that runs commands is still asked for",
+                  admitted(free.gate, "com.apple.Terminal") == "ask" && admitted(free.gate, "com.apple.ScriptEditor2") == "ask"
+                    && admitted(free.gate, "com.example.notes") == "in")
+            check("any app on: what is never an agent's is still never",
+                  admitted(free.gate, "com.1password.1password") == "never" && admitted(free.gate, "com.apple.systempreferences") == "never"
+                    && admitted(free.gate, "com.captainclaw.formac") == "never")
+            store.set("Free agent", "com.example.mail", name: "Mail", "never")
+            check("any app on: an app answered Never stays never", admitted(free.gate, "com.example.mail") == "not_allowed")
+            store.set("Free agent", "com.example.mail", name: "", nil)
+            free.gate.remote = "Telegram"
+            check("any app on: a task that didn't start at the Mac is still asked app by app", admitted(free.gate, "com.example.other") == "ask")
+            free.gate.remote = nil
+            let n0 = int("sent")
+            freeAsker.next = ["no"]
+            r = await free.run(["action": "press", "find": "Send", "kind": "button", "app": app])
+            check("any app on: a step that can't be taken back still needs a yes",
+                  !ok(r) && code(r) == "refused" && freeAsker.asked.count == 1 && freeAsker.asked.last?.kind == .yes && int("sent") == n0, r)
+            store.anyApp = false
+            check("any app off again: an app nobody answered for is asked for", admitted(free.gate, "com.example.other") == "ask")
+            free.gate.release()
             store.set("Test agent", fixtureKey, name: "", nil)
             gate.once.insert(fixtureKey)
 

@@ -221,6 +221,7 @@ Captures go to `vfs:screen-clips/<day>-<app>-<title>/` (`screen.md`, `selection.
 *Needs Captain for Mac 0.2.0 or newer — Settings → About says which you have.* Your own agents can look at a window on your Mac, find a button or a field and work it — the `mac` tool. It is off until you switch it on at the Mac: **Settings → Hands → Agents can use this Mac**. The Mac decides what happens, not Flight Deck.
 
 - **App by app.** The first time an agent wants an app, a small window on the Mac asks: **Never**, **Only now** or **Always**. Only a click of your own mouse answers it.
+- **Or any app, without asking for each** — a switch in the same place, off until you turn it on. It removes only the "may it use this app?" question, and only for a task you started at a computer. Apps that run commands, and tasks that come in through away mode, are still asked for app by app; an app you said **Never** for stays never.
 - **A yes first** for anything that can't be taken back — send, delete, pay, install — each time.
 - **Never an agent's:** password managers, the system's own prompts and settings, Captain's own windows, your Flight Deck's pages. Apps that run commands (Terminal and the like) are asked for like any app, with their own warning; one switch turns them all off.
 - **Your input wins.** Click or type in the window an agent is working and it pauses until you say go on.

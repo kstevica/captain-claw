@@ -41,6 +41,9 @@ final class HandsStore: ObservableObject {
     private let d: UserDefaults?
     @Published var on: Bool { didSet { d?.set(on, forKey: "handsOn") } }
     @Published var terminals: Bool { didSet { d?.set(terminals, forKey: "handsTerminals") } }
+    /// Any app without the "let it use this app?" question (off until the person turns it on here). It lifts that one
+    /// question, for a task started at the Mac — nothing else: see `HandsGate.anyApp`.
+    @Published var anyApp: Bool { didSet { d?.set(anyApp, forKey: "handsAnyApp") } }
     /// agent → app → "always" | "never". "Only now" is never kept.
     @Published var answers: [String: [String: String]] { didSet { d?.set(answers, forKey: "handsAnswers") } }
     /// app → its name, for the list in Settings.
@@ -66,6 +69,7 @@ final class HandsStore: ObservableObject {
         on = defaults?.bool(forKey: "handsOn") ?? false
         // On unless the person turned them off: a terminal is asked for like any app, with its own words.
         terminals = (defaults?.object(forKey: "handsTerminals") as? Bool) ?? true
+        anyApp = defaults?.bool(forKey: "handsAnyApp") ?? false
         answers = (defaults?.dictionary(forKey: "handsAnswers") as? [String: [String: String]]) ?? [:]
         names = (defaults?.dictionary(forKey: "handsAppNames") as? [String: String]) ?? [:]
         stopped = defaults?.stringArray(forKey: "handsStopped") ?? []
@@ -230,6 +234,8 @@ final class HandsGate {
     var askTimeout: Double = 60
     /// Apps allowed "only now": for this session, never kept.
     var once: Set<String> = []
+    /// Apps let in by "any app without asking", so the record says it once for each.
+    private var waved: Set<String> = []
     /// This app's own windows are never an agent's.
     var ownPids: Set<pid_t> = [getpid()]
     /// Where the person's Flight Deck is (its pages are never an agent's).
@@ -331,8 +337,20 @@ final class HandsGate {
         case "never": throw Fail("not_allowed", "The person doesn't let \(who) use \(name) on this Mac.")
         default:
             if once.contains(key) { return }
+            if anyApp(bundle) {
+                if waved.insert(key).inserted { store.note(agent, name, "Uses \(name) without asking: any app is allowed (Settings › Hands).") }
+                return
+            }
             throw NeedAnswer(key: key, name: name)
         }
+    }
+
+    /// Does "any app without asking" let this app in? Only the app question is lifted, and only where the person is
+    /// there to see it: a task that didn't start at the Mac (away mode) still asks app by app, and an app that runs
+    /// commands always does — there, nothing asks again before each command. A "Never" stays never, and what is
+    /// never an agent's (`NeverList`) was refused before this is reached.
+    func anyApp(_ bundle: String) -> Bool {
+        store.anyApp && remote == nil && !NeverList.terminals.contains(bundle)
     }
 
     /// May its name and window titles be told? Without asking the person anything.
@@ -340,7 +358,11 @@ final class HandsGate {
         if ownPids.contains(app.processIdentifier) { return false }
         let key = Self.key(app)
         if NeverList.why(app.bundleIdentifier ?? "", name: "", terminalsOn: store.terminals) != nil { return false }
-        return store.answer(agent, key) == "always" || once.contains(key)
+        switch store.answer(agent, key) {
+        case "always": return true
+        case "never": return false
+        default: return once.contains(key) || anyApp(app.bundleIdentifier ?? "")
+        }
     }
 
     /// What the "let it use this app?" question says under its title. An app that runs

@@ -51,6 +51,11 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
 
 - **App by app.** The first time an agent wants an app, a small window asks you: Never / Only now / Always.
   Only a click of your own mouse answers it.
+- **Or any app, without asking for each** (Settings → Hands, off until you turn it on at the Mac). It lifts
+  that one question and nothing else: a step that can't be taken back still needs your yes each time, apps
+  that run commands are still asked for one by one, a task that didn't start at the Mac (away mode) is still
+  asked app by app, an app you answered Never for stays never, and what is never theirs stays so. The record
+  says which apps were used this way.
 - **Never theirs:** password managers, the system's own prompts and settings, this app's windows, your Flight
   Deck's pages.
 - **Apps that run commands** (Terminal, iTerm, Script Editor, Shortcuts…) are asked for like any app, and the

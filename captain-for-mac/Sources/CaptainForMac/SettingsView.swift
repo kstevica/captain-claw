@@ -397,12 +397,18 @@ struct HandsTab: View {
                 Toggle("Agents can use this Mac", isOn: $store.on)
                 Toggle("Terminal and scripting apps too", isOn: $store.terminals)
                     .disabled(!store.on)
+                Toggle("Any app, without asking for each", isOn: $store.anyApp)
+                    .disabled(!store.on)
+                if store.on, store.anyApp {
+                    Text("Your agents use any app without the “let it use this app?” question. Still asked, each time: anything that can't be taken back. Still asked, app by app: apps that run commands, and any task that didn't start at this Mac (away mode). An app you answered Never for stays never.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
                 HStack(spacing: 6) {
                     Circle().fill(linkColor).frame(width: 8, height: 8)
                     Text(link.state.words).font(.callout).foregroundStyle(.secondary)
                 }
             } footer: {
-                Text("Off: no agent reads or works anything here, and this Mac isn't on your Flight Deck's list for agents. On: your own agents can, app by app — the first time one wants an app, this Mac asks you. Anything that can't be taken back (send, delete, pay, install…) needs your yes each time. Password managers, System Settings, the system's own prompts, Captain's windows and your Flight Deck are never theirs. Esc twice stops an agent.")
+                Text("Off: no agent reads or works anything here, and this Mac isn't on your Flight Deck's list for agents. On: your own agents can, app by app — the first time one wants an app, this Mac asks you (unless you let them use any app without asking). Anything that can't be taken back (send, delete, pay, install…) needs your yes each time. Password managers, System Settings, the system's own prompts, Captain's windows and your Flight Deck are never theirs. Esc twice stops an agent.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
