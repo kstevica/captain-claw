@@ -49,8 +49,13 @@ _FENCED_RE = re.compile(r"```.*?(?:```|\Z)", re.S)
 _BLOCKQUOTE_LINE_RE = re.compile(r"(?m)^[ \t]*>.*$")
 # Turn inputs the runtime writes, none of them in the person's words: another
 # agent's or a team's result (with every file path its helpers saved to), a
-# corrective, a fleet notice (msg_origin.detect_literal).
-_NOT_THE_PERSON_ORIGINS = frozenset({"delegated_result", "corrective", "fleet_notice"})
+# corrective, a fleet notice (msg_origin.detect_literal). And a message
+# another agent sent (a consult, delegation, ask or task; one over A2A): it
+# names a file it wants passed on ("send me report.md", "write the attached
+# file to report.md on the Mac"), and the reply saved under that name was a
+# second report.md holding a status note, which both agents then took for a
+# cut-off copy of the real one (2026-12-17).
+_NOT_THE_PERSON_ORIGINS = frozenset({"delegated_result", "corrective", "fleet_notice", "peer", "a2a_task"})
 
 
 def own_request_words(text: str) -> str:

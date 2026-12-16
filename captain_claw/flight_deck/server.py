@@ -9073,12 +9073,22 @@ def _workspace_relative_parts(agent: dict, attach_path: str) -> tuple[str, ...]:
                              "calling agent's own workspace")
 
 
-def _read_regular_file_under(root: Path, parts: tuple[str, ...]) -> bytes:
+class _FileTooBigError(Exception):
+    """`_read_regular_file_under` with ``max_bytes``: the file is larger."""
+
+    def __init__(self, size: int) -> None:
+        super().__init__(f"{size} bytes")
+        self.size = size
+
+
+def _read_regular_file_under(root: Path, parts: tuple[str, ...], *, max_bytes: int | None = None) -> bytes:
     """Read ``root/parts...`` without following a symlink at ANY component and
     only if it is a regular file. The agent owns its workspace (a Docker agent
     through the bind mount), so it could plant a symlink — or swap one in
     between a check and the read — to point FD at, say, its database; and a
-    FIFO would hang the read. Raises OSError otherwise."""
+    FIFO would hang the read. Raises OSError otherwise, and `_FileTooBigError`
+    (read nothing) past ``max_bytes`` — sized on the same safe open, so a size
+    tells nothing about a file outside ``root``."""
     import stat
 
     nofollow = getattr(os, "O_NOFOLLOW", 0)
@@ -9092,6 +9102,8 @@ def _read_regular_file_under(root: Path, parts: tuple[str, ...]) -> bytes:
             raise PermissionError("attachment resolves outside the workspace") from None
         if not target.is_file():
             raise IsADirectoryError("attachment is not a regular file")
+        if max_bytes is not None and target.stat().st_size > max_bytes:
+            raise _FileTooBigError(target.stat().st_size)
         return target.read_bytes()
     fd = os.open(root, os.O_RDONLY | o_dir | nofollow)
     try:
@@ -9103,8 +9115,11 @@ def _read_regular_file_under(root: Path, parts: tuple[str, ...]) -> bytes:
     finally:
         os.close(fd)
     with os.fdopen(ffd, "rb") as fh:
-        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
             raise IsADirectoryError("attachment is not a regular file")
+        if max_bytes is not None and st.st_size > max_bytes:
+            raise _FileTooBigError(st.st_size)
         return fh.read()
 
 
@@ -9122,6 +9137,75 @@ async def _read_agent_attachment(agent: dict | None, attach_path: str) -> tuple[
         raise HTTPException(404, f"attach_path is not a readable file in the calling agent's "
                                  f"workspace: {attach_path}") from None
     return parts[-1], blob
+
+
+def _slug_at_port(reg: dict, port: int) -> str:
+    """The process agent on web port ``port`` ("" when none)."""
+    return next((s for s, e in reg.items() if isinstance(e, dict)
+                 and int(e.get("web_port") or 0) == int(port or 0)), "") if port else ""
+
+
+def _carries_files(reg: dict, asker: str, answerer: str) -> bool:
+    """Whether an answer's files travel from ``answerer`` to ``asker``: two of
+    this deck's process agents, not the same one, of one owner."""
+    a, b = reg.get(asker), reg.get(answerer)
+    return (bool(asker) and asker != answerer and isinstance(a, dict) and isinstance(b, dict)
+            and str(a.get("owner") or "") == str(b.get("owner") or "") and bool(a.get("web_port")))
+
+
+async def _carry_answer_files(answer: str, *, who: str, answerer: str, asker: str,
+                              reg: dict | None = None) -> tuple[str, int]:
+    """``(answer, files brought)``: the files *answer* names in *answerer*'s own
+    workspace, uploaded to *asker* (answer_files.own_files), with a note of where
+    they are now. An agent asked for a file used to have no way to hand it back
+    but a new task the other way, which reached the asker outside the
+    conversation that asked. Only between one owner's process agents
+    (`_carries_files`); read like an attachment (`_read_regular_file_under`:
+    a regular file, no symlink followed); a file that isn't there is skipped
+    (answer_files.note tells the asker)."""
+    reg = reg if reg is not None else _load_process_registry()
+    if not answer or not _carries_files(reg, asker, answerer):
+        return answer, 0
+    workspace = _process_workspace(answerer, reg[answerer])
+    named = answer_files.own_files(answer, workspace=workspace)
+    if not named:
+        return answer, 0
+    port, auth = int(reg[asker].get("web_port") or 0), str(reg[asker].get("web_auth") or "")
+    brought: list[tuple[str, str, int]] = []
+    left: list[tuple[str, str]] = []
+    too_many = f"at most {answer_files.MAX_CARRIED} files come with one answer"
+    woke, taken = False, 0
+    for as_named, parts in named:
+        # Past the count, a file is only looked at (max 0 bytes read), to say it stayed.
+        full = taken >= answer_files.MAX_CARRIED
+        try:
+            blob = await asyncio.to_thread(_read_regular_file_under, workspace, parts,
+                                           max_bytes=0 if full else answer_files.MAX_CARRY_BYTES)
+        except _FileTooBigError as big:
+            if not full:
+                taken += 1
+            left.append((as_named, too_many if full else (
+                f"{big.size / 1_048_576:.1f} MB; at most {answer_files.MAX_CARRY_BYTES // 1_048_576} MB a file")))
+            continue
+        except OSError:
+            continue  # not there, not a regular file, or reached through a symlink
+        if full:
+            left.append((as_named, too_many))
+            continue
+        taken += 1
+        if not woke:
+            await agent_idle.wake_port(port, _PEER_AGENT_HOST)  # asleep: the upload needs it up
+            woke = True
+        imgs, files = await _upload_to_agent(_PEER_AGENT_HOST, port, auth, parts[-1], blob)
+        mine = (imgs or files or [""])[0]
+        if mine:
+            brought.append((as_named, mine, len(blob)))
+        else:
+            left.append((as_named, "the upload to you failed"))
+    note = answer_files.carried_note(brought, left, who=who)
+    if brought:
+        log.info("answer files brought over", answerer=answerer, asker=asker, files=len(brought))
+    return (f"{answer}\n\n{note}" if note else answer), len(brought)
 
 
 class ConsultPeerRequest(BaseModel):
@@ -9170,12 +9254,19 @@ def _with_sender(caller_agent: dict | None, target_port: int, message: str) -> s
         return message
     try:
         reg = _load_process_registry()
-        target = next((s for s, e in reg.items() if isinstance(e, dict)
-                       and int(e.get("web_port") or 0) == int(target_port)), "")
-        line = family_carrier.sender_line(reg, str(caller_agent.get("slug") or ""), target)
+        target = _slug_at_port(reg, target_port)
+        caller = str(caller_agent.get("slug") or "")
+        line = family_carrier.sender_line(reg, caller, target)
+        if line and _carries_files(reg, caller, target):
+            line += "\n" + ANSWER_FILES_HINT
     except Exception:  # noqa: BLE001 — the message goes as it was
         return message
     return f"{line}\n\n{message}" if line else message
+
+
+# Under the sender line when the answer's files travel back (`_carry_answer_files`).
+ANSWER_FILES_HINT = ("To hand it a file, name the file's path in your answer: Flight Deck brings it over. "
+                     "Don't send it back as a new task.")
 
 
 def _peer_automation(text: str) -> dict[str, Any]:
@@ -9417,6 +9508,14 @@ async def consult_peer(req: ConsultPeerRequest, request: Request, user: dict | N
                 if _lvl in ("data", "content"):
                     # Header first, so the receiving agent flags the relayed text too.
                     evt = {**evt, "response": _private_relay_header(_lvl) + "\n" + str(evt.get("response") or "")}
+                elif evt.get("done") and evt.get("ok") and caller_agent is not None:
+                    # The files the answer names come along (not a member-private one's).
+                    _reg = _load_process_registry()
+                    _target = _slug_at_port(_reg, req.port)
+                    _resp, _ = await _carry_answer_files(
+                        str(evt.get("response") or ""), who=agent_family.name_of(_reg, _target) if _target else "",
+                        answerer=_target, asker=str(caller_agent.get("slug") or ""), reg=_reg)
+                    evt = {**evt, "response": _resp}
                 yield json.dumps(evt) + "\n"
 
     return StreamingResponse(_event_stream(), media_type="application/x-ndjson")
@@ -9487,13 +9586,7 @@ async def delegate_peer(req: DelegatePeerRequest, request: Request, user: dict |
     # a reworded message, which dodges arg-based dedup and storms the peer).
     _deleg_key = (source_port, target_port)
     if _deleg_key in _active_delegates:
-        return {
-            "ok": True,
-            "message": (
-                f"A task is already being processed by {peer_display} for you — "
-                f"waiting on that result. Do NOT delegate again; tell the user you're waiting."
-            ),
-        }
+        return _delegate_not_sent(peer_display, with_file=bool(req.attach_path))
 
     attachment = await _read_agent_attachment(caller_agent, req.attach_path) if req.attach_path else None
 
@@ -9585,22 +9678,46 @@ async def delegate_peer(req: DelegatePeerRequest, request: Request, user: dict |
             response_text = f"[Error] Could not reach {peer_display}: {exc}"
             log.error("delegate_background: phase 1 failed", target=peer_display, error=str(exc))
 
+        brought = 0
         if not response_text:
             response_text = "(no response received)"
         else:
             # A file it says it made, or sent, that isn't there: the asker is told.
-            target_slug = next((slug for slug, entry in _load_process_registry().items()
-                                if int(entry.get("web_port") or 0) == target_port), "")
+            reg = _load_process_registry()
+            target_slug = _slug_at_port(reg, target_port)
             response_text = answer_files.note(
                 response_text, who=peer_display, data_dir=DATA_DIR,
                 workspace=_process_workspace(target_slug) if target_slug else None)
+            if not relay_level and target_slug:
+                # The files it names in its own folder come back with it.
+                asker = (str(caller_agent.get("slug") or "") if caller_agent is not None
+                         else _slug_at_port(reg, source_port))
+                response_text, brought = await _carry_answer_files(
+                    response_text, who=peer_display, answerer=target_slug, asker=asker, reg=reg)
 
         # Phase 2: deliver the result back to the source agent
         await _deliver_delegate_result(req, source_port, source_auth, peer_display,
-                                       response_text, relay_level)
+                                       response_text, relay_level, files_brought=brought)
 
     _start_delegate_task(_deleg_key, _background())
     return {"ok": True, "message": f"Task delegated to {peer_display}. Results will be delivered to {req.source_name} when ready."}
+
+
+def _delegate_not_sent(peer_display: str, *, with_file: bool = False) -> dict[str, Any]:
+    """The answer to a delegation while one from the same agent to the same
+    peer is still running: it is NOT sent (the guard stops re-delegation
+    storms). ``sent: False`` says so; the caller used to be told "delegated"
+    and counted on a follow-up (a file's path, its text) that never arrived."""
+    what = "this message and its file" if with_file else "this message"
+    return {
+        "ok": True,
+        "sent": False,
+        "message": (
+            f"Not sent: your earlier task to {peer_display} is still running, so {what} did "
+            f"not reach it. Its answer will come back to you. Don't send it again now: tell the "
+            f"user you're waiting, and if {peer_display} still needs this, send it after that answer."
+        ),
+    }
 
 
 def _start_delegate_task(deleg_key: tuple, coro: Any) -> None:
@@ -9620,17 +9737,27 @@ def _start_delegate_task(deleg_key: tuple, coro: Any) -> None:
 
 
 async def _deliver_delegate_result(req: "DelegatePeerRequest", source_port: int, source_auth: str,
-                                   peer_display: str, response_text: str, relay_level: str = "") -> None:
+                                   peer_display: str, response_text: str, relay_level: str = "",
+                                   *, files_brought: int = 0) -> None:
     """Hand a delegated task's result back to the agent that delegated it, as
-    a notification that triggers its reply (on its originating channel)."""
+    a notification that triggers its reply (on its originating channel).
+    With files brought over (`_carry_answer_files`) it may use them: what was
+    asked for may need a step with them (put one somewhere, send it)."""
 
     s_params = f"?token={source_auth}" if source_auth else ""
     source_url = f"ws://{_PEER_AGENT_HOST}:{source_port}/ws{s_params}"
+    tools_line = (
+        "Do NOT delegate again, and do NOT say you are still waiting. The files it "
+        "sent are yours now (listed after the result): if what the user asked for "
+        "needs a step with them, do it; otherwise just relay"
+        if files_brought else
+        "Do NOT delegate again, do NOT call any tool, and do NOT say you are "
+        "still waiting"
+    )
     callback_msg = (
         f"[Delegated result from {peer_display}] This is the ANSWER you were "
         f"waiting for. Relay it to the user now, concisely, in their language. "
-        f"Do NOT delegate again, do NOT call any tool, and do NOT say you are "
-        f"still waiting — you already have the result below:\n\n{response_text}"
+        f"{tools_line} — you already have the result below:\n\n{response_text}"
     )
     if relay_level:
         # Header first (within the receiving agent's header scan), so the
@@ -9792,6 +9919,9 @@ async def _fanout_one(reg: dict, caller: str, target: str, text: str, *, timeout
     lvl = final.get("member_private")
     if lvl in ("data", "content"):
         answer = _private_relay_header(lvl) + "\n" + answer
+    else:
+        # The files it names in its own folder come back with it.
+        answer, _ = await _carry_answer_files(answer, who=name, answerer=target, asker=caller, reg=reg)
     return {"slug": target, "name": name, "relation": rel, "ok": True, "answer": answer}
 
 
@@ -9868,7 +9998,8 @@ async def family_send(req: FamilySendRequest, request: Request, user: dict | Non
         # which name is its own.
         among = (f" It went to {n} agents; you are {agent_family.name_of(reg, target)}: where it names "
                  "each one's part, do yours.") if n > 1 and req.mode == "task" else ""
-        return f"{family_carrier.sender_line(reg, me, target)}\n{intro}{among}\n\n{req.message}"
+        hint = f"\n{ANSWER_FILES_HINT}" if _carries_files(reg, me, target) else ""
+        return f"{family_carrier.sender_line(reg, me, target)}\n{intro}{among}{hint}\n\n{req.message}"
 
     async def _all() -> list[dict[str, Any]]:
         if req.mode == "ask":
@@ -9981,13 +10112,7 @@ async def _remote_delegate(req: "DelegatePeerRequest", source_port: int, source_
 
     deleg_key = (source_port, peer_display.lower())
     if deleg_key in _active_delegates:
-        return {
-            "ok": True,
-            "message": (
-                f"A task is already being processed by {peer_display} for you — "
-                f"waiting on that result. Do NOT delegate again; tell the user you're waiting."
-            ),
-        }
+        return _delegate_not_sent(peer_display)
 
     async def _background() -> None:
         response_text, relay_level = "", ""
