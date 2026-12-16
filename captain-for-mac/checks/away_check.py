@@ -1,0 +1,348 @@
+"""Away mode, end to end (hands plan H7b).
+
+Starts the deck's own routes for the Mac and for questions to a person on a
+spare port with a database of its own, starts a debug build of the app against
+it (``--hands-link --away --nobody``: the real channel and the real gate,
+working the app's own fixture window, away mode on, and nobody at the Mac to
+click an answer), and asks things of the Mac the way an agent's turn from
+Telegram does. The person answers the way they would from a phone: in Flight
+Deck's question dialog (``/fd/asks``).
+
+Checked: the question reaches the person and their answer reaches the Mac; a
+"no" is a no; an answer that comes after the agent stopped waiting is kept and
+used by the same step sent again — and by nothing else: another step that
+changes something, or the end of the run, takes the question back; a click at
+the Mac still counts and takes the question back; with away mode off a turn from the phone gets nothing and
+no question leaves the Mac; an app is let in "only now" from away.
+
+Nothing of the person's is read or changed: the app keeps nothing in this
+mode, and only the fixture window is worked. No real pointer or key is used.
+
+    swift build
+    <repo>/.venv/bin/python captain-for-mac/checks/away_check.py [path to the debug binary]
+
+Needs Accessibility allowed for the binary, and an unlocked screen for the
+checks that work the window. Exit code 0 when every check passes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+import httpx  # noqa: E402
+import uvicorn  # noqa: E402
+from fastapi import FastAPI, HTTPException  # noqa: E402
+
+from captain_claw.flight_deck import agent_identity, agent_names, ask_routes, speaker_grants  # noqa: E402
+from captain_claw.flight_deck import auth as fd_auth  # noqa: E402
+from captain_claw.flight_deck import mac_hands as mh  # noqa: E402
+from captain_claw.flight_deck.agent_identity import AgentCaller  # noqa: E402
+from captain_claw.flight_deck.auth import create_access_token, hash_token, new_pat, set_auth_db  # noqa: E402
+from captain_claw.flight_deck.db import FlightDeckDB  # noqa: E402
+
+CHECKS: list[dict] = []
+
+
+def check(name: str, ok: bool, note: str = "", ms: int | None = None) -> bool:
+    row = {"check": name, "ok": bool(ok)}
+    if note:
+        row["note"] = note
+    if ms is not None:
+        row["ms"] = ms
+    CHECKS.append(row)
+    return bool(ok)
+
+
+def free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+class App:
+    """The debug build, with its lines of JSON read as they come."""
+
+    def __init__(self, binary: str, deck: str, token: str, *flags: str):
+        self.binary, self.deck, self.token, self.flags = binary, deck, token, flags
+        self.proc: asyncio.subprocess.Process | None = None
+        self.events: list[dict] = []
+        self.reader: asyncio.Task | None = None
+
+    async def start(self) -> None:
+        env = {**os.environ, "CAPTAIN_FOR_MAC_TOKEN": self.token, "CAPTAIN_FOR_MAC_NO_BROWSER": "1"}
+        self.proc = await asyncio.create_subprocess_exec(
+            self.binary, "--hands-link", "--nobody", "-deckURL", self.deck, *self.flags,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env)
+        self.reader = asyncio.create_task(self._read())
+
+    async def _read(self) -> None:
+        assert self.proc and self.proc.stdout
+        while True:
+            raw = await self.proc.stdout.readline()
+            if not raw:
+                return
+            try:
+                self.events.append(json.loads(raw))
+            except ValueError:
+                pass
+
+    def last(self, event: str = "state") -> dict:
+        return next((e for e in reversed(self.events) if e.get("event") == event), {})
+
+    async def say(self, word: str) -> None:
+        assert self.proc and self.proc.stdin
+        self.proc.stdin.write((word + "\n").encode())
+        await self.proc.stdin.drain()
+
+    async def stop(self) -> None:
+        if self.proc and self.proc.returncode is None:
+            try:
+                await self.say("quit")
+                await asyncio.wait_for(self.proc.wait(), 5)
+            except Exception:
+                self.proc.kill()
+        if self.reader:
+            self.reader.cancel()
+
+
+async def until(what, seconds: float = 12.0):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        got = what()
+        if asyncio.iscoroutine(got):
+            got = await got
+        if got:
+            return got
+        await asyncio.sleep(0.05)
+    return None
+
+
+async def main(binary: str) -> int:
+    tmp = Path(tempfile.mkdtemp(prefix="captain-away-"))
+    db = FlightDeckDB(tmp / "fd.db")
+    await db.init()
+    prev = fd_auth._db
+    set_auth_db(db)
+    os.environ["FD_AUTH_ENABLED"] = "true"
+    await db._db.execute(
+        "INSERT INTO users (id, email, password_hash, display_name, role, created_at, updated_at)"
+        " VALUES ('person', 'person@example.test', 'x', 'The Person', 'user', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')")
+    await db._db.commit()
+
+    def caller(request, *, what):
+        owner, _, slug = request.headers.get("X-Agent-Auth", "").partition(":")
+        if not slug:
+            raise HTTPException(403, "Unknown agent")
+        return AgentCaller(slug=slug, owner=owner)
+
+    agent_identity.require_agent_caller = caller
+
+    async def name(slug, viewer_id=""):
+        return {"scout": "Scout"}.get(slug, slug)
+
+    agent_names.display_name = name
+
+    app = FastAPI()
+    app.add_middleware(speaker_grants.GrantGuardMiddleware)
+    for router in (mh.router, mh.agent_router, mh.owner_router, ask_routes.router):
+        app.include_router(router)
+    port = free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off"))
+    serving = asyncio.create_task(server.serve())
+    await until(lambda: server.started, 5)
+    base = f"http://127.0.0.1:{port}"
+    client = httpx.AsyncClient(base_url=base, timeout=70)
+    agent = {"X-Agent-Auth": "person:scout"}
+    person = {"Authorization": f"Bearer {create_access_token('person')}"}
+    token = new_pat()
+    await db.create_pat("person", hash_token(token), "Desktop · Check Mac")
+
+    async def act(action: str, args: dict | None = None, *, origin: str = "telegram", wait: float = 20) -> dict:
+        t0 = time.monotonic()
+        r = await client.post("/fd/mac-hands/agent/act", headers=agent,
+                              json={"action": action, "args": args or {}, "wait": wait, "origin": origin})
+        out = r.json() if r.status_code == 200 else {"ok": False, "code": f"http_{r.status_code}", "error": r.text}
+        out["_ms"] = int((time.monotonic() - t0) * 1000)
+        return out
+
+    async def asks() -> list[dict]:
+        return (await client.get("/fd/asks", headers=person)).json()["asks"]
+
+    async def answer(ask: dict, words: str) -> int:
+        return (await client.post(f"/fd/asks/{ask['id']}", headers=person, json={"answers": {"answer": words}})).status_code
+
+    mac = App(binary, base, token, "--away")
+    try:
+        await mac.start()
+        if not await until(lambda: mac.last("started") or mac.last("error"), 15) or mac.last("error"):
+            check("the app started against the deck", False, (mac.last("error") or {}).get("say", "it printed nothing"))
+            return report()
+        started = mac.last("started")
+        fx, state_path = started["fixture"], Path(started["state"])
+
+        def state() -> dict:
+            try:
+                return json.loads(state_path.read_text())
+            except (OSError, ValueError):
+                return {}
+
+        def sent() -> int:
+            return int(state().get("sent") or 0)
+
+        def record() -> list[str]:
+            return mac.last().get("record", [])
+
+        if not check("the Mac connects and lends its hands", bool(await until(lambda: bool(mh.connections("person")), 15))):
+            return report()
+        status = (await client.get("/fd/mac-hands/agent/status", headers=agent)).json()
+        check("the deck hears from the Mac that away mode is on", bool(await until(lambda: mh.connections("person")[0].away, 5))
+              and (await client.get("/fd/mac-hands/agent/status", headers=agent)).json()["macs"][0].get("away") is True)
+        await until(lambda: bool(state()), 10)
+        if status.get("macs", [{}])[0].get("locked"):
+            check("the screen is locked: the checks that work a window were skipped", True, "unlock the Mac and run it again")
+            return report()
+
+        # A turn from Telegram, away mode on.
+        seen = await act("look", {"app": fx})
+        check("a turn from Telegram reads the window while away mode is on", seen.get("ok") and "Send" in seen.get("content", ""),
+              seen.get("error", ""), seen["_ms"])
+
+        n = sent()
+        going = asyncio.create_task(act("press", {"app": fx, "find": "Send"}))
+        q = (await until(asks, 10) or [None])[0]
+        check("“Send” needs a yes: with nobody at the Mac the question reaches the person in Flight Deck",
+              bool(q) and q["title"].startswith("Your Mac") and "Send" in q["questions"][0]["question"]
+              and q["questions"][0]["choices"] == ["Don't", "Allow this once"] and sent() == n, json.dumps(q)[:300] if q else "no question")
+        if q:
+            await answer(q, "Allow this once")
+        out = await going
+        check("their “Allow this once” from away lets that one step through", out.get("ok") and sent() == n + 1, out.get("error", ""), out["_ms"])
+        check("the Mac's record says the answer came from away",
+              bool(await until(lambda: "The person answered from away (Flight Deck)." in record(), 3)), "; ".join(record()[-3:]))
+        check("and the question is gone from Flight Deck", bool(await until(lambda: _empty(asks), 5)))
+
+        going = asyncio.create_task(act("press", {"app": fx, "find": "Send"}))
+        q = (await until(asks, 10) or [None])[0]
+        if q:
+            await answer(q, "Don't")
+        out = await going
+        check("it asks again for the next one; “Don't” from away is a no", bool(q) and out.get("code") == "refused" and sent() == n + 1,
+              out.get("error", ""), out["_ms"])
+
+        # The answer comes after the agent's request stopped waiting.
+        late = await act("press", {"app": fx, "find": "Send"}, wait=13)
+        q = (await asks() or [None])[0]
+        check("no answer in time: the agent hears the person was asked through Flight Deck too, and nothing is sent",
+              late.get("code") == "asked" and "through their Flight Deck" in late.get("error", "") and sent() == n + 1 and bool(q), late.get("error", ""), late["_ms"])
+        if q:
+            check("the question is still open, and they answer it now", await answer(q, "Allow this once") == 200)
+            await asyncio.sleep(0.4)
+        again = await act("press", {"app": fx, "find": "Send"})
+        check("the same step, sent again, uses that answer at once — nobody is asked twice",
+              again.get("ok") and sent() == n + 2 and again["_ms"] < 5000 and await _empty(asks), again.get("error", ""), again["_ms"])
+        once = asyncio.create_task(act("press", {"app": fx, "find": "Send"}, wait=13))
+        q = (await until(asks, 10) or [None])[0]
+        out = await once
+        check("that answer was for one step: the next one asks again", bool(q) and out.get("code") == "asked" and sent() == n + 2, out.get("error", ""))
+
+        # The yes is for what the person was shown: the agent doing something else first ends the question.
+        other = await act("press", {"app": fx, "find": "Press me"})
+        taken = bool(await until(lambda: _empty(asks), 5))
+        check("the agent goes on to another step that changes something: its question is taken back, and a late yes is nobody's",
+              other.get("ok") and taken and bool(q) and await answer(q, "Allow this once") == 404, other.get("error", ""), other["_ms"])
+        anew = await act("press", {"app": fx, "find": "Send"}, wait=13)
+        q2 = (await asks() or [None])[0]
+        check("so the step asks anew", anew.get("code") == "asked" and bool(q2) and bool(q) and q2["id"] != q["id"] and sent() == n + 2, anew.get("error", ""))
+        await client.post("/fd/mac-hands/agent/turn-over", headers=agent)
+        check("the end of the agent's run ends its question too", bool(await until(lambda: _empty(asks), 5))
+              and bool(q2) and await answer(q2, "Allow this once") == 404)
+        seen_after = await act("press", {"app": fx, "find": "Send"}, wait=13)
+        check("a new run asks for itself", seen_after.get("code") == "asked" and sent() == n + 2, seen_after.get("error", ""))
+
+        # Somebody is at the Mac after all.
+        going = asyncio.create_task(act("press", {"app": fx, "find": "Send"}))
+        await asyncio.sleep(1.5)
+        await mac.say("click:yes")
+        out = await going
+        check("a click at the Mac still counts, and takes the question back from Flight Deck",
+              out.get("ok") and sent() == n + 3 and bool(await until(lambda: _empty(asks), 5)), out.get("error", ""), out["_ms"])
+
+        # Away mode off.
+        await mac.say("back")
+        off = bool(await until(lambda: not mh.connections("person")[0].away, 5))
+        refused = await act("look", {"app": fx})
+        check("away mode off at the Mac: a turn from Telegram gets nothing there", off and refused.get("code") == "away_off"
+              and "Telegram" in refused.get("error", ""), refused.get("error", ""), refused["_ms"])
+        at_mac = await act("press", {"app": fx, "find": "Send"}, origin="web", wait=13)
+        check("a turn in Flight Deck works as before: its question stays at the Mac, unanswered there",
+              at_mac.get("code") == "no_answer" and sent() == n + 3 and await _empty(asks), at_mac.get("error", ""), at_mac["_ms"])
+        await mac.say("away")
+        await until(lambda: mh.connections("person")[0].away, 5)
+        told = (await client.post("/fd/mac-hands/away-off", headers=person, json={})).json()
+        check("Flight Deck can turn it off on the Mac", told == {"ok": True, "macs": 1}
+              and bool(await until(lambda: mac.last().get("away") is False, 5)) and "Away mode is off." in record(), "; ".join(record()[-2:]))
+    finally:
+        await mac.stop()
+
+    # An app that has to be asked for.
+    mac = App(binary, base, token, "--away", "--ask-app")
+    try:
+        await mac.start()
+        await until(lambda: mac.last("started") or mac.last("error"), 15)
+        fx = (mac.last("started") or {}).get("fixture", "")
+        if not fx or not await until(lambda: bool(mh.connections("person")) and mh.connections("person")[0].away, 15):
+            check("the app started again, asking for its app", False, json.dumps(mac.last("error")))
+            return report()
+        going = asyncio.create_task(act("look", {"app": fx}))
+        q = (await until(asks, 10) or [None])[0]
+        check("an app the agent wasn't let into: from away it can be “Only now” or “Not now”, nothing kept",
+              bool(q) and q["questions"][0]["question"].startswith("Let Scout use") and q["questions"][0]["choices"] == ["Not now", "Only now"],
+              json.dumps(q)[:300] if q else "no question")
+        if q:
+            await answer(q, "Not now")
+        out = await going
+        check("“Not now”: not this time", out.get("code") == "not_allowed", out.get("error", ""), out["_ms"])
+        going = asyncio.create_task(act("look", {"app": fx}))
+        q = (await until(asks, 10) or [None])[0]
+        if q:
+            await answer(q, "Only now")
+        out = await going
+        check("asked again, “Only now”: it reads the window", bool(q) and out.get("ok"), out.get("error", ""), out["_ms"])
+        more = await act("look", {"app": fx})
+        check("and goes on in that app without asking again", more.get("ok") and await _empty(asks), more.get("error", ""), more["_ms"])
+        return report()
+    finally:
+        await mac.stop()
+        await client.aclose()
+        server.should_exit = True
+        await serving
+        await db.close()
+        set_auth_db(prev)
+
+
+async def _empty(asks) -> bool:
+    return await asks() == []
+
+
+def report() -> int:
+    failed = [c["check"] for c in CHECKS if not c["ok"]]
+    print(json.dumps({"ok": not failed, "passed": len(CHECKS) - len(failed), "failed": failed, "checks": CHECKS},
+                     ensure_ascii=False, indent=2))
+    return 0 if not failed else 1
+
+
+if __name__ == "__main__":
+    here = Path(__file__).resolve().parents[1]
+    sys.exit(asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else str(here / ".build" / "debug" / "CaptainForMac"))))

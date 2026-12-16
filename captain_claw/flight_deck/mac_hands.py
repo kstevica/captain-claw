@@ -70,6 +70,7 @@ ones Captain for Chrome's channel uses (``hands_link``).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import secrets
@@ -81,6 +82,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSo
 from pydantic import BaseModel, Field
 
 from captain_claw.flight_deck import hands_link as link
+from captain_claw.flight_deck import mac_away
 from captain_claw.flight_deck.auth import get_current_user, get_db, hash_token
 from captain_claw.flight_deck.browser_clip import one_line, token_kind
 
@@ -127,6 +129,16 @@ STOPPED = (
     "The person stopped you on their Mac. Only they can let you work there again (Captain for Mac › Settings › "
     "Hands › Let it again): ask them to, and don't try again until they say so."
 )
+AWAY_OFF = (
+    "This turn came from {}, not from a chat the person is having at their computer, and away mode is off on "
+    "their Mac: nothing there is read or worked for it. Only the person turns it on, at the Mac (Captain for "
+    "Mac › Settings › Hands › Away mode). Tell them, and go on with what doesn't need the Mac."
+)
+AWAY_UNKNOWN = (
+    "This turn came from {}, not from a chat the person is having at their computer. Their Mac is used for such "
+    "a turn only in away mode, and the Captain for Mac running there is older and has none: it has to be "
+    "updated first. Tell them, and go on with what doesn't need the Mac."
+)
 OTHERS_TURN = (
     "The person's Mac is only for their own agent's own work, and you are answering someone else right now. "
     "It can't be used in this turn."
@@ -149,6 +161,8 @@ class _Conn:
     stopped: tuple[str, ...] = ()       # agents the person stopped at the Mac
     working: dict | None = None         # {"agent", "app", "paused"}: what the Mac says it is doing
     locked: bool = False                # its screen is locked: nothing there is read or worked till the person unlocks it
+    away: bool = False                  # away mode is on there (mac_away.py): the Mac's own word, turned on only at the Mac
+    knows_away: bool = False            # the app there has away mode at all (it said a word about it)
     closed: bool = False
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -158,7 +172,7 @@ class _Conn:
 
     def view(self) -> dict:
         return {"mac": self.mac, "version": self.version, "connected_s": int(_now() - self.connected_at),
-                "token_id": self.token_id, "locked": self.locked}
+                "token_id": self.token_id, "locked": self.locked, "away": self.away}
 
 
 @dataclass(eq=False)
@@ -438,10 +452,12 @@ async def desk_ws(ws: WebSocket) -> None:
     conn.stopped = link.stopped_list(first.get("stopped"))
     conn.working = _working(first.get("working"))
     conn.locked = bool(first.get("locked"))
+    conn.away = bool(first.get("away"))
+    conn.knows_away = "away" in first
     _register(conn)
     log.info("Mac hands connected: user=%s mac=%s", conn.user_id, conn.mac)
     try:
-        await conn.send({"type": "welcome", "protocol": PROTOCOL,
+        await conn.send({"type": "welcome", "protocol": PROTOCOL, "away": True,
                          "user": str(user.get("display_name") or user.get("email") or "")})
         while True:
             raw = await ws.receive_text()
@@ -461,6 +477,19 @@ async def desk_ws(ws: WebSocket) -> None:
                 conn.working = _working(msg.get("working"))
                 if "locked" in msg:
                     conn.locked = bool(msg.get("locked"))
+                if "away" in msg:
+                    conn.away = bool(msg.get("away"))
+                    conn.knows_away = True
+                    if not conn.away:
+                        with contextlib.suppress(Exception):
+                            await mac_away.dropped(conn)
+            elif kind in ("ask", "ask_over"):
+                # Away mode: the Mac's question also goes to its person, wherever they are.
+                # Nothing in it may end the Mac's connection.
+                try:
+                    await (mac_away.asked if kind == "ask" else mac_away.over)(conn, msg)
+                except Exception:
+                    log.warning("A Mac's question couldn't be handled", exc_info=True)
             elif kind == "result":
                 act = _ACTS.get(str(msg.get("id") or ""))
                 if act is not None and act.conn is conn and not act.future.done():
@@ -475,6 +504,7 @@ async def desk_ws(ws: WebSocket) -> None:
         log.warning("Mac hands socket failed", exc_info=True)
     finally:
         _unregister(conn)
+        await mac_away.dropped(conn)
         log.info("Mac hands disconnected: user=%s mac=%s", conn.user_id, conn.mac)
 
 
@@ -522,6 +552,9 @@ class ActBody(BaseModel):
     # Said by the agent's ``mac`` tool, not by the model: this agent has the ``browser``
     # tool, so a web page can be handed to it. Without it the Mac works browser windows itself.
     browser_tool: bool = False
+    # Said by the tool as well: where the agent's turn came from (a turn source). A turn that
+    # didn't start at a computer uses the Mac only while away mode is on there.
+    origin: str = Field("", max_length=60)
 
 
 async def _set_up(owner: str) -> bool:
@@ -586,6 +619,10 @@ async def agent_act(body: ActBody, request: Request) -> dict:
                 "error": NO_MAC if await _set_up(owner) else NOT_SET_UP}
     if slug in conn.stopped:
         return {"ok": False, "stopped": True, "code": "stopped", "error": STOPPED}
+    came_from = mac_away.remote_word(body.origin)
+    if came_from and not conn.away:
+        return {"ok": False, "refused": True, "code": "away_off",
+                "error": (AWAY_OFF if conn.knows_away else AWAY_UNKNOWN).format(came_from)}
     if sum(1 for a in _ACTS.values() if a.conn is conn) >= MAX_ACTS_PER_CONN:
         return {"ok": False, "code": "busy", "error": "The Mac is busy with other requests; try again in a moment."}
     from captain_claw.flight_deck.agent_names import display_name
@@ -644,6 +681,9 @@ async def _ask_mac(conn: _Conn, owner: str, slug: str, name: str, body: ActBody,
                "action": body.action, "args": body.args, "wait": wait}
     if web:
         message["web"] = web
+    came_from = mac_away.remote_word(body.origin)
+    if came_from:
+        message["from"] = came_from      # the Mac refuses it unless away mode is on there
     result: dict | None = None
     try:
         result = await link.round_trip(
@@ -810,10 +850,32 @@ async def mac_activity(user: dict = Depends(get_current_user), recent: int | Non
     uid = str(user["id"])
     live = connections(uid)
     macs = [{"id": c.token_id, "name": c.mac, "version": c.version, "connected_s": int(_now() - c.connected_at),
-             "stopped": list(c.stopped), "working": c.working, "locked": c.locked} for c in live]
+             "stopped": list(c.stopped), "working": c.working, "locked": c.locked, "away": c.away} for c in live]
     state = "connected" if live else "offline" if await _set_up(uid) else "not_set_up"
     keep = RECENT_KEEP if recent is None else max(0, min(int(recent), RECENT_KEEP))
     return {"state": state, "macs": macs, **activity(uid, keep)}
+
+
+class AwayOffBody(BaseModel):
+    mac: str = Field("", max_length=80)       # a Mac's id; "": every Mac of theirs
+
+
+@owner_router.post("/away-off")
+async def mac_away_off(body: AwayOffBody, user: dict = Depends(get_current_user)) -> dict:
+    """Turn away mode off on the person's Mac, from Flight Deck. Off only: it is
+    turned on at the Mac, by the person there."""
+    told = 0
+    for conn in connections(str(user["id"])):
+        if body.mac and conn.token_id != body.mac:
+            continue
+        try:
+            await conn.send({"type": "away_off"})
+            told += 1
+        except Exception:
+            continue
+        conn.away = False            # until the Mac says its own
+        await mac_away.dropped(conn)
+    return {"ok": True, "macs": told}
 
 
 class StopBody(BaseModel):

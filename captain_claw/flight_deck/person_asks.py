@@ -315,6 +315,9 @@ class Ask:
     detail: dict[str, Any] = field(default_factory=dict)
     # A public agent's visitor: no bell or Line item (their page polls).
     quiet: bool = False
+    # False: not shown in the person's pages and not answered through them — whoever
+    # put it carries it to the person another way and brings the answer itself (mac_away.py).
+    page: bool = True
 
     def view(self) -> dict[str, Any]:
         out = {"id": self.id, "source": self.source, "title": self.title, "owner_name": self.owner_name,
@@ -356,7 +359,7 @@ def open_for(user_id: str, match: Callable[[Ask], bool] | None = None) -> list[d
     """The person's open questions (those *match* keeps), oldest first."""
     now = time.time()
     return [a.view() for a in sorted(_ASKS.values(), key=lambda a: a.created)
-            if a.user_id == user_id and a.state == "open" and a.deadline > now
+            if a.user_id == user_id and a.state == "open" and a.deadline > now and a.page
             and (match is None or match(a))]
 
 
@@ -432,7 +435,7 @@ async def open_ask(user_id: str, *, title: str, questions: list[dict[str, Any]],
                    source: str = "tool", call_id: str = "", owner_name: str = "", agent_name: str = "",
                    label: str = "", ask_id: str = "", asker: str = "",
                    ring: tuple[str, str] | None = None,
-                   detail: dict[str, Any] | None = None, quiet: bool = False) -> Ask:
+                   detail: dict[str, Any] | None = None, quiet: bool = False, page: bool = True) -> Ask:
     """Put *questions* to *user_id*: in their tabs and their bell (not with
     *quiet*: a public agent's visitor, whose page polls). *ask_id* is the
     asker's own id for it (an agent's, so it can cancel it before it hears
@@ -447,7 +450,7 @@ async def open_ask(user_id: str, *, title: str, questions: list[dict[str, Any]],
     a = Ask(id=ask_id or "xa_" + secrets.token_hex(8), user_id=user_id, call_id=call_id, title=title,
             owner_name=owner_name, agent_name=agent_name, label=label, questions=questions, created=time.time(),
             deadline=time.time() + wait_s, source=source, asker=asker, ring=ring,
-            detail=dict(detail or {}), quiet=quiet)
+            detail=dict(detail or {}), quiet=quiet, page=page)
     _ASKS[a.id] = a
     _changed(user_id)
     if not quiet:
@@ -514,11 +517,15 @@ async def ask(user_id: str, *, call_id: str, title: str, owner_name: str, agent_
             await _finish(a)
 
 
-def answer(ask_id: str, user_id: str, *, answers: Any = None, declined: bool = False) -> None:
+def answer(ask_id: str, user_id: str, *, answers: Any = None, declined: bool = False, page: bool = True) -> None:
     """The person's answer (or "Don't answer"). Raises KeyError when there is no
-    such open question of theirs, :class:`AskError` when the answers don't fit."""
+    such open question of theirs, :class:`AskError` when the answers don't fit.
+    *page*: the answer comes from one of the person's pages (False: from whoever
+    carries a question that isn't shown there)."""
     a = _ASKS.get(str(ask_id or ""))
     if a is None or a.user_id != user_id or a.state != "open" or a.deadline <= time.time():
+        raise KeyError(ask_id)
+    if page and not a.page:
         raise KeyError(ask_id)
     if declined:
         a.state = "declined"

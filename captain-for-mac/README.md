@@ -83,6 +83,26 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
 - **Stop:** Esc twice, the label on the window, the menu-bar icon, the held key, or Flight Deck
   (Connections → Browser). A stopped agent stays stopped until you let it again here.
 - **A locked screen:** nothing is read or worked until you unlock it.
+- **Away mode** (Settings → Hands, off until you turn it on at the Mac; it turns itself off after the
+  time you chose, and goes off with the main switch). Off: only a chat you are having at a computer —
+  Flight Deck's pages, the browser extension, this app — reaches this Mac. A task you send from Telegram,
+  WhatsApp or the phone app, one that runs on a schedule or in a flow, and one an agent got from another
+  agent, from autonomous work or over the API doesn't touch it — nor does a call that doesn't say
+  where it came from — and questions are asked only here. On:
+  such a task can use the Mac, and each question also goes to your Flight Deck — its question dialog,
+  your bell, and your Telegram with buttons when it is linked to the deck's bot. From there you can say
+  **Only now** or **Not now** for an app and **Allow this once** or **Don't** for a step that can't be
+  taken back; **Always** and **Never** are still said at the Mac. The first answer counts, here or
+  there. An answer that comes after the agent stopped waiting is kept — up to ten minutes from when you
+  were asked — and used once, by the same step sent again: the same request, on the same window.
+  Anything else the agent does in between that changes something, on the Mac or in your browser, takes
+  the question back, and so do the end of its run and a stop. Apps that run commands, and files that
+  run when opened, are never used for a task that didn't start at the Mac, and their questions never
+  leave it. A locked Mac still can't be worked: "Keep the display awake" keeps it from locking by
+  itself, and leaves it open to anyone who walks up to it. Flight Deck can turn away mode off, never
+  on. On a deck that runs without sign-in the question goes to Telegram only (a page there can't tell
+  you from anything else on that machine), and stays at the Mac when Telegram isn't linked. A deck
+  from before away mode: questions stay at the Mac, and Settings says so.
 - **A run stays on one Mac.** With two Macs connected, an agent's task keeps to the one it started on.
 - **Nobody waiting, nothing done.** A request Flight Deck stopped waiting for isn't started, and a batch
   that is running stops before its next step. The same when the connection drops.
@@ -271,6 +291,21 @@ answer it.
   deck's real route with a stand-in speech service: no voice on the deck → this Mac's own; a voice →
   the line comes back as sound made with the owner's key. `--say "A line." [--mac]` is for your ears.
   Not covered by either: a real voice over real speakers, which only a person at the Mac can try.
+- Hands plan H7b (away mode): `--selftest-away` works no window and sends nothing — the person at the Mac
+  is a stand-in that answers when told to, the deck a list of what would have been sent, the clock turned
+  by hand. It checks the switch (off until turned on, not turned on while the main switch is off, off
+  again after its time, gone with the main switch — through the channel as it runs in the app), what an
+  answer from away can be (never a kept one), that the first answer counts, that a late answer is kept
+  ten minutes and used once by the same request on the same window — and is gone after another step
+  that changes something, a stop at the Mac, or the deck's word that it doesn't have the question —
+  that the agent is told "asked through Flight Deck" only once the deck said the question is with the
+  person,
+  that a question about an app that runs commands or a file that runs stays at the Mac, and that a task
+  that didn't start at the Mac needs the switch.
+  `checks/away_check.py [debug binary]` runs it end to end against the deck's real routes with nobody at
+  the Mac: a turn from Telegram, its question answered in Flight Deck's dialog the way a phone would,
+  the question taken back by another step and by the end of the run.
+  Not covered by either: a real phone and a real Telegram chat, and the display kept awake over hours.
 - Hands plan H0 (measuring, before agents can act on the Mac):
   `--outline <bundle id>` prints a window as an outline of things to point at (refs, roles, labels);
   `--survey <bundle id,…> [--launch]` reads each app's front window and prints counts only (no text):
