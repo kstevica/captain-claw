@@ -72,7 +72,8 @@ enum HandsCLI {
     //   -deckURL <address>  and  CAPTAIN_FOR_MAC_TOKEN  say which deck and this Mac's token for it;
     //   --answers yes,no,…  what a stand-in answers to the questions, in order (then: no answer);
     //   --off               the switch starts off (a line "on" / "off" on stdin flips it);
-    //   --as-browser        the fixture counts as a browser (its window shows a web page).
+    //   --as-browser        the fixture counts as a browser (its window shows a web page);
+    //   --files <folder>    the folder files are passed through (never the person's own: a temporary one when not named).
     // It opens the fixture window, counts it as answered "only now", keeps nothing, and prints a line of
     // JSON per event. The person's own switch, answers and clipboard are neither read nor changed.
 
@@ -98,6 +99,8 @@ enum HandsCLI {
             }
             quit.resume()
             let store = HandsStore(defaults: nil)
+            // Never the person's own folder for files: one the check names, or one of this run's own.
+            store.filesFolder = HandsProbe.arg(args, "--files") ?? NSTemporaryDirectory() + "captain-link-files-\(getpid())"
             let asker = ScriptAsker()
             asker.next = (HandsProbe.arg(args, "--answers") ?? "").split(separator: ",").map { $0 == "none" ? nil : String($0) }
             let link = HandsLink(store: store)
@@ -696,6 +699,106 @@ enum HandsCLI {
             bold.gate.release()
             store.set("Test agent", fixtureKey, name: "", nil)
             gate.once.insert(fixtureKey)
+
+            // ── Files, both ways ──
+            do {
+                let fm = FileManager.default
+                let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("captain-files-\(getpid())", isDirectory: true)
+                let outside = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("captain-outside-\(getpid())", isDirectory: true)
+                try? fm.createDirectory(at: outside, withIntermediateDirectories: true)
+                store.filesFolder = dir.path
+                let fAsker = ScriptAsker()
+                let fs = HandsSession(gate: HandsGate(store: store, agent: "File agent", asker: fAsker, decks: []))
+                let body = Data("quarterly numbers".utf8)
+                func b64(_ r: [String: Any]) -> Data? { (r["file"] as? String).flatMap { Data(base64Encoded: $0) } }
+
+                r = await fs.run(["action": "put_file", "name": "../../.report:final.txt", "_file": body.base64EncodedString()])
+                let first = dir.appendingPathComponent("reportfinal.txt")
+                check("put_file: saved in the folder for files, under a name that can't leave it or hide",
+                      ok(r) && (try? Data(contentsOf: first)) == body && (r["path"] as? String) == first.path
+                        && ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []) == ["reportfinal.txt"], r)
+                let mode = ((try? fm.attributesOfItem(atPath: first.path))?[.posixPermissions] as? NSNumber)?.intValue ?? 0o777
+                check("the saved file is marked as downloaded, and can't run by itself",
+                      getxattr(first.path, "com.apple.quarantine", nil, 0, 0, 0) > 0 && mode & 0o111 == 0, note: "mode \(String(mode, radix: 8))")
+                r = await fs.run(["action": "put_file", "name": "reportfinal.txt", "_file": Data("other".utf8).base64EncodedString()])
+                check("a file that is there is never written over: the new one gets a name of its own",
+                      ok(r) && (try? Data(contentsOf: first)) == body
+                        && (try? Data(contentsOf: dir.appendingPathComponent("reportfinal 2.txt"))) == Data("other".utf8), r)
+                r = await fs.run(["action": "put_file", "name": "x.txt"])
+                check("put_file with no file is refused in words", !ok(r) && code(r) == "bad_request", r)
+
+                r = await fs.run(["action": "get_file", "path": "reportfinal.txt"])
+                check("get_file: a file in the folder for files is given without a question",
+                      ok(r) && b64(r) == body && (r["file_name"] as? String) == "reportfinal.txt" && fAsker.asked.isEmpty, r)
+                let onLink = HandsLink.result("id-1", r)
+                check("the file travels beside the answer's words, not in its data",
+                      (onLink["file"] as? String) == body.base64EncodedString() && (onLink["file_name"] as? String) == "reportfinal.txt"
+                        && ((onLink["data"] as? [String: Any])?["file"]) == nil)
+                r = await fs.run(["action": "get_file"])
+                check("get_file with no path lists what the folder holds", ok(r) && say(r).contains("reportfinal.txt") && say(r).contains("reportfinal 2.txt") && r["file"] == nil, r)
+
+                // Anywhere else: the person is asked, each time.
+                let plan = outside.appendingPathComponent("plan.txt")
+                try? Data("the plan".utf8).write(to: plan)
+                fAsker.next = ["no"]
+                r = await fs.run(["action": "get_file", "path": plan.path])
+                check("a file outside the folder: asked first, and a no means nothing leaves",
+                      !ok(r) && code(r) == "refused" && fAsker.asked.count == 1 && fAsker.asked.last?.kind == .yes && r["file"] == nil
+                        && (fAsker.asked.last?.title ?? "").contains("plan.txt"), r)
+                fAsker.next = ["yes"]
+                r = await fs.run(["action": "get_file", "path": plan.path])
+                check("with a yes the agent gets its copy", ok(r) && b64(r) == Data("the plan".utf8) && fAsker.asked.count == 2, r)
+                store.noAsk = true
+                fAsker.next = ["no"]
+                r = await fs.run(["action": "get_file", "path": plan.path])
+                check("asking switched off: a file from outside the folder is still asked for", !ok(r) && code(r) == "refused" && fAsker.asked.count == 3, r)
+                store.noAsk = false
+                fAsker.next = ["no"]
+                r = await fs.run(["action": "get_file", "path": "../captain-outside-\(getpid())/plan.txt"])
+                check("a path that climbs out of the folder is a file outside it: asked", !ok(r) && code(r) == "refused" && fAsker.asked.count == 4, r)
+                let asks = fAsker.asked.count
+                for never in ["~/.ssh/id_ed25519", "~/Library/Keychains/login.keychain-db", "~/work/.env", "/etc/hosts"] {
+                    r = await fs.run(["action": "get_file", "path": never])
+                    check("a key, a sign-in or a system file is never passed, and nobody is asked (\((never as NSString).lastPathComponent))",
+                          !ok(r) && code(r) == "never" && fAsker.asked.count == asks, r)
+                }
+                r = await fs.run(["action": "get_file", "path": outside.path])
+                check("a folder outside the folder for files is not listed", !ok(r) && code(r) == "bad_request", r)
+                r = await fs.run(["action": "get_file", "path": "nothing-here.txt"])
+                check("a file that isn't there: said in words", !ok(r) && code(r) == "not_found", r)
+
+                let big = Data(count: HandsSession.maxFileBytes + 1)
+                try? big.write(to: dir.appendingPathComponent("big.bin"))
+                r = await fs.run(["action": "get_file", "path": "big.bin"])
+                check("a file over the size that can be passed is refused with its size", !ok(r) && code(r) == "too_big" && r["file"] == nil, r)
+                r = await fs.run(["action": "put_file", "name": "big2.bin", "_file": big.base64EncodedString()])
+                check("…and the same the other way", !ok(r) && code(r) == "too_big" && !fm.fileExists(atPath: dir.appendingPathComponent("big2.bin").path), r)
+                r = await fs.run(["action": "batch", "steps": [["action": "get_file", "path": "reportfinal.txt"]]])
+                check("a file is never passed inside a batch", !ok(r) && r["file"] == nil, r)
+
+                store.files = false
+                r = await fs.run(["action": "get_file", "path": "reportfinal.txt"])
+                let off1 = !ok(r) && code(r) == "switched_off" && r["file"] == nil
+                r = await fs.run(["action": "put_file", "name": "late.txt", "_file": body.base64EncodedString()])
+                check("files switched off: nothing is given and nothing is saved",
+                      off1 && !ok(r) && code(r) == "switched_off" && !fm.fileExists(atPath: dir.appendingPathComponent("late.txt").path), r)
+                store.files = true
+                let home = fm.homeDirectoryForCurrentUser
+                check("the folder for files can't be the home folder, anything above it, or the Library",
+                      HandsStore.badFilesFolder(home) != nil && HandsStore.badFilesFolder(URL(fileURLWithPath: "/")) != nil
+                        && HandsStore.badFilesFolder(home.appendingPathComponent("Library/Application Support")) != nil
+                        && HandsStore.badFilesFolder(home.appendingPathComponent("Downloads/Captain")) == nil && HandsStore.badFilesFolder(dir) == nil)
+                store.filesFolder = home.path
+                r = await fs.run(["action": "get_file", "path": "Documents/anything.txt"])
+                check("a folder for files that was set to the home folder gives nothing", !ok(r) && code(r) == "switched_off", r)
+                store.filesFolder = HandsStore.usualFilesFolder
+                check("the record says which file left and which arrived",
+                      store.log.contains { $0.agent == "File agent" && $0.words.contains("Gave it a copy of “plan.txt”") }
+                        && store.log.contains { $0.agent == "File agent" && $0.words.contains("Saved “reportfinal.txt”") })
+                fs.gate.release()
+                try? fm.removeItem(at: dir)
+                try? fm.removeItem(at: outside)
+            }
 
             // ── Never, whatever the answers ──
             @MainActor func refusedAsNever(_ bundle: String) -> Bool {

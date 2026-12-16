@@ -202,7 +202,8 @@ final class HandsLink: ObservableObject {
         send(["type": "hello", "token": token, "mac": Host.current().localizedName ?? "Mac",
               "version": AppInfo.version,
               "protocol": Self.protocolVersion, "stopped": store.stopped, "working": Self.working(store.working),
-              "locked": ScreenLock.locked, "away": store.away])
+              "locked": ScreenLock.locked, "away": store.away,
+              "files": true])                 // this app can pass files (whether it does is the person's switch, asked here)
         Task { await self.listen(task, gen) }
     }
 
@@ -369,6 +370,12 @@ final class HandsLink: ObservableObject {
         var req = (msg["args"] as? [String: Any]) ?? [:]
         req["action"] = action
         Self.fit(&req)
+        // A file rides beside the agent's arguments, never in them.
+        req["_file"] = nil
+        if action == "put_file", let file = msg["file"] as? [String: Any] {
+            req["_file"] = file["data"] as? String
+            req["name"] = file["name"] as? String
+        }
         let wait = (msg["wait"] as? Double) ?? 50
         // Whether a web page goes to Captain for Chrome is the deck's to say, never the agent's:
         // it rides beside the agent's arguments, not in them.
@@ -421,7 +428,7 @@ final class HandsLink: ObservableObject {
     static func result(_ id: String, _ out: [String: Any]) -> [String: Any] {
         var msg: [String: Any] = ["type": "result", "id": id, "ok": (out["ok"] as? Bool) == true]
         var data = out
-        for key in ["ok", "say", "record", "image", "image_type", "code"] { data[key] = nil }
+        for key in ["ok", "say", "record", "image", "image_type", "code", "file", "file_name"] { data[key] = nil }
         let say = (out["say"] as? String) ?? ""
         var content = say
         // The words an agent reads, whole: what was asked for follows the first line.
@@ -446,6 +453,10 @@ final class HandsLink: ObservableObject {
         if let image = out["image"] as? String {
             msg["image"] = image
             msg["image_type"] = (out["image_type"] as? String) ?? "image/jpeg"
+        }
+        if let file = out["file"] as? String {
+            msg["file"] = file
+            msg["file_name"] = (out["file_name"] as? String) ?? "file"
         }
         if JSONSerialization.isValidJSONObject(data) { msg["data"] = data }
         return msg

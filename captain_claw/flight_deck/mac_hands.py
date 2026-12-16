@@ -57,6 +57,13 @@ only ever asks the Mac for less: with ``keep`` it does what it does with no
 word at all. A stop in Captain for Chrome's panel holds for a page reached
 from the Mac.
 
+**Files.** ``put_file`` carries a file of the agent's to the Mac (``file``:
+name and base64, beside the arguments) and ``get_file`` brings one back
+(``file`` and ``file_name`` beside the answer's words). Where a file is saved,
+which file may leave and when the person is asked first are the Mac's rules
+(``Files.swift``); here only the size is bounded, a file is never part of a
+batch, and a Mac whose app never said it can pass files isn't sent one.
+
 **Activity.** What the Mac does for the person's agents now and did last, in
 plain words (``/fd/mac-hands/activity``). The words for something done come
 from the Mac's own record, which never holds typed text or a field's value;
@@ -111,8 +118,13 @@ MAX_URL_CHARS = 4000
 
 # What an agent can ask of a Mac. Anything else never reaches it.
 READS = frozenset({"apps", "look", "find", "see", "wait", "shot"})
+# A file between the Mac and the agent: it rides inside one message, beside the arguments
+# (to the Mac) or beside the answer's words (from it), and never inside a batch.
+FILE_ACTS = frozenset({"get_file", "put_file"})
+MAX_FILE_BYTES = 8 * 1024 * 1024
+MAX_FILE_CHARS = 4 * ((MAX_FILE_BYTES + 2) // 3)        # that many bytes as base64
 ACTS = frozenset({"press", "tick", "set_text", "type", "keys", "menu", "select", "scroll", "show", "open",
-                  "clipboard", "drag", "drop", "batch"})
+                  "clipboard", "drag", "drop", "batch"}) | FILE_ACTS
 ACTIONS = READS | ACTS
 MAX_BATCH_STEPS = 10
 
@@ -128,6 +140,10 @@ NOT_SET_UP = (
 STOPPED = (
     "The person stopped you on their Mac. Only they can let you work there again (Captain for Mac › Settings › "
     "Hands › Let it again): ask them to, and don't try again until they say so."
+)
+OLD_MAC_FILES = (
+    "The Captain for Mac running on the person's Mac is older and can't pass files: it has to be updated first "
+    "(Flight Deck › Connections › Browser has the current one). Tell them, and go on without the file."
 )
 AWAY_OFF = (
     "This turn came from {}, not from a chat the person is having at their computer, and away mode is off on "
@@ -163,6 +179,7 @@ class _Conn:
     locked: bool = False                # its screen is locked: nothing there is read or worked till the person unlocks it
     away: bool = False                  # away mode is on there (mac_away.py): the Mac's own word, turned on only at the Mac
     knows_away: bool = False            # the app there has away mode at all (it said a word about it)
+    knows_files: bool = False           # the app there can pass files (it said so); whether it does is the person's switch there
     closed: bool = False
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -256,6 +273,10 @@ def act_words(action: str, args: dict | None = None) -> tuple[str, str]:
         return f"Dragging something{_in(app)}", f"Dragged something{_in(app)}"
     if action == "drop":
         return f"Dropping a file{_in(app)}", f"Dropped a file{_in(app)}"
+    if action == "get_file":
+        return "Taking a copy of a file from the Mac", "Took a copy of a file from the Mac"
+    if action == "put_file":
+        return "Saving a file on the Mac", "Saved a file on the Mac"
     if action == "batch":
         steps = args.get("steps")
         n = len(steps) if isinstance(steps, list) else 0
@@ -427,6 +448,11 @@ def _clean_result(msg: dict) -> dict:
         out["code"] = msg["code"][:40]
     if isinstance(msg.get("says"), str) and msg["says"]:
         out["says"] = one_line(msg["says"], 200)
+    # A file the Mac gives the agent: as it is (its bytes are the person's file, not words to mask).
+    file = msg.get("file")
+    if isinstance(file, str) and file and len(file) <= MAX_FILE_CHARS:
+        out["file"] = file
+        out["file_name"] = one_line(msg.get("file_name") or "file", 255)
     if not out["ok"] and "error" not in msg and isinstance(out.get("content"), str) and out["content"]:
         out["error"] = link.clip_text(out["content"], 4000)   # the Mac says why in its content
     return _masked(out)
@@ -458,6 +484,7 @@ async def desk_ws(ws: WebSocket) -> None:
     conn.locked = bool(first.get("locked"))
     conn.away = bool(first.get("away"))
     conn.knows_away = "away" in first
+    conn.knows_files = first.get("files") is True
     _register(conn)
     log.info("Mac hands connected: user=%s mac=%s", conn.user_id, conn.mac)
     app_note: dict = {}
@@ -555,10 +582,17 @@ def _owner_of(request: Request) -> tuple[str, str]:
     return owner, caller.slug
 
 
+class FileBody(BaseModel):
+    """A file of the agent's for the Mac (put_file), as base64."""
+    name: str = Field("", max_length=255)
+    data: str = Field(..., min_length=1, max_length=MAX_FILE_CHARS)
+
+
 class ActBody(BaseModel):
     action: str = Field(..., pattern=r"^[a-z_]{1,40}$")
     args: dict[str, Any] = Field(default_factory=dict)
     wait: float = Field(ACT_WAIT_DEFAULT, ge=1, le=ACT_WAIT_MAX)
+    file: FileBody | None = None
     # Said by the agent's ``mac`` tool, not by the model: this agent has the ``browser``
     # tool, so a web page can be handed to it. Without it the Mac works browser windows itself.
     browser_tool: bool = False
@@ -595,9 +629,10 @@ def _refusal(action: str, args: dict) -> str:
             return "A batch needs its steps."
         if len(steps) > MAX_BATCH_STEPS:
             return f"A batch holds at most {MAX_BATCH_STEPS} steps."
+        steps_can_be = ACTIONS - {"batch"} - FILE_ACTS
         for step in steps:
-            if not isinstance(step, dict) or step.get("action") not in ACTIONS - {"batch"}:
-                return "Each step of a batch is one of: " + ", ".join(sorted(ACTIONS - {"batch"})) + "."
+            if not isinstance(step, dict) or step.get("action") not in steps_can_be:
+                return "Each step of a batch is one of: " + ", ".join(sorted(steps_can_be)) + "."
     return ""
 
 
@@ -608,6 +643,8 @@ async def agent_act(body: ActBody, request: Request) -> dict:
     if _others_turn(owner, slug):
         return {"ok": False, "refused": True, "code": "others_turn", "error": OTHERS_TURN}
     why = _refusal(body.action, body.args)
+    if not why and body.action == "put_file" and body.file is None:
+        why = "put_file needs the file it is to save."
     if why:
         return {"ok": False, "refused": True, "code": "bad_request", "error": why}
     try:
@@ -633,6 +670,9 @@ async def agent_act(body: ActBody, request: Request) -> dict:
     if came_from and not conn.away:
         return {"ok": False, "refused": True, "code": "away_off",
                 "error": (AWAY_OFF if conn.knows_away else AWAY_UNKNOWN).format(came_from)}
+    if body.action in FILE_ACTS and not conn.knows_files:
+        # Not sent at all: an app that never heard of files would be handed one it can't take.
+        return {"ok": False, "refused": True, "code": "old_mac", "error": OLD_MAC_FILES}
     if sum(1 for a in _ACTS.values() if a.conn is conn) >= MAX_ACTS_PER_CONN:
         return {"ok": False, "code": "busy", "error": "The Mac is busy with other requests; try again in a moment."}
     from captain_claw.flight_deck.agent_names import display_name
@@ -691,6 +731,9 @@ async def _ask_mac(conn: _Conn, owner: str, slug: str, name: str, body: ActBody,
                "action": body.action, "args": body.args, "wait": wait}
     if web:
         message["web"] = web
+    if body.action == "put_file" and body.file is not None:
+        # Beside the agent's arguments, never in them: the Mac saves it in the one folder the person chose.
+        message["file"] = {"name": one_line(body.file.name, 255), "data": body.file.data}
     came_from = mac_away.remote_word(body.origin)
     if came_from:
         message["from"] = came_from      # the Mac refuses it unless away mode is on there

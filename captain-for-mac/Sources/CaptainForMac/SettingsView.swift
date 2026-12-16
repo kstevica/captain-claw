@@ -391,6 +391,26 @@ struct HandsTab: View {
         }
     }
 
+    private func chooseFilesFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = store.filesURL.deletingLastPathComponent()
+        panel.prompt = "Use this folder"
+        panel.message = "Files from your agents are saved here, and an agent may take what is in this folder without asking."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if let why = HandsStore.badFilesFolder(url) {
+            let alert = NSAlert()
+            alert.messageText = "That folder can't be used"
+            alert.informativeText = why
+            alert.runModal()
+            return
+        }
+        store.filesFolder = (url.path as NSString).abbreviatingWithTildeInPath
+    }
+
     var body: some View {
         Form {
             Section {
@@ -418,8 +438,24 @@ struct HandsTab: View {
                 }))
                     .disabled(!store.on)
                 if store.on, store.noAsk {
-                    Text("Your agents send, delete, pay and install without asking you first. Still asked: a task that didn't start at this Mac (away mode), and opening a file that runs. The record below says what went without a question.")
+                    Text("Your agents send, delete, pay and install without asking you first. Still asked: a task that didn't start at this Mac (away mode), opening a file that runs, and taking a file from outside the folder for files. The record below says what went without a question.")
                         .font(.caption).foregroundStyle(.red)
+                }
+                Toggle("Agents can pass files", isOn: $store.files)
+                    .disabled(!store.on)
+                if store.on, store.files {
+                    HStack(spacing: 8) {
+                        Text((store.filesURL.path as NSString).abbreviatingWithTildeInPath)
+                            .font(.callout).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button("Choose…") { chooseFilesFolder() }
+                        Button("Show") {
+                            try? FileManager.default.createDirectory(at: store.filesURL, withIntermediateDirectories: true)
+                            NSWorkspace.shared.open(store.filesURL)
+                        }
+                    }
+                    Text("Files your agents send to this Mac are saved in this folder, and an agent may take what is in it without asking. For a file anywhere else you are asked each time, also when other questions are switched off. Keys, sign-ins and what apps keep in the Library are never passed. A file can be 8 MB at most.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 6) {
                     Circle().fill(linkColor).frame(width: 8, height: 8)

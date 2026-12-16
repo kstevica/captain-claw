@@ -19,7 +19,9 @@ Needs Accessibility allowed for the binary. Exit code 0 when every check passes.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import shutil
 import re
 import os
 import socket
@@ -68,8 +70,8 @@ def free_port() -> int:
 class App:
     """The debug build, with its lines of JSON read as they come."""
 
-    def __init__(self, binary: str, deck: str, token: str, answers: str):
-        self.binary, self.deck, self.token, self.answers = binary, deck, token, answers
+    def __init__(self, binary: str, deck: str, token: str, answers: str, files: str):
+        self.binary, self.deck, self.token, self.answers, self.files = binary, deck, token, answers, files
         self.proc: asyncio.subprocess.Process | None = None
         self.events: list[dict] = []
         self.reader: asyncio.Task | None = None
@@ -78,6 +80,7 @@ class App:
         env = {**os.environ, "CAPTAIN_FOR_MAC_TOKEN": self.token, "CAPTAIN_FOR_MAC_NO_BROWSER": "1"}
         self.proc = await asyncio.create_subprocess_exec(
             self.binary, "--hands-link", "--as-browser", "-deckURL", self.deck, "--answers", self.answers,
+            "--files", self.files,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env)
         self.reader = asyncio.create_task(self._read())
 
@@ -219,7 +222,10 @@ async def main(binary: str) -> int:
         return out
 
     # The stand-in's answers, in the order the questions come: Finder (no answer), Send (no), Send (yes).
-    mac = App(binary, base, token, "none,no,yes")
+    # The folder files pass through, and one outside it: both this check's own.
+    files_dir = Path(tempfile.mkdtemp(prefix="captain-check-files-"))
+    outside_dir = Path(tempfile.mkdtemp(prefix="captain-check-outside-"))
+    mac = App(binary, base, token, "none,no,yes", str(files_dir))
     try:
         await mac.start()
         if not await until(lambda: mac.last("started") or mac.last("error"), 15) or mac.last("error"):
@@ -323,6 +329,35 @@ async def main(binary: str) -> int:
             check("with a yes it is sent, once", yes.get("ok") and int(state().get("sent") or 0) == sent + 1, yes.get("error", ""))
             nothing = await act("allow", {"app": "Finder"})
             check("nothing the deck sends can allow an app", nothing.get("code") == "bad_request")
+
+            # Files, both ways, over the real link: one large enough to matter.
+            payload = os.urandom(5 * 1024 * 1024)
+            t0 = time.monotonic()
+            r = await client.post("/fd/mac-hands/agent/act", headers=agent,
+                                  json={"action": "put_file", "args": {}, "wait": 30,
+                                        "file": {"name": "../big report.bin", "data": base64.b64encode(payload).decode()}})
+            put = r.json() if r.status_code == 200 else {"ok": False, "error": r.text[:200]}
+            saved = files_dir / "big report.bin"
+            check("a 5 MB file of the agent's reaches the Mac whole, into the folder for files and nowhere else",
+                  bool(put.get("ok")) and saved.is_file() and saved.read_bytes() == payload
+                  and [p.name for p in files_dir.iterdir()] == ["big report.bin"] and not (files_dir.parent / "big report.bin").exists(),
+                  put.get("error", ""), int((time.monotonic() - t0) * 1000))
+            got = await act("get_file", {"path": "big report.bin"}, wait=30)
+            check("and comes back whole, with nobody asked",
+                  bool(got.get("ok")) and base64.b64decode(got.get("file") or "") == payload and got.get("file_name") == "big report.bin",
+                  got.get("error", ""), got["_ms"])
+            (outside_dir / "plan.txt").write_text("the plan")
+            questions = len(mac.last().get("asked", []))
+            held = await act("get_file", {"path": str(outside_dir / "plan.txt")})
+            put_to_them = await until(lambda: len(mac.last().get("asked", [])) == questions + 1, 5)
+            check("a file outside that folder: the person is asked, and with no answer nothing leaves",
+                  held.get("ok") is False and held.get("code") == "no_answer" and not held.get("file") and put_to_them
+                  and "plan.txt" in mac.last()["asked"][-1], held.get("code", "") + " " + held.get("error", "")[:80])
+            never = await act("get_file", {"path": "~/.ssh/id_ed25519"})
+            check("a key is never passed, and nobody is asked", never.get("code") == "never" and not never.get("file")
+                  and len(mac.last().get("asked", [])) == questions + 1, never.get("error", "")[:80])
+            listed = await act("get_file", {})
+            check("with no path the folder's own list comes back", bool(listed.get("ok")) and "big report.bin" in listed.get("content", ""))
 
             # What the person's pages get.
             seen = (await client.get("/fd/mac-hands/activity", headers=person)).json()
@@ -452,6 +487,8 @@ async def main(binary: str) -> int:
         await serving
         await db.close()
         set_auth_db(prev)
+        shutil.rmtree(files_dir, ignore_errors=True)
+        shutil.rmtree(outside_dir, ignore_errors=True)
 
 
 def report() -> int:

@@ -12,6 +12,8 @@ Pinned here:
 * the end of the run reaches the Mac, and only when the Mac was used;
 * a refusal from the Mac is passed on with what to do next, never worked
   around;
+* a file passes both ways: the agent's own file to the Mac, a copy of the Mac's
+  file kept among the agent's files — never to a Mac whose app can't take one;
 * a member's or a visitor's turn, and an agent without a deck, never call;
 * the tool is listed where the deck needs it, and nowhere a member reaches.
 """
@@ -342,7 +344,9 @@ def test_the_tool_is_listed_where_the_deck_needs_it_and_nowhere_a_member_reaches
     # Its path and url are the Mac's, not this deck's: nothing of the deck's disk or network is named.
     from captain_claw import deck_confine
 
-    assert deck_confine.NON_PATH_PARAMS["mac"] == {"path", "paths", "url", "dir"} and "mac" not in deck_confine.PATH_RULES
+    assert deck_confine.NON_PATH_PARAMS["mac"] == {"path", "paths", "url", "dir"}
+    # The one argument that names a file of the agent's own (put_file) is held to what the agent may read.
+    assert deck_confine.PATH_RULES["mac"] == (("file", "read"),)
     assert "mac" not in deck_confine.EXEC_TOOLS     # a `user` agent works its own person's Mac
     for name in dir(speaker):
         value = getattr(speaker, name)
@@ -392,6 +396,82 @@ def test_a_drag_and_a_drop_are_fitted_as_the_mac_reads_them():
     assert "interrupted" in mac_tool._NEXT
 
 
+async def test_files_pass_both_ways_between_the_agent_and_the_mac(deck, agent_of, tmp_path):  # noqa: F811
+    mine = tmp_path / "saved" / "report.pdf"
+    mine.parent.mkdir(parents=True)
+    mine.write_bytes(b"%PDF the report")
+    theirs = b"the plan"
+
+    def answer(act):
+        if act["action"] == "put_file":
+            return {"ok": True, "content": "Saved “report.pdf” (15 bytes) on the Mac: ~/Downloads/Captain/report.pdf.",
+                    "data": {"path": "/Users/someone/Downloads/Captain/report.pdf"}}
+        # A name that tries to leave the folder it is kept in, and to hide.
+        return {"ok": True, "content": "A copy of “plan.txt” (8 bytes) from ~/Documents.",
+                "file": base64.b64encode(theirs).decode(), "file_name": "../../.plan.txt"}
+
+    registered = []
+    registry = types.SimpleNamespace(register=lambda **kw: registered.append(kw), resolve=lambda name: None)
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=answer, hello={"files": True}) as mac:
+        # To the Mac: the file's bytes ride beside the arguments, under its own name.
+        got = await MacTool().execute(action="put_file", file=str(mine), app="Notes", **_kwargs(tmp_path))
+        assert got.success and "Downloads/Captain/report.pdf" in got.content
+        sent = mac.acts[-1]
+        assert sent["action"] == "put_file" and sent["args"] == {}
+        assert sent["file"] == {"name": "report.pdf", "data": base64.b64encode(b"%PDF the report").decode()}
+        # …also by the name it is kept under among the agent's files.
+        got = await MacTool().execute(action="put_file", file="saved/report.pdf", **_kwargs(tmp_path))
+        assert got.success and mac.acts[-1]["file"]["name"] == "report.pdf"
+
+        # From the Mac: kept among the agent's own files, under a name that can't leave that folder.
+        got = await MacTool().execute(action="get_file", path="~/Documents/plan.txt", app="Notes",
+                                      **_kwargs(tmp_path, _file_registry=registry))
+        kept = tmp_path / "saved" / "downloads" / "s-1" / "plan.txt"
+        assert got.success and kept.read_bytes() == theirs and str(kept) in got.content
+        assert mac_tool.FILE_NOTE in got.content and mac_tool.SCREEN_NOTE not in got.content
+        assert mac.acts[-1]["args"] == {"path": "~/Documents/plan.txt"} and "file" not in mac.acts[-1]
+        assert registered and registered[0]["physical_path"] == str(kept)
+        got = await MacTool().execute(action="get_file", path="~/Documents/plan.txt", **_kwargs(tmp_path))
+        assert got.success and (kept.parent / "plan 2.txt").read_bytes() == theirs and kept.read_bytes() == theirs
+        assert sorted(p.name for p in kept.parent.iterdir()) == ["plan 2.txt", "plan.txt"]
+
+        # What can't go is said here; the Mac is never asked.
+        asked = len(mac.acts)
+        got = await MacTool().execute(action="put_file", file="no-such.pdf", **_kwargs(tmp_path))
+        assert not got.success and "no file" in got.error
+        got = await MacTool().execute(action="put_file", **_kwargs(tmp_path))
+        assert not got.success and "needs file" in got.error
+        big = tmp_path / "big.bin"
+        big.write_bytes(b"0" * (mac_tool.MAX_FILE_BYTES + 1))
+        got = await MacTool().execute(action="put_file", file=str(big), **_kwargs(tmp_path))
+        assert not got.success and "8 MB at most" in got.error
+        (tmp_path / "empty.txt").write_bytes(b"")
+        got = await MacTool().execute(action="put_file", file=str(tmp_path / "empty.txt"), **_kwargs(tmp_path))
+        assert not got.success and "empty" in got.error
+        steps, why = mac_tool.fit_steps([{"action": "look"}, {"action": "get_file", "path": "plan.txt"}])
+        assert not steps and "on its own" in why
+        got = await MacTool().execute(action="batch", steps=[{"action": "put_file", "file": str(mine)}], **_kwargs(tmp_path))
+        assert not got.success and len(mac.acts) == asked
+
+        # A refusal of the Mac's is passed on with what to do next.
+        mac.answer = lambda act: {"ok": False, "code": "too_big", "content": "“film.mov” is 2 GB; a file passed to an agent can be 8 MB at most."}
+        got = await MacTool().execute(action="get_file", path="~/Movies/film.mov", **_kwargs(tmp_path))
+        assert not got.success and "8 MB at most" in got.error and "Don't try the same file again" in got.error
+
+
+async def test_a_mac_that_never_heard_of_files_is_not_sent_one(deck, agent_of, tmp_path):  # noqa: F811
+    mine = tmp_path / "report.pdf"
+    mine.write_bytes(b"%PDF the report")
+    async with FakeMac(deck["ws"], await deck["pat"]()) as mac:             # an older app: no word about files
+        for call in ({"action": "put_file", "file": str(mine)}, {"action": "get_file", "path": "plan.txt"}):
+            got = await MacTool().execute(**call, **_kwargs(tmp_path))
+            assert not got.success and "older" in got.error and "Don't try files again" in got.error
+        assert mac.acts == []
+        # Everything else goes on as before.
+        got = await MacTool().execute(action="look", app="Notes", **_kwargs(tmp_path))
+        assert got.success and len(mac.acts) == 1
+
+
 def test_every_agent_under_a_deck_has_the_tool_and_the_computer_user_knows_it():
     import json
     from pathlib import Path
@@ -408,7 +488,7 @@ def test_every_agent_under_a_deck_has_the_tool_and_the_computer_user_knows_it():
     card = next(a for a in cards if a["id"] == "computer-user")
     assert "mac" in card["tools"] and "`mac`" in card["fleet_instructions"]
     # A long description costs every agent tokens on every call: keep it in hand.
-    assert len(MacTool.description) < 2750        # two more acts (drag, drop) since it was 2600
+    assert len(MacTool.description) < 3050        # four more acts (drag, drop, get_file, put_file) since it was 2600
 
 
 # ── a web page goes to the browser tool ───────────────────────────────
