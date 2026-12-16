@@ -44,6 +44,9 @@ final class HandsStore: ObservableObject {
     /// Any app without the "let it use this app?" question (off until the person turns it on here). It lifts that one
     /// question, for a task started at the Mac — nothing else: see `HandsGate.anyApp`.
     @Published var anyApp: Bool { didSet { d?.set(anyApp, forKey: "handsAnyApp") } }
+    /// No yes-question before a step that can't be taken back (off until the person turns it on here, and says so
+    /// twice). What it doesn't lift: see `HandsGate.goesUnasked`.
+    @Published var noAsk: Bool { didSet { d?.set(noAsk, forKey: "handsNoAsk") } }
     /// agent → app → "always" | "never". "Only now" is never kept.
     @Published var answers: [String: [String: String]] { didSet { d?.set(answers, forKey: "handsAnswers") } }
     /// app → its name, for the list in Settings.
@@ -70,6 +73,7 @@ final class HandsStore: ObservableObject {
         // On unless the person turned them off: a terminal is asked for like any app, with its own words.
         terminals = (defaults?.object(forKey: "handsTerminals") as? Bool) ?? true
         anyApp = defaults?.bool(forKey: "handsAnyApp") ?? false
+        noAsk = defaults?.bool(forKey: "handsNoAsk") ?? false
         answers = (defaults?.dictionary(forKey: "handsAnswers") as? [String: [String: String]]) ?? [:]
         names = (defaults?.dictionary(forKey: "handsAppNames") as? [String: String]) ?? [:]
         stopped = defaults?.stringArray(forKey: "handsStopped") ?? []
@@ -553,7 +557,20 @@ final class HandsGate {
     /// *what*: "press button “Send”"; *why*: "it says “send”".
     /// *bundle* and *window* say where the step lands (a kept answer from away is for that app and window only);
     /// *onlyHere*: a question that never leaves the Mac, away mode or not.
+    /// Does "don't ask before steps" let this step go without the question? For a task started at the Mac only: one
+    /// that came from elsewhere (away mode) still asks, the person not being there to see it. And never for what is
+    /// asked at the Mac only — opening a file that runs. Which apps and windows an agent may touch at all is decided
+    /// before this, and stays as it is.
+    func goesUnasked(onlyHere: Bool) -> Bool {
+        store.noAsk && remote == nil && !onlyHere
+    }
+
     func yes(_ what: String, why: String, in app: String, bundle: String = "", window: String = "", onlyHere: Bool = false) async throws {
+        if goesUnasked(onlyHere: onlyHere) {
+            // What would have been asked is written down instead: the person can read what went without their yes.
+            store.note(agent, app, "Not asked (asking is switched off): it went on to \(what) — \(why).")
+            return
+        }
         if inBatch {
             throw Fail("alone", "To \(what) in \(app) needs the person's yes (\(why)), and such a step is never inside a batch. Send it on its own.")
         }

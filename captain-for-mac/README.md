@@ -56,6 +56,10 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   that run commands are still asked for one by one, a task that didn't start at the Mac (away mode) is still
   asked app by app, an app you answered Never for stays never, and what is never theirs stays so. The record
   says which apps were used this way.
+- **Or no question before steps that can't be taken back** — "Don't ask before steps that can't be taken back", off
+  until you turn it on at the Mac and confirm it. With it on an agent sends, deletes, pays and installs in the
+  apps it may use without asking, also inside a batch; what went unasked is written in the record. Still asked:
+  a task that didn't start at the Mac (away mode), and opening a file that runs. What is never theirs stays so.
 - **Never theirs:** password managers, the system's own prompts and settings, this app's windows, your Flight
   Deck's pages.
 - **Apps that run commands** (Terminal, iTerm, Script Editor, Shortcuts…) are asked for like any app, and the

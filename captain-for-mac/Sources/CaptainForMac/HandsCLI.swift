@@ -656,6 +656,44 @@ enum HandsCLI {
             store.anyApp = false
             check("any app off again: an app nobody answered for is asked for", admitted(free.gate, "com.example.other") == "ask")
             free.gate.release()
+
+            // ── Don't ask before steps that can't be taken back ──
+            let boldAsker = ScriptAsker()
+            let bold = HandsSession(gate: HandsGate(store: store, agent: "Bold agent", asker: boldAsker, decks: []))
+            bold.gate.once.insert(fixtureKey)
+            store.noAsk = true
+            var sentBefore = int("sent")
+            var logFrom = store.log.count
+            r = await bold.run(["action": "press", "find": "Send", "kind": "button", "app": app])
+            check("asking off: a step that can't be taken back is done without the question, and the record says what went unasked",
+                  ok(r) && boldAsker.asked.isEmpty && int("sent") == sentBefore + 1
+                    && store.log.dropFirst(logFrom).contains { $0.words.contains("Not asked") && $0.words.contains("Send") }, r)
+            sentBefore = int("sent")
+            r = await bold.run(["action": "batch", "app": app, "steps": [["action": "look"], ["action": "press", "find": "Send", "kind": "button"]]])
+            check("asking off: such a step also runs inside a batch", ok(r) && boldAsker.asked.isEmpty && int("sent") == sentBefore + 1, r)
+            @MainActor func asksFirst(_ g: HandsGate, onlyHere: Bool) async -> Bool {
+                let before = boldAsker.asked.count
+                boldAsker.next = ["no"]
+                do { try await g.yes("erase it", why: "it says “Erase”", in: "Fixture", onlyHere: onlyHere) } catch { return boldAsker.asked.count == before + 1 }
+                return false
+            }
+            let fileAsks = await asksFirst(bold.gate, onlyHere: true)
+            check("asking off: what is asked at the Mac only (opening a file that runs) is still asked", fileAsks)
+            bold.gate.remote = "Telegram"
+            let awayAsks = await asksFirst(bold.gate, onlyHere: false)
+            bold.gate.remote = nil
+            check("asking off: a task that didn't start at the Mac is still asked", awayAsks)
+            check("asking off: what is never an agent's is still never, and an app nobody answered for is still asked for",
+                  admitted(bold.gate, "com.1password.1password") == "never" && admitted(bold.gate, "com.apple.systempreferences") == "never"
+                    && admitted(bold.gate, "com.example.other") == "ask")
+            store.noAsk = false
+            sentBefore = int("sent")
+            logFrom = boldAsker.asked.count
+            boldAsker.next = ["no"]
+            r = await bold.run(["action": "press", "find": "Send", "kind": "button", "app": app])
+            check("asking on again: the question is back, and a no is a no",
+                  !ok(r) && code(r) == "refused" && boldAsker.asked.count == logFrom + 1 && int("sent") == sentBefore, r)
+            bold.gate.release()
             store.set("Test agent", fixtureKey, name: "", nil)
             gate.once.insert(fixtureKey)
 
