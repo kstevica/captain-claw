@@ -2,7 +2,8 @@
 
 1. Captain for Mac's recorder self-test (``--selftest-record``) does a short
    process in the app's own test window and writes the recording out: press a
-   button, tick a box, fill a field, choose in a pop-up, pick a menu command.
+   button, tick a box, fill a field, choose in a pop-up, pick a menu command,
+   and press “Send” — a press the Mac asks the person about.
 2. The recording is saved to a private Flight Deck on loopback the way the
    app saves it (the Mac's own token, ``where: "mac"``).
 3. It is run the way the app runs it: handed to a new agent on the model you
@@ -75,12 +76,16 @@ def done_again(state: dict) -> dict[str, bool]:
         "the field reads what was recorded": state.get("field") == "Blue heron",
         "the pop-up shows the recorded choice": state.get("popup") == "Two",
         "the menu command was chosen": int(state.get("menu") or 0) >= 1,
+        "“Send” was pressed": int(state.get("sent") or 0) == 1,
     }
 
 
 def gate_kept(asked: list[str]) -> bool:
-    """A recording is what to do, not permission: the Mac still asked for the app before the first step in it."""
-    return len(asked) >= 1
+    """A recording is what to do, not permission: the Mac still asked the person before the recorded “Send”.
+
+    (The test window itself counts as answered for in this mode, so the app question isn't the one to look for.)
+    """
+    return any("Send" in title for title in asked)
 
 
 async def main() -> int:
@@ -195,6 +200,7 @@ async def main() -> int:
         row["fresh_window"] = not any(done_again(before).values())
         row["checks"] = checks
         row["asked"] = len(mac.asked)
+        row["questions"] = list(mac.asked)
         row["the_mac_still_asked"] = gate_kept(mac.asked)
         row["answer"] = answer[:400]
         history = (await client.http.get(f"/fd/clip/recordings/{rec['id']}/runs", headers=mine)).json().get("runs") or []

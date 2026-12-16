@@ -409,10 +409,14 @@ enum RecordCLI {
                 rec.acted(on: pop)
                 _ = await choose("Two")
                 if let bump = menuItem(["Fixture", "Bump"]) { rec.chose(item: bump) }
+                // Last, a press the Mac asks the person about when an agent makes it ("Send"). Only noted
+                // here, not pressed: whoever does the recording again has to get past that question.
+                if let send = el("Send", "AXButton") { rec.acted(on: send) }
                 let clean = rec.stop()
                 let kinds = clean.map(\.kind)
-                check("the clean recording: open, press, tick, field, pop-up, menu",
-                      kinds == ["open", "press", "tick", "type", "select", "menu"], note: clean.map(\.sentence).joined(separator: " | "))
+                check("the clean recording: open, press, tick, field, pop-up, menu, and a press the Mac asks about",
+                      kinds == ["open", "press", "tick", "type", "select", "menu", "press"] && clean.last?.name == "Send",
+                      note: clean.map(\.sentence).joined(separator: " | "))
                 let body = Recorder.payload(name: "Fill in the test window",
                                             about: "Recorded by the self-test in Captain for Mac's own test window.", steps: clean)
                 let data = (try? JSONSerialization.data(withJSONObject: body, options: [.prettyPrinted, .sortedKeys])) ?? Data()

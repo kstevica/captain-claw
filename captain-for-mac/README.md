@@ -218,7 +218,9 @@ answer it.
   thing a step names is found again by that name by the hands.
   `checks/record_check.py <run folder> <debug binary>` is the whole way round with a real agent: the
   recording is saved to a private deck as the app saves it, handed to a new agent as the app hands it, and
-  done again in a fresh test window, whose own record says whether it was.
+  done again in a fresh test window, whose own record says whether it was. The recording ends with a
+  press of “Send”, which the Mac asks the person about: the check fails unless that question was asked
+  during the run (a recording is what to do, not permission to do it).
 - Hands plan H0 (measuring, before agents can act on the Mac):
   `--outline <bundle id>` prints a window as an outline of things to point at (refs, roles, labels);
   `--survey <bundle id,…> [--launch]` reads each app's front window and prints counts only (no text):
