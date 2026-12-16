@@ -1,0 +1,400 @@
+import AVFoundation
+import AppKit
+
+// Hands plan H7d: the voice, from the command line (debug builds only).
+//
+//   CaptainForMac --selftest-voice [--deck URL --token T] [--verbose]
+//   CaptainForMac --say "A line." [--mac] [--deck URL --token T] [--volume 0.6]
+//
+// The self-test makes no sound and needs no microphone: everything is said at
+// volume 0, and the person's voice is given as the words a recognizer would
+// have heard. It checks what is said (one or two plain sentences), whose words
+// are whose when Captain's own voice comes back through the microphone, and
+// the voice itself: the deck's sound, the Mac's own when the deck has none or
+// is late, Esc, one line at a time. With --deck and --token the deck's voice
+// is asked for real (checks/voice_check.py stands a deck up for it).
+// --say is for a person's ears.
+
+enum VoiceCLI {
+    /// A moment of silence as a sound file (what a deck's voice would send, here without the voice).
+    static func silence(_ seconds: Double = 0.4) -> Data {
+        let rate: UInt32 = 16_000
+        let n = UInt32(Double(rate) * seconds) * 2
+        var d = Data()
+        func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+        func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+        d.append(Data("RIFF".utf8)); u32(36 + n); d.append(Data("WAVEfmt ".utf8))
+        u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16)
+        d.append(Data("data".utf8)); u32(n)
+        d.append(Data(count: Int(n)))
+        return d
+    }
+
+    static func esc(marked: Bool = false, key: CGKeyCode = 53) -> NSEvent? {
+        guard let cg = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true) else { return nil }
+        if marked { cg.setIntegerValueField(.eventSourceUserData, value: Synth.mark) }
+        return NSEvent(cgEvent: cg)
+    }
+
+    @MainActor
+    static func until(_ seconds: Double, _ cond: () -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if cond() { return true }
+            await HandsProbe.nap(0.03)
+        }
+        return cond()
+    }
+
+    static func deckClient(_ args: [String]) -> DeckClient? {
+        guard let base = HandsProbe.arg(args, "--deck"), let token = HandsProbe.arg(args, "--token") else { return nil }
+        let c = DeckClient()
+        c.base = base.hasSuffix("/") ? String(base.dropLast()) : base
+        c.token = token
+        return c
+    }
+
+    // ── --say ──
+
+    static func say(_ args: [String]) {
+        HandsProbe.tool {
+            let text = HandsProbe.arg(args, "--say") ?? ""
+            let sp = Speaker()
+            sp.volume = Float(HandsProbe.arg(args, "--volume") ?? "") ?? 1
+            let deck = deckClient(args)
+            let onMac = args.contains("--mac") || deck == nil
+            sp.useDeck = { !onMac }
+            if let deck { sp.fetch = { t, lang in try await deck.speak(t, language: lang, voice: "") } }
+            let line = SpokenLine.done(answer: text, error: nil) ?? ""
+            sp.say(line)
+            _ = await until(60) { !sp.speaking }
+            let last = sp.said.last
+            print(Probe.json(["line": line, "language": SpokenLine.language(line) ?? "", "through": last?.through ?? "",
+                              "end": last?.end.rawValue ?? "", "problem": sp.problem ?? ""]))
+        }
+    }
+
+    // ── --selftest-voice ──
+
+    static func selftest(_ args: [String]) {
+        HandsProbe.tool {
+            var checks: [[String: Any]] = []
+            let verbose = args.contains("--verbose")
+            func check(_ name: String, _ ok: Bool, note: String = "") {
+                var c: [String: Any] = ["check": name, "ok": ok]
+                if !note.isEmpty, verbose || !ok { c["note"] = note }
+                checks.append(c)
+            }
+
+            // ── What is said ──
+            let marked = "## Result\n\n**Done** — saved `report.md` to [the folder](vfs://files/out).\n\n```\nrm -rf build\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nSee https://example.com/x for more ✅"
+            let plain = SpokenLine.plain(marked)
+            check("markup, code, tables, addresses and pictures aren't read out",
+                  plain.hasPrefix("Result. Done — saved report.md to the folder.") && !plain.contains("rm -rf")
+                    && !["#", "*", "`", "|", "vfs:", "http", "✅"].contains(where: plain.contains), note: plain)
+            check("a list reads as sentences", SpokenLine.plain("Found:\n- one invoice\n- two receipts\n") == "Found: one invoice. two receipts.", note: SpokenLine.plain("Found:\n- one invoice\n- two receipts\n"))
+            check("a hidden name's token is read as its words", SpokenLine.plain("Sent to ⟦PERSON_2⟧ at ⟦ORG_7:2⟧.") == "Sent to PERSON 2 at ORG 7.", note: SpokenLine.plain("Sent to ⟦PERSON_2⟧ at ⟦ORG_7:2⟧."))
+            check("“<2 s” and “>5 s” are text, not a tag; a real tag isn't read out",
+                  SpokenLine.plain("Pages with load time <2s: 14. Pages >5s: 3.") == "Pages with load time <2s: 14. Pages >5s: 3."
+                    && SpokenLine.plain("<b>Done</b><br/> and <span class=\"x\">saved</span>") == "Done and saved",
+                  note: SpokenLine.plain("<b>Done</b><br/> and <span class=\"x\">saved</span>"))
+            check("signs shown as pictures aren't read out either", SpokenLine.plain("✔️ Saved 1️⃣ first ⚠️ check it") == "Saved first check it",
+                  note: SpokenLine.plain("✔️ Saved 1️⃣ first ⚠️ check it"))
+            check("snake_case and a file name keep their marks", SpokenLine.plain("Wrote my_file_name.txt and 2*3 is 6") == "Wrote my_file_name.txt and 2*3 is 6", note: SpokenLine.plain("Wrote my_file_name.txt and 2*3 is 6"))
+
+            let long = "I renamed the three files in the folder. The first one is now called summary. The second and the third keep their dates, with the client's name in front. "
+                + "I also found two duplicates and left them where they were, because their sizes differ. Tell me whether to remove them. There is one more thing worth a look in the archive folder."
+            let short = SpokenLine.short(long)
+            check("a long answer is said as its first whole sentences", !short.whole && short.line.count <= SpokenLine.limit
+                    && short.line.hasPrefix("I renamed the three files") && short.line.hasSuffix(".") && long.hasPrefix(short.line), note: short.line)
+            let brief = SpokenLine.short("Saved. Two files changed.")
+            check("a short answer is said whole", brief.whole && brief.line == "Saved. Two files changed.", note: brief.line)
+            let one = SpokenLine.short(String(repeating: "and then another thing happened ", count: 12))
+            check("one endless sentence is cut at a word", !one.whole && one.line.count <= SpokenLine.limit + 1 && one.line.hasSuffix("…")
+                    && !one.line.hasSuffix(" …"), note: one.line)
+            let doneLong = SpokenLine.done(answer: long, error: nil) ?? ""
+            check("after the beginning of a long English answer it says where the rest is", doneLong.hasSuffix("The rest is in Captain."), note: doneLong)
+            let hr = "Preimenovao sam tri datoteke u mapi. Prva se sada zove sažetak. Druga i treća zadržale su svoje datume, s imenom klijenta ispred. "
+                + "Pronašao sam i dva duplikata i ostavio ih gdje su bili, jer im se veličine razlikuju. Javi mi treba li ih ukloniti. Ima još jedna stvar u arhivi koju vrijedi pogledati."
+            let doneHr = SpokenLine.done(answer: hr, error: nil) ?? ""
+            check("… and after another language nothing in English is added", !doneHr.isEmpty && !doneHr.contains("Captain") && hr.hasPrefix(doneHr), note: doneHr)
+            check("the language of a line is told (English, Croatian), and not guessed from a word",
+                  SpokenLine.language(long) == "en" && SpokenLine.language(hr) == "hr" && SpokenLine.language("OK.") == nil,
+                  note: "\(SpokenLine.language(long) ?? "nil") \(SpokenLine.language(hr) ?? "nil")")
+            check("a run that failed says so, shortly", SpokenLine.done(answer: "", error: "The agent isn't running. Start it in Flight Deck.") == "It didn't work. The agent isn't running. Start it in Flight Deck.")
+            check("a run with nothing to tell says “Done.”; nothing but pictures and code says “Done.” too",
+                  SpokenLine.done(answer: "", error: nil) == "Done." && SpokenLine.done(answer: "```\nx\n```", error: nil) == "Done.")
+            let ask = AskRequest(kind: .app, agent: "Scout", title: "Let Scout use Notes?", detail: "It can read and work in its windows.",
+                                 answers: [.init(id: "no", title: "Not now")], timeout: 1)
+            check("a question on the Mac is said by its title, with how it is answered", SpokenLine.question(ask) == "Let Scout use Notes? Click your answer on the Mac.")
+
+            // ── Whose words ──
+            let saying = "I renamed the three files in the folder. The first one is now called summary."
+            check("Captain's own line coming back through the microphone isn't the person",
+                  !BargeIn.person(heard: "i renamed the three files in the folder the first one is now called summary", spoken: saying)
+                    && !BargeIn.person(heard: "I renamed the three", spoken: saying) && !BargeIn.person(heard: "", spoken: saying))
+            check("one word misheard in it isn't the person either", !BargeIn.person(heard: "i renamed the tree files in the folder", spoken: saying)
+                    && !BargeIn.person(heard: "i renamed the three files in the holder the first one", spoken: saying))
+            check("a word heard a little differently is still Captain's (renamed, renaming)", !BargeIn.person(heard: "i renaming the three filed", spoken: saying))
+            check("two words in a row that aren't in the line are the person",
+                  BargeIn.person(heard: "i renamed the three wait open the second", spoken: saying)
+                    && BargeIn.person(heard: "not that", spoken: saying))
+            check("“stop” alone is the person, in their language too",
+                  BargeIn.person(heard: "i renamed the three files stop", spoken: saying) && BargeIn.person(heard: "stani", spoken: saying)
+                    && BargeIn.person(heard: "Arrête", spoken: saying))
+            check("“stop” that Captain itself is saying isn't the person", !BargeIn.person(heard: "the stop was added to the route", spoken: "The stop was added to the route."))
+            check("the person's words are kept without Captain's before them",
+                  BargeIn.theirs(heard: "I renamed the three Wait, open the second one", spoken: saying) == "Wait, open the second one"
+                    && BargeIn.theirs(heard: "i renamed the three files", spoken: saying) == "",
+                  note: BargeIn.theirs(heard: "I renamed the three Wait, open the second one", spoken: saying))
+            check("“stop”, “ok stop”, “stop it” mean stop; a sentence with stop in it doesn't",
+                  BargeIn.isStop("Stop.") && BargeIn.isStop("ok stop") && BargeIn.isStop("Stop it") && BargeIn.isStop("Prekini")
+                    && !BargeIn.isStop("stop the music and play jazz") && !BargeIn.isStop("") && !BargeIn.isStop("wait"))
+            check("“don't stop”, “no, don't cancel”, “cancel that invoice”, “dosta dobro” don't mean stop",
+                  !BargeIn.isStop("don't stop") && !BargeIn.isStop("No, don't cancel") && !BargeIn.isStop("Cancel that invoice")
+                    && !BargeIn.isStop("dosta dobro"))
+            check("“stop” over Captain's voice is “stop” even with Captain's own words still coming in after it",
+                  BargeIn.stopOver(heard: "i renamed the three stop files in the", spoken: saying) && BargeIn.stopOver(heard: "ok stop", spoken: saying)
+                    && !BargeIn.stopOver(heard: "i renamed the three wait open the second", spoken: saying)
+                    && !BargeIn.stopOver(heard: "i renamed the three files", spoken: saying))
+            let figures = "Saved 50% of report.xlsx at 12:30."
+            check("a line with figures in it is read out in words nobody can foretell: more words are needed there",
+                  BargeIn.figures(figures) && !BargeIn.figures(saying)
+                    && !BargeIn.person(heard: "saved fifty percent of report dot xlsx at twelve thirty", spoken: figures)
+                    && BargeIn.person(heard: "saved fifty percent no wait not that one", spoken: figures)
+                    && BargeIn.person(heard: "saved fifty stop", spoken: figures))
+            check("Captain's voice is listened over only in the language the recognizer listens in",
+                  BargeIn.hears(long, locale: "en-US") && !BargeIn.hears(hr, locale: "en-US") && BargeIn.hears(hr, locale: "hr-HR")
+                    && !BargeIn.hears("Done.", locale: "en-US"))
+
+            // ── Listening over Captain's voice ──
+            let over = OverSpeech()
+            check("nothing heard counts before Captain speaks", !over.heard("wait open the second", saying: saying) && !over.ended(.finished) && !over.listening)
+            over.began()
+            let quiet = over.heard("i renamed the three", saying: saying)
+            let spoke = over.heard("i renamed the three wait open", saying: saying)
+            check("while Captain speaks, its own words don't stop it and the person's do", over.listening && !quiet && spoke && over.over == saying)
+            check("… once: more words don't stop it again", !over.heard("i renamed the three wait open the second", saying: nil)
+                    && !over.heard("i renamed the three wait open the second", saying: saying))
+            let keeps = !over.ended(.voice) && over.listening
+            let theirs = over.done("I renamed the three wait open the second one")
+            check("stopped by the person's voice, listening goes on and their words are what is kept",
+                  keeps && theirs == "wait open the second one" && !over.listening && over.over == nil, note: theirs)
+            over.began()
+            _ = over.heard("i renamed the three", saying: saying)
+            let dropped = over.ended(.finished)
+            check("Captain finished and nobody spoke: listening is dropped and nothing heard is used",
+                  dropped && !over.listening && over.done("i renamed the three files in the folder") == "")
+            over.began()
+            _ = over.heard("not that one", saying: saying)
+            over.reset()
+            check("dropped by the person (sent, closed): nothing of it is left for the next time", !over.listening && over.over == nil && over.done("not that one") == "")
+            over.began()
+            check("Esc while nobody spoke drops listening too", over.ended(.esc) && !over.listening)
+
+            // ── When it speaks ──
+            check("it speaks when the task was asked by voice, always, or never — as set",
+                  SpeakMode.voice.speaks(askedByVoice: true) && !SpeakMode.voice.speaks(askedByVoice: false)
+                    && SpeakMode.always.speaks(askedByVoice: false) && !SpeakMode.never.speaks(askedByVoice: true))
+
+            // ── The voice (at volume 0) ──
+            let sp = Speaker()
+            sp.volume = 0
+            sp.locked = { false }
+            var started: [String] = []
+            var ends: [Speaker.End] = []
+            var kinds: [Speaker.Kind] = []
+            sp.onStart = { line, kind in
+                started.append(line)
+                kinds.append(kind)
+            }
+            sp.onEnd = { _, why in ends.append(why) }
+            var asked = 0
+            var deckAnswer: () async throws -> Data = { silence() }
+            sp.fetch = { _, _ in
+                asked += 1
+                return try await deckAnswer()
+            }
+            var withDeck = true
+            sp.useDeck = { withDeck }
+            @MainActor func last() -> String { sp.said.last.map { "\($0.through) \($0.end.rawValue)" } ?? "nothing" }
+
+            sp.say("Saved. Two files changed.")
+            let began = await until(3) { !started.isEmpty }
+            let wasSpeaking = sp.speaking
+            let finished = await until(4) { !sp.speaking }
+            check("the deck's sound is played, and the line ends when the sound does",
+                  began && wasSpeaking && finished && asked == 1 && started == ["Saved. Two files changed."] && sp.said.last?.through == "deck"
+                    && sp.said.last?.end == .finished && ends == [.finished], note: last())
+
+            struct NoVoice: Error {}
+            deckAnswer = { throw NoVoice() }
+            sp.say("Done.")
+            let macBegan = await until(8) { sp.through == "mac" }
+            let macDone = await until(12) { !sp.speaking }
+            check("the deck has no voice: this Mac's own says the line", macBegan && macDone && sp.said.last?.through == "mac" && sp.said.last?.end == .finished
+                    && started.last == "Done.", note: last() + " " + (sp.problem ?? ""))
+
+            deckAnswer = { Data("this is no sound at all, only a page that says something went wrong on the way".utf8) }
+            sp.say("Done.")
+            let notSound = await until(8) { sp.through == "mac" }
+            _ = await until(12) { !sp.speaking }
+            check("the deck answers with something that isn't sound: this Mac's own voice says the line", notSound && sp.said.last?.end == .finished, note: last())
+
+            var lateArrived = false
+            deckAnswer = {
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+                lateArrived = true
+                return silence(3)
+            }
+            sp.deckWait = 0.3
+            let t0 = Date()
+            sp.say("Done.")
+            let lateMac = await until(6) { sp.through == "mac" }
+            let waited = Date().timeIntervalSince(t0)
+            _ = await until(12) { !sp.speaking }
+            await HandsProbe.nap(1.6)
+            check("the deck is late: this Mac's voice speaks instead, and the late sound is never played",
+                  lateMac && waited < 3 && !sp.speaking && sp.said.last?.through == "mac", note: "\(last()) after \(String(format: "%.1f", waited)) s, late \(lateArrived)")
+            sp.deckWait = 6
+
+            let longLine = "This is a long line that goes on for quite a while so that there is time to stop it before it comes to its end, and then a little more of it, and more."
+            deckAnswer = { silence(8) }
+            sp.say(longLine)
+            _ = await until(3) { sp.through == "deck" && !started.isEmpty && started.last == longLine }
+            if let other = esc(key: 0) { sp.key(other) }
+            let afterOther = sp.speaking
+            if let ours = esc(marked: true) { sp.key(ours) }
+            let afterOurs = sp.speaking
+            let stopped = esc().map { sp.key($0) } ?? false
+            check("Esc stops the voice at once — the person's Esc, not another key and not a key this app pressed",
+                  afterOther && afterOurs && stopped && !sp.speaking && sp.said.last?.end == .esc, note: last())
+            check("Esc with nothing being said does nothing", esc().map { !sp.key($0) } ?? false)
+
+            deckAnswer = { throw NoVoice() }
+            sp.say(longLine)
+            _ = await until(8) { sp.through == "mac" && started.last == longLine }
+            await HandsProbe.nap(0.3)
+            let escMac = esc().map { sp.key($0) } ?? false
+            await HandsProbe.nap(0.4)
+            check("… this Mac's own voice too", escMac && !sp.speaking && sp.said.last?.end == .esc && sp.said.last?.through == "mac", note: last())
+
+            deckAnswer = { silence(8) }
+            let before = sp.said.count
+            sp.say(longLine)
+            _ = await until(3) { sp.through == "deck" }
+            deckAnswer = { silence(0.3) }
+            sp.say("Saved.")
+            let second = await until(4) { !sp.speaking }
+            check("a new line takes the place of the one being said",
+                  second && sp.said.count == before + 2 && sp.said[before].end == .replaced && sp.said[before + 1].line == "Saved."
+                    && sp.said[before + 1].end == .finished, note: last())
+
+            deckAnswer = {
+                try await Task.sleep(nanoseconds: 500_000_000)
+                return silence(2)
+            }
+            let startsBefore = started.count
+            sp.say("Saved.")
+            await HandsProbe.nap(0.1)
+            sp.stop()
+            await HandsProbe.nap(1.0)
+            check("stopped while the deck was still making the sound: nothing is played afterwards",
+                  !sp.speaking && started.count == startsBefore && sp.said.last?.end == .closed && sp.said.last?.through == "", note: last())
+
+            withDeck = false
+            let askedBefore = asked
+            sp.say("Done.")
+            _ = await until(8) { sp.through == "mac" }
+            _ = await until(12) { !sp.speaking }
+            check("set to this Mac's voice: the deck isn't asked", asked == askedBefore && sp.said.last?.through == "mac" && sp.said.last?.end == .finished, note: last())
+
+            sp.say("Ovo je rečenica na jeziku za koji ovaj Mac možda nema glas.", language: "zz")
+            await HandsProbe.nap(0.2)
+            check("no voice on this Mac for the line's language: it says nothing, and says why in the panel",
+                  Speaker.macVoice("zz") == nil && !sp.speaking && sp.said.last?.end == .failed && (sp.problem ?? "").contains("no voice"), note: sp.problem ?? "")
+            check("this Mac has a voice for its own language", Speaker.macVoice(nil) != nil && Speaker.macVoice("en") != nil)
+            withDeck = true
+
+            // A question on the Mac.
+            deckAnswer = { silence(6) }
+            var questions = false
+            sp.speaksQuestions = { questions }
+            let saidBefore = sp.said.count
+            sp.question(ask)
+            await HandsProbe.nap(0.3)
+            let silent = !sp.speaking && sp.said.count == saidBefore
+            questions = true
+            sp.question(ask)
+            let askedAloud = await until(3) { sp.through == "deck" && sp.line == SpokenLine.question(ask) }
+            sp.questionOver()
+            check("a question on the Mac is said only when questions are said, and stops when it is answered",
+                  silent && askedAloud && !sp.speaking && sp.said.last?.end == .closed, note: last())
+            deckAnswer = { silence(6) }
+            sp.question(ask)
+            _ = await until(3) { sp.through == "deck" }
+            sp.say("Saved.")
+            _ = await until(3) { sp.line == "Saved." && sp.through == "deck" }
+            sp.questionOver()
+            let kept = sp.speaking
+            sp.stop()
+            check("… and a line said since then isn't cut by that answer", kept)
+
+            // The microphone is the person's; a sound that never reports its end.
+            var mic = true
+            sp.micOn = { mic }
+            let saidMic = sp.said.count
+            sp.say("Saved.")
+            await HandsProbe.nap(0.3)
+            check("Captain doesn't talk while the person's microphone is on", !sp.speaking && sp.said.count == saidMic)
+            mic = false
+            deckAnswer = { silence(3) }
+            sp.slack = -2.5
+            sp.say("Saved.")
+            let cut = await until(2) { sp.said.count == saidMic + 1 && !sp.speaking }
+            check("a line whose sound doesn't report its end in time is ended anyway", cut && sp.said.last?.end == .failed, note: last())
+            sp.slack = 4
+            deckAnswer = { silence(0.2) }
+            kinds = []
+            sp.say("Saved.", kind: .sample)
+            _ = await until(3) { !sp.speaking && kinds.count == 1 }
+            questions = true
+            sp.question(ask)
+            _ = await until(3) { !sp.speaking && kinds.count == 2 }
+            check("what begins to sound says what it is: the end of a run, a question, the sample in Settings",
+                  kinds == [.sample, .question] && Speaker.Kind.status != .question)
+
+            var isLocked = true
+            sp.locked = { isLocked }
+            let saidLocked = sp.said.count
+            sp.say("Saved.")
+            sp.question(ask)
+            await HandsProbe.nap(0.3)
+            check("nothing is said aloud while the Mac is locked", !sp.speaking && sp.said.count == saidLocked)
+            isLocked = false
+
+            // ── A real deck's voice (checks/voice_check.py) ──
+            if let deck = deckClient(args) {
+                let real = Speaker()
+                real.volume = 0
+                real.locked = { false }
+                real.fetch = { t, lang in try await deck.speak(t, language: lang, voice: "") }
+                let info = try? await deck.voiceInfo()
+                let expect = HandsProbe.arg(args, "--expect") ?? "deck"
+                check("the deck says whether this Mac's owner has a voice there", info != nil && info?.connected == (expect == "deck") && !(info?.voices.isEmpty ?? true),
+                      note: "connected \(String(describing: info?.connected))")
+                real.say("Saved. Two files changed.")
+                _ = await until(10) { !real.through.isEmpty }
+                _ = await until(15) { !real.speaking }
+                check(expect == "deck" ? "the line is said in the deck's voice" : "a deck with no voice: the line is said in this Mac's own",
+                      real.said.last?.through == expect && real.said.last?.end == .finished,
+                      note: real.said.last.map { "\($0.through) \($0.end.rawValue)" } ?? "nothing")
+            }
+
+            let failed = checks.filter { ($0["ok"] as? Bool) != true }.compactMap { $0["check"] as? String }
+            print(Probe.json(["ok": failed.isEmpty, "passed": checks.count - failed.count, "failed": failed, "checks": checks]))
+            fflush(stdout)
+            if !failed.isEmpty { exit(1) }
+        }
+    }
+}

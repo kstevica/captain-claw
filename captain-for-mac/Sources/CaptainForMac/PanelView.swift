@@ -522,6 +522,7 @@ struct RunView: View {
                     Spacer()
                 }
             }
+            SpeakingRow()
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
@@ -616,6 +617,26 @@ struct RunView: View {
 struct HeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// Captain is saying its short line: how to quiet it.
+struct SpeakingRow: View {
+    @ObservedObject var speaker = Speaker.shared
+    @EnvironmentObject var prefs: Prefs
+
+    var body: some View {
+        if speaker.line != nil {
+            HStack(spacing: 6) {
+                Image(systemName: "speaker.wave.2.fill").foregroundStyle(.secondary)
+                Text(prefs.speakInterrupt && prefs.voiceMode != .off ? "Speaking — Esc or your voice stops it" : "Speaking — Esc stops it")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Stop") { speaker.stop() }.buttonStyle(.borderless).font(.caption)
+            }
+        } else if let problem = speaker.problem {
+            Text(problem).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
 }
 
 struct Question: View {

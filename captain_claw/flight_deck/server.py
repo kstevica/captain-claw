@@ -2465,6 +2465,7 @@ from captain_claw.flight_deck.browser_hands import router as browser_hands_route
 from captain_claw.flight_deck.mac_hands import agent_router as mac_hands_agent_router
 from captain_claw.flight_deck.mac_hands import owner_router as mac_hands_owner_router
 from captain_claw.flight_deck.mac_hands import router as mac_hands_router
+from captain_claw.flight_deck.mac_voice import router as mac_voice_router
 from captain_claw.flight_deck.browser_recordings import owner_router as browser_recordings_owner_router
 from captain_claw.flight_deck.browser_recordings import router as browser_recordings_router
 from captain_claw.flight_deck.browser_playbooks import router as browser_playbooks_router
@@ -2667,6 +2668,8 @@ app.include_router(browser_hands_agent_router)
 app.include_router(mac_hands_router)
 app.include_router(mac_hands_agent_router)
 app.include_router(mac_hands_owner_router)
+# … and the short line Captain for Mac says aloud (mac_voice.py; the owner's Soniox key).
+app.include_router(mac_voice_router)
 # … and the agents' web searches run there, on the engine the person picked (browser_search.py).
 app.include_router(browser_search_owner_router)
 # … and the web pages read there for their web_fetch, when the person turned that on (browser_fetch.py).

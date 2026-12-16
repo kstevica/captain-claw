@@ -15,6 +15,14 @@ final class VoiceInput: NSObject, ObservableObject {
     /// The words when listening ended; *bySilence* when a pause ended it.
     var onFinish: ((String, Bool) -> Void)?
     var silenceSeconds: Double = 1.8
+    /// Captain itself is speaking: a pause ends nothing until it is done (the pause counts from then).
+    var hold = false {
+        didSet {
+            guard oldValue, !hold else { return }
+            started = Date()
+            lastChange = Date()
+        }
+    }
 
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -26,6 +34,13 @@ final class VoiceInput: NSObject, ObservableObject {
     private var finishing = false
     private var endedBySilence = false
     private var tapInstalled = false
+    /// One number per listening session: what a finished session left to run later can't end the next one.
+    private var session = 0
+    /// One number per request to listen: a request still waiting on the system is dropped by stop or cancel.
+    private var wanted = 0
+
+    /// Listening, or still collecting the last words.
+    var busy: Bool { listening || finishing }
 
     static func locales() -> [Locale] {
         SFSpeechRecognizer.supportedLocales().sorted {
@@ -44,6 +59,8 @@ final class VoiceInput: NSObject, ObservableObject {
     func start(locale: String, onDevice: Bool) {
         guard !listening, !finishing else { return }
         problem = nil
+        wanted += 1
+        let mine = wanted
         SFSpeechRecognizer.requestAuthorization { status in
             guard status == .authorized else {
                 DispatchQueue.main.async {
@@ -57,6 +74,7 @@ final class VoiceInput: NSObject, ObservableObject {
                         self.problem = "The microphone isn't allowed — System Settings → Privacy & Security → Microphone."
                         return
                     }
+                    guard mine == self.wanted, !self.listening, !self.finishing else { return }
                     self.begin(locale: locale, onDevice: onDevice)
                 }
             }
@@ -64,6 +82,7 @@ final class VoiceInput: NSObject, ObservableObject {
     }
 
     private func begin(locale: String, onDevice: Bool) {
+        session += 1
         let loc = locale.isEmpty ? Locale.current : Locale(identifier: locale)
         guard let rec = SFSpeechRecognizer(locale: loc) ?? SFSpeechRecognizer(), rec.isAvailable else {
             problem = "Speech recognition isn't available for \(loc.identifier) right now."
@@ -118,7 +137,7 @@ final class VoiceInput: NSObject, ObservableObject {
     }
 
     private func check() {
-        guard listening else { return }
+        guard listening, !hold else { return }
         let now = Date()
         if !text.isEmpty && now.timeIntervalSince(lastChange) > silenceSeconds {
             endedBySilence = true
@@ -142,6 +161,7 @@ final class VoiceInput: NSObject, ObservableObject {
 
     /// Stop listening; the last words still come (a moment later at most).
     func stop() {
+        wanted += 1
         guard listening else { return }
         listening = false
         finishing = true
@@ -151,11 +171,16 @@ final class VoiceInput: NSObject, ObservableObject {
         if tapInstalled { engine.inputNode.removeTap(onBus: 0); tapInstalled = false }
         request?.endAudio()
         level = 0
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in self?.complete() }
+        let mine = session
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+            guard let self, self.session == mine else { return }
+            self.complete()
+        }
     }
 
     /// Stop without using the words.
     func cancel() {
+        wanted += 1
         guard listening || finishing else { return }
         discard = true
         stop()

@@ -109,6 +109,10 @@ final class Prefs: ObservableObject {
     @Published var voiceAutoSend: Bool { didSet { d.set(voiceAutoSend, forKey: "voiceAutoSend") } }
     @Published var voiceLocale: String { didSet { d.set(voiceLocale, forKey: "voiceLocale") } }
     @Published var onDeviceSpeech: Bool { didSet { d.set(onDeviceSpeech, forKey: "onDeviceSpeech") } }
+    @Published var speakMode: SpeakMode { didSet { d.set(speakMode.rawValue, forKey: "speakMode") } }
+    @Published var speakWith: SpeakWith { didSet { d.set(speakWith.rawValue, forKey: "speakWith") } }
+    @Published var speakVoice: String { didSet { d.set(speakVoice, forKey: "speakVoice") } }
+    @Published var speakInterrupt: Bool { didSet { d.set(speakInterrupt, forKey: "speakInterrupt") } }
     @Published var textSize: Double { didSet { d.set(textSize, forKey: "textSize") } }
 
     private init() {
@@ -127,6 +131,10 @@ final class Prefs: ObservableObject {
             "voiceAutoSend": false,
             "voiceLocale": "",
             "onDeviceSpeech": false,
+            "speakMode": SpeakMode.voice.rawValue,
+            "speakWith": SpeakWith.deck.rawValue,
+            "speakVoice": "",
+            "speakInterrupt": false,
             "textSize": 13.0,
         ])
         deckURL = d.string(forKey: "deckURL") ?? "http://localhost:25080"
@@ -143,6 +151,10 @@ final class Prefs: ObservableObject {
         voiceAutoSend = d.bool(forKey: "voiceAutoSend")
         voiceLocale = d.string(forKey: "voiceLocale") ?? ""
         onDeviceSpeech = d.bool(forKey: "onDeviceSpeech")
+        speakMode = SpeakMode(rawValue: d.string(forKey: "speakMode") ?? "") ?? .voice
+        speakWith = SpeakWith(rawValue: d.string(forKey: "speakWith") ?? "") ?? .deck
+        speakVoice = d.string(forKey: "speakVoice") ?? ""
+        speakInterrupt = d.bool(forKey: "speakInterrupt")
         textSize = min(18, max(11, d.double(forKey: "textSize")))
     }
 
