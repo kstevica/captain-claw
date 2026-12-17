@@ -90,6 +90,18 @@ enum VoiceMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// Who turns the person's speech into text.
+enum HearWith: String, CaseIterable, Identifiable {
+    case mac, deck
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .mac: return "This Mac (Apple)"
+        case .deck: return "Soniox, through Flight Deck"
+        }
+    }
+}
+
 /// Everything the person sets, kept in UserDefaults (the token is in the Keychain).
 final class Prefs: ObservableObject {
     static let shared = Prefs()
@@ -107,6 +119,7 @@ final class Prefs: ObservableObject {
     @Published var ocrFallback: Bool { didSet { d.set(ocrFallback, forKey: "ocrFallback") } }
     @Published var voiceMode: VoiceMode { didSet { d.set(voiceMode.rawValue, forKey: "voiceMode") } }
     @Published var voiceAutoSend: Bool { didSet { d.set(voiceAutoSend, forKey: "voiceAutoSend") } }
+    @Published var hearWith: HearWith { didSet { d.set(hearWith.rawValue, forKey: "hearWith") } }
     @Published var voiceLocale: String { didSet { d.set(voiceLocale, forKey: "voiceLocale") } }
     @Published var onDeviceSpeech: Bool { didSet { d.set(onDeviceSpeech, forKey: "onDeviceSpeech") } }
     @Published var speakMode: SpeakMode { didSet { d.set(speakMode.rawValue, forKey: "speakMode") } }
@@ -130,6 +143,7 @@ final class Prefs: ObservableObject {
             "ocrFallback": true,
             "voiceMode": VoiceMode.button.rawValue,
             "voiceAutoSend": false,
+            "hearWith": HearWith.mac.rawValue,
             "voiceLocale": "",
             "onDeviceSpeech": false,
             "speakMode": SpeakMode.voice.rawValue,
@@ -151,6 +165,7 @@ final class Prefs: ObservableObject {
         ocrFallback = d.bool(forKey: "ocrFallback")
         voiceMode = VoiceMode(rawValue: d.string(forKey: "voiceMode") ?? "") ?? .button
         voiceAutoSend = d.bool(forKey: "voiceAutoSend")
+        hearWith = HearWith(rawValue: d.string(forKey: "hearWith") ?? "") ?? .mac
         voiceLocale = d.string(forKey: "voiceLocale") ?? ""
         onDeviceSpeech = d.bool(forKey: "onDeviceSpeech")
         speakMode = SpeakMode(rawValue: d.string(forKey: "speakMode") ?? "") ?? .voice

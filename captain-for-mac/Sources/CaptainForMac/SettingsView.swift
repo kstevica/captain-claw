@@ -237,6 +237,17 @@ struct VoiceTab: View {
             : "Your Flight Deck has no Soniox connection (Connections → Soniox), so this Mac's own voice speaks."
     }
 
+    private var earNote: String {
+        guard prefs.hearWith == .deck else {
+            return "Apple's speech recognition. Not every language works offline; with “Only on this Mac” off, Apple may process the audio."
+        }
+        let usual = "What you say goes to Soniox through your Flight Deck, with its Soniox connection, while you speak; the language is a hint, others are understood too. If Soniox can't listen, this Mac's own recognition does."
+        guard let info = deckVoice else { return usual }
+        if info.listens != true { return "Your Flight Deck needs an update before it can do this; until then this Mac's own recognition listens." }
+        if !info.connected { return "Your Flight Deck has no Soniox connection (Connections → Soniox), so this Mac's own recognition listens." }
+        return usual
+    }
+
     var body: some View {
         Form {
             Section {
@@ -288,15 +299,19 @@ struct VoiceTab: View {
                 Text("When a task ends or waits for your answer on the Mac, Captain says one or two sentences; the whole answer stays in the panel. With “Also say what the agent is doing”, you hear its short notes while it works. Esc stops the voice, for the rest of that task's notes too. With “Stop talking when I speak”, the microphone listens while Captain tells how a task ended (when your dictation language is the answer's), and what you say then is put in the message box for you to send. A question on the Mac is answered with a click, never by voice. \(deckNote)")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Language") {
+            Section("Speech to text") {
+                Picker("Speech to text", selection: $prefs.hearWith) {
+                    ForEach(HearWith.allCases) { h in Text(h.label).tag(h) }
+                }
                 Picker("Language", selection: $prefs.voiceLocale) {
                     Text("This Mac's (\(Locale.current.identifier))").tag("")
                     ForEach(locales, id: \.identifier) { l in
                         Text(Locale.current.localizedString(forIdentifier: l.identifier) ?? l.identifier).tag(l.identifier)
                     }
                 }
-                Toggle("Only on this Mac (no audio leaves it)", isOn: $prefs.onDeviceSpeech)
-                Text("Apple's speech recognition. Not every language works offline; with this off, Apple may process the audio.")
+                Toggle(prefs.hearWith == .deck ? "If this Mac has to listen instead: no audio leaves it" : "Only on this Mac (no audio leaves it)",
+                       isOn: $prefs.onDeviceSpeech)
+                Text(earNote)
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -319,7 +334,7 @@ struct PermissionsTab: View {
                     ScreenImage.allowed, ask: { ScreenImage.askForPermission() }, pane: .screen)
                 row("Microphone", "Saying the task.", VoiceInput.micAllowed,
                     ask: { AVCaptureDevice.requestAccess(for: .audio) { _ in } }, pane: .microphone)
-                row("Speech Recognition", "Turning what you say into text.", VoiceInput.speechAllowed,
+                row("Speech Recognition", "Turning what you say into text on this Mac (with Soniox: only when it can't listen).", VoiceInput.speechAllowed,
                     ask: { SFSpeechRecognizer.requestAuthorization { _ in } }, pane: .speech)
             } header: {
                 Text("What macOS lets Captain do")

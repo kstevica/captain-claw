@@ -130,6 +130,8 @@ struct VoiceInfo: Decodable {
     let connected: Bool
     let voices: [String]
     let voice: String
+    /// This deck can turn speech into text too (nil: a deck from before that).
+    let listens: Bool?
 }
 
 struct DeckError: LocalizedError {

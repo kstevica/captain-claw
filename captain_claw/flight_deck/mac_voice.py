@@ -1,4 +1,5 @@
-"""Captain for Mac's voice — a short line, spoken (hands plan H7d).
+"""Captain for Mac's voice and ear: a short line, spoken (hands plan H7d), and
+the person's own words, turned into text.
 
 Captain for Mac says short lines aloud: what the agent is doing while it
 works on a task the person asked by voice, how it ended, and that it waits
@@ -23,21 +24,32 @@ Routes (the Mac's token):
   ``X-Audio-Rate``). The answer begins with the first piece: a refusal before
   it is an ordinary error.
 * ``POST /fd/clip/speak``  — the same body → ``audio/mpeg``
+* ``WS   /fd/clip/listen/ws`` — the person speaking a task, where they chose
+  Soniox over this Mac's own recognition. The Mac says ``{"type": "hello",
+  "token", "rate", "languages"}``, then sends the microphone's sound (binary:
+  16-bit little-endian, mono) and ``{"type": "stop"}`` at its end. It gets
+  ``{"type": "ready"}``, ``{"type": "text", "text"}`` with all the words so
+  far each time they change, and ``{"type": "done", "text"}``; or
+  ``{"type": "error", "code", "error"}``, after which the Mac listens itself.
+  Nothing said is kept here.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import re
 import time
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from captain_claw import soniox_api
+from captain_claw.flight_deck import hands_link as link
 from captain_claw.logging import get_logger
 from captain_claw.soniox_api import SonioxError
 
@@ -55,8 +67,20 @@ _ASKED: dict[str, list[float]] = {}
 # Lines being made right now (a task nobody holds may be collected mid-way).
 _MAKING: set[asyncio.Task] = set()
 
+# One spoken task: a Mac listens this long at most, and no more than this many at once
+# (the last words of one may still come while the next begins).
+LISTEN_MAX_S = 300
+LISTEN_AT_ONCE = 2
+LISTEN_RATES = (8000, 16000, 24000)
+# A Mac that sends nothing for this long is gone.
+LISTEN_IDLE_S = 15.0
+HELLO_WAIT_S = 10.0
+_FRAME_MAX = 256 * 1024
+_LISTENING: dict[str, int] = {}
+
 NOT_A_MAC = "This Mac isn't connected to Flight Deck."
 TOO_OFTEN = "Too many lines to speak in a minute. Try again in a moment."
+TOO_MANY = "This Mac is asking to be listened to too often. Try again in a moment."
 
 
 class SayBody(BaseModel):
@@ -107,6 +131,8 @@ async def mac_voice(request: Request) -> dict[str, Any]:
         "connected": bool(await soniox_routes.key_for(owner)),
         "voices": soniox_api.all_voices(),
         "voice": soniox_api.DEFAULT_VOICE,
+        # This deck can also turn the person's speech into text (/listen/ws).
+        "listens": True,
     }
 
 
@@ -192,3 +218,103 @@ async def mac_speak(request: Request, body: SayBody) -> Response:
     except (soniox_routes.SonioxNotConnected, SonioxError) as exc:
         raise soniox_routes.http_error(exc) from None
     return Response(content=audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
+
+
+# ── The person's words ────────────────────────────────────────────────
+
+
+@router.websocket("/listen/ws")
+async def mac_listen(ws: WebSocket) -> None:
+    """What the person says to Captain, as text while they say it, with the
+    Mac owner's key."""
+    from captain_claw.flight_deck import soniox_routes
+    from captain_claw.flight_deck.mac_hands import _mac_token
+
+    first = await link.read_hello(ws, HELLO_WAIT_S)
+    if first is None:
+        return
+    found = await _mac_token(str(first.get("token") or ""))
+    if found is None:
+        await link.deny(ws, NOT_A_MAC)
+        return
+    owner, token_id = str(found[0]["id"]), str(found[1]["id"])
+
+    async def refuse(code: str, error: str) -> None:
+        with contextlib.suppress(Exception):
+            await ws.send_text(json.dumps({"type": "error", "code": code, "error": error}))
+        await link.close(ws, 1000, code)
+
+    rate = first.get("rate")
+    if rate not in LISTEN_RATES:
+        await refuse("bad_rate", "Flight Deck can't take the microphone's sound in this form.")
+        return
+    if not await soniox_routes.key_for(owner):
+        await refuse("not_connected", soniox_routes.NOT_CONNECTED)
+        return
+    if _LISTENING.get(token_id, 0) >= LISTEN_AT_ONCE or not _may_ask(f"listen:{token_id}"):
+        await refuse("too_many", TOO_MANY)
+        return
+
+    _LISTENING[token_id] = _LISTENING.get(token_id, 0) + 1
+    sound: asyncio.Queue[bytes | None] = asyncio.Queue()
+
+    async def pieces() -> AsyncIterator[bytes]:
+        while (piece := await sound.get()) is not None:
+            yield piece
+
+    async def hear() -> None:
+        texts = soniox_routes.transcribe_stream_for(
+            owner, pieces(), rate=rate, hints=soniox_routes.language_hints(first.get("languages")), source="mac")
+        text, ready = "", False
+        try:
+            async for text in texts:
+                await ws.send_text(json.dumps({"type": "text", "text": text} if ready else {"type": "ready"}))
+                ready = True
+            await ws.send_text(json.dumps({"type": "done", "text": text}))
+            await link.close(ws, 1000, "done")
+        except (soniox_routes.SonioxNotConnected, SonioxError) as exc:
+            log.warning("listening for a Mac broke off: %s", exc)
+            await refuse("soniox", str(exc))
+        except (WebSocketDisconnect, RuntimeError):
+            pass                     # the Mac is gone
+        finally:
+            await texts.aclose()     # Soniox is let go of, and the use noted
+
+    hearing = asyncio.create_task(hear())
+    _MAKING.add(hearing)
+    hearing.add_done_callback(_MAKING.discard)
+    left, ended = LISTEN_MAX_S * rate * 2, False
+    try:
+        while not hearing.done():
+            msg = await asyncio.wait_for(ws.receive(), None if ended else LISTEN_IDLE_S)
+            if msg["type"] == "websocket.disconnect":
+                hearing.cancel()     # the person dropped it: nothing more is heard
+                break
+            piece = msg.get("bytes")
+            if piece is None:
+                with contextlib.suppress(ValueError):
+                    said = json.loads(msg.get("text") or "")
+                    if isinstance(said, dict) and said.get("type") == "stop" and not ended:
+                        ended = True
+                        sound.put_nowait(None)
+                continue
+            if ended:
+                continue
+            left -= len(piece)
+            if len(piece) > _FRAME_MAX or left < 0:
+                ended = True         # long enough: what was said so far counts
+                sound.put_nowait(None)
+                continue
+            sound.put_nowait(piece)
+    except (TimeoutError, RuntimeError, WebSocketDisconnect):
+        hearing.cancel()
+        await link.close(ws, 1000, "idle")
+    except asyncio.CancelledError:
+        hearing.cancel()
+        raise
+    finally:
+        count = _LISTENING.get(token_id, 1) - 1
+        if count > 0:
+            _LISTENING[token_id] = count
+        else:
+            _LISTENING.pop(token_id, None)

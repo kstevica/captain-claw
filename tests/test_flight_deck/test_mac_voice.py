@@ -14,6 +14,10 @@ Pinned here:
   piece by piece as it is made, a refusal before the first piece is an
   ordinary error, and a Mac that hangs up ends the making of it;
 * a Mac may ask only so often in a minute, each Mac counted on its own;
+* what the person says is heard with that same key, live: the words so far as
+  they change, then the final ones; only a Mac's token, languages Soniox knows,
+  no key or a failing service said plainly (the Mac then listens itself), a Mac
+  that hangs up ends it, and none of the words are written to the usage log;
 * a refused key or a failing service is a plain answer, never a 401 (the app
   reads 401 as "not connected to Flight Deck").
 """
@@ -44,11 +48,13 @@ KEY_ALICE, KEY_BOB, KEY_TEAM = "sk-alice-000000000000", "sk-bob-0000000000000000
 @pytest.fixture()
 async def db(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("FD_AUTH_ENABLED", "true")
-    for var in ("FD_LOCKDOWN", "SONIOX_API_KEY", "SONIOX_API_BASE", "SONIOX_TTS_URL"):
+    for var in ("FD_LOCKDOWN", "SONIOX_API_KEY", "SONIOX_API_BASE", "SONIOX_TTS_URL",
+                "SONIOX_STT_WS_URL", "SONIOX_STT_RT_MODEL"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("CAPTAIN_CLAW_FD_HOME", str(tmp_path / "fd-home"))
     sr._ENV_META.clear()
     monkeypatch.setattr(mv, "_ASKED", {})
+    monkeypatch.setattr(mv, "_LISTENING", {})
     d = FlightDeckDB(str(tmp_path / "fd.db"))
     await d.init()
     prev = auth._db
@@ -341,3 +347,212 @@ async def test_the_streamed_line_has_the_same_rules(db, said, streamed):
         path = "/fd/clip/speak/stream" if i % 2 else "/fd/clip/speak"
         assert c.post(path, headers=mac, json={"text": "Done."}).status_code == 200
     assert c.post("/fd/clip/speak/stream", headers=mac, json={"text": "Done."}).status_code == 429
+
+
+# ── The person's words ────────────────────────────────────────────────
+
+
+class Ear:
+    """Soniox's live transcription, standing in on a socket of its own: hears
+    a word per piece of sound, and settles them when the sound ends."""
+
+    def __init__(self):
+        self.opened: list[dict] = []
+        self.error: dict | None = None      # said after the first piece
+        self.mute = False                   # never finishes
+
+    async def __call__(self, ws):
+        row = {"auth": ws.request.headers.get("authorization", ""), "pieces": 0, "bytes": 0, "ended": False, "gone": False}
+        self.opened.append(row)
+        row["config"] = json.loads(await ws.recv())
+        words: list[str] = []
+        async for raw in ws:
+            if raw == "":
+                row["ended"] = True
+                if self.mute:
+                    continue
+                last = " ".join(words).capitalize() + "."
+                await ws.send(json.dumps({"tokens": [{"text": last, "is_final": True}]}))
+                await ws.send(json.dumps({"tokens": [], "finished": True}))
+                return
+            row["pieces"] += 1
+            row["bytes"] += len(raw)
+            if self.error:
+                await ws.send(json.dumps({"tokens": [], **self.error}))
+                return
+            words.append(f"word{row['pieces']}")
+            await ws.send(json.dumps({"tokens": [{"text": " ".join(words), "is_final": False}, {"text": "<end>", "is_final": True}]}))
+        row["gone"] = True
+
+
+@pytest.fixture()
+async def ear(monkeypatch):
+    from websockets.asyncio.server import serve
+
+    state = Ear()
+    async with serve(state, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        monkeypatch.setenv("SONIOX_STT_WS_URL", f"ws://127.0.0.1:{port}")
+        yield state
+
+
+@pytest.fixture()
+async def deck(db):
+    """The routes on a real server: ``await deck(headers, hello)`` → a Mac's socket."""
+    import uvicorn
+    from websockets.asyncio.client import connect
+
+    app = FastAPI()
+    app.include_router(mv.router)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error", lifespan="off"))
+    task = asyncio.create_task(server.serve())
+    while not server.started:
+        await asyncio.sleep(0.01)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    opened = []
+
+    async def open_(mac: dict, **hello):
+        ws = await connect(f"ws://127.0.0.1:{port}/fd/clip/listen/ws")
+        opened.append(ws)
+        await ws.send(json.dumps({"type": "hello", "token": mac.get("Authorization", "")[7:], "rate": 16000,
+                                  "languages": ["en"], **hello}))
+        return ws
+
+    yield open_
+    for ws in opened:
+        await ws.close()
+    server.should_exit = True
+    await task
+
+
+async def _all(ws) -> list[dict]:
+    from websockets.exceptions import ConnectionClosed
+
+    out: list[dict] = []
+    try:
+        while True:
+            out.append(json.loads(await ws.recv()))
+    except ConnectionClosed:
+        return out
+
+
+async def _used(db) -> list[dict]:
+    rows = await db._db.execute_fetchall("SELECT detail FROM usage_logs WHERE event_type = 'soniox_call' ORDER BY rowid")
+    return [json.loads(r[0]) for r in rows]
+
+
+async def _let_go() -> bool:
+    """The deck counts no Mac as being listened to (a moment after its socket closed)."""
+    for _ in range(200):
+        if not mv._LISTENING:
+            return True
+        await asyncio.sleep(0.01)
+    return False
+
+
+PIECE = b"\x00\x01" * 1600
+
+
+async def test_the_persons_words_come_as_they_speak_then_the_final_ones(db, ear, deck):
+    await _save(ALICE, KEY_ALICE)
+    await _save(BOB, KEY_BOB)
+    ws = await deck(await _pat(db), languages=["hr-HR", "en", "xx", "nb", "en"])
+    assert json.loads(await ws.recv()) == {"type": "ready"}
+    await ws.send(PIECE)
+    assert json.loads(await ws.recv()) == {"type": "text", "text": "word1"}      # before the sound has ended
+    await ws.send(PIECE)
+    assert json.loads(await ws.recv()) == {"type": "text", "text": "word1 word2"}
+    await ws.send(json.dumps({"type": "stop"}))
+    assert await _all(ws) == [{"type": "text", "text": "Word1 word2."}, {"type": "done", "text": "Word1 word2."}]
+
+    (up,) = ear.opened
+    assert up["auth"] == f"Bearer {KEY_ALICE}" and "api_key" not in up["config"]
+    assert up["config"] == {"model": sr.LISTEN_MODEL, "audio_format": "pcm_s16le", "sample_rate": 16000,
+                            "num_channels": 1, "language_hints": ["hr", "en", "no"]}
+    assert up["bytes"] == 2 * len(PIECE) and up["ended"]
+    (use,) = await _used(db)
+    assert use["kind"] == "stt" and use["source"] == "mac" and use["ok"] and use["audio_ms"] == 200
+    assert "word" not in json.dumps(use).lower() and await _let_go()
+
+
+async def test_only_a_macs_own_token_is_listened_to(db, ear, deck):
+    await _save(ALICE, KEY_ALICE)
+    for who in (await _pat(db, name="Browser · Chrome"), {}, {"Authorization": f"Bearer {create_access_token(ALICE, 'user')}"}):
+        ws = await deck(who)
+        assert [m["type"] for m in await _all(ws)] == ["denied"]
+    assert ear.opened == []
+
+
+async def test_no_key_an_odd_rate_or_too_many_at_once_is_said_plainly(db, ear, deck, monkeypatch):
+    mac = await _pat(db)
+    (no_key,) = await _all(await deck(mac))
+    assert (no_key["type"], no_key["code"]) == ("error", "not_connected")
+    await _save(ALICE, KEY_ALICE)
+    (odd,) = await _all(await deck(mac, rate="16000"))
+    assert odd["code"] == "bad_rate"
+    monkeypatch.setattr(mv, "LISTEN_AT_ONCE", 1)
+    held = await deck(mac)
+    assert json.loads(await held.recv()) == {"type": "ready"}
+    (many,) = await _all(await deck(mac))
+    assert many["code"] == "too_many" and len(ear.opened) == 1
+
+
+async def test_a_failing_service_is_told_and_a_refused_key_is_noted(db, ear, deck):
+    await _save(ALICE, KEY_ALICE)
+    ear.error = {"error_code": 401, "error_type": "unauthenticated", "error_message": "Incorrect API key"}
+    ws = await deck(await _pat(db))
+    await ws.recv()
+    await ws.send(PIECE)
+    (bad,) = await _all(ws)
+    assert (bad["type"], bad["code"]) == ("error", "soniox") and KEY_ALICE not in bad["error"]
+    assert (await sr.status_for_owner(ALICE))["verify_error"] == "refused"
+    (use,) = await _used(db)
+    assert use["ok"] is False and use["status"] == 401
+
+
+async def test_a_service_that_cannot_be_reached_is_an_error_too(db, deck, monkeypatch):
+    await _save(ALICE, KEY_ALICE)
+    monkeypatch.setenv("SONIOX_STT_WS_URL", "ws://127.0.0.1:9")
+    (bad,) = await _all(await deck(await _pat(db)))
+    assert bad["code"] == "soniox"
+
+
+async def test_last_words_that_never_come_end_in_an_error(db, ear, deck, monkeypatch):
+    await _save(ALICE, KEY_ALICE)
+    monkeypatch.setattr(sr, "LISTEN_TAIL_S", 0.1)
+    ear.mute = True
+    ws = await deck(await _pat(db))
+    await ws.recv()
+    await ws.send(json.dumps({"type": "stop"}))
+    (bad,) = await _all(ws)
+    assert bad["code"] == "soniox"
+
+
+async def test_a_mac_that_hangs_up_is_not_listened_to_any_longer(db, ear, deck):
+    await _save(ALICE, KEY_ALICE)
+    ws = await deck(await _pat(db))
+    await ws.recv()
+    await ws.send(PIECE)
+    await ws.recv()
+    await ws.close()
+    for _ in range(200):
+        if ear.opened[0]["gone"] and await _used(db):
+            break
+        await asyncio.sleep(0.01)
+    assert ear.opened[0]["gone"] and not ear.opened[0]["ended"]
+    assert (await _used(db))[0]["ok"] and await _let_go()
+
+
+async def test_a_mac_that_goes_silent_or_never_stops_is_ended(db, ear, deck, monkeypatch):
+    await _save(ALICE, KEY_ALICE)
+    mac = await _pat(db)
+    monkeypatch.setattr(mv, "LISTEN_MAX_S", 0.15)
+    ws = await deck(mac)
+    await ws.recv()
+    for _ in range(3):
+        await ws.send(PIECE)
+    said = await _all(ws)
+    assert said[-1] == {"type": "done", "text": "Word1."} and ear.opened[0]["pieces"] == 1
+    monkeypatch.setattr(mv, "LISTEN_IDLE_S", 0.1)
+    quiet = await deck(mac)
+    assert await _all(quiet) == [{"type": "ready"}]

@@ -252,6 +252,10 @@ Turn it on at the Mac (**Settings → Hands → Away mode**) before you leave; i
 
 Menu-bar icon → **Record what I do**, do the thing in your apps, **Stop**. The steps are listed for you to look over — remove one, add your own words, say where a value that changes each time comes from — before anything is saved. Run one from Settings → Recordings, or ask an agent for it by name. Your keystrokes are never noted, nor anything typed into a secret field; a terminal's window is never read. A recording is what to do, not permission to do it: every step passes the same questions as any other.
 
+### Speech to text with Soniox
+
+Captain turns what you say into text with the Mac's own recognition. Settings → Voice → *Speech to text* has a second choice, *Soniox, through Flight Deck*: your speech goes to your Flight Deck as you speak, and from there to Soniox with the Soniox connection you have there (Connections → Soniox, or the team key). If Soniox can't listen, the Mac's own recognition takes over and Captain says so in the panel.
+
 ### Hearing how it goes
 
 While an agent works on a task you asked by voice, Captain says its short notes on what it is doing; when the task ends, or waits for your answer on the Mac, one or two sentences (Settings → Voice: never, when asked by voice, always; the notes have their own switch, *Also say what the agent is doing*). With your Flight Deck's voice, speech starts while the sound is still being made. **Esc** stops the voice, and the notes for the rest of that task; with *Stop talking when I speak* on, speaking stops it too. A question on the Mac is answered with a click, never by voice.
