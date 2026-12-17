@@ -35,6 +35,7 @@ from captain_claw.llm.vision import (
     tool_images_lead as _tool_images_lead,
 )
 from captain_claw.logging import get_logger
+from captain_claw.msg_origin import without_calls_record
 
 log = get_logger(__name__)
 
@@ -1663,7 +1664,9 @@ _INTERNAL_CTX_RE = re.compile(r"\[INTERNAL CONTEXT.*?\[END INTERNAL CONTEXT\]\s*
 
 
 def _strip_internal_context(text: str) -> str:
-    """Remove any echoed internal-context block from a model reply."""
+    """Remove any echoed internal-context block (or a copied line of the
+    system's about an earlier turn's calls) from a model reply."""
+    text = without_calls_record(text) if text else text
     if not text or "[INTERNAL CONTEXT" not in text:
         return text
     cleaned = _INTERNAL_CTX_RE.sub("", text)

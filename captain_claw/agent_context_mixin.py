@@ -5150,6 +5150,21 @@ class AgentContextMixin:
             return msg
         return {**msg, "content": f"[via {label}] {content}"}
 
+    @staticmethod
+    def _with_calls_record(msg: dict[str, Any], names: list[str]) -> dict[str, Any]:
+        """A user message opening with the calls the reply before it came from
+        (:func:`msg_origin.calls_record`): the history leaves the calls out,
+        and without a trace of them past work reads as text alone. Rendered
+        only — the stored message keeps the person's words."""
+        content = msg.get("content")
+        record = msg_origin.calls_record(names)
+        if not record or not isinstance(content, str):
+            return msg
+        return {
+            **{key: value for key, value in msg.items() if key not in ("token_count", "_tc_counted")},
+            "content": f"{record}\n{content}",
+        }
+
     def _turn_source_line(self) -> str:
         """Where the message being answered came from, for the turn's note —
         and, when it talks about how hard the agent thinks, that it can change
@@ -5654,6 +5669,10 @@ class AgentContextMixin:
         first_turn_pos: int | None = None
         # Lane notes (as user notes) waiting for the next kept message.
         pending_lane_notes: list[tuple[int, dict[str, Any]]] = []
+        # The tools an earlier turn's left-out calls went to, in order, waiting
+        # for the next user message (see msg_origin.calls_record).
+        unseen_calls: list[str] = []
+        call_records = 0
         empty_assistant_skipped = 0
         historical_assistant_merged = 0
         model_hidden_skipped = 0
@@ -5764,6 +5783,7 @@ class AgentContextMixin:
                     and idx < tool_messages_from_index
                 ):
                     skipped_historical_tools.append(msg)
+                    unseen_calls.append(str(msg.get("tool_name") or ""))
                     continue
                 # Strip tool_calls from assistant messages whose tool responses
                 # were filtered out, preventing orphaned tool_calls references.
@@ -5847,6 +5867,14 @@ class AgentContextMixin:
                     continue
                 if role == "user":
                     msg = self._with_source_mark(msg)
+                    if unseen_calls and not msg_origin.is_code_corrective(msg):
+                        # What the reply before it was made of. Rendered from
+                        # the stored calls alone: the same on every later turn.
+                        # (A check code sent back mid-turn isn't the turn's
+                        # end: its calls wait for the message after it.)
+                        msg = self._with_calls_record(msg, unseen_calls)
+                        call_records += 1
+                        unseen_calls = []
                     latest_user_pos = len(candidate_messages)
                     if (
                         turn_anchor_pos is None
@@ -6442,6 +6470,7 @@ class AgentContextMixin:
             "dropped_messages": dropped_messages,
             "historical_tool_messages_filtered": len(skipped_historical_tools),
             "historical_assistant_merged": historical_assistant_merged,
+            "historical_call_records": call_records,
             "empty_assistant_skipped": empty_assistant_skipped,
             "context_notes_used": len(_sent_notes),
             "env_note_used": 1 if env_note and background_pos in selected else 0,

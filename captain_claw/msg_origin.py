@@ -388,6 +388,53 @@ def corrective_for_model(text: str) -> str:
     return f"{CORRECTIVE_HEAD}\n{body}\n{CORRECTIVE_TAIL}"
 
 
+# ── The calls behind an earlier reply ────────────────────────────────
+#
+# An earlier turn is replayed without its tool calls and their results, its
+# steps folded into one message: "Opening it. / It's open, saving now. / Done."
+# with nothing to show that calls were made. A weak model copies that shape and
+# writes a whole run as text. So the user message after such a turn opens with
+# a line of the system's: which tools the reply came from, and how many calls.
+# In the user's message, not the reply: what stands in the model's own text it
+# learns to write itself.
+
+_RECORD_HEAD = "[System record — your last reply came from "
+_RECORD_TOOLS = 6
+# The line alone, or a truncated copy of it, in a model's reply.
+_RECORD_LINE_RE = re.compile(
+    r"(?im)^[ \t>*_`]*\[system record\s*[—–-]+\s*(?:your|my|the|this)\s+(?:last\s+)?reply\s+came\s+from\b"
+    r"[^\]\n]*(?:\][ \t*_`]*)?(?:\n|\Z)"
+)
+
+
+def calls_record(names: Any) -> str:
+    """The line for a turn whose calls the history leaves out; *names*: the
+    tool of each call, in order. The same names always give the same line, so
+    the history stays byte-identical from turn to turn. "" without calls."""
+    counts: dict[str, int] = {}
+    for raw in names or ():
+        name = re.sub(r"[^\w.:-]+", "_", str(raw or "").strip())[:60] or "tool"
+        counts[name] = counts.get(name, 0) + 1
+    if not counts:
+        return ""
+    total = sum(counts.values())
+    listed = [f"{name} ×{count}" for name, count in counts.items()]
+    more = len(listed) - _RECORD_TOOLS
+    tools = ", ".join(listed[:_RECORD_TOOLS]) + (f" and {more} more" if more > 0 else "")
+    return (f"{_RECORD_HEAD}{total} tool call{'s' if total != 1 else ''} ({tools}), not shown in this "
+            "history. Text alone does nothing.]")
+
+
+def without_calls_record(text: str) -> str:
+    """*text* (a model's reply) without a :func:`calls_record` line it copied:
+    only the system writes those, so one in a reply vouches for nothing."""
+    body = str(text or "")
+    if "system record" not in body.lower():
+        return body
+    cleaned = _RECORD_LINE_RE.sub("", body)
+    return cleaned if cleaned == body else cleaned.strip()
+
+
 def is_human_input(msg: Any) -> bool:
     """A message a person typed (or sent through a chat surface)."""
     return (
