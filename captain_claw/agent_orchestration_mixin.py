@@ -1773,6 +1773,15 @@ class AgentOrchestrationMixin:
                 return str(msg["content"])
         return None
 
+    def _requests_before(self, turn_start_idx: int) -> tuple[tuple[str, str | None], ...]:
+        """The person's last messages before the turn's, the newest first, each
+        with the reply it answered: what "finish the job" is about."""
+        messages = self.session.messages if self.session else []
+        asked = [idx for idx in range(min(turn_start_idx, len(messages)))
+                 if msg_origin.is_human_input(messages[idx])]
+        return tuple((msg_origin.model_view_text(messages[idx]), self._offer_before(idx))
+                     for idx in reversed(asked[-8:]))
+
     def _judge_reply(
         self, raw: str, text: str, turn_start_idx: int, user_input: str,
         offered: frozenset[str], *, held: bool = False,
@@ -1807,6 +1816,8 @@ class AgentOrchestrationMixin:
             ),
             tools=offered,
             offer=self._offer_before(turn_start_idx),
+            earlier=(self._requests_before(turn_start_idx)
+                     if fabrication_guard.carries_on(user_input) else ()),
             payment_tools=offered & fabrication_guard.PAYMENT_TOOLS,
             whatsapp_tools=offered & fabrication_guard.WHATSAPP_TOOLS,
             # Held text is judged for mail and calendar only (see above).

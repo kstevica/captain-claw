@@ -121,6 +121,24 @@ async def test_a_yes_to_an_offer_to_cancel_is_a_request_to_act():
 
 
 @pytest.mark.asyncio
+async def test_finish_the_job_is_about_the_work_asked_for_before_it():
+    agent, provider, tools = _agent([
+        _call("mac", "look"), LLMResponse(content="Excel is in front, and the workbook is not saved."),
+        LLMResponse(content="Done ✅ The workbook is saved."),
+        _call("mac", "save"), LLMResponse(content="The workbook is saved."),
+    ])
+    await agent.complete("save the old workbook")
+
+    result = await agent.complete("finish the job")
+
+    assert tools["mac"].calls == 2
+    assert result.startswith("The workbook is saved.") and fg.ACTION_BACKSTOP not in result
+    assert provider.forced == [None, None, None, "required", None]
+    notes = [m["content"] for m in agent.session.messages if m.get("origin") == "corrective"]
+    assert len(notes) == 1 and "do only what is left" in notes[0]
+
+
+@pytest.mark.asyncio
 async def test_a_reply_that_stays_false_ships_with_a_plain_line():
     agent, provider, tools = _agent([LLMResponse(content="Word is open. ✅")] * 5)
 

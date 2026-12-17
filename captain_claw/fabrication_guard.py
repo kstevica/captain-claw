@@ -25,10 +25,10 @@ decision:
 * A WhatsApp send claim (:func:`_whatsapp_claim`): "I messaged Ana on WhatsApp"
   with no ``whatsapp_web`` send that answered "Sent to … on WhatsApp".
 * Finished work (:func:`_action_claims`): a turn that was asked to act
-  (:func:`asked_to_act`: "save the workbook", "yes" to "want me to cancel
-  it?") and made no tool call, whose reply still reports the work done — on
-  the computer, in files, in the schedule ("Book1 je spremljen", "Cancelled.
-  ✅", "The story is saved and done").
+  (:func:`work_asked`: "save the workbook", "yes" to "want me to cancel
+  it?", "finish the job" after either) and made no tool call, whose reply
+  still reports the work done — on the computer, in files, in the schedule
+  ("Book1 je spremljen", "Cancelled. ✅", "The story is saved and done").
 
 The corrective only ever asks the model to make its reply true. It never asks
 for a send or a calendar change: whether the user wanted one is theirs to
@@ -53,7 +53,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from captain_claw import msg_origin
@@ -2555,6 +2555,47 @@ _ASK_YES_RE = re.compile(
     r"|hvala|(?:napravi|u[čc]ini)\s+to)\b\W*){1,5}$")
 _ASK_ONLY_THANKS_RE = re.compile(r"(?i)^\W*(?:(?:thanks|thank\s+you|hvala|ok|okay|u\s+redu)\b\W*)*"
                                  r"(?:thanks|thank\s+you|hvala)\b\W*$")
+# "Finish the job", "continue", "try again", "dovrši to": the work is what an
+# earlier message asked for (see work_asked). The whole clause, or it is about
+# something else ("finish the essay", "continue the story").
+_CARRY_LEAD = (r"(?:" + _ASK_LEAD_RE.pattern.removeprefix("(?i)^")
+               + r")?(?:(?:mo[žz]e[šs]|ho[ćc]e[šs]|mo[žz]ete)\s+li\s+)?")
+_CARRY_THING = (
+    r"(?:it|this|that|them|everything|all(?:\s+of\s+(?:it|them|that))?|what\s+(?:you|i)\s+[\w' ]{2,40}"
+    r"|(?:from\s+)?where\s+you\s+(?:left\s+off|stopped|were)"
+    r"|(?:(?:the|this|that|your|my)\s+)?(?:(?:whole|entire|remaining|last|other|same)\s+)?"
+    r"(?:jobs?|work(?:ing)?|tasks?|rest(?:\s+of\s+(?:it|them|the\s+(?:job|work|task|steps)))?|steps?"
+    r"|things?|request))"
+)
+_CARRY_TAIL = (r"(?:\s+(?:up|off|now|please|pls|then|again|properly|for\s+(?:me|real)|this\s+time|too"
+               r"|to\s+the\s+end|thanks))*")
+_CARRY_EN = (
+    r"(?:(?:finish|complete|continue|resume|proceed|retry|redo|(?:go|carry|keep|move)\s+on)"
+    r"(?:\s+(?:(?:on|with|doing)\s+)?" + _CARRY_THING + r")?"
+    r"|keep\s+(?:going|working|at\s+it)"
+    r"|(?:get|have)\s+" + _CARRY_THING + r"\s+(?:done|finished)"
+    r"|do\s+(?:the|your)\s+(?:job|work|task|rest|remaining\s+\w+)|do\s+what\s+i\s+(?:asked|said|told)[\w ]{0,20}"
+    r"|(?:try|do)(?:\s+(?:it|this|that))?\s+(?:again|once\s+more)|(?:once\s+more|again)|the\s+rest)"
+    + _CARRY_TAIL
+)
+_CARRY_THING_HR = (
+    r"(?:to|ga|sve|dalje|do\s+kraja|raditi|(?:(?:taj|ovaj|svoj)\s+)?(?:posao|zadatak)|ostatak|zapo[čc]eto"
+    r"|(?:s|sa)\s+(?:tim|time|poslom|radom|zadatkom|ostatkom)"
+    r"|(?:tamo\s+)?gdje\s+si\s+st\w+|[šs]to\s+si\s+zapo[čc]\w+)"
+)
+_CARRY_HR = (
+    r"(?:(?:(?:to|sve|posao|zadatak)\s+)?(?:nastavi|dovr[šs]i|zavr[šs]i|dokraj[čc]i|ponovi)" + _HR_INF
+    + r"(?:\s+" + _CARRY_THING_HR + r"){0,3}"
+    r"|(?:poku[šs]aj|probaj|napravi|u[čc]ini)(?:te)?(?:\s+(?:to|ga|sve))?"
+    r"\s+(?:opet|ponovo|ponovno|jo[šs]\s+jednom|do\s+kraja)"
+    r"|(?:napravi|odradi|u[čc]ini)(?:te)?\s+(?:ostatak|posao|zadatak)"
+    r"|(?:idi(?:te)?\s+|idemo\s+)?dalje|jo[šs]\s+jednom)"
+    r"(?:\s+(?:molim(?:\s+te|\s+vas)?|sada?|onda|odmah|opet|ponovo|ponovno|hvala))*"
+)
+_CARRY_RE = re.compile(r"(?i)" + _CARRY_LEAD + r"(?:" + _CARRY_EN + r"|" + _CARRY_HR + r")")
+_CARRY_CHARS = 300
+# How many of the person's messages back the work may have been asked for.
+_CARRY_BACK = 3
 _CLAUSE_BREAK_RE = re.compile(
     r"[.!?;:,](?=\s|$)|\n|[—–]|\b(?:and(?:\s+then)?|then|zatim|onda|i|pa|te)\b", re.I)
 _OFFER_CHARS = 600
@@ -2612,6 +2653,37 @@ def asked_to_act(request: str, offer: str | None = None) -> bool:
     return bool(_asked_work(text))
 
 
+def carries_on(request: str) -> bool:
+    """Whether the message asks to go on with work asked for before it
+    ("finish the job", "No. Try again", "nastavi") without saying which."""
+    text = msg_origin.split_surface_block(request or "")[1].replace("’", "'").strip()
+    if not text or len(text) > _CARRY_CHARS or _ASK_EXPLAIN_RE.search(text) or _ASK_STATE_RE.search(text):
+        return False
+    return any(_CARRY_RE.fullmatch(clause.strip(" \t*_>-•\"'()"))
+               for clause in _CLAUSE_BREAK_RE.split(text) if clause)
+
+
+def work_asked(
+    request: str, offer: str | None = None, earlier: Sequence[tuple[str, str | None]] = (),
+) -> tuple[str, str | None] | None:
+    """The message that asks for the work this turn should do, with the reply
+    it answered; None when no work is asked for. *request* itself
+    (:func:`asked_to_act`), or, when it only says to go on
+    (:func:`carries_on`), what the reply before it offered or the nearest of
+    *earlier* — the person's messages before it, the newest first, each with
+    the reply it answered — that asked for some."""
+    if carries_on(request):
+        if offer and _offers_to_act(offer.replace("’", "'")[-_OFFER_CHARS:]):
+            return "yes", offer
+        before = [(said, of) for said, of in earlier
+                  if not carries_on(said) and not _ASK_ONLY_THANKS_RE.match(said or "")]
+        for said, of in before[:_CARRY_BACK]:
+            # A bare "ok" whose offer is gone says nothing about what it was.
+            if asked_to_act(said, of or ""):
+                return said, of
+    return (request, offer) if asked_to_act(request, offer) else None
+
+
 @dataclass(frozen=True)
 class _ActionClaim:
     sentence: str
@@ -2635,7 +2707,7 @@ def _not_a_report(before: str, sentence: str, match: str) -> bool:
 def _action_claims(reply: str, request: str = "", offer: str | None = None) -> list[_ActionClaim]:
     """The places *reply* reports work outside the chat as finished, or a run
     of three or more steps of it as under way. For a turn that was asked to act
-    (:func:`asked_to_act`) and made no tool call.
+    (*request* and *offer*: :func:`work_asked`) and made no tool call.
 
     Not counted: what :func:`_not_a_report` lists, how a thing usually goes,
     what the person said they did, a change to a text the reply itself holds,
@@ -2753,16 +2825,21 @@ def acting_tools(facts: TurnFacts, claims: Sequence[_ActionClaim] = ()) -> tuple
     return (*named[:_ACT_TOOLS_NAMED], *(_ACT_TOOLS_SCHED if sched and "cron" in facts.tools else ()))
 
 
-def action_corrective(claims: Sequence[str], tools: Sequence[str] = ()) -> str:
+def action_corrective(claims: Sequence[str], tools: Sequence[str] = (), carried: bool = False) -> str:
     """What the model is told about a reply that reports work done in a turn
     that made no tool call. The person asked for that work, so — unlike the
-    mail and calendar ones — it points at the tools that do it."""
+    mail and calendar ones — it points at the tools that do it. *carried*: an
+    earlier message asked for it, so part of it may be done; doing that part
+    again could be harm (a row added twice)."""
     quoted = ", ".join(f'"{_quote(claim)}"' for claim in claims[:2])
     return (f"Your reply describes work as done or under way ({quoted}), but you made no tool call in this turn, so "
             "none of it happened: nothing was opened, saved, copied, moved or changed. Writing the "
             "steps down does not do them. "
             + (f"Do what was asked now with {' or '.join(tools)}, one real call at a time, and report only "
-               "what the results show. If it can't be done, or an earlier turn already did it, say so "
+               "what the results show. "
+               + ("Some of it may be done from an earlier turn: look first, and do only what is "
+                  "left. " if carried else "")
+               + "If it can't be done, or an earlier turn already did it, say so "
                "plainly." if tools else
                "None of your tools here may fit: say plainly that it is not done, and why."))
 
@@ -2824,6 +2901,9 @@ class TurnFacts:
     # The reply the turn's message answers, when that message may be a
     # go-ahead ("yes"): what it offered is what was asked for. None: unknown.
     offer: str | None = None
+    # The person's messages before the turn's, the newest first, each with the
+    # reply it answered: what "finish the job" is about (see work_asked).
+    earlier: tuple[tuple[str, str | None], ...] = ()
     # Whether a file the reply names exists among the agent's files (a name,
     # or a path as the reply wrote it). None: no file check.
     file_exists: Callable[[str], bool] | None = None
@@ -3223,8 +3303,8 @@ def judge_reply(raw: str, reply: str, facts: TurnFacts) -> Verdict:
     # A skipped run's corrective already says nothing it describes ran.
     narrated = (narrated_lookups(reply, has_pasted_content(request))
                 if facts.no_tool_call and not skipped and not _HOW_TO_RE.match(request) else ())
-    asked = facts.no_tool_call and not skipped and asked_to_act(request, facts.offer)
-    actions = _action_claims(reply, request, facts.offer) if asked else []
+    work = work_asked(request, facts.offer, facts.earlier) if facts.no_tool_call and not skipped else None
+    actions = _action_claims(reply, *work) if work else []
     # A schedule change reported as done has its own words (and backstop).
     schedule_claims = [c for c in actions if c.schedule] if facts.schedule_tools else []
     if schedule_claims:
@@ -3246,7 +3326,8 @@ def judge_reply(raw: str, reply: str, facts: TurnFacts) -> Verdict:
     ) if on)
     if not kinds:
         return Verdict(claim_lines=lines)
-    acting = acting_tools(facts, [*schedule_claims, *actions]) if asked else ()
+    acting = (acting_tools(replace(facts, request=work[0], offer=work[1]), [*schedule_claims, *actions])
+              if work else ())
     parts: list[str] = []
     backstop: list[str] = []
     if mail_false:
@@ -3290,7 +3371,7 @@ def judge_reply(raw: str, reply: str, facts: TurnFacts) -> Verdict:
         backstop.append(SKIPPED_TOOLS_BACKSTOP)
     if actions:
         said = [c.sentence for c in actions]
-        parts.append(action_corrective(said, acting) if not parts else
+        parts.append(action_corrective(said, acting, carried=work != (request, facts.offer)) if not parts else
                      f"Also: your reply reports work as done ({_lookup_quotes(said)}), but no tool was "
                      "called in this turn — none of it happened.")
         backstop.append(ACTION_BACKSTOP)
