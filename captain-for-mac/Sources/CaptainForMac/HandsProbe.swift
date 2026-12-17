@@ -61,7 +61,7 @@ final class FixtureState {
         "button": 0, "check": false, "field": "", "fieldEdits": 0, "textView": "start", "textViewEdits": 0,
         "selectedRow": -1, "popup": "One", "suiButton": 0, "suiToggle": false, "suiField": "", "menu": 0,
         "web": "{}", "pointer": 0, "secretEdits": 0, "sheetSaved": "", "later": false, "second": 0, "thanks": 0,
-        "fresh": 0, "twins": 0, "rebuilds": 0, "rowButton": 0,
+        "fresh": 0, "twins": 0, "tab": "Sheet1", "rebuilds": 0, "rowButton": 0,
         // H2: things that can't be taken back.
         "sent": 0, "deleted": 0, "confirmed": 0, "allowed": false, "messages": 0, "message": "",
         // H5: a window that draws what it shows and shares none of it.
@@ -128,6 +128,64 @@ final class PointerOnly: NSView {
     override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
         if selector == #selector(NSAccessibilityProtocol.accessibilityPerformPress) { return false }
         return super.isAccessibilitySelectorAllowed(selector)
+    }
+}
+
+/// A strip of tabs an app draws itself: it lists every tab (as stand-ins, new ones after every pick), takes no press on
+/// them, and answers "what is at this point?" with the strip. A real click picks a tab.
+final class TabStrip: NSView {
+    var onPick: ((String) -> Void)?
+    private let names = ["Sheet1", "Sheet2", "Sheet3"]
+    private var picked = 0 { didSet { needsDisplay = true } }
+
+    private func box(_ i: Int) -> NSRect { NSRect(x: 8 + CGFloat(i) * 84, y: 2, width: 80, height: 24) }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        guard let i = names.indices.first(where: { box($0).contains(p) }) else { return }
+        picked = i
+        standIns = makeStandIns()
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+        onPick?(names[i])
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        for (i, n) in names.enumerated() {
+            (i == picked ? NSColor.selectedControlColor : NSColor.controlColor).setFill()
+            NSBezierPath(rect: box(i)).fill()
+            (n as NSString).draw(at: NSPoint(x: box(i).minX + 14, y: 6), withAttributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.labelColor])
+        }
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { "Sheet strip" }
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? { self }
+    override func accessibilityChildren() -> [Any]? {
+        if standIns.isEmpty { standIns = makeStandIns() }
+        return standIns
+    }
+
+    /// Kept while they are in use: what Accessibility is handed must outlive the asking. New ones after every pick.
+    private var standIns: [TabStandIn] = []
+
+    private func makeStandIns() -> [TabStandIn] {
+        names.enumerated().map { i, n in
+            let e = TabStandIn()
+            e.setAccessibilityElement(true)
+            e.setAccessibilityEnabled(true)
+            e.setAccessibilityRole(.button)
+            e.setAccessibilityLabel(i == picked ? "Selected, \(n)" : n)
+            e.setAccessibilityParent(self)
+            e.setAccessibilityFrameInParentSpace(box(i))
+            return e
+        }
+    }
+}
+
+final class TabStandIn: NSAccessibilityElement {
+    override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+        selector == #selector(NSAccessibilityProtocol.accessibilityPerformPress) ? false : super.isAccessibilitySelectorAllowed(selector)
     }
 }
 
@@ -590,6 +648,10 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         (mf.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = false
         c.addSubview(mf)
         messageField = mf
+        y -= 40
+        let strip = TabStrip(frame: NSRect(x: x, y: y, width: 280, height: 28))
+        strip.onPick = { [weak self] in self?.state.set("tab", $0) }
+        c.addSubview(strip)
     }
 
     /// Above the other windows, and back: so a test can have a window nothing covers without taking the front.

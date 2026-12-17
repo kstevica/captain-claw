@@ -1021,6 +1021,35 @@ enum HandsCLI {
                 await nap(0.3)
                 let floating = HandsOverlay.shared.frameOnScreen
                 check("the frame follows a window that floats above the others", floating != nil && abs(floating!.midX - f.midX) < 6)
+                // Is the way to a thing clear? Asked only: no pointer moves here.
+                do {
+                    @MainActor func refOf(_ text: String) async -> AXUIElement? {
+                        let r = await act(["action": "find", "text": text])
+                        return s.refs.entries[firstRef(r)]?.ax
+                    }
+                    let ft = try? s.target(pid: pid)
+                    if let ft, let tab3 = await refOf("Sheet3"), let tab2 = await refOf("Sheet2"), let press = await refOf("Press me"),
+                       let web = await refOf("Web press"), let a = AX.frame(tab3), let b = AX.frame(press), let wb = AX.frame(web) {
+                        let win = s.windowOf(press)
+                        @MainActor func way(_ f: CGRect, _ el: AXUIElement) -> String? {
+                            let pt = CGPoint(x: f.midX, y: f.midY)
+                            return s.inTheWay(at: pt, ft, win) { s.reaches($0, el, at: pt, win) }
+                        }
+                        var raw: AXUIElement?
+                        AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(a.midX), Float(a.midY), &raw)
+                        check("the test strip answers with itself, not with the tab", raw != nil && !s.isSame(raw!, tab3), note: raw.map { s.desc($0) } ?? "nothing")
+                        check("a tab of a strip that names only itself: the way is clear", way(a, tab3) == nil && way(AX.frame(tab2) ?? a, tab2) == nil, note: way(a, tab3) ?? "")
+                        check("a plain button and a page's button: the way is clear", way(b, press) == nil && way(wb, web) == nil, note: (way(b, press) ?? "") + (way(wb, web) ?? ""))
+                        let wrong = way(b, tab3) ?? ""
+                        check("another button where a tab was meant is in the way, and is named", wrong.contains("Press me"), note: wrong)
+                        check("in a page nothing but the thing itself will do", way(CGRect(x: wb.maxX + 60, y: wb.midY, width: 4, height: 4), web) != nil)
+                    } else {
+                        var missing: [String] = []
+                        for what in ["Sheet3", "Sheet2", "Press me", "Web press"] where await refOf(what) == nil { missing.append(what) }
+                        let strip = await act(["action": "find", "text": "Sheet"])
+                        check("the things to ask about are found", false, note: "missing: \(missing), target \(ft != nil); " + ((strip["found"] as? [String]) ?? []).joined(separator: " / "))
+                    }
+                }
                 // A point of the fixture's window that no other window covers.
                 var spots: [CGPoint] = []
                 for dy in stride(from: CGFloat(12), to: f.height, by: 60) {
@@ -1247,6 +1276,48 @@ enum HandsCLI {
                           note: "put at \(Int(theirs.x)),\(Int(theirs.y)); ended at \(end.map { "\(Int($0.x)),\(Int($0.y))" } ?? "?")")
                     Synth.move(to: home)
                     await nap(0.1)
+                }
+
+                // ── A strip of tabs the app draws itself: listed tab by tab, but "what is here?" is answered with the strip ──
+                r = await act(["action": "press", "find": "Sheet3"])
+                let tabbed = await until { str("tab") == "Sheet3" }
+                check("a tab of a strip that only names itself at a point is clicked", ok(r) && way(r) == "pointer" && tabbed, r, note: "tab: " + str("tab"))
+                check("…and the answer says it is selected now", changed(r).contains("Selected, Sheet3"), note: changed(r))
+                r = await act(["action": "find", "text": "Sheet2"])
+                let tabRef = firstRef(r)
+                r = await act(["action": "press", "ref": tabRef])
+                let tabbed2 = await until { str("tab") == "Sheet2" }
+                check("…by its ref too", ok(r) && tabbed2, r)
+
+                // This app's own panel floats over the place: the click goes through it, and it takes clicks again after.
+                r = await act(["action": "find", "text": "Sheet3"])
+                let place = s.refs.entries[firstRef(r)].flatMap { AX.frame($0.ax) }
+                check("the tabs are still found after two picks", place != nil, r)
+                if let f = place, let high = NSScreen.screens.first?.frame.height {
+                    func cover(_ own: Bool) -> NSPanel {
+                        let p = NSPanel(contentRect: NSRect(x: f.minX - 180, y: high - f.maxY - 10, width: 280, height: f.height + 20),
+                                        styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+                        p.level = own ? .floating : .statusBar
+                        p.isReleasedWhenClosed = false
+                        p.backgroundColor = .systemGray
+                        p.orderFrontRegardless()
+                        return p
+                    }
+                    var over = cover(true)
+                    await nap(0.3)
+                    r = await act(["action": "press", "find": "Sheet1"])
+                    let under = await until { str("tab") == "Sheet1" }
+                    check("this app's own panel over the place: the click goes through it", ok(r) && under, r)
+                    check("…and the panel takes clicks again", !over.ignoresMouseEvents)
+                    over.orderOut(nil)
+                    over = cover(false)
+                    await nap(0.3)
+                    r = await act(["action": "press", "find": "Sheet3"])
+                    await nap(0.2)
+                    check("a question waiting for the person is never clicked through, and the answer says what is in the way",
+                          !ok(r) && code(r) == "covered" && str("tab") == "Sheet1" && say(r).contains("window of"), r)
+                    over.orderOut(nil)
+                    await nap(0.2)
                 }
 
                 // ── Drag, and drop: the pad's slider, its card and the places to drop on ──

@@ -141,6 +141,11 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   is right. A playbook changes no rule — what you are asked first and what is never worked stay as they are.
   The pages are plain text files in `captain_claw/instructions/mac_playbooks/`, one per app; adding one is
   adding a file (`captain_claw/mac_playbooks.py`).
+- **A click is checked first.** Before the pointer presses anything, Captain asks what is at that point. Another
+  app's window, another window of the same app, a sheet or another control there: nothing is clicked, and the
+  agent is told what is in the way. Some apps name only the area at a point (a strip of sheet tabs, for one);
+  that isn't in the way. Captain's own panel lets such a click through; a question waiting for you never does
+  (`ClickWay.swift`).
 - **Your input wins:** click or type in the window an agent is working and it pauses until you say go on.
 - **Stop:** Esc twice, the label on the window, the menu-bar icon, the held key, or Flight Deck
   (Connections → Browser). A stopped agent stays stopped until you let it again here.
@@ -174,6 +179,13 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
 The deck carries requests and answers. Nothing it sends can switch this on, answer for an app, say yes to a
 step or let a stopped agent again; the one thing it can ask for is Stop. Only your own agents reach it, in
 their own turns: never a shared agent's member or a public page's visitor.
+
+### What the agent is doing
+
+While a run is on, the panel follows it as the chat in Flight Deck does: the agent's own words ("I'm adding
+the sheets"), its steps ("Pressing “Sheet3” in Microsoft Excel"), and what is happening now: "Scout is
+thinking…", with how long once it takes a while. What is typed is never shown, only that something is. Over,
+it folds to one line, "Worked through 7 steps · See what happened" (`ActivityLog.swift`).
 
 ### What was really done
 

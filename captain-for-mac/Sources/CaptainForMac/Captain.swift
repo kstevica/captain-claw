@@ -42,6 +42,8 @@ final class Captain: ObservableObject {
     @Published var folder: String?
     @Published var asked = ""
     @Published var events: [RunEvent] = []
+    /// When the last of them came.
+    var lastEventAt: Date?
     @Published var live = ""
     @Published var answer = ""
     @Published var receipt: MacReceipt?   // what was done on this Mac, by count
@@ -601,6 +603,7 @@ final class Captain: ObservableObject {
         clipID = id
         self.asked = asked
         events = []
+        lastEventAt = nil
         live = ""
         answer = ""
         receipt = nil
@@ -644,7 +647,10 @@ final class Captain: ObservableObject {
     }
 
     private func apply(_ r: RunState) {
-        if !r.events.isEmpty { events.append(contentsOf: r.events) }
+        if !r.events.isEmpty {
+            events.append(contentsOf: r.events)
+            lastEventAt = Date()
+        }
         nextEvent = r.next
         live = r.live ?? ""
         if let res = r.result { answer = res }
@@ -672,6 +678,7 @@ final class Captain: ObservableObject {
         folder = nil
         asked = ""
         events = []
+        lastEventAt = nil
         live = ""
         answer = ""
         receipt = nil

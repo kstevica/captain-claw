@@ -95,7 +95,9 @@ extension HandsSession {
         guard let frame = AX.frame(entry.ax), frame.width > 2, frame.height > 2 else {
             throw Fail("cant", "\(d) has no place on screen to click.")
         }
-        try await pointerClick(t, win, at: CGPoint(x: frame.midX, y: frame.midY), what: d) { self.isSame($0, entry.ax) }
+        try await pointerClick(t, win, at: CGPoint(x: frame.midX, y: frame.midY), what: d) {
+            self.reaches($0, entry.ax, at: CGPoint(x: frame.midX, y: frame.midY), win)
+        }
     }
 
     /// A real click at a point of the screen, in *t*'s window. *isTarget* says whether
@@ -125,11 +127,17 @@ extension HandsSession {
             was.activate()
         }
         // Is the thing at that point the target, and not a sheet or another window over it?
-        var hit: AXUIElement?
-        let found = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(pt.x), Float(pt.y), &hit) == .success
-        guard found, let hit, AX.pid(hit) == t.pid, isTarget(hit) else {
+        func inWay() async -> String? {
+            let put = await Self.letThrough(at: pt)
+            defer { put() }
+            return self.inTheWay(at: pt, t, win, isTarget)
+        }
+        func covered(_ what: String) -> Fail {
+            Fail("covered", "\(what.prefix(1).uppercased() + what.dropFirst()) is over \(d), so nothing was clicked. Pressing it again would end the same: move that out of the way, or do it with keys or the menu.")
+        }
+        if let what = await inWay() {
             await back()
-            throw Fail("covered", "Something else is over \(d) at that point; nothing was clicked.")
+            throw covered(what)
         }
         // The pointer is seen travelling there as this agent's (AgentPointer), not jumping.
         let home = Synth.pointer
@@ -145,15 +153,14 @@ extension HandsSession {
         if gate.paused {
             throw await leave(Fail("paused", "The person is using that window themself, so \(gate.who) is paused. Nothing was clicked."))
         }
-        var now: AXUIElement?
-        let still = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(pt.x), Float(pt.y), &now) == .success
-        guard still, let now, AX.pid(now) == t.pid, isTarget(now) else {
-            throw await leave(Fail("covered", "Something else came over \(d) at that point; nothing was clicked."))
-        }
+        let put = await Self.letThrough(at: pt)
+        defer { put() }
+        if let what = inTheWay(at: pt, t, win, isTarget) { throw await leave(covered(what)) }
         // Where the person has the pointer now, when they took it on the way: it goes back there.
         let theirs = went ? home : Synth.pointer
         Synth.click(at: pt)
         await HandsCLI.nap(0.05)
+        put()
         if went {
             await pointer.back(to: home, withPointer: true)
         } else {
