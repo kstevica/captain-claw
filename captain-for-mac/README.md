@@ -175,6 +175,17 @@ The deck carries requests and answers. Nothing it sends can switch this on, answ
 step or let a stopped agent again; the one thing it can ask for is Stop. Only your own agents reach it, in
 their own turns: never a shared agent's member or a public page's visitor.
 
+### What was really done
+
+Under each answer the panel (and the chat in Flight Deck) says what was done on this Mac: "On your Mac:
+5 actions in Numbers, each showed a change", "Only looked at your Mac, nothing was changed", or "Nothing
+was done on your Mac". The agent doesn't write that line. Captain counts it from the actions that ran and
+from what each of them changed in the window, so it can be trusted where an agent's own words can't.
+
+The same count is checked before an answer goes out. When the agent says more than the count shows, the
+answer goes back to it, and it has to do the work or say plainly that it wasn't done. The count proves that
+an action ran and changed something, not that it was the right one.
+
 ## Recordings: show it once, an agent does it again
 
 Menu-bar icon → **Record what I do** (or Settings → Recordings → Record). Do the thing in your apps as you

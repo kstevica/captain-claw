@@ -613,10 +613,11 @@ class Agent(
 
         Arguments win; otherwise a hint left by the caller
         (``msg_origin.hint_turn_provenance``) fills in. The hint is consumed."""
-        from captain_claw import msg_origin
+        from captain_claw import mac_ledger, msg_origin
 
         from captain_claw import turn_source
 
+        mac_ledger.begin(self)         # nothing done on the person's Mac yet in this turn
         hint = getattr(self, "_turn_provenance_hint", None)
         self._turn_provenance_hint = None
         if isinstance(hint, tuple) and len(hint) == 3:

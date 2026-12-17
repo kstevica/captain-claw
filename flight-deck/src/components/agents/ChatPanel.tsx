@@ -110,6 +110,7 @@ import { FOCUS } from './queue/QueueButton'
 import { usePersistedSize } from '../../hooks/usePersistedSize'
 import { touchKeyboard, useIsMobile } from '../../hooks/useMediaQuery'
 import { fmtTokens } from '../../utils/format'
+import { activityLine } from '../../utils/activityLine'
 import { agentFileViewUrl } from '../../utils/agentFileUrl'
 import { injectedAs, noteSummary, tidyServerPaths } from '../../utils/chatOrigin'
 import { belowSaved } from '../../utils/chatFiles'
@@ -2960,6 +2961,15 @@ const MessageBubble = memo(function MessageBubble({ message, sourceName, agentId
         <div className={`fd-markdown ${bodyText} text-zinc-200`}>
           <MarkdownMessage content={replyMarkdown(revealed ?? cleanContent, agentConn)} />
         </div>
+        {message.mac && (
+          <p
+            className="mt-1.5 flex items-center gap-1.5 text-xs text-zinc-500"
+            title="Counted from what really ran on your Mac, not from what the agent says"
+          >
+            {message.mac.acted > 0 ? <Check className="h-3.5 w-3.5 shrink-0" /> : <CircleDot className="h-3.5 w-3.5 shrink-0" />}
+            <span className="min-w-0">{message.mac.text}</span>
+          </p>
+        )}
         <div className="mt-1.5 flex items-center gap-2 text-[10px] text-zinc-600">
           <span>{formatTime(message.timestamp)}</span>
           {message.model && <span className="font-mono">{message.model}</span>}
@@ -3445,15 +3455,13 @@ function groupActivity(msgs: ChatMessage[]): ChatGroup[] {
 const ActivityGroup = memo(function ActivityGroup({ items, live, liveTurnUsage, agentName }: { items: ChatMessage[]; live: boolean; liveTurnUsage?: TokenUsage | null; agentName: string }) {
   const [open, setOpen] = useState(false)
   const toolCount = items.filter((m) => m.role === 'tool').length
-  const steps = toolCount || items.length
   // Token usage: live cumulative counter while running, else the frozen value
   // stamped onto one of this group's tool messages when the turn ended.
   const usage: TokenUsage | null = live
     ? (liveTurnUsage ?? null)
     : (items.find((m) => m.usage)?.usage ?? null)
   const hasUsage = !!usage && ((usage.prompt_tokens || 0) > 0 || (usage.completion_tokens || 0) > 0)
-  const stepWord = `${steps} step${steps !== 1 ? 's' : ''}`
-  const summary = live ? `${agentName} is on it · ${stepWord} so far` : `${agentName} worked through ${stepWord}`
+  const summary = activityLine(agentName, toolCount, live)
   // Folded, the agent's latest narration ("The feed is returning older
   // items, so I'll pull the newest instead.") sits under the summary line,
   // live or done; unfolded, it is back in the list where it happened.

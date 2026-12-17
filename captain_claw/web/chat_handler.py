@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from aiohttp import web
 
-from captain_claw import exam_turn, mail_authority
+from captain_claw import exam_turn, mac_ledger, mail_authority
 from captain_claw.config import get_config
 from captain_claw.logging import get_logger
 from captain_claw.ws_utils import fire_and_forget_send
@@ -2104,6 +2104,8 @@ async def _run_agent(
             _wa_started_at = _wa_time.time()
             agent._last_call_model = None
             response = await agent.complete(content)
+            # What was done on the person's Mac, counted by code: shown under the reply.
+            _mac_done = agent._mac_receipt() if mac_ledger.concerns(agent) else None
             # Read right away, before any other await: a concurrent turn on
             # this Agent object could reset it (contract part 0c NB7). The
             # output level also covers a reply that carry-over flagged (it
@@ -2139,6 +2141,7 @@ async def _run_agent(
                 "timestamp": datetime.now(UTC).isoformat(),
                 "model": model_label,
                 **({"member_private": _private_level} if _private_level else {}),
+                **({"mac": _mac_done} if _mac_done else {}),
                 # Flight Deck delivers this automated result itself: a chat
                 # bridge on this lane (automation lane off) must not relay it.
                 **({"fd_delivers": True} if _fd_delivers_now else {}),

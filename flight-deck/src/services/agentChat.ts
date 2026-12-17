@@ -5,6 +5,7 @@
 
 import { useAuthStore, refreshAccessToken } from '../stores/authStore'
 import { sharedWsUrl } from '../utils/sharedAgent'
+import type { MacReceipt } from '../utils/activityLine'
 
 export interface TokenUsage {
   prompt_tokens?: number
@@ -77,6 +78,9 @@ export interface ChatMessage {
    *  (Autonomous Work, a plan, a scheduled job): what ran it, as a person
    *  reads it. Shown as a small preview that opens in a dialog. */
   automation?: string
+  /** What this turn did on the person's Mac, counted by code (mac_ledger.py):
+   *  a line under the reply that the model has no say in. */
+  mac?: MacReceipt
   /** A Team up card (captain_claw/team_up.py): the team's id; `content` is
    *  its title. The card reads the live team from the team store. */
   team?: string

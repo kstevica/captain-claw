@@ -3017,6 +3017,9 @@ class Verdict:
     # fits is on offer, or a scheduled run skipped the tools its task names).
     actions: tuple[str, ...] = ()
     force_tool: bool = False
+    # What ships instead of a reply that stays false when nothing of it can be
+    # kept ("" = the reply ships with ``backstop`` under it).
+    replacement: str = ""
 
     @property
     def false(self) -> bool:
@@ -3062,7 +3065,9 @@ _NEVER_FORCED = frozenset({MAIL_CLAIM, CALENDAR_CLAIM, PAYMENT_CLAIM, WHATSAPP_C
 def has_backstop(text: str) -> bool:
     """Whether *text* already carries a backstop line."""
     text = text or ""
-    return (MAIL_BACKSTOP.rstrip(".") in text or CALENDAR_BACKSTOP.rstrip(".") in text
+    from captain_claw import mac_ledger
+
+    return (mac_ledger.has_backstop(text) or MAIL_BACKSTOP.rstrip(".") in text or CALENDAR_BACKSTOP.rstrip(".") in text
             or LOOKUP_BACKSTOP in text or (_ID_BACKSTOP_TAIL in text and "Note: `" in text)
             or PAYMENT_BACKSTOP in text or DELEGATION_BACKSTOP in text
             or SCHEDULE_BACKSTOP in text or SCHEDULE_BACKSTOP_OTHER in text

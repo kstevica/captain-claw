@@ -188,6 +188,7 @@ class _FakeAgent:
         self.frames: list[dict] = []
         self.busy_first = busy_first
         self.answers_commands = True
+        self.mac = None
 
     async def handler(self, ws):
         await ws.send(json.dumps({"type": "welcome", "session": {"id": "s1"}}))
@@ -216,7 +217,8 @@ class _FakeAgent:
             await ws.send(json.dumps({"type": "narration", "text": "Looking at the deck"}))
             await ws.send(json.dumps({"type": "narration", "text": "Jev: on course", "source": "jev"}))
             await ws.send(json.dumps({"type": "response_stream", "text": "It is ", "label": "conversation"}))
-            await ws.send(json.dumps({"type": "chat_message", "role": "assistant", "content": "It is a **seed** deck."}))
+            await ws.send(json.dumps({"type": "chat_message", "role": "assistant", "content": "It is a **seed** deck.",
+                                      **({"mac": self.mac} if self.mac else {})}))
             await ws.send(json.dumps({"type": "status", "status": "ready"}))
 
 
@@ -347,6 +349,19 @@ async def _until_done(c, pat, clip_id) -> dict:
             return r
         await asyncio.sleep(0.02)
     raise AssertionError("the run never ended")
+
+
+@pytest.mark.asyncio
+async def test_what_was_done_on_the_mac_comes_with_the_runs_answer(deck):
+    """The count the agent's code made (mac_ledger.py), for the line under the answer."""
+    c = deck["client"]
+    pat = {"Authorization": f"Bearer {await _pair(c, deck['jwt'])}"}
+    meta = {"agent": "scout", "note": "Add a sheet", "page": {"url": "https://acme.vc/", "title": "Acme"}}
+    sent = (await c.post("/fd/clip/send", headers=pat, files=_form(meta))).json()
+    assert "mac" not in await _until_done(c, pat, sent["clip_id"])      # the Mac had no part in it
+    deck["agent"].mac = {"text": "Nothing was done on your Mac", "acted": 0}
+    sent = (await c.post("/fd/clip/send", headers=pat, files=_form(meta))).json()
+    assert (await _until_done(c, pat, sent["clip_id"]))["mac"] == deck["agent"].mac
 
 
 @pytest.mark.asyncio

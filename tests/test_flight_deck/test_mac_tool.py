@@ -28,7 +28,7 @@ import types
 
 import pytest
 
-from captain_claw import safety_guard, speaker
+from captain_claw import mac_ledger, safety_guard, speaker
 from captain_claw.flight_deck import tool_risk
 from captain_claw.rehearsal_turn import EXEC_REFUSED_TOOLS
 from captain_claw.team_up import _HELPER_REFUSED_TOOLS
@@ -78,6 +78,10 @@ async def test_a_look_and_an_act_go_to_the_mac_and_come_back_in_words(deck, agen
         got = await MacTool().execute(action="press", ref="e1", then={"text": "Saved", "timeout": 3, "junk": 1}, **kw)
         assert got.success and got.content == "Pressed button “Done”.\nChanged:\n[e3] text “Saved”\nThen: Already: “Saved” is there."
         assert mac.acts[1]["args"] == {"ref": "e1", "then": {"text": "Saved", "timeout": 3}}
+        # Both are in the turn's tally: what the reply may claim is held against it.
+        tally = mac_ledger.of(kw["_agent"])
+        assert (tally.looked, tally.acted, tally.changed, tally.failed) == (1, 1, 1, 0)
+        assert "“e1”" in tally.lines[0] and "the window changed" in tally.lines[0]
 
         # Only what Captain for Mac reads travels; the runtime's own keys and anything else stay here.
         await MacTool().execute(action="open", path="~/Documents/plan.pdf", with_app="Preview", front=False,

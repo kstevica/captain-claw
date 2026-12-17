@@ -4,6 +4,7 @@ import { parseContextWindow, type ContextWindow } from '../components/agents/con
 import { useAuthStore, registerSignOutFlush, registerSignOutTeardown } from './authStore'
 import { useContainerStore } from './containerStore'
 import { useLocalAgentStore } from './localAgentStore'
+import { macReceipt } from '../utils/activityLine'
 import { isManagedAgent } from '../utils/managedAgents'
 import { useProcessStore } from './processStore'
 import { useTraceStore } from './traceStore'
@@ -105,6 +106,7 @@ function logRowToMessage(r: LogRow): ChatMessage {
     ...(meta.source_label ? { sourceLabel: String(meta.source_label) } : {}),
     ...(taskMark(meta.task) ? { task: taskMark(meta.task) } : {}),
     ...(meta.automation ? { automation: String(meta.automation) } : {}),
+    ...(macReceipt(meta.mac) ? { mac: macReceipt(meta.mac) } : {}),
     ...(meta.narration ? { narration: true } : {}),
     ...(meta.jev ? { jev: true } : {}),
     ...(meta.note ? { note: String(meta.note) } : {}),
@@ -522,6 +524,7 @@ async function _flushMessages() {
               ...(m.sourceLabel ? { source_label: m.sourceLabel } : {}),
               ...(m.task ? { task: m.task } : {}),
               ...(m.automation ? { automation: m.automation } : {}),
+              ...(m.mac ? { mac: m.mac } : {}),
               ...(m.narration ? { narration: true } : {}),
               ...(m.jev ? { jev: true } : {}),
               ...(m.healed ? { healed: true, ...(m.healedFrom ? { agent_session: m.healedFrom } : {}) } : {}),
@@ -2590,6 +2593,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         ...(sourceLabel ? { sourceLabel } : {}),
         ...(taskMark(data.task) ? { task: taskMark(data.task) } : {}),
         ...(data.automation_lane ? { automation: String(data.automation_label || '') || 'Automated turn' } : {}),
+        ...(macReceipt(data.mac) ? { mac: macReceipt(data.mac) } : {}),
         ...(data.role === 'file' && typeof data.size === 'number' ? { fileSize: data.size } : {}),
       }
       addMessage(key, msg)
@@ -4273,6 +4277,7 @@ function replayToMessage(d: Record<string, unknown>): ChatMessage | null {
     model: (d.model as string) || '',
     ...(taskMark(d.task) ? { task: taskMark(d.task) } : {}),
     ...(automation ? { automation } : {}),
+    ...(macReceipt(d.mac) ? { mac: macReceipt(d.mac) } : {}),
   }
   // A guard's corrective, a relayed result, an automated turn's opener: the
   // agent's session holds them as "user", the chat as a note (never merged

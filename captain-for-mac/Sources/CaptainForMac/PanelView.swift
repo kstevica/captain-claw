@@ -497,6 +497,19 @@ final class SubmitTextView: NSTextView {
 
 // ── The run: the agent at work, then its answer ──────────────────────
 
+/// What was done on this Mac, by the deck's own count: the agent has no say in this line.
+struct ReceiptRow: View {
+    let receipt: MacReceipt
+
+    var body: some View {
+        Label(receipt.text, systemImage: receipt.nothing ? ((receipt.looked ?? 0) > 0 ? "eye" : "hand.raised.slash") : "checkmark.seal")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .help("Counted by Captain from what really ran on this Mac, not from what the agent says")
+    }
+}
+
 struct RunView: View {
     @EnvironmentObject var captain: Captain
     @EnvironmentObject var prefs: Prefs
@@ -533,6 +546,7 @@ struct RunView: View {
                             } else {
                                 MarkdownView(text: ex.answer, size: prefs.textSize)
                             }
+                            if let receipt = ex.receipt { ReceiptRow(receipt: receipt) }
                             Divider().opacity(0.4)
                         }
                         Question(text: captain.asked)
@@ -549,6 +563,7 @@ struct RunView: View {
                             if !captain.answer.isEmpty {
                                 MarkdownView(text: captain.answer, size: prefs.textSize)
                             }
+                            if let receipt = captain.receipt { ReceiptRow(receipt: receipt) }
                             if let err = captain.runError {
                                 Label(err, systemImage: "exclamationmark.triangle.fill")
                                     .foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)

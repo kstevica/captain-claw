@@ -30,7 +30,7 @@ from typing import Any
 
 import httpx
 
-from captain_claw import mac_playbooks
+from captain_claw import mac_ledger, mac_playbooks
 from captain_claw.logging import get_logger
 from captain_claw.tools.registry import Tool, ToolResult
 
@@ -323,6 +323,8 @@ class MacHands:
         data = await _call("POST", "/fd/mac-hands/agent/act", body, ACT_WAIT_S + 10)
         if not data.get("no_mac") and data.get("error") != NO_DECK:
             note_used(self.kwargs)
+        # Into the turn's tally: what the reply may claim, and the receipt under it.
+        mac_ledger.note(self.kwargs.get("_agent"), action, {**args, **({"file": self.kwargs.get("file")} if action == "put_file" else {})}, data)
         if data.get("handed"):
             return self._handed(data)
         return self._with_playbook(self._shape(action, data), data)

@@ -159,11 +159,13 @@ enum SpokenLine {
     }
 
     /// The line for a run that ended; nil when there is nothing to say.
-    static func done(answer: String, error: String?) -> String? {
+    static func done(answer: String, error: String?, receipt: MacReceipt? = nil) -> String? {
         let said = short(answer)
         if !said.line.isEmpty { return said.line }
         let why = short(error ?? "", limit: 90).line
         if !why.isEmpty { return "It didn't work. " + why }
+        // “Done” is said of work that was counted, or where nothing counts it.
+        if error == nil, let receipt, receipt.nothing { return receipt.text + "." }
         return (error == nil) ? "Done." : nil
     }
 

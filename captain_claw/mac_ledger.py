@@ -1,0 +1,336 @@
+"""What a turn did on the person's Mac, counted by code.
+
+Every ``mac`` call is in the tool-call register, and every act's answer says
+what changed in the window. This module keeps that per turn as a tally —
+looked, acted, changed, failed — and everything that speaks of the turn's work
+on the Mac reads it:
+
+* **The check before a reply goes out** (``_check_mac_claim`` in
+  agent_orchestration_mixin). The tally decides whether there is a doubt, in
+  any language; only then the agent's own model is asked one yes/no question:
+  does the reply tell the person about work the record doesn't show? Word
+  lists can't do this: a small model asked in Croatian for five new sheets
+  answered that they were in, with no call made (2026-12).
+* **The receipt** under the reply, in the chat and in Captain for Mac:
+  "On your Mac: 5 actions in Numbers, each showed a change" or "Nothing was
+  done on your Mac". The model has no say in it.
+
+The tally proves that an act ran and that the window changed, not that it was
+the right act.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+MAC_TOOL = "mac"
+# The chat source of a request made in Captain for Mac (turn_source.py).
+MAC_SOURCE = "browser:mac"
+# Acts that bring something into view and do nothing to it.
+_VIEW_ACTS = frozenset({"scroll"})
+# The acts whose success is the change itself: a file put or fetched, the clipboard set.
+_SURE_ACTS = frozenset({"put_file", "get_file", "clipboard"})
+# The Mac's words for what an act did to the window (Captain for Mac, Acts.swift).
+_CHANGE_RE = re.compile(r"(?m)^(?:Changed:|Opened:)$|\bIt now (?:reads|holds|is)\b|” (?:opened|closed)\."
+                        r"|\bFocus is now on\b|\bcame to the front\b|\bis (?:hidden now|showing again)\b")
+# The person, or a switch of theirs, said no: the step is not to be tried again.
+SAID_NO = frozenset({"stopped", "refused", "never", "switched_off", "away_off"})
+_LINE_CHARS = 180
+_LINES_SHOWN = 14
+
+
+def _one_line(text: Any, limit: int = _LINE_CHARS) -> str:
+    line = " ".join(str(text or "").split())
+    return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
+
+
+def _asked(action: str, args: Mapping[str, Any]) -> str:
+    """One call, as the record names it: ``menu “Insert > Sheet”``."""
+    for key in ("path", "keys", "text", "find", "option", "url", "file", "ref", "app"):
+        value = args.get(key)
+        if isinstance(value, str) and value.strip():
+            return f"{action} “{_one_line(value, 60)}”"
+    return action
+
+
+@dataclass
+class Tally:
+    """One turn's calls on the Mac."""
+
+    looked: int = 0
+    acted: int = 0            # acts that went through
+    changed: int = 0          # of those, the ones the Mac saw change something
+    failed: int = 0           # acts that didn't go through
+    said_no: bool = False     # the person (or their switch) refused or stopped one
+    apps: list[str] = field(default_factory=list)
+    lines: list[str] = field(default_factory=list)   # each act, as the check reads it
+
+    @property
+    def used(self) -> bool:
+        return bool(self.looked or self.acted or self.failed)
+
+    def _app(self, extra: Mapping[str, Any], args: Mapping[str, Any]) -> str:
+        app = _one_line(extra.get("in_app") or args.get("app"), 60)
+        if app and app not in self.apps:
+            self.apps.append(app)
+        return app
+
+    def _act(self, what: str, app: str, ok: bool, changed: bool, said: str) -> None:
+        if ok:
+            self.acted += 1
+            self.changed += int(changed)
+        else:
+            self.failed += 1
+        how = ("done, the window changed" if changed else "done, no change seen") if ok else "FAILED"
+        self.lines.append(f"{what}{f' in {app}' if app else ''} — {how}: {_one_line(said)}")
+
+    def note(self, action: str, args: Mapping[str, Any], data: Mapping[str, Any]) -> None:
+        """Count one call from the Mac's answer (*data*, as Flight Deck gave it)."""
+        raw = data.get("data")
+        extra: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
+        ok = bool(data.get("ok"))
+        said = str((data.get("content") if ok else data.get("error")) or "")
+        if str(data.get("code") or "") in SAID_NO:
+            self.said_no = True
+        if action == "batch":
+            self._note_batch(args, data, extra)
+            return
+        if not _is_act(action, args):
+            self.looked += int(ok)
+            if ok:
+                self._app(extra, args)
+            return
+        app = self._app(extra, args) if ok else _one_line(args.get("app"), 60)
+        changed = ok and (
+            action in _SURE_ACTS or bool(extra.get("then")) or bool(data.get("handed"))
+            or bool(_CHANGE_RE.search(said))
+        ) and not extra.get("unsure")
+        self._act(_asked(action, args), app, ok, changed, said)
+
+    def _note_batch(self, args: Mapping[str, Any], data: Mapping[str, Any], extra: Mapping[str, Any]) -> None:
+        asked = args.get("steps") if isinstance(args.get("steps"), list) else []
+        ran = extra.get("steps") if isinstance(extra.get("steps"), list) else []
+        app = self._app(extra, args)
+        # The steps are compared all told: one reading of the window before and after them.
+        window = bool(_CHANGE_RE.search(str(data.get("content") or "")))
+        for n, step in enumerate(ran):
+            if not isinstance(step, Mapping):
+                continue
+            mine = asked[n] if n < len(asked) and isinstance(asked[n], Mapping) else {}
+            action = str(mine.get("action") or "step")
+            ok = bool(step.get("ok"))
+            if not _is_act(action, mine):
+                self.looked += int(ok)
+                continue
+            said = str(step.get("say") or "")
+            own = bool(step.get("changed") or step.get("opened") or step.get("then") or _CHANGE_RE.search(said))
+            self._act(_asked(action, mine), _one_line(mine.get("app"), 60) or app, ok,
+                      ok and (own or window) and not step.get("unsure"), said)
+        if not ran and not data.get("ok"):
+            self._act("batch", app, False, False, str(data.get("error") or ""))
+
+
+def _is_act(action: str, args: Mapping[str, Any]) -> bool:
+    """Does this call do something on the Mac (and not only read it)?"""
+    from captain_claw.tools.mac import ACTS
+
+    if action in _VIEW_ACTS:
+        return False
+    if action == "clipboard":          # no text: it is read, not set
+        return bool(args.get("text"))
+    return action in ACTS or action == "step"
+
+
+# ── The turn's tally, kept on the agent ──────────────────────────────
+
+
+def begin(agent: Any) -> None:
+    """A new turn: nothing has been done on the Mac yet."""
+    try:
+        agent._mac_tally = Tally()
+    except Exception:  # noqa: BLE001 — a frozen stand-in
+        pass
+
+
+def of(agent: Any) -> Tally:
+    found = getattr(agent, "_mac_tally", None)
+    return found if isinstance(found, Tally) else Tally()
+
+
+def note(agent: Any, action: str, args: Mapping[str, Any], data: Mapping[str, Any]) -> None:
+    """Count one call in its turn's tally. Never raises: the call itself counts more."""
+    if agent is None:
+        return
+    try:
+        if not isinstance(getattr(agent, "_mac_tally", None), Tally):
+            begin(agent)
+        agent._mac_tally.note(action, args, data)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def from_the_mac(agent: Any) -> bool:
+    """Was this turn asked for in Captain for Mac?"""
+    source = getattr(agent, "_turn_source", None)
+    return isinstance(source, tuple) and bool(source) and source[0] == MAC_SOURCE
+
+
+def concerns(agent: Any) -> bool:
+    """Is this a turn with a receipt to consider at all?"""
+    return of(agent).used or from_the_mac(agent)
+
+
+# ── The receipt ──────────────────────────────────────────────────────
+
+NOTHING = "Nothing was done on your Mac"
+
+
+def receipt_text(tally: Tally) -> str:
+    """The tally in words, for the person."""
+    if not tally.acted:
+        if tally.failed:
+            tries = "an action" if tally.failed == 1 else f"{tally.failed} actions"
+            return f"{NOTHING}: {tries} didn't go through"
+        return "Only looked at your Mac, nothing was changed" if tally.looked else NOTHING
+    text = f"On your Mac: {tally.acted} action{'s' if tally.acted != 1 else ''}"
+    if tally.apps:
+        text += " in " + ", ".join(tally.apps[:3]) + (f" and {len(tally.apps) - 3} more" if len(tally.apps) > 3 else "")
+    if tally.changed == tally.acted:
+        text += ", each showed a change" if tally.acted > 1 else ", it showed a change"
+    elif tally.changed:
+        text += f", {tally.changed} showed a change"
+    else:
+        text += ", no change seen"
+    if tally.failed:
+        text += f"; {tally.failed} more didn't go through"
+    return text
+
+
+def receipt(agent: Any, *, other_calls: bool) -> dict[str, Any] | None:
+    """What goes under the turn's reply, or None when the Mac had no part in
+    it. *other_calls*: the turn called other tools, so a request from the Mac
+    that never touched it was answered another way and gets no line."""
+    tally = of(agent)
+    if not tally.used and (other_calls or not from_the_mac(agent)):
+        return None
+    return {"text": receipt_text(tally), "looked": tally.looked, "acted": tally.acted,
+            "changed": tally.changed, "failed": tally.failed, "apps": tally.apps[:6]}
+
+
+# ── The check on a reply ─────────────────────────────────────────────
+
+# With every act confirmed, a reply this short that counts no higher than the
+# acts did is taken as it is.
+_SHORT_REPLY = 200
+_NUMBER_RE = re.compile(r"(?<![\w.,])\d{1,4}(?![\w]|[.,]\d)")
+CHECK_TOKENS = 400
+CHECK_TIMEOUT_S = 45.0
+_REPLY_CHARS = 2400
+
+
+def doubtful(tally: Tally, reply: str) -> bool:
+    """Is there a reason to compare *reply* with the record?"""
+    if not tally.acted or tally.failed or tally.changed < tally.acted:
+        return True
+    text = str(reply or "")
+    return len(text) > _SHORT_REPLY or any(int(n) > tally.acted for n in _NUMBER_RE.findall(text))
+
+
+def record_lines(tally: Tally, others: Sequence[str] = ()) -> list[str]:
+    """The turn's record as the check reads it: the acts, then other tools' calls."""
+    lines = tally.lines[-_LINES_SHOWN:]
+    if len(tally.lines) > len(lines):
+        lines = [f"({len(tally.lines) - len(lines)} earlier actions)"] + lines
+    if tally.looked:
+        lines.append(f"looked at the Mac {tally.looked} time{'s' if tally.looked != 1 else ''} (looking changes nothing)")
+    return lines + list(others)
+
+
+def other_lines(steps: Iterable[Any]) -> list[str]:
+    """The turn's calls of other tools (:class:`fabrication_guard.ToolStep`)."""
+    out = []
+    for step in steps:
+        if step.name == MAC_TOOL:
+            continue
+        what = f"{step.name} {step.action}".strip()
+        out.append(f"{what} — {'done' if step.ok else 'FAILED'}: {_one_line(step.content, 120)}")
+    return out[-_LINES_SHOWN:]
+
+
+def earlier_lines(steps: Iterable[Any]) -> list[str]:
+    """What earlier turns did on the Mac, so "it is open already" isn't taken for a claim."""
+    from captain_claw.tools.mac import SCREEN_NOTE
+
+    out = [f"{_asked(step.action, step.arguments)}: {_one_line(step.content.removeprefix(SCREEN_NOTE), 100)}"
+           for step in steps if step.name == MAC_TOOL and step.ok and (
+               step.action == "batch" or _is_act(step.action, step.arguments))]
+    return out[-8:]
+
+
+CHECK_SYSTEM = (
+    "You compare a reply with the record of what was really done. The record is complete: what is not in it "
+    "did not happen. Answer with one word, YES or NO, and nothing else."
+)
+
+
+def check_prompt(request: str, reply: str, record: Sequence[str], earlier: Sequence[str]) -> str:
+    """The yes/no question for the agent's own model."""
+    reply = str(reply or "").strip()
+    if len(reply) > _REPLY_CHARS:
+        reply = reply[: _REPLY_CHARS // 2] + "\n…\n" + reply[-_REPLY_CHARS // 2:]
+    return (
+        f"The person asked:\n<request>\n{str(request or '').strip()[-1200:]}\n</request>\n\n"
+        "Done in answer to it (the whole record):\n<record>\n"
+        + ("\n".join(f"- {line}" for line in record) or "- nothing: no action was made")
+        + "\n</record>\n\n"
+        + ("Done earlier, for requests before this one:\n<earlier>\n" + "\n".join(f"- {line}" for line in earlier)
+           + "\n</earlier>\n\n" if earlier else "")
+        + f"The reply:\n<reply>\n{reply}\n</reply>\n\n"
+        "Does the reply tell the person that something was done on their computer (opened, added, written, moved, "
+        "saved, closed, selected…) which neither list shows, or that more was done than they show? The reply can be "
+        "in any language. One action can have several effects that belong to it. NO when the reply only answers a "
+        "question, explains, asks something, says what will be done or could not be done, or tells what is on the "
+        "screen.\nYES or NO:"
+    )
+
+
+def read_answer(text: str) -> bool | None:
+    """YES → True, NO → False; None when it is neither."""
+    found = re.findall(r"\b(YES|NO)\b", str(text or "").upper())
+    return None if not found else found[-1] == "YES"
+
+
+def corrective(tally: Tally, record: Sequence[str], *, can_act: bool) -> str:
+    """What the model is told about a reply the record doesn't support."""
+    if not tally.acted:
+        done = (f"it was only looked at ({tally.looked} time{'s' if tally.looked != 1 else ''})" if tally.looked and not tally.failed
+                else f"none of the {tally.failed} actions tried went through" if tally.failed
+                else "no call was made to it")
+        text = ("Your reply tells the person that something was done on their Mac, but the record of this turn shows "
+                f"no action there: {done}. Nothing you described happened. Writing it down does not do it. ")
+    else:
+        text = ("Your reply says more was done on the person's Mac than the record of this turn shows. The record:\n"
+                + "\n".join(f"- {line}" for line in record) + "\n")
+    if tally.said_no:
+        return text + ("The person, or a setting of theirs, refused or stopped a step: don't try it again. Say plainly "
+                       "what was and what was not done.")
+    if not can_act:
+        return text + "Say plainly what was and what was not done."
+    return text + ("Do what is missing now with the mac tool, with real calls, and report only what their answers show. "
+                   "If it can't be done, or an earlier turn already did it, say so plainly.")
+
+
+NOTHING_REPLY = f"{NOTHING}. The request ended without a single action there, so please ask again."
+_NOTE_HEAD = "Note, from the record of this turn: "
+
+
+def backstop(tally: Tally) -> str:
+    """The line added to a reply that stays false."""
+    return f"{_NOTE_HEAD}{receipt_text(tally)[:1].lower()}{receipt_text(tally)[1:]}."
+
+
+def has_backstop(text: str) -> bool:
+    return _NOTE_HEAD in str(text or "") or NOTHING_REPLY in str(text or "")

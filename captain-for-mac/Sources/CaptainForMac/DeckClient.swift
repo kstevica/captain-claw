@@ -123,6 +123,21 @@ struct RunState: Decodable {
     let files: [RunFile]?
     let vfs: String?
     let folder: String?
+    /// What was done on this Mac, counted by the deck's code and never by the agent (nil: an older deck,
+    /// or a run this Mac had no part in).
+    let mac: MacReceipt?
+}
+
+/// The line under an answer: “On your Mac: 5 actions in Numbers, each showed a change”.
+struct MacReceipt: Decodable, Equatable {
+    let text: String
+    let acted: Int
+    let looked: Int?
+    let changed: Int?
+    let failed: Int?
+
+    /// Was anything done at all?
+    var nothing: Bool { acted == 0 }
 }
 
 /// The deck's voice for this Mac's owner.
