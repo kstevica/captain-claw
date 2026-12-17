@@ -86,9 +86,11 @@ async def _handle_realtime(ws: web.WebSocketResponse, api_key: str) -> None:
         from soniox.types import RealtimeSTTConfig
         from soniox.utils import render_tokens, start_audio_thread
 
+        from captain_claw.tools.stt import SONIOX_RT_MODEL
+
         client = SonioxClient(api_key=api_key)
         config = RealtimeSTTConfig(
-            model="stt-rt-v4",
+            model=SONIOX_RT_MODEL,
             audio_format="pcm_s16le",
             sample_rate=16000,
             num_channels=1,
