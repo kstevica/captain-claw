@@ -1760,6 +1760,28 @@ class AgentOrchestrationMixin:
             for _tc in (_m.get("tool_calls") or [])
         )
 
+    def _offer_before(self, turn_start_idx: int) -> str | None:
+        """The reply the turn's message answers ("Want me to cancel it?" before
+        a "yes"); None when the session doesn't hold it (compacted away, a
+        first message)."""
+        for msg in reversed((self.session.messages if self.session else [])[:turn_start_idx]):
+            role = str(msg.get("role", "")).strip().lower()
+            if role == "user" and msg_origin.origin_of(msg) not in ("corrective", "fleet_notice"):
+                return None
+            if (role == "assistant" and msg_origin.origin_of(msg) == "model"
+                    and not msg.get("tool_calls") and str(msg.get("content") or "").strip()):
+                return str(msg["content"])
+        return None
+
+    def _requests_before(self, turn_start_idx: int) -> tuple[tuple[str, str | None], ...]:
+        """The person's last messages before the turn's, the newest first, each
+        with the reply it answered: what "finish the job" is about."""
+        messages = self.session.messages if self.session else []
+        asked = [idx for idx in range(min(turn_start_idx, len(messages)))
+                 if msg_origin.is_human_input(messages[idx])]
+        return tuple((msg_origin.model_view_text(messages[idx]), self._offer_before(idx))
+                     for idx in reversed(asked[-8:]))
+
     def _judge_reply(
         self, raw: str, text: str, turn_start_idx: int, user_input: str,
         offered: frozenset[str], *, held: bool = False,
@@ -1793,6 +1815,9 @@ class AgentOrchestrationMixin:
                 and self._turn_made_no_tool_call(turn_start_idx)
             ),
             tools=offered,
+            offer=self._offer_before(turn_start_idx),
+            earlier=(self._requests_before(turn_start_idx)
+                     if fabrication_guard.carries_on(user_input) else ()),
             payment_tools=offered & fabrication_guard.PAYMENT_TOOLS,
             whatsapp_tools=offered & fabrication_guard.WHATSAPP_TOOLS,
             # Held text is judged for mail and calendar only (see above).
@@ -1843,6 +1868,7 @@ class AgentOrchestrationMixin:
             refused=bool(verdict.refused),
             calendar_refused=bool(verdict.calendar_refused),
             narrated=list(verdict.narrated),
+            actions=list(verdict.actions),
             made_up_ids=list(verdict.fabricated),
             preview=text[:160],
             **extra,
@@ -4531,20 +4557,24 @@ class AgentOrchestrationMixin:
             # — Tue 17:20"), but no calendar change went through; quotes a
             # mail / calendar / drive ID no tool returned (read on the raw
             # reply); or, in a turn that made no tool call, narrates lookups
-            # ("Searching for the thread…", "Checked the calendar —"). A weak
+            # ("Searching for the thread…", "Checked the calendar —") or, asked
+            # to act, reports the work done ("The file is saved ✅"). A weak
             # model answers "**Sent** to …" — often with an invented ID —
             # instead of calling the tool. Runs before the deliverable
             # exemption below: a long false reply is still false. One budget
             # for every kind, apart from the stall one; the false reply is
             # stored as rejected so later turns never replay it as an example.
             # The corrective only asks for a true reply — never a send or a
-            # calendar change — and no tool_choice is forced, except for a
-            # scheduled run that called none of the tools its task names: its
-            # retry must call one. Asked in words only, a weak model wrote
-            # the same made-up "live check" again (a self-hosted deck's
-            # reply-watch, 2026-11-18..22: 37 replies turned down, 11 runs
-            # shipped unchecked); forced, it called imap_mail at once. What
-            # the call may do is still the job's to decide (mail_authority).
+            # calendar change — and no tool_choice is forced, except for two
+            # turns that called nothing (Verdict.force_tool): a scheduled run
+            # that skipped the tools its task names, and a turn asked to act
+            # — open an app, save a file, cancel a job — that has a tool for
+            # it. Asked in words only, a weak model wrote the same made-up
+            # "live check" again (a self-hosted deck's reply-watch,
+            # 2026-11-18..22: 37 replies turned down, 11 runs shipped
+            # unchecked), or retold an earlier turn's result; forced, it
+            # called the tool at once. What the call may do is still the
+            # job's to decide (mail_authority).
             _fab_verdict = fabrication_guard.Verdict()
             if not response.tool_calls:
                 _fab_verdict = self._judge_reply(
@@ -4552,10 +4582,7 @@ class AgentOrchestrationMixin:
                 )
             if _fab_verdict.false:
                 _retrying = self._fabrication_retry_count < MAX_FABRICATION_RETRIES
-                _force_tool = (
-                    _retrying and bool(tool_defs)
-                    and fabrication_guard.SKIPPED_TOOLS in _fab_verdict.kinds
-                )
+                _force_tool = _retrying and bool(tool_defs) and _fab_verdict.force_tool
                 self._log_fabrication(_fab_verdict, _stall_resp_text, force_tool=_force_tool)
                 self._note_fabrication(_fab_verdict, "sent_back" if _retrying else "flagged")
                 if _retrying:
