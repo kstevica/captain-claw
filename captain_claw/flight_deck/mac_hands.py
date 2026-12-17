@@ -639,7 +639,12 @@ def _refusal(action: str, args: dict) -> str:
 @agent_router.post("/act")
 async def agent_act(body: ActBody, request: Request) -> dict:
     """Do one thing on the person's Mac and answer with what happened."""
-    owner, slug = _owner_of(request)
+    return await act_for(*_owner_of(request), body)
+
+
+async def act_for(owner: str, slug: str, body: ActBody) -> dict:
+    """One request of *slug*'s to its owner's Mac, under every rule here and there. *owner* and
+    *slug* are Flight Deck's own word (the caller's record, or the person's own signed-in request)."""
     if _others_turn(owner, slug):
         return {"ok": False, "refused": True, "code": "others_turn", "error": OTHERS_TURN}
     why = _refusal(body.action, body.args)
@@ -877,7 +882,11 @@ def _stopped_midway(answered: dict, conn: _Conn) -> dict:
 async def agent_turn_over(request: Request) -> dict:
     """The agent's run is over: the Mac hears it, takes the frame off the
     window it worked and forgets the apps it was let use "only now"."""
-    owner, slug = _owner_of(request)
+    return {"ok": True, "macs": await turn_over_for(*_owner_of(request))}
+
+
+async def turn_over_for(owner: str, slug: str) -> int:
+    """Tell the person's Macs that *slug*'s run is over; how many heard it."""
     _PINNED.pop((owner, slug), None)
     told = 0
     for conn in connections(owner):
@@ -886,7 +895,7 @@ async def agent_turn_over(request: Request) -> dict:
             told += 1
         except Exception:
             pass
-    return {"ok": True, "macs": told}
+    return told
 
 
 # ── The person's own pages ────────────────────────────────────────────

@@ -990,6 +990,51 @@ async def test_a_screen_clip_goes_to_screen_clips_and_the_agents_chat(deck):
 
 
 @pytest.mark.asyncio
+async def test_which_screen_requests_go_the_quick_way(deck, monkeypatch):
+    """Turbo on: a request in words. Off, another action, no words or files to work from: the agent's own turn."""
+    from captain_claw.flight_deck import mac_turbo
+
+    asked: list[tuple[str, dict]] = []
+
+    async def run_clip(request, **kw):
+        asked.append((request, kw))
+        out = mac_turbo.Outcome("done", text="Sheet3 is selected.")
+        out.tally.note("press", {"find": "Sheet3"}, {"ok": True, "content": "Pressed.\nChanged:\n+ x", "data": {"in_app": "Excel"}})
+        mac_turbo.remember(kw["owner"], kw["slug"], request, out)
+        return out
+    monkeypatch.setattr(mac_turbo, "run_clip", run_clip)
+    monkeypatch.setattr(mac_turbo, "_RECENT", {})
+    c = deck["client"]
+    pat = {"Authorization": f"Bearer {await _pair(c, deck['jwt'])}"}
+    meta = {"kind": "screen", "agent": "scout", "action": "auto", "note": "Click this", "turbo": {"jev": False},
+            "screen": {"app": "Excel", "window": "Book1", "pointer": {"role": "button", "text": "Sheet3"}}}
+
+    async def send(_meta: dict, **parts) -> dict:
+        res = await c.post("/fd/clip/send", headers=pat, files=_form(_meta, screen=[("screen.md", b"# Excel\n")], **parts))
+        assert res.status_code == 200, res.text
+        return {**await _until_done(c, pat, res.json()["clip_id"]), "folder": res.json()["folder"]}
+
+    run = await send(meta)
+    assert (run["status"], run["result"], run["turbo"]["kind"]) == ("done", "Sheet3 is selected.", "done")
+    assert run["mac"]["text"] == "On your Mac: 1 action in Excel, it showed a change" and not deck["agent"].frames
+    request, kw = asked[0]
+    assert (request, kw["owner"], kw["slug"], kw["app"], kw["window"], kw["jev"]) == ("Click this", "alice", "scout", "Excel", "Book1", False)
+    assert "“Sheet3”" in kw["pointing"]
+
+    await send({"kind": "screen", "agent": "scout", "action": "ask", "note": "And the one before it", "turbo": True,
+                "follow_up": {"folder": run["folder"]}})
+    assert (asked[1][1]["app"], asked[1][1]["window"], asked[1][1]["jev"], asked[1][1]["pointing"]) == ("Excel", "Book1", True, "")
+
+    full = await send({**meta, "turbo": False})
+    assert "turbo" not in full and len(asked) == 2
+    assert "Click this" in deck["agent"].frames[0]["context_notes"][-1]       # and the agent hears what was done without it
+    await send({**meta, "note": ""})
+    await send({**meta, "action": "reply"})
+    await send(meta, file=[("plan.pdf", b"%PDF")])
+    assert len(asked) == 2 and len(deck["agent"].frames) == 4
+
+
+@pytest.mark.asyncio
 async def test_the_mac_app_comes_from_the_deck_or_else_from_github(deck, tmp_path, monkeypatch):
     c, jwt = deck["client"], deck["jwt"]
     built = tmp_path / "Captain-for-Mac.zip"

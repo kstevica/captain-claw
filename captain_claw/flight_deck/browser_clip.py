@@ -1512,6 +1512,7 @@ class _ClipRun:
     live: str = ""             # the answer as the model writes it
     result: str = ""
     receipt: dict = field(default_factory=dict)   # what was done on the person's Mac (captain_claw/mac_ledger.py)
+    turbo: dict = field(default_factory=dict)     # how the quick way went (mac_turbo.py), when it was asked for
     error: str = ""
     created: float = field(default_factory=time.monotonic)
     updated: float = field(default_factory=time.monotonic)
@@ -1819,8 +1820,22 @@ async def clip_send(request: Request, user: dict = Depends(get_clip_caller)):
     _runs[run.id] = run
     host, port = str(agent.get("host") or "localhost"), int(agent["port"])
     auth = _agent_auth(port)
-    run.aio = asyncio.create_task(_run_clip(run, turn, host, port, auth, screenshot, browser_label(meta.get("browser")),
-                                            source=SCREEN_SOURCE if is_screen else "browser"))
+    note = str(meta.get("note") or "").strip()
+    if is_screen and note and action in ("auto", "ask"):
+        from captain_claw.flight_deck import mac_turbo
+
+        # What was done without the agent's chat is told to it (nothing, when turbo wasn't used lately).
+        turn["context_notes"] = [*turn["context_notes"], *mac_turbo.context_notes(user_id, str(agent.get("slug") or ""))]
+        # Files to work from and a recording to run are never a quick job.
+        if meta.get("turbo") and not saved["files"] and not saved["unfetched"] and not saved.get("recording"):
+            where = _screen_clip(root / folder) if follow and not app_name else {"app": app_name, "window": title if title != app_name else ""}
+            pointing = "" if follow else mac_turbo.pointing_at(screen.get("pointer"), _clip_text(root / folder / "selection.md"))
+            run.aio = asyncio.create_task(_run_turbo(run, turn, host, port, auth, screenshot, browser_label(meta.get("browser")),
+                                                     note=note, pointing=pointing, **where,
+                                                     jev=not isinstance(meta["turbo"], dict) or meta["turbo"].get("jev") is not False))
+    if run.aio is None:
+        run.aio = asyncio.create_task(_run_clip(run, turn, host, port, auth, screenshot, browser_label(meta.get("browser")),
+                                                source=SCREEN_SOURCE if is_screen else "browser"))
     try:
         detail = {"agent": agent.get("slug"), "action": action, "files": len(saved["files"])}
         detail.update({"app": app_name} if is_screen else {"site": site_of(url)})
@@ -1833,6 +1848,59 @@ async def clip_send(request: Request, user: dict = Depends(get_clip_caller)):
 
 _QUIET_STATUSES = {"", "thinking", "ready", "idle", "done", "completed", "agent_connected",
                    "agent_reconnecting", "subscribed"}
+
+
+def _clip_text(path: Path) -> str:
+    try:
+        return path.read_text("utf-8")
+    except (OSError, ValueError):
+        return ""
+
+
+def _screen_clip(folder: Path) -> dict[str, str]:
+    """The app and window an earlier request of this panel was about: what "now the next one" goes on in."""
+    try:
+        record = json.loads(_clip_text(folder / "clip.json") or "{}")
+    except ValueError:
+        record = {}
+    app, window = (one_line(record.get(k), MAX_TITLE_CHARS) if isinstance(record, dict) else "" for k in ("app", "window"))
+    return {"app": app, "window": window if window != app else ""}
+
+
+async def _run_turbo(run: _ClipRun, turn: dict, host: str, port: int, auth: str, screenshot: bytes, browser: str, *,
+                     note: str, app: str, window: str, jev: bool, pointing: str = "") -> None:
+    """A short request worked the quick way (mac_turbo.py); the full agent takes what isn't quick."""
+    from captain_claw import mac_ledger
+    from captain_claw.flight_deck import agent_idle, mac_turbo
+
+    slug = str(run.agent.get("slug") or "")
+    try:
+        if await agent_idle.wake_port(port, host):
+            run.emit("status", f"Woke {run.agent.get('name')}")
+        run.status = "thinking"
+
+        async def count(tokens: int) -> None:
+            await _count_lens_tokens(run.user_id, slug, tokens)
+
+        out = await mac_turbo.run_clip(note, owner=run.user_id, slug=slug,
+                                       host=host, port=port, auth=auth, app=app, window=window, pointing=pointing, origin=SCREEN_SOURCE,
+                                       jev=jev, emit=run.emit, count=count)
+    except asyncio.CancelledError:
+        run.status = "stopped"
+        run.updated = time.monotonic()
+        raise
+    run.turbo = {"kind": out.kind, "why": out.why, "rounds": out.rounds, "calls": out.calls,
+                 "seconds": {k: round(v, 2) for k, v in out.seconds.items()}, "trace": out.trace}
+    if out.kind == "done":
+        run.result, run.receipt, run.status = out.text, mac_ledger.receipt_of(out.tally), "done"
+        run.updated = time.monotonic()
+        return
+    run.emit("status", f"Handing it to {run.agent.get('name')}")
+    already = mac_turbo.hand_over_note(out)
+    if already:
+        turn["context_notes"] = [*turn["context_notes"], already]
+    await _run_clip(run, turn, host, port, auth, screenshot, browser, source=SCREEN_SOURCE)
+    run.receipt = mac_turbo.whole_receipt(out, run.receipt)
 
 
 async def _run_clip(run: _ClipRun, turn: dict, host: str, port: int, auth: str,
@@ -2016,6 +2084,8 @@ async def clip_run(clip_id: str, since: int = 0, user: dict = Depends(get_clip_c
         out["result"] = run.result
     if run.receipt:
         out["mac"] = run.receipt
+    if run.turbo:
+        out["turbo"] = run.turbo
     if run.error:
         out["error"] = run.error
     if _visitor(user) is not None:   # no clip folder: the page's parts are in the visitor's own files

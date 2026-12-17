@@ -151,7 +151,8 @@ def clean_result(msg: dict, *, content_limit: int, data_limit: int, image_limit:
 async def round_trip(conn: Any, act: Any, message: dict, wait_s: float, *, timed_out: str) -> dict | None:
     """Send *message* (an ``act``) down *conn* and wait for its answer on
     ``act.future``. None: it couldn't be sent at all. No answer in *wait_s*:
-    the device is told to drop it (``cancel``) and the agent gets *timed_out*."""
+    the device is told to drop it (``cancel``) and the agent gets *timed_out*. The same
+    word goes to the device when whoever waited here was itself stopped."""
     try:
         await conn.send(message)
     except Exception:
@@ -164,6 +165,12 @@ async def round_trip(conn: Any, act: Any, message: dict, wait_s: float, *, timed
         except Exception:
             pass
         return {"ok": False, "timeout": True, "error": timed_out}
+    except asyncio.CancelledError:
+        try:
+            await conn.send({"type": "cancel", "id": act.id})
+        except Exception:
+            pass
+        raise
 
 
 # ── The acts that ended, for the person's Activity ────────────────────
