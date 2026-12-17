@@ -789,9 +789,9 @@ class WebSearchTool(Tool):
         """WebRouter (pip install 'captain-claw[webrouter]') searches without a
         key: Nimble first, then the next keyless provider when one fails or
         returns nothing. It is built with use_environment=False, so it reads
-        no provider keys and nothing is billed."""
-        if any([page, country, freshness, safesearch]):
-            log.debug("WebRouter provider ignores offset/country/freshness/safesearch parameters")
+        no provider keys."""
+        if any([page, country, search_lang, freshness, safesearch]):
+            log.debug("WebRouter provider ignores offset/country/search_lang/freshness/safesearch parameters")
         router = _webrouter_router()
         response = await router.search(
             q, max_results=n, timeout=float(getattr(cfg, "timeout", 20) or 20),
