@@ -85,6 +85,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+webrouter = [
+    # Keyless web search (tools.web_search.provider: webrouter).
+    "webrouter>=0.19,<0.20",
+]
 tts = [
     "pocket-tts>=1.0.3",
 ]

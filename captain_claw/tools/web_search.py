@@ -1,4 +1,4 @@
-"""Web search tool powered by Brave Search API, Tavily, You.com, or Keenable.
+"""Web search tool powered by Brave Search API, Tavily, You.com, Keenable, or WebRouter.
 
 Every engine's answer is turned into one result shape (:class:`_Hit`) and
 rendered once, so the cap, the enrichment and the output budget behave the
@@ -32,6 +32,8 @@ import hashlib
 import html
 import os
 import re
+import threading
+import weakref
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
@@ -90,6 +92,29 @@ _STOPWORDS = frozenset({
     "to", "a", "an", "or", "by", "at", "as", "be", "it", "its", "about", "into",
     "best", "top", "vs", "does", "do", "can", "you", "your", "all", "any", "not",
 })
+
+
+# One keyless router per event loop: its async clients belong to the loop
+# that first used them, and its provider cooldowns carry over on that loop.
+_WEBROUTERS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Any] = weakref.WeakKeyDictionary()
+_WEBROUTERS_LOCK = threading.Lock()
+
+
+def _webrouter_router() -> Any:
+    """Return this event loop's keyless WebRouter, building it on first use."""
+    try:
+        from web_router import AsyncWebRouter
+    except ImportError as e:
+        raise _MissingKey(
+            "WebRouter is not installed. Install it with: pip install 'captain-claw[webrouter]'"
+        ) from e
+    loop = asyncio.get_running_loop()
+    with _WEBROUTERS_LOCK:
+        router = _WEBROUTERS.get(loop)
+        if router is None:
+            router = AsyncWebRouter(use_environment=False)
+            _WEBROUTERS[loop] = router
+        return router
 
 
 class _MissingKey(Exception):
@@ -378,6 +403,7 @@ class WebSearchTool(Tool):
             "tavily": ("Tavily", self._tavily),
             "youcom": ("You.com", self._youcom),
             "keenable": ("Keenable", self._keenable),
+            "webrouter": ("WebRouter", self._webrouter),
         }
         if provider not in engines:
             return ToolResult(success=False, error=f"Unsupported web_search provider: {provider}")
@@ -412,7 +438,7 @@ class WebSearchTool(Tool):
                 notes.insert(0, f"Searched with {engine}: {chrome_note}")
 
         hits = self._dedupe(hits)
-        if want_enrich and provider in {"brave", "keenable", "chrome"} and hits:
+        if want_enrich and provider in {"brave", "keenable", "webrouter", "chrome"} and hits:
             # Brave's own page extraction first (one request, gets pages that
             # turn plain HTTP clients away); reading the pages here is the net.
             by_brave = provider == "brave" and await self._brave_context(
@@ -754,6 +780,34 @@ class WebSearchTool(Tool):
                 ),
                 site=_host(link),
                 date=str(item.get("published_date") or item.get("date") or "").strip(),
+            ))
+        return hits, []
+
+    async def _webrouter(self, q: str, cfg: Any, *, n: int, page: int, country: str,
+                         search_lang: str, freshness: str, safesearch: str,
+                         enrich: bool) -> tuple[list[_Hit], list[str]]:
+        """WebRouter (pip install 'captain-claw[webrouter]') searches without a
+        key: Nimble first, then the next keyless provider when one fails or
+        returns nothing. It is built with use_environment=False, so it reads
+        no provider keys."""
+        if any([page, country, search_lang, freshness, safesearch]):
+            log.debug("WebRouter provider ignores offset/country/search_lang/freshness/safesearch parameters")
+        router = _webrouter_router()
+        response = await router.search(
+            q, max_results=n, timeout=float(getattr(cfg, "timeout", 20) or 20),
+            data_apis=False,
+        )
+        hits: list[_Hit] = []
+        for item in response.results:
+            link = str(item.url or "").strip()
+            if not link.startswith(("http://", "https://")):
+                continue
+            hits.append(_Hit(
+                title=self._clean_text(str(item.title or "Untitled"), max_chars=180),
+                url=link,
+                snippet=self._clean_text(str(item.description or "")),
+                site=_host(link),
+                date=str(getattr(item, "published_date", None) or "").strip(),
             ))
         return hits, []
 
