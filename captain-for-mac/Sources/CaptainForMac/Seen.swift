@@ -140,6 +140,7 @@ extension HandsSession {
         let t = try targetApp(req)
         let win = try window(t, req)
         try gate.enter(t.app, win, .read)
+        await bringForward(t, win)
         // The window's own outline first: the deck's pages are refused there, and a text may sit in a control it names.
         let w = try walkWindow(win)
         let read = try await readWindow(t, win)

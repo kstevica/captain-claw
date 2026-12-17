@@ -12,6 +12,7 @@ extension HandsSession {
         guard let why else { return }
         // First the rules that need no question: not the deck's pages, not while the person has the window.
         try gate.enter(t.app, win, use)
+        await bringForward(t, win)            // what they are asked about is what they see
         try await gate.yes(what, why: why, in: t.name, bundle: t.app.bundleIdentifier ?? "",
                            window: win.flatMap { AX.string($0, kAXTitleAttribute) } ?? "")
     }

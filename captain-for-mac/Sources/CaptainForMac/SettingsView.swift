@@ -441,6 +441,12 @@ struct HandsTab: View {
                     Text("Your agents send, delete, pay and install without asking you first. Still asked: a task that didn't start at this Mac (away mode), opening a file that runs, and taking a file from outside the folder for files. The record below says what went without a question.")
                         .font(.caption).foregroundStyle(.red)
                 }
+                Toggle("Bring the window an agent works in to the front", isOn: $store.front)
+                    .disabled(!store.on)
+                Text(store.front
+                     ? "You see what an agent is doing: the window it reads or works comes in front of your others, out of the Dock too. It waits while you are typing. To go on working in another window meanwhile, switch this off."
+                     : "Agents work windows where they are, also behind others. An app comes to the front only for a click with the pointer, and goes back after it.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("Agents can pass files", isOn: $store.files)
                     .disabled(!store.on)
                 if store.on, store.files {

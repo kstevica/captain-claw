@@ -47,6 +47,8 @@ final class HandsStore: ObservableObject {
     /// No yes-question before a step that can't be taken back (off until the person turns it on here, and says so
     /// twice). What it doesn't lift: see `HandsGate.goesUnasked`.
     @Published var noAsk: Bool { didSet { d?.set(noAsk, forKey: "handsNoAsk") } }
+    /// The window an agent works in comes to the front (Front.swift). On unless the person turns it off.
+    @Published var front: Bool { didSet { d?.set(front, forKey: "handsFront") } }
     /// Files pass between this Mac and an agent (Files.swift). On unless the person turns it off.
     @Published var files: Bool { didSet { d?.set(files, forKey: "handsFiles") } }
     /// The folder files from agents are saved in; what is in it an agent takes without a question.
@@ -78,6 +80,7 @@ final class HandsStore: ObservableObject {
         terminals = (defaults?.object(forKey: "handsTerminals") as? Bool) ?? true
         anyApp = defaults?.bool(forKey: "handsAnyApp") ?? false
         noAsk = defaults?.bool(forKey: "handsNoAsk") ?? false
+        front = (defaults?.object(forKey: "handsFront") as? Bool) ?? true
         files = (defaults?.object(forKey: "handsFiles") as? Bool) ?? true
         filesFolder = defaults?.string(forKey: "handsFilesFolder") ?? HandsStore.usualFilesFolder
         answers = (defaults?.dictionary(forKey: "handsAnswers") as? [String: [String: String]]) ?? [:]

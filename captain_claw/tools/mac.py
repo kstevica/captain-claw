@@ -682,7 +682,7 @@ class MacTool(Tool):
                     "description": "scroll: which way (or leave it out and give ref/find to bring that into view)."},
             "pages": {"type": "number", "description": "scroll: how many screenfuls (default 1)."},
             "front": {"type": "boolean",
-                      "description": "show/open: bring it to the front. Default false: the person keeps their place."},
+                      "description": "show/open: bring it to the front. Rarely needed: the person's own setting decides whether the window you work in comes to the front by itself."},
             "all": {"type": "boolean", "description": "look: include what is off screen (long lists stay capped)."},
             "full": {"type": "boolean",
                      "description": "look: the whole outline again, when a look answered with only what changed "

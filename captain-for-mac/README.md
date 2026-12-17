@@ -90,6 +90,12 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   after each step. A second look at a window it already has lists only what is different. A batch of up to
   ten steps is one round: it answers once, with what the steps changed all told, and a step the next one
   depends on can say what must be true after it — the batch stops there when it isn't.
+- **You see the window it works in.** The window an agent reads or works comes to the front, out of the Dock too
+  ("Bring the window an agent works in to the front" in Settings → Hands, on until you turn it off). Coming to the
+  front takes the keyboard along, so it never happens while you type or hold a mouse button: a step waits a moment
+  for a pause, and when there is none it is done where the window is. Turn it off to go on working in another
+  window meanwhile: agents then work windows where they are, also behind others, and an app comes forward only for
+  a click with the pointer (`Front.swift`).
 - **You see the pointer go.** Most of what an agent does needs no pointer. When it has to click with the real one,
   the pointer doesn't jump: it travels there in a second or so, wearing a larger pointer in Captain's colour with
   the agent's name, clicks, and travels back to where you had it. Move your mouse on the way and the real pointer

@@ -122,6 +122,10 @@ final class HandsSession {
     private var lastBundle = ""
     /// The pointer way takes the person's pointer and front app for a moment.
     var allowPointer = true
+    /// Is the person typing just now? (Front.swift; the self-test answers for them.)
+    var personBusy: () -> Bool = HandsSession.personIsBusy
+    /// A drag or a drop is under way: it puts its windows in order itself.
+    var arranging = false
     /// True once nobody waits for the request being run (the deck gave up, or the connection
     /// went): a batch stops before its next step, a wait stops waiting.
     var dropped: (() -> Bool)?
@@ -724,6 +728,7 @@ final class HandsSession {
             let t = try target(pid: entry.pid)
             let win = windowOf(entry.ax)
             try gate.enter(t.app, win, .read)
+            await bringForward(t, win)
             let w = ElementWalker(viewport: win.map(ScreenReader.viewport(of:)) ?? .infinite, detail: true, all: true,
                                   budget: 2.5, maxNodes: 20_000)
             w.walk(entry.ax)
@@ -738,6 +743,7 @@ final class HandsSession {
         gate.looked.insert(t.app.processIdentifier)
         let win = try window(t, req)
         try gate.enter(t.app, win, .read)
+        await bringForward(t, win)
         let all = (req["all"] as? Bool) ?? false
         var w = try walkWindow(win, all: all)
         // A web page builds its tree when first asked: a thin answer gets a second question.
@@ -838,6 +844,7 @@ final class HandsSession {
         gate.looked.insert(t.app.processIdentifier)
         let win = try window(t, req)
         try gate.enter(t.app, win, .read)
+        await bringForward(t, win)
         // A quick walk of everything (a list of a thousand rows is all read), then only
         // the matches are asked what they take.
         var w: ElementWalker
@@ -950,6 +957,7 @@ final class HandsSession {
                      _ body: @MainActor () async throws -> Done) async throws -> [String: Any] {
         // The gate: not the deck's pages, not while the person is using the window. The frame goes on it.
         try gate.enter(t.app, window, use)
+        await bringForward(t, window)
         if let target, let f = AX.frame(target.ax) { HandsOverlay.shared.flash(f) }
         let watcher = watch(t)
         var beforeLines: [String]? = nil
