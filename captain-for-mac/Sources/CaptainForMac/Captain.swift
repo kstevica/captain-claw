@@ -366,7 +366,13 @@ final class Captain: ObservableObject {
     func startVoice() {
         guard prefs.voiceMode != .off else { return }
         speaker.stop()                  // the microphone is for the person, not for Captain's own voice
-        voice.start(locale: prefs.voiceLocale, onDevice: prefs.onDeviceSpeech)
+        voice.start(locale: prefs.voiceLocale, onDevice: prefs.onDeviceSpeech, deck: deckEar)
+    }
+
+    /// The deck that turns speech into text, where the person chose it over this Mac.
+    private var deckEar: DeckEar.Deck? {
+        guard prefs.hearWith == .deck, connected, let token = deck.token else { return nil }
+        return .init(base: deck.base, token: token, languages: DeckEar.languages(locale: prefs.voiceLocale))
     }
 
     func toggleVoice() {
@@ -386,11 +392,11 @@ final class Captain: ObservableObject {
     /// and the sample in Settings are never listened over.
     private func listenOver(_ line: String, _ kind: Speaker.Kind) {
         guard kind == .status, phase == .finished, prefs.speakInterrupt, prefs.voiceMode != .off,
-              VoiceInput.speechAllowed, VoiceInput.micAllowed, !voice.busy,
+              deckEar != nil || VoiceInput.speechAllowed, VoiceInput.micAllowed, !voice.busy,
               BargeIn.hears(line, locale: prefs.voiceLocale) else { return }
         over.began()
         voice.hold = true
-        voice.start(locale: prefs.voiceLocale, onDevice: prefs.onDeviceSpeech)
+        voice.start(locale: prefs.voiceLocale, onDevice: prefs.onDeviceSpeech, deck: deckEar)
     }
 
     private func heardOver(_ heard: String) {
@@ -441,10 +447,10 @@ final class Captain: ObservableObject {
         switch phase {
         case .compose:
             task = task.isEmpty ? text : task.trimmingCharacters(in: .whitespaces) + " " + text
-            if prefs.voiceAutoSend { send() }
+            if prefs.voiceAutoSend && !voice.brokeOff { send() }
         case .finished, .running:
             followUp = followUp.isEmpty ? text : followUp + " " + text
-            if prefs.voiceAutoSend && phase == .finished { sendFollowUp() }
+            if prefs.voiceAutoSend && !voice.brokeOff && phase == .finished { sendFollowUp() }
         default:
             break
         }

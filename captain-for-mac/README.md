@@ -31,6 +31,12 @@ menu says so ([Updates](#updates)).
   reply, Improve, Translate, What's wrong?, Make tasks, Remember, Save it.
 - The agent's steps and answer show in the panel; **Copy** or **Paste into
   <app>** puts it back where you were; ask follow-ups about the same capture.
+- **Speech to text: this Mac or Soniox.** Settings → Voice → Speech to text: "This Mac (Apple)", or "Soniox,
+  through Flight Deck" — what you say goes to your deck while you speak and from there to Soniox, with the
+  deck's Soniox connection (the Mac holds no key), and the words come back as you go. The language is a hint;
+  others are understood too. When the deck can't listen (no connection, no answer, a deck from before this),
+  this Mac's own recognition takes over with everything said so far, and the panel says so. If listening breaks
+  off midway, the words so far stay in the box and aren't sent by themselves (`Ear.swift`, `Voice.swift`).
 - **Hear how it goes.** While an agent works on a task you asked by voice, Captain says its short notes on
   what it is doing ("Also say what the agent is doing" in Settings → Voice, on until you turn it off): one at a
   time, the newest when several came meanwhile. When the task ends, or waits for your answer on the Mac,
@@ -310,8 +316,8 @@ spctl -a -t exec -vv "/Applications/Captain for Mac.app"         # accepted, sou
 
 Accessibility (read the screen, the selection, the held key) — required.
 Screen Recording (screenshot, OCR; for agents: pictures of a window and reading
-a window that shares little), Microphone and Speech Recognition — only
-for those features. Settings → Permissions shows each. macOS ties them to the
+a window that shares little), Microphone and Speech Recognition (the latter not
+with Soniox, unless this Mac has to take over) — only for those features. Settings → Permissions shows each. macOS ties them to the
 app's signature: a build signed with a Developer ID keeps them across updates, an
 ad-hoc build asks again after every rebuild (Settings says which this is).
 
@@ -427,7 +433,10 @@ answer it.
   time, nothing played after a stop. `checks/voice_check.py [debug binary]` runs the same against the
   deck's real route with a stand-in speech service: no voice on the deck → this Mac's own; a voice →
   the line comes back as sound made with the owner's key, begins well before it is all made, and a line
-  stopped on the Mac is not made any further; a deck from before the streamed voice → the line comes whole. `--say "A line." [--mac]` is for your ears.
+  stopped on the Mac is not made any further; a deck from before the streamed voice → the line comes whole.
+  Both also check who turns the person's words into text, with made-up sound and no microphone: the deck's
+  words while the person speaks, a pause, listening that breaks off, and this Mac taking over with all that
+  was said. `--say "A line." [--mac]` is for your ears.
   Not covered by either: a real voice over real speakers, which only a person at the Mac can try.
 - Hands plan H7b (away mode): `--selftest-away` works no window and sends nothing — the person at the Mac
   is a stand-in that answers when told to, the deck a list of what would have been sent, the clock turned

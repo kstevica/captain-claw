@@ -41,6 +41,8 @@ for its owner.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import os
 import time
@@ -411,6 +413,129 @@ async def speak_stream_for(
         await _log_call(
             owner, kind="tts", source=source, agent=agent, chars=len(text or ""), streamed=True,
             ok=ok, status=status, first_ms=first_ms, latency_ms=int((time.monotonic() - t0) * 1000),
+        )
+    await _mark_ok(owner)
+
+
+# Live transcription: what the person says, as text while they say it.
+LISTEN_MODEL = "stt-rt-v6"
+LISTEN_WS_URL = "wss://stt-rt.soniox.com/transcribe-websocket"
+# How long the last words may take once the audio has ended.
+LISTEN_TAIL_S = 8.0
+# Soniox refuses a language it doesn't know, and a few of Apple's codes are others there.
+_HINT_ALIASES = {"nb": "no", "nn": "no", "fil": "tl"}
+
+
+def language_hints(raw: Any) -> list[str]:
+    """The languages of *raw* Soniox knows (``["en", "hr"]``), each once."""
+    from captain_claw.flight_deck.public_voice import LANGUAGES
+
+    out: list[str] = []
+    for item in raw if isinstance(raw, (list, tuple)) else []:
+        code = str(item or "").strip().lower().replace("_", "-").split("-")[0]
+        code = _HINT_ALIASES.get(code, code)
+        if code in LANGUAGES and code not in out:
+            out.append(code)
+    return out[:4]
+
+
+async def transcribe_stream_for(
+    owner: str | None, audio: AsyncIterator[bytes], *, rate: int = 16000,
+    hints: list[str] | None = None, source: str = "", agent: str = "",
+) -> AsyncIterator[str]:
+    """What is said in *audio* (``pcm_s16le``, mono, *rate* Hz, as it comes)
+    with the key *owner* uses: all the text so far, each time it changes. The
+    first, empty one means Soniox is listening; the last one is the final text.
+    Close the generator to stop early. Raises :class:`SonioxNotConnected` /
+    :class:`SonioxError`, also between texts."""
+    from websockets.asyncio.client import connect
+
+    key = await key_for(owner)
+    if not key:
+        raise SonioxNotConnected(NOT_CONNECTED if owner else NOT_CONNECTED_DECK)
+    config: dict[str, Any] = {
+        "model": os.environ.get("SONIOX_STT_RT_MODEL") or LISTEN_MODEL,
+        "audio_format": "pcm_s16le", "sample_rate": rate, "num_channels": 1,
+    }
+    if hints:
+        config["language_hints"] = hints
+    t0 = time.monotonic()
+    ok, status, heard = False, 0, 0
+    sending: asyncio.Task | None = None
+    try:
+        async with connect(
+            os.environ.get("SONIOX_STT_WS_URL") or LISTEN_WS_URL,
+            additional_headers={"Authorization": f"Bearer {key}"},
+            max_size=4 * 1024 * 1024, open_timeout=8, close_timeout=2,
+        ) as upstream:
+            await upstream.send(json.dumps(config))
+
+            async def send() -> None:
+                nonlocal heard
+                with contextlib.suppress(websockets.ConnectionClosed):   # the reader below says why
+                    async for piece in audio:
+                        if piece:
+                            heard += len(piece)
+                            await upstream.send(piece)
+                    await upstream.send("")      # an empty text frame ends the audio
+                    await asyncio.sleep(LISTEN_TAIL_S)
+                    await upstream.close()       # no last words came: the reader is let go
+
+            sending = asyncio.create_task(send())
+            yield ""
+            final, shown, finished = "", "", False
+            async for raw in upstream:
+                try:
+                    msg = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                if msg.get("error_code") or msg.get("error_type"):
+                    code = str(msg.get("error_code") or "")
+                    raise SonioxError(int(code) if code.isdigit() else 0,
+                                      f"Soniox stopped listening: {str(msg.get('error_message') or 'unknown error')[:200]}")
+                ok, status = True, 200
+                maybe = ""
+                for token in msg.get("tokens") or []:
+                    said = str(token.get("text") or "") if isinstance(token, dict) else ""
+                    if not said or said in ("<end>", "<fin>"):
+                        continue
+                    if token.get("is_final"):
+                        final += said
+                    else:
+                        maybe += said
+                text = (final + maybe).strip()
+                if msg.get("finished"):
+                    text, finished = final.strip(), True
+                if text != shown:
+                    shown = text
+                    yield text
+                if finished:
+                    break
+            if not finished:
+                raise SonioxError(0, "Soniox stopped before the last words")
+    except SonioxError as exc:
+        ok, status = False, exc.status
+        if exc.refused:
+            await _mark_refused(owner)
+        raise
+    except websockets.InvalidStatus as exc:
+        ok, status = False, exc.response.status_code
+        failed = SonioxError(status, f"Soniox refused the connection (HTTP {status})")
+        if failed.refused:
+            await _mark_refused(owner)
+        raise failed from None
+    except (OSError, TimeoutError, websockets.WebSocketException) as exc:
+        ok, status = False, 0
+        raise SonioxError(0, f"Soniox couldn't be reached ({type(exc).__name__})") from None
+    finally:
+        if sending is not None:
+            sending.cancel()
+        await _log_call(
+            owner, kind="stt", source=source, agent=agent, audio_bytes=heard, streamed=True,
+            audio_ms=int(heard / 2 / max(1, rate) * 1000), ok=ok, status=status,
+            latency_ms=int((time.monotonic() - t0) * 1000),
         )
     await _mark_ok(owner)
 

@@ -7,8 +7,11 @@ it was sent). Then runs a debug build's voice self-test against that deck
 three times: with no key on the deck (the Mac's own voice must say the line),
 with a key for the Mac's owner (the line must come back as sound, begin before
 it is all made, and be let go of when it is stopped), and against a deck from
-before the streamed voice (the line comes whole). Everything is played at volume 0: nothing is heard, no microphone is
-used, nothing of the person's is read.
+before the streamed voice (the line comes whole). The person's words go the
+same three ways: made-up sound is sent to a stand-in for live transcription,
+and where the deck can't listen the Mac's own side must get all of it.
+Everything is played at volume 0: nothing is heard, no microphone is used,
+nothing of the person's is read.
 
     swift build
     <repo>/.venv/bin/python captain-for-mac/checks/voice_check.py [path to the debug binary]
@@ -36,6 +39,7 @@ import httpx  # noqa: E402
 import uvicorn  # noqa: E402
 import websockets  # noqa: E402
 from fastapi import FastAPI, Request, Response  # noqa: E402
+from websockets.asyncio.server import serve as ws_serve  # noqa: E402
 
 from captain_claw.flight_deck import auth as fd_auth  # noqa: E402
 from captain_claw.flight_deck import glasses_bridge as gb  # noqa: E402
@@ -46,6 +50,8 @@ from captain_claw.flight_deck.db import FlightDeckDB  # noqa: E402
 
 CHECKS: list[dict] = []
 KEY = "sk-check-0000000000000000"
+# The stand-in hears a word per message; a message count no task here reaches breaks it off.
+BREAKS_AT = 25
 # The stand-in's line: so many pieces of a tenth of a second, so far apart.
 PIECES, GAP = 12, 0.2
 
@@ -132,9 +138,9 @@ async def main(binary: str) -> int:
 
     async def realtime(ws) -> None:
         config, said = json.loads(await ws.recv()), json.loads(await ws.recv())
-        row = {**config, "text": said["text"], "pieces": 0, "gone": False}
+        row = {**config, "auth": ws.request.headers.get("authorization", ""), "text": said["text"], "pieces": 0, "gone": False}
         live.append(row)
-        if config.get("api_key") != KEY:
+        if row["auth"] != f"Bearer {KEY}":
             await ws.send(json.dumps({"error_code": 401, "error_message": "bad key"}))
             return
         try:
@@ -147,15 +153,38 @@ async def main(binary: str) -> int:
         except websockets.ConnectionClosed:
             row["gone"] = True
 
+    # … and its live transcription: a word for each piece of sound, settled when the sound ends.
+    heard: list[dict] = []
+
+    async def listening(ws) -> None:
+        row = {"auth": ws.request.headers.get("authorization", ""), "config": json.loads(await ws.recv()), "bytes": 0, "said": ""}
+        heard.append(row)
+        words: list[str] = []
+        async for raw in ws:
+            if raw == "":
+                row["said"] = " ".join(words).capitalize() + "."
+                await ws.send(json.dumps({"tokens": [{"text": row["said"], "is_final": True}]}))
+                await ws.send(json.dumps({"tokens": [], "finished": True}))
+                return
+            row["bytes"] += len(raw)
+            words.append(f"word{len(words) + 1}")
+            if len(words) >= BREAKS_AT:
+                await ws.send(json.dumps({"tokens": [], "error_code": 503, "error_message": "try again"}))
+                return
+            await ws.send(json.dumps({"tokens": [{"text": " ".join(words), "is_final": False}]}))
+
     speech_port, deck_port, old_port, live_port = free_port(), free_port(), free_port(), free_port()
-    realtime_server = await websockets.serve(realtime, "127.0.0.1", live_port)
+    listen_port = free_port()
+    listening_server = await ws_serve(listening, "127.0.0.1", listen_port)
+    os.environ["SONIOX_STT_WS_URL"] = f"ws://127.0.0.1:{listen_port}"
+    realtime_server = await ws_serve(realtime, "127.0.0.1", live_port)
     gb._SONIOX_TTS_WS_URL = f"ws://127.0.0.1:{live_port}"
     os.environ["SONIOX_TTS_URL"] = f"http://127.0.0.1:{speech_port}/tts"
     deck_app = FastAPI()
     deck_app.include_router(mv.router)
     old_app = FastAPI()     # a deck from before the streamed voice
     old_app.include_router(mv.router)
-    old_app.router.routes = [r for r in old_app.router.routes if not str(getattr(r, "path", "")).endswith("/stream")]
+    old_app.router.routes = [r for r in old_app.router.routes if not str(getattr(r, "path", "")).endswith(("/stream", "/listen/ws"))]
     servers = [await serve(speech, speech_port), await serve(deck_app, deck_port), await serve(old_app, old_port)]
     deck, old_deck = f"http://127.0.0.1:{deck_port}", f"http://127.0.0.1:{old_port}"
 
@@ -172,27 +201,33 @@ async def main(binary: str) -> int:
         report = await selftest(binary, deck, mac, "mac")
         check("with no voice on the deck, the app's self-test passes and the Mac's own voice says the line",
               report.get("ok") is True, "; ".join(report.get("failed") or []))
-        check("… and nothing was sent to the speech service", not sent and not live, str(len(sent) + len(live)))
+        check("… and nothing was sent to the speech service", not sent and not live and not heard, str(len(sent) + len(live) + len(heard)))
 
         # A key for the Mac's owner: the deck's voice.
         await sr._write("pat", {sr._K_KEY: KEY, sr._K_META: json.dumps({"verified": True})})
         made_in = (PIECES - 1) * GAP
-        report = await selftest(binary, deck, mac, "deck", "--made-in", str(made_in))
+        report = await selftest(binary, deck, mac, "deck", "--made-in", str(made_in), "--hears")
         check("with a voice on the deck, the app's self-test passes and the line is played in the deck's voice",
               report.get("ok") is True, "; ".join(report.get("failed") or []))
         line = next((s for s in live if s.get("text") == "Saved. Two files changed."), None)
         check("the speech service got the line with the owner's key, and the line's language, and streamed all of it",
-              line is not None and line["api_key"] == KEY and line.get("language") == "en" and line["pieces"] == PIECES
-              and not sent, json.dumps({k: v for k, v in (line or {}).items() if k != "api_key"}))
+              line is not None and line["auth"] == f"Bearer {KEY}" and "api_key" not in line and line.get("language") == "en" and line["pieces"] == PIECES
+              and not sent, json.dumps({k: v for k, v in (line or {}).items() if k != "auth"}))
         for _ in range(60):
             if live and live[-1]["gone"]:
                 break
             await asyncio.sleep(0.05)
         check("a line stopped on the Mac is not made any further",
               live[-1]["text"] == "This one is stopped." and live[-1]["gone"] and live[-1]["pieces"] < PIECES,
-              json.dumps({k: v for k, v in live[-1].items() if k != "api_key"}))
+              json.dumps({k: v for k, v in live[-1].items() if k != "auth"}))
 
-        # A deck from before: the line comes whole.
+        first = heard[0] if heard else {"config": {}, "auth": "", "bytes": 0}
+        check("the person's words: heard with the owner's key, sent with the connection; the language as a hint; all of the sound",
+              len(heard) == 3 and first["auth"] == f"Bearer {KEY}" and "api_key" not in first["config"]
+              and first["config"].get("language_hints") == ["en"] and abs(first["bytes"] / 32000 - 1.1) < 0.1,
+              f"{len(heard)} times, {first['bytes'] / 32000:.2f} s, {json.dumps(first['config'])}")
+
+        # A deck from before: the line comes whole, and the Mac listens itself.
         asked = len(live)
         report = await selftest(binary, old_deck, mac, "deck")
         check("a deck that can't stream: the app's self-test passes, and the line is played in the deck's voice, sent whole",
@@ -204,6 +239,7 @@ async def main(binary: str) -> int:
             server.should_exit = True
             await task
         realtime_server.close()
+        listening_server.close()
         await db.close()
         set_auth_db(prev)
 

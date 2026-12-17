@@ -53,6 +53,149 @@ enum VoiceCLI {
         })
     }
 
+    /// A microphone with nobody at it: what is "said" is given by the test.
+    final class TestMic: Mic {
+        var each: ((AVAudioPCMBuffer) -> Void)?
+        var opened = 0, closed = 0
+        func open(_ each: @escaping (AVAudioPCMBuffer) -> Void) throws { self.each = each; opened += 1 }
+        func close() { each = nil; closed += 1 }
+        /// *seconds* of a quiet tone, as a Mac's microphone gives it (48 kHz, floating point).
+        func say(_ seconds: Double) {
+            let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+            for _ in 0..<Int((seconds * 48_000 / 1024).rounded()) {
+                let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
+                b.frameLength = 1024
+                for i in 0..<1024 { b.floatChannelData![0][i] = 0.05 * sinf(Float(i) * 0.06) }
+                each?(b)
+            }
+        }
+    }
+
+    /// This Mac's recognition, standing in: it keeps how much it was given.
+    final class TestEar: Ear {
+        var onHeard: ((Heard) -> Void)?
+        var seconds = 0.0, finished = 0, cancelled = 0
+        var says = "Open the report."
+        func add(_ s: AVAudioPCMBuffer) { seconds += Double(s.frameLength) / s.format.sampleRate }
+        func finish() {
+            finished += 1
+            DispatchQueue.main.async { self.onHeard?(.done(self.says)) }
+        }
+        func cancel() { cancelled += 1; onHeard = nil }
+    }
+
+    /// The person's words: who listens, and who does when that one can't. *deck*: a real deck's address.
+    @MainActor
+    static func listening(deck: DeckClient?, hears: Bool, _ check: (String, Bool, String) -> Void) async {
+        let v = VoiceInput()
+        let mic = TestMic()
+        var apple: [TestEar] = []
+        var asked = 0, allowed = true
+        var ends: [(String, Bool, Bool)] = []
+        v.mic = mic
+        v.askMic = { asked += 1; $0(true) }
+        v.appleAllowed = { allowed }
+        v.appleEar = { _, _ in apple.append(TestEar()); return apple.last }
+        v.onFinish = { ends.append(($0, $1, v.brokeOff)) }
+        func note() -> String { "\(ends.last.map { "\($0)" } ?? "no end"), problem: \(v.problem ?? "none"), apple \(apple.map { String(format: "%.2f s", $0.seconds) })" }
+
+        // A deck that isn't there: nothing said is lost.
+        let nobody = DeckEar.Deck(base: "http://127.0.0.1:9", token: "x", languages: ["en"])
+        v.start(locale: "en-US", onDevice: false, deck: nobody)
+        _ = await until(2) { v.listening }
+        mic.say(1)
+        let took = await until(6) { apple.count == 1 }
+        mic.say(0.5)
+        v.stop()
+        let ended = await until(3) { ends.count == 1 }
+        check("a deck that can't be reached: this Mac listens instead, from the first word on, and says so",
+              took && ended && ends.last?.0 == "Open the report." && ends.last?.2 == false && abs((apple.first?.seconds ?? 0) - 1.5) < 0.1
+                && v.problem?.contains("instead of Soniox") == true && mic.closed == 1, note())
+
+        // Stopped before the deck said it isn't there.
+        v.start(locale: "en-US", onDevice: false, deck: nobody)
+        _ = await until(2) { v.listening }
+        mic.say(0.5)
+        v.stop()
+        let late = await until(6) { ends.count == 2 }
+        check("… also when the person had finished by then", late && ends.last?.0 == "Open the report." && (apple.last?.seconds ?? 0) > 0.4, note())
+
+        allowed = false
+        v.start(locale: "en-US", onDevice: false, deck: nobody)
+        _ = await until(2) { v.listening }
+        mic.say(0.3)
+        let told = await until(6) { ends.count == 3 }
+        check("… and where this Mac may not listen either, the person is told, and nothing counts as said",
+              told && ends.last?.0 == "" && ends.last?.2 == true && v.problem?.contains("Soniox didn't listen") == true && !v.busy && apple.count == 2, note())
+        allowed = true
+
+        v.start(locale: "en-US", onDevice: false, deck: nobody)
+        _ = await until(2) { v.listening }
+        v.cancel()
+        let listeners = apple.count
+        await HandsProbe.nap(0.5)
+        check("dropped: nothing counts as said, and no one goes on listening or takes over",
+              ends.count == 3 && !v.busy && apple.count == listeners && apple.dropFirst(2).allSatisfy { $0.cancelled == 1 } && mic.each == nil, note())
+
+        // An ear that breaks off after some words.
+        let half = TestEar(), whole = TestEar()
+        let passed = Sound(to: half, keep: true)
+        mic.each = { passed.add($0) }
+        mic.say(0.5)
+        let before = passed.whole
+        passed.heard()
+        check("once words came back, what was said is no longer kept", before && !passed.whole && abs(half.seconds - 0.5) < 0.05, "")
+        passed.pass(to: whole)
+        mic.say(0.2)
+        check("the microphone's sound is made what the deck takes (16 kHz, one channel)", abs(whole.seconds - 0.2) < 0.05 && half.cancelled == 1,
+              String(format: "%.2f", whole.seconds))
+        mic.each = nil
+
+        check("the languages hinted at: the chosen one, or this Mac's own, each once",
+              DeckEar.languages(locale: "hr-HR") == ["hr"] && !DeckEar.languages(locale: "").isEmpty
+                && Set(DeckEar.languages(locale: "")).count == DeckEar.languages(locale: "").count, DeckEar.languages(locale: "").joined(separator: ","))
+
+        guard let deck, let token = deck.token else { return }
+        let real = DeckEar.Deck(base: deck.base, token: token, languages: ["en"])
+        let was = ends.count, heardBy = apple.count
+        v.start(locale: "en-US", onDevice: false, deck: real)
+        _ = await until(2) { v.listening }
+        mic.say(0.6)
+        if hears {
+            let live = await until(5) { !v.text.isEmpty }
+            let soFar = v.text
+            mic.say(0.5)
+            v.stop()
+            let done = await until(6) { ends.count == was + 1 }
+            check("the deck's words come while the person still speaks, then the final ones",
+                  live && !soFar.hasSuffix(".") && done && ends.last?.0.hasSuffix(".") == true && ends.last?.2 == false && v.problem == nil && apple.count == heardBy,
+                  soFar + " → " + note())
+
+            v.silenceSeconds = 0.6
+            v.start(locale: "en-US", onDevice: false, deck: real)
+            _ = await until(2) { v.listening }
+            mic.say(0.4)
+            let pause = await until(6) { ends.count == was + 2 }
+            check("a pause ends it", pause && ends.last?.1 == true && !v.busy, note())
+            v.silenceSeconds = 1.8
+
+            v.start(locale: "en-US", onDevice: false, deck: real)
+            _ = await until(2) { v.listening }
+            mic.say(0.4)
+            _ = await until(5) { !v.text.isEmpty }
+            mic.say(3.2)            // the stand-in breaks off here
+            let broke = await until(6) { ends.count == was + 3 }
+            check("listening that breaks off midway: the words so far stay, marked as not all, and the person is told",
+                  broke && ends.last?.2 == true && ends.last?.0.isEmpty == false && v.problem?.contains("broke off") == true && apple.count == heardBy, note())
+        } else {
+            let took = await until(6) { apple.count == heardBy + 1 }
+            v.stop()
+            _ = await until(3) { ends.count == was + 1 }
+            check("a deck that can't listen: this Mac does, with all that was said",
+                  took && ends.last?.0 == "Open the report." && ends.last?.2 == false && abs((apple.last?.seconds ?? 0) - 0.6) < 0.1, note())
+        }
+    }
+
     static func esc(marked: Bool = false, key: CGKeyCode = 53) -> NSEvent? {
         guard let cg = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true) else { return nil }
         if marked { cg.setIntegerValueField(.eventSourceUserData, value: Synth.mark) }
@@ -531,6 +674,11 @@ enum VoiceCLI {
                 """.utf8))
             check("the agent's own words are told from the deck's status lines", marks?.map { $0.narration == true } == [false, true])
             streamed = nil
+
+            // ── The person's words ──
+            await listening(deck: deckClient(args), hears: args.contains("--hears")) { name, ok, note in
+                check(name, ok, note: note)
+            }
 
             // ── A real deck's voice (checks/voice_check.py) ──
             if let deck = deckClient(args) {
