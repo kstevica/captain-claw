@@ -1,0 +1,282 @@
+"""What a turn did on the person's Mac is counted by code (mac_ledger.py), and
+a reply is held against that count before it goes out.
+
+Pinned here:
+
+* the tally: reads are no acts, a batch counts step by step, a change is what
+  the Mac says changed, a refusal is kept;
+* the receipt's words, and when there is none;
+* a reply that tells of work no call did is sent back in any language, the
+  retry must call a tool, and one that stays false is replaced;
+* a reply that claims more than was done is sent back with the record;
+* a plain answer, and a reply the record supports, ship untouched; a short one
+  with every act confirmed isn't even asked about;
+* a check that can't answer never blocks a reply.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from captain_claw import mac_ledger as ml
+from captain_claw import msg_origin
+from captain_claw.agent import Agent
+from captain_claw.llm import LLMProvider, LLMResponse, ToolCall
+from captain_claw.session import Session
+from captain_claw.tools.registry import Tool, ToolRegistry, ToolResult
+
+
+def _ok(content: str, **data: Any) -> dict[str, Any]:
+    return {"ok": True, "content": content, "data": data}
+
+
+PRESSED = _ok("Pressed button “Insert Sheet”.\nChanged:\n[e3] tab “Sheet2”", in_app="Numbers")
+
+
+# ── The tally and the receipt ──
+
+
+def test_reads_are_not_acts_and_a_change_is_what_the_mac_says_changed():
+    t = ml.Tally()
+    t.note("look", {"app": "Numbers"}, _ok("Numbers — window “Book”", in_app="Numbers"))
+    t.note("scroll", {"dir": "down"}, _ok("Scrolled."))
+    t.note("clipboard", {}, _ok("The clipboard holds:", text="x"))
+    assert (t.looked, t.acted, t.changed, t.failed) == (3, 0, 0, 0)
+    assert ml.receipt_text(t) == "Only looked at your Mac, nothing was changed"
+
+    t.note("press", {"find": "Insert Sheet"}, PRESSED)
+    t.note("keys", {"keys": "cmd+s"}, _ok("Pressed cmd+s. The window's outline is the same as before it, so a look now would show nothing new."))
+    t.note("press", {"ref": "e9"}, {"ok": False, "code": "gone", "error": "That control is gone."})
+    assert (t.acted, t.changed, t.failed, t.said_no) == (2, 1, 1, False)
+    assert ml.receipt_text(t) == "On your Mac: 2 actions in Numbers, 1 showed a change; 1 more didn't go through"
+
+
+def test_a_batch_counts_step_by_step():
+    t = ml.Tally()
+    steps = [{"action": "menu", "path": "Insert > Sheet"}, {"action": "wait", "text": "Sheet2"},
+             {"action": "menu", "path": "Insert > Sheet"}]
+    t.note("batch", {"app": "Numbers", "steps": steps}, {
+        "ok": False, "error": "Stopped at step 3 of 3.", "content": "Stopped at step 3 of 3.\nChanged:\n[e3] tab “Sheet2”",
+        "data": {"in_app": "Numbers", "done": 2, "steps": [
+            {"ok": True, "say": "Chose Insert > Sheet."}, {"ok": True, "say": "It is there."},
+            {"ok": False, "say": "That menu command is greyed out."}]}})
+    assert (t.looked, t.acted, t.changed, t.failed) == (1, 1, 1, 1)
+    assert "Insert > Sheet" in t.lines[0] and "FAILED" in t.lines[1]
+
+
+def test_a_refusal_is_kept_and_never_to_be_tried_again():
+    t = ml.Tally()
+    t.note("press", {"find": "Send"}, {"ok": False, "code": "refused", "error": "The person said no."})
+    note = ml.corrective(t, ml.record_lines(t), can_act=True)
+    assert t.said_no and "don't try it again" in note and "Do what is missing" not in note
+
+
+@pytest.mark.parametrize(("source", "tally", "others", "shown"), [
+    (ml.MAC_SOURCE, ml.Tally(), False, ml.NOTHING),
+    (ml.MAC_SOURCE, ml.Tally(), True, None),          # answered with other tools: no line
+    ("web", ml.Tally(), False, None),
+    ("web", ml.Tally(acted=1, changed=1, apps=["Notes"]), True, "On your Mac: 1 action in Notes, it showed a change"),
+])
+def test_who_gets_a_receipt(source, tally, others, shown):
+    agent = type("A", (), {"_turn_source": (source, ""), "_mac_tally": tally})()
+    got = ml.receipt(agent, other_calls=others)
+    assert (got or {}).get("text") == shown
+
+
+def test_the_tally_says_when_to_ask():
+    sure = ml.Tally(acted=1, changed=1)
+    assert not ml.doubtful(sure, "The sheet is in.")
+    assert ml.doubtful(sure, "Done: 5 sheets are in.")            # counts higher than the acts
+    assert ml.doubtful(sure, "x" * 400) and ml.doubtful(ml.Tally(acted=2, changed=1), "Done.")
+    assert ml.doubtful(ml.Tally(), "Gotovo.") and ml.doubtful(ml.Tally(looked=3), "Done.")
+
+
+@pytest.mark.parametrize(("said", "means"), [
+    ("YES", True), ("no.", False), ("**No**", False), ("", None), ("I can't tell", None),
+    ("The record is empty, so: YES", True)])
+def test_the_answer_is_one_word(said, means):
+    assert ml.read_answer(said) is means
+
+
+# ── The agent loop ──
+
+
+class _Provider(LLMProvider):
+    provider = "openai"
+    model = "stub"
+
+    def __init__(self, replies: list[LLMResponse], verdicts: list[str | Exception]):
+        self.replies, self.verdicts = list(replies), list(verdicts)
+        self.asked: list[str] = []            # the check's questions
+        self.forced: list[str | None] = []
+
+    async def complete(self, messages, tools=None, temperature=None, max_tokens=None):
+        if not tools:
+            if str(messages[0].content) != ml.CHECK_SYSTEM:
+                return LLMResponse(content="")
+            self.asked.append(str(messages[-1].content))
+            answer = self.verdicts.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return LLMResponse(content=answer)
+        self.forced.append(getattr(self, "_tool_choice_override", None))
+        self._tool_choice_override = None
+        return self.replies.pop(0) if self.replies else LLMResponse(content="ok")
+
+    async def complete_streaming(self, messages, tools=None, temperature=None, max_tokens=None):
+        if False:
+            yield ""
+
+    def count_tokens(self, text: str) -> int:
+        return len(text.split()) or 1
+
+
+class _Mac(Tool):
+    name = description = "mac"
+    parameters = {"type": "object", "properties": {"action": {"type": "string"}, "find": {"type": "string"}}}
+
+    def __init__(self):
+        self.calls = 0
+
+    async def execute(self, action: str = "", **kwargs: Any) -> ToolResult:
+        self.calls += 1
+        ml.note(kwargs.get("_agent"), action, kwargs, PRESSED)
+        return ToolResult(success=True, content=PRESSED["content"])
+
+
+class _Sessions:
+    async def save_session(self, session: Session) -> None:
+        return None
+
+
+def _agent(replies, verdicts=()) -> tuple[Agent, _Provider, _Mac]:
+    provider = _Provider(replies, list(verdicts))
+    agent = Agent(provider=provider)
+    agent._initialized = True
+    agent.session = Session(id="s1", name="default")
+    agent.session_manager = _Sessions()
+    mac = _Mac()
+    agent.tools = ToolRegistry()
+    agent.tools.register(mac)
+    agent._build_env_now_text = lambda: ""
+    return agent, provider, mac
+
+
+async def _from_the_mac(agent: Agent, text: str) -> str:
+    msg_origin.hint_turn_provenance(agent, channel="web", source=ml.MAC_SOURCE)
+    return await agent.complete(text)
+
+
+def _press(n: int = 1) -> LLMResponse:
+    return LLMResponse(content="", tool_calls=[
+        ToolCall(id=f"c{n}", name="mac", arguments={"action": "press", "find": f"Insert Sheet {n}"})])
+
+
+def _say(text: str) -> LLMResponse:
+    return LLMResponse(content=text)
+
+
+def _last(agent: Agent) -> dict[str, Any]:
+    return [m for m in agent.session.messages if m["role"] == "assistant"][-1]
+
+
+@pytest.fixture(autouse=True)
+def _plain_agent(monkeypatch: pytest.MonkeyPatch):
+    for name in ("CLAW_BEING_WORKER", "CLAW_BASNA_WORKER", "CLAW_VATRA_WORKER",
+                 "CLAW_COUNCIL_WORKER", "CLAW_CODE_AGENT", "CLAW_BAT_WORKER"):
+        monkeypatch.delenv(name, raising=False)
+
+
+# The word lists of fabrication_guard know none of these.
+@pytest.mark.parametrize("claim", [
+    "Nova kartica je u bilježnici i fokus je na njoj.",
+    "Sheet added. Focus is on it now.",
+    "Das neue Blatt ist drin und ausgewählt.",
+])
+async def test_work_no_call_did_is_sent_back_in_any_language(claim):
+    agent, provider, mac = _agent([_say(claim), _press(), _say("The new sheet is in.")], ["YES"])
+
+    result = await _from_the_mac(agent, "Dodaj novu karticu")
+
+    assert mac.calls == 1 and result == "The new sheet is in."
+    assert provider.forced == [None, "required", None]
+    assert "nothing: no action was made" in provider.asked[0] and claim in provider.asked[0]
+    assert [m["content"] for m in agent.session.messages if m.get("origin") == "rejected"] == [claim]
+    assert _last(agent)["mac_receipt"]["text"] == "On your Mac: 1 action in Numbers, it showed a change"
+
+
+async def test_a_reply_that_stays_false_is_replaced():
+    claim = "Sheet added. Focus is on it now."
+    agent, _, mac = _agent([_say(claim)] * 3, ["YES"] * 3)
+
+    result = await _from_the_mac(agent, "Add a sheet")
+
+    assert mac.calls == 0 and result == ml.NOTHING_REPLY
+    assert _last(agent)["mac_receipt"]["text"] == ml.NOTHING
+
+
+async def test_claiming_more_than_was_done_is_sent_back_with_the_record():
+    agent, provider, mac = _agent(
+        [_press(), _say("All 3 sheets are in."), _press(2), _press(3), _say("All 3 sheets are in.")], ["YES"])
+
+    result = await _from_the_mac(agent, "Add three sheets")
+
+    assert mac.calls == 3 and result == "All 3 sheets are in."
+    note = next(m["content"] for m in agent.session.messages if m.get("origin") == "corrective")
+    assert "more was done" in note and "Insert Sheet 1" in note
+    assert provider.forced == [None, None, None, None, None]    # it may also just correct its words
+    assert len(provider.asked) == 1                              # three acts, "3": no doubt left
+
+
+async def test_claiming_more_to_the_end_ships_with_what_the_record_shows():
+    agent, _, _ = _agent([_press()] + [_say("All 3 sheets are in.")] * 3, ["YES"] * 3)
+
+    result = await _from_the_mac(agent, "Add three sheets")
+
+    assert result == ("All 3 sheets are in.\n\nNote, from the record of this turn: on your Mac: 1 action in "
+                      "Numbers, it showed a change.")
+
+
+async def test_a_plain_answer_ships_as_it_is():
+    agent, provider, _ = _agent([_say("Chess has 32 pieces.")], ["NO"])
+    assert await _from_the_mac(agent, "How many pieces are in chess?") == "Chess has 32 pieces."
+    assert provider.forced == [None] and len(provider.asked) == 1
+
+
+async def test_a_confirmed_act_told_shortly_costs_no_question():
+    agent, provider, _ = _agent([_press(), _say("The new sheet is in.")])
+    assert await _from_the_mac(agent, "Add a sheet") == "The new sheet is in."
+    assert provider.asked == []
+
+
+@pytest.mark.parametrize("answer", ["", RuntimeError("down")])
+async def test_a_check_that_cant_answer_never_blocks_the_reply(answer):
+    agent, _, _ = _agent([_say("Nova kartica je u bilježnici.")], [answer])
+    assert await _from_the_mac(agent, "Dodaj novu karticu") == "Nova kartica je u bilježnici."
+    assert _last(agent)["mac_receipt"]["text"] == ml.NOTHING      # the receipt says it all the same
+
+
+async def test_the_next_turn_starts_from_nothing_and_knows_what_was_done_before():
+    agent, provider, _ = _agent([_press(), _say("The new sheet is in."), _say("Yes, it is in.")], ["NO"])
+    await _from_the_mac(agent, "Add a sheet")
+    assert await _from_the_mac(agent, "Is it in?") == "Yes, it is in."
+    assert "Done earlier" in provider.asked[0] and "Insert Sheet 1" in provider.asked[0]
+    assert _last(agent)["mac_receipt"]["text"] == ml.NOTHING
+
+
+async def test_another_chat_is_asked_about_only_when_the_mac_was_just_worked():
+    agent, provider, _ = _agent([_say("Paris is the capital."), _press(), _say("The sheet is in."),
+                                 _say("Još jedna kartica je u bilježnici."), _press(2), _say("It is in.")], ["YES"])
+    await agent.complete("What is the capital of France?")
+    assert provider.asked == [] and "mac_receipt" not in _last(agent)
+    await agent.complete("Add a sheet in Numbers on my Mac")
+    assert await agent.complete("Još jednu") == "It is in."
+    assert len(provider.asked) == 1
+
+
+async def test_an_automated_turn_is_left_to_the_other_checks():
+    agent, provider, _ = _agent([_say("Sheet added.")])
+    await agent.complete("Add a sheet", turn_origin="cron")
+    assert provider.asked == []

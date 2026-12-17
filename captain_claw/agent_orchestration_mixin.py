@@ -10,6 +10,7 @@ validation have been moved to ``AgentCompletionMixin``.
 import asyncio
 import itertools
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, AsyncIterator, Callable
 
@@ -21,8 +22,8 @@ from captain_claw.agent_stuck import (
     budget_partial,
 )
 from captain_claw import (
-    drive, fabrication_guard, jev_course, jev_narration, jev_progress, loop_guards, mail_authority,
-    msg_origin,
+    drive, fabrication_guard, jev_course, jev_narration, jev_progress, loop_guards, mac_ledger,
+    mail_authority, msg_origin,
     task_course,
     turn_deliverables,
     turn_register,
@@ -1830,6 +1831,83 @@ class AgentOrchestrationMixin:
                          else lambda name: turn_deliverables.has_file_named(self, name)),
         )
         return fabrication_guard.judge_reply(raw, text, facts)
+
+    def _mac_receipt(self) -> dict[str, Any] | None:
+        """What this turn did on the person's Mac, for the line under its reply."""
+        start = getattr(self, "last_turn_start_idx", None)
+        others = isinstance(start, int) and not self._turn_made_no_tool_call(start)
+        return mac_ledger.receipt(self, other_calls=others)
+
+    async def _check_mac_claim(
+        self, verdict: fabrication_guard.Verdict, text: str, turn_start_idx: int, user_input: str,
+        offered: frozenset[str], turn_usage: dict[str, int] | None,
+    ) -> fabrication_guard.Verdict:
+        """A reply about the person's Mac, held against the turn's tally
+        (:mod:`mac_ledger`): *verdict* as it was when the two agree.
+
+        The tally says whether there is a doubt; only then the agent's own
+        model is asked whether the reply tells of work the record doesn't
+        show. No answer (an error, a timeout) leaves *verdict* alone."""
+        turn = getattr(self, "_turn_origin", None)
+        if isinstance(turn, tuple) and turn and turn[0] != "human":
+            return verdict
+        if not str(text or "").strip() or _only_thanks(user_input):
+            return verdict
+        tally = mac_ledger.of(self)
+        no_calls = self._turn_made_no_tool_call(turn_start_idx)
+        if verdict.false:          # turned down already: nothing to ask, only what ships in the end
+            if (no_calls and mac_ledger.from_the_mac(self)
+                    and fabrication_guard.ACTION_CLAIM in verdict.kinds):
+                return replace(verdict, replacement=mac_ledger.NOTHING_REPLY)
+            return verdict
+        if not mac_ledger.concerns(self) and not (
+                # Asked in another chat, with the Mac worked a moment ago: a
+                # reply made of words alone may tell of more work there.
+                no_calls and mac_ledger.MAC_TOOL in offered
+                and self._recent_tool_use(mac_ledger.MAC_TOOL.__eq__)):
+            return verdict
+        if not mac_ledger.doubtful(tally, text):
+            return verdict
+        messages = self.session.messages if self.session else []
+        record = mac_ledger.record_lines(
+            tally, mac_ledger.other_lines(fabrication_guard.tool_steps(messages[turn_start_idx:])))
+        earlier = mac_ledger.earlier_lines(fabrication_guard.tool_steps(messages[:turn_start_idx]))
+        # The check's own answer must not replace what the reply left for its message.
+        kept = getattr(self, "_pending_reasoning_content", "")
+        try:
+            response = await asyncio.wait_for(self._complete_with_guards(
+                messages=[
+                    Message(role="system", content=mac_ledger.CHECK_SYSTEM),
+                    Message(role="user", content=mac_ledger.check_prompt(user_input, text, record, earlier)),
+                ],
+                tools=None,
+                interaction_label="mac_claim_check",
+                turn_usage=turn_usage,
+                max_tokens=mac_ledger.CHECK_TOKENS,
+            ), timeout=mac_ledger.CHECK_TIMEOUT_S)
+            claims = mac_ledger.read_answer(str(getattr(response, "content", "") or ""))
+        except Exception as exc:  # noqa: BLE001 — a check never stops a reply
+            log.warning("The check of the Mac's record failed", error=str(exc) or type(exc).__name__)
+            claims = None
+        finally:
+            self._pending_reasoning_content = kept
+        log.info("Reply held against the Mac's record", acted=tally.acted, changed=tally.changed,
+                 failed=tally.failed, looked=tally.looked, claims_more=claims)
+        if not claims:
+            return verdict
+        has_tool = getattr(getattr(self, "tools", None), "has_tool", None)
+        can_act = not tally.said_no and bool(offered) and (
+            # Held back behind the tool search, it is still the agent's to call.
+            mac_ledger.MAC_TOOL in offered or bool(callable(has_tool) and has_tool(mac_ledger.MAC_TOOL)))
+        return replace(
+            verdict,
+            kinds=("mac_record",),
+            corrective=mac_ledger.corrective(tally, record, can_act=can_act),
+            backstop=mac_ledger.backstop(tally),
+            force_tool=can_act and not tally.acted,
+            # Not one call in the whole turn: there is nothing true to keep of it.
+            replacement=mac_ledger.NOTHING_REPLY if no_calls else "",
+        )
 
     def _reject_fabrication(self, text: str, verdict: fabrication_guard.Verdict) -> None:
         """Store a false reply as rejected (later turns never replay it as an
@@ -4580,6 +4658,12 @@ class AgentOrchestrationMixin:
                 _fab_verdict = self._judge_reply(
                     _raw_reply, _stall_resp_text, turn_start_idx, user_input, _offered_tools,
                 )
+                # Words alone can't tell in every language: the record of what
+                # was done on the person's Mac does.
+                _fab_verdict = await self._check_mac_claim(
+                    _fab_verdict, _stall_resp_text, turn_start_idx, user_input,
+                    _offered_tools, turn_usage,
+                )
             if _fab_verdict.false:
                 _retrying = self._fabrication_retry_count < MAX_FABRICATION_RETRIES
                 _force_tool = _retrying and bool(tool_defs) and _fab_verdict.force_tool
@@ -4593,7 +4677,10 @@ class AgentOrchestrationMixin:
                         self._force_tool_on_next_call()
                     continue
                 # Budget spent, still false: the user is told plainly.
-                if _fab_verdict.backstop:
+                if _fab_verdict.replacement:
+                    _stall_resp_text = _fab_verdict.replacement
+                    response.content = _stall_resp_text
+                elif _fab_verdict.backstop:
                     _stall_resp_text = _stall_resp_text.rstrip() + "\n\n" + _fab_verdict.backstop
                     response.content = _stall_resp_text
             # False-action-claim gate: the reply claims it delegated/sent to a

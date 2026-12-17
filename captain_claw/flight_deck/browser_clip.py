@@ -1511,6 +1511,7 @@ class _ClipRun:
     events: list[dict] = field(default_factory=list)
     live: str = ""             # the answer as the model writes it
     result: str = ""
+    receipt: dict = field(default_factory=dict)   # what was done on the person's Mac (captain_claw/mac_ledger.py)
     error: str = ""
     created: float = field(default_factory=time.monotonic)
     updated: float = field(default_factory=time.monotonic)
@@ -1930,6 +1931,8 @@ async def _run_clip(run: _ClipRun, turn: dict, host: str, port: int, auth: str,
                         parts.append(content)
                         run.live = ""
                         run.result = "\n\n".join(parts)
+                    if isinstance(msg.get("mac"), dict):
+                        run.receipt = msg["mac"]
         run.result = "\n\n".join(parts) if parts else (run.live.strip() or "(The agent finished without a reply — look in Flight Deck.)")
         run.status = "stopped" if run.stop_asked else "done"
     except asyncio.CancelledError:
@@ -2011,6 +2014,8 @@ async def clip_run(clip_id: str, since: int = 0, user: dict = Depends(get_clip_c
     }
     if run.result:
         out["result"] = run.result
+    if run.receipt:
+        out["mac"] = run.receipt
     if run.error:
         out["error"] = run.error
     if _visitor(user) is not None:   # no clip folder: the page's parts are in the visitor's own files

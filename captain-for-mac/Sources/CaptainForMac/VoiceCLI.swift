@@ -371,6 +371,16 @@ enum VoiceCLI {
             check("a run that failed says so, shortly", SpokenLine.done(answer: "", error: "The agent isn't running. Start it in Flight Deck.") == "It didn't work. The agent isn't running. Start it in Flight Deck.")
             check("a run with nothing to tell says “Done.”; nothing but pictures and code says “Done.” too",
                   SpokenLine.done(answer: "", error: nil) == "Done." && SpokenLine.done(answer: "```\nx\n```", error: nil) == "Done.")
+            let none = MacReceipt(text: "Nothing was done on your Mac", acted: 0, looked: 0, changed: 0, failed: 0)
+            let some = MacReceipt(text: "On your Mac: 1 action in Notes, it showed a change", acted: 1, looked: 0, changed: 1, failed: 0)
+            check("“Done.” is never said of a run the count shows did nothing here",
+                  SpokenLine.done(answer: "", error: nil, receipt: none) == "Nothing was done on your Mac."
+                    && SpokenLine.done(answer: "", error: nil, receipt: some) == "Done."
+                    && SpokenLine.done(answer: "It is four.", error: nil, receipt: none) == "It is four.")
+            let counted = try? JSONDecoder().decode(RunState.self, from: Data(##"{"status":"done","events":[],"next":0,"done":true,"mac":{"text":"On your Mac: 2 actions","looked":1,"acted":2,"changed":2,"failed":0,"apps":["Notes"]}}"##.utf8))
+            let older = try? JSONDecoder().decode(RunState.self, from: Data(##"{"status":"done","events":[],"next":0,"done":true}"##.utf8))
+            check("a run's count is read from the deck, and an older deck without one still answers",
+                  counted?.mac?.acted == 2 && counted?.mac?.nothing == false && older != nil && older?.mac == nil)
             let ask = AskRequest(kind: .app, agent: "Scout", title: "Let Scout use Notes?", detail: "It can read and work in its windows.",
                                  answers: [.init(id: "no", title: "Not now")], timeout: 1)
             check("a question on the Mac is said by its title, with how it is answered", SpokenLine.question(ask) == "Let Scout use Notes? Click your answer on the Mac.")

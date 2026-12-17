@@ -362,6 +362,8 @@ def _build_replay_batch(session) -> list[dict]:
                 # the reply: a client merging the replay into a transcript it
                 # already has must not show it as one.
                 payload["step"] = True
+            if role == "assistant" and isinstance(msg.get("mac_receipt"), dict):
+                payload["mac"] = msg["mac_receipt"]      # the line under the reply (mac_ledger)
             if isinstance(msg.get("task"), dict):
                 # A scheduled task's result mirrored here: the client shows
                 # (and matches) the result itself, with the task's label —

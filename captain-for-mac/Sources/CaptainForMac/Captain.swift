@@ -8,6 +8,7 @@ struct Exchange: Identifiable {
     let asked: String
     let answer: String
     let failed: Bool
+    var receipt: MacReceipt?
 }
 
 /// The app's state: what was captured, what the person asks, the agent's run.
@@ -43,6 +44,7 @@ final class Captain: ObservableObject {
     @Published var events: [RunEvent] = []
     @Published var live = ""
     @Published var answer = ""
+    @Published var receipt: MacReceipt?   // what was done on this Mac, by count
     @Published var runError: String?
     @Published var files: [RunFile] = []
     @Published var startedAt = Date()
@@ -442,7 +444,7 @@ final class Captain: ObservableObject {
     /// The run ended: say so, shortly, when it was asked by voice (or always, as set).
     private func ended() {
         guard !stopAsked, prefs.speakMode.speaks(askedByVoice: runByVoice),
-              let line = SpokenLine.done(answer: answer, error: runError) else { return }
+              let line = SpokenLine.done(answer: answer, error: runError, receipt: receipt) else { return }
         speaker.say(line)
     }
 
@@ -556,7 +558,8 @@ final class Captain: ObservableObject {
             "kind": "screen", "agent": agent.slug, "action": "ask", "note": note, "browser": Self.label,
             "follow_up": ["folder": folder], "screen": about, "aloud": aloud,
         ]
-        history.append(Exchange(asked: asked, answer: answer.isEmpty ? (runError ?? "") : answer, failed: answer.isEmpty))
+        history.append(Exchange(asked: asked, answer: answer.isEmpty ? (runError ?? "") : answer, failed: answer.isEmpty,
+                                receipt: receipt))
         followUp = ""
         phase = .sending
         Task {
@@ -600,6 +603,7 @@ final class Captain: ObservableObject {
         events = []
         live = ""
         answer = ""
+        receipt = nil
         runError = nil
         files = []
         nextEvent = 0
@@ -644,6 +648,7 @@ final class Captain: ObservableObject {
         nextEvent = r.next
         live = r.live ?? ""
         if let res = r.result { answer = res }
+        if let mac = r.mac { receipt = mac }
         if let e = r.error { runError = e }
         // What the agent made: what this app sent is no news.
         if let f = r.files { files = f.filter { !Self.sentFiles.contains($0.path) } }
@@ -669,6 +674,7 @@ final class Captain: ObservableObject {
         events = []
         live = ""
         answer = ""
+        receipt = nil
         runError = nil
         files = []
         history = []

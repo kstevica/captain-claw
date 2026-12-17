@@ -70,6 +70,8 @@ _REASONING_EXEMPT_LABELS = _BACKGROUND_MAINTENANCE_LABELS | {
     # The check before delivering, asked again after it ran out of tokens
     # thinking (agent_completion_mixin._delivery_check).
     "delivery_check_quiet",
+    # Does the reply tell of work on the Mac that its record doesn't show? YES or NO.
+    "mac_claim_check",
     "list_task_extractor",
     "research_keyword_extraction",
     "session_description",

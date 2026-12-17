@@ -1524,6 +1524,13 @@ class AgentSessionMixin:
             source_label=_source_label or None,
         )
         _added = self.session.messages[-1]
+        if role == "assistant" and origin == "model" and not tool_calls:
+            # The turn's reply: what was done on the person's Mac, counted by code, shown under it.
+            from captain_claw import mac_ledger
+
+            _receipt = self._mac_receipt() if mac_ledger.concerns(self) else None
+            if _receipt:
+                _added["mac_receipt"] = _receipt
         if isinstance(_words, str) and _words.strip() != str(content or "").strip():
             # The turn's text holds more than the person typed (a picture's
             # lines and guidance): their words, as their chat shows them.
