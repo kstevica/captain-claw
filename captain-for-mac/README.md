@@ -114,15 +114,16 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   be taken back. Keys, sign-ins, what apps keep in the Library and system files are never passed, a file can be
   8 MB at most, and the record says which file left and which arrived. "Agents can pass files" in Settings
   turns all of it off (`Files.swift`).
-- **Playbooks for 60 apps.** For the apps people use most — Finder, Mail, Notes, Numbers, Keynote, the
-  browsers, Word, Excel, Slack, Teams, Zoom, Notion, VS Code and the rest — Captain ships a short page of notes
-  on how that app is laid out and worked: where things are, the shortcuts that are surer than clicking, what
-  to watch for. An agent gets an app's playbook with its first answer from that app in a run (the Mac says
-  which app it worked, by the app's id), and can ask for one before it starts (`playbook`). They are hints
-  written ahead of time, not read off your Mac, and say so: where they and the window differ, the window is
-  right. A playbook changes no rule — what you are asked first and what is never worked stay as they are. The
-  pages are plain text files in `captain_claw/instructions/mac_playbooks/`, one per app; adding one is adding
-  a file (`captain_claw/mac_playbooks.py`).
+- **Playbooks for 86 apps.** For the apps people use most — Finder, Mail, Notes, Numbers, Keynote, the
+  browsers, Word, Excel, Slack, Teams, Zoom, Notion, VS Code, and for pictures, film and music Photoshop,
+  Lightroom, DaVinci Resolve, Final Cut Pro, Logic Pro, Blender and the like — Captain ships a short page of
+  notes on how that app is laid out and worked: where things are, the shortcuts that are surer than clicking,
+  what to watch for. An agent gets an app's playbook with its first answer from that app in a run (the Mac
+  says which app it worked, by the app's id), and can ask for one before it starts (`playbook`). They are
+  hints written ahead of time, not read off your Mac, and say so: where they and the window differ, the window
+  is right. A playbook changes no rule — what you are asked first and what is never worked stay as they are.
+  The pages are plain text files in `captain_claw/instructions/mac_playbooks/`, one per app; adding one is
+  adding a file (`captain_claw/mac_playbooks.py`).
 - **Your input wins:** click or type in the window an agent is working and it pauses until you say go on.
 - **Stop:** Esc twice, the label on the window, the menu-bar icon, the held key, or Flight Deck
   (Connections → Browser). A stopped agent stays stopped until you let it again here.
