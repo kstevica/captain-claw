@@ -99,6 +99,7 @@ enum HandsCLI {
             }
             quit.resume()
             let store = HandsStore(defaults: nil)
+            store.front = false          // the test window stays behind: the person may be working
             // Never the person's own folder for files: one the check names, or one of this run's own.
             store.filesFolder = HandsProbe.arg(args, "--files") ?? NSTemporaryDirectory() + "captain-link-files-\(getpid())"
             let asker = ScriptAsker()
@@ -331,6 +332,7 @@ enum HandsCLI {
             // and the questions go to a stand-in that answers as the test says.
             let store = HandsStore(defaults: nil)
             store.on = true
+            store.front = false          // the test window stays behind: the person may be working
             let asker = ScriptAsker()
             let gate = HandsGate(store: store, agent: "Test agent", asker: asker, decks: ["http://deck.invalid:25080"])
             let fixtureApp = HandsSession.findApp("pid:\(pid)")
@@ -1080,6 +1082,75 @@ enum HandsCLI {
             check("only the person lets it again: then it works", ok(r) && int("button") == n + 1, r,
                   note: gate.paused ? "paused: the person \(gate.pausedBy); front app is the fixture: \(NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)" : "")
 
+            // ── The window an agent works in comes to the front (on unless the person turns it off) ──
+            if !args.contains("--no-front") {
+                func isFront() -> Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
+                func sendBack() async {
+                    if let wasFront, isFront() { wasFront.activate() }
+                    _ = await until(2) { !isFront() }
+                    await nap(0.2)
+                }
+                let kept = UserDefaults(suiteName: "captain-front-selftest-\(getpid())")
+                let one = HandsStore(defaults: kept)
+                let byDefault = one.front
+                one.front = false
+                check("bringing the window to the front is on until the person turns it off, and their choice is kept",
+                      byDefault && !HandsStore(defaults: kept).front)
+                kept?.removePersistentDomain(forName: "captain-front-selftest-\(getpid())")
+
+                await sendBack()
+                store.front = true
+                s.personBusy = { false }
+                check("(the test window is behind another app)", !isFront())
+                n = int("button")
+                r = await act(["action": "press", "find": "Press me"])
+                check("to the front: a step brings the window it works in there, and it stays", ok(r) && int("button") == n + 1 && isFront(), r)
+                r = await act(["action": "press", "find": "Press me"])
+                check("to the front: the next step leaves it there", ok(r) && int("button") == n + 2 && isFront(), r)
+
+                await sendBack()
+                r = await act(["action": "look", "full": true])
+                check("to the front: reading a window brings it there too, and the answer says so", ok(r) && isFront() && say(r).contains("(in front)"), r)
+
+                await sendBack()
+                s.personBusy = { true }
+                let t0 = Date()
+                r = await act(["action": "press", "find": "Press me"])
+                check("to the front: not while the person is typing — the step is done where the window is",
+                      ok(r) && int("button") == n + 3 && !isFront() && Date().timeIntervalSince(t0) < 4, r)
+                let pause = Date().addingTimeInterval(0.6)
+                s.personBusy = { Date() < pause }
+                r = await act(["action": "press", "find": "Press me"])
+                check("to the front: it waits for a pause in their typing, then comes", ok(r) && int("button") == n + 4 && isFront(), r)
+                s.personBusy = { false }
+
+                if let w = AX.elements(AX.attr(AXUIElementCreateApplication(pid), kAXWindowsAttribute)).first {
+                    await sendBack()
+                    AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+                    await nap(1.0)
+                    r = await act(["action": "press", "find": "Press me"])
+                    check("to the front: out of the Dock too", ok(r) && int("button") == n + 5 && isFront()
+                          && (AX.attr(w, kAXMinimizedAttribute) as? Bool) == false, r)
+                }
+
+                await sendBack()
+                let clicks = int("pointer")
+                r = await act(["action": "press", "find": "Pointer only"])
+                check("to the front: after a click with the pointer the window stays there", ok(r) && int("pointer") == clicks + 1 && isFront(), r)
+
+                // Paused: the person has the window, and what an agent reads brings nothing forward.
+                await sendBack()
+                gate.pause("clicked")
+                _ = await act(["action": "look"])
+                check("to the front: not while the agent is paused", !isFront())
+                gate.goOn()
+
+                store.front = false
+                await sendBack()
+                r = await act(["action": "press", "find": "Press me"])
+                check("switched off: the window is worked where it is", ok(r) && !isFront(), r)
+            }
+
             // ── Minimized: what still works, and what says it can't ──
             let appEl = AXUIElementCreateApplication(pid)
             if let w = AX.elements(AX.attr(appEl, kAXWindowsAttribute)).first {
@@ -1223,6 +1294,18 @@ enum HandsCLI {
                     r = await act(["action": "batch", "window": pad, "steps": [["action": "drag", "find": "Card A", "to": "Inbox"]]])
                     landed = await until { str("dropped") == "card-a>Inbox" }
                     check("a plain drag runs inside a batch", ok(r) && landed, r)
+
+                    // With "bring the window to the front" on, the drag leaves its window there.
+                    store.front = true
+                    s.personBusy = { false }
+                    if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { wasFront?.activate(); await nap(0.5) }
+                    r = await act(["action": "drag", "find": "Card A", "window": pad, "to": "Done"])
+                    landed = await until { str("dropped") == "card-a>Done" }
+                    check("to the front: after a drag the window stays there", ok(r) && landed
+                          && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, r)
+                    store.front = false
+                    if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { wasFront?.activate(); await nap(0.5) }
+                    r = await act(["action": "drag", "find": "Card A", "window": pad, "to": "Inbox"])
 
                     // By points in a picture of the window.
                     r = await act(["action": "shot", "window": pad])

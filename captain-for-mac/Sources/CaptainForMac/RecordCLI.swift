@@ -61,6 +61,7 @@ enum RecordCLI {
             // The hands, to change the test window as a person's hand would (nothing of the person's is kept or asked).
             let store = HandsStore(defaults: nil)
             store.on = true
+            store.front = false          // the test window stays behind: the person may be working
             let asker = ScriptAsker()
             let gate = HandsGate(store: store, agent: "Test agent", asker: asker, decks: ["http://deck.invalid:25080"])
             gate.once.insert(HandsGate.key(fixture))

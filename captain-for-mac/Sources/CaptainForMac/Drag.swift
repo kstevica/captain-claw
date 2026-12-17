@@ -144,6 +144,8 @@ extension HandsSession {
         guard allowPointer else {
             throw Fail("needs_pointer", "A drag is done with the pointer, and the pointer isn't allowed here.")
         }
+        arranging = true
+        defer { arranging = false }
         let a = try await dragEnd(req)
         let b = try await dragTarget(req, from: a)
         guard hypot(b.pt.x - a.pt.x, b.pt.y - a.pt.y) >= 3 else {
@@ -200,6 +202,8 @@ extension HandsSession {
         var r = req
         r["path"] = nil
         r["paths"] = nil
+        arranging = true
+        defer { arranging = false }
         let b = try await dragEnd(r)
         guard onScreen(b.t, b.win) else { throw Fail("needs_window", "The window isn't on screen: show it first.") }
         let what = files.count == 1 ? "“\(files[0].lastPathComponent)”" : "\(files.count) files"
@@ -235,7 +239,8 @@ extension HandsSession {
         return "A window of \(name)"
     }
 
-    /// The app in front for the pointer's work; the answer puts back the one that was.
+    /// The app in front for the pointer's work; the answer puts back the one that was — unless the person wants
+    /// the agent's window in front (Front.swift) and isn't typing: then it stays.
     private func bringFront(_ t: Target, _ win: AXUIElement?) async -> () async -> Void {
         let was = NSWorkspace.shared.frontmostApplication
         let wasFront = was?.processIdentifier == t.pid
@@ -248,7 +253,7 @@ extension HandsSession {
         if let win { AXUIElementPerformAction(win, kAXRaiseAction as CFString) }
         await HandsCLI.nap(0.15)
         return {
-            guard !wasFront, let was, !was.isTerminated else { return }
+            guard !wasFront, let was, !was.isTerminated, !(self.gate.store.front && !self.personBusy()) else { return }
             await HandsCLI.nap(0.15)
             AXUIElementSetAttributeValue(AXUIElementCreateApplication(was.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
             was.activate()

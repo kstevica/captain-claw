@@ -21,7 +21,7 @@ extension HandsSession {
 
     private func isOff(_ el: AXUIElement) -> Bool { (AX.attr(el, kAXEnabledAttribute) as? Bool) == false }
 
-    private func poll(_ limit: Double, _ test: @MainActor () -> Bool) async -> Bool {
+    func poll(_ limit: Double, _ test: @MainActor () -> Bool) async -> Bool {
         let t0 = Date()
         while Date().timeIntervalSince(t0) < limit {
             if test() { return true }
@@ -714,6 +714,7 @@ extension HandsSession {
         if let side = (req["side"] as? String)?.lowercased(), !side.isEmpty {
             did.append(try await place(win, side))
         }
+        if !front, await bringForward(t, win) { did.append("in front") }
         let title = AX.string(win, kAXTitleAttribute) ?? ""
         let state = windowState(t, win)
         return ["say": did.isEmpty ? "\(t.name)'s window “\(title)” is already on screen (\(state))."
@@ -783,10 +784,12 @@ extension HandsSession {
         return nil
     }
 
-    /// Start an app, or open a file or an address. Not brought to the front unless asked.
+    /// Start an app, or open a file or an address. Brought to the front when asked, or when the person wants to
+    /// see what agents work in (Front.swift) and isn't typing just now.
     func open(_ req: [String: Any]) async throws -> [String: Any] {
         let cfg = NSWorkspace.OpenConfiguration()
-        let front = (req["front"] as? Bool) ?? false
+        let asked = (req["front"] as? Bool) ?? false
+        let front = asked || (gate.store.front && !personBusy())
         cfg.activates = front
         let where_ = front ? "in front" : "not in front"
         if let address = req["url"] as? String {
@@ -839,8 +842,8 @@ extension HandsSession {
             throw Fail("bad_request", "open needs app (a name), path (a file) or url (an address).")
         }
         if let running = Self.findApp(name) {
-            _ = try target(pid: running.processIdentifier)
-            if front { return try await show(["app": "pid:\(running.processIdentifier)", "front": true]) }
+            let t = try target(pid: running.processIdentifier)
+            if asked || (front && !windows(t).isEmpty) { return try await show(["app": "pid:\(running.processIdentifier)", "front": true]) }
             return ["say": "\(running.localizedName ?? name) is already open.", "way": "none"]
         }
         guard let url = Self.appURL(name) else { throw Fail("not_found", "No app “\(name)” on this Mac.") }
@@ -875,6 +878,7 @@ extension HandsSession {
             throw Fail("no_window", "\(t.name) has no window open.")
         }
         try gate.enter(t.app, win, .read)
+        await bringForward(t, win)
         guard ScreenImage.allowed else { throw Fail("no_permission", Self.noRecording) }
         guard onScreen(t, win), let frame = AX.frame(win) else { throw Fail("needs_window", "The window isn't on screen: there is nothing to picture.") }
         let side = CGFloat(min(max((req["max_side"] as? Int) ?? 1600, 400), 2400))
