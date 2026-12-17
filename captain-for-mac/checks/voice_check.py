@@ -138,9 +138,9 @@ async def main(binary: str) -> int:
 
     async def realtime(ws) -> None:
         config, said = json.loads(await ws.recv()), json.loads(await ws.recv())
-        row = {**config, "text": said["text"], "pieces": 0, "gone": False}
+        row = {**config, "auth": ws.request.headers.get("authorization", ""), "text": said["text"], "pieces": 0, "gone": False}
         live.append(row)
-        if config.get("api_key") != KEY:
+        if row["auth"] != f"Bearer {KEY}":
             await ws.send(json.dumps({"error_code": 401, "error_message": "bad key"}))
             return
         try:
@@ -177,7 +177,7 @@ async def main(binary: str) -> int:
     listen_port = free_port()
     listening_server = await ws_serve(listening, "127.0.0.1", listen_port)
     os.environ["SONIOX_STT_WS_URL"] = f"ws://127.0.0.1:{listen_port}"
-    realtime_server = await websockets.serve(realtime, "127.0.0.1", live_port)
+    realtime_server = await ws_serve(realtime, "127.0.0.1", live_port)
     gb._SONIOX_TTS_WS_URL = f"ws://127.0.0.1:{live_port}"
     os.environ["SONIOX_TTS_URL"] = f"http://127.0.0.1:{speech_port}/tts"
     deck_app = FastAPI()
@@ -211,15 +211,15 @@ async def main(binary: str) -> int:
               report.get("ok") is True, "; ".join(report.get("failed") or []))
         line = next((s for s in live if s.get("text") == "Saved. Two files changed."), None)
         check("the speech service got the line with the owner's key, and the line's language, and streamed all of it",
-              line is not None and line["api_key"] == KEY and line.get("language") == "en" and line["pieces"] == PIECES
-              and not sent, json.dumps({k: v for k, v in (line or {}).items() if k != "api_key"}))
+              line is not None and line["auth"] == f"Bearer {KEY}" and "api_key" not in line and line.get("language") == "en" and line["pieces"] == PIECES
+              and not sent, json.dumps({k: v for k, v in (line or {}).items() if k != "auth"}))
         for _ in range(60):
             if live and live[-1]["gone"]:
                 break
             await asyncio.sleep(0.05)
         check("a line stopped on the Mac is not made any further",
               live[-1]["text"] == "This one is stopped." and live[-1]["gone"] and live[-1]["pieces"] < PIECES,
-              json.dumps({k: v for k, v in live[-1].items() if k != "api_key"}))
+              json.dumps({k: v for k, v in live[-1].items() if k != "auth"}))
 
         first = heard[0] if heard else {"config": {}, "auth": "", "bytes": 0}
         check("the person's words: heard with the owner's key, sent with the connection; the language as a hint; all of the sound",
