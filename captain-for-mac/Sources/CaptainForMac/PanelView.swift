@@ -631,7 +631,7 @@ struct SpeakingRow: View {
                 Text(prefs.speakInterrupt && prefs.voiceMode != .off ? "Speaking — Esc or your voice stops it" : "Speaking — Esc stops it")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Stop") { speaker.stop() }.buttonStyle(.borderless).font(.caption)
+                Button("Stop") { speaker.hush() }.buttonStyle(.borderless).font(.caption)
             }
         } else if let problem = speaker.problem {
             Text(problem).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

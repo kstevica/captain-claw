@@ -4,15 +4,17 @@ import NaturalLanguage
 
 // Hands plan H7d: a short status, spoken.
 //
-// When a task the person asked by voice ends, or waits for their answer on
-// the Mac, Captain says one or two sentences — not the whole answer: that
-// stays in the panel. Esc stops the voice; so does the person speaking
+// While the agent works on a task the person asked by voice, Captain says
+// what it is doing (the agent's own words between its steps); when the task
+// ends, or waits for their answer on the Mac, one or two sentences — not the
+// whole answer: that stays in the panel. Esc stops the voice; so does the person speaking
 // (Captain.swift listens over its own voice, OverSpeech below tells the
 // person's words from Captain's own coming back through the microphone).
 //
 // The sound comes from the person's Flight Deck (its Soniox voice, with the
-// key the deck keeps: this app holds none) and, where the deck has no voice
-// or doesn't answer in time, from this Mac's own voice.
+// key the deck keeps: this app holds none), played while it is still being
+// made (LineSound.swift) and, where the deck has no voice or doesn't answer in
+// time, from this Mac's own voice.
 
 enum SpeakMode: String, CaseIterable, Identifiable {
     case never, voice, always
@@ -136,6 +138,12 @@ enum SpokenLine {
         let why = short(error ?? "", limit: 140).line
         if !why.isEmpty { return "It didn't work. " + why }
         return (error == nil) ? "Done." : nil
+    }
+
+    /// The line for what the agent says it is doing; nil when there is nothing to say aloud.
+    static func step(_ text: String) -> String? {
+        let line = short(text, limit: 160).line
+        return line.contains(where: \.isLetter) ? line : nil
     }
 
     /// The line for a question waiting on the Mac.
@@ -290,8 +298,8 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
     static let shared = Speaker()
 
     enum End: String { case finished, esc, voice, replaced, closed, failed }
-    /// What a line is: how a run ended, a question waiting on the Mac, or the sample in Settings.
-    enum Kind { case status, question, sample }
+    /// What a line is: what the agent is doing, how a run ended, a question waiting on the Mac, or the sample in Settings.
+    enum Kind { case step, status, question, sample }
 
     /// The line being said (or fetched), nil when quiet.
     @Published private(set) var line: String?
@@ -301,7 +309,7 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
     @Published private(set) var problem: String?
 
     /// The deck's voice: the line and its language → sound. nil: there is no deck to ask.
-    var fetch: ((String, String?) async throws -> Data)?
+    var fetch: ((String, String?) async throws -> LineSound)?
     var useDeck: () -> Bool = { true }
     /// Is a question waiting on the Mac said aloud right now?
     var speaksQuestions: () -> Bool = { false }
@@ -314,8 +322,12 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
     var locked: () -> Bool = { ScreenLock.locked }
     /// 0 in the self-test: everything runs, nothing is heard.
     var volume: Float = 1
-    /// The deck's voice has this long to answer before the Mac's own speaks.
+    /// The deck's voice has this long to begin before the Mac's own speaks.
     var deckWait: Double = 6
+    /// What the agent is doing isn't said any more: the person stopped the voice during this run.
+    private(set) var hushed = false
+    /// False in the self-test: an Esc pressed at the Mac meanwhile is not part of it.
+    var watchesEsc = true
     /// A line whose sound never reports its end is ended this long after it should have (the self-test shortens it).
     var slack: Double = 4
 
@@ -323,7 +335,11 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
     private(set) var said: [(line: String, through: String, end: End)] = []
 
     private var turn = 0
+    private var job: Task<Void, Never>?        // the deck's sound, coming in
+    private var late: Timer?
+    private var stream: StreamPlayer?
     private var player: AVAudioPlayer?
+    private var next: String?                  // what the agent did meanwhile: said after this line
     private let synth = AVSpeechSynthesizer()
     private var utterance: AVSpeechUtterance?
     private var monitors: [Any] = []
@@ -346,6 +362,7 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, !locked(), !micOn() else { return }
         stop(.replaced)
+        next = nil
         self.kind = kind
         turn += 1
         let mine = turn
@@ -358,13 +375,52 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
             speakHere(t, lang, mine)
             return
         }
-        let wait = deckWait
-        Task { [weak self] in
-            let data = await Self.within(wait) { try await fetch(t, lang) }
-            guard let self, self.turn == mine, self.line != nil else { return }
-            if let data, self.play(data, mine) { return }
+        // Is it still this line, and has nothing of it been heard?
+        let silent = { [weak self] in self.map { $0.turn == mine && $0.line != nil && $0.through.isEmpty } ?? false }
+        let wait = Timer(timeInterval: deckWait, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard silent(), let self else { return }
+                self.letGo()
+                self.speakHere(t, lang, mine)
+            }
+        }
+        RunLoop.main.add(wait, forMode: .common)
+        late = wait
+        job = Task { [weak self] in
+            do {
+                let sound = try await fetch(t, lang)
+                guard let self, silent() else { return }
+                switch sound {
+                case .file(let data): _ = self.play(data, mine)
+                case .pcm(let rate, let pieces): try await self.play(rate, pieces, mine)
+                }
+            } catch {}
+            // Nothing playable came: this Mac's own voice says it.
+            guard let self, silent() else { return }
+            self.letGo()
             self.speakHere(t, lang, mine)
         }
+    }
+
+    // ── What the agent is doing ──
+
+    /// A run begins: what the agent does is said again (the person may have quieted the last one).
+    func newRun() {
+        stop(.replaced)
+        hushed = false
+    }
+
+    /// What the agent says it is doing. It never cuts in: while a line is being said, only the newest
+    /// of these waits for its end. One that has been overtaken by the next is not worth hearing.
+    func step(_ text: String) {
+        guard !hushed, let t = SpokenLine.step(text), t != line else { return }
+        if speaking { next = t } else { say(t, kind: .step) }
+    }
+
+    /// The person stopped the voice: also what the agent is doing from here on, until the next run.
+    func hush(_ why: End = .closed) {
+        hushed = true
+        stop(why)
     }
 
     /// The question now on the Mac, when questions are said.
@@ -384,13 +440,25 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
     func stop(_ why: End = .closed) {
         guard let was = line else { return }
         turn += 1
-        player?.stop()
-        player = nil
+        next = nil
+        letGo()
         if utterance != nil {
             utterance = nil
             synth.stopSpeaking(at: .immediate)
         }
         finish(was, why)
+    }
+
+    /// Stop the deck's sound: what is playing and what is still on its way.
+    private func letGo() {
+        late?.invalidate()
+        late = nil
+        job?.cancel()
+        job = nil
+        stream?.stop()
+        stream = nil
+        player?.stop()
+        player = nil
     }
 
     /// The sound should be over in *seconds*: if nothing says so by then (and a little), the line is ended.
@@ -413,22 +481,50 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
         unwatchKeys()
         said.append((was, through, why))
         onEnd?(was, why)
-    }
-
-    private static func within(_ seconds: Double, _ work: @escaping () async throws -> Data) async -> Data? {
-        await withTaskGroup(of: Data?.self) { group in
-            group.addTask { try? await work() }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
+        // What the agent did while this was said.
+        if line == nil, let n = next, !hushed {
+            next = nil
+            say(n, kind: .step)
         }
     }
 
     // ── The deck's voice ──
+
+    /// The sound as it comes. Returns when all of it has come (it is then still being played).
+    private func play(_ rate: Double, _ pieces: AsyncThrowingStream<Data, Error>, _ mine: Int) async throws {
+        guard let p = StreamPlayer(rate: rate, volume: volume) else { return }
+        stream = p
+        var whole = true
+        p.onDone = { [weak self] in
+            guard let self, self.stream === p, let was = self.line else { return }
+            self.stream = nil
+            self.finish(was, whole ? .finished : .failed)
+        }
+        // The first sound is out: from here on it is this voice's line.
+        func heard() {
+            guard p.started else { return }
+            if through.isEmpty {
+                late?.invalidate()
+                late = nil
+                through = "deck"
+                if let line { onStart?(line, kind) }
+            }
+            arm(p.left, mine)
+        }
+        do {
+            for try await piece in pieces {
+                guard stream === p, turn == mine else { return }
+                guard p.add(piece) else { break }
+                heard()
+            }
+        } catch {
+            // It broke off: what came is played to its end.
+            if Task.isCancelled { return }
+            whole = false
+        }
+        guard stream === p, turn == mine else { return }
+        if p.finish() { heard() }
+    }
 
     private func play(_ data: Data, _ mine: Int) -> Bool {
         guard data.count > 64, let p = try? AVAudioPlayer(data: data), p.duration > 0 else { return false }
@@ -436,6 +532,8 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
         p.volume = volume
         guard p.prepareToPlay(), p.play() else { return false }
         player = p
+        late?.invalidate()
+        late = nil
         through = "deck"
         arm(p.duration, mine)
         if let line { onStart?(line, kind) }
@@ -511,7 +609,7 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
     // ── Esc ──
 
     private func watchKeys() {
-        guard monitors.isEmpty else { return }
+        guard monitors.isEmpty, watchesEsc else { return }
         if let g = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] e in
             MainActor.assumeIsolated { _ = self?.key(e) }
         }) { monitors.append(g) }
@@ -530,7 +628,7 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
     @discardableResult
     func key(_ e: NSEvent) -> Bool {
         guard speaking, e.type == .keyDown, e.keyCode == 53, !e.isARepeat, RealInput.notOurs(e) else { return false }
-        stop(.esc)
+        hush(.esc)
         return true
     }
 }

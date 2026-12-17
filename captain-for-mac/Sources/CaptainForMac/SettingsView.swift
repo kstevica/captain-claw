@@ -255,6 +255,8 @@ struct VoiceTab: View {
                 Picker("Speak", selection: $prefs.speakMode) {
                     ForEach(SpeakMode.allCases) { m in Text(m.label).tag(m) }
                 }
+                Toggle("Also say what the agent is doing", isOn: $prefs.speakSteps)
+                    .disabled(prefs.speakMode == .never)
                 Picker("Voice", selection: $prefs.speakWith) {
                     ForEach(SpeakWith.allCases) { w in Text(w.label).tag(w) }
                 }
@@ -283,7 +285,7 @@ struct VoiceTab: View {
             } header: {
                 Text("Hear how it went")
             } footer: {
-                Text("When a task ends or waits for your answer on the Mac, Captain says one or two sentences; the whole answer stays in the panel. Esc stops the voice. With “Stop talking when I speak”, the microphone listens while Captain tells how a task ended (when your dictation language is the answer's), and what you say then is put in the message box for you to send. A question on the Mac is answered with a click, never by voice. \(deckNote)")
+                Text("When a task ends or waits for your answer on the Mac, Captain says one or two sentences; the whole answer stays in the panel. With “Also say what the agent is doing”, you hear its short notes while it works. Esc stops the voice, for the rest of that task's notes too. With “Stop talking when I speak”, the microphone listens while Captain tells how a task ended (when your dictation language is the answer's), and what you say then is put in the message box for you to send. A question on the Mac is answered with a click, never by voice. \(deckNote)")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Language") {

@@ -1625,7 +1625,12 @@ _STREAM_SAMPLE_RATE = 24000
 
 
 class SonioxTTSError(RuntimeError):
-    """Soniox refused or failed a synthesis (its message is user-readable)."""
+    """Soniox refused or failed a synthesis (its message is user-readable).
+    ``status`` is the code it gave, as an HTTP status (0: none)."""
+
+    def __init__(self, message: str, status: int = 0) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 async def soniox_tts_pcm(
@@ -1681,7 +1686,8 @@ async def soniox_tts_pcm(
                 continue
             err = msg.get("error_code") or msg.get("error")
             if err:
-                raise SonioxTTSError(str(msg.get("error_message") or err))
+                code = str(msg.get("error_code") or "")
+                raise SonioxTTSError(str(msg.get("error_message") or err), int(code) if code.isdigit() else 0)
             audio_b64 = msg.get("audio")
             if audio_b64:
                 yield base64.b64decode(audio_b64)

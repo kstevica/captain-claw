@@ -573,7 +573,9 @@ final class Captain: ObservableObject {
         runByVoice = byVoice
         byVoice = false
         stopAsked = false
-        speaker.stop(.replaced)
+        speaker.newRun()
+        // Said aloud, what the agent does is asked for twice as often: the voice is to keep up with it.
+        let pause: UInt64 = saysSteps ? 350_000_000 : 700_000_000
         phase = .running
         pollTask?.cancel()
         pollTask = Task { [weak self] in
@@ -598,7 +600,7 @@ final class Captain: ObservableObject {
                         return
                     }
                 }
-                try? await Task.sleep(nanoseconds: 700_000_000)
+                try? await Task.sleep(nanoseconds: pause)
             }
         }
     }
@@ -611,7 +613,11 @@ final class Captain: ObservableObject {
         if let e = r.error { runError = e }
         // What the agent made: what this app sent is no news.
         if let f = r.files { files = f.filter { !Self.sentFiles.contains($0.path) } }
+        if !r.done, !stopAsked, saysSteps, let said = r.events.last(where: { $0.narration == true }) { speaker.step(said.text) }
     }
+
+    /// Is what the agent does in this run said aloud?
+    private var saysSteps: Bool { prefs.speakSteps && prefs.speakMode.speaks(askedByVoice: runByVoice) }
 
     func stop() {
         guard let id = clipID else { return }
