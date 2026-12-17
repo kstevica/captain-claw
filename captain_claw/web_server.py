@@ -276,6 +276,18 @@ def _model_switch_wire(agent: Any) -> dict | None:
         return None
 
 
+def _context_window_wire(agent: Any) -> dict:
+    """*agent*'s last context measurement: this process's, else the one its
+    session kept (a restarted agent hasn't measured yet). {} when none."""
+    window = getattr(agent, "last_context_window", None)
+    if isinstance(window, dict) and window:
+        return dict(window)
+    session = getattr(agent, "session", None)
+    meta = getattr(session, "metadata", None)
+    kept = meta.get("context_window") if isinstance(meta, dict) else None
+    return dict(kept) if isinstance(kept, dict) else {}
+
+
 class SpeakerCapacityError(Exception):
     """No room for another shared-agent speaker instance (global or per member)."""
 
@@ -1430,6 +1442,10 @@ class WebServer:
             # The chat box's model picker: the provider's other models this
             # agent can switch to (None: nothing to switch to).
             "model_switch": _model_switch_wire(agent),
+            # The chat's context meter: the last request's measurement, kept
+            # with the session so it shows on open (each turn's `usage` frame
+            # brings the next one).
+            "context_window": _context_window_wire(agent),
         }
 
     # ── Cron runtime context ─────────────────────────────────────────

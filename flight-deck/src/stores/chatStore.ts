@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { AgentChatWS, splitImageRefs, type ChatMessage, type TokenUsage, type TopicMark } from '../services/agentChat'
+import { parseContextWindow, type ContextWindow } from '../components/agents/contextWindow'
 import { useAuthStore, registerSignOutFlush, registerSignOutTeardown } from './authStore'
 import { useContainerStore } from './containerStore'
 import { useLocalAgentStore } from './localAgentStore'
@@ -1941,6 +1942,9 @@ interface ChatSession {
   // Live cumulative token usage for the in-flight turn (input/output/cache),
   // updated on each LLM call; null between turns.
   liveTurnUsage: TokenUsage | null
+  // What the agent's last request carried, by part (the header's context
+  // meter); null before it measured one.
+  contextWindow: ContextWindow | null
   // Planning mode
   planningEnabled: boolean   // optimistic mirror of agent.plan_mode_auto
   planLevel: string          // optimistic mirror of agent.plan_mode_level
@@ -2240,6 +2244,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       _tokSamples: 0,
       llmTokPerSec: 0,
       liveTurnUsage: null,
+      contextWindow: null,
       planningEnabled: persisted?.planningEnabled ?? false,
       planLevel: persisted?.planLevel ?? 'plain',
       planState: persisted?.planState ?? null,
@@ -2421,6 +2426,8 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     ws.on('session_info', (data) => {
       const id = String(data.id ?? '')
       if (!id) return
+      // The last measurement the session kept: the context meter on open.
+      if ('context_window' in data) updateSession(key, { contextWindow: parseContextWindow(data.context_window) })
       // A model change arrives here too: the pickers follow the new model.
       if (!shared && 'reasoning' in data) updateSession(key, { reasoning: parseProfile(data.reasoning) })
       if (!shared && 'model_switch' in data) updateSession(key, { modelSwitch: parseModelSwitch(data.model_switch) })
@@ -3251,6 +3258,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     ws.on('usage', (data) => {
       // The turn's tokens reach Flight Deck from the agent: read the new total.
       useQuotaStore.getState().refreshSoon()
+      if ('context_window' in data) updateSession(key, { contextWindow: parseContextWindow(data.context_window) })
       const last = data.last as Record<string, number> | undefined
       if (!last) return
       // The turn's numbers onto the queued item, ADDED to what it already
