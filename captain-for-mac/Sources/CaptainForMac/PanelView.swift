@@ -552,7 +552,8 @@ struct RunView: View {
                         Question(text: captain.asked)
                         if running {
                             TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                                Working(events: captain.events, startedAt: captain.startedAt, now: ctx.date)
+                                Working(events: captain.events, agent: captain.agent?.name ?? "", startedAt: captain.startedAt,
+                                        lastAt: captain.lastEventAt ?? captain.startedAt, now: ctx.date)
                             }
                             if !captain.live.isEmpty {
                                 MarkdownView(text: captain.live, size: prefs.textSize).opacity(0.8)
@@ -560,6 +561,7 @@ struct RunView: View {
                                 MarkdownView(text: captain.answer, size: prefs.textSize)
                             }
                         } else {
+                            ActivityFold(events: captain.events, agent: captain.agent?.name ?? "").id(captain.startedAt)
                             if !captain.answer.isEmpty {
                                 MarkdownView(text: captain.answer, size: prefs.textSize)
                             }
@@ -666,27 +668,6 @@ struct Question: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }
-    }
-}
-
-struct Working: View {
-    let events: [RunEvent]
-    let startedAt: Date
-    let now: Date
-
-    var body: some View {
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
-            Text(events.last?.text ?? "Sent — waiting for the agent…")
-                .lineLimit(1).truncationMode(.tail).foregroundStyle(.secondary)
-            Spacer()
-            Text(elapsed).font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
-        }
-    }
-
-    var elapsed: String {
-        let s = max(0, Int(now.timeIntervalSince(startedAt)))
-        return s < 60 ? "\(s)s" : "\(s / 60)m \(s % 60)s"
     }
 }
 

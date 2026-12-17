@@ -276,7 +276,10 @@ enum Demo {
                     captain.focusPanel?()
                     await shot(out, "\(scene.name)-1-compose-\(look)")
                     captain.asked = scene.asked
-                    captain.events = [RunEvent(kind: "status", text: scene.step, tool: nil)]
+                    captain.events = [RunEvent(kind: "status", text: "Sent to \(scene.agent)", tool: nil),
+                                      RunEvent(kind: "status", text: "I'll read what you selected first.", tool: nil, narration: true),
+                                      RunEvent(kind: "activity", text: scene.step, tool: "read"),
+                                      RunEvent(kind: "status", text: "Calling LLM (model)...", tool: nil)]
                     captain.startedAt = Date().addingTimeInterval(-6)
                     captain.answer = ""
                     captain.live = scene.live

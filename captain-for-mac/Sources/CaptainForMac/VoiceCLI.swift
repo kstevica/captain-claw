@@ -381,6 +381,23 @@ enum VoiceCLI {
             let older = try? JSONDecoder().decode(RunState.self, from: Data(##"{"status":"done","events":[],"next":0,"done":true}"##.utf8))
             check("a run's count is read from the deck, and an older deck without one still answers",
                   counted?.mac?.acted == 2 && counted?.mac?.nothing == false && older != nil && older?.mac == nil)
+            // ── What the agent is doing, in the panel ──
+            func ev(_ kind: String, _ text: String, _ tool: String? = nil, said: Bool? = nil) -> RunEvent { RunEvent(kind: kind, text: text, tool: tool, narration: said) }
+            let justSent = ActivityLog([], agent: "Scout")
+            check("a run that was just sent says so", justSent.now == "Sent — waiting for Scout" && justSent.lines.isEmpty && justSent.steps == 0)
+            var told = [ev("status", "Sent to Scout"), ev("status", "Calling LLM (some-model) · 51,689 ctx tokens (32%)...")]
+            check("while the model works: “Scout is thinking”, and never the model's name or its numbers",
+                  ActivityLog(told, agent: "Scout").now == "Scout is thinking" && ActivityLog(told, agent: "Scout").lines.map(\.text) == ["Sent to Scout"])
+            told.append(ev("status", "⚡ Calling LLM (some-model) · 51,689 ctx tokens (32%)..."))
+            check("…and when its answer begins, “is writing”", ActivityLog(told, agent: "Scout").now == "Scout is writing")
+            told += [ev("status", "I'm adding the sheets.", said: true), ev("activity", "Running: mac", "mac"), ev("activity", "Running: mac", "mac"),
+                     ev("activity", "Searching: prices", "web_search")]
+            let log = ActivityLog(told, agent: "Scout")
+            check("its own words and its steps are lines, the same step twice is one", log.lines.map(\.text) == ["Sent to Scout", "I'm adding the sheets.", "Working on your Mac", "Searching: prices"]
+                    && log.lines.map(\.times) == [1, 1, 2, 1] && log.steps == 3 && log.now == "Scout is on it" && log.summary == "Worked through 3 steps")
+            check("words alone are no step", ActivityLog([ev("status", "I'm on it.", said: true)], agent: "Scout").summary == "No steps recorded")
+            check("a long step says how long it has taken", Working.line("Scout is thinking", for: 3) == "Scout is thinking…"
+                    && Working.line("Scout is thinking", for: 65) == "Scout is thinking… 1m 5s")
             let ask = AskRequest(kind: .app, agent: "Scout", title: "Let Scout use Notes?", detail: "It can read and work in its windows.",
                                  answers: [.init(id: "no", title: "Not now")], timeout: 1)
             check("a question on the Mac is said by its title, with how it is answered", SpokenLine.question(ask) == "Let Scout use Notes? Click your answer on the Mac.")

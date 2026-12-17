@@ -673,3 +673,39 @@ async def test_the_turns_origin_goes_with_the_request_and_a_phones_turn_needs_aw
         assert mac.acts[-1]["from"] == "a scheduled task"
         assert (await MacTool().execute(action="look", app="Notes", **_kwargs(tmp_path, _agent=at_desk))).success
         assert "from" not in mac.acts[-1]
+
+
+# ── The steps in words, for the person who follows along ──
+
+
+def test_a_step_on_the_mac_is_told_in_words():
+    from captain_claw.agent_tool_loop_mixin import AgentToolLoopMixin
+
+    def words(**args):
+        return AgentToolLoopMixin._tool_thinking_summary("mac", args)
+
+    assert words(action="press", app="Microsoft Excel", find="Sheet3") == "Pressing “Sheet3” in Microsoft Excel"
+    assert words(action="press", app="Microsoft Excel", ref="e93") == "Pressing something in Microsoft Excel"
+    assert words(action="open", app="Notes") == "Opening Notes"
+    assert words(action="menu", app="Notes", path="File > New Note") == "Choosing File > New Note in Notes"
+    assert words(action="keys", app="Notes", keys="shift+F11") == "Pressing shift+F11 in Notes"
+    assert words(action="batch", app="Notes", steps=[{"action": "look"}, {"action": "keys"}]) == "Working through 2 steps in Notes"
+    assert words(action="apps") == "Looking at what's open"
+    assert words(action="look", app="pid:123") == "Looking at the window"
+    assert words() == "Working on your Mac"
+
+
+def test_what_is_typed_is_never_in_a_steps_words():
+    from captain_claw.tools.mac import step_words
+
+    for args in ({"action": "type", "text": "hunter2"}, {"action": "keys", "keys": "h u n t e r 2"}, {"action": "keys", "keys": "hunter2"},
+                 {"action": "set_text", "find": "Password", "text": "hunter2"}, {"action": "clipboard", "text": "hunter2"},
+                 {"action": "keys", "keys": "shift+h u n t e r 2"}, {"action": "batch", "steps": [{"action": "type", "text": "hunter2"}]}):
+        said = step_words({"app": "Notes", **args})
+        assert "hunter2" not in said and "h u n" not in said, said
+
+
+def test_every_action_has_words_of_its_own():
+    from captain_claw.tools.mac import _STEP_WORDS, ACTIONS, LOCAL_ACTIONS
+
+    assert (ACTIONS | LOCAL_ACTIONS | {"status"}) <= set(_STEP_WORDS)

@@ -189,7 +189,7 @@ extension HandsSession {
 
     /// Is *el* in something that lies over its window (a sheet, a popover, a drawer)?
     /// A picture of the window doesn't show those: what was read is what is under them.
-    private func layered(_ el: AXUIElement) -> Bool {
+    func layered(_ el: AXUIElement) -> Bool {
         var cur: AXUIElement? = el
         var hops = 0
         while let c = cur, hops < 80 {

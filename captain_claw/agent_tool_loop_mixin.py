@@ -249,6 +249,10 @@ class AgentToolLoopMixin:
             if action == "search":
                 return f"Searching Telegram: {str(arguments.get('query', '')).strip()}".rstrip(": ")
             return "Reading Telegram"
+        if name == "mac":
+            from captain_claw.tools.mac import step_words
+
+            return step_words(arguments)
         if name == "whatsapp_web":
             action = str(arguments.get("action", "")).strip().lower()
             chat = str(arguments.get("chat", "")).strip()

@@ -196,6 +196,44 @@ async def _call(method: str, path: str, body: dict[str, Any] | None, timeout: fl
     return data if isinstance(data, dict) else {"ok": False, "error": "Flight Deck's answer made no sense."}
 
 
+_STEP_WORDS = {
+    "status": "Checking on your Mac", "apps": "Looking at what's open", "look": "Looking at the window", "see": "Reading the screen",
+    "shot": "Taking a picture of the window", "press": "Pressing something", "tick": "Ticking a box", "set_text": "Filling in a field",
+    "type": "Typing", "keys": "Pressing keys", "menu": "Choosing from the menu", "select": "Selecting", "scroll": "Scrolling",
+    "drag": "Dragging", "drop": "Dropping files", "show": "Bringing the window up", "open": "Opening", "wait": "Waiting for the window", "clipboard": "Using the clipboard",
+    "put_file": "Putting a file on your Mac", "get_file": "Getting a file from your Mac", "playbook": "Reading its notes on the app",
+    "batch": "Working through a few steps", "find": "Looking for something",
+}
+# The steps whose *find* names what they work on.
+_NAMED_STEPS = {"press": "Pressing", "tick": "Ticking", "set_text": "Filling in", "find": "Looking for", "select": "Selecting"}
+_SHORTCUT = re.compile(r"^(?:(?:cmd|ctrl|alt|opt|option|shift|fn|command|control)\+)+\S{1,12}$", re.IGNORECASE)
+
+
+def step_words(arguments: dict[str, Any]) -> str:
+    """One step on the Mac, for the person who follows along: "Pressing “Sheet3” in Excel".
+    Never what is typed, and of keys only shortcuts: plain ones may spell something."""
+    def cut(value: Any) -> str:
+        return " ".join(str(value or "").split())[:50]
+
+    action = str(arguments.get("action") or "").strip().lower()
+    words = _STEP_WORDS.get(action, "Working on your Mac")
+    app = cut(arguments.get("app"))
+    if app.startswith("pid:"):
+        app = ""
+    if action in _NAMED_STEPS and cut(arguments.get("find")):
+        words = f"{_NAMED_STEPS[action]} “{cut(arguments.get('find'))}”"
+    elif action == "menu" and cut(arguments.get("path")):
+        words = f"Choosing {cut(arguments.get('path'))}"
+    elif action == "keys" and _SHORTCUT.match(str(arguments.get("keys") or "").strip()):
+        words = f"Pressing {cut(arguments.get('keys'))}"
+    elif action == "batch" and isinstance(arguments.get("steps"), list) and arguments["steps"]:
+        count = len(arguments["steps"])
+        words = f"Working through {count} step{'' if count == 1 else 's'}"
+    if not app or action in ("status", "apps"):
+        return words
+    return f"{words} {app}" if action == "open" else f"{words} in {app}"
+
+
 # "120, 44", "[120, 44]", "120x44": a point written as text.
 _POINT = re.compile(r"^\s*[\[(]?\s*-?\d+(\.\d+)?\s*[,x×]\s*-?\d+(\.\d+)?\s*[\])]?\s*$")
 
