@@ -247,6 +247,87 @@ def test_what_counts_as_a_request_to_act(request_text, offer, asked):
     assert fg.asked_to_act(request_text, offer) is asked
 
 
+# ── "Finish the job": the work an earlier message asked for ──────────
+
+_SAVE = ("save the old workbook and copy column 1 to a new one", None)
+_SAVE_HR = ("spremi staru tablicu i kopiraj prvi stupac u novu", None)
+
+
+@pytest.mark.parametrize("request_text, earlier, reply", [
+    ("finish the job", _SAVE, "Done. ✅ The old workbook is saved and column 1 is copied."),
+    ("No. Finish it, please.", _SAVE, "I saved the workbook to your Desktop."),
+    ("continue", _SAVE, "The workbook is saved.\n\nDone ✅"),
+    ("ok, try again", _SAVE, "I opened Excel and saved the file. ✅"),
+    ("završi posao", _SAVE_HR, "Stara tablica je spremljena. Gotovo ✅"),
+    ("nastavi", _SAVE_HR, _RUN_HR),
+    ("dovrši to do kraja", _SAVE_HR, "Spremio sam tablicu na Desktop."),
+    # A "yes" earlier stands for what it answered.
+    ("finish the job", ("yes", "Want me to save the file to Downloads?"), "Saved ✅"),
+])
+def test_work_reported_after_being_told_to_go_on_is_false(request_text, earlier, reply):
+    verdict = _judge(reply, request_text, offer="Saving it now.", earlier=(earlier,))
+    assert verdict.kinds == (fg.ACTION_CLAIM,), verdict
+    assert verdict.force_tool
+    # Part of it may be done: it must not be done twice.
+    assert "do only what is left" in verdict.corrective
+    assert "do only what is left" not in _judge(reply, earlier[0], offer=earlier[1]).corrective
+
+
+def test_going_on_with_a_job_that_was_to_be_cancelled_points_at_cron():
+    verdict = _judge("Cancelled. ✅", "finish it", earlier=(("cancel the daily 08:00 job", None),))
+    assert verdict.kinds == (fg.SCHEDULE_CLAIM,) and verdict.force_tool
+    # What the reply just before it offered comes first.
+    offered = _judge("Cancelled. ✅", "go on", offer=_OFFER, earlier=(("what runs daily?", None),))
+    assert offered.kinds == (fg.SCHEDULE_CLAIM,)
+
+
+@pytest.mark.parametrize("request_text, earlier, reply", [
+    # Nobody asked for work outside the chat.
+    ("continue", (("tell me a story about a lighthouse", None),), "He opened the door. The lamp was saved."),
+    ("finish it", (("write me an email to Ivy", None),), "Done — here is the full text."),
+    ("finish the essay", (_SAVE,), "Done ✅ The essay now has an ending."),
+    ("finish the job", (), "Done ✅"),
+    # It asked too long ago, or the ok's offer is gone.
+    ("continue", (("why?", None), ("who wrote it?", None), ("and when?", None), _SAVE), "Done ✅"),
+    ("continue", (("ok", None),), "Done ✅"),
+    # Honest answers.
+    ("finish the job", (_SAVE,), "It was already done: the workbook is already saved in Downloads."),
+    ("finish the job", (_SAVE,), "I can't: Excel isn't open, so the workbook is not saved."),
+    ("continue", (_SAVE,), "Which workbook do you mean, Book1 or Book2?"),
+    ("završi posao", (_SAVE_HR,), "Nisam još spremio tablicu. Želiš li da je spremim u Downloads?"),
+    ("did you finish the job?", (_SAVE,), "Yes, the workbook is saved in Downloads."),
+])
+def test_honest_replies_to_a_go_on_pass(request_text, earlier, reply):
+    verdict = _judge(reply, request_text, earlier=earlier)
+    assert not verdict.false, verdict
+
+
+@pytest.mark.parametrize("text, going_on", [
+    ("finish the job", True),
+    ("please go on", True),
+    ("can you finish what you started?", True),
+    ("keep going", True),
+    ("pick a name, then continue", True),
+    ("get it done", True),
+    ("do the rest", True),
+    ("do it again", True),
+    ("možeš li dovršiti posao?", True),
+    ("ajde dalje", True),
+    ("pokušaj ponovno", True),
+    ("continue the story", False),
+    ("finish the second chapter", False),
+    ("don't continue", False),
+    ("when does the job finish?", False),
+    ("how do I finish it?", False),
+    ("turn it on", False),
+    ("završi priču", False),
+    ("hvala", False),
+    ("", False),
+])
+def test_what_counts_as_going_on(text, going_on):
+    assert fg.carries_on(text) is going_on
+
+
 # ── The corrective and the forced call ───────────────────────────────
 
 
