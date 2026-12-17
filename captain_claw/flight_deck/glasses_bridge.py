@@ -1646,7 +1646,7 @@ async def soniox_tts_pcm(
     import base64
     import secrets as _secrets
 
-    import websockets
+    from websockets.asyncio.client import connect
 
     if not api_key:
         from captain_claw.flight_deck.soniox_routes import NOT_CONNECTED_DECK, key_for
@@ -1655,8 +1655,9 @@ async def soniox_tts_pcm(
         if not api_key:
             raise SonioxTTSError(NOT_CONNECTED_DECK)
     stream_id = "g_" + _secrets.token_hex(4)
+    # The key goes with the connection, never in this message: Soniox refuses
+    # a connection that sends it only here from 15 January 2027.
     config = {
-        "api_key": api_key,
         "stream_id": stream_id,
         "model": os.environ.get("SONIOX_TTS_MODEL", "tts-rt-v1"),
         "language": language or os.environ.get("SONIOX_TTS_LANGUAGE", "en"),
@@ -1664,8 +1665,9 @@ async def soniox_tts_pcm(
         "audio_format": _STREAM_FORMAT,
         "sample_rate": _STREAM_SAMPLE_RATE,
     }
-    async with websockets.connect(
+    async with connect(
         _SONIOX_TTS_WS_URL,
+        additional_headers={"Authorization": f"Bearer {api_key}"},
         max_size=4 * 1024 * 1024,
         ping_interval=20,
         ping_timeout=10,

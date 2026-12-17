@@ -139,7 +139,7 @@ screen = [
     "pyautogui>=0.9.54",
     "sounddevice>=0.4.0",
     "numpy>=1.24.0",
-    "soniox>=0.1.0",
+    "soniox>=2.10.0",
 ]
 faces = [
     "insightface>=0.7.3",

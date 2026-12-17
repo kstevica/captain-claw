@@ -550,7 +550,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.1.0" },
     { name = "scikit-learn", specifier = ">=1.3.0" },
     { name = "scikit-learn", marker = "extra == 'vector'", specifier = ">=1.3.0" },
-    { name = "soniox", marker = "extra == 'screen'", specifier = ">=0.1.0" },
+    { name = "soniox", marker = "extra == 'screen'", specifier = ">=2.10.0" },
     { name = "sounddevice", marker = "extra == 'screen'", specifier = ">=0.4.0" },
     { name = "sqlite-vec", marker = "extra == 'faces'", specifier = ">=0.1.6" },
     { name = "structlog", specifier = ">=23.0.0" },
@@ -3974,16 +3974,16 @@ wheels = [
 
 [[package]]
 name = "soniox"
-version = "2.3.2"
+version = "2.13.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/94/c0/92fe5341deca421fac4db15dc0f4ac353cf3ff02c83528fd58b9bf6c7d35/soniox-2.3.2.tar.gz", hash = "sha256:f238d2b9bcf7a4fc1f0bf8ccf5243401bc9396537d109aaf710ed1fad142cede", size = 1069727, upload-time = "2026-05-04T14:20:41.683Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f0/9c/a59652c2330e770812d2d244108125d70d7da35ca22b34f8cb2bdc6f8757/soniox-2.13.0.tar.gz", hash = "sha256:2dc7404182047ce87a8f763dbfbae3b50854aac18a17da8cd6b610490ff4415e", size = 1428785, upload-time = "2026-12-15T10:28:31.182288Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/62/cd/9f930f4e38b0ea4032e1521cd3e4a899fc8c1da54b120048dbc8158b5997/soniox-2.3.2-py3-none-any.whl", hash = "sha256:c8911f84ffdf21edc07af79024421fb397d00341993a3f0d438d9909fd5112d5", size = 53278, upload-time = "2026-05-04T14:20:38.971Z" },
+    { url = "https://files.pythonhosted.org/packages/14/65/258283c2b0b337644564a0b2b6c9c85f25a7a4af4271114e5315d97770f3/soniox-2.13.0-py3-none-any.whl", hash = "sha256:f67372017ce7fcc8181a6fcf0c8ae1f18409fbafdb367b18762f0807d39f71e1", size = 142663, upload-time = "2026-12-15T10:28:26.876255Z" },
 ]
 
 [[package]]

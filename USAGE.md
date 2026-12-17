@@ -1158,7 +1158,7 @@ When a chat user asks for a spoken reply and the agent made none, the chat bridg
 
 **Voices** (all speak every supported language; the group is the accent): Maya, Daniel, Noah, Nina, Emma, Jack, Adrian, Claire, Grace, Owen, Mina, Kenji · British: Oliver, Arthur, Isla, Victoria · Spanish: Rafael, Mateo, Lucia, Sofia · Australian: Cooper, Mason, Ruby, Elise · Indian: Arjun, Rohan, Priya, Meera.
 
-**The hotkey and the web mic** use Soniox realtime streaming (or OpenAI Whisper / Gemini as a fallback; `tools.screen_capture.stt_provider` picks one). Under Flight Deck they get a short-lived Soniox key for each session.
+**The hotkey and the web mic** use Soniox realtime streaming (or OpenAI Whisper / Gemini as a fallback; `tools.screen_capture.stt_provider` picks one). Under Flight Deck they get a short-lived Soniox key for each session. Streaming needs the `soniox` package 2.10 or newer: older ones send the key in a way Soniox refuses from 15 January 2027, so with one of those the recording is transcribed whole instead. A deck's self-update doesn't touch this optional package; upgrade it with `pip install -U soniox`.
 
 ### telegram_inbox
 
