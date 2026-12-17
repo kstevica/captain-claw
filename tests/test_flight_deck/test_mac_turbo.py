@@ -66,12 +66,15 @@ class Rig:
         self.said: list[str] = []
         self.checks = list(checks or [])            # does the reply claim more than was done? (NO, unless said here)
         self.checked: list[str] = []
+        self.later: list[dict] = []                # what looking again answers
 
     async def act(self, action: str, args: dict) -> dict:
         self.asked.append((action, args))
         if action == "apps":
             return {"ok": True, "content": "\n".join(self.apps), "data": {"apps": [{"name": a, "allowed": True} for a in self.apps]}}
         if action == "look":
+            if not args.get("full") and self.later:
+                return self.later.pop(0)
             return {"ok": True, "content": WINDOW, "data": {"in_app": args.get("app") or "Excel"}}
         return self.acts.pop(0)
 
@@ -125,6 +128,18 @@ def test_a_step_with_no_change_to_see_is_looked_at_again_before_done():
     assert out.kind == "done" and out.rounds == 2
     assert "not every one showed a change" in rig.prompts[1][-1]["content"]
     assert len(rig.worked) == 1                 # and not pressed twice to be sure
+
+
+def test_what_comes_a_moment_later_is_read_before_it_answers(monkeypatch):
+    """Answered off the outline from before the press, it told an old line as the new one."""
+    monkeypatch.setattr(mt, "SETTLE_S", 0.0)
+    rig = Rig([plan(PRESS, {"action": "wait", "text": "start"}, finish=False), plan(finish=True, say="It says “Done later”.")],
+              [went("Pressed.", "It is there.", changed=False)])
+    rig.later = [{"ok": True, "content": "Nothing in it has changed", "data": {"same": True}},
+                 {"ok": True, "content": "1 line has changed\n+ “Done later”", "data": {"same": False}}]
+    out = rig.run("Press Later, wait for a new line and tell me what it says")
+    assert out.text == "It says “Done later”." and not rig.later
+    assert "The window now:\n1 line has changed\n+ “Done later”" in rig.prompts[1][-1]["content"]
 
 
 def test_jev_says_done_and_the_model_isnt_asked_again():
@@ -257,6 +272,23 @@ def test_a_guess_to_wait_for_costs_little():
     steps, _ = mt._steps_of({"steps": [{"action": "wait", "text": "Saved"}, {"action": "wait", "text": "x", "timeout": 300},
                                        {"action": "press", "ref": "e1", "then": "Saved"}]})
     assert [s.get("timeout") for s in steps] == [mt.WAIT_S, mt.WAIT_MAX_S, None] and steps[2]["then"]["timeout"] == mt.WAIT_S
+
+
+def test_a_press_planned_before_the_search_is_answered_waits_for_it():
+    """Planned together, the press was a guess: it hit the button beside the table."""
+    found = {"ok": True, "content": "1 found.\n[e41] button “Act 29”", "data": {"in_app": "Excel"}}
+    rig = Rig([plan({"action": "find", "text": "Act 29"}, {"action": "press", "ref": "e1"}, finish=True, say="Pressed Act 29."),
+               plan({"action": "press", "ref": "e41"}, finish=True, say="Pressed Act 29.")], [found, did("Pressed button “Act 29”.")])
+    out = rig.run("Press Act 29")
+    assert rig.worked == [("find", {"text": "Act 29"}), ("press", {"ref": "e41"})] and out.kind == "done"
+    assert "The 1 step after that was not done" in rig.prompts[1][-1]["content"]
+
+
+def test_steps_as_small_models_write_them():
+    steps, why = mt._steps_of({"steps": [{"action": "scroll", "find": {"text": "Row 27"}}, {"action": "select", "ref": "Row 27"},
+                                         {"action": "press", "find": {"text": "Save", "kind": "button"}}, {"action": "press", "ref": "[e24]"}]})
+    assert why == "" and steps[0] == {"action": "scroll", "find": "Row 27"} and steps[1] == {"action": "select", "find": "Row 27"}
+    assert steps[2] == {"action": "press", "find": "Save", "kind": "button"} and "find" not in steps[3]
 
 
 def test_files_and_pictures_arent_turbos():

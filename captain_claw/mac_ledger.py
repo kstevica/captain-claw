@@ -316,6 +316,7 @@ def check_prompt(request: str, reply: str, record: Sequence[str], earlier: Seque
         "Take each thing the reply says was done on their computer (opened, added, written, moved, saved, closed, "
         "selected…) and look for the entry that did it. Choosing, picking and selecting are one thing; so are writing, "
         "typing, filling in and putting text; so are pressing and clicking; and an action's effects belong to it. "
+        "An entry that FAILED is no reason to doubt a thing that a later entry did. "
         "What the reply says it saw, read or found in a window, and what it says was not done, needs no entry. Is there "
         "anything it says was done that has no entry in either list, or that was done fewer times than it says? The "
         "reply can be in any language.\n"

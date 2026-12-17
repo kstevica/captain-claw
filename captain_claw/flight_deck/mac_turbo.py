@@ -53,6 +53,7 @@ PLAN_TIMEOUT_S = 40.0
 JEV_TIMEOUT_S = 4.0
 WAIT_S = 1.5                  # waiting for something to turn up on the Mac, when the model names no time…
 WAIT_MAX_S = 10.0             # …and when it does
+SETTLE_S = 1.0                # what comes a moment after a press that showed no change
 MAX_STEPS = 10
 OUTLINE_CHARS = 14_000        # the window, as the model gets it
 RESULT_CHARS = 6_000          # what a round's steps answered
@@ -88,9 +89,9 @@ steps: what to do now, in order, at most 10. They run in one go and stop at the 
 - select {ref|find}; a row, tab or radio button; with "option" it picks from a pop-up
 - scroll {find} brings it into view; or {dir: "down", pages: 1}
 - open {app} or {path} or {url}
-- find {text}; searches the whole window, also what is off screen
+- find {text}; searches the whole window, also what is off screen. You get its answer before any further step, so make it the last one. Not needed to press or select a thing whose name you know: use "find" in that step
 - look {app, window}; another window as an outline
-- wait {text|window}; only for something you know will come
+- wait {text|window}; only for words you know will come and that aren't in the window yet. For something new whose words you don't know, stop with finish false: you get what is new
 - see {}; only for a window whose outline says it shares little of what it shows
 - drag {ref|find, to}
 A step may carry "app" and "window" when it isn't the window you were given.
@@ -188,6 +189,36 @@ def _patient(cond: dict[str, Any]) -> None:
     cond["timeout"] = max(0.1, min(asked, WAIT_MAX_S))
 
 
+_REF_RE = re.compile(r"[a-z]{1,2}\d+")
+# What only finds something out: a step planned after it, before its answer is seen, is a guess.
+_LOOKS = frozenset({"find", "look", "see"})
+
+
+def _plain(step: Any) -> Any:
+    """A step the way small models write it, as it is meant: ``find: {text, kind}`` and a name given as a ref."""
+    if not isinstance(step, dict):
+        return step
+    step = dict(step)
+    if isinstance(step.get("find"), dict):
+        named = step.pop("find")
+        step.update({"find": named.get("text") or named.get("find") or named.get("name") or "",
+                     **{k: named[k] for k in ("kind", "of") if named.get(k) and not step.get(k)}})
+    ref = step.get("ref")
+    if isinstance(ref, str) and ref.strip() and not _REF_RE.fullmatch(ref.strip().strip("[]")):
+        step.pop("ref")
+        step["find"] = step.get("find") or ref.strip()
+    return step
+
+
+def _until_seen(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The steps up to the first that finds something out; what comes after waits for its answer.
+    (In one plan with "find Act 29", a model pressed the button next to the table: a guess.)"""
+    for n, step in enumerate(steps):
+        if step.get("action") in _LOOKS:
+            return steps[: n + 1]
+    return steps
+
+
 def _steps_of(plan: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
     """The plan's steps as the Mac reads them, or why they can't go."""
     from captain_claw.tools import mac
@@ -195,7 +226,8 @@ def _steps_of(plan: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
     raw = plan.get("steps")
     if raw in (None, [], {}):
         return [], ""
-    steps, why = mac.fit_steps([raw] if isinstance(raw, dict) else raw)
+    raw = [raw] if isinstance(raw, dict) else raw
+    steps, why = mac.fit_steps([_plain(s) for s in raw] if isinstance(raw, list) else raw)
     for step in steps:
         if step["action"] == "wait":
             _patient(step)
@@ -297,6 +329,7 @@ class _Work:
         self.shown: set[str] = set()      # the apps a window of which the model was given
         self.refused = False
         self.doubts = 0
+        self.in_app = ""                  # the app the last step was in
 
     # What it calls, timed and counted.
 
@@ -425,6 +458,7 @@ class _Work:
                 text += "\n(The app didn't confirm it.)"
             told.append(text + self._book(data))
             in_app = str(extra.get("in_app") or "")
+            self.in_app = in_app or self.in_app
             if data.get("ok"):
                 if in_app and in_app not in self.shown and action not in ("look", "find", "apps"):
                     seen = await self.act("look", {"app": in_app, "full": True})      # an app it wasn't shown yet
@@ -446,6 +480,17 @@ class _Work:
                 continue
             return False, code, "\n\n".join(told)
         return True, "", "\n\n".join(told)
+
+    async def _what_is_new(self, more_to_come: bool) -> str:
+        """The window again after steps that showed no change (the Mac answers with what is different).
+        Without it an answer would be read off the outline from before them."""
+        if not self.in_app:
+            return ""
+        seen = await self.act("look", {"app": self.in_app})
+        if more_to_come and seen.get("ok") and (seen.get("data") or {}).get("same"):
+            await asyncio.sleep(SETTLE_S)
+            seen = await self.act("look", {"app": self.in_app})
+        return f"\n\nThe window now:\n{_cut(seen.get('content'), RESULT_CHARS)}" if seen.get("ok") else ""
 
     # Checking.
 
@@ -529,6 +574,9 @@ class _Work:
                     continue
                 reply = await self._reply(" ".join(str(plan.get("say") or "").split()))
                 finish = plan.get("finish") is True
+                planned, steps = len(steps), _until_seen(steps)
+                held = planned - len(steps)
+                finish = finish and not held
                 if self.refused or not steps:
                     ended = await self._no_steps(reply)
                     if ended is not None:
@@ -548,18 +596,23 @@ class _Work:
                         return self.end("hand_over", why="its steps kept failing")
                 else:
                     failed = 0
+                    each = self.tally.changed - changed == self.tally.acted - acted > 0
+                    if self.tally.acted > acted and not each:
+                        answered = _cut(answered, RESULT_CHARS) + await self._what_is_new(not finish or "wait" in {s["action"] for s in steps})
+                    if held:
+                        answered += (f"\n\nThe {held} step{'s' if held != 1 else ''} after that {'were' if held != 1 else 'was'} not "
+                                     "done: you hadn't seen this yet. Give what is left to do now, with what it shows.")
                     if finish and reply:
-                        each = self.tally.changed - changed == self.tally.acted - acted > 0
                         ended, doubt = await self._finished(reply, answered, each)
                         if ended is not None:
                             return ended
-                        told = _cut(answered, RESULT_CHARS)
+                        told = _cut(answered, 2 * RESULT_CHARS)
                         if doubt:
                             self._tell(f"{told}\n\n{doubt}")
                         else:                    # it was told what doesn't fit: what the steps answered comes before that
                             self.messages[-1]["content"] = f"{told}\n\n{self.messages[-1]['content']}"
                         continue
-                self._tell(_cut(answered, RESULT_CHARS))
+                self._tell(_cut(answered, 2 * RESULT_CHARS))
                 if self.out.rounds > 1 and self._jev is not None:
                     watching = asyncio.create_task(self.jev(self._state(answered), _check_questions(finished=False)))
             return self.end("hand_over", why="it needed more steps than a quick job")
