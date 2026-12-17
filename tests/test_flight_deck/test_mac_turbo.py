@@ -284,6 +284,40 @@ def test_a_press_planned_before_the_search_is_answered_waits_for_it():
     assert "The 1 step after that was not done" in rig.prompts[1][-1]["content"]
 
 
+@pytest.mark.parametrize("second", [{"action": "press", "ref": "e2"}, {"action": "press", "find": "Sheet3"}])
+def test_what_went_through_unseen_is_never_done_twice(second):
+    """Its true sentence was doubted, and it pressed the button again to be sure."""
+    rig = Rig([plan(PRESS, finish=True, say="Pressed."), plan(finish=True, say="Pressed."), plan(second, finish=True, say="Pressed."),
+               plan(finish=True, say="Pressed.")], [did(changed=False)], checks=["YES", "NO"])
+    out = rig.run("Press Sheet3")
+    assert (out.kind, len(rig.worked), out.tally.acted) == ("done", 1, 1)
+    assert "never done twice" in rig.prompts[3][-1]["content"]
+
+
+def test_the_check_is_told_what_a_ref_is():
+    rig = Rig([plan(PRESS, finish=True, say="Pressed it.")], [did()])
+    rig.run()
+    assert "(e2 is button “Sheet3”)" in rig.checked[0]
+
+
+def test_an_unseen_step_isnt_handed_to_another_to_do_again():
+    rig = Rig([plan(PRESS, finish=True, say="Pressed and saved."), plan(finish=True, say="Pressed and saved."),
+               plan(finish=True, say="Pressed and saved.")], [did(changed=False)], checks=["YES", "YES"])
+    out = rig.run("Press Sheet3 and save")
+    assert (out.kind, out.text) == ("done", "On your Mac: 1 action in Excel, no change seen.")
+
+
+def test_asked_for_three_times_it_is_done_three_times():
+    rig = Rig([plan(PRESS, PRESS, PRESS, finish=True, say="Pressed three times."), plan(finish=True, say="Pressed three times.")],
+              [went("Pressed.", "Pressed.", "Pressed.", changed=False)])
+    assert rig.run("Press Sheet3 three times").kind == "done" and len(rig.worked[0][1]["steps"]) == 3
+
+
+def test_a_button_that_shows_a_change_may_be_pressed_again():
+    rig = Rig([plan(PRESS), plan(PRESS, finish=True, say="Two pages on.")], [did(), did()])
+    assert rig.run("Go two pages on").kind == "done" and len(rig.worked) == 2
+
+
 def test_steps_as_small_models_write_them():
     steps, why = mt._steps_of({"steps": [{"action": "scroll", "find": {"text": "Row 27"}}, {"action": "select", "ref": "Row 27"},
                                          {"action": "press", "find": {"text": "Save", "kind": "button"}}, {"action": "press", "ref": "[e24]"}]})
@@ -363,7 +397,7 @@ def test_the_full_agent_is_told_and_its_check_reads_it():
     words = "\n".join(context_note_lines([note])) + "\nClick Sheet3 and save"
     lines = mac_ledger.quick_lines(words)
     assert "press “Sheet3” in Excel" in lines[0] and "done, the window changed" in lines[0]
-    assert "FAILED" in lines[1] and "Don't do again what went through" in lines[2]
+    assert "FAILED" in lines[1] and "never do it again" in lines[2]
     assert mac_ledger.quick_lines("Click Sheet3 and save") == []
 
 

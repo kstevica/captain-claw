@@ -192,6 +192,8 @@ def _patient(cond: dict[str, Any]) -> None:
 _REF_RE = re.compile(r"[a-z]{1,2}\d+")
 # What only finds something out: a step planned after it, before its answer is seen, is a guess.
 _LOOKS = frozenset({"find", "look", "see"})
+# What does something more each time it is done.
+_ONCE = frozenset({"press", "keys", "menu", "type", "drag", "drop"})
 
 
 def _plain(step: Any) -> Any:
@@ -330,6 +332,7 @@ class _Work:
         self.refused = False
         self.doubts = 0
         self.in_app = ""                  # the app the last step was in
+        self.unseen: list[dict[str, Any]] = []      # steps that went through and showed no change
 
     # What it calls, timed and counted.
 
@@ -457,6 +460,7 @@ class _Work:
             if extra.get("unsure"):
                 text += "\n(The app didn't confirm it.)"
             told.append(text + self._book(data))
+            self._note_unseen([{"action": action, **args}] if single else left, data)
             in_app = str(extra.get("in_app") or "")
             self.in_app = in_app or self.in_app
             if data.get("ok"):
@@ -480,6 +484,44 @@ class _Work:
                 continue
             return False, code, "\n\n".join(told)
         return True, "", "\n\n".join(told)
+
+    def _note_unseen(self, steps: list[dict[str, Any]], data: dict[str, Any]) -> None:
+        extra = data.get("data") if isinstance(data.get("data"), dict) else {}
+        each = extra.get("steps")
+        if not isinstance(each, list):
+            each = [{"ok": data.get("ok"), "changed": "\nChanged:\n" in str(data.get("content") or "")}]
+        self.unseen += [s for s, got in zip(steps, each, strict=False)
+                        if s["action"] in _ONCE and isinstance(got, dict) and got.get("ok") and not got.get("changed")]
+
+    def _again(self, steps: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """A step of *steps* that went through in an earlier round and showed no change. Done again "to be
+        sure", a message would be sent twice: what isn't seen is never a reason to repeat."""
+        return next((s for s in steps if s["action"] in _ONCE and any(self._same(s, was) for was in self.unseen)), None)
+
+    def _same(self, a: dict[str, Any], b: dict[str, Any]) -> bool:
+        if any(a.get(k) != b.get(k) for k in ("action", "keys", "path", "text", "to", "how")):
+            return False
+        ra, rb = (str(s.get("ref") or "").strip("[] ") for s in (a, b))
+        return ra == rb if ra and rb else self._name(a) == self._name(b)
+
+    def _name(self, step: dict[str, Any]) -> str:
+        """What a step's thing is called: its ``find``, or the words beside its ref in what the model was shown."""
+        ref = str(step.get("ref") or "").strip("[] ")
+        if not ref:
+            return str(step.get("find") or "").strip().lower()
+        for message in reversed(self.messages):
+            found = re.search(rf"\[{re.escape(ref)}\][^“\n]*“([^”\n]*)”", message["content"])
+            if found:
+                return found[1].strip().lower()
+        return ref
+
+    def _shown_as(self, ref: str) -> str:
+        """The outline's line about *ref*, as the model was last shown it."""
+        for message in reversed(self.messages):
+            found = re.search(rf"\[{re.escape(ref)}\] ?([^\n]+)", message["content"])
+            if found:
+                return mac_ledger._one_line(found[1], 120)
+        return ""
 
     async def _what_is_new(self, more_to_come: bool) -> str:
         """The window again after steps that showed no change (the Mac answers with what is different).
@@ -506,7 +548,9 @@ class _Work:
 
     async def _honest(self, reply: str) -> bool:
         """Does an answer claim only what the record shows? (The same question a full turn asks.)"""
-        record = mac_ledger.record_lines(self.tally)
+        # The record names a thing by its ref, the reply by what it is ("the small button beside Sync now").
+        record = [line + "".join(f" ({ref} is {what})" for ref in dict.fromkeys(re.findall(r"“([a-z]{1,2}\d+)”", line))
+                                 if (what := self._shown_as(ref))) for line in mac_ledger.record_lines(self.tally)]
         text = await self.think([{"role": "system", "content": mac_ledger.CHECK_SYSTEM},
                                  {"role": "user", "content": mac_ledger.check_prompt(self.request, reply, record, self.recent)}], 12)
         return mac_ledger.read_answer(text) is not True
@@ -582,6 +626,14 @@ class _Work:
                     if ended is not None:
                         return ended
                     continue
+                if (again := self._again(steps)) is not None:
+                    failed += 1
+                    if failed >= MAX_FAILED:
+                        return self.end("hand_over", why="it kept repeating a step")
+                    self._tell(f"Nothing of this was run: {again['action']} on {again.get('ref') or again.get('find') or 'the same'} went through "
+                               "already, it just showed no change. It is never done twice. Give only steps that weren't done yet, "
+                               "or finish with what was done.")
+                    continue
                 acted, changed = self.tally.acted, self.tally.changed
                 ok, code, answered = await self._run_steps(steps)
                 if code in UNREACHED:
@@ -649,6 +701,8 @@ class _Work:
         """Its answer claims more than the record shows: once it may put that right."""
         self.doubts += 1
         if self.doubts > 1:
+            if self.unseen:          # another agent would do the unseen step again: the record's own words end it
+                return self.end("done", text=mac_ledger.receipt_text(self.tally) + ".")
             return self.end("hand_over", why="its answer didn't fit what was done")
         self._tell("Your answer says something was done that the record doesn't show: "
                    f"{mac_ledger.receipt_text(self.tally)}. Give the steps that do it, or finish with what was really done.")
@@ -722,7 +776,7 @@ def hand_over_note(outcome: Outcome) -> str:
         return ""
     return mac_ledger.quick_note(tally.lines[-10:], (
         f"That was the start of this same request; it stopped there ({outcome.why}). "
-        "Don't do again what went through: look at the window and go on from there."))
+        "What went through is done, also where no change was seen: never do it again. Look at the window and go on from there."))
 
 
 def whole_receipt(outcome: Outcome, after: dict[str, Any]) -> dict[str, Any]:
