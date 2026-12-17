@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import struct
 from typing import Any
 
@@ -36,12 +37,30 @@ try:
 except ImportError:
     _HAS_AUDIO = False
 
+# The live model, and the first SDK that sends the key with the connection
+# (``Authorization`` header). Older ones put it in the first message, which
+# Soniox refuses from 15 January 2027.
+SONIOX_RT_MODEL = "stt-rt-v6"
+_SONIOX_SDK_MIN = (2, 10)
+
+
+def _soniox_sdk_ok(version: str) -> bool:
+    """Whether this ``soniox`` version sends the key with the connection."""
+    found = re.match(r"(\d+)\.(\d+)", version)
+    return bool(found) and (int(found[1]), int(found[2])) >= _SONIOX_SDK_MIN
+
+
 try:
+    from importlib.metadata import version as _version
+
     from soniox import AsyncSonioxClient as _AsyncSonioxClient  # noqa: F401
 
-    _HAS_SONIOX = True
+    _SONIOX_SDK = _version("soniox")
 except ImportError:
-    _HAS_SONIOX = False
+    _SONIOX_SDK = ""
+
+# An older SDK counts as none: voice is then recorded and transcribed whole.
+_HAS_SONIOX = _soniox_sdk_ok(_SONIOX_SDK)
 
 
 # ---------------------------------------------------------------------------
@@ -161,9 +180,13 @@ def _resolve_stt_api_key(provider: str) -> str:
 
 async def soniox_realtime_key() -> str:
     """A key for one Soniox realtime (mic → WebSocket) session, or "" when
-    realtime isn't possible (no SDK, no key, Flight Deck refused). Under Flight
-    Deck it is a short-lived key minted with the owner's key."""
+    realtime isn't possible (no SDK or one too old, no key, Flight Deck
+    refused). Under Flight Deck it is a short-lived key minted with the owner's
+    key."""
     if not _HAS_SONIOX:
+        if _SONIOX_SDK:
+            log.warning("soniox_sdk_too_old", installed=_SONIOX_SDK,
+                        hint="live transcription needs soniox 2.10 or newer: pip install -U soniox")
         return ""
     from captain_claw import soniox_client
     from captain_claw.soniox_api import SonioxError
@@ -309,8 +332,8 @@ def realtime_stt_sync(
         )
     if not _HAS_SONIOX:
         raise RuntimeError(
-            "Soniox realtime STT requires the 'soniox' package. "
-            "Install with: pip install soniox"
+            "Soniox realtime STT requires the 'soniox' package, 2.10 or newer. "
+            "Install with: pip install -U soniox"
         )
 
     import queue as _queue
@@ -322,7 +345,7 @@ def realtime_stt_sync(
 
     client = SonioxClient(api_key=api_key)
     config = RealtimeSTTConfig(
-        model="stt-rt-v4",
+        model=SONIOX_RT_MODEL,
         audio_format="pcm_s16le",
         sample_rate=sample_rate,
         num_channels=1,

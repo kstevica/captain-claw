@@ -1,4 +1,5 @@
 import { createContext, useContext, useState, useRef, useEffect, useCallback, useMemo, useId, memo } from 'react'
+import { ContextMeter } from './ContextMeter'
 import {
   AlarmClock,
   Info,
@@ -423,6 +424,7 @@ export function ChatPanel({ variant = 'default' }: { variant?: 'default' | 'simp
   )
   const headerTools = (
     <>
+    <ContextMeter window={session.contextWindow} />
     {!kiosk && !shared && (
       <button
         onClick={() => setShowFlows(true)}

@@ -4110,6 +4110,16 @@ class AgentContextMixin:
             else "section_image_policy_tool.md"
         )
         visual_check_block = self._build_visual_check_block()
+        # The chat's context meter shows these apart from the instructions
+        # (_system_prompt_part_tokens): each kind's blocks as they went in.
+        _parts: dict[str, list[str]] = {
+            "tools": [tool_list_block],
+            "profile": [personality_block, user_context_block, session_context_block],
+            "team": [fleet_identity_block, fleet_instructions_block, peer_agents_block, team_block],
+            "memory": [reflection_block, insights_block, nervous_system_block, briefing_block],
+            "skills": [],
+        }
+        self._system_prompt_parts = _parts
 
         from captain_claw import __version__, __build_date__
 
@@ -4257,10 +4267,13 @@ class AgentContextMixin:
                 if _apps:
                     _member_block = f"{_member_block}\n\n{_apps}"
                 base_prompt = insert_tenant_block(base_prompt, _member_block)
+                _parts["profile"].append(_member_block)
                 if _shared:
                     base_prompt = insert_tenant_block(base_prompt, _shared)
+                    _parts["profile"].append(_shared)
                 if _own_shared:
                     base_prompt = insert_tenant_block(base_prompt, _own_shared)
+                    _parts["profile"].append(_own_shared)
                 # Course: a member's turn gets the deck-wide goals only —
                 # never the owner's or this agent's own.
                 from captain_claw.tenant_context import load_course_deck
@@ -4273,6 +4286,7 @@ class AgentContextMixin:
                            or getattr(self, "_tenant_hidden", False)) else ""
                 if _course_deck:
                     base_prompt = insert_tenant_block(base_prompt, _course_deck)
+                    _parts["profile"].append(_course_deck)
             except Exception:
                 pass
         elif (not _is_being_body()
@@ -4290,6 +4304,7 @@ class AgentContextMixin:
                 ))
                 if _tenant_block:
                     base_prompt = insert_tenant_block(base_prompt, _tenant_block)
+                    _parts["profile"].append(_tenant_block)
                 # Course: what this agent's work is for — the deck's goals,
                 # its owner's and its own (flight_deck/course_carrier.py).
                 from captain_claw.tenant_context import load_course_context
@@ -4300,6 +4315,7 @@ class AgentContextMixin:
                 ))
                 if _course_block:
                     base_prompt = insert_tenant_block(base_prompt, _course_block)
+                    _parts["profile"].append(_course_block)
                 # Family: who made whom — this agent's parent, siblings and
                 # children (flight_deck/family_carrier.py).
                 from captain_claw.tenant_context import load_family_context
@@ -4307,8 +4323,10 @@ class AgentContextMixin:
                 _family_block = load_family_context()
                 if _family_block:
                     base_prompt = insert_tenant_block(base_prompt, _family_block)
+                    _parts["profile"].append(_family_block)
                 if _shared:
                     base_prompt = insert_tenant_block(base_prompt, _shared)
+                    _parts["profile"].append(_shared)
                 # PR D: who this agent is shared with — owner instances only.
                 from captain_claw.shared_usage import usage_instance_allowed
                 from captain_claw.tenant_context import load_public_visitors, load_shared_members
@@ -4316,10 +4334,12 @@ class AgentContextMixin:
                     _members_block = load_shared_members()
                     if _members_block:
                         base_prompt = insert_tenant_block(base_prompt, _members_block)
+                        _parts["profile"].append(_members_block)
                     # Its public page, when it has one — owner instances only too.
                     _visitors_block = load_public_visitors()
                     if _visitors_block:
                         base_prompt = insert_tenant_block(base_prompt, _visitors_block)
+                        _parts["profile"].append(_visitors_block)
             except Exception:
                 pass
 
@@ -4356,6 +4376,7 @@ class AgentContextMixin:
             except Exception:
                 skills_section = ""
         if skills_section:
+            _parts["skills"].append(skills_section)
             return f"{base_prompt.strip()}\n\n{skills_section}\n"
         return base_prompt
 
@@ -5479,6 +5500,26 @@ class AgentContextMixin:
         if self.session and isinstance(self.session.metadata, dict):
             self.session.metadata["context_window"] = dict(window)
 
+    def _system_prompt_part_tokens(self, system_prompt: str) -> dict[str, int]:
+        """Tokens per kind of block in *system_prompt* (tools, skills, profile,
+        team, memory), for the chat's context meter; the rest is instructions.
+
+        A block a prompt template leaves out (micro / nano) isn't counted.
+        """
+        parts = getattr(self, "_system_prompt_parts", None)
+        if not isinstance(parts, dict):
+            return {}
+        out: dict[str, int] = {}
+        for kind, texts in parts.items():
+            total = 0
+            for text in texts or []:
+                block = str(text or "").strip()
+                if block and block[:200] in system_prompt:
+                    total += self._count_tokens(block)
+            if total:
+                out[str(kind)] = total
+        return out
+
     def _build_messages(
         self,
         tool_messages_from_index: int | None = None,
@@ -5527,6 +5568,10 @@ class AgentContextMixin:
             # reports it apart from the static instructions.
             _dynamic = system_prompt.partition("<!-- CACHE_SPLIT -->")[2]
             self._turn_system_prompt_dynamic_tokens = self._count_tokens(_dynamic) if _dynamic.strip() else 0
+            try:
+                self._turn_system_prompt_parts = self._system_prompt_part_tokens(system_prompt)
+            except Exception:
+                self._turn_system_prompt_parts = {}
         # Drive: tell the model how far to go this turn (drive.py). Added
         # after the cached prompt, at its very end, so the static part's
         # cache and the per-turn prompt cache above are untouched; nothing at
@@ -6431,6 +6476,10 @@ class AgentContextMixin:
             "workspace_manifest_used": 1 if "workspace_manifest" in _note_kinds else 0,
             "over_budget": 1 if prompt_tokens > context_budget else 0,
             "utilization": (prompt_tokens / context_budget) if context_budget else 0.0,
+            # The chat's context meter: the system prompt's parts, and when
+            # history is compacted (a share of history_budget_tokens).
+            "system_parts": dict(getattr(self, "_turn_system_prompt_parts", None) or {}),
+            "compaction_threshold": float(cfg.context.compaction_threshold),
         }
         if _governed and self.session:
             # What the next call's fold projection measures growth from.
