@@ -3,11 +3,16 @@
 The file *contents* of the VFS are reached with the ordinary ``read`` /
 ``write`` / ``edit`` / ``glob`` / ``grep`` tools using ``vfs:<project>/...``
 paths. This tool covers the operations those don't: discovering projects,
-listing/inspecting the tree, and moving/removing/creating entries.
+listing/inspecting the tree, moving/removing/creating entries, and copying
+a file between the agent's own files and the shared folders (``copy``: any
+file type, without passing its contents through the model — before it, an
+agent handing a report on had to re-write it with ``write`` or copy it with
+the shell, after finding the folders on disk).
 """
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 import time
 from pathlib import Path
@@ -32,7 +37,9 @@ from captain_claw.vfs import (
 
 log = get_logger(__name__)
 
-_ACTIONS = ("info", "list_projects", "ls", "tree", "stat", "mkdir", "mv", "rm")
+_ACTIONS = ("info", "list_projects", "ls", "tree", "stat", "mkdir", "mv", "copy", "rm")
+COPY_MEMBER_REFUSED = ("copy isn't available in a shared chat: read the file, then write it "
+                       "where it should go.")
 _TREE_MAX = 500
 
 
@@ -57,9 +64,13 @@ class VfsTool(Tool):
         "with those tools using vfs: paths; use THIS tool for: "
         "info (show the active user/project/root); list_projects; "
         "ls (one level); tree (recursive); stat; mkdir; mv (path -> to); "
-        "rm (recursive optional). Paths may be 'vfs:proj/sub' or just 'proj/sub'."
+        "rm (recursive optional); copy (path -> to: ONE file between your own files "
+        "and the shared folders, any type, e.g. path='saved/showcase/<session>/report.pdf' "
+        "to='vfs:reports/' — for copy a vfs: path is a shared folder and any other path "
+        "is one of your own files; to ending in '/' keeps the name). "
+        "Paths may be 'vfs:proj/sub' or just 'proj/sub' (except for copy)."
     )
-    timeout_seconds = 15.0
+    timeout_seconds = 60.0   # copy moves a whole file (15 s was enough before it)
     parameters = {
         "type": "object",
         "properties": {
@@ -70,7 +81,11 @@ class VfsTool(Tool):
             },
             "to": {
                 "type": "string",
-                "description": "Destination path for mv.",
+                "description": "Destination path for mv and copy.",
+            },
+            "overwrite": {
+                "type": "boolean",
+                "description": "For copy: replace a file already at `to`.",
             },
             "recursive": {
                 "type": "boolean",
@@ -86,11 +101,15 @@ class VfsTool(Tool):
         path: str = "",
         to: str = "",
         recursive: bool = False,
+        overwrite: bool = False,
         **kwargs: Any,
     ) -> ToolResult:
         try:
             if action not in _ACTIONS:
                 return ToolResult(success=False, error=f"Unknown action: {action}. Valid: {', '.join(_ACTIONS)}")
+
+            if action == "copy":
+                return await self._copy(path, to, overwrite=bool(overwrite), kwargs=kwargs)
 
             if action == "info":
                 from captain_claw import speaker as _speaker
@@ -267,6 +286,104 @@ class VfsTool(Tool):
                 # Never str(e) for a shared folder: it can carry a host path.
                 return ToolResult(success=False, error=pack_access.PACK_PATH_MESSAGE)
             return ToolResult(success=False, error=str(e))
+
+    # ── copy ─────────────────────────────────────────────────────────
+
+    async def _copy(self, path: str, to: str, *, overwrite: bool, kwargs: dict[str, Any]) -> ToolResult:
+        """Copy ONE file between the agent's own files and the shared folders.
+
+        Here a ``vfs:`` value is a shared folder and anything else one of the
+        agent's own files (as its file tools show them), so at least one side
+        is ``vfs:``. On a sign-in deck deck_confine already ruled ``path`` as
+        a read and ``to`` as a write. A shared-agent member never copies:
+        speaker.py's rules for their own files and their folders don't map onto
+        one call that crosses them. Shared folders (``vfs:@…``) and read-only
+        folders are never written."""
+        from captain_claw import speaker as _speaker
+        from captain_claw.vfs import readonly_reason
+
+        if _speaker.member_bound():
+            return ToolResult(success=False, error=COPY_MEMBER_REFUSED)
+        src_raw, dst_raw = (path or "").strip(), (to or "").strip()
+        if not src_raw or not dst_raw:
+            return ToolResult(success=False, error="copy needs path (the file) and to (where the copy goes).")
+        src_vfs, dst_vfs = is_vfs_path(src_raw), is_vfs_path(dst_raw)
+        if not (src_vfs or dst_vfs):
+            return ToolResult(success=False, error=(
+                "copy goes to or from a shared folder, so one side is a vfs: path "
+                "(e.g. to='vfs:reports/'). Between your own files use read and write."))
+
+        # The file.
+        if src_vfs:
+            src = resolve_vfs_path(src_raw)
+            if src is not None and pack_access.pack_of_path(src) is not None and not pack_access.result_ok(src):
+                src = None
+        else:
+            from captain_claw.tools.flight_deck import _resolve_local_file
+
+            src = _resolve_local_file(kwargs, src_raw)
+        if src is None or not src.is_file():
+            return ToolResult(success=False, error=f"No such file: {src_raw}. Copy takes one file "
+                                                   "(as your file tools show its path).")
+
+        # Where it goes.
+        if dst_vfs:
+            if pack_access.is_pack_value(dst_raw):
+                return ToolResult(success=False, error=pack_access.PACKS_READ_ONLY_MESSAGE)
+            proj, rel = split_scheme(dst_raw)
+            why = readonly_reason(proj)
+            if why:
+                return ToolResult(success=False, error=f"'{proj or default_project()}' cannot be changed: "
+                                                       f"{why.rstrip('.')}.")
+            dest = resolve_vfs_path(dst_raw)
+            if dest is None:
+                return ToolResult(success=False, error=f"Invalid vfs path (escapes user root): {dst_raw}")
+            if not rel or dst_raw.endswith("/") or dest.is_dir():
+                # A folder (vfs:reports is the folder, never a file of that name).
+                dest = dest / src.name
+        else:
+            from captain_claw.tools.write import WriteTool
+
+            into_dir = dst_raw.endswith("/")
+            dest = WriteTool.resolve_local_target(dst_raw.rstrip("/") + (f"/{src.name}" if into_dir else ""),
+                                                  kwargs)
+        shown_dst = to_display(dest) if dst_vfs else self._own_display(dest, kwargs)
+        if dest.is_dir():
+            return ToolResult(success=False, error=f"{shown_dst} is a folder: end `to` with '/' to copy into it.")
+        if dest.exists() and dest.resolve() == src.resolve():
+            return ToolResult(success=False, error="That is the file itself: copy it to another place or name.")
+        if dest.exists() and not overwrite:
+            return ToolResult(success=False, error=(
+                f"{shown_dst} is already there: pass overwrite=true to replace it, or copy to another name."))
+        await asyncio.to_thread(self._copy_file, src, dest)
+        size = dest.stat().st_size
+        registry = kwargs.get("_file_registry")
+        if not dst_vfs and registry is not None:
+            # Like write: later reads find it by the name it was asked for.
+            try:
+                registry.register(logical_path=dst_raw, physical_path=str(dest),
+                                  task_id=str(kwargs.get("_task_id", "")))
+            except Exception:
+                pass
+        shown_src = to_display(src) if src_vfs else self._own_display(src, kwargs)
+        log.info("vfs copy", src=shown_src, dest=shown_dst, size=size)
+        return ToolResult(success=True, content=f"Copied {shown_src} -> {shown_dst} ({size:,} bytes)")
+
+    @staticmethod
+    def _copy_file(src: Path, dest: Path) -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dest)
+
+    @staticmethod
+    def _own_display(p: Path, kwargs: dict[str, Any]) -> str:
+        """One of the agent's own files as its file tools show it (saved/…)."""
+        for base in (kwargs.get("_runtime_base_path"),):
+            if base:
+                try:
+                    return str(Path(p).resolve().relative_to(Path(base).resolve()))
+                except (ValueError, OSError):
+                    pass
+        return str(p)
 
     # ── helpers ──────────────────────────────────────────────────────
 

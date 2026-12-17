@@ -445,6 +445,10 @@ def _kind(name: str, field: str, kind: str, arguments: dict) -> str:
     if kind == "payments":
         # prepare's source is the invoice file; purchase's is how it's paid.
         return "read" if action == "prepare" else "none"
+    if kind == "vfs" and name == "vfs" and action == "copy":
+        # copy crosses the agent's own files and the VFS: `path` (vfs: or a
+        # host path) is read, `to` written, each ruled as a file tool's would be.
+        return "read" if field == "path" else "write"
     return kind
 
 

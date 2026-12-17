@@ -360,8 +360,21 @@ class MacHands:
         if not said:
             return {}, "put_file needs file: the path of one of your files (a file you made, saved or were given)."
         found: Path | None = None
+        from captain_claw import vfs
+
+        if vfs.is_vfs_path(said):
+            # A file in its shared folders (vfs:<folder>/<path>), resolved in its
+            # own VFS; a shared folder's (vfs:@…) only when it is a visible one.
+            from captain_claw import pack_access
+
+            real = vfs.resolve_vfs_path(said)
+            if real is not None and (pack_access.pack_of_path(real) is None or pack_access.result_ok(real)) \
+                    and real.is_file():
+                found = real
+            if found is None:
+                return {}, f"There is no file “{said}” in your shared folders. Check it with the vfs tool (ls)."
         registry = self.kwargs.get("_file_registry")
-        if registry is not None:
+        if found is None and registry is not None:
             try:
                 physical = registry.resolve(said)
             except Exception:
@@ -593,7 +606,7 @@ class MacTool(Tool):
         "window back on screen; front=true to the front) · open (app, or path = a file with "
         "optional with_app, or url) · clipboard (text sets it; none reads it) · drag (ref/find/at, let go "
         "at to= or by=: a slider, a card, a file's icon) · drop (path = a file on the Mac, onto "
-        "ref/find/at: an attachment) · put_file (file = one of YOUR files → saved in the Mac's Captain "
+        "ref/find/at: an attachment) · put_file (file = one of YOUR files, or a vfs: one → saved in the Mac's Captain "
         "folder; its answer gives the path there, for open or drop) · get_file (path = a file on the "
         "Mac → a copy among your files; a bare name is in the Captain folder, no path lists it).\n"
         "Reads: look (ref opens one list or group; all=true includes what is off screen) · find (text: "
@@ -653,7 +666,8 @@ class MacTool(Tool):
                                     "Mac's Captain folder and needs no question; for a file anywhere else "
                                     "(\"~/Documents/plan.pdf\") the person is asked each time. Up to 8 MB."},
             "file": {"type": "string",
-                     "description": "put_file: one of your own files, by its path as your file tools show it. It is "
+                     "description": "put_file: one of your own files, by its path as your file tools show it, "
+                                    "or one in your shared folders (vfs:<folder>/<path>). It is "
                                     "saved on the Mac in the Captain folder (~/Downloads/Captain unless the person "
                                     "chose another), never over a file that is there. Up to 8 MB."},
             "paths": {"type": "array", "items": {"type": "string"},

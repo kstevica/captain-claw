@@ -2435,6 +2435,11 @@ def check_tool_paths(
         rules = SPEAKER_PATH_MAP.get(name)
         if rules is None:
             return original, PATH_REFUSED_PREFIX + "this tool has no path rules"
+        if name == "vfs" and args.get("action") == "copy":
+            # copy's `path` is a host path unless it says vfs: — the vfs_any
+            # rule below would check it as a folder of theirs (tools/vfs.py
+            # refuses a member's copy too).
+            return original, PATH_REFUSED_PREFIX + "copy a file by reading it, then writing it where it goes"
         if name in SPEAKER_FILE_TOOLS and roots is None:
             return original, FILES_UNAVAILABLE_MESSAGE
         for rule in rules:

@@ -461,6 +461,30 @@ async def test_files_pass_both_ways_between_the_agent_and_the_mac(deck, agent_of
         assert not got.success and "8 MB at most" in got.error and "Don't try the same file again" in got.error
 
 
+async def test_put_file_takes_a_file_from_the_shared_folders(deck, agent_of, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("CLAW_VFS_ROOT", str(tmp_path / "vfs"))
+    monkeypatch.setenv("CLAW_VFS_USER", "local")
+    for var in ("FD_OWNER_ID", "CLAW_VFS_SCOPE", "CLAW_VFS_PROJECT"):
+        monkeypatch.delenv(var, raising=False)
+    shared = tmp_path / "vfs" / "local" / "reports" / "q4.pdf"
+    shared.parent.mkdir(parents=True)
+    shared.write_bytes(b"%PDF shared")
+
+    def answer(act):
+        return {"ok": True, "content": "Saved “q4.pdf” (11 bytes) on the Mac: ~/Downloads/Captain/q4.pdf."}
+
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=answer, hello={"files": True}) as mac:
+        got = await MacTool().execute(action="put_file", file="vfs:reports/q4.pdf", **_kwargs(tmp_path))
+        assert got.success and mac.acts[-1]["file"] == {"name": "q4.pdf",
+                                                         "data": base64.b64encode(b"%PDF shared").decode()}
+        asked = len(mac.acts)
+        for missing in ("vfs:reports/nope.pdf", "vfs:reports", "vfs:../../etc/passwd"):
+            got = await MacTool().execute(action="put_file", file=missing, **_kwargs(tmp_path))
+            assert not got.success and "shared folders" in got.error, missing
+            assert str(tmp_path) not in got.error
+        assert len(mac.acts) == asked
+
+
 async def test_a_mac_that_never_heard_of_files_is_not_sent_one(deck, agent_of, tmp_path):  # noqa: F811
     mine = tmp_path / "report.pdf"
     mine.write_bytes(b"%PDF the report")
