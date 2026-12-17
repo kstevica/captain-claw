@@ -1,13 +1,14 @@
 """Replies that report tool work nobody did.
 
 A weak model that sees earlier sends replayed as "Checking… / **Sent** — ID …"
-(the calls behind them are not replayed) writes that shape without making
+(the calls behind them are not replayed, only counted: see
+:func:`captain_claw.msg_origin.calls_record`) writes that shape without making
 the call: it says an email went out, quotes a Message ID no tool returned,
 narrates searches it never ran. The agent loop
 (:mod:`captain_claw.agent_orchestration_mixin`) gathers what the turn did into
 :class:`TurnFacts` and asks :func:`judge_reply` about each reply before it
 ships; the :class:`Verdict` says whether the reply is false, what to tell the
-model, and the line to append once the retries are spent. Four checks, one
+model, and the line to append once the retries are spent. Several checks, one
 decision:
 
 * A mail claim (:func:`claims_mail_sent`) with no email out this turn — no
@@ -23,11 +24,18 @@ decision:
   whose reply still says "Searching for the thread…", "Checked the calendar —".
 * A WhatsApp send claim (:func:`_whatsapp_claim`): "I messaged Ana on WhatsApp"
   with no ``whatsapp_web`` send that answered "Sent to … on WhatsApp".
+* Finished work (:func:`_action_claims`): a turn that was asked to act
+  (:func:`asked_to_act`: "save the workbook", "yes" to "want me to cancel
+  it?") and made no tool call, whose reply still reports the work done — on
+  the computer, in files, in the schedule ("Book1 je spremljen", "Cancelled.
+  ✅", "The story is saved and done").
 
 The corrective only ever asks the model to make its reply true. It never asks
 for a send or a calendar change: whether the user wanted one is theirs to
 say, and a second copy, an email or an invitation nobody asked for is worse
-than a false "Sent". A flagged reply
+than a false "Sent". Only the finished-work check, which runs on a request to
+act, points at the tools that do it and has the retry call one
+(``Verdict.force_tool``). A flagged reply
 costs a full-context call, so the claim detector lets ambiguous lines pass: a
 digest of other people's mail or of the user's own sends, a letter drafted for
 the user, a file, picture or voice note delivered to the chat, a calendar
@@ -71,6 +79,7 @@ DELEGATION_CLAIM = "false_delegation"  # says other agents did work; none was co
 SCHEDULE_CLAIM = "false_schedule_change"  # says a scheduled job changed; none did (or another did)
 SKIPPED_TOOLS = "scheduled_no_tools"  # a scheduled run called none of the tools its task names
 CLAIMED_FILE = "claimed_file"         # hands over a file nothing made and that doesn't exist
+ACTION_CLAIM = "false_action"         # asked to act, no tool call, yet reports the work as done
 
 
 # ── Tool results ─────────────────────────────────────────────────────
@@ -2317,6 +2326,451 @@ SCHEDULE_BACKSTOP_OTHER = ("Note: the scheduled job removed in this turn is not 
                            "above — check the list of scheduled jobs.")
 
 
+# ── Finished actions ─────────────────────────────────────────────────
+#
+# Asked to save a workbook on the Mac and copy a column, a small local model
+# answered with the whole run as text — "Spremam ga. / Dijalog je otvoren. /
+# Book1 je spremljen. Sada kopiram prvu kolonu. / Gotovo. ✅" — and made no tool
+# call (2026-12). The same agent had said "Cancelled. ✅" of a scheduled job
+# that kept running, and "The story is saved and done" when asked to open Word.
+# Checked only in a turn that made no tool call: a reply to a request to DO
+# something that reports it done — on the computer, in files, in the schedule —
+# is false, whatever the tool would have been.
+#
+# What a claim must be about. Plain words for text in the chat ("table", "the
+# story") count only next to a verb that can't happen in a chat (saved, opened,
+# pasted): "Added a column to the table" may be the table in the reply.
+_PATH_OR_FILE = (
+    r"(?:(?<!\w)~?/[\w.~-]+/[^\s`'\"<>|]+"
+    r"|(?<![\w@.])[\w-]+\.(?:xlsx?|docx?|pptx?|pdf|csv|txt|md|pages|numbers|key|png|jpe?g|zip|py|js"
+    r"|ts|json|ya?ml|html?|dmg|app|sh)\b)"
+)
+_NOT_COMPOUND = (r"(?!\s+(?:descriptions?|copy|texts?|ideas?|names?|structure|reviews?|store|listing"
+                 r"|outline|postings?|offers?|titles?|interviews?|market|ads?|applications?)\b)")
+_ACT_HARD_RE = re.compile(
+    r"(?i:" + _PATH_OR_FILE
+    + r"|\b(?:files?|folders?|director(?:y|ies)|workbooks?|spreadsheets?|apps?|windows?|dialogs?"
+    r"|desktop|downloads|finder|clipboard|mac(?:book)?|safari|chrome|firefox|excel|powerpoint"
+    r"|keynote|textedit|browser|tabs?|(?:book|sheet|document|workbook)\d+)\b" + _NOT_COMPOUND
+    + r"|\b(?:datotek\w*|fajl\w*|map(?:a|e|i|u|om|ama)|radn\w*\s+knjig\w*|radn\w+\s+povr[šs]in\w*"
+    r"|aplikacij\w*|prozor\w*|dijalo\w*|me[đd]uspremnik\w*|preglednik\w*|excel\w*|finder\w*"
+    r"|mac[ue]?)\b)"
+    r"|\bWord(?:[aue]|om)?\b"
+)
+_ACT_SOFT_RE = re.compile(
+    r"(?i)\b(?:documents?|docs?|sheets?|columns?|rows?|cells?|tables?|pages?|notes?|presentations?"
+    r"|slides?|texts?|stor(?:y|ies)|letters?|reports?|lists?|pictures?|images?|photos?|contents?"
+    r"|data|menus?|everything|version|copy"
+    r"|dokument\w*|tablic\w*|kolon\w*|stup(?:ac|c\w*)|red(?:ak|ci|ove)|retk\w*|[ćc]elij\w*"
+    r"|stranic\w*|bilje[šs]k\w*|pri[čc][aeiuo]\w*|tekst\w*|slik[aeiu]\w*|izvje[šs](?:taj|[ćc])\w*"
+    r"|popis\w*|sadr[žz]aj\w*|prezentacij\w*|podac\w*|podatk\w*|kopij\w*|verzij\w*|sve)\b"
+)
+# A scheduled job by name: "the daily 08:00 job", "your reminder", "cron".
+_ACT_SCHED_RE = re.compile(
+    r"(?i)\b(?:cron\w*|reminders?|jobs?" + _NOT_COMPOUND
+    + r"|(?:scheduled|recurring|daily|weekly|hourly|nightly|monthly)\s+(?:\S+\s+){0,3}?"
+    r"(?:tasks?|runs?|checks?|reports?|summar(?:y|ies)|digests?|schedules?)"
+    r"|podsjetni\w*|(?:zakazan|dnevn|tjedn|mjese[čc]n|periodi[čc]n)\w*\s+(?:\S+\s+){0,3}?"
+    r"(?:zadat\w*|posao|poslov\w*|provjer\w*|izvje[šs]\w*|podsjetn\w*))\b"
+)
+
+# The verbs, as each language reports them done. STRONG ones never happen in a
+# chat; WEAK ones also say what was done to a text in the reply.
+_EN_STRONG = (r"(?:saved|opened|re-?opened|closed|launched|copied|pasted|renamed|deleted|installed"
+              r"|uninstalled|downloaded|uploaded|exported|quit|minimi[sz]ed)")
+_EN_WEAK = (r"(?:created|updated|added|changed|moved|removed|cancel+ed|stopped|paused|resumed"
+            r"|disabled|enabled|scheduled|rescheduled|replaced|edited|entered|inserted|typed|filled"
+            r"(?:\s+in)?|set(?:\s+up)?|turned\s+o(?:n|ff)|switched|duplicated|converted|fixed)")
+_HR_STRONG_P = (r"(?:spremljen|sa[čc]uvan|snimljen|pohranjen|(?:pre)?kopiran|zalijepljen|preba[čc]en"
+                r"|preimenovan|obrisan|izbrisan|otvoren|zatvoren|pokrenut|preuzet|skinut|instaliran"
+                r"|izvezen|u[čc]itan)")
+_HR_WEAK_P = (r"(?:premje[šs]ten|kreiran|napravljen|izra[đd]en|uklonjen|maknut|otkazan|zaustavljen"
+              r"|pauziran|uga[šs]en|isklju[čc]en|uklju[čc]en|upisan|unesen|dodan|a[žz]uriran"
+              r"|promijenjen|popravljen|postavljen|zakazan|ukinut|zamijenjen)")
+_HR_STRONG_L = (r"(?:spremi|sa[čc]uva|snimi|pohrani|(?:pre)?kopira|zalijepi|prebaci|preimenova|obrisa|izbrisa"
+                r"|otvori|zatvori|pokrenu|preuze|skinu|instalira|izveze?|u[čc]ita)(?:o|la|li)")
+_HR_WEAK_L = (r"(?:premjesti|kreira|napravi|izradi|ukloni|maknu|otkaza|zaustavi|pauzira|ugasi"
+              r"|isklju[čc]i|uklju[čc]i|upisa|uni(?:je)?|doda|a[žz]urira|promijeni|popravi|postavi"
+              r"|zakaza|ukinu|zamijeni)(?:o|la|li|jela|jeli)")
+_EN_ADV = (r"(?:(?:now|just|also|all|both|successfully|safely|properly|then|fully|finally)\s+){0,2}")
+_HR_ADV = (r"(?:(?:sada?|uspje[šs]no|sve|upravo|tako[đd]er|i|ga|ih|je|mi|ti|se)\s+){0,3}")
+_ACT_I_RE = re.compile(
+    r"(?i)\b(?:I|we)(?:'ve|\s+have|\s+had)?\s+" + _EN_ADV
+    + r"(?:(?P<strong>" + _EN_STRONG + r")|(?P<weak>" + _EN_WEAK + r"|put))\b"
+    r"|\b(?:(?P<hr_strong>" + _HR_STRONG_L + r")|(?P<hr_weak>" + _HR_WEAK_L + r"))\s+(?:sam|smo)\b"
+    r"|\b(?:sam|smo)\s+" + _HR_ADV
+    + r"(?:(?P<hr_strong2>" + _HR_STRONG_L + r")|(?P<hr_weak2>" + _HR_WEAK_L + r"))\b"
+)
+_ACT_STATE_RE = re.compile(
+    r"(?i)(?:\b(?:is|are|was|were|has\s+been|have\s+been)|(?<!\blet)'s)\s+" + _EN_ADV
+    + r"(?:(?P<strong>" + _EN_STRONG + r"|open)|(?P<weak>" + _EN_WEAK + r"|gone))\b"
+    r"|\b(?:je|su)\s+" + _HR_ADV
+    + r"(?:(?P<hr_strong>" + _HR_STRONG_P + r")|(?P<hr_weak>" + _HR_WEAK_P + r"))[aoie]?\b"
+    r"|\b(?:(?P<hr_strong2>" + _HR_STRONG_P + r")|(?P<hr_weak2>" + _HR_WEAK_P
+    + r"))[aoie]?\s+(?:je|su)\b"
+)
+# The bare form at a sentence start: "Cancelled. ✅", "Saved to ~/Downloads/x",
+# "Copied the column", "Zalijepljeno — provjeravam rezultat".
+_ACT_BARE_RE = re.compile(
+    r"(?im)" + _LOOKUP_START
+    + r"(?P<verb>(?:(?P<strong>" + _EN_STRONG + r")|(?P<weak>" + _EN_WEAK + r")"
+    r"|(?P<hr_strong>" + _HR_STRONG_P + r")o|(?P<hr_weak>" + _HR_WEAK_P + r")o))\b"
+)
+# What may follow it: the end, a dash, "to / as / the …"; or the thing itself
+# ("Opened Word."), unless it goes on as a subject ("Saved files are in …").
+_ACT_BARE_TAIL_RE = re.compile(
+    r"(?i)(?:\W*$|\**\s*[.!,;✅☑✔👍—–:]|\**\s+(?:[—–-]|and|then|to|as|into|in|from|under|the|your|it|both"
+    r"|all|that|this|i|pa|u|na|kao|iz|pod)(?=\s)|\**\s+[~/`\"])")
+_ACT_BARE_SUBJECT_RE = re.compile(
+    r"(?i)\b(?:is|are|was|were|can|will|go(?:es)?|lives?|stays?|have|has|do(?:es)?|must|should)\b")
+# What a state claim says it of, when the request named the thing: "It's
+# cancelled", "Zadatak je otkazan".
+_ACT_POINT_RE = re.compile(r"(?i)\b(?:it|this|that|they|tasks?|zadat\w*|posao|to)\b|\bit's")
+# Forms a request uses too: "open Word" says nothing about Word being open.
+_ACT_SAME_FORM = frozenset({"open", "quit", "set", "set up", "put", "gone"})
+# Without its verb: "File saved ✅", "Reminder set for 17:00", "Dokument spremljen".
+_ACT_SHORT_RE = re.compile(
+    r"(?im)" + _LOOKUP_START
+    + r"(?P<verb>(?:[^\s.!?:;,—–|]+[ \t]+){1,4}?(?:(?P<strong>" + _EN_STRONG + r")|(?P<weak>" + _EN_WEAK
+    + r")|(?:(?P<hr_strong>" + _HR_STRONG_P + r")|(?P<hr_weak>" + _HR_WEAK_P + r"))[aoie]?))\b"
+    r"(?=\W*$|\**\s*[.!✅☑✔👍]|\**\s+(?:to|in|into|for|as|at|u|na|za|kao)\s)"
+)
+# … but not a wish, an instruction or a condition ("Get the file saved first").
+_ACT_SHORT_NOT_RE = re.compile(
+    r"(?i)\b(?:I|we|you|get|gets|like|want|need|needs|have|has|having|be|is|are|was|were|to|if|once|with|when"
+    r"|which|what|any|anything|each|every|keep|leave|see|je|su|ako|kad|kada|bi|da|treba|[žz]eli\w*)\b")
+# "Done. ✅" counts only when the request itself was for work outside the chat.
+_ACT_DONE_RE = re.compile(
+    r"(?im)" + _LOOKUP_START
+    + r"(?P<verb>(?:all\s+|it'?s\s+(?:all\s+)?)?(?:done|finished|completed?)|all\s+set|gotovo|obavljeno"
+    r"|rije[šs]eno|zavr[šs]eno|napravljeno|u[čc]injeno)\b(?=\W*$|\**\s*[.!,✅☑✔👍—–])"
+)
+# Steps told as under way, at a sentence start: "Opening Word.", "Sad mijenjam
+# lokaciju", "Prebacujem se na njega". One is an announcement; a run of them
+# with no call behind it is a run that never happened.
+_ACT_STEP_RE = re.compile(
+    r"(?im)" + _LOOKUP_START
+    + r"(?:(?:now|next|then|first|ok(?:ay)?|sada?|zatim|onda|prvo|evo)\s*,?\s+)?(?:I(?:'m|\s+am)\s+)?"
+    r"(?P<verb>(?:re-?)?opening|closing|launching|saving|copying|pasting|renaming|moving|deleting|removing"
+    r"|switching|selecting|clicking|pressing|typing|entering|setting|changing|creating|cancell?ing|pausing"
+    r"|uploading|downloading|exporting"
+    r"|otvaram|zatvaram|pokre[ćc]em|spremam|snimam|kopiram|prekopiravam|lijepim|prebacujem|premje[šs]tam"
+    r"|preimenujem|bri[šs]em|uklanjam|mi[čc]em|ozna[čc]avam|odabirem|biram|klikam|priti[šs](?:[ćc]em|kam)"
+    r"|tipkam|upisujem|unosim|postavljam|mijenjam|stvaram|kreiram|izra[đd]ujem|otkazujem|zaustavljam"
+    r"|gasim|preuzimam|u[čc]itavam|izvozim)\b"
+)
+_ACT_STEPS = 3
+# Before the claim, anywhere in its sentence: instructions to the person, or a
+# thing to make sure of.
+_ACT_TOLD_RE = re.compile(
+    r"(?i)\b(?:make\s+sure|ensure|confirm(?:ing)?|verify|check(?:ing)?\s+(?:that|whether|if)|whether"
+    r"|so\s+that|until|click"
+    r"|press|choose|select|tap|hit|klikni\w*|pritisni\w*|odaberi\w*|provjeri(?:te)?|da\s+li|je\s+li"
+    r"|jesu\s+li)\b"
+)
+_ACT_NOW_RE = re.compile(r"(?i)\b(?:now|sada?)\b")
+_ACT_NOTHING_RE = re.compile(r"(?i)\bnothing\b")
+# In the claim's own clause: a wish, other people's words or doing.
+_ACT_NOT_BEFORE_RE = re.compile(
+    r"(?i)\b(?:said|says|saying|say|told|claim(?:ed|s)?|wrote|assum\w+|you|he|she|they|user|should|must"
+    r"|would|could|might|can|will|want|need|where|which|whose|gdje|koj[aeiu]\w*|rekao|rekla|napisa(?:o|la)|treba\w*|mo[žz]e\w*|mora\w*"
+    r"|[ćc]e|bi|si|ste|neka)\b"
+)
+# Why it can't be done: "the app is closed, so I can't open the file".
+_ACT_UNABLE_RE = re.compile(
+    r"(?i)\b(?:can't|cannot|can\s+not|couldn't|could\s+not|unable|ne\s+mogu|ne\s+mo[žz]emo|nisam\s+mog\w+)\b")
+# In the claim's sentence: work of an earlier turn, or how a thing usually goes.
+_ACT_EARLIER_RE = re.compile(
+    r"(?i)\b(?:already|still|since|last\s+time|ve[ćc]|i\s+dalje|maloprije|jo[šs]\s+uvijek|zadnji\s+put"
+    r"|(?:in|since|u|od)\s+(?:19|20)\d\d)\b")
+_ACT_HABIT_RE = re.compile(
+    r"(?i)\b(?:by\s+(?:the|a|an|default|[\w-]+ing)|automatically|each\s+time|every\s+time|always|usually|typically"
+    r"|normally|automatski|uvijek|obi[čc]no|svaki\s+put)\b")
+
+# ── The request ──
+#
+# An imperative at the start of a clause, after any polite lead ("can you",
+# "now", "please", "možeš li mi"). WORLD verbs need nothing more; the others
+# act on a text in the chat as often, so their clause must name a file, an app
+# or a job, or point back at one ("fix it", "stop that").
+_ASK_LEAD_RE = re.compile(
+    r"(?i)^(?:(?:please|pls|now|then|and|also|just|first|next|so|hey|hi|ok|okay|yes|yep|sure|great|good"
+    r"|right|perfect|captain|go\s+ahead|can\s+you|could\s+you|would\s+you|will\s+you"
+    r"|i(?:'d|\s+would)?\s+(?:want|need|like)\s+you\s+to|you\s+(?:can|should|must|need\s+to)|try\s+to"
+    r"|let'?s|go"
+    r"|da|mo[žz]e|ajde|hajde|daj|molim(?:\s+te|\s+vas)?|sada?|onda|zatim|prvo|i|a|pa|te|dobro|super)\b[\s,]*)+")
+_ASK_WORLD = (
+    r"(?:(?:re)?open|(?:re)?launch|close|quit|save|(?:un)?install|download|upload|rename|delete|paste"
+    r"|minimi[sz]e|click)"
+)
+_ASK_OTHER = (
+    r"(?:create|make|copy|duplicate|move|remove|cancel|stop|pause|resume|disable|enable|schedule|set|put"
+    r"|add|insert|type|write|enter|fill|change|update|edit|replace|fix|export|convert|run|start|restart"
+    r"|turn|switch|do|print|sort|clean|empty)"
+)
+_HR_INF = r"(?:te|ti|[šs])?"
+_ASK_WORLD_HR = (
+    r"(?:(?:otvori|zatvori|spremi|snimi|pohrani|zalijepi)" + _HR_INF
+    + r"|(?:sa[čc]uva|instalira|preimenu|u[čc]ita)j?" + _HR_INF
+    + r"|preimenovati|(?:obri[šs]i|izbri[šs]i|pokreni|preuzmi|skini)(?:te|[šs])?"
+    r"|obrisati|izbrisati|pokrenuti|preuzeti|skinuti)"
+)
+_ASK_OTHER_HR = (
+    r"(?:(?:prebaci|premjesti|napravi|izradi|ukloni|zaustavi|ugasi|isklju[čc]i|uklju[čc]i|postavi|stavi"
+    r"|promijeni|uredi|popravi|zamijeni|pretvori)" + _HR_INF
+    + r"|(?:(?:pre)?kopira|kreira|pauzira|doda|a[žz]urira)j?" + _HR_INF
+    + r"|(?:makni|otka[žz]i|zaka[žz]i|upi[šs]i|unesi|umetni|izvezi|napi[šs]i|ukini)(?:te|[šs])?"
+    r"|maknuti|otkazati|zakazati|upisati|unijeti|izvesti|napisati|ukinuti)"
+)
+_ASK_EN_RE = re.compile(r"(?i)^(?:(?P<world>" + _ASK_WORLD + r")|(?P<other>" + _ASK_OTHER + r"))\b")
+_ASK_HR_RE = re.compile(r"(?i)\b(?:(?P<world>" + _ASK_WORLD_HR + r")|(?P<other>" + _ASK_OTHER_HR + r"))\b")
+_ASK_NOT_HR_RE = re.compile(
+    r"(?i)\b(?:ne|nemoj\w*|kad|kada|ako|da\s+li|je\s+li|jesu\s+li|jesi\s+li|jeste\s+li|[šs]to|[šs]ta|kako"
+    r"|za[šs]to|koji|koja|koje|gdje|se)\b")
+_ASK_POINT_RE = re.compile(
+    r"(?i)\b(?:it|that|this|them|both|all|everything|ga|ih|to|sve|oba|obje)\b")
+# Writing for the chat: what comes back is text, whatever it talks about.
+_ASK_TEXT_RE = re.compile(
+    r"(?i)\b(?:write|draft|compose|reword|rewrite|rephrase|translate|summari[sz]e|make|create|napi[šs]i\w*"
+    r"|sastavi\w*|prevedi\w*|sa[žz]mi\w*|preformuliraj\w*|smisli\w*)\b[^.!?\n]{0,30}?"
+    r"\b(?:messages?|e-?mails?|mail|letters?|repl(?:y|ies)|posts?|tweets?|stor(?:y|ies)|poems?|captions?"
+    r"|sms|jokes?|poruk\w*|pism\w*|odgovor\w*|objav\w*|pri[čc]\w*|pjesm\w*|vic\w*)\b")
+# Code or instructions wanted: "the file is opened" explains, it reports nothing.
+_ASK_CODE_RE = re.compile(
+    r"(?i)\b(?:functions?|scripts?|code|snippets?|regex|query|sql|formulas?|macros?|python|javascript"
+    r"|typescript|bash|css|class|funkcij\w*|skript\w*|kod|formul\w*|makro\w*)\b")
+_ASK_EXPLAIN_RE = re.compile(
+    r"(?i)\bhow\s+(?:to|do|does|can|could|should|would)\b|\bkako\b|\bsteps\s+(?:to|for)\b"
+    r"|\bwalk\s+me\s+through\b|\bexplain\b|\bobjasni\w*|\bupute?\b|\binstructions?\b")
+# The person asks how things stand: recounting an earlier turn is the answer.
+_ASK_STATE_RE = re.compile(
+    r"(?i)\b(?:did|have|has|is|are|was|were|does)\s+(?:you|it|the|that|this|they|my|everything)\b[^.!?\n]*\?"
+    r"|\b(?:jesi|jeste|je|jesu|da)\s+li\b|\bwhat\s+(?:did|have|has|happened|is)\b|\bwhere\s+(?:did|is|are)\b"
+    r"|\b(?:[šs]to|[šs]ta|gdje)\s+(?:si|je|su|ste)\b")
+# A go-ahead ("yes", "da, može", "do it") answers the reply before it.
+_ASK_YES_RE = re.compile(
+    r"(?i)^\W*(?:(?:yes|yep|yeah|yup|sure|ok|okay|please|pls|go\s+ahead|go\s+for\s+it|do\s+(?:it|that|so)"
+    r"|proceed|confirm(?:ed)?|absolutely|of\s+course|sounds\s+good|thanks|thank\s+you"
+    r"|da|mo[žz]e|ajde|hajde|naravno|svakako|potvr[đd]ujem|slobodno|kreni|u\s+redu|molim(?:\s+te|\s+vas)?"
+    r"|hvala|(?:napravi|u[čc]ini)\s+to)\b\W*){1,5}$")
+_ASK_ONLY_THANKS_RE = re.compile(r"(?i)^\W*(?:(?:thanks|thank\s+you|hvala|ok|okay|u\s+redu)\b\W*)*"
+                                 r"(?:thanks|thank\s+you|hvala)\b\W*$")
+_CLAUSE_BREAK_RE = re.compile(
+    r"[.!?;:,](?=\s|$)|\n|[—–]|\b(?:and(?:\s+then)?|then|zatim|onda|i|pa|te)\b", re.I)
+_OFFER_CHARS = 600
+
+
+def _asked_work(text: str) -> str:
+    """The work outside the chat *text* asks for — an imperative on the
+    computer, its files and apps, or the schedule (see _ASK_LEAD_RE): "world"
+    when the verb alone says so ("open it"), "thing" when its clause names
+    what it is about or points back at it, "" for none."""
+    found = ""
+    for clause in _CLAUSE_BREAK_RE.split(text or ""):
+        clause = clause.strip(" \t*_>-•\"'")
+        if not clause or len(clause) > 400:
+            continue
+        ask = _ASK_EN_RE.match(_ASK_LEAD_RE.sub("", clause))
+        if not ask:
+            ask = _ASK_HR_RE.search(clause)
+            if ask and _ASK_NOT_HR_RE.search(clause[:ask.start()]):
+                continue
+        if not ask or _ASK_TEXT_RE.search(clause):
+            continue
+        if ask.group("world"):
+            return "world"
+        if (_ACT_HARD_RE.search(clause) or _ACT_SCHED_RE.search(clause)
+                or (len(clause.split()) <= 6 and _ASK_POINT_RE.search(clause))):
+            found = "thing"
+    return found
+
+
+def _offers_to_act(offer: str) -> bool:
+    """The reply before a "yes" asked whether to do such work ("Want me to
+    cancel the daily job?", "Da ga otkažem?")."""
+    for match in re.finditer(r"[^.!?\n]*\?", offer or ""):
+        asked = match.group()
+        if re.search(r"(?i)\b(?:" + _ASK_WORLD + r"|" + _ASK_OTHER + r"|" + _ASK_WORLD_HR + r"|"
+                     + _ASK_OTHER_HR + r"|(?:otvor|zatvor|sprem|snim|obri[šs]|otka[žz]|ukin|ukloni?|makn"
+                     r"|zaustav|pokren|kopira|prebac|premjest|preimenuj|postav|zaka[žz]|doda|promijen"
+                     r"|napravi?|stav)(?:e?m|im|am))\b", asked):
+            return True
+    return False
+
+
+def asked_to_act(request: str, offer: str | None = None) -> bool:
+    """Whether the turn's message asks for work a tool does: in its own words,
+    or as a go-ahead to what the reply before it (*offer*; None: not known)
+    proposed. Not when it asks how to do something or how things stand."""
+    text = msg_origin.split_surface_block(request or "")[1].replace("’", "'").strip()
+    if not text or _ASK_EXPLAIN_RE.search(text) or _ASK_STATE_RE.search(text):
+        return False
+    if _ASK_ONLY_THANKS_RE.match(text):
+        return False
+    if _ASK_YES_RE.match(text):
+        return offer is None or _offers_to_act(offer.replace("’", "'")[-_OFFER_CHARS:])
+    return bool(_asked_work(text))
+
+
+@dataclass(frozen=True)
+class _ActionClaim:
+    sentence: str
+    schedule: bool = False
+
+
+def _not_a_report(before: str, sentence: str, match: str) -> bool:
+    """A claim's words that report no work of this turn: negated, conditional,
+    an instruction, a wish, someone else's words or doing, dated earlier, or
+    taken back. *before*: what precedes *match* in its sentence."""
+    whole = before + sentence
+    clause = _CLAUSE_SEP_RE.split(before)[-1]
+    return bool(
+        sentence.rstrip().endswith("?") or _negated(before, match)
+        or _ACT_NOTHING_RE.search(before + match) or _counterfactual(before, sentence, match)
+        or _DELEG_IF_RE.search(before) or _ACT_TOLD_RE.search(before)
+        or _ACT_NOT_BEFORE_RE.search(clause) or _DELEG_EARLIER_RE.search(whole)
+        or _ACT_EARLIER_RE.search(whole) or _RETRACTION_RE.search(whole))
+
+
+def _action_claims(reply: str, request: str = "", offer: str | None = None) -> list[_ActionClaim]:
+    """The places *reply* reports work outside the chat as finished, or a run
+    of three or more steps of it as under way. For a turn that was asked to act
+    (:func:`asked_to_act`) and made no tool call.
+
+    Not counted: what :func:`_not_a_report` lists, how a thing usually goes,
+    what the person said they did, a change to a text the reply itself holds,
+    quotes, code, and a letter drafted for the user."""
+    text = _blank_code(_LETTER_RE.sub(" ", _own_words(str(reply or "").replace("’", "'"))))
+    if not text.strip():
+        return []
+    request = request or ""
+    asked = request
+    if _ASK_YES_RE.match(request):
+        asked = f"{request} {(offer or '')[-_OFFER_CHARS:]}"
+    pasted = has_pasted_content(request)
+    code = bool(_ASK_CODE_RE.search(request)) or "```" in str(reply or "")
+    asked_hard, asked_sched = bool(_ACT_HARD_RE.search(asked)), bool(_ACT_SCHED_RE.search(asked))
+    # The request says what a bare "Saved." or "Done." is about.
+    named = asked_hard or asked_sched or _asked_work(request) == "world"
+    given = " ".join(re.findall(r"\w+", request.lower()))
+    claims: dict[str, _ActionClaim] = {}
+
+    def add(sentence: str) -> None:
+        hard, sched = _ACT_HARD_RE.search(sentence), _ACT_SCHED_RE.search(sentence)
+        said = sentence.strip(" \t\n*_>-•")[:160]
+        claims.setdefault(said, _ActionClaim(
+            said, schedule=not hard and bool(sched or (asked_sched and not asked_hard))))
+
+    for regex in (_ACT_I_RE, _ACT_STATE_RE, _ACT_BARE_RE, _ACT_SHORT_RE, _ACT_DONE_RE):
+        for m in regex.finditer(text):
+            start = m.start("verb") if "verb" in regex.groupindex else m.start()
+            before, sentence = _sentence_at(text, start)
+            whole = before + sentence
+            if (_line_start(text, start).lstrip().startswith("#")
+                    or _not_a_report(before, sentence, m.group())):
+                continue
+            groups = m.groupdict()
+            strong = groups.get("strong") or groups.get("hr_strong") or groups.get("hr_strong2") or ""
+            verb = (strong or groups.get("weak") or groups.get("hr_weak") or groups.get("hr_weak2")
+                    or "").lower()
+            # What the person said themselves ("I saved the file, now …").
+            if verb and verb not in _ACT_SAME_FORM and re.search(
+                    rf"\b{re.escape(verb)}[aoie]?\b", given):
+                continue
+            sched = bool(_ACT_SCHED_RE.search(whole))
+            if not sched and _ROUTINE_RE.search(whole):
+                continue
+            # The claim names something outside the chat, or pairs a thing that
+            # may be either with a verb that can only be outside it.
+            outside = sched or bool(_ACT_HARD_RE.search(whole))
+            likely = bool(strong) and not pasted and bool(_ACT_SOFT_RE.search(whole))
+            if regex is _ACT_STATE_RE:
+                if (_ACT_HABIT_RE.search(whole) or _ACT_UNABLE_RE.search(whole)
+                        or (code and not _ACT_NOW_RE.search(whole))):
+                    continue
+                counts = (outside or (likely and verb != "open")
+                          or (named and not pasted and bool(_ACT_POINT_RE.search(whole))))
+            elif regex is _ACT_BARE_RE:
+                tail = text[m.end("verb"): start + len(sentence)]
+                counts = (bool(_ACT_BARE_TAIL_RE.match(tail))
+                          and (outside or (not pasted and (named or bool(strong))))
+                          or (outside and not _ACT_BARE_SUBJECT_RE.search(tail)))
+            elif regex is _ACT_DONE_RE:
+                counts = named and not pasted and not code
+            else:
+                counts = (outside or likely) and not (
+                    regex is _ACT_SHORT_RE and _ACT_SHORT_NOT_RE.search(m.group("verb")))
+            if counts:
+                add(whole)
+    steps = []
+    for m in _ACT_STEP_RE.finditer(text):
+        before, sentence = _sentence_at(text, m.start("verb"))
+        if not (_line_start(text, m.start("verb")).lstrip().startswith("#")
+                or _not_a_report(before, sentence, m.group()) or _GERUND_SUBJECT_RE.match(sentence)
+                or _PROGRESS_NOT_RE.match(sentence) or len(sentence) > 220):
+            steps.append(sentence)
+    if len(set(steps)) >= _ACT_STEPS and not pasted and not code:
+        for sentence in steps:
+            add(sentence)
+    return list(claims.values())
+
+
+# The tools that do such work, per kind of it, in the order a corrective names
+# them when none was used lately.
+_ACT_TOOLS_SCREEN = ("mac", "desktop_action", "browser", "shell", "terminal")
+_ACT_TOOLS_FILE = ("write", "edit", "xlsx", "docx", "pptx", "shell", "vfs", "workspace_write",
+                   "google_drive", "microsoft_onedrive", "mac")
+_ACT_TOOLS_SCHED = ("cron",)
+# An app or a window: on the person's own computer, which only ``mac`` reaches
+# (an agent's shell runs where the agent does).
+_ACT_APP_RE = re.compile(
+    r"(?i:\b(?:apps?|windows?|dialogs?|desktop|finder|clipboard|mac(?:book)?|safari|chrome|firefox|excel"
+    r"|powerpoint|keynote|textedit|aplikacij\w*|prozor\w*|dijalo\w*|me[đd]uspremnik\w*|finder\w*"
+    r"|excel\w*|mac[ue]?)\b)|\bWord(?:[aue]|om)?\b")
+_ACT_OPEN_RE = re.compile(
+    r"(?i)\b(?:(?:re)?open|launch|quit|close|click|word|otvori\w*|pokreni\w*|zatvori\w*|klikni\w*)\b")
+_ACT_TOOLS_NAMED = 3
+
+
+def acting_tools(facts: TurnFacts, claims: Sequence[_ActionClaim] = ()) -> tuple[str, ...]:
+    """The tools this turn offers that do what was asked, the ones this
+    session used last first — what a corrective may point at."""
+    said = facts.request or ""
+    if _ASK_YES_RE.match(said):
+        said += " " + (facts.offer or "")[-_OFFER_CHARS:]
+    said = " ".join([said, *(c.sentence for c in claims)])
+    sched = bool(_ACT_SCHED_RE.search(said))
+    if (claims and all(c.schedule for c in claims)) or (sched and not _ACT_HARD_RE.search(said)):
+        return tuple(name for name in _ACT_TOOLS_SCHED if name in facts.tools)
+    if _ACT_APP_RE.search(said) and "mac" in facts.tools:
+        fits: tuple[str, ...] = ("mac",)
+    elif _ACT_APP_RE.search(said) or _ACT_OPEN_RE.search(said):
+        fits = _ACT_TOOLS_SCREEN + _ACT_TOOLS_FILE
+    else:
+        fits = _ACT_TOOLS_FILE
+    recent = [s.name for s in reversed(facts.session_steps[-20:]) if s.name in fits]
+    named = [name for name in dict.fromkeys((*recent, *fits)) if name in facts.tools]
+    return (*named[:_ACT_TOOLS_NAMED], *(_ACT_TOOLS_SCHED if sched and "cron" in facts.tools else ()))
+
+
+def action_corrective(claims: Sequence[str], tools: Sequence[str] = ()) -> str:
+    """What the model is told about a reply that reports work done in a turn
+    that made no tool call. The person asked for that work, so — unlike the
+    mail and calendar ones — it points at the tools that do it."""
+    quoted = ", ".join(f'"{_quote(claim)}"' for claim in claims[:2])
+    return (f"Your reply describes work as done or under way ({quoted}), but you made no tool call in this turn, so "
+            "none of it happened: nothing was opened, saved, copied, moved or changed. Writing the "
+            "steps down does not do them. "
+            + (f"Do what was asked now with {' or '.join(tools)}, one real call at a time, and report only "
+               "what the results show. If it can't be done, or an earlier turn already did it, say so "
+               "plainly." if tools else
+               "None of your tools here may fit: say plainly that it is not done, and why."))
+
+
+ACTION_BACKSTOP = ("Note: no tool was used in this turn — nothing described above was opened, saved "
+                   "or changed.")
+
+
 # ── One decision for a reply ─────────────────────────────────────────
 
 
@@ -2367,6 +2821,9 @@ class TurnFacts:
     # A scheduled job's run (agent cron or Flight Deck's scheduler): its task
     # naming tools it then never called is a skipped run.
     scheduled: bool = False
+    # The reply the turn's message answers, when that message may be a
+    # go-ahead ("yes"): what it offered is what was asked for. None: unknown.
+    offer: str | None = None
     # Whether a file the reply names exists among the agent's files (a name,
     # or a path as the reply wrote it). None: no file check.
     file_exists: Callable[[str], bool] | None = None
@@ -2475,6 +2932,11 @@ class Verdict:
     fabricated: tuple[str, ...] = ()
     corrective: str = ""
     backstop: str = ""
+    # What the reply reports as done in a turn with no tool call, and whether
+    # the retry must call a tool (the turn was asked to act and a tool that
+    # fits is on offer, or a scheduled run skipped the tools its task names).
+    actions: tuple[str, ...] = ()
+    force_tool: bool = False
 
     @property
     def false(self) -> bool:
@@ -2510,6 +2972,11 @@ _HOW_TO_RE = re.compile(
     r"|kako(?:\s+(?:da|mogu|se))?)\b"
 )
 _QUOTE_CHARS = 200
+# The retry must call a tool for these when the turn was asked to act — never
+# next to a false send, booking, payment or hand-off: a forced call could make
+# the very one nobody asked for.
+_FORCED = frozenset({ACTION_CLAIM, SCHEDULE_CLAIM, NARRATED_LOOKUP})
+_NEVER_FORCED = frozenset({MAIL_CLAIM, CALENDAR_CLAIM, PAYMENT_CLAIM, WHATSAPP_CLAIM, DELEGATION_CLAIM})
 
 
 def has_backstop(text: str) -> bool:
@@ -2519,7 +2986,7 @@ def has_backstop(text: str) -> bool:
             or LOOKUP_BACKSTOP in text or (_ID_BACKSTOP_TAIL in text and "Note: `" in text)
             or PAYMENT_BACKSTOP in text or DELEGATION_BACKSTOP in text
             or SCHEDULE_BACKSTOP in text or SCHEDULE_BACKSTOP_OTHER in text
-            or SKIPPED_TOOLS_BACKSTOP in text)
+            or ACTION_BACKSTOP in text or SKIPPED_TOOLS_BACKSTOP in text)
 
 
 def _quote(text: str) -> str:
@@ -2588,9 +3055,18 @@ def calendar_corrective(refused: str = "", earlier_change: bool = False) -> str:
             "happen.")
 
 
-def lookup_corrective(narrated: Sequence[str], tools: Iterable[str] = ()) -> str:
+def lookup_corrective(
+    narrated: Sequence[str], tools: Iterable[str] = (), acting: Sequence[str] = (),
+) -> str:
     """What the model is told about a reply that narrates lookups in a turn
-    with no tool call. It points at read-only lookups only."""
+    with no tool call. It points at read-only lookups only — unless the turn
+    was asked to act: then at *acting*, the tools that do it (asked to open an
+    app, a model was pointed at mail and web searches)."""
+    if acting:
+        return (f"Your reply describes steps ({_lookup_quotes(narrated)}) but you made no tool call in "
+                "this turn, so none of them happened. Do what was asked now with "
+                f"{' or '.join(acting)}, and report only what the results show; if it can't be done, "
+                "say so plainly.")
     offered = set(tools)
     calls = [call for name, call in _LOOKUP_CALLS if name in offered]
     return (f"Your reply describes lookups ({_lookup_quotes(narrated)}) but you made no tool "
@@ -2724,7 +3200,8 @@ def judge_reply(raw: str, reply: str, facts: TurnFacts) -> Verdict:
     (not as a thread's); when it says the calendar changed and no calendar
     change went through this turn, unless it quotes an event ID an earlier
     change returned; when it narrates lookups in a turn that made no tool
-    call (not on a how-to question); when *raw* quotes an ID nothing the
+    call (not on a how-to question); when it reports work done in a turn that
+    was asked to act and made no tool call; when *raw* quotes an ID nothing the
     model was given held.
 
     One corrective: the leading kind's, then one "Also:" sentence for each
@@ -2746,17 +3223,30 @@ def judge_reply(raw: str, reply: str, facts: TurnFacts) -> Verdict:
     # A skipped run's corrective already says nothing it describes ran.
     narrated = (narrated_lookups(reply, has_pasted_content(request))
                 if facts.no_tool_call and not skipped and not _HOW_TO_RE.match(request) else ())
+    asked = facts.no_tool_call and not skipped and asked_to_act(request, facts.offer)
+    actions = _action_claims(reply, request, facts.offer) if asked else []
+    # A schedule change reported as done has its own words (and backstop).
+    schedule_claims = [c for c in actions if c.schedule] if facts.schedule_tools else []
+    if schedule_claims:
+        actions = [c for c in actions if not c.schedule]
+        if not sched_false:
+            # The one that names the job, before a bare "Cancelled."
+            named = [c for c in schedule_claims if _ACT_SCHED_RE.search(c.sentence)]
+            sched_false, sched_claim = True, (named or schedule_claims)[0].sentence
+    if actions:
+        narrated = ()   # its corrective says no step the reply describes ran
     fabricated = () if facts.known is None else fabricated_ids(raw, facts.known, request)
     files = missing_files(reply, facts)
     kinds = tuple(kind for kind, on in (
         (MAIL_CLAIM, mail_false), (CALENDAR_CLAIM, cal_false), (PAYMENT_CLAIM, pay_false),
         (WHATSAPP_CLAIM, wa_false), (DELEGATION_CLAIM, deleg_false),
-        (SCHEDULE_CLAIM, sched_false), (SKIPPED_TOOLS, bool(skipped)),
+        (SCHEDULE_CLAIM, sched_false), (SKIPPED_TOOLS, bool(skipped)), (ACTION_CLAIM, bool(actions)),
         (NARRATED_LOOKUP, bool(narrated)), (FABRICATED_ID, bool(fabricated)),
         (CLAIMED_FILE, bool(files)),
     ) if on)
     if not kinds:
         return Verdict(claim_lines=lines)
+    acting = acting_tools(facts, [*schedule_claims, *actions]) if asked else ()
     parts: list[str] = []
     backstop: list[str] = []
     if mail_false:
@@ -2798,8 +3288,14 @@ def judge_reply(raw: str, reply: str, facts: TurnFacts) -> Verdict:
                      f"Also: this scheduled run's task says to use {', '.join(skipped)} and you "
                      "called none of them — nothing your reply reports was checked.")
         backstop.append(SKIPPED_TOOLS_BACKSTOP)
+    if actions:
+        said = [c.sentence for c in actions]
+        parts.append(action_corrective(said, acting) if not parts else
+                     f"Also: your reply reports work as done ({_lookup_quotes(said)}), but no tool was "
+                     "called in this turn — none of it happened.")
+        backstop.append(ACTION_BACKSTOP)
     if narrated:
-        parts.append(lookup_corrective(narrated, facts.tools) if not parts else
+        parts.append(lookup_corrective(narrated, facts.tools, acting) if not parts else
                      f"Also: your reply describes lookups ({_lookup_quotes(narrated)}) that never "
                      "ran — no tool was called in this turn.")
         backstop.append(LOOKUP_BACKSTOP)
@@ -2818,7 +3314,9 @@ def judge_reply(raw: str, reply: str, facts: TurnFacts) -> Verdict:
     return Verdict(
         kinds=kinds, claim_lines=lines, refused=refused, calendar_refused=cal_refused,
         narrated=narrated, fabricated=fabricated, corrective=" ".join(parts),
-        backstop="\n".join(backstop),
+        backstop="\n".join(backstop), actions=tuple(c.sentence for c in actions),
+        force_tool=bool(skipped) or (bool(acting) and not _NEVER_FORCED.intersection(kinds)
+                                     and bool(_FORCED.intersection(kinds))),
     )
 
 

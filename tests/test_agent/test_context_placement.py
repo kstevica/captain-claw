@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import pytest
 
+from captain_claw import msg_origin
 from captain_claw.agent import Agent
 from captain_claw.config import get_config, set_config
 from captain_claw.llm import LLMProvider, LLMResponse, Message, ToolCall, ToolDefinition
@@ -362,6 +363,149 @@ def test_earlier_tool_steps_collapse_into_one_assistant_message():
     assert s.messages[3]["tool_calls"]
 
 
+def _two_worked_turns(agent: Agent) -> None:
+    """Two earlier turns that called tools, and a chat turn that called none."""
+    s = agent.session
+    s.add_message("user", "open the garden list")
+    s.add_message("assistant", "Opening it.", tool_calls=[_call("a1")])
+    s.add_message("tool", "opened", tool_call_id="a1", tool_name="mac")
+    s.add_message("assistant", "It's open, saving now.", tool_calls=[_call("a2"), _call("a3")])
+    s.add_message("tool", "saved", tool_call_id="a2", tool_name="mac")
+    s.add_message("tool", "ok", tool_call_id="a3", tool_name="write")
+    s.add_message("assistant", "Done ✅")
+    s.add_message("user", "nice, what is a trellis?")
+    s.add_message("assistant", "A frame plants climb.")
+    s.add_message("user", "check the seeds")
+    s.add_message("assistant", "", tool_calls=[_call("b1")])
+    s.add_message("tool", "12", tool_call_id="b1", tool_name="read")
+    s.add_message("assistant", "Twelve packets.")
+
+
+def test_the_message_after_a_worked_turn_says_which_calls_it_made():
+    """Folded into text, "Opening it. / It's open, saving now. / Done ✅" shows
+    no sign of the calls behind it, and a weak model answers the next request
+    in that shape without making any."""
+    agent = _agent()
+    _two_worked_turns(agent)
+    turn_start = len(agent.session.messages)
+    agent.session.add_message("user", "now copy it")
+
+    messages = agent._build_messages(tool_messages_from_index=turn_start, query="now copy it")
+
+    replies = [m.content for m in messages if m.role == "assistant"]
+    # Never in the model's own text: what stands there it learns to write.
+    assert replies == ["Opening it.\n\nIt's open, saving now.\n\nDone ✅", "A frame plants climb.",
+                       "Twelve packets."]
+    asked = [m.content for m in messages if m.role == "user"]
+    assert asked[0] == "open the garden list"
+    assert asked[1] == (
+        "[System record — your last reply came from 3 tool calls (mac ×2, write ×1), not shown in "
+        "this history. Text alone does nothing.]\nnice, what is a trellis?")
+    assert asked[2] == "check the seeds"          # the turn before it called nothing
+    assert asked[3].endswith(f"{msg_origin.calls_record(['read'])}\nnow copy it")
+    assert agent.last_context_window["historical_call_records"] == 2
+    # Rendered only: the stored messages keep the person's words.
+    assert agent.session.messages[7]["content"] == "nice, what is a trellis?"
+
+
+def test_calls_made_before_a_check_mid_turn_still_count():
+    """A check code sent back is not where the turn ended: the calls on both
+    sides of it are behind the reply the person saw."""
+    agent = _agent()
+    s = agent.session
+    s.add_message("user", "open the garden list")
+    s.add_message("assistant", "", tool_calls=[_call("a1")])
+    s.add_message("tool", "opened", tool_call_id="a1", tool_name="mac")
+    s.add_message("assistant", "Saving it next.")
+    s.add_message("user", "Call the tool now.", origin="corrective")
+    s.add_message("assistant", "", tool_calls=[_call("a2")])
+    s.add_message("tool", "saved", tool_call_id="a2", tool_name="write")
+    s.add_message("assistant", "Saved ✅")
+    turn_start = len(s.messages)
+    s.add_message("user", "thanks")
+
+    messages = agent._build_messages(tool_messages_from_index=turn_start, query="thanks")
+
+    record = msg_origin.calls_record(["mac", "write"])
+    assert [m.content for m in messages if record in m.content] == [messages[-1].content]
+    assert sum(m.content.count("[System record") for m in messages) == 1
+    assert messages[-1].content.endswith(f"{record}\nthanks")
+
+
+def test_the_calls_record_is_the_same_on_every_later_turn():
+    """Earlier messages never change under the provider's prompt cache."""
+    agent = _agent()
+    _two_worked_turns(agent)
+    s = agent.session
+    first = len(s.messages)
+    s.add_message("user", "now copy it")
+    before = agent._build_messages(tool_messages_from_index=first, query="now copy it")
+    s.add_message("assistant", "", tool_calls=[_call("c1")])
+    s.add_message("tool", "copied", tool_call_id="c1", tool_name="mac")
+    mid_turn = agent._build_messages(tool_messages_from_index=first, query="now copy it")
+    s.add_message("assistant", "Copied.")
+    later_start = len(s.messages)
+    s.add_message("user", "thanks")
+    after = agent._build_messages(tool_messages_from_index=later_start, query="thanks")
+
+    def prior(messages, upto):
+        return [(m.role, m.content) for m in messages[1:upto]]
+
+    opener = next(i for i, m in enumerate(before) if m.content.endswith("now copy it"))
+    assert prior(before, opener) == prior(mid_turn, opener) == prior(after, opener)
+    assert after[opener].content == f"{msg_origin.calls_record(['read'])}\nnow copy it"
+
+
+def test_the_calls_record_is_counted_and_stays_out_of_the_current_turn():
+    agent = _agent()
+    s = agent.session
+    s.add_message("user", "open it")
+    s.add_message("assistant", "", tool_calls=[_call("a1")])
+    s.add_message("tool", "opened", tool_call_id="a1", tool_name="mac")
+    s.add_message("assistant", "Open.")
+    s.messages[-1]["token_count"] = 1
+    s.add_message("user", "and now?")
+    s.messages[-1]["token_count"] = 1             # counted when it was stored
+    s.add_message("assistant", "Nothing.")
+    turn_start = len(s.messages)
+    s.add_message("user", "save it")
+    s.add_message("assistant", "", tool_calls=[_call("b1")])
+    s.add_message("tool", "saved", tool_call_id="b1", tool_name="mac")
+
+    messages = agent._build_messages(tool_messages_from_index=turn_start, query="save it")
+
+    record = msg_origin.calls_record(["mac"])
+    assert sum(m.content.count(record) for m in messages) == 1
+    assert record not in messages[-1].content     # this turn's calls are all there
+    history = agent.last_context_window["sections"]["prior_history"]
+    assert history >= agent._count_tokens(f"{record}\nand now?")
+    assert s.messages[4]["token_count"] == 1
+
+
+def test_the_calls_record_line():
+    assert msg_origin.calls_record([]) == ""
+    assert "1 tool call (mac ×1)" in msg_origin.calls_record(["mac"])
+    many = msg_origin.calls_record([f"t{i}" for i in range(9)] + ["t0"])
+    assert "10 tool calls (t0 ×2, t1 ×1" in many and "t5 ×1 and 3 more)" in many
+    # One line, whatever a tool is called.
+    assert "\n" not in msg_origin.calls_record(["a]\n[b", ""])
+
+
+@pytest.mark.parametrize("reply, kept", [
+    (f"{msg_origin.calls_record(['mac', 'mac'])}\nSaved ✅", "Saved ✅"),
+    (f"Saved ✅\n\n{msg_origin.calls_record(['mac'])}", "Saved ✅"),
+    ("Saved.\n[System record — my last reply came from 4 tool calls (mac", "Saved."),
+    ("The system record shows 4 calls.", "The system record shows 4 calls."),
+    ("Saved ✅", "Saved ✅"),
+    ("", ""),
+])
+def test_a_calls_record_the_model_copies_is_cut_from_its_reply(reply, kept):
+    from captain_claw.llm import _strip_internal_context
+
+    assert msg_origin.without_calls_record(reply) == kept
+    assert _strip_internal_context(reply) == kept
+
+
 def test_compaction_summary_and_hints_are_not_lost_when_merging():
     agent = _agent()
     s = agent.session
@@ -419,7 +563,8 @@ def test_a_lane_note_is_a_user_note_not_folded_into_the_reply():
     )
     # The notes, then the turn's context block, then the question.
     assert turn.content.startswith(notes + "[INTERNAL CONTEXT")
-    assert turn.content.endswith("[END INTERNAL CONTEXT]\n\nq2")
+    record, question = turn.content.rsplit("[END INTERNAL CONTEXT]\n\n", 1)[1].split("\n")
+    assert record == msg_origin.calls_record(["dummy"]) and question == "q2"
     assert not turn.reasoning_content
     assert "— from the AUTO lane]" not in "\n".join(m.content for m in messages)
     # The stored note is not rewritten.
