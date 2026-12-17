@@ -40,7 +40,7 @@ menu says so ([Updates](#updates)).
 - **Hear how it goes.** While an agent works on a task you asked by voice, Captain says its short notes on
   what it is doing ("Also say what the agent is doing" in Settings → Voice, on until you turn it off): one at a
   time, the newest when several came meanwhile. When the task ends, or waits for your answer on the Mac,
-  Captain says one or two sentences — the whole answer stays in the panel (Settings → Voice: never,
+  Captain says one short sentence, two at most — the whole answer stays in the panel (Settings → Voice: never,
   when asked by voice, always). The voice is streamed: it begins while the line is still being made
   (`LineSound.swift`). **Esc** stops the voice, and the notes for the rest of that task. With "Stop talking when I speak" (off until you
   turn it on) and headphones **speaking** stops it too: while Captain tells how a task ended the microphone listens, its

@@ -340,8 +340,10 @@ final class Captain: ObservableObject {
                 }
             }
             if let image {
-                cap.screenshot = ScreenImage.png(image)
-                cap.screenshotPixels = CGSize(width: image.width, height: image.height)
+                // The text was read off the sharp one; the agent looks at a smaller picture anyway.
+                let sent = ScreenImage.fitted(image, ScreenImage.sentSide)
+                cap.screenshot = ScreenImage.png(sent)
+                cap.screenshotPixels = CGSize(width: sent.width, height: sent.height)
             }
             let done = cap
             await MainActor.run {
@@ -512,7 +514,7 @@ final class Captain: ObservableObject {
         }
         let meta: [String: Any] = [
             "kind": "screen", "agent": agent.slug, "action": act, "note": note, "browser": Self.label,
-            "captured_at": ISO8601DateFormatter().string(from: cap.capturedAt), "screen": screen,
+            "captured_at": ISO8601DateFormatter().string(from: cap.capturedAt), "screen": screen, "aloud": aloud,
         ]
         var parts = [FormPart(name: "screen", filename: "screen.md", type: "text/markdown",
                               data: Data(ScreenDoc.markdown(cap, screenText: useScreen, selection: useSelection,
@@ -540,6 +542,9 @@ final class Captain: ObservableObject {
         }
     }
 
+    /// Will what comes back to what is being written now be said aloud? The agent is told, and keeps it short.
+    private var aloud: Bool { prefs.speakMode.speaks(askedByVoice: byVoice) }
+
     func sendFollowUp() {
         let note = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !note.isEmpty, let folder, let agent, phase == .finished else { return }
@@ -549,7 +554,7 @@ final class Captain: ObservableObject {
         let about: [String: Any] = recordingName.map { ["app": "", "window": $0] } ?? ["app": cap.appName, "window": cap.windowTitle]
         let meta: [String: Any] = [
             "kind": "screen", "agent": agent.slug, "action": "ask", "note": note, "browser": Self.label,
-            "follow_up": ["folder": folder], "screen": about,
+            "follow_up": ["folder": folder], "screen": about, "aloud": aloud,
         ]
         history.append(Exchange(asked: asked, answer: answer.isEmpty ? (runError ?? "") : answer, failed: answer.isEmpty))
         followUp = ""

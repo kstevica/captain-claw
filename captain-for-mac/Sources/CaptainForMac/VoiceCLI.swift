@@ -336,15 +336,31 @@ enum VoiceCLI {
             let long = "I renamed the three files in the folder. The first one is now called summary. The second and the third keep their dates, with the client's name in front. "
                 + "I also found two duplicates and left them where they were, because their sizes differ. Tell me whether to remove them. There is one more thing worth a look in the archive folder."
             let short = SpokenLine.short(long)
-            check("a long answer is said as its first whole sentences", !short.whole && short.line.count <= SpokenLine.limit
-                    && short.line.hasPrefix("I renamed the three files") && short.line.hasSuffix(".") && long.hasPrefix(short.line), note: short.line)
+            check("a long answer is said as its first sentence, two when both are short",
+                  !short.whole && short.line == "I renamed the three files in the folder. The first one is now called summary.", note: short.line)
+            let work = "Done — column A is copied over.\n\n**Book1 → Book2:** I selected column A in `sales-2026` (the 14-row column: header + 12 products + TOTAL), copied it, and pasted it into A1.\n\n**Verified:**\n- 14 rows"
+            check("a report is said as its outcome", SpokenLine.done(answer: work, error: nil) == "Done — column A is copied over.", note: SpokenLine.done(answer: work, error: nil) ?? "")
+            let onDisk = "Both files are on disk (11,402 and 8,454 bytes): `~/Documents/Work/sales.xlsx` and /Users/ana/Notes/plan.md."
+            check("file names are said without their folders, asides not at all",
+                  SpokenLine.done(answer: onDisk, error: nil) == "Both files are on disk: sales.xlsx and plan.md.", note: SpokenLine.done(answer: onDisk, error: nil) ?? "")
+            let folder = SpokenLine.done(answer: "Here is what is in `~/Work/Plans/` (4 files):\n\n| a |\n|---|\n| 1 |\n\nAll of it is from this week.", error: nil) ?? ""
+            check("a folder is said by its name, and what introduces a table ends there",
+                  folder == "Here is what is in Plans. All of it is from this week.", note: folder)
+            let asks = "The table is in the new document. It has six columns, every heading is bold and the totals are formulas, so they follow the numbers. Nothing is saved yet. Want me to save it, and where?"
+            check("a question at the end waits for the person, so it is said",
+                  SpokenLine.done(answer: asks, error: nil) == "The table is in the new document. Want me to save it, and where?", note: SpokenLine.done(answer: asks, error: nil) ?? "")
+            let turned = SpokenLine.done(answer: "The workbook is saved. But it went to another folder, because the one you named is read-only and Excel wouldn't write there at all today.", error: nil) ?? ""
+            let dash = SpokenLine.done(answer: "The workbook is saved — but it went to another folder, because the one you named is read-only and Excel wouldn't write there.", error: nil) ?? ""
+            check("what turns the good news round isn't left out", turned.contains("But it went to another folder") && dash.contains("but it went to another folder"), note: turned + " | " + dash)
+            check("a step is its newest sentence", SpokenLine.step("Book1 is the sales file, its used range is A1 to F14 and it has formulas. Let me select column A.") == "Let me select column A."
+                    && SpokenLine.step("Copied. Now pasting into A1.") == "Copied. Now pasting into A1.", note: SpokenLine.step("Copied. Now pasting into A1.") ?? "")
             let brief = SpokenLine.short("Saved. Two files changed.")
             check("a short answer is said whole", brief.whole && brief.line == "Saved. Two files changed.", note: brief.line)
             let one = SpokenLine.short(String(repeating: "and then another thing happened ", count: 12))
             check("one endless sentence is cut at a word", !one.whole && one.line.count <= SpokenLine.limit + 1 && one.line.hasSuffix("…")
                     && !one.line.hasSuffix(" …"), note: one.line)
             let doneLong = SpokenLine.done(answer: long, error: nil) ?? ""
-            check("after the beginning of a long English answer it says where the rest is", doneLong.hasSuffix("The rest is in Captain."), note: doneLong)
+            check("nothing is added after the beginning of a long answer", doneLong == short.line, note: doneLong)
             let hr = "Preimenovao sam tri datoteke u mapi. Prva se sada zove sažetak. Druga i treća zadržale su svoje datume, s imenom klijenta ispred. "
                 + "Pronašao sam i dva duplikata i ostavio ih gdje su bili, jer im se veličine razlikuju. Javi mi treba li ih ukloniti. Ima još jedna stvar u arhivi koju vrijedi pogledati."
             let doneHr = SpokenLine.done(answer: hr, error: nil) ?? ""
@@ -679,7 +695,7 @@ enum VoiceCLI {
             // ── What the agent is doing, said while it works ──
             check("what the agent does is said short, as plain words; nothing but code or signs isn't said",
                   SpokenLine.step("**Opening** `Numbers` now") == "Opening Numbers now" && SpokenLine.step("```\nx\n```") == nil
-                    && SpokenLine.step("— … 1.") == nil && (SpokenLine.step(long) ?? "").count <= 161)
+                    && SpokenLine.step("— … 1.") == nil && (SpokenLine.step(long) ?? "").count <= 81)
             streamed = { streamedSilence(pieces: 8) }
             sp.newRun()
             kinds = []

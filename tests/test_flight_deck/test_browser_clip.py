@@ -875,6 +875,22 @@ def test_the_screen_turn_puts_the_selection_first_then_the_pointer():
     assert "This is something" not in follow["content"] and "selected" not in follow["content"]
 
 
+def test_an_answer_said_aloud_begins_with_a_short_sentence():
+    saved = {"folder": "f", "screen": True}
+    meta = {"kind": "screen", "action": "auto", "note": "Save it", "aloud": True,
+            "screen": {"app": "Numbers", "window": "Plan"}}
+
+    def told(m, where=saved):
+        return any("read aloud" in n for n in bc.compose_screen_turn(m, where, owner="Alice")["context_notes"])
+
+    assert "Alice hears" in bc.compose_screen_turn(meta, saved, owner="Alice")["context_notes"][1]
+    assert "read aloud" not in bc.compose_screen_turn(meta, saved)["content"]   # not the person's words
+    assert told(dict(meta, follow_up=True))
+    assert told(dict(meta, follow_up=True), {"folder": "f", "recording": True})
+    assert not told(dict(meta, aloud=False)) and not told(dict(meta, aloud="no"))
+    assert not told(dict(meta, action="reply"))      # only the draft was asked for
+
+
 def test_the_catalog_has_the_screens_actions_without_their_prompts():
     screen = bc.catalog()["screen"]
     assert screen["folder"] == "screen-clips"

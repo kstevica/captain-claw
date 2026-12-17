@@ -258,7 +258,7 @@ Captain turns what you say into text with the Mac's own recognition. Settings �
 
 ### Hearing how it goes
 
-While an agent works on a task you asked by voice, Captain says its short notes on what it is doing; when the task ends, or waits for your answer on the Mac, one or two sentences (Settings → Voice: never, when asked by voice, always; the notes have their own switch, *Also say what the agent is doing*). With your Flight Deck's voice, speech starts while the sound is still being made. **Esc** stops the voice, and the notes for the rest of that task; with *Stop talking when I speak* on and headphones connected, speaking stops it too. Through speakers the microphone would hear Captain itself, so it stays off until you hold the key or click the mic. A question on the Mac is answered with a click, never by voice.
+While an agent works on a task you asked by voice, Captain says its short notes on what it is doing; when the task ends, or waits for your answer on the Mac, one short sentence, two at most; the whole answer is in the panel (Settings → Voice: never, when asked by voice, always; the notes have their own switch, *Also say what the agent is doing*). With your Flight Deck's voice, speech starts while the sound is still being made. **Esc** stops the voice, and the notes for the rest of that task; with *Stop talking when I speak* on and headphones connected, speaking stops it too. Through speakers the microphone would hear Captain itself, so it stays off until you hold the key or click the mic. A question on the Mac is answered with a click, never by voice.
 
 ### Updates and who made your copy
 
