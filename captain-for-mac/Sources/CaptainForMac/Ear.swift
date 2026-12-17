@@ -198,14 +198,17 @@ final class Sound {
     private var kept: [AVAudioPCMBuffer]?
     private var frames = 0
     private var ended = false
+    private var skip: TimeInterval
     private let format: AVAudioFormat?
     private var converter: AVAudioConverter?
     /// The words of a minute are kept at most, and only until the first of them came back.
     private static let keepAtMost = DeckEar.rate * 60
 
     /// *keep*: the sound is made what the deck takes, and kept in case the deck can't listen.
-    init(to ear: Ear, keep: Bool) {
+    /// *skip*: seconds at the start that are not used (Captain's own voice, dying away in the room).
+    init(to ear: Ear, keep: Bool, skip: TimeInterval = 0) {
         self.ear = ear
+        self.skip = skip
         kept = keep ? [] : nil
         format = keep ? AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(DeckEar.rate), channels: 1, interleaved: true) : nil
     }
@@ -213,7 +216,12 @@ final class Sound {
     func add(_ raw: AVAudioPCMBuffer) {
         lock.lock()
         defer { lock.unlock() }
-        guard !ended, let sound = converted(raw) else { return }
+        guard !ended else { return }
+        if skip > 0 {
+            skip -= Double(raw.frameLength) / raw.format.sampleRate
+            return
+        }
+        guard let sound = converted(raw) else { return }
         if kept != nil {
             kept?.append(sound)
             frames += Int(sound.frameLength)

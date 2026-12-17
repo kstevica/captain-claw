@@ -84,10 +84,13 @@ enum VoiceMode: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .off: return "Off"
-        case .button: return "Mic button only"
-        case .auto: return "Listen when Captain opens"
+        case .button: return "When I hold the key or click the mic"
+        case .auto: return "Whenever Captain opens"
         }
     }
+
+    /// Captain was opened (*held*: with the held key): does it listen at once?
+    func listens(held: Bool) -> Bool { self == .auto || (self == .button && held) }
 }
 
 /// Who turns the person's speech into text.

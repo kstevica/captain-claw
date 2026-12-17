@@ -95,6 +95,7 @@ async def serve(app: FastAPI, port: int) -> tuple[uvicorn.Server, asyncio.Task]:
 async def selftest(binary: str, deck: str, token: str, expect: str, *more: str) -> dict:
     proc = await asyncio.create_subprocess_exec(
         binary, "--selftest-voice", "--deck", deck, "--token", token, "--expect", expect, *more,
+        "-deckURL", deck, env={**os.environ, "CAPTAIN_FOR_MAC_TOKEN": token, "CAPTAIN_FOR_MAC_NO_BROWSER": "1"},
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     out, _ = await asyncio.wait_for(proc.communicate(), 240)
     try:

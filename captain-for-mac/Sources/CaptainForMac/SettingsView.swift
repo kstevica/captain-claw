@@ -259,7 +259,7 @@ struct VoiceTab: View {
             } header: {
                 Text("Say the task")
             } footer: {
-                Text("Your words go into the task box as you speak; a pause ends it. With “Send when I stop talking”, a pause (or letting go of the held key) sends it.")
+                Text("Hold the key until the ring is full, then talk: let go right away, or keep holding while you talk. Your words go into the task box as you speak; a pause ends it, and so does letting go after you said something. With “Send when I stop talking”, that also sends it.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
@@ -279,7 +279,7 @@ struct VoiceTab: View {
                     }
                     .disabled(prefs.speakMode == .never)
                 }
-                Toggle("Stop talking when I speak", isOn: $prefs.speakInterrupt)
+                Toggle("Stop talking when I speak (with headphones)", isOn: $prefs.speakInterrupt)
                     .disabled(prefs.speakMode == .never || prefs.voiceMode == .off)
                 HStack {
                     Button(speaker.speaking ? "Stop" : "Try it") {
@@ -296,7 +296,7 @@ struct VoiceTab: View {
             } header: {
                 Text("Hear how it went")
             } footer: {
-                Text("When a task ends or waits for your answer on the Mac, Captain says one or two sentences; the whole answer stays in the panel. With “Also say what the agent is doing”, you hear its short notes while it works. Esc stops the voice, for the rest of that task's notes too. With “Stop talking when I speak”, the microphone listens while Captain tells how a task ended (when your dictation language is the answer's), and what you say then is put in the message box for you to send. A question on the Mac is answered with a click, never by voice. \(deckNote)")
+                Text("When a task ends or waits for your answer on the Mac, Captain says one or two sentences; the whole answer stays in the panel. With “Also say what the agent is doing”, you hear its short notes while it works. Esc stops the voice, for the rest of that task's notes too. With “Stop talking when I speak” and headphones on, the microphone listens while Captain tells how a task ended (when your dictation language is the answer's), and what you say then is put in the message box for you to send; through speakers it would hear Captain itself, so there it stays off: hold the key or click the mic to speak up. A question on the Mac is answered with a click, never by voice. \(deckNote)")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Speech to text") {

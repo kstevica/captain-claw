@@ -155,6 +155,71 @@ enum VoiceCLI {
               DeckEar.languages(locale: "hr-HR") == ["hr"] && !DeckEar.languages(locale: "").isEmpty
                 && Set(DeckEar.languages(locale: "")).count == DeckEar.languages(locale: "").count, DeckEar.languages(locale: "").joined(separator: ","))
 
+        // The held key: letting go before a word was said doesn't end it.
+        v.start(locale: "en-US", onDevice: false, deck: nobody)
+        _ = await until(6) { apple.count == listeners + 1 }
+        v.released()
+        await HandsProbe.nap(0.3)
+        let goesOn = v.listening
+        mic.say(0.5)
+        apple.last?.onHeard?(.text("Open the"))
+        v.released()
+        _ = await until(3) { ends.count == 4 }
+        check("the held key let go before a word was said: Captain goes on listening; after one, that ends it",
+              goesOn && ends.count == 4 && ends.last?.0 == "Open the report." && !v.busy, note())
+
+        var answer: ((Bool) -> Void)?
+        v.askMic = { answer = $0 }
+        v.start(locale: "en-US", onDevice: false, deck: nobody)
+        let meanwhile = v.busy && !v.listening
+        v.cancel()
+        let free = !v.busy
+        answer?(true)
+        await HandsProbe.nap(0.2)
+        check("about to listen counts as listening (Captain says nothing into it), and a cancel still undoes it",
+              meanwhile && free && !v.busy && mic.each == nil, "")
+        v.askMic = { $0(true) }
+
+        let rest = TestEar()
+        let skipping = Sound(to: rest, keep: false, skip: 0.35)
+        mic.each = { skipping.add($0) }
+        mic.say(1)
+        mic.each = nil
+        check("the first moment after Captain's own voice isn't used", abs(rest.seconds - 0.65) < 0.05, String(format: "%.2f", rest.seconds))
+
+        let cc = SoundOutput.fourCC
+        check("Captain listens over its own voice only when the sound is in the person's ears: speakers, screens and the unknown are not",
+              !SoundOutput.inEars(source: cc("ispk"), terminals: [0x0301]) && SoundOutput.inEars(source: cc("hdpn"), terminals: [0])
+                && SoundOutput.inEars(source: nil, terminals: [cc("hdph")]) && SoundOutput.inEars(source: 0, terminals: [0x0402])
+                && !SoundOutput.inEars(source: nil, terminals: [0]) && !SoundOutput.inEars(source: nil, terminals: [])
+                && !SoundOutput.inEars(source: nil, terminals: [cc("hdph"), cc("spkr")]), "now: \(SoundOutput.inEars() ? "in the ears" : "speakers")")
+        check("the held key listens, opening Captain with a click only where that was asked for, and Off is off",
+              VoiceMode.button.listens(held: true) && !VoiceMode.button.listens(held: false) && VoiceMode.auto.listens(held: false)
+                && !VoiceMode.off.listens(held: true), "")
+
+        // The person is done before the screen has been read (checks/voice_check.py gives a token that isn't from the Keychain).
+        if Captain.testToken != nil {
+            let c = Captain.shared
+            let sends = c.prefs.voiceAutoSend
+            c.prefs.voiceAutoSend = false
+            defer { c.prefs.voiceAutoSend = sends }
+            let ear = TestEar()
+            c.voice.mic = TestMic()
+            c.voice.askMic = { $0(true) }
+            c.voice.appleAllowed = { true }
+            c.voice.appleEar = { _, _ in ear }
+            c.phase = .capturing
+            c.voice.start(locale: "en-US", onDevice: false, deck: nobody)
+            _ = await until(6) { ear.onHeard != nil }
+            c.voice.stop()
+            _ = await until(3) { !c.voice.busy }
+            let before = c.task
+            c.captured(ScreenCapture())
+            check("what was said before the screen had been read is in the task box once it has",
+                  before.isEmpty && c.task == "Open the report." && c.phase == .compose, "\(c.phase) “\(c.task)”")
+            c.close()
+        }
+
         guard let deck, let token = deck.token else { return }
         let real = DeckEar.Deck(base: deck.base, token: token, languages: ["en"])
         let was = ends.count, heardBy = apple.count
@@ -679,6 +744,20 @@ enum VoiceCLI {
             await listening(deck: deckClient(args), hears: args.contains("--hears")) { name, ok, note in
                 check(name, ok, note: note)
             }
+
+            let fading = Speaker()
+            fading.volume = 0
+            fading.locked = { false }
+            fading.watchesEsc = false
+            fading.useDeck = { true }
+            fading.fetch = { _, _ in streamedSilence(pieces: 20) }
+            let unheard = fading.dyingAway
+            fading.say("Saved.")
+            _ = await until(3) { !fading.through.isEmpty }
+            fading.stop()
+            let fresh = fading.dyingAway
+            await HandsProbe.nap(0.4)
+            check("Captain knows how long its voice may hang in the room", unheard == 0 && fresh > 0.2 && fading.dyingAway == 0)
 
             // ── A real deck's voice (checks/voice_check.py) ──
             if let deck = deckClient(args) {

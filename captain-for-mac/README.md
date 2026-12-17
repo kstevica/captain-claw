@@ -25,9 +25,9 @@ menu says so ([Updates](#updates)).
   Settings → What it reads asks for one, and the screen image's text (OCR) when
   an app doesn't share its text. Each shows as a chip; switch any off before
   sending, or look at what was read (the eye).
-- Type the task, or say it (mic button, or "Listen when Captain opens"; with
-  "Send when I stop talking" a pause — or letting go of the held key — sends
-  it). Empty = *Handle it*. One-click actions: Explain, Summarize, Draft a
+- Type the task, or say it (hold the key until the ring is full and talk, or click the mic; with
+  "Send when I stop talking" a pause — or letting go of the held key once you
+  said something — sends it). You can let go as soon as the ring is full and then talk. Empty = *Handle it*. One-click actions: Explain, Summarize, Draft a
   reply, Improve, Translate, What's wrong?, Make tasks, Remember, Save it.
 - The agent's steps and answer show in the panel; **Copy** or **Paste into
   <app>** puts it back where you were; ask follow-ups about the same capture.
@@ -43,9 +43,11 @@ menu says so ([Updates](#updates)).
   Captain says one or two sentences — the whole answer stays in the panel (Settings → Voice: never,
   when asked by voice, always). The voice is streamed: it begins while the line is still being made
   (`LineSound.swift`). **Esc** stops the voice, and the notes for the rest of that task. With "Stop talking when I speak" (off until you
-  turn it on) **speaking** stops it too: while Captain tells how a task ended the microphone listens, its
+  turn it on) and headphones **speaking** stops it too: while Captain tells how a task ended the microphone listens, its
   own words coming back are not taken for you, and what you said is put in the message box for you to
-  send. The voice is your Flight Deck's (its Soniox connection; the spoken line goes there) and, where
+  send. Through speakers the microphone would hear Captain itself, so it never opens by itself there
+  (`SoundOutput.swift`; an output macOS doesn't call headphones counts as speakers): hold the key or click the
+  mic, which also stops the voice. The voice is your Flight Deck's (its Soniox connection; the spoken line goes there) and, where
   the deck has none or is slow, this Mac's own. A question on the Mac is answered with a click, never by
   voice. Dictating "stop" alone while a task runs stops it.
 - Captures go to the **screen-clips** shared folder

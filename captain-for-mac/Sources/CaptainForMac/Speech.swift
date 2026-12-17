@@ -474,7 +474,14 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
         watchdog = t
     }
 
+    /// When Captain's voice was last heard (nil: not yet).
+    private(set) var lastHeard: Date?
+
+    /// How much longer its sound may hang in the room, through speakers.
+    var dyingAway: TimeInterval { lastHeard.map { max(0, 0.35 - Date().timeIntervalSince($0)) } ?? 0 }
+
     private func finish(_ was: String, _ why: End) {
+        if !through.isEmpty { lastHeard = Date() }
         watchdog?.invalidate()
         watchdog = nil
         line = nil

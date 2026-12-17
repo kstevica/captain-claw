@@ -49,8 +49,11 @@ final class VoiceInput: NSObject, ObservableObject {
     /// One number per request to listen: a request still waiting on the system is dropped by stop or cancel.
     private var wanted = 0
 
-    /// Listening, or still collecting the last words.
-    var busy: Bool { listening || finishing }
+    /// Asked to listen; the microphone isn't open yet.
+    private var starting = false
+
+    /// Listening, about to, or still collecting the last words.
+    var busy: Bool { listening || finishing || starting }
 
     static func locales() -> [Locale] {
         SFSpeechRecognizer.supportedLocales().sorted {
@@ -63,20 +66,23 @@ final class VoiceInput: NSObject, ObservableObject {
     static var micAllowed: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
 
     /// *deck*: the person chose the Flight Deck to turn speech into text; nil is this Mac's own recognition.
-    func start(locale: String, onDevice: Bool, deck: DeckEar.Deck? = nil) {
+    /// *skip*: the first seconds aren't used (Captain was talking until now).
+    func start(locale: String, onDevice: Bool, deck: DeckEar.Deck? = nil, skip: TimeInterval = 0) {
         guard !listening, !finishing else { return }
         problem = nil
         wanted += 1
+        starting = true
         let mine = wanted
         let open = {
             self.askMic { ok in
                 DispatchQueue.main.async {
+                    if mine == self.wanted { self.starting = false }
                     guard ok else {
                         self.problem = "The microphone isn't allowed — System Settings → Privacy & Security → Microphone."
                         return
                     }
                     guard mine == self.wanted, !self.listening, !self.finishing else { return }
-                    self.begin(locale: locale, onDevice: onDevice, deck: deck)
+                    self.begin(locale: locale, onDevice: onDevice, deck: deck, skip: skip)
                 }
             }
         }
@@ -87,6 +93,7 @@ final class VoiceInput: NSObject, ObservableObject {
         SFSpeechRecognizer.requestAuthorization { status in
             guard status == .authorized else {
                 DispatchQueue.main.async {
+                    if mine == self.wanted { self.starting = false }
                     self.problem = "Speech recognition isn't allowed — System Settings → Privacy & Security → Speech Recognition."
                 }
                 return
@@ -95,7 +102,7 @@ final class VoiceInput: NSObject, ObservableObject {
         }
     }
 
-    private func begin(locale id: String, onDevice: Bool, deck: DeckEar.Deck?) {
+    private func begin(locale id: String, onDevice: Bool, deck: DeckEar.Deck?, skip: TimeInterval) {
         session += 1
         let mine = session
         locale = id.isEmpty ? Locale.current : Locale(identifier: id)
@@ -109,7 +116,7 @@ final class VoiceInput: NSObject, ObservableObject {
             problem = "Speech recognition isn't available for \(locale.identifier) right now."
             return
         }
-        let sound = Sound(to: ear, keep: withDeck)
+        let sound = Sound(to: ear, keep: withDeck, skip: skip)
         self.sound = sound
         ear.onHeard = { [weak self] in self?.heard($0, mine) }
         do {
@@ -193,6 +200,7 @@ final class VoiceInput: NSObject, ObservableObject {
     /// Stop listening; the last words still come (a moment later at most).
     func stop() {
         wanted += 1
+        starting = false
         guard listening else { return }
         listening = false
         finishing = true
@@ -202,6 +210,12 @@ final class VoiceInput: NSObject, ObservableObject {
         sound?.finish()
         level = 0
         wait(withDeck ? tail.deck : tail.apple)
+    }
+
+    /// The held key went up. Whoever talked while holding it is done; whoever let go as Captain began to
+    /// listen hasn't said anything yet: for them a pause ends it, as ever.
+    func released() {
+        if listening && !text.isEmpty { stop() }
     }
 
     private var waits = 0
@@ -223,6 +237,7 @@ final class VoiceInput: NSObject, ObservableObject {
     /// Stop without using the words.
     func cancel() {
         wanted += 1
+        starting = false
         guard listening || finishing else { return }
         discard = true
         complete()
