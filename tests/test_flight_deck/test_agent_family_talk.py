@@ -255,7 +255,8 @@ class TestSenders:
         server._save_process_registry(reg)
         caller = {"kind": "process", "slug": "bob-agent"}
         got = server._with_sender(caller, 24150, "check this")
-        assert got == "[From bob-agent, your parent, the agent you sit under]\n\ncheck this"
+        assert got == ("[From bob-agent, your parent, the agent you sit under]\n"
+                       f"{server.ANSWER_FILES_HINT}\n\ncheck this")  # files come back from a kid
         assert server._with_sender({"kind": "docker", "slug": "x"}, 24150, "m") == "m"
         assert server._with_sender(None, 24150, "m") == "m"
 

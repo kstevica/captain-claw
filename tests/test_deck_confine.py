@@ -669,3 +669,20 @@ def test_linking_a_server_folder_is_an_admins():
         _require_link_admin({"id": "u1", "role": "user"})
     assert info.value.status_code == 403
     _require_link_admin({"id": "a1", "role": "admin"})
+
+
+async def test_vfs_copy_reads_and_writes_only_what_the_agent_may(deck):
+    got = await call(deck, "vfs", {"action": "copy", "path": "notes.md", "to": "vfs:proj/notes.md"})
+    assert got.success, got.error
+    assert (deck.own_vfs / "proj" / "notes.md").read_text() == "MY NOTES alpha\n"
+    got = await call(deck, "vfs", {"action": "copy", "path": "vfs:proj/mine.md", "to": "mine.md"})
+    assert got.success, got.error
+    # Another tenant's file, the agent's .env and the deck's own files never go in or out.
+    await refused(deck, "vfs", {"action": "copy", "path": str(deck.other / "deal.md"), "to": "vfs:proj/"})
+    await refused(deck, "vfs", {"action": "copy", "path": str(deck.agent / ".env"), "to": "vfs:proj/"})
+    await refused(deck, "vfs", {"action": "copy", "path": "vfs:proj/../../victim/proj/theirs.md", "to": "x.md"})
+    await refused(deck, "vfs", {"action": "copy", "path": "notes.md", "to": str(deck.other / "x.md")})
+    links = (deck.own_vfs / ".vfs-links.json").read_text()
+    await call(deck, "vfs", {"action": "copy", "path": "notes.md", "to": "vfs:.vfs-links.json", "overwrite": True})
+    assert (deck.own_vfs / ".vfs-links.json").read_text() == links       # Flight Deck's bookkeeping, untouched
+    assert not (deck.other / "x.md").exists()

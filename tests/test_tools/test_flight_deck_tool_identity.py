@@ -361,3 +361,33 @@ class TestWebsocketSuppliedUrlNeverGetsTheIdentity:
         assert _agent_secret_headers() == {
             "X-Agent-Secret": agent_secret.get_or_create_agent_secret()}
         assert _agent_secret_headers(EVIL) == {}
+
+
+# ── a delegation the deck didn't send says so ────────────────────────
+# While one task from an agent to a peer runs, the deck refuses another to the
+# same peer (it stops re-delegation storms) and answers ``sent: False``. The
+# tool printed "Task delegated" anyway, so the agent counted on a follow-up (a
+# file's path, its text) that never arrived (2026-12-17).
+
+NOT_SENT = ("Not sent: your earlier task to peer is still running, so this message did not reach it. "
+            "Its answer will come back to you.")
+
+
+class TestDelegateNotSent:
+    async def test_not_sent_is_said(self, cfg, monkeypatch):
+        server = _FD()
+        real_client = httpx.AsyncClient
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/fd/delegate-peer":
+                return httpx.Response(200, json={"ok": True, "sent": False, "message": NOT_SENT})
+            return server(request)
+
+        monkeypatch.setattr(httpx, "AsyncClient",
+                            lambda *a, **kw: real_client(transport=httpx.MockTransport(_handler), timeout=5.0))
+        res = await FlightDeckTool()._delegate(FD, "peer", "one more thing")
+        assert res.success and res.content == NOT_SENT
+
+    async def test_sent_is_still_delegated(self, cfg, fd):
+        res = await FlightDeckTool()._delegate(FD, "peer", "do it")
+        assert res.success and res.content.startswith("Task delegated to **peer**.")

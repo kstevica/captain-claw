@@ -213,6 +213,23 @@ def test_results_of_other_agents_and_runtime_notes_are_not_own_words(msg):
     assert AgentFileOpsMixin._extract_requested_write_paths(own_request_words(msg)) == []
 
 
+@pytest.mark.parametrize("msg", [
+    # Another agent asks for a file it wants passed on (2026-12-17): the reply
+    # saved under that name was a second report.md holding a status note.
+    "[Automated turn — another agent. Not a live message from the user.]\n"
+    "[From Browser user, another of your owner's agents]\n\nPlease send me the file report.md: "
+    "save it to the shared folder and tell me the path.",
+    "[Automated turn — another agent. Not a live message from the user.]\n"
+    "(report-1.md: text file — open it with read.)\n[Attached file: /w/saved/downloads/s/report-1.md]\n"
+    "[From Screener, another of your owner's agents]\n\nWrite the attached Markdown to a file named "
+    "report.md on the Mac.",
+    "[Automated turn — a task sent over A2A. Not a live message from the user.]\nSave the summary to file summary.md",
+])
+def test_another_agents_message_is_not_own_words(msg):
+    assert own_request_words(msg) == ""
+    assert AgentFileOpsMixin._extract_requested_write_paths(own_request_words(msg)) == []
+
+
 def test_an_autonomous_task_and_a_scheduled_job_keep_their_words():
     task = "[Autonomous task] Save this week's numbers to file week.md"
     assert own_request_words(task) == task

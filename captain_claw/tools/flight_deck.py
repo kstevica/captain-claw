@@ -198,7 +198,9 @@ class FlightDeckTool(Tool):
                     "PDF, or document with another agent. Relative paths resolve "
                     "from your saved/ workspace (e.g. 'showcase/<session>/report.pdf'); "
                     "absolute paths also work. Images are delivered for the peer's "
-                    "vision; other files as attachments."
+                    "vision; other files as attachments. To give a file to an agent "
+                    "that asked YOU for it, don't send it back with a new task: name "
+                    "the file's path in your answer, and Flight Deck brings it over."
                 ),
             },
         },
@@ -639,6 +641,10 @@ class FlightDeckTool(Tool):
 
         if isinstance(result, dict) and result.get("ok") is False:
             return ToolResult(success=False, error=str(result.get("message") or "Delegation refused"))
+        if isinstance(result, dict) and result.get("sent") is False:
+            # A task to this peer is still running: this one did not go.
+            return ToolResult(success=True, content=str(result.get("message") or (
+                f"Not sent: your earlier task to {peer_display} is still running.")))
 
         return ToolResult(
             success=True,

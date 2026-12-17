@@ -195,7 +195,8 @@ async def test_consult_streams_from_a_real_peer_with_its_recorded_token(deck, mo
     assert r.status_code == 200
     assert seen["path"] == "/ws?token=tok-live&replay=0"  # no history: agent_ws
     # The peer is told who's asking (agent_family, family_carrier.sender_line).
-    assert seen["chat"] == {"type": "chat", "content": "[From alice-agent, another of your owner's agents]\n\nping",
+    assert seen["chat"] == {"type": "chat", "content": "[From alice-agent, another of your owner's agents]\n"
+                                                       f"{fd_server.ANSWER_FILES_HINT}\n\nping",
                             "no_flow": True,
                             "automation": {"kind": "peer", "job_text": "", "mail_write": "intent"}}
     assert lines[0]["event"] == "status"
