@@ -31,9 +31,12 @@ menu says so ([Updates](#updates)).
   reply, Improve, Translate, What's wrong?, Make tasks, Remember, Save it.
 - The agent's steps and answer show in the panel; **Copy** or **Paste into
   <app>** puts it back where you were; ask follow-ups about the same capture.
-- **Hear how it went.** When a task you asked by voice ends, or waits for your answer on the Mac,
+- **Hear how it goes.** While an agent works on a task you asked by voice, Captain says its short notes on
+  what it is doing ("Also say what the agent is doing" in Settings → Voice, on until you turn it off): one at a
+  time, the newest when several came meanwhile. When the task ends, or waits for your answer on the Mac,
   Captain says one or two sentences — the whole answer stays in the panel (Settings → Voice: never,
-  when asked by voice, always). **Esc** stops the voice. With "Stop talking when I speak" (off until you
+  when asked by voice, always). The voice is streamed: it begins while the line is still being made
+  (`LineSound.swift`). **Esc** stops the voice, and the notes for the rest of that task. With "Stop talking when I speak" (off until you
   turn it on) **speaking** stops it too: while Captain tells how a task ended the microphone listens, its
   own words coming back are not taken for you, and what you said is put in the message box for you to
   send. The voice is your Flight Deck's (its Soniox connection; the spoken line goes there) and, where
@@ -417,11 +420,14 @@ answer it.
   at volume 0, and the person's voice is given as the words a recognizer would have heard. It checks what
   is said (markup, code, tables and addresses are never read out; one or two whole sentences), whose
   words are whose when Captain's own line comes back through the microphone, the listening-over state
-  from start to end, and the voice itself: the deck's sound, this Mac's own when the deck has none, is
+  from start to end, the notes while an agent works (one at a time, the newest of several, quiet after Esc),
+  and the voice itself: the deck's sound as it is being made (it begins before the line is finished, late
+  pieces, one that breaks off) or whole, this Mac's own when the deck has none, is
   late or sends something that isn't sound, Esc (the person's, not a key this app pressed), one line at a
   time, nothing played after a stop. `checks/voice_check.py [debug binary]` runs the same against the
   deck's real route with a stand-in speech service: no voice on the deck → this Mac's own; a voice →
-  the line comes back as sound made with the owner's key. `--say "A line." [--mac]` is for your ears.
+  the line comes back as sound made with the owner's key, begins well before it is all made, and a line
+  stopped on the Mac is not made any further; a deck from before the streamed voice → the line comes whole. `--say "A line." [--mac]` is for your ears.
   Not covered by either: a real voice over real speakers, which only a person at the Mac can try.
 - Hands plan H7b (away mode): `--selftest-away` works no window and sends nothing — the person at the Mac
   is a stand-in that answers when told to, the deck a list of what would have been sent, the clock turned

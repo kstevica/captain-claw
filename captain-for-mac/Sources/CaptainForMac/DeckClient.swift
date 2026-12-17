@@ -102,6 +102,8 @@ struct RunEvent: Decodable, Hashable {
     let kind: String
     let text: String
     let tool: String?
+    /// The agent's own words on what it is doing (a deck from before that doesn't say).
+    var narration: Bool? = nil
 }
 
 struct RunFile: Decodable, Hashable, Identifiable {
@@ -147,6 +149,8 @@ struct FormPart {
 final class DeckClient {
     var base: String = ""
     var token: String?
+    /// A deck that doesn't stream the voice (one from before that): not asked again.
+    private var wholeOnly: String?
 
     private let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
@@ -252,9 +256,59 @@ final class DeckClient {
 
     // ── The short line Captain says aloud, in the deck's voice ──
 
-    func speak(_ text: String, language: String?, voice: String) async throws -> Data {
-        try await request("POST", "/fd/clip/speak", body: body(["text": text, "language": language ?? "", "voice": voice]),
-                          type: "application/json", timeout: 8)
+    /// The line's sound as the deck makes it. A deck from before that sends it whole.
+    func speak(_ text: String, language: String?, voice: String) async throws -> LineSound {
+        let line = body(["text": text, "language": language ?? "", "voice": voice])
+        if wholeOnly != base {
+            if let sound = try await stream("/fd/clip/speak/stream", line) { return sound }
+            wholeOnly = base
+        }
+        return .file(try await request("POST", "/fd/clip/speak", body: line, type: "application/json", timeout: 8))
+    }
+
+    /// nil: this deck has no such route.
+    private func stream(_ path: String, _ line: Data) async throws -> LineSound? {
+        guard let url = URL(string: base + path), !base.isEmpty else { throw DeckError(message: "No Flight Deck.", status: 0) }
+        var req = URLRequest(url: url, timeoutInterval: 8)
+        req.httpMethod = "POST"
+        req.setValue("audio/pcm", forHTTPHeaderField: "Accept")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let token, !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        req.httpBody = line
+        let (bytes, resp) = try await session.bytes(for: req)
+        let http = resp as? HTTPURLResponse
+        let code = http?.statusCode ?? 0
+        guard code == 200, http?.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("audio/pcm") == true else {
+            var said = Data()
+            for try await b in bytes {
+                said.append(b)
+                if said.count >= 4096 { break }
+            }
+            let why = Self.detail(said)
+            if code == 405 || code == 200 || (code == 404 && (why == nil || why == "Not Found")) { return nil }
+            throw DeckError(message: why ?? "Flight Deck answered \(code).", status: code)
+        }
+        let rate = Double(http?.value(forHTTPHeaderField: "X-Audio-Rate") ?? "") ?? 24_000
+        let piece = max(2, Int(rate * 2 * 0.05))        // a twentieth of a second
+        return .pcm(rate: rate, pieces: AsyncThrowingStream { c in
+            let reading = Task {
+                do {
+                    var got = Data(capacity: piece)
+                    for try await b in bytes {
+                        got.append(b)
+                        if got.count >= piece {
+                            c.yield(got)
+                            got = Data(capacity: piece)
+                        }
+                    }
+                    if !got.isEmpty { c.yield(got) }
+                    c.finish()
+                } catch {
+                    c.finish(throwing: error)
+                }
+            }
+            c.onTermination = { _ in reading.cancel() }     // stopped: the deck is let go of, and makes no more
+        })
     }
 
     func voiceInfo() async throws -> VoiceInfo {

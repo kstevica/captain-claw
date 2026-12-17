@@ -1904,7 +1904,10 @@ async def _run_clip(run: _ClipRun, turn: dict, host: str, port: int, auth: str,
                     if msg.get("phase") != "done":
                         run.emit("activity", str(msg.get("text") or ""), tool=str(msg.get("tool") or ""))
                 elif mt == "narration":
-                    run.emit("status", str(msg.get("text") or ""))
+                    # The agent's own words on what it does are marked: Captain for Mac says them
+                    # aloud. A deck's decision shown among the steps (it has a source) is not one.
+                    own = {} if msg.get("source") else {"narration": True}
+                    run.emit("status", str(msg.get("text") or ""), **own)
                 elif mt == "response_stream":
                     if str(msg.get("label") or "conversation") in _ANSWER_LABELS:
                         run.live += str(msg.get("text") or "")

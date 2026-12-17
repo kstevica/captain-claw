@@ -2,11 +2,12 @@
 
 Starts the deck's own route for the Mac's spoken line (``mac_voice.py``) on a
 spare port with a database of its own, and a stand-in for the speech service
-beside it (it answers with a moment of silence and keeps what it was sent).
-Then runs a debug build's voice self-test against that deck twice: once with
-a key for the Mac's owner on the deck (the line must come back as sound and
-be played, in the deck's voice) and once with none (the Mac's own voice must
-say it). Everything is played at volume 0: nothing is heard, no microphone is
+beside it (it answers with silence, piece by piece and slowly, and keeps what
+it was sent). Then runs a debug build's voice self-test against that deck
+three times: with no key on the deck (the Mac's own voice must say the line),
+with a key for the Mac's owner (the line must come back as sound, begin before
+it is all made, and be let go of when it is stopped), and against a deck from
+before the streamed voice (the line comes whole). Everything is played at volume 0: nothing is heard, no microphone is
 used, nothing of the person's is read.
 
     swift build
@@ -18,6 +19,7 @@ Exit code 0 when every check passes.
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 import os
@@ -32,9 +34,11 @@ sys.path.insert(0, str(ROOT))
 
 import httpx  # noqa: E402
 import uvicorn  # noqa: E402
+import websockets  # noqa: E402
 from fastapi import FastAPI, Request, Response  # noqa: E402
 
 from captain_claw.flight_deck import auth as fd_auth  # noqa: E402
+from captain_claw.flight_deck import glasses_bridge as gb  # noqa: E402
 from captain_claw.flight_deck import mac_voice as mv  # noqa: E402
 from captain_claw.flight_deck import soniox_routes as sr  # noqa: E402
 from captain_claw.flight_deck.auth import hash_token, new_pat, set_auth_db  # noqa: E402
@@ -42,6 +46,8 @@ from captain_claw.flight_deck.db import FlightDeckDB  # noqa: E402
 
 CHECKS: list[dict] = []
 KEY = "sk-check-0000000000000000"
+# The stand-in's line: so many pieces of a tenth of a second, so far apart.
+PIECES, GAP = 12, 0.2
 
 
 def check(name: str, ok: bool, note: str = "") -> bool:
@@ -80,13 +86,16 @@ async def serve(app: FastAPI, port: int) -> tuple[uvicorn.Server, asyncio.Task]:
     return server, task
 
 
-async def selftest(binary: str, deck: str, token: str, expect: str) -> dict:
+async def selftest(binary: str, deck: str, token: str, expect: str, *more: str) -> dict:
     proc = await asyncio.create_subprocess_exec(
-        binary, "--selftest-voice", "--deck", deck, "--token", token, "--expect", expect,
+        binary, "--selftest-voice", "--deck", deck, "--token", token, "--expect", expect, *more,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     out, _ = await asyncio.wait_for(proc.communicate(), 240)
     try:
-        return json.loads(out.decode())
+        report = json.loads(out.decode())
+        # What each failed check saw, not only its name.
+        report["failed"] = [f"{c['check']} [{c.get('note', '')}]" for c in report["checks"] if not c["ok"]]
+        return report
     except ValueError:
         return {"ok": False, "failed": ["the self-test's report couldn't be read"], "checks": []}
 
@@ -118,12 +127,37 @@ async def main(binary: str) -> int:
             return Response(status_code=401, content=b'{"message": "bad key"}')
         return Response(content=silence(), media_type="audio/wav")
 
-    speech_port, deck_port = free_port(), free_port()
+    # … and its realtime side: a line made slowly, until whoever asked hangs up.
+    live: list[dict] = []
+
+    async def realtime(ws) -> None:
+        config, said = json.loads(await ws.recv()), json.loads(await ws.recv())
+        row = {**config, "text": said["text"], "pieces": 0, "gone": False}
+        live.append(row)
+        if config.get("api_key") != KEY:
+            await ws.send(json.dumps({"error_code": 401, "error_message": "bad key"}))
+            return
+        try:
+            for i in range(PIECES):
+                if i:
+                    await asyncio.sleep(GAP)
+                await ws.send(json.dumps({"audio": base64.b64encode(b"\x00\x00" * 2400).decode()}))
+                row["pieces"] += 1
+            await ws.send(json.dumps({"audio_end": True}))
+        except websockets.ConnectionClosed:
+            row["gone"] = True
+
+    speech_port, deck_port, old_port, live_port = free_port(), free_port(), free_port(), free_port()
+    realtime_server = await websockets.serve(realtime, "127.0.0.1", live_port)
+    gb._SONIOX_TTS_WS_URL = f"ws://127.0.0.1:{live_port}"
     os.environ["SONIOX_TTS_URL"] = f"http://127.0.0.1:{speech_port}/tts"
     deck_app = FastAPI()
     deck_app.include_router(mv.router)
-    servers = [await serve(speech, speech_port), await serve(deck_app, deck_port)]
-    deck = f"http://127.0.0.1:{deck_port}"
+    old_app = FastAPI()     # a deck from before the streamed voice
+    old_app.include_router(mv.router)
+    old_app.router.routes = [r for r in old_app.router.routes if not str(getattr(r, "path", "")).endswith("/stream")]
+    servers = [await serve(speech, speech_port), await serve(deck_app, deck_port), await serve(old_app, old_port)]
+    deck, old_deck = f"http://127.0.0.1:{deck_port}", f"http://127.0.0.1:{old_port}"
 
     mac = new_pat()
     await db.create_pat("pat", hash_token(mac), "Desktop · Check Mac")
@@ -138,22 +172,38 @@ async def main(binary: str) -> int:
         report = await selftest(binary, deck, mac, "mac")
         check("with no voice on the deck, the app's self-test passes and the Mac's own voice says the line",
               report.get("ok") is True, "; ".join(report.get("failed") or []))
-        check("… and nothing was sent to the speech service", not sent, str(len(sent)))
+        check("… and nothing was sent to the speech service", not sent and not live, str(len(sent) + len(live)))
 
         # A key for the Mac's owner: the deck's voice.
         await sr._write("pat", {sr._K_KEY: KEY, sr._K_META: json.dumps({"verified": True})})
-        report = await selftest(binary, deck, mac, "deck")
+        made_in = (PIECES - 1) * GAP
+        report = await selftest(binary, deck, mac, "deck", "--made-in", str(made_in))
         check("with a voice on the deck, the app's self-test passes and the line is played in the deck's voice",
               report.get("ok") is True, "; ".join(report.get("failed") or []))
-        line = next((s for s in sent if s.get("text") == "Saved. Two files changed."), None)
-        check("the speech service got the line with the owner's key, and the line's language",
-              line is not None and line["auth"] == f"Bearer {KEY}" and line.get("language") == "en"
-              and line.get("audio_format") == "mp3", json.dumps({k: v for k, v in (line or {}).items() if k != "auth"}))
+        line = next((s for s in live if s.get("text") == "Saved. Two files changed."), None)
+        check("the speech service got the line with the owner's key, and the line's language, and streamed all of it",
+              line is not None and line["api_key"] == KEY and line.get("language") == "en" and line["pieces"] == PIECES
+              and not sent, json.dumps({k: v for k, v in (line or {}).items() if k != "api_key"}))
+        for _ in range(60):
+            if live and live[-1]["gone"]:
+                break
+            await asyncio.sleep(0.05)
+        check("a line stopped on the Mac is not made any further",
+              live[-1]["text"] == "This one is stopped." and live[-1]["gone"] and live[-1]["pieces"] < PIECES,
+              json.dumps({k: v for k, v in live[-1].items() if k != "api_key"}))
+
+        # A deck from before: the line comes whole.
+        asked = len(live)
+        report = await selftest(binary, old_deck, mac, "deck")
+        check("a deck that can't stream: the app's self-test passes, and the line is played in the deck's voice, sent whole",
+              report.get("ok") is True and len(live) == asked and len(sent) == 1 and sent[0].get("audio_format") == "mp3"
+              and sent[0]["auth"] == f"Bearer {KEY}", "; ".join(report.get("failed") or []))
         check("the app's own checks all ran", len(report.get("checks") or []) >= 40, str(len(report.get("checks") or [])))
     finally:
         for server, task in servers:
             server.should_exit = True
             await task
+        realtime_server.close()
         await db.close()
         set_auth_db(prev)
 

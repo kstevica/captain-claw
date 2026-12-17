@@ -30,6 +30,29 @@ enum VoiceCLI {
         return d
     }
 
+    /// Silence as a deck streams it: *pieces* of *each* seconds, *gap* seconds apart. *fails*: it breaks off there.
+    /// *odd*: cut in the middle of a sample. *gone*: the one listening hung up.
+    static func streamedSilence(pieces: Int, each: Double = 0.1, gap: Double = 0, fails: Bool = false, odd: Bool = false,
+                                sent: @escaping (Int) -> Void = { _ in }, gone: @escaping () -> Void = {}) -> LineSound {
+        struct BrokeOff: Error {}
+        return .pcm(rate: 24_000, pieces: AsyncThrowingStream { c in
+            let making = Task {
+                let size = Int(24_000 * each) * 2
+                for i in 0..<pieces {
+                    if i > 0, gap > 0 { try? await Task.sleep(nanoseconds: UInt64(gap * 1_000_000_000)) }
+                    if Task.isCancelled { return }
+                    c.yield(Data(count: odd ? size + (i % 2 == 0 ? 1 : -1) : size))
+                    sent(i + 1)
+                }
+                fails ? c.finish(throwing: BrokeOff()) : c.finish()
+            }
+            c.onTermination = { how in
+                if case .cancelled = how { gone() }
+                making.cancel()
+            }
+        })
+    }
+
     static func esc(marked: Bool = false, key: CGKeyCode = 53) -> NSEvent? {
         guard let cg = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true) else { return nil }
         if marked { cg.setIntegerValueField(.eventSourceUserData, value: Synth.mark) }
@@ -201,6 +224,7 @@ enum VoiceCLI {
             let sp = Speaker()
             sp.volume = 0
             sp.locked = { false }
+            sp.watchesEsc = false
             var started: [String] = []
             var ends: [Speaker.End] = []
             var kinds: [Speaker.Kind] = []
@@ -211,9 +235,11 @@ enum VoiceCLI {
             sp.onEnd = { _, why in ends.append(why) }
             var asked = 0
             var deckAnswer: () async throws -> Data = { silence() }
+            var streamed: (() -> LineSound)?
             sp.fetch = { _, _ in
                 asked += 1
-                return try await deckAnswer()
+                if let streamed { return streamed() }
+                return .file(try await deckAnswer())
             }
             var withDeck = true
             sp.useDeck = { withDeck }
@@ -373,22 +399,168 @@ enum VoiceCLI {
             check("nothing is said aloud while the Mac is locked", !sp.speaking && sp.said.count == saidLocked)
             isLocked = false
 
+            // ── The deck's voice while it is being made ──
+            questions = false
+            final class Tally: @unchecked Sendable { var sent = 0; var gone = 0 }
+            let tally = Tally()
+            streamed = { streamedSilence(pieces: 8, gap: 0.15, sent: { tally.sent = $0 }) }
+            var startsNow = started.count
+            var t1 = Date()
+            sp.say("Saved. Two files changed.")
+            let early = await until(3) { started.count == startsNow + 1 }
+            let sentThen = tally.sent
+            let streamDone = await until(6) { !sp.speaking }
+            let lasted = Date().timeIntervalSince(t1)
+            check("streamed sound: the voice begins while the line is still being made, and ends when all of it was played",
+                  early && sentThen < 5 && streamDone && tally.sent == 8 && sp.said.last?.through == "deck" && sp.said.last?.end == .finished
+                    && lasted > 1.0, note: "\(last()), began after \(sentThen) of 8 pieces, lasted \(String(format: "%.2f", lasted)) s")
+
+            streamed = { streamedSilence(pieces: 6, each: 0.2, odd: true) }
+            t1 = Date()
+            sp.say("Saved.")
+            _ = await until(4) { !sp.speaking }
+            let quick = Date().timeIntervalSince(t1)
+            check("streamed sound that comes all at once, cut mid-sample, is played for as long as it lasts",
+                  sp.said.last?.end == .finished && sp.said.last?.through == "deck" && quick > 1.0 && quick < 2.6, note: "\(last()) \(String(format: "%.2f", quick)) s")
+
+            streamed = { streamedSilence(pieces: 1, each: 0.04) }
+            sp.say("Ok.")
+            let tiny = await until(3) { !sp.speaking }
+            check("streamed sound shorter than what is gathered first is played too", tiny && sp.said.last?.through == "deck" && sp.said.last?.end == .finished, note: last())
+
+            streamed = { streamedSilence(pieces: 3, gap: 0.6) }
+            sp.say("Saved.")
+            let gaps = await until(5) { !sp.speaking }
+            check("a piece that comes late is waited for, not taken for the end", gaps && sp.said.last?.end == .finished, note: last())
+
+            tally.gone = 0
+            streamed = { streamedSilence(pieces: 60, gap: 0.1, sent: { tally.sent = $0 }, gone: { tally.gone += 1 }) }
+            startsNow = started.count
+            sp.say(longLine)
+            _ = await until(3) { started.count == startsNow + 1 }
+            let escStream = esc().map { sp.key($0) } ?? false
+            await HandsProbe.nap(0.3)
+            let sentAtStop = tally.sent
+            await HandsProbe.nap(0.5)
+            check("Esc stops streamed sound at once, and the deck is let go of: no more of it is made",
+                  escStream && !sp.speaking && sp.said.last?.end == .esc && tally.gone == 1 && tally.sent == sentAtStop && sentAtStop < 60,
+                  note: "\(last()), \(tally.sent) sent, gone \(tally.gone)")
+
+            streamed = { streamedSilence(pieces: 3, fails: true) }
+            sp.say("Saved.")
+            _ = await until(4) { !sp.speaking }
+            check("streamed sound that breaks off: what came is played, the line isn't said again in another voice",
+                  sp.said.last?.through == "deck" && sp.said.last?.end == .failed, note: last())
+
+            streamed = { streamedSilence(pieces: 0, fails: true) }
+            sp.say("Done.")
+            let noneMac = await until(8) { sp.through == "mac" }
+            _ = await until(12) { !sp.speaking }
+            check("streamed sound that breaks off before it began: this Mac's own voice says the line", noneMac && sp.said.last?.end == .finished, note: last())
+
+            sp.deckWait = 0.3
+            tally.gone = 0
+            streamed = { .pcm(rate: 24_000, pieces: AsyncThrowingStream { c in c.onTermination = { _ in tally.gone += 1 } }) }
+            sp.say("Done.")
+            let neverMac = await until(6) { sp.through == "mac" }
+            _ = await until(12) { !sp.speaking }
+            check("a stream that opens and sends nothing: this Mac's own voice after the wait, and the deck is let go of",
+                  neverMac && tally.gone == 1 && sp.said.last?.end == .finished, note: last())
+            sp.deckWait = 6
+
+            // ── What the agent is doing, said while it works ──
+            check("what the agent does is said short, as plain words; nothing but code or signs isn't said",
+                  SpokenLine.step("**Opening** `Numbers` now") == "Opening Numbers now" && SpokenLine.step("```\nx\n```") == nil
+                    && SpokenLine.step("— … 1.") == nil && (SpokenLine.step(long) ?? "").count <= 161)
+            streamed = { streamedSilence(pieces: 8) }
+            sp.newRun()
+            kinds = []
+            var mark = sp.said.count
+            sp.step("Opening Numbers.")
+            _ = await until(2) { sp.through == "deck" }
+            sp.step("Reading the first sheet.")
+            sp.step("Adding the totals.")
+            let first1 = sp.line
+            let bothSaid = await until(6) { sp.said.count == mark + 2 && !sp.speaking }
+            check("a note never cuts in: it waits for the line being said, and of several only the newest is said",
+                  first1 == "Opening Numbers." && bothSaid && sp.said.suffix(2).map(\.line) == ["Opening Numbers.", "Adding the totals."]
+                    && sp.said.suffix(2).allSatisfy { $0.end == .finished } && kinds == [.step, .step], note: sp.said.suffix(2).map(\.line).joined(separator: " | "))
+
+            mark = sp.said.count
+            sp.step("Saving the file.")
+            _ = await until(2) { sp.through == "deck" }
+            sp.step("Closing Numbers.")
+            sp.say("Saved. Two files changed.")
+            _ = await until(6) { !sp.speaking }
+            await HandsProbe.nap(0.3)
+            check("how the task ended is said at once, in place of a note, and no older note comes after it",
+                  sp.said.count == mark + 2 && sp.said[mark].end == .replaced && sp.said[mark + 1].line == "Saved. Two files changed."
+                    && sp.said[mark + 1].end == .finished && !sp.speaking, note: sp.said.suffix(2).map(\.line).joined(separator: " | "))
+
+            sp.newRun()
+            mark = sp.said.count
+            sp.step("Opening Numbers.")
+            _ = await until(2) { sp.through == "deck" }
+            sp.step("Reading the first sheet.")
+            _ = esc().map { sp.key($0) }
+            sp.step("Adding the totals.")
+            await HandsProbe.nap(0.4)
+            let quietNow = !sp.speaking && sp.said.count == mark + 1 && sp.hushed
+            sp.say("Saved.")
+            _ = await until(4) { !sp.speaking }
+            let endSaid = sp.said.count == mark + 2 && sp.said.last?.line == "Saved." && sp.said.last?.end == .finished
+            sp.newRun()
+            sp.step("Opening Mail.")
+            _ = await until(4) { !sp.speaking }
+            check("Esc quiets the notes for the rest of the task; its end is still said, and the next task's notes are",
+                  quietNow && endSaid && sp.said.last?.line == "Opening Mail." && sp.said.last?.end == .finished, note: sp.said.suffix(3).map(\.line).joined(separator: " | "))
+
+            mic = true
+            mark = sp.said.count
+            sp.step("Opening Mail.")
+            await HandsProbe.nap(0.2)
+            mic = false
+            isLocked = true
+            sp.step("Reading Mail.")
+            await HandsProbe.nap(0.2)
+            isLocked = false
+            check("no note is said into the person's microphone, nor on a locked Mac", sp.said.count == mark && !sp.speaking)
+
+            let marks = try? JSONDecoder().decode([RunEvent].self, from: Data("""
+                [{"kind":"status","text":"Sent to Scout"},{"kind":"status","text":"Opening Numbers.","narration":true}]
+                """.utf8))
+            check("the agent's own words are told from the deck's status lines", marks?.map { $0.narration == true } == [false, true])
+            streamed = nil
+
             // ── A real deck's voice (checks/voice_check.py) ──
             if let deck = deckClient(args) {
                 let real = Speaker()
                 real.volume = 0
                 real.locked = { false }
+                real.watchesEsc = false
                 real.fetch = { t, lang in try await deck.speak(t, language: lang, voice: "") }
                 let info = try? await deck.voiceInfo()
                 let expect = HandsProbe.arg(args, "--expect") ?? "deck"
                 check("the deck says whether this Mac's owner has a voice there", info != nil && info?.connected == (expect == "deck") && !(info?.voices.isEmpty ?? true),
                       note: "connected \(String(describing: info?.connected))")
+                var realStart: Date?
+                real.onStart = { _, _ in realStart = Date() }
+                let t2 = Date()
                 real.say("Saved. Two files changed.")
                 _ = await until(10) { !real.through.isEmpty }
                 _ = await until(15) { !real.speaking }
+                let whole = real.said.last
+                if let slow = HandsProbe.arg(args, "--made-in").flatMap(Double.init) {
+                    let wait = realStart?.timeIntervalSince(t2) ?? 99
+                    check("the deck's voice begins well before the line is made", wait < slow * 0.6, note: "\(String(format: "%.2f", wait)) s of \(slow)")
+                    // Stopped mid-line: the deck hears of it (voice_check.py looks).
+                    real.say("This one is stopped.")
+                    _ = await until(5) { real.through == "deck" }
+                    real.stop()
+                }
                 check(expect == "deck" ? "the line is said in the deck's voice" : "a deck with no voice: the line is said in this Mac's own",
-                      real.said.last?.through == expect && real.said.last?.end == .finished,
-                      note: real.said.last.map { "\($0.through) \($0.end.rawValue)" } ?? "nothing")
+                      whole?.through == expect && whole?.end == .finished,
+                      note: whole.map { "\($0.through) \($0.end.rawValue)" } ?? "nothing")
             }
 
             let failed = checks.filter { ($0["ok"] as? Bool) != true }.compactMap { $0["check"] as? String }

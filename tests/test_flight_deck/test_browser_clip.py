@@ -214,6 +214,7 @@ class _FakeAgent:
             await ws.send(json.dumps({"type": "chat_message", "role": "user", "content": frame["content"]}))
             await ws.send(json.dumps({"type": "thinking", "text": "Reading: page.md", "tool": "read", "phase": "start"}))
             await ws.send(json.dumps({"type": "narration", "text": "Looking at the deck"}))
+            await ws.send(json.dumps({"type": "narration", "text": "Jev: on course", "source": "jev"}))
             await ws.send(json.dumps({"type": "response_stream", "text": "It is ", "label": "conversation"}))
             await ws.send(json.dumps({"type": "chat_message", "role": "assistant", "content": "It is a **seed** deck."}))
             await ws.send(json.dumps({"type": "status", "status": "ready"}))
@@ -379,6 +380,8 @@ async def test_a_clip_is_saved_whole_and_answered_in_the_agents_chat(deck):
     assert run["status"] == "done" and run["result"] == "It is a **seed** deck."
     texts = [e["text"] for e in run["events"]]
     assert "Reading: page.md" in texts and "Looking at the deck" in texts and "Not ours" not in texts
+    # The agent's own words are marked (Captain for Mac says them aloud); a step, a deck's decision are not.
+    assert [e["text"] for e in run["events"] if e.get("narration")] == ["Looking at the deck"] and "Jev: on course" in texts
     assert {"page.md", "files/deck.pdf", "clip.json"} <= {f["path"] for f in run["files"]}
 
     frame = deck["agent"].frames[0]

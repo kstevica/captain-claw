@@ -252,9 +252,9 @@ Turn it on at the Mac (**Settings → Hands → Away mode**) before you leave; i
 
 Menu-bar icon → **Record what I do**, do the thing in your apps, **Stop**. The steps are listed for you to look over — remove one, add your own words, say where a value that changes each time comes from — before anything is saved. Run one from Settings → Recordings, or ask an agent for it by name. Your keystrokes are never noted, nor anything typed into a secret field; a terminal's window is never read. A recording is what to do, not permission to do it: every step passes the same questions as any other.
 
-### Hearing how it went
+### Hearing how it goes
 
-When a task you asked by voice ends, or waits for your answer on the Mac, Captain says one or two sentences (Settings → Voice: never, when asked by voice, always). **Esc** stops the voice; with *Stop talking when I speak* on, speaking stops it too. A question on the Mac is answered with a click, never by voice.
+While an agent works on a task you asked by voice, Captain says its short notes on what it is doing; when the task ends, or waits for your answer on the Mac, one or two sentences (Settings → Voice: never, when asked by voice, always; the notes have their own switch, *Also say what the agent is doing*). With your Flight Deck's voice, speech starts while the sound is still being made. **Esc** stops the voice, and the notes for the rest of that task; with *Stop talking when I speak* on, speaking stops it too. A question on the Mac is answered with a click, never by voice.
 
 ### Updates and who made your copy
 

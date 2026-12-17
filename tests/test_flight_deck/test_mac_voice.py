@@ -10,6 +10,9 @@ Pinned here:
   nothing is counted or sent;
 * a line is short and one line of text; an odd language or voice name is
   dropped, not passed on;
+* the streamed line is the same line under the same rules: its sound comes
+  piece by piece as it is made, a refusal before the first piece is an
+  ordinary error, and a Mac that hangs up ends the making of it;
 * a Mac may ask only so often in a minute, each Mac counted on its own;
 * a refused key or a failing service is a plain answer, never a 401 (the app
   reads 401 as "not connected to Flight Deck").
@@ -17,6 +20,7 @@ Pinned here:
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -26,6 +30,7 @@ from fastapi.testclient import TestClient
 
 from captain_claw import soniox_api
 from captain_claw.flight_deck import auth
+from captain_claw.flight_deck import glasses_bridge as gb
 from captain_claw.flight_deck import mac_voice as mv
 from captain_claw.flight_deck import soniox_routes as sr
 from captain_claw.flight_deck.auth import create_access_token, hash_token, new_pat
@@ -76,6 +81,37 @@ def said(monkeypatch):
     monkeypatch.setattr(soniox_api, "synthesize", synthesize)
     calls_and_state = type("Said", (), {"calls": calls, "state": state})
     return calls_and_state
+
+
+@pytest.fixture()
+def streamed(monkeypatch):
+    """The realtime voice, standing in: what it was asked, and what it does."""
+    class Voice:
+        calls: list[tuple] = []
+        pieces: list = [b"\x01\x00" * 40, b"\x02\x00" * 40, b"\x03\x00" * 40]
+        closed = 0
+        gate: asyncio.Event | None = None
+
+    voice = Voice()
+    voice.calls = []
+
+    async def pcm(text, *, language="", voice="", api_key=""):
+        v = state
+        v.calls.append((api_key, text, voice, language))
+        try:
+            for i, piece in enumerate(v.pieces):
+                if isinstance(piece, Exception):
+                    raise piece
+                if i and v.gate is not None:
+                    await v.gate.wait()
+                yield piece
+        finally:
+            await asyncio.sleep(0)      # letting go of the service takes a moment
+            v.closed += 1
+
+    state = voice
+    monkeypatch.setattr(gb, "soniox_tts_pcm", pcm)
+    return voice
 
 
 def _client() -> TestClient:
@@ -196,3 +232,112 @@ async def test_a_refused_key_or_a_failing_service_is_a_plain_answer(db, said):
     assert c.post("/fd/clip/speak", headers=mac, json={"text": "Done."}).status_code == 502
     said.state["fail"] = SonioxError(400, "language not supported")
     assert c.post("/fd/clip/speak", headers=mac, json={"text": "Done."}).status_code == 422
+
+
+# ── the line, streamed ──────────────────────────────────────────────
+
+
+async def _uses(db) -> list[dict]:
+    async with db._db.execute("SELECT detail FROM usage_logs WHERE event_type = 'soniox_call'") as cur:
+        return [json.loads(row[0]) for row in await cur.fetchall()]
+
+
+async def test_the_streamed_line_is_the_owners_and_comes_as_raw_sound(db, said, streamed):
+    await _save(ALICE, KEY_ALICE)
+    await _save(BOB, KEY_BOB)
+    r = _client().post("/fd/clip/speak/stream", headers=await _pat(db, BOB),
+                       json={"text": "Otvaram\n Numbers.", "language": "hr", "voice": "emma"})
+    assert r.status_code == 200, r.text
+    assert r.content == b"".join(streamed.pieces)
+    assert r.headers["content-type"] == "audio/pcm"
+    assert int(r.headers["x-audio-rate"]) == sr.STREAM_RATE == gb._STREAM_SAMPLE_RATE
+    # Nothing between the deck and the Mac may collect it first.
+    assert r.headers["x-accel-buffering"] == "no" and "no-transform" in r.headers["cache-control"]
+    assert streamed.calls == [(KEY_BOB, "Otvaram Numbers.", "Emma", "hr")] and said.calls == []
+    assert KEY_BOB not in str(r.headers)
+    use = (await _uses(db))[-1]
+    assert use["kind"] == "tts" and use["source"] == "mac" and use["streamed"] and use["ok"] and use["chars"] == 16
+
+
+async def test_the_first_piece_is_sent_before_the_rest_is_made(db, streamed):
+    """Asked as the server asks: the beginning is out while the rest isn't made yet,
+    and a Mac that hangs up there ends the making — let go of, and noted."""
+    await _save(ALICE, KEY_ALICE)
+    streamed.gate = asyncio.Event()
+    app = FastAPI()
+    app.include_router(mv.router)
+    body, sent, heard, gone = json.dumps({"text": "Opening Numbers."}).encode(), [], asyncio.Event(), asyncio.Event()
+    asked = False
+
+    async def receive():
+        nonlocal asked
+        if not asked:
+            asked = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+        if message.get("body"):
+            heard.set()
+
+    headers = [(k.lower().encode(), v.encode()) for k, v in {
+        **(await _pat(db)), "content-type": "application/json", "content-length": str(len(body))}.items()]
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+             "path": "/fd/clip/speak/stream", "raw_path": b"/fd/clip/speak/stream", "query_string": b"",
+             "root_path": "", "headers": headers, "client": ("127.0.0.1", 50123), "server": ("127.0.0.1", 80)}
+    answer = asyncio.create_task(app(scope, receive, send))
+    await asyncio.wait_for(heard.wait(), 5)
+    assert [m["body"] for m in sent if m.get("body")] == [streamed.pieces[0]] and streamed.closed == 0
+    gone.set()
+    await asyncio.wait_for(answer, 5)
+    for _ in range(100):
+        if not mv._MAKING and streamed.closed:
+            break
+        await asyncio.sleep(0.01)
+    assert streamed.closed == 1 and not mv._MAKING
+    assert [m["body"] for m in sent if m.get("body")] == [streamed.pieces[0]]
+    assert (await _uses(db))[-1]["streamed"] is True
+
+
+async def test_a_refusal_before_any_sound_is_a_plain_answer(db, streamed):
+    c = _client()
+    mac = await _pat(db)
+    r = c.post("/fd/clip/speak/stream", headers=mac, json={"text": "Done."})
+    assert r.status_code == 404 and r.json()["detail"] == sr.NOT_CONNECTED and streamed.calls == []
+    await _save(ALICE, KEY_ALICE)
+    for failure, status in ((gb.SonioxTTSError("bad key", 401), 400), (gb.SonioxTTSError("quota", 429), 429),
+                            (gb.SonioxTTSError("broken"), 502), (ConnectionRefusedError("no route"), 502),
+                            (ValueError("odd"), 502)):
+        streamed.pieces = [failure]
+        r = c.post("/fd/clip/speak/stream", headers=mac, json={"text": "Done."})
+        assert r.status_code == status, (failure, r.text)
+        assert KEY_ALICE not in r.text
+    streamed.pieces = []
+    assert c.post("/fd/clip/speak/stream", headers=mac, json={"text": "Done."}).status_code == 502
+
+
+async def test_a_line_that_breaks_off_keeps_what_was_sent(db, streamed):
+    await _save(ALICE, KEY_ALICE)
+    streamed.pieces = [b"\x01\x00" * 40, gb.SonioxTTSError("gone", 500), b"\x02\x00" * 40]
+    r = _client().post("/fd/clip/speak/stream", headers=await _pat(db), json={"text": "Done."})
+    assert r.status_code == 200 and r.content == b"\x01\x00" * 40
+    assert (await _uses(db))[-1]["ok"] is False
+
+
+async def test_the_streamed_line_has_the_same_rules(db, said, streamed):
+    await _save(ALICE, KEY_ALICE)
+    c = _client()
+    browser = await _pat(db, name="Browser · Chrome on macOS")
+    for headers in (browser, {"Authorization": f"Bearer {create_access_token(ALICE)}"}, {}):
+        assert c.post("/fd/clip/speak/stream", headers=headers, json={"text": "Done."}).status_code == 401
+    mac = await _pat(db)
+    assert c.post("/fd/clip/speak/stream", headers=mac, json={"text": " \n"}).status_code == 422
+    assert c.post("/fd/clip/speak/stream", headers=mac, json={"text": "x" * (mv.MAX_CHARS + 1)}).status_code == 422
+    assert streamed.calls == []
+    # One count for both ways of asking.
+    for i in range(mv.PER_MINUTE):
+        path = "/fd/clip/speak/stream" if i % 2 else "/fd/clip/speak"
+        assert c.post(path, headers=mac, json={"text": "Done."}).status_code == 200
+    assert c.post("/fd/clip/speak/stream", headers=mac, json={"text": "Done."}).status_code == 429

@@ -44,9 +44,11 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
+import websockets
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
@@ -61,6 +63,9 @@ from captain_claw.soniox_api import SonioxError, Transcript
 log = get_logger(__name__)
 
 router = APIRouter(prefix="/fd/soniox", tags=["soniox"])
+
+# The rate of speak_stream_for's sound (the realtime voice's: glasses_bridge).
+STREAM_RATE = 24000
 
 _K_KEY = "soniox:api_key"
 _K_META = "soniox:meta"
@@ -368,6 +373,46 @@ async def speak_for(
         )
     await _mark_ok(owner)
     return out
+
+
+async def speak_stream_for(
+    owner: str | None, text: str, *, voice: str = "", language: str = "",
+    source: str = "", agent: str = "",
+) -> AsyncIterator[bytes]:
+    """Like :func:`speak_for`, but the sound as Soniox makes it: raw PCM in
+    pieces (``pcm_s16le``, mono, :data:`STREAM_RATE` Hz). Close the generator
+    to stop early: Soniox is let go of at once. Raises
+    :class:`SonioxNotConnected` / :class:`SonioxError`, also between pieces."""
+    from captain_claw.flight_deck.glasses_bridge import SonioxTTSError, soniox_tts_pcm
+
+    key = await key_for(owner)
+    if not key:
+        raise SonioxNotConnected(NOT_CONNECTED if owner else NOT_CONNECTED_DECK)
+    t0 = time.monotonic()
+    ok, status, first_ms = False, 0, 0
+    pieces = soniox_tts_pcm(text, language=language, voice=voice, api_key=key)
+    try:
+        async for piece in pieces:
+            if not first_ms:
+                first_ms = max(1, int((time.monotonic() - t0) * 1000))
+                ok, status = True, 200
+            yield piece
+    except SonioxTTSError as exc:
+        ok, status = False, exc.status
+        failed = SonioxError(exc.status, str(exc))
+        if failed.refused:
+            await _mark_refused(owner)
+        raise failed from None
+    except (OSError, TimeoutError, websockets.WebSocketException) as exc:
+        ok, status = False, 0
+        raise SonioxError(0, f"Soniox couldn't be reached ({type(exc).__name__})") from None
+    finally:
+        await pieces.aclose()
+        await _log_call(
+            owner, kind="tts", source=source, agent=agent, chars=len(text or ""), streamed=True,
+            ok=ok, status=status, first_ms=first_ms, latency_ms=int((time.monotonic() - t0) * 1000),
+        )
+    await _mark_ok(owner)
 
 
 async def realtime_key_for(

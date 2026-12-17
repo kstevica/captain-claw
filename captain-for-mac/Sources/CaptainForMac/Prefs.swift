@@ -110,6 +110,7 @@ final class Prefs: ObservableObject {
     @Published var voiceLocale: String { didSet { d.set(voiceLocale, forKey: "voiceLocale") } }
     @Published var onDeviceSpeech: Bool { didSet { d.set(onDeviceSpeech, forKey: "onDeviceSpeech") } }
     @Published var speakMode: SpeakMode { didSet { d.set(speakMode.rawValue, forKey: "speakMode") } }
+    @Published var speakSteps: Bool { didSet { d.set(speakSteps, forKey: "speakSteps") } }
     @Published var speakWith: SpeakWith { didSet { d.set(speakWith.rawValue, forKey: "speakWith") } }
     @Published var speakVoice: String { didSet { d.set(speakVoice, forKey: "speakVoice") } }
     @Published var speakInterrupt: Bool { didSet { d.set(speakInterrupt, forKey: "speakInterrupt") } }
@@ -132,6 +133,7 @@ final class Prefs: ObservableObject {
             "voiceLocale": "",
             "onDeviceSpeech": false,
             "speakMode": SpeakMode.voice.rawValue,
+            "speakSteps": true,
             "speakWith": SpeakWith.deck.rawValue,
             "speakVoice": "",
             "speakInterrupt": false,
@@ -152,6 +154,7 @@ final class Prefs: ObservableObject {
         voiceLocale = d.string(forKey: "voiceLocale") ?? ""
         onDeviceSpeech = d.bool(forKey: "onDeviceSpeech")
         speakMode = SpeakMode(rawValue: d.string(forKey: "speakMode") ?? "") ?? .voice
+        speakSteps = d.bool(forKey: "speakSteps")
         speakWith = SpeakWith(rawValue: d.string(forKey: "speakWith") ?? "") ?? .deck
         speakVoice = d.string(forKey: "speakVoice") ?? ""
         speakInterrupt = d.bool(forKey: "speakInterrupt")
