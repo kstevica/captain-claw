@@ -276,11 +276,13 @@ final class Captain: ObservableObject {
 
     // ── A capture ──
 
-    /// The button, the menu or the held key: read what's on screen, open the panel.
-    func trigger() {
+    /// The button, the menu or the held key: read what's on screen, open the panel. *held*: by the key,
+    /// which also listens.
+    func trigger(held: Bool = false) {
         if phase == .sending || phase == .running {
             showPanel?(nil)
             focusPanel?()
+            if held && phase == .running && !voice.busy { startVoice() }
             return
         }
         let front = NSWorkspace.shared.frontmostApplication
@@ -295,11 +297,16 @@ final class Captain: ObservableObject {
         // Shown, but the keyboard stays with the app until the reading is
         // done: the ⌘C fallback for the selection must reach that app.
         showPanel?(mouse)
+        // The person talks from now on, not once the screen has been read (that can take a second). Where
+        // macOS still has to ask about the microphone, it asks after the reading: its window would be in the way.
+        listenAfter = prefs.voiceMode.listens(held: held)
+        if listenAfter && VoiceInput.micAllowed && (deckEar != nil || VoiceInput.speechAllowed) {
+            listenAfter = false
+            startVoice()
+        }
         if me == nil && connected { Task { await refreshMe() } }
         guard let app else {
-            capture = ScreenCapture()
-            phase = .compose
-            focusPanel?()
+            captured(ScreenCapture())
             return
         }
         captureSerial += 1
@@ -333,8 +340,10 @@ final class Captain: ObservableObject {
                 }
             }
             if let image {
-                cap.screenshot = ScreenImage.png(image)
-                cap.screenshotPixels = CGSize(width: image.width, height: image.height)
+                // The text was read off the sharp one; the agent looks at a smaller picture anyway.
+                let sent = ScreenImage.fitted(image, ScreenImage.sentSide)
+                cap.screenshot = ScreenImage.png(sent)
+                cap.screenshotPixels = CGSize(width: sent.width, height: sent.height)
             }
             let done = cap
             await MainActor.run {
@@ -344,7 +353,12 @@ final class Captain: ObservableObject {
         }
     }
 
-    private func captured(_ cap: ScreenCapture) {
+    /// Listen once the screen has been read.
+    private var listenAfter = false
+    /// Said, and over, before the screen had been read.
+    private var saidEarly: String?
+
+    func captured(_ cap: ScreenCapture) {
         capture = cap
         useSelection = !cap.selection.isEmpty
         useScreen = cap.hasText
@@ -352,7 +366,12 @@ final class Captain: ObservableObject {
         useShot = cap.screenshot != nil
         phase = .compose
         focusPanel?()
-        if prefs.voiceMode == .auto { startVoice() }
+        if listenAfter { startVoice() }
+        listenAfter = false
+        if let heard = saidEarly {
+            saidEarly = nil
+            voiceDone(heard)
+        }
     }
 
     static func mouseTopLeft() -> CGPoint {
@@ -366,7 +385,8 @@ final class Captain: ObservableObject {
     func startVoice() {
         guard prefs.voiceMode != .off else { return }
         speaker.stop()                  // the microphone is for the person, not for Captain's own voice
-        voice.start(locale: prefs.voiceLocale, onDevice: prefs.onDeviceSpeech, deck: deckEar)
+        voice.start(locale: prefs.voiceLocale, onDevice: prefs.onDeviceSpeech, deck: deckEar,
+                    skip: SoundOutput.inEars() ? 0 : speaker.dyingAway)
     }
 
     /// The deck that turns speech into text, where the person chose it over this Mac.
@@ -379,19 +399,18 @@ final class Captain: ObservableObject {
         voice.listening ? voice.stop() : startVoice()
     }
 
-    /// The held key went up after it opened Captain: hold-to-talk ends.
-    func keyReleased() {
-        if voice.listening { voice.stop() }
-    }
+    /// The held key went up after it opened Captain.
+    func keyReleased() { voice.released() }
 
     // ── Captain's own voice (hands plan H7d) ──
 
     /// Captain began to say how a run ended: listen for the person over it — where they asked for that,
     /// have let the microphone in already, and the recognizer listens in the line's own language (in
     /// another, every word of Captain's own would come back as somebody else's). A question on the Mac
-    /// and the sample in Settings are never listened over.
+    /// and the sample in Settings are never listened over. Nor is anything through speakers: the microphone
+    /// would hear Captain itself.
     private func listenOver(_ line: String, _ kind: Speaker.Kind) {
-        guard kind == .status, phase == .finished, prefs.speakInterrupt, prefs.voiceMode != .off,
+        guard kind == .status, phase == .finished, prefs.speakInterrupt, prefs.voiceMode != .off, SoundOutput.inEars(),
               deckEar != nil || VoiceInput.speechAllowed, VoiceInput.micAllowed, !voice.busy,
               BargeIn.hears(line, locale: prefs.voiceLocale) else { return }
         over.began()
@@ -400,6 +419,10 @@ final class Captain: ObservableObject {
     }
 
     private func heardOver(_ heard: String) {
+        if over.listening && speaker.speaking && !SoundOutput.inEars() {
+            dropVoice()                 // the headphones came off: this is Captain's own voice
+            return
+        }
         if over.heard(heard, saying: speaker.line) { speaker.stop(.voice) }
     }
 
@@ -451,6 +474,8 @@ final class Captain: ObservableObject {
         case .finished, .running:
             followUp = followUp.isEmpty ? text : followUp + " " + text
             if prefs.voiceAutoSend && !voice.brokeOff && phase == .finished { sendFollowUp() }
+        case .capturing:
+            saidEarly = text
         default:
             break
         }
@@ -489,7 +514,7 @@ final class Captain: ObservableObject {
         }
         let meta: [String: Any] = [
             "kind": "screen", "agent": agent.slug, "action": act, "note": note, "browser": Self.label,
-            "captured_at": ISO8601DateFormatter().string(from: cap.capturedAt), "screen": screen,
+            "captured_at": ISO8601DateFormatter().string(from: cap.capturedAt), "screen": screen, "aloud": aloud,
         ]
         var parts = [FormPart(name: "screen", filename: "screen.md", type: "text/markdown",
                               data: Data(ScreenDoc.markdown(cap, screenText: useScreen, selection: useSelection,
@@ -517,6 +542,9 @@ final class Captain: ObservableObject {
         }
     }
 
+    /// Will what comes back to what is being written now be said aloud? The agent is told, and keeps it short.
+    private var aloud: Bool { prefs.speakMode.speaks(askedByVoice: byVoice) }
+
     func sendFollowUp() {
         let note = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !note.isEmpty, let folder, let agent, phase == .finished else { return }
@@ -526,7 +554,7 @@ final class Captain: ObservableObject {
         let about: [String: Any] = recordingName.map { ["app": "", "window": $0] } ?? ["app": cap.appName, "window": cap.windowTitle]
         let meta: [String: Any] = [
             "kind": "screen", "agent": agent.slug, "action": "ask", "note": note, "browser": Self.label,
-            "follow_up": ["folder": folder], "screen": about,
+            "follow_up": ["folder": folder], "screen": about, "aloud": aloud,
         ]
         history.append(Exchange(asked: asked, answer: answer.isEmpty ? (runError ?? "") : answer, failed: answer.isEmpty))
         followUp = ""
@@ -650,6 +678,8 @@ final class Captain: ObservableObject {
         byVoice = false
         speaker.stop()
         dropVoice()
+        saidEarly = nil
+        listenAfter = false
     }
 
     func close() {

@@ -6,8 +6,8 @@ import NaturalLanguage
 //
 // While the agent works on a task the person asked by voice, Captain says
 // what it is doing (the agent's own words between its steps); when the task
-// ends, or waits for their answer on the Mac, one or two sentences — not the
-// whole answer: that stays in the panel. Esc stops the voice; so does the person speaking
+// ends, or waits for their answer on the Mac, one short sentence, two at most —
+// not the whole answer: that stays in the panel. Esc stops the voice; so does the person speaking
 // (Captain.swift listens over its own voice, OverSpeech below tells the
 // person's words from Captain's own coming back through the microphone).
 //
@@ -48,9 +48,9 @@ enum SpeakWith: String, CaseIterable, Identifiable {
     }
 }
 
-/// What is said: plain words, one or two sentences.
+/// What is said: plain words, one short sentence, two at most.
 enum SpokenLine {
-    static let limit = 220
+    static let limit = 110
 
     private static func sub(_ s: String, _ pattern: String, _ with: String, _ opts: NSRegularExpression.Options = []) -> String {
         guard let re = try? NSRegularExpression(pattern: pattern, options: opts) else { return s }
@@ -98,21 +98,52 @@ enum SpokenLine {
         return out
     }
 
-    /// The beginning of *text* in whole sentences, *limit* characters at most; *whole* when that is all of it.
-    static func short(_ text: String, limit: Int = limit) -> (line: String, whole: Bool) {
-        let all = plain(text)
-        guard all.count > limit else { return (all, true) }
-        var line = ""
-        for s in sentences(all) {
-            let next = line.isEmpty ? s : line + " " + s
-            if next.count > limit { break }
-            line = next
+    /// What is heard is for knowing how it went; the person reads the rest. No asides, and a file by its name.
+    private static func brief(_ text: String) -> [String] {
+        // "Here is what changed:" before a list or a table ends there.
+        var s = plain(sub(text, ":([*_]*)[ \\t]*\\r?\\n", ".$1\n"))
+        s = sub(s, "\\s*\\([^()]*\\)", "")
+        s = sub(s, "(?<![\\w/.~])(?:~/(?:[^\\s/]+/)*|/(?:[^\\s/]+/)+)([^\\s/]*\\w[^\\s/]*)/?", "$1")
+        return sentences(s).map { $0.hasSuffix(":") ? $0.dropLast() + "." : $0 }
+    }
+
+    /// Words that turn round what was said before them: "Saved — but in another folder" isn't "Saved".
+    private static let turns: Set<String> = [
+        "but", "except", "though", "although", "however", "yet", "only", "not", "unless", "without", "still",
+        "ali", "osim", "no", "samo", "iako", "međutim", "ipak", "bez", "nego", "još",
+    ]
+
+    private static func turnsRound(_ s: some StringProtocol) -> Bool {
+        let first = s.drop { !$0.isLetter }.prefix { $0.isLetter }
+        return turns.contains(first.lowercased())
+    }
+
+    /// One sentence in *limit* characters: its first part where it has one that stands by itself, else as many words as fit.
+    private static func cut(_ s: String, _ limit: Int) -> String {
+        guard s.count > limit else { return s }
+        let head = String(s.prefix(limit))
+        let breaks = [" — ", " – ", "; ", ": "].compactMap { head.range(of: $0, options: .backwards) }
+            .sorted { $0.lowerBound > $1.lowerBound }
+        for at in breaks where head[..<at.lowerBound].count >= 12 && !turnsRound(s[at.upperBound...]) {
+            return head[..<at.lowerBound] + "."
         }
-        if line.isEmpty {
-            // One long sentence: as many whole words as fit.
-            var cut = String(all.prefix(limit))
-            if let sp = cut.lastIndex(of: " "), cut.distance(from: cut.startIndex, to: sp) > limit / 2 { cut = String(cut[..<sp]) }
-            line = cut.trimmingCharacters(in: CharacterSet(charactersIn: " ,;:–-")) + "…"
+        var words = head
+        if let sp = words.lastIndex(of: " "), words.distance(from: words.startIndex, to: sp) > limit / 2 { words = String(words[..<sp]) }
+        return words.trimmingCharacters(in: CharacterSet(charactersIn: " ,;:–—-")) + "…"
+    }
+
+    /// The beginning of *text*: one short sentence, two when both are short. A question the text ends with
+    /// waits for the person, so it comes second. *whole* when that is all of it.
+    static func short(_ text: String, limit: Int = limit) -> (line: String, whole: Bool) {
+        let all = brief(text)
+        guard let first = all.first else { return ("", true) }
+        var line = cut(first, limit)
+        guard all.count > 1 else { return (line, line == first) }
+        let asks = all.last.flatMap { $0.hasSuffix("?") && $0.count <= 80 ? $0 : nil }
+        let second = asks ?? all[1]
+        if line == first, line.count + second.count + 1 <= (asks == nil ? limit : limit + 50) || turnsRound(second) {
+            line += " " + (asks ?? cut(second, max(60, limit - line.count)))
+            return (line, all.count == 2 && !line.hasSuffix("…"))
         }
         return (line, false)
     }
@@ -130,26 +161,26 @@ enum SpokenLine {
     /// The line for a run that ended; nil when there is nothing to say.
     static func done(answer: String, error: String?) -> String? {
         let said = short(answer)
-        if !said.line.isEmpty {
-            // The pointer to the rest is English: said only after English.
-            let english = (language(said.line) ?? "en") == "en"
-            return said.whole || !english ? said.line : said.line + " The rest is in Captain."
-        }
-        let why = short(error ?? "", limit: 140).line
+        if !said.line.isEmpty { return said.line }
+        let why = short(error ?? "", limit: 90).line
         if !why.isEmpty { return "It didn't work. " + why }
         return (error == nil) ? "Done." : nil
     }
 
     /// The line for what the agent says it is doing; nil when there is nothing to say aloud.
     static func step(_ text: String) -> String? {
-        let line = short(text, limit: 160).line
+        // The newest of it: what was found can be read, what is being done is for hearing.
+        let all = brief(text)
+        guard let last = all.last else { return nil }
+        let both = all.joined(separator: " ")
+        let line = all.count <= 2 && both.count <= 70 ? both : cut(last, 80)
         return line.contains(where: \.isLetter) ? line : nil
     }
 
     /// The line for a question waiting on the Mac.
     static func question(_ r: AskRequest) -> String {
         // A question said aloud invites a spoken yes: say how it is answered.
-        let q = short(r.title, limit: 160).line
+        let q = short(r.title, limit: 90).line
         return q.isEmpty ? "Captain needs your answer on the Mac." : q + " Click your answer on the Mac."
     }
 }
@@ -474,7 +505,14 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
         watchdog = t
     }
 
+    /// When Captain's voice was last heard (nil: not yet).
+    private(set) var lastHeard: Date?
+
+    /// How much longer its sound may hang in the room, through speakers.
+    var dyingAway: TimeInterval { lastHeard.map { max(0, 0.35 - Date().timeIntervalSince($0)) } ?? 0 }
+
     private func finish(_ was: String, _ why: End) {
+        if !through.isEmpty { lastHeard = Date() }
         watchdog?.invalidate()
         watchdog = nil
         line = nil

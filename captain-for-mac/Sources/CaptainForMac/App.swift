@@ -101,7 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if HandsStore.shared.working != nil {
                     HandsStore.shared.stopAll()
                 } else {
-                    Captain.shared.trigger()
+                    Captain.shared.trigger(held: true)
                 }
             }
         }

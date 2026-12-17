@@ -106,6 +106,22 @@ enum ScreenImage {
         abs(a.minX - b.minX) + abs(a.minY - b.minY) + abs(a.width - b.width) + abs(a.height - b.height)
     }
 
+    /// The long side of the picture that goes with a task. An agent's model gets 1280 of it.
+    static let sentSide = 1600
+
+    /// *image* with a long side of *side* pixels at most.
+    static func fitted(_ image: CGImage, _ side: Int) -> CGImage {
+        let longest = max(image.width, image.height)
+        guard longest > side else { return image }
+        let w = max(1, image.width * side / longest), h = max(1, image.height * side / longest)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return image }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage() ?? image
+    }
+
     static func png(_ image: CGImage) -> Data? {
         NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
     }
