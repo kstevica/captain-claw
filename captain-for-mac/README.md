@@ -31,6 +31,8 @@ menu says so ([Updates](#updates)).
   reply, Improve, Translate, What's wrong?, Make tasks, Remember, Save it.
 - The agent's steps and answer show in the panel; **Copy** or **Paste into
   <app>** puts it back where you were; ask follow-ups about the same capture.
+- **Select application.** The line above a request names the window it is about. Its menu lists the open
+  apps: pick one and Captain reads that app's window afresh, without your leaving Captain's window to click it.
 - **Speech to text: this Mac or Soniox.** Settings → Voice → Speech to text: "This Mac (Apple)", or "Soniox,
   through Flight Deck" — what you say goes to your deck while you speak and from there to Soniox, with the
   deck's Soniox connection (the Mac holds no key), and the words come back as you go. The language is a hint;

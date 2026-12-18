@@ -553,6 +553,13 @@ struct RunView: View {
     @EnvironmentObject var prefs: Prefs
     @State private var contentHeight: CGFloat = 80
 
+    /// An app's icon at the size of a menu's row.
+    static func small(_ icon: NSImage?) -> NSImage {
+        let out = (icon?.copy() as? NSImage) ?? NSImage()
+        out.size = NSSize(width: 16, height: 16)
+        return out
+    }
+
     var running: Bool { captain.phase == .running }
 
     var body: some View {
@@ -563,8 +570,23 @@ struct RunView: View {
                     Text(cap.windowTitle.isEmpty ? cap.appName : cap.windowTitle)
                         .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).font(.caption)
                     Spacer()
-                    Button("New capture") { captain.trigger() }
-                        .buttonStyle(.borderless).font(.caption).disabled(running)
+                    // Which app the request is about: the person picks it here, instead of leaving Captain,
+                    // clicking that app's window and calling Captain again.
+                    Menu("Select application") {
+                        ForEach(captain.openApps, id: \.processIdentifier) { app in
+                            Button {
+                                captain.trigger(app: app)
+                            } label: {
+                                Label {
+                                    Text((app.localizedName ?? "") + (app.processIdentifier == cap.pid ? " (read again)" : ""))
+                                } icon: {
+                                    Image(nsImage: Self.small(app.icon))
+                                }
+                            }
+                        }
+                    }
+                    .menuStyle(.borderlessButton).fixedSize().font(.caption).disabled(running)
+                    .help("Choose the app this is about: Captain reads its window afresh")
                 }
             } else if let name = captain.recordingName {
                 HStack(spacing: 6) {
