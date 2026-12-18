@@ -325,7 +325,7 @@ def test_names_this_tool_doesnt_have_are_read_as_what_they_mean():
     assert mac_tool.mend("press", {"at": [1, 2], "coordinate": [9, 9]})[1]["at"] == [1, 2]
     assert mac_tool.mend("look", {"app": "Notes"}) == ("look", {"app": "Notes"})
     steps, why = mac_tool.fit_steps([{"action": "click", "coordinate": "300, 332"}, {"action": "press", "key": "escape"}])
-    assert not why and steps == [{"action": "press", "at": [300.0, 332.0]}, {"action": "keys", "keys": "escape"}]
+    assert not why and steps == [{"action": "press", "at": [300.0, 332.0], "of": [1000.0, 1000.0]}, {"action": "keys", "keys": "escape"}]
 
     # A picture under another name, a closer one, a double-click, and a menu named under another word.
     assert mac_tool.mend("screenshot", {"app": "Notes"}) == ("shot", {"app": "Notes"})
@@ -335,7 +335,7 @@ def test_names_this_tool_doesnt_have_are_read_as_what_they_mean():
     assert mac_tool.mend("menu", {"menu": "Tools > Macro"}) == ("menu", {"path": "Tools > Macro"})
     assert mac_tool.mend("menu", {"path": "File > Save", "menu": "File"})[1]["path"] == "File > Save"
     steps, why = mac_tool.fit_steps([{"action": "double_click", "coordinate": [290, 274]}, {"action": "press", "ref": "e101"}])
-    assert not why and steps == [{"action": "press", "double": True, "at": [290.0, 274.0]}, {"action": "press", "ref": "e101"}]
+    assert not why and steps == [{"action": "press", "double": True, "at": [290.0, 274.0], "of": [1000.0, 1000.0]}, {"action": "press", "ref": "e101"}]
 
     # A pause under another name, with its seconds under another name; a wait that names its time keeps it.
     assert mac_tool.mend("wait", {"wait_seconds": 2}) == ("wait", {"timeout": 2})
@@ -343,7 +343,7 @@ def test_names_this_tool_doesnt_have_are_read_as_what_they_mean():
     assert mac_tool.mend("wait", {"text": "Done", "timeout": 4, "seconds": 9})[1]["timeout"] == 4
     assert mac_tool.mend("wait", {"text": "Done"}) == ("wait", {"text": "Done"})
     steps, why = mac_tool.fit_steps([{"action": "press", "at": [566, 741], "exact": True}, {"action": "wait", "wait_seconds": 2}])
-    assert not why and steps == [{"action": "press", "at": [566.0, 741.0], "exact": True}, {"action": "wait", "timeout": 2}]
+    assert not why and steps == [{"action": "press", "at": [566.0, 741.0], "exact": True, "of": [1000.0, 1000.0]}, {"action": "wait", "timeout": 2}]
 
 
 async def test_a_batch_may_end_with_a_picture(deck, agent_of, tmp_path):  # noqa: F811
@@ -409,11 +409,85 @@ async def test_a_whole_picture_says_how_to_get_a_closer_one(deck, agent_of, tmp_
         # The closer one itself: the region goes to the Mac, and nothing more is said about getting closer.
         got = await MacTool().execute(action="zoom", app="Notes", region=[100, 200, 400, 260], **_kwargs(tmp_path, _look_inline=True))
         assert got.success and len(got.images) == 1 and mac_tool.CLOSER not in got.content
-        assert mac.acts[-1]["action"] == "shot" and mac.acts[-1]["args"]["region"] == [100, 200, 400, 260]
+        assert mac.acts[-1]["action"] == "shot" and mac.acts[-1]["args"]["region"] == [100.0, 200.0, 400.0, 260.0]
+        assert mac.acts[-1]["args"]["of"] == [1000.0, 1000.0]       # a region is a part of the picture's grid
         got = await MacTool().execute(action="double_click", app="Notes", find="river", **_kwargs(tmp_path))
         assert mac.acts[-1]["action"] == "press" and mac.acts[-1]["args"]["double"] is True
         got = await MacTool().execute(action="menu", app="Notes", menu="Format > Font", **_kwargs(tmp_path))
         assert mac.acts[-1]["action"] == "menu" and mac.acts[-1]["args"]["path"] == "Format > Font"
+
+
+def test_a_point_is_counted_on_the_pictures_grid_and_turned_into_a_place_by_code():
+    """A model shown a 1280×803 picture answered in thousandths, or in pixels, or one of each: clicks landed up to
+    200 pixels from the button. A point is on the picture's own grid; the size it had is nobody's arithmetic."""
+    on, grid = mac_tool.on_grid, [1000.0, 1000.0]
+    # A point: sent with the grid's size, so the Mac places it in the window whatever size the picture had.
+    assert on("press", {"at": [745.0, 237.0]}) == ({"at": [745.0, 237.0], "of": grid}, "")
+    assert on("drag", {"at": [100.0, 100.0], "to": [900.0, 500.0]}) == ({"at": [100.0, 100.0], "of": grid, "to": [900.0, 500.0], "to_of": grid}, "")
+    assert on("drag", {"ref": "e4", "to": "Trash"}) == ({"ref": "e4", "to": "Trash"}, "")
+    # One that names the size it was counted in goes as it came.
+    assert on("press", {"at": [953.0, 190.0], "of": [1280.0, 803.0]}) == ({"at": [953.0, 190.0], "of": [1280.0, 803.0]}, "")
+    # Past the grid it was read in pixels: refused with how a point is counted, never clicked somewhere else.
+    args, why = on("press", {"at": [1230.0, 62.0]})
+    assert "0 to 1000" in why and "(1230, 62)" in why and "of" not in args
+    assert "0 to 1000" in on("drag", {"at": [10.0, 10.0], "to": [1500.0, 10.0]})[1]
+    # A point read in a part of the picture (a closer one): moved onto the whole picture's grid.
+    args, why = on("press", {"at": [500.0, 500.0], "region": [300.0, 600.0, 700.0, 800.0]})
+    assert not why and args == {"at": [500.0, 700.0], "of": grid}
+    assert on("press", {"at": [0.0, 1000.0], "region": [300, 600, 700, 800]})[0]["at"] == [300.0, 800.0]
+    assert on("press", {"at": [250.0, 100.0], "region": [300, 600, 400, 200]})[0]["at"] == [400.0, 620.0]    # a corner and a size
+    assert on("press", {"at": [5.0, 5.0], "region": "nowhere"})[1] == mac_tool.BAD_REGION
+    # A picture of a part: its region goes on the grid, cut to it.
+    assert on("shot", {"region": [500, 250, 1200, 750]}) == ({"region": [500.0, 250.0, 1000.0, 750.0], "of": grid}, "")
+    assert on("shot", {"region": [1100, 0, 1200, 50]})[1] == mac_tool.BAD_REGION
+    assert on("shot", {"app": "Notes"}) == ({"app": "Notes"}, "")
+    # In a batch a step that can't go stops the batch before anything is sent.
+    steps, why = mac_tool.fit_steps([{"action": "press", "find": "Done"}, {"action": "click", "coordinate": [1230, 62]}])
+    assert steps == [] and why.startswith("Step 2: ") and "0 to 1000" in why
+
+    # What the Mac says of a picture, as the agent reads it: no size in pixels to convert by, and how a point is counted.
+    said = mac_tool.grid_words("A picture of “Board”: 1280×803 pixels.")
+    assert said == "A picture of “Board”. " + mac_tool.GRID_WORDS and "pixels." not in said.replace("(not pixels).", "")
+    part = mac_tool.grid_words("A picture of a part of “Board”: 1028×339 pixels. A point (press at) is still a place in the "
+                               "whole picture, not in this one.", region=[300, 470, 1000, 700])
+    assert part.startswith("A picture of a part of “Board”. " + mac_tool.GRID_WORDS) and "1028" not in part
+    assert "region=[300, 470, 1000, 700]" in part and "whole picture" not in part
+    marked = mac_tool.grid_words("A picture of “Board”: 1280×803 pixels. 4 things in it carry their ref: act on one by that ref.")
+    assert marked.endswith("4 things in it carry their ref: act on one by that ref.") and mac_tool.GRID_WORDS in marked
+    assert mac_tool.grid_words("A picture of button “Start”: 300×80 pixels.", one_thing=True) == "A picture of button “Start”."
+
+
+async def test_a_picture_is_said_without_its_pixels_and_a_point_in_a_part_lands_in_the_whole(deck, agent_of, tmp_path):  # noqa: F811
+    jpeg = b"\xff\xd8\xff\xe0" + b"picture" * 10
+
+    def answer(act):
+        if act["action"] == "shot":
+            part = bool(act["args"].get("region"))
+            said = ("A picture of a part of “Board”: 1028×339 pixels. A point (press at) is still a place in the whole picture, "
+                    "not in this one.") if part else "A picture of “Board”: 1280×803 pixels."
+            return {"ok": True, "content": said, "image": base64.b64encode(jpeg).decode(), "image_type": "image/jpeg",
+                    "data": {"pixels": [1028, 339] if part else [1280, 803]}}
+        return {"ok": True, "content": "Clicked the point with the pointer.", "data": {"way": "pointer"}}
+
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=answer) as mac:
+        kw = _kwargs(tmp_path, _look_inline=True)
+        got = await MacTool().execute(action="shot", app="Board", **kw)
+        assert got.success and mac_tool.GRID_WORDS in got.content and "1280" not in got.content and mac_tool.CLOSER in got.content
+        got = await MacTool().execute(action="shot", app="Board", region=[300, 470, 1000, 700], **kw)
+        assert got.success and "region=[300, 470, 1000, 700]" in got.content and "1028" not in got.content
+        assert mac.acts[-1]["args"]["region"] == [300.0, 470.0, 1000.0, 700.0] and mac.acts[-1]["args"]["of"] == [1000.0, 1000.0]
+        # The point read in that part, given with the part: the Mac gets the place in the whole picture.
+        got = await MacTool().execute(action="click", app="Board", coordinate=[500, 500], region=[300, 470, 1000, 700], **kw)
+        assert got.success and mac.acts[-1]["action"] == "press"
+        assert mac.acts[-1]["args"] == {"app": "Board", "at": [650.0, 585.0], "of": [1000.0, 1000.0]}
+        # A point in pixels of a large picture never reaches the Mac.
+        sent = len(mac.acts)
+        got = await MacTool().execute(action="press", app="Board", at=[1230, 62], **kw)
+        assert not got.success and "0 to 1000" in got.error and len(mac.acts) == sent
+        # A batch that ends with a picture: the picture is said the same way.
+        got = await MacTool().execute(action="batch", app="Board", steps=[{"action": "press", "at": [745, 237]}, {"action": "shot"}], **kw)
+        assert got.success and mac_tool.GRID_WORDS in got.content and "1280" not in got.content
+        assert mac.acts[-2]["args"]["steps"] == [{"action": "press", "at": [745.0, 237.0], "of": [1000.0, 1000.0]}]
 
 
 def test_the_agents_own_model_looks_at_the_macs_pictures_itself():
@@ -488,10 +562,11 @@ async def test_text_read_off_a_picture_and_a_point_in_it(deck, agent_of, tmp_pat
         for n, at in enumerate(([120, 44], "120, 44", {"x": 120, "y": 44}, "[120,44]"), 2):
             await MacTool().execute(action="press", at=at, of="1000x800" if n == 3 else None, **kw)
             assert mac.acts[n]["args"]["at"] == [120.0, 44.0], at
-        assert mac.acts[3]["args"]["of"] == [1000.0, 800.0] and "of" not in mac.acts[2]["args"]
+        # A point is on the picture's grid of 1000 by 1000, unless the size it was counted in is named.
+        assert mac.acts[3]["args"]["of"] == [1000.0, 800.0] and mac.acts[2]["args"]["of"] == [1000.0, 1000.0]
         # A batch may read a picture and press what it read; a picture itself is still taken alone.
         steps, why = mac_tool.fit_steps([{"action": "see"}, {"action": "press", "at": "5,6"}])
-        assert not why and steps == [{"action": "see"}, {"action": "press", "at": [5.0, 6.0]}]
+        assert not why and steps == [{"action": "see"}, {"action": "press", "at": [5.0, 6.0], "of": [1000.0, 1000.0]}]
         assert "on its own" in mac_tool.fit_steps([{"action": "shot", "marks": True}])[1]
 
 

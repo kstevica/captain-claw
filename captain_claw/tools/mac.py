@@ -79,9 +79,25 @@ _PASS_ARGS = (
 )
 # Said with a picture of a whole window: small things in it (a word's colour, small print) can't be read off it, and
 # a model that cut the file out and enlarged it got no more detail, three times in one turn.
-CLOSER = ("Too small to tell (a word's colour, small print)? shot with region=[left, top, right, bottom] in this "
-          "picture's pixels gives that part at full detail, and shot with ref pictures one thing. Enlarging this "
-          "file yourself adds nothing.")
+CLOSER = ("Too small to tell (a word's colour, small print)? shot with region=[left, top, right, bottom] on the same "
+          "grid gives that part at full detail, and shot with ref pictures one thing. Enlarging this file yourself "
+          "adds nothing.")
+# A point in a picture is counted on the picture's own grid, not in pixels. A model is shown a picture at whatever
+# size its server keeps (often far smaller than the one sent), and many answer in thousandths whatever they are
+# told: asked for pixels of a 1280×803 picture, one gave points up to 219 pixels off, and within 15 on a grid. The
+# grid is turned into a place in the window by code (Captain for Mac's `of`), here and for a part of a picture.
+GRID = 1000.0
+GRID_WORDS = ("A point in it is [x, y], each from 0 to 1000: [0, 0] is its top-left corner, [1000, 1000] its "
+              "bottom-right (not pixels).")
+# For a part: the same sentence first, the region after it (with the region's numbers inside the sentence about the
+# grid, a model mixed them into its point).
+PART_WORDS = GRID_WORDS + " To press a point read here, give it as at together with {box} (this part)."
+OFF_GRID = ("A point is [x, y] on the picture's own grid, each from 0 to 1000 ([0, 0] its top-left corner, "
+            "[1000, 1000] its bottom-right), not pixels: {point} is outside it.")
+BAD_REGION = ("region is [left, top, right, bottom] on the last whole picture's grid, each from 0 to 1000 "
+              "([0, 0] its top-left corner, [1000, 1000] its bottom-right).")
+_PICTURE_SIZE = re.compile(r"(A picture of [^\n]*?): \d+×\d+ pixels\.")
+_WHOLE_NOTE = " A point (press at) is still a place in the whole picture, not in this one."
 # Names a model reaches for that this tool doesn't have, read as what they mean (each cost a step, refused).
 _ALSO_PRESS = frozenset({"click", "tap", "left_click"})
 _ALSO_AT = ("coordinate", "coordinates", "point", "position")
@@ -349,6 +365,77 @@ def fit(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _number(value: Any) -> str:
+    return f"{value:g}" if isinstance(value, float) else str(value)
+
+
+def grid_box(value: Any) -> list[float] | None:
+    """A region as [left, top, right, bottom] on the grid, cut to it; None when it names no part of the picture.
+    Given as a corner and a size ([x, y, width, height], the last two not past the first two) it is the same part."""
+    if isinstance(value, str):
+        value = [part for part in re.split(r"[,\s×x]+", value.strip(" []()")) if part]
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return None
+    try:
+        left, top, a, b = (float(v) for v in value)
+    except (TypeError, ValueError):
+        return None
+    right, bottom = (a, b) if a > left and b > top else (left + a, top + b)
+    left, top, right, bottom = max(left, 0.0), max(top, 0.0), min(right, GRID), min(bottom, GRID)
+    if right - left < 1 or bottom - top < 1:
+        return None
+    return [left, top, right, bottom]
+
+
+def _on_grid(point: Any) -> bool:
+    return (isinstance(point, list) and len(point) == 2 and all(isinstance(v, (int, float)) for v in point)
+            and 0 <= point[0] <= GRID and 0 <= point[1] <= GRID)
+
+
+def on_grid(action: str, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """One fitted request with its points and region counted for Captain for Mac; or why it can't go.
+
+    A point (``at``, a drag's ``to``) is on the grid of the picture it was read in, and goes with ``of`` = the
+    grid's size, so the Mac turns it into a place in the window whatever size the picture had. A point read in a
+    part of the picture (``region`` beside ``at``) is moved onto the whole picture's grid here. A ``shot`` of a
+    region goes with the grid's size too. A request that names its own ``of`` is counted in that, as it came."""
+    out = dict(args)
+    box: list[float] | None = None
+    if out.get("region") not in (None, "", []):
+        box = grid_box(out["region"])
+        if box is None and (action == "shot" or "of" not in out):
+            return out, BAD_REGION
+    if action == "shot":
+        if box is not None and "of" not in out:
+            out["region"], out["of"] = box, [GRID, GRID]
+        return out, ""
+    out.pop("region", None)                      # only a picture has a region; here it says where a point was read
+    at = out.get("at")
+    if isinstance(at, list) and "of" not in out:
+        if not _on_grid(at):
+            return out, OFF_GRID.format(point="(" + ", ".join(_number(v) for v in at) + ")")
+        if box is not None:
+            at = [box[0] + at[0] * (box[2] - box[0]) / GRID, box[1] + at[1] * (box[3] - box[1]) / GRID]
+        out["at"], out["of"] = [round(at[0], 2), round(at[1], 2)], [GRID, GRID]
+    to = out.get("to")
+    if isinstance(to, list) and "to_of" not in out:
+        if not _on_grid(to):
+            return out, OFF_GRID.format(point="(" + ", ".join(_number(v) for v in to) + ")")
+        out["to_of"] = [GRID, GRID]
+    return out, ""
+
+
+def grid_words(content: str, region: Any = None, one_thing: bool = False) -> str:
+    """What the Mac says of a picture, as the agent is to read it: without its size in pixels (a model that reads
+    it converts its points, and gets them wrong), with how a point in it is counted."""
+    box = grid_box(region) if region not in (None, "", []) else None
+    content = content.replace(_WHOLE_NOTE, "")
+    said = "" if one_thing else (PART_WORDS.format(box="region=[" + ", ".join(_number(round(v, 1)) for v in box) + "]")
+                                 if box else GRID_WORDS)
+    new, n = _PICTURE_SIZE.subn(lambda m: m.group(1) + "." + (" " + said if said else ""), content, count=1)
+    return new if n else (content + ("\n" + said if said else ""))
+
+
 def fit_steps(steps: Any) -> tuple[list[dict[str, Any]], str]:
     """A batch's steps, fitted; or why they can't go ("" when they can)."""
     if not isinstance(steps, list) or not steps:
@@ -374,7 +461,10 @@ def fit_steps(steps: Any) -> tuple[list[dict[str, Any]], str]:
             return [], f"Step {n}: a picture (shot) is a batch's last step, or taken on its own."
         if action in FILE_ACTS:
             return [], f"Step {n}: pass a file ({action}) on its own, not inside a batch."
-        out.append({"action": action, **fit(step)})
+        fitted, why = on_grid(action, fit(step))
+        if why:
+            return [], f"Step {n}: {why}"
+        out.append({"action": action, **fitted})
     return out, ""
 
 
@@ -604,7 +694,9 @@ class MacHands:
         if (action == "batch" and isinstance(steps, list) and len(steps) > 1 and isinstance(steps[-1], dict)
                 and str(steps[-1].get("action") or "").strip().lower() == "shot"):
             last_shot, self.kwargs = steps[-1], {**self.kwargs, "steps": steps[:-1]}
-        args = fit(self.kwargs)
+        args, why = on_grid(action, fit(self.kwargs))
+        if why:
+            return ToolResult(success=False, error=why)
         if action == "shot":
             try:
                 args["max_side"] = int(float(args.get("max_side") or SHOT_SIDE))     # "1600" is a size too
@@ -916,6 +1008,8 @@ class MacHands:
                 self._register(path)
                 look = bool(self.kwargs.get("_look_inline"))
                 ask = str(self.kwargs.get("ask") or "").strip()
+                if action == "shot":
+                    content = grid_words(content, self.kwargs.get("region"), one_thing=bool(self.kwargs.get("ref")))
                 content += f"\nPath: {path}\n"
                 if look:
                     content += "The picture is attached below — look at it directly." + (f" Answer from it: {ask}" if ask else "")
@@ -1054,7 +1148,7 @@ class MacTool(Tool):
                       "description": "drop: several files on the Mac at once, instead of path."},
             "to": {"type": ["string", "array"],
                    "description": "drag: where to let go — a ref (\"e14\"), what the place is called (\"Done\"), or "
-                                  "a point [x, y] in the last picture of that window. It can be in another window "
+                                  "a point [x, y] in the last picture of that window (on its grid, as at). It can be in another window "
                                   "(to_app, to_window): both must show, so put them side by side first (show with "
                                   "side). A drop on Trash or on a web page asks the person first."},
             "to_app": {"type": "string", "description": "drag: the app the drag ends in, when it isn't the one it begins in."},
@@ -1063,7 +1157,7 @@ class MacTool(Tool):
             "to_kind": {"type": "string", "description": "drag: the kind of thing `to` names, when the name fits several."},
             "by": {"type": "array", "items": {"type": "number"},
                    "description": "drag: how far instead of where to — [dx, dy], right and down counted up, in screen "
-                                  "points (with at: in that picture's pixels). A slider's knob, a divider, a window."},
+                                  "points (with at: in that picture's grid, 1000 across and 1000 down). A slider's knob, a divider, a window."},
             "hover": {"type": "number",
                       "description": "drag/drop: seconds to hold over the place before letting go (default 0.3; more "
                                      "for a folder that opens when something is held over it)."},
@@ -1101,19 +1195,22 @@ class MacTool(Tool):
                     "description": "shot: what you want to know from the picture (\"which words are red?\"). The answer "
                                    "comes with it: no second tool. A shot may be a batch's last step."},
             "region": {"type": "array", "items": {"type": "number"},
-                       "description": "shot: [left, top, right, bottom] in the last whole picture's pixels: only that "
-                                      "part, at full detail (to read small things)."},
+                       "description": "shot: [left, top, right, bottom] on the last whole picture's grid (each 0 to "
+                                      "1000): only that part, at full detail (to read small things). press with at: "
+                                      "the part the point was read in — at is then a point on that part's own grid."},
             "double": {"type": "boolean",
                        "description": "press: a double-click with the pointer (on a word in a text: selects that word)."},
             "at": {"type": "array", "items": {"type": "number"},
-                   "description": "press/drag/drop: a point [x, y] in the last picture (shot) of the window, in its "
-                                  "pixels. Only for what has no ref and no text. A press on a drawn button, or just "
-                                  "beside it, clicks the button's middle."},
+                   "description": "press/drag/drop: a point [x, y] in the last picture (shot) of the window, on the "
+                                  "picture's own grid: each from 0 to 1000, [0, 0] its top-left corner, [1000, 1000] "
+                                  "its bottom-right (not pixels, whatever size the picture is). Only for what has no "
+                                  "ref and no text. A press on a drawn button, or just beside it, clicks the "
+                                  "button's middle."},
             "exact": {"type": "boolean",
                       "description": "press with at: click the very point, not the middle of the button there."},
             "of": {"type": "array", "items": {"type": "number"},
-                   "description": "press with at: the size [width, height] of the picture the point was read in, "
-                                  "when it isn't the size shot reported."},
+                   "description": "press with at: only for a point counted in pixels — the size [width, height] "
+                                  "of the picture it was read in. Leave it out for a point on the grid."},
         },
         "required": ["action"],
     }

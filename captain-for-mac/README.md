@@ -233,6 +233,13 @@ steps in one go and checks the result. A typical request takes two to four secon
 - **A picture is the window alone.** Something attached to a window can stick out of it: a menu, a sheet, a
   tooltip, the keyboard-layout badge. The picture stays the window at its own frame then, so a point read off it
   (`press at`, a text's ref from `see`) is that point in the window.
+- **A point is counted on the picture's grid, not in pixels.** A model is shown a picture at whatever size its
+  server keeps, and many answer in thousandths whatever size they are told, so a point "in pixels" lands
+  somewhere else, the more so in a wide or full-screen window. An agent gives a point as `[x, y]`, each from 0
+  to 1000 across and down the picture it read it in; the deck sends it with `of: [1000, 1000]` and the app turns
+  it into a place in the window. A point read in a closer picture goes with that picture's `region`, and is
+  moved onto the whole picture by code. A `shot` of a `region` is named on the same grid. The app itself still
+  takes a point in the picture's pixels, or in any size named with `of`.
 - **The middle of a drawn button.** A point read off a picture is often a few pixels beside the button it was
   meant for, or on its very edge, where a click does nothing. A drawn button is told by its label (words on a
   patch of one colour that ends close by on every side): a `press` with `at` on it, or just beside it with

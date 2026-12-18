@@ -888,7 +888,7 @@ extension HandsSession {
         }
     }
 
-    /// [left, top, right, bottom] in a picture's pixels (or [x, y, width, height], when the last two aren't past
+    /// [left, top, right, bottom] in a picture's pixels, or in whatever size *pixels* names (or [x, y, width, height], when the last two aren't past
     /// the first two) as a part of the window, in points from its corner. Nil when nothing of it is in the window.
     static func regionInWindow(_ r: [Double], pixels: CGSize, window: CGSize) -> CGRect? {
         guard r.count == 4, pixels.width > 0, pixels.height > 0, r.allSatisfy({ $0.isFinite }) else { return nil }
@@ -929,9 +929,11 @@ extension HandsSession {
             guard let pic = pictures[AXKey(el: win)], abs(frame.width - pic.size.width) <= 2, abs(frame.height - pic.size.height) <= 2 else {
                 throw Fail("look_again", "A region is a part of the last picture of the window, and there is none of the window as it is now: take a whole picture first.")
             }
-            part = Self.regionInWindow(region, pixels: pic.pixels, window: frame.size)
+            // of: the size the region is counted in, when it isn't the picture's own pixels (a grid of 1000 by 1000).
+            let counted = Self.pair(req["of"]).map { CGSize(width: $0.x, height: $0.y) } ?? pic.pixels
+            part = Self.regionInWindow(region, pixels: counted, window: frame.size)
             guard part != nil else {
-                throw Fail("bad_request", "That region is outside the picture (\(Int(pic.pixels.width))×\(Int(pic.pixels.height))) or too small: [left, top, right, bottom] in its pixels.")
+                throw Fail("bad_request", "That region is outside the picture (\(Int(counted.width))×\(Int(counted.height))) or too small: [left, top, right, bottom].")
             }
         }
         let whole = only == nil && !marks && part == nil

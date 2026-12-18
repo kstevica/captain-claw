@@ -435,9 +435,10 @@ extension HandsSession {
 
     /// at=[x, y] (of = the size it was read in): a place in the last picture of *win* the agent was given.
     /// Answers in points from the window's corner, with the window's place and how many points one of the picture's pixels is.
-    func picturePlace(_ t: Target, _ win: AXUIElement, at rawAt: Any?, of rawOf: Any?) throws -> (p: CGPoint, frame: CGRect, scale: CGFloat) {
+    func picturePlace(_ t: Target, _ win: AXUIElement, at rawAt: Any?, of rawOf: Any?) throws
+        -> (p: CGPoint, frame: CGRect, scale: CGFloat, scaleY: CGFloat) {
         guard let at = Self.pair(rawAt) else {
-            throw Fail("bad_request", "at is a point in the last picture of the window: [x, y] in its pixels.")
+            throw Fail("bad_request", "at is a point in the last picture of the window: [x, y], counted in the size given with it (of), else in the picture's pixels.")
         }
         guard let pic = pictures[AXKey(el: win)] else {
             throw Fail("bad_request", "A point is a place in a picture of the window, and none was taken yet: take one (shot), or read the window (see) and press a text by its ref.")
@@ -455,6 +456,7 @@ extension HandsSession {
         guard of.width > 0, of.height > 0, at.x >= 0, at.y >= 0, at.x <= of.width, at.y <= of.height else {
             throw Fail("bad_request", "That point is outside the picture (\(Int(of.width))×\(Int(of.height))).")
         }
-        return (CGPoint(x: at.x / of.width * frame.width, y: at.y / of.height * frame.height), frame, frame.width / of.width)
+        // The size a point is counted in needn't have the window's shape (a grid of 1000 by 1000): each way has its own scale.
+        return (CGPoint(x: at.x / of.width * frame.width, y: at.y / of.height * frame.height), frame, frame.width / of.width, frame.height / of.height)
     }
 }
