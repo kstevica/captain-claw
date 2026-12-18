@@ -75,6 +75,7 @@ _PASS_ARGS = (
     "app", "window", "ref", "find", "kind", "text", "mode", "how", "on", "keys", "path", "option", "dir",
     "pages", "front", "url", "with", "all", "limit", "gone", "timeout", "then", "max_side", "at", "of", "marks",
     "full", "in", "to", "to_app", "to_window", "to_kind", "to_of", "by", "hover", "side", "paths", "double", "region",
+    "exact",
 )
 # Said with a picture of a whole window: small things in it (a word's colour, small print) can't be read off it, and
 # a model that cut the file out and enlarged it got no more detail, three times in one turn.
@@ -88,14 +89,16 @@ _ALSO_DOUBLE = frozenset({"double_click", "doubleclick", "double-click", "double
 _ALSO_SHOT = frozenset({"screenshot", "screen_shot", "capture", "snapshot", "zoom", "crop"})
 _ALSO_REGION = ("box", "rect", "area", "bbox")
 _ALSO_PATH = ("menu", "item", "menu_path", "name")
+_ALSO_WAIT = frozenset({"sleep", "pause", "delay"})
+_ALSO_SECONDS = ("seconds", "wait_seconds", "secs", "duration", "delay", "sleep", "time")
 _NAMES_IT = ("ref", "find", "at", "text")
 
 
 def mend(action: str, raw: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """An action and its arguments under the names this tool has: ``click`` is a press, ``coordinate`` is ``at``,
     a press that names a key and nothing to press is that key, ``double_click`` is a press with ``double``,
-    ``screenshot`` and ``zoom`` are a shot (of a ``region`` when one is named), and a menu named under another
-    word than ``path`` is that path."""
+    ``screenshot`` and ``zoom`` are a shot (of a ``region`` when one is named), a menu named under another
+    word than ``path`` is that path, and ``sleep`` is a wait whose seconds, under any name, are its ``timeout``."""
     action = str(action or "").strip().lower()
     if action in _ALSO_PRESS:
         action = "press"
@@ -103,6 +106,12 @@ def mend(action: str, raw: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         action, raw = "press", {**raw, "double": True}
     elif action in _ALSO_SHOT:
         action = "shot"
+    elif action in _ALSO_WAIT:
+        action = "wait"
+    if action == "wait" and raw.get("timeout") in (None, ""):
+        secs = next((raw[k] for k in _ALSO_SECONDS if isinstance(raw.get(k), (int, float)) and not isinstance(raw.get(k), bool)), None)
+        if secs is not None:
+            raw = {**{k: v for k, v in raw.items() if k not in _ALSO_SECONDS}, "timeout": secs}
     if action == "shot" and raw.get("region") in (None, ""):
         box = next((raw[k] for k in _ALSO_REGION if raw.get(k) not in (None, "")), None)
         if box is not None:
@@ -1098,7 +1107,10 @@ class MacTool(Tool):
                        "description": "press: a double-click with the pointer (on a word in a text: selects that word)."},
             "at": {"type": "array", "items": {"type": "number"},
                    "description": "press/drag/drop: a point [x, y] in the last picture (shot) of the window, in its "
-                                  "pixels. Only for what has no ref and no text."},
+                                  "pixels. Only for what has no ref and no text. A press on a drawn button, or just "
+                                  "beside it, clicks the button's middle."},
+            "exact": {"type": "boolean",
+                      "description": "press with at: click the very point, not the middle of the button there."},
             "of": {"type": "array", "items": {"type": "number"},
                    "description": "press with at: the size [width, height] of the picture the point was read in, "
                                   "when it isn't the size shot reported."},

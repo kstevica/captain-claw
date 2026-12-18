@@ -15,7 +15,8 @@ enum Main {
         // Reading and acting from the command line exist in a debug build only (swift build).
         #if !DEBUG
         let devOnly = ["--probe", "--fixture", "--hands-trial", "--survey", "--outline", "--act", "--selftest-hands", "--selftest", "--demo",
-                       "--hands-link", "--selftest-link", "--selftest-record", "--selftest-voice", "--say", "--selftest-away", "--selftest-ship"]
+                       "--hands-link", "--selftest-link", "--selftest-record", "--selftest-voice", "--say", "--selftest-away", "--selftest-ship",
+                       "--middle"]
         if let flag = devOnly.first(where: args.contains) {
             FileHandle.standardError.write(Data("\(flag) exists only in a debug build (swift build).\n".utf8))
             exit(2)
@@ -34,6 +35,8 @@ enum Main {
         // (Consent.swift), here as anywhere.
         if args.contains("--act") { HandsCLI.act(args); return }
         if args.contains("--selftest-hands") { HandsCLI.selftest(args); return }
+        // The buttons drawn in a picture file, and where a click at a point of it would go.
+        if args.contains("--middle") { Middle.cli(args); return }
         // Hands plan H3: the channel to a deck, against the fixture (checks/channel_check.py drives it).
         if args.contains("--hands-link") { HandsCLI.link(args); return }
         if args.contains("--selftest-link") { HandsCLI.linkSelftest(); return }
