@@ -2949,6 +2949,24 @@ def _file_base(name: str) -> str:
     return name.replace("\\", "/").rsplit("/", 1)[-1]
 
 
+# The tool that works on the person's own Mac, and the shortest name (less its
+# extension) taken as one the turn worked with there.
+_MAC_TOOL = "mac"
+_MAC_STEM_MIN = 4
+
+
+def _on_the_mac(base: str, mac_steps: str) -> bool:
+    """Whether *base* (a file's name) is one this turn worked with on the
+    person's Mac. A file saved from an app there is not among the agent's
+    files, and its name went through the tool without the extension: typed
+    into a save sheet, read off a window's title. Whether the saving really
+    happened is the Mac record's to judge (``mac_ledger``), not this check's."""
+    stem = base.rsplit(".", 1)[0]
+    if len(stem) < _MAC_STEM_MIN or not mac_steps:
+        return False
+    return re.search(rf"(?<!\w){re.escape(stem)}(?!\w)", mac_steps) is not None
+
+
 def missing_files(reply: str, facts: "TurnFacts") -> tuple[str, ...]:
     """Files *reply* hands over that nothing made: their names appear nowhere
     the model was given (the request, any tool result, people's messages),
@@ -2960,10 +2978,13 @@ def missing_files(reply: str, facts: "TurnFacts") -> tuple[str, ...]:
         return ()
     given = "\n".join([facts.request or "", *facts.known]).lower()
     turn = "\n".join(f"{step.arguments}\n{step.content}" for step in facts.turn_steps).lower()
+    mac_steps = "\n".join(
+        f"{step.arguments}\n{step.content}" for step in facts.turn_steps
+        if step.name == _MAC_TOOL and step.ok).lower()
     out = []
     for name in names:
         base = _file_base(name).lower()
-        if base in given or base in turn:
+        if base in given or base in turn or _on_the_mac(base, mac_steps):
             continue
         try:
             if facts.file_exists(name):

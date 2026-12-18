@@ -417,6 +417,101 @@ def fold(action: str, spans: list[int] | None, data: dict[str, Any]) -> dict[str
     return out
 
 
+# ── The cells of a sheet ───────────────────────────────────────────────
+# A sheet app (its playbook names a ``cell_box``) shows its cells nowhere in the outline. Two things follow
+# that no instruction kept a model from, so they are settled here, for the agent's calls and the quick way's:
+#
+# - A cell is gone to by writing its name into that box and pressing Return. When the box already reads the
+#   name, the Mac writes nothing and leaves the focus where it was: the Return then goes to the grid and moves
+#   one cell DOWN, and what follows lands a row too low. Written as $A$1 the name is never what the box reads
+#   (it shows A1), so it is always written, and it means the same cell.
+# - Typing into a cell changes nothing the Mac can see, and it says so ("Its text didn't change, as far as the
+#   app shows"). Read as "it didn't work", the same value was typed three more times. The answer says what
+#   that is instead.
+
+_CELL = re.compile(r"^\s*([A-Za-z]{1,3})([1-9]\d{0,6})(?::([A-Za-z]{1,3})([1-9]\d{0,6}))?\s*$")
+_REF_LINE = re.compile(r"\[([a-z]{1,2}\d+)\] ?([^\n]*)")
+_TYPED_UNSEEN = re.compile(r"(Typed \d+ characters into (?!(?:text field|text area|combo box|search field)\b)[^\n]*?\.)"
+                           r" Its text didn't change, as far as the app shows\.")
+CELLS_UNSEEN = (" A sheet's cells don't show what is typed into them: it is in the cell once return or tab follows."
+                " To read it back, select the cell and use copied. Never type it again.")
+_BOXES: dict[str, set[str]] = {}        # sheet app (its playbook) → the refs its cell box was last shown under
+
+
+def _sheet(app: Any) -> tuple[str, str]:
+    """``(the app's playbook, what its outline calls the cell box)``; ``("", "")`` when it is no sheet app."""
+    book = mac_playbooks.for_app(name=str(app)) if app else None
+    return (book.slug, book.cell_box) if book is not None and book.cell_box else ("", "")
+
+
+def cell_box(app: str) -> str:
+    """What the outline of *app* calls the box its cells are gone to by name; "" when it is no sheet app."""
+    return _sheet(app)[1]
+
+
+def firm_cell(name: Any) -> str:
+    """A cell's or a range's name with its columns and rows fixed (A1 → $A$1); "" when *name* is neither."""
+    found = _CELL.match(str(name or ""))
+    if not found:
+        return ""
+    first = f"${found[1].upper()}${found[2]}"
+    return f"{first}:${found[3].upper()}${found[4]}" if found[3] else first
+
+
+def note_boxes(app: str, text: str) -> None:
+    """Remember under which refs *text* (an outline of *app*, or what changed in it) shows its cell box."""
+    slug, box = _sheet(app)
+    if not box or not text:
+        return
+    refs = _BOXES.setdefault(slug, set())
+    for ref, rest in _REF_LINE.findall(text):
+        (refs.add if box in rest.split(" = ")[0].lower() else refs.discard)(ref)
+
+
+def _in_box(step: dict[str, Any], app: str) -> bool:
+    slug, box = _sheet(app)
+    if not box:
+        return False
+    return box in str(step.get("find") or "").lower() or str(step.get("ref") or "").strip("[] ") in _BOXES.get(slug, ())
+
+
+def firm_cells(action: str, args: dict[str, Any], app: str = "",
+               in_box: Any = None) -> dict[str, Any]:
+    """*args* with every cell name that is written into a sheet app's cell box made firm ($A$1).
+    *in_box*: says of a step whether it goes to that box (the quick way reads it off what its model was shown)."""
+    def one(step: dict[str, Any], default: str) -> dict[str, Any]:
+        if step.get("action", action) != "set_text":
+            return step
+        where = str(step.get("app") or default or "")
+        firm = firm_cell(step.get("text"))
+        if not firm or not cell_box(where):
+            return step
+        return {**step, "text": firm} if (in_box(step) if in_box is not None else _in_box(step, where)) else step
+
+    app = str(args.get("app") or app or "")
+    if action == "set_text":
+        return one(args, app)
+    steps = args.get("steps") if action == "batch" else None
+    if not isinstance(steps, list):
+        return args
+    return {**args, "steps": [one(s, app) if isinstance(s, dict) else s for s in steps]}
+
+
+def sheet_words(data: dict[str, Any], app: str) -> dict[str, Any]:
+    """The Mac's answer about typing into a cell of sheet app *app*, said as what it is."""
+    if not cell_box(app):
+        return data
+
+    def said(text: Any) -> Any:
+        return _TYPED_UNSEEN.sub(lambda m: m[1] + CELLS_UNSEEN, text) if isinstance(text, str) else text
+
+    out = {**data, **{k: said(data[k]) for k in ("content", "error") if k in data}}
+    extra = data.get("data")
+    if isinstance(extra, dict) and isinstance(extra.get("steps"), list):
+        out["data"] = {**extra, "steps": [{**s, "say": said(s.get("say"))} if isinstance(s, dict) else s for s in extra["steps"]]}
+    return out
+
+
 def _steps_text(data: dict[str, Any]) -> str:
     steps = data.get("steps")
     if not isinstance(steps, list):
@@ -452,6 +547,8 @@ class MacHands:
                 return ToolResult(success=False, error=why)
             args = {k: v for k, v in args.items() if k in ("app", "window")}
             args["steps"] = steps
+        if action in ("set_text", "batch"):
+            args = firm_cells(action, args)
         sent_action, sent_args, spans = unfold(action, args)
         body: dict[str, Any] = {"action": sent_action, "args": sent_args, "wait": ACT_WAIT_S, "browser_tool": self._has_browser(),
                                 "origin": _origin(self.kwargs.get("_agent"))}
@@ -463,6 +560,10 @@ class MacHands:
                 return ToolResult(success=False, error=why)
             body["file"] = file
         data = fold(action, spans, await _call("POST", "/fd/mac-hands/agent/act", body, ACT_WAIT_S + 10))
+        extra = data.get("data") if isinstance(data.get("data"), dict) else {}
+        in_app = str(args.get("app") or extra.get("in_app") or "")
+        data = sheet_words(data, in_app)
+        note_boxes(in_app, f"{data.get('content') or ''}\n{data.get('error') or ''}\n{_steps_text(extra)}")
         if not data.get("no_mac") and data.get("error") != NO_DECK:
             note_used(self.kwargs)
         # Into the turn's tally: what the reply may claim, and the receipt under it.

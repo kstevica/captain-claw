@@ -19,6 +19,7 @@ import httpx
 
 from captain_claw.exceptions import LLMAPIError, LLMError
 from captain_claw.llm import reasoning
+from captain_claw.llm.thinking_watch import ThinkingWatch
 from captain_claw.llm.vision import (
     IMAGE_TOKEN_ALLOWANCE as _IMAGE_TOKEN_ALLOWANCE,
     as_encoded as _as_encoded,
@@ -581,6 +582,35 @@ def _plan_conflicts(plan: "reasoning.Plan", kwargs: dict[str, Any]) -> bool:
     thinking = plan.body.get("thinking")
     turns_on = isinstance(thinking, dict) and thinking.get("type") in ("enabled", "adaptive")
     return forced and turns_on
+
+
+class ThinkingStopped(Exception):  # noqa: N818
+    """A streamed call's thinking was stopped by its watch (see
+    ``thinking_watch``): *why* (a loop, or past the ceiling) after *chars*
+    characters of it. Nothing of an answer had arrived."""
+
+    def __init__(self, why: str, chars: int) -> None:
+        super().__init__(f"thinking stopped ({why}) after {chars} characters")
+        self.why = why
+        self.chars = chars
+
+
+async def _close_stream(*streams: Any) -> None:
+    """Close a model stream that is being left before its end, so the server
+    stops generating. Each of *streams* that can be closed is; a failure to
+    close changes nothing for the caller."""
+    seen: list[Any] = []
+    for stream in streams:
+        if stream is None or any(stream is s for s in seen):
+            continue
+        seen.append(stream)
+        closer = getattr(stream, "aclose", None)
+        if closer is None:
+            continue
+        try:
+            await closer()
+        except Exception:
+            pass
 
 
 def _force_reasoning_off(kwargs: dict[str, Any]) -> None:
@@ -4012,6 +4042,7 @@ class LiteLLMProvider(LLMProvider):
         self,
         stream: Any,
         on_chunk: Callable[[str], None] | None = None,
+        watch: ThinkingWatch | None = None,
     ) -> dict[str, Any]:
         """Collect an async streaming response into a unified response dict.
 
@@ -4022,6 +4053,11 @@ class LiteLLMProvider(LLMProvider):
 
         When *on_chunk* is provided, each text delta is forwarded to the
         callback in real time (for UI streaming).
+
+        With a *watch*, thinking that goes in circles or past its ceiling is
+        stopped: the stream is closed and :class:`ThinkingStopped` raised.
+        Only while nothing but thinking has arrived: once the answer or a
+        tool call has begun, the call runs to its end.
         """
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
@@ -4029,9 +4065,13 @@ class LiteLLMProvider(LLMProvider):
         usage_obj: Any = None
         finish_reason = ""
         model = self.model
+        stopped = ""
+        # Held so the stream can be closed early: a relay's stream is a
+        # generator made by ``__aiter__``, LiteLLM's is its own iterator.
+        chunks = stream.__aiter__()
 
         try:
-            async for chunk in stream:
+            async for chunk in chunks:
                 # Usage first: with stream_options.include_usage the counts
                 # arrive on a chunk of their own whose ``choices`` is EMPTY
                 # (OpenAI's wire shape, and what LiteLLM 1.109+ passes on for
@@ -4055,9 +4095,15 @@ class LiteLLMProvider(LLMProvider):
                 )
                 if _rc:
                     reasoning_parts.append(str(_rc))
+                    if watch is not None:
+                        stopped = watch.feed(str(_rc)) or ""
+                        if stopped:
+                            break
 
                 c = _obj_get(delta, "content", "")
                 if c:
+                    if watch is not None:
+                        watch.disarm()
                     if isinstance(c, str):
                         content_parts.append(c)
                         if on_chunk:
@@ -4090,6 +4136,8 @@ class LiteLLMProvider(LLMProvider):
 
                 # Streamed tool calls — accumulated by index
                 tc_list = _obj_get(delta, "tool_calls", []) or []
+                if tc_list and watch is not None:
+                    watch.disarm()
                 for tc in tc_list:
                     idx = int(_obj_get(tc, "index", 0) or 0)
                     fn = _obj_get(tc, "function", {}) or {}
@@ -4144,6 +4192,12 @@ class LiteLLMProvider(LLMProvider):
                 provider=self.provider,
                 model=self.model,
             )
+
+        if stopped and watch is not None:
+            # Closed first: left open, the server would go on writing the
+            # thinking nobody reads any more.
+            await _close_stream(chunks, stream)
+            raise ThinkingStopped(stopped, watch.chars)
 
         tc_out = (
             [collected_tool_calls[i] for i in sorted(collected_tool_calls)]
@@ -4530,7 +4584,7 @@ class LiteLLMProvider(LLMProvider):
             estimated = self._estimate_request_tokens(messages, max_tokens or self.max_tokens)
             await self.rate_limiter.acquire(estimated)
 
-        try:
+        async def _streamed(watch: ThinkingWatch | None) -> dict[str, Any]:
             kwargs = self._request_kwargs(
                 messages=messages,
                 tools=tools,
@@ -4543,7 +4597,10 @@ class LiteLLMProvider(LLMProvider):
 
             try:
                 stream = await _acompletion_tolerant(kwargs, self)
-                collected = await self._collect_streaming_response(stream, on_chunk=on_chunk)
+                return await self._collect_streaming_response(
+                    stream, on_chunk=on_chunk, watch=watch)
+            except ThinkingStopped:
+                raise
             except Exception as stream_err:
                 # Some parameter-rejection 400s (a forced tool_choice on a
                 # thinking-mode model, max_tokens / reasoning_effort on newer
@@ -4568,7 +4625,31 @@ class LiteLLMProvider(LLMProvider):
                     reasoning_backfilled=backfilled,
                 )
                 stream = await _acompletion_tolerant(kwargs, self)
-                collected = await self._collect_streaming_response(stream, on_chunk=on_chunk)
+                return await self._collect_streaming_response(
+                    stream, on_chunk=on_chunk,
+                    watch=ThinkingWatch(limit=watch.limit) if watch is not None else None)
+
+        try:
+            thinking_dropped = 0
+            try:
+                collected = await _streamed(ThinkingWatch(reasoning.requested_effort()))
+            except ThinkingStopped as stop:
+                # The same request once more with thinking off: what the model
+                # was turning over is in the conversation it reads again, and
+                # without the thinking it answers or makes its call. Not
+                # watched: a model whose thinking can't be switched off runs
+                # to its end, as it did before there was a watch.
+                thinking_dropped = stop.chars
+                log.warning(
+                    "Thinking stopped; asking again with thinking off",
+                    provider=self.provider,
+                    model=self.model,
+                    why=stop.why,
+                    thinking_chars=stop.chars,
+                    effort=reasoning.requested_effort() or "default",
+                )
+                with reasoning.call_effort("off"):
+                    collected = await _streamed(None)
 
             # Parse the collected dict into an LLMResponse (same as complete()).
             choices = _obj_get(collected, "choices", [{}])
@@ -4607,6 +4688,13 @@ class LiteLLMProvider(LLMProvider):
                 ))
 
             usage = _extract_usage(_obj_get(collected, "usage", None))
+            if thinking_dropped:
+                # A stream that is closed early reports no usage: the thinking
+                # it had written still cost its tokens, so they are counted
+                # here, by estimate, as output of this call.
+                spent = thinking_dropped // 4
+                usage["completion_tokens"] = usage.get("completion_tokens", 0) + spent
+                usage["total_tokens"] = usage.get("total_tokens", 0) + spent
             if self.rate_limiter:
                 self.rate_limiter.record_actual(usage.get("total_tokens", 0), estimated)
             # Pull reasoning_content out of the collected message so

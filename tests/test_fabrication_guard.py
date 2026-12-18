@@ -1904,6 +1904,30 @@ def test_a_file_that_exists_or_a_tool_made_is_fine():
     assert not fg.judge_reply(_DRAWN, _DRAWN, _file_facts(request="ne vidim primjer-cma-dokumenta.png")).false
 
 
+def test_a_file_saved_on_the_persons_mac_is_not_a_file_nothing_made():
+    # Saved from an app on the Mac: not among the agent's files, and its name
+    # went through the tool without the extension (the save sheet, the title).
+    reply = "Done. **Word**: `Cities_Link.docx` is saved in Documents, with the table linked."
+    typed = ToolStep("mac", "quick", {"action": "quick", "goal": "Save the document as Cities_Link"},
+                     "What it did, in order:\n- set_text “Cities_Link” in Microsoft Word — done")
+    assert not fg.judge_reply(reply, reply, _file_facts(turn=[typed])).false
+    seen = ToolStep("mac", "look", {"action": "look", "app": "Microsoft Word"},
+                    "Microsoft Word — window “Cities_Link”\n[e1] text area")
+    assert not fg.judge_reply(reply, reply, _file_facts(turn=[seen])).false
+    # Not when the Mac step failed, another tool said the name, or the name is
+    # only part of a longer one.
+    failed = ToolStep("mac", "quick", {"goal": "Save the document as Cities_Link"}, "Error: The Mac is locked.")
+    assert fg.judge_reply(reply, reply, _file_facts(turn=[failed])).kinds == (fg.CLAIMED_FILE,)
+    other = ToolStep("web_search", "", {"query": "Cities_Link"}, "3 results")
+    assert fg.judge_reply(reply, reply, _file_facts(turn=[other])).kinds == (fg.CLAIMED_FILE,)
+    longer = ToolStep("mac", "look", {"action": "look"}, "window “Old_Cities_Link_2”")
+    assert fg.judge_reply(reply, reply, _file_facts(turn=[longer])).kinds == (fg.CLAIMED_FILE,)
+    # A name too short to tell apart from a word on the screen stays checked.
+    short = "Saved as `q1.xlsx` in Documents."
+    assert fg.judge_reply(short, short, _file_facts(turn=[ToolStep("mac", "look", {}, "cell q1 is selected")])
+                          ).kinds == (fg.CLAIMED_FILE,)
+
+
 def test_no_file_check_without_a_lookup():
     facts = TurnFacts(request="x", known=("y",), tools=frozenset({"write"}))
     assert not fg.judge_reply(_DRAWN, _DRAWN, facts).false

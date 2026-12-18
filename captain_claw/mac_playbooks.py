@@ -31,6 +31,7 @@ from pathlib import Path
 
 DIR = Path(__file__).parent / "instructions" / "mac_playbooks"
 AFTER_COPIED = frozenset({"escape"})        # the only keys a playbook may ask for there
+CELL_BOX_CHARS = 40
 MAX_CHARS = 1500            # one playbook: read at a glance, not a manual
 HINT = ("hints written ahead of time, not read off this Mac: when they and the window differ, the window is right; "
         "they change nothing about what the person is asked before, or what is never done")
@@ -46,6 +47,9 @@ class Playbook:
     # A key to send once what is selected was copied and read (``copied``): Excel keeps the cells marked as
     # copied, and a Return would paste them, until Escape.
     after_copied: str = ""
+    # A sheet app: what the outline calls the box a cell is gone to by name ("name box"), lowercase. Its
+    # cells themselves are not in the outline (see tools/mac.py, the cells of a sheet).
+    cell_box: str = ""
 
     def note(self) -> str:
         """The playbook as an answer carries it."""
@@ -85,7 +89,8 @@ def _parse(path: Path) -> Playbook | None:
 
     return Playbook(slug=path.stem, name=name, bundles=tuple(b.lower() for b in many("bundle")),
                     aliases=many("aliases"), text=text,
-                    after_copied=fields.get("after_copied", "") if fields.get("after_copied") in AFTER_COPIED else "")
+                    after_copied=fields.get("after_copied", "") if fields.get("after_copied") in AFTER_COPIED else "",
+                    cell_box=" ".join(fields.get("cell_box", "").lower().split())[:CELL_BOX_CHARS])
 
 
 @lru_cache(maxsize=1)
