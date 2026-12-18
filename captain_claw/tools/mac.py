@@ -671,6 +671,47 @@ def _steps_text(data: dict[str, Any]) -> str:
     return "\n".join(f"{n}. {_lines(step)}" for n, step in enumerate(steps, 1) if isinstance(step, dict))
 
 
+# What the Mac says of a window an agent can only work from its picture (a game, a canvas, a remote screen).
+_BY_PICTURE = "shares little of what it shows"
+# What such a window is thought about at, while nothing else sets the turn's level.
+PICTURE_EFFORT = "max"
+
+
+def think_for_picture(agent: Any, said: str) -> str | None:
+    """A window worked from its picture is thought about at the model's highest level for the rest of the turn.
+
+    Work in a Mac's windows runs at a low level (``turn_source.BUILT_IN_EFFORT``): steps in a window that names
+    its own buttons are small, and someone waits for each. A game or a canvas names nothing: every step is
+    reading a picture and deciding a move, and at a low level a model guesses both. So the first time the Mac
+    says a window shares little, the turn goes up — unless something chose its level: a locked run, the chat
+    box's pick, the agent's own change this turn, or a setting that covers Mac turns. Returns the new level.
+    """
+    if agent is None or _BY_PICTURE not in (said or ""):
+        return None
+    try:
+        from captain_claw import turn_source
+        from captain_claw.llm import reasoning
+
+        src = getattr(agent, "_turn_source", None)
+        source = str(src[0] or "") if isinstance(src, tuple) and src else ""
+        built_in = turn_source.built_in_effort(source)
+        if (not built_in or getattr(agent, "_turn_effort_override", None) is not None
+                or reasoning.locked_effort() is not None or reasoning.current_turn_effort() is not None):
+            return None
+        settings = reasoning.load_settings()
+        key = reasoning.governing_key(source, settings)
+        if key != "default" or settings.get("default") not in (None, ""):
+            return None                       # the person chose a level for these turns
+        profile = reasoning.profile_for_provider(getattr(agent, "provider", None))
+        level = (reasoning.clamp(PICTURE_EFFORT, profile) if profile is not None else None) or PICTURE_EFFORT
+        if level == built_in:
+            return None
+        agent._turn_effort_override = level
+        return level
+    except Exception:
+        return None
+
+
 class MacHands:
     """Runs one action on the person's Mac and shapes the answer."""
 
@@ -727,6 +768,7 @@ class MacHands:
         note_boxes(in_app, f"{data.get('content') or ''}\n{data.get('error') or ''}\n{_steps_text(extra)}")
         if not data.get("no_mac") and data.get("error") != NO_DECK:
             note_used(self.kwargs)
+        think_for_picture(self.kwargs.get("_agent"), f"{data.get('content') or ''}\n{_steps_text(extra)}")
         # Into the turn's tally: what the reply may claim, and the receipt under it.
         mac_ledger.note(self.kwargs.get("_agent"), action, {**args, **({"file": self.kwargs.get("file")} if action == "put_file" else {})}, data)
         if data.get("handed"):
@@ -1204,10 +1246,13 @@ class MacTool(Tool):
                    "description": "press/drag/drop: a point [x, y] in the last picture (shot) of the window, on the "
                                   "picture's own grid: each from 0 to 1000, [0, 0] its top-left corner, [1000, 1000] "
                                   "its bottom-right (not pixels, whatever size the picture is). Only for what has no "
-                                  "ref and no text. A press on a drawn button, or just beside it, clicks the "
-                                  "button's middle."},
+                                  "ref and no text: a key or a button with a [t…] ref is pressed by that ref, "
+                                  "which never misses. A press on a drawn button, or just beside it, clicks the "
+                                  "button's middle; a point on the edge between two is refused (give one well "
+                                  "inside the one you mean)."},
             "exact": {"type": "boolean",
-                      "description": "press with at: click the very point, not the middle of the button there."},
+                      "description": "press with at: click the very point, not the middle of the button there "
+                                     "(and click it even where the button is drawn greyed out)."},
             "of": {"type": "array", "items": {"type": "number"},
                    "description": "press with at: only for a point counted in pixels — the size [width, height] "
                                   "of the picture it was read in. Leave it out for a point on the grid."},

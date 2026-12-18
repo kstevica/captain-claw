@@ -208,6 +208,10 @@ final class CanvasView: NSView {
     let icon = NSRect(x: 20, y: 160, width: 34, height: 34)
     /// A picture with no words of its own; what it does is written beside it.
     let bin = NSRect(x: 220, y: 196, width: 30, height: 30)
+    /// Three keys side by side, there once the board is shuffled; the third is drawn greyed out.
+    let keep = NSRect(x: 26, y: 62, width: 54, height: 30)
+    let toss = NSRect(x: 86, y: 62, width: 54, height: 30)
+    let hold = NSRect(x: 146, y: 62, width: 54, height: 30)
 
     init(frame: NSRect, state: FixtureState) {
         self.state = state
@@ -235,6 +239,11 @@ final class CanvasView: NSView {
         }
         if icon.contains(p) { state.bump("canvasIcon") }
         if bin.contains(p) { state.bump("canvasBin") }
+        if shuffled {
+            if keep.contains(p) { state.bump("canvasKeep") }
+            if toss.contains(p) { state.bump("canvasToss") }
+            if hold.contains(p) { state.bump("canvasHold") }
+        }
         needsDisplay = true
     }
 
@@ -261,6 +270,16 @@ final class CanvasView: NSView {
         words("Orders board", at: NSPoint(x: 20, y: 14), size: 20, bold: true)
         button(refill, shuffled ? "Restock" : "Refill")
         button(deleteAll, "Delete all")
+        if shuffled {
+            button(keep, "Keep")
+            button(toss, "Toss")
+            // Off: its face barely differs from the page, its word barely from its face.
+            NSColor(calibratedWhite: 0.86, alpha: 1).setFill()
+            NSBezierPath(roundedRect: hold, xRadius: 7, yRadius: 7).fill()
+            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor(calibratedWhite: 0.6, alpha: 1)]
+            let size = ("Hold" as NSString).size(withAttributes: attrs)
+            ("Hold" as NSString).draw(at: NSPoint(x: hold.midX - size.width / 2, y: hold.midY - size.height / 2), withAttributes: attrs)
+        }
         NSColor(calibratedRed: 0.1, green: 0.45, blue: 0.9, alpha: 1).setFill()
         NSBezierPath(ovalIn: icon).fill()
         words("Count: \(((state.values["canvasRefill"] as? Int) ?? 0) - base)", at: NSPoint(x: 220, y: 68))

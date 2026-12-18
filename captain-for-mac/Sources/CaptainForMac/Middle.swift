@@ -168,8 +168,14 @@ enum Middle {
     /// The button a click at *p* is meant for: the one *p* is on, else the nearest it is just beside.
     /// *labels* and *p* are in points from the picture's top-left corner; *scale* is the picture's pixels per point.
     static func button(at p: CGPoint, labels: [CGRect], in image: CGImage, scale: CGFloat, reach: CGFloat = 20) -> Found? {
-        guard scale > 0 else { return nil }
+        choice(at: p, labels: labels, in: image, scale: scale, reach: reach).found
+    }
+
+    /// The same, and whether *p* is on the edge between two buttons (then none is given: which is meant can't be told).
+    static func choice(at p: CGPoint, labels: [CGRect], in image: CGImage, scale: CGFloat, reach: CGFloat = 20) -> (found: Found?, between: Bool) {
+        guard scale > 0 else { return (nil, false) }
         let by = max(1, Int(scale.rounded()))
+        var all: [(face: CGRect, off: CGFloat)] = []
         var best: (found: Found, off: CGFloat)?
         for (i, label) in labels.enumerated() where label.height >= 5 && label.height <= 90 {
             let around = room(label).insetBy(dx: -reach, dy: -reach)
@@ -186,20 +192,24 @@ enum Middle {
                                width: f.width / kx / scale, height: f.height / ky / scale)
             let off = max(0, max(found.minX - p.x, p.x - found.maxX, found.minY - p.y, p.y - found.maxY))
             guard off <= beside(found, reach: reach) else { continue }
+            // A button's words are in its middle; words at a panel's side are a title or a caption.
+            guard let words = words(of: i, on: found, labels: labels),
+                  abs(words.midX - found.midX) <= found.width * 0.3, abs(words.midY - found.midY) <= found.height * 0.3 else { continue }
+            all.append((found, off))
             // Beside it, with nothing else in between: a point on another thing next to the button is that thing.
             if off > 0 {
                 let from = CGPoint(x: (p.x * scale - cut.minX) * kx, y: (p.y * scale - cut.minY) * ky)
                 guard clear(from: from, to: f, in: d) else { continue }
             }
-            // A button's words are in its middle; words at a panel's side are a title or a caption.
-            guard let words = words(of: i, on: found, labels: labels),
-                  abs(words.midX - found.midX) <= found.width * 0.3, abs(words.midY - found.midY) <= found.height * 0.3 else { continue }
             let better = best.map { off < $0.off || (off == $0.off && found.width * found.height < $0.found.face.width * $0.found.face.height) } ?? true
             if better {
                 best = (Found(middle: CGPoint(x: found.midX, y: found.midY), face: found, label: i), off)
             }
         }
-        return best?.found
+        // Beside two of them, about as near to each: on the edge between two keys (whatever is drawn in the gap).
+        if let nearest = all.min(by: { $0.off < $1.off }), nearest.off > 0,
+           all.contains(where: { !$0.face.intersects(nearest.face) && $0.off - nearest.off < 2.5 }) { return (nil, true) }
+        return (best?.found, false)
     }
 
     /// --middle <picture> [x y]…: the buttons found in a picture file, and where a click at each point would go
@@ -219,21 +229,33 @@ enum Middle {
             for k in line.words.indices { line.words[k].box = points(line.words[k].box) }
             texts += Geometry.pieces(line)
         }
-        func box(_ r: CGRect) -> [Int] { [Int(r.minX.rounded()), Int(r.minY.rounded()), Int(r.maxX.rounded()), Int(r.maxY.rounded())] }
         var out: [String: Any] = [:]
+        let t0 = Date()
+        if !args.contains("--whole") { texts = Keys.sorted(texts, in: image, scale: 1) }
+        out["sort_ms"] = Int(Date().timeIntervalSince(t0) * 1000)
+        func box(_ r: CGRect) -> [Int] { [Int(r.minX.rounded()), Int(r.minY.rounded()), Int(r.maxX.rounded()), Int(r.maxY.rounded())] }
         out["buttons"] = texts.enumerated().compactMap { k, t -> [String: Any]? in
             let mid = CGPoint(x: t.box.midX, y: t.box.midY)
             guard let f = button(at: mid, labels: texts.map(\.box), in: image, scale: 1), f.label == k else { return nil }
             return ["label": t.text, "text": box(t.box), "face": box(f.face), "middle": [Int(f.middle.x.rounded()), Int(f.middle.y.rounded())], "n": k]
         }
-        out["texts"] = texts.map { ["text": $0.text, "box": box($0.box)] as [String: Any] }
+        out["texts"] = texts.map { ["text": $0.text, "box": box($0.box), "dim": $0.dim] as [String: Any] }
         var asked: [[String: Any]] = []
-        let nums = args[(i + 2)...].compactMap { Double($0) }
+        let nums = args[(i + 2)...].filter { $0 != "--whole" }.compactMap { Double($0) }
         for k in stride(from: 0, to: nums.count - 1, by: 2) {
             let p = CGPoint(x: nums[k], y: nums[k + 1])
-            if let f = button(at: p, labels: texts.map(\.box), in: image, scale: 1) {
+            let pick = choice(at: p, labels: texts.map(\.box), in: image, scale: 1)
+            if pick.between {
+                asked.append(["at": [Int(p.x), Int(p.y)], "between": true])
+            } else if let f = pick.found {
                 asked.append(["at": [Int(p.x), Int(p.y)], "button": texts[f.label].text, "face": box(f.face),
                               "middle": [Int(f.middle.x.rounded()), Int(f.middle.y.rounded())]])
+            } else if case .one(let k) = Keys.bare(at: p, texts: texts.map(\.box), in: image, scale: 1) {
+                asked.append(["at": [Int(p.x), Int(p.y)], "button": NSNull(), "bare": box(k.face),
+                              "middle": [Int(k.middle.x.rounded()), Int(k.middle.y.rounded())],
+                              "greyed": Keys.greyed(k.look, beside: texts)])
+            } else if case .between = Keys.bare(at: p, texts: texts.map(\.box), in: image, scale: 1) {
+                asked.append(["at": [Int(p.x), Int(p.y)], "button": NSNull(), "between": true])
             } else {
                 asked.append(["at": [Int(p.x), Int(p.y)], "button": NSNull()])
             }

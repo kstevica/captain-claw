@@ -1106,3 +1106,68 @@ async def test_with_turbo_off_the_agent_does_the_steps_itself(deck, agent_of, tm
         assert not got.success and "Turbo" in got.error and "Do the steps yourself" in got.error
         assert mac.acts == [] and not mac_ledger.of(kw["_agent"]).used
         assert not getattr(kw["_agent"], "_mac_used_turn", False)
+
+
+class _PictureAgent:
+    """An agent in a turn from *source*, with no level of its own for the turn."""
+
+    def __init__(self, source: str = "browser:mac") -> None:
+        self._turn_source = (source, "")
+        self._turn_effort_override = None
+        self.provider = None
+
+
+_THIN = ("Board — window “Board” (in front)\nThis window shares little of what it shows. Read from a picture of it "
+         "(a [t…] ref is pressed like any other):\n[t1] “Start”")
+
+
+def test_a_window_worked_from_its_picture_is_thought_about_at_the_highest_level(monkeypatch):
+    from captain_claw.llm import reasoning
+
+    monkeypatch.setattr(reasoning, "load_settings", lambda path=None: {"default": None, "channels": {}})
+    monkeypatch.delenv(reasoning.LOCK_ENV, raising=False)
+    # A window that names its own buttons: small steps, the low level Mac turns run at.
+    plain = _PictureAgent()
+    assert mac_tool.think_for_picture(plain, "Notes — window “Notes”\n[e1] button “New”") is None
+    assert plain._turn_effort_override is None
+    # A game, a canvas: the rest of the turn goes up.
+    agent = _PictureAgent()
+    assert mac_tool.think_for_picture(agent, _THIN) == "max" and agent._turn_effort_override == "max"
+    # A turn from somewhere with no level built in is left as it is.
+    chat = _PictureAgent("web")
+    assert mac_tool.think_for_picture(chat, _THIN) is None and chat._turn_effort_override is None
+
+
+def test_a_level_someone_chose_for_mac_turns_is_kept_in_a_window_worked_from_its_picture(monkeypatch):
+    from captain_claw.llm import reasoning
+
+    monkeypatch.delenv(reasoning.LOCK_ENV, raising=False)
+    # The person's setting for Captain for Mac turns, or their default for every channel.
+    for settings in ({"default": None, "channels": {"browser:mac": "low"}}, {"default": "medium", "channels": {}}):
+        monkeypatch.setattr(reasoning, "load_settings", lambda path=None, settings=settings: settings)
+        agent = _PictureAgent()
+        assert mac_tool.think_for_picture(agent, _THIN) is None and agent._turn_effort_override is None
+    monkeypatch.setattr(reasoning, "load_settings", lambda path=None: {"default": None, "channels": {}})
+    # What the agent set for this turn itself.
+    agent = _PictureAgent()
+    agent._turn_effort_override = "low"
+    assert mac_tool.think_for_picture(agent, _THIN) is None and agent._turn_effort_override == "low"
+    # A run locked to one level.
+    monkeypatch.setenv(reasoning.LOCK_ENV, "low")
+    agent = _PictureAgent()
+    assert mac_tool.think_for_picture(agent, _THIN) is None and agent._turn_effort_override is None
+
+
+def test_the_highest_level_is_the_nearest_one_the_model_offers(monkeypatch):
+    from captain_claw.llm import reasoning
+
+    monkeypatch.setattr(reasoning, "load_settings", lambda path=None: {"default": None, "channels": {}})
+    monkeypatch.delenv(reasoning.LOCK_ENV, raising=False)
+    profile = reasoning.Profile(family="test", levels=("off", "low", "medium", "high"), default="medium")
+    monkeypatch.setattr(reasoning, "profile_for_provider", lambda provider: profile)
+    agent = _PictureAgent()
+    assert mac_tool.think_for_picture(agent, _THIN) == "high" and agent._turn_effort_override == "high"
+    # A model with only the low level: nothing to go up to.
+    monkeypatch.setattr(reasoning, "profile_for_provider", lambda provider: reasoning.Profile(family="test", levels=("off", "low"), default="low"))
+    agent = _PictureAgent()
+    assert mac_tool.think_for_picture(agent, _THIN) is None and agent._turn_effort_override is None
