@@ -404,16 +404,33 @@ extension HandsSession {
         let t = try targetApp(req)
         let win = try window(t, req)
         try gate.enter(t.app, win, .read)
-        let p = try picturePlace(t, win, at: req["at"], of: req["of"]).p
+        var p = try picturePlace(t, win, at: req["at"], of: req["of"]).p
         let at = Self.pair(req["at"]) ?? .zero
         let read = try await readWindow(t, win)
         _ = assignSeen(read.texts, win: win, pid: t.pid)
-        let near = Geometry.text(at: p, in: read.texts)
-        let named = near.map { "“\(ElementWalker.cut($0.text, 60))”" } ?? "the point (\(Int(at.x)), \(Int(at.y)))"
+        // A point on a drawn button, or a few pixels beside it, means the button: its middle is clicked
+        // (its very edge often takes no click). exact: true keeps the point as given.
+        var button: SeenText?
+        if (req["exact"] as? Bool) != true, let found = middle(at: p, in: read) {
+            button = read.texts[found.label]
+            if hypot(found.middle.x - p.x, found.middle.y - p.y) >= 1 { p = found.middle }
+        }
+        let near = button ?? Geometry.text(at: p, in: read.texts)
+        var named = near.map { "“\(ElementWalker.cut($0.text, 60))”" } ?? "the point (\(Int(at.x)), \(Int(at.y)))"
+        if let button { named = "the middle of the button “\(ElementWalker.cut(button.text, 60))”" }
         // A point may be on a picture that has its words beside it: those words count too.
         let around = read.texts.filter { $0.box.insetBy(dx: -28, dy: -28).contains(p) }.map(\.text)
-        return try await clickPicture(t, win, read, at: p, text: near?.text, also: around, named: named,
-                                      times: (req["double"] as? Bool) == true ? 2 : 1)
+        var out = try await clickPicture(t, win, read, at: p, text: near?.text, also: around, named: named,
+                                         times: (req["double"] as? Bool) == true ? 2 : 1)
+        if button != nil, let say = out["say"] as? String {
+            out["say"] = say + " (The point given, (\(Int(at.x)), \(Int(at.y))), was on or just beside that button.)"
+        }
+        return out
+    }
+
+    /// The drawn button a click at *p* (points from the window's corner) is meant for, told by its label in *read*.
+    func middle(at p: CGPoint, in read: Read) -> Middle.Found? {
+        Middle.button(at: p, labels: read.texts.map(\.box), in: read.image, scale: CGFloat(read.image.width) / max(read.frame.width, 1))
     }
 
     /// at=[x, y] (of = the size it was read in): a place in the last picture of *win* the agent was given.

@@ -151,7 +151,7 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   that agent for something from Captain is a go-on too: a pause never outlives your next request. What Captain
   presses itself in your window (⌘C to read your selection, ⌘V to paste an answer) doesn't count as your input.
 - **Stop:** Esc twice, the label on the window, the menu-bar icon, the held key, or Flight Deck
-  (Connections → Browser). A stopped agent stays stopped until you let it again here.
+  (Connections → Browser). A stopped agent stays stopped until you let it again here: Captain's window says so while one is stopped, with **Let it again** beside it, and the menu-bar menu has it too.
 - **A locked screen:** nothing is read or worked until you unlock it.
 - **Away mode** (Settings → Hands, off until you turn it on at the Mac; it turns itself off after the
   time you chose, and goes off with the main switch). Off: only a chat you are having at a computer —
@@ -233,6 +233,11 @@ steps in one go and checks the result. A typical request takes two to four secon
 - **A picture is the window alone.** Something attached to a window can stick out of it: a menu, a sheet, a
   tooltip, the keyboard-layout badge. The picture stays the window at its own frame then, so a point read off it
   (`press at`, a text's ref from `see`) is that point in the window.
+- **The middle of a drawn button.** A point read off a picture is often a few pixels beside the button it was
+  meant for, or on its very edge, where a click does nothing. A drawn button is told by its label (words on a
+  patch of one colour that ends close by on every side): a `press` with `at` on it, or just beside it with
+  nothing else in between, clicks the button's middle and says so. `exact: true` clicks the very point. Things
+  with no words on them (a card, an icon) are clicked where the point is.
 - **A pause.** `wait` with only a `timeout` waits that many seconds (five at most) and goes on: for a game's
   animation or anything that moves by itself and says nothing when it is done.
 - **A picture carries its question.** `shot` takes `ask` ("which words are red?"). An agent whose model sees

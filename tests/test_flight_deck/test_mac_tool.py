@@ -337,6 +337,14 @@ def test_names_this_tool_doesnt_have_are_read_as_what_they_mean():
     steps, why = mac_tool.fit_steps([{"action": "double_click", "coordinate": [290, 274]}, {"action": "press", "ref": "e101"}])
     assert not why and steps == [{"action": "press", "double": True, "at": [290.0, 274.0]}, {"action": "press", "ref": "e101"}]
 
+    # A pause under another name, with its seconds under another name; a wait that names its time keeps it.
+    assert mac_tool.mend("wait", {"wait_seconds": 2}) == ("wait", {"timeout": 2})
+    assert mac_tool.mend("sleep", {"seconds": 1.5}) == ("wait", {"timeout": 1.5})
+    assert mac_tool.mend("wait", {"text": "Done", "timeout": 4, "seconds": 9})[1]["timeout"] == 4
+    assert mac_tool.mend("wait", {"text": "Done"}) == ("wait", {"text": "Done"})
+    steps, why = mac_tool.fit_steps([{"action": "press", "at": [566, 741], "exact": True}, {"action": "wait", "wait_seconds": 2}])
+    assert not why and steps == [{"action": "press", "at": [566.0, 741.0], "exact": True}, {"action": "wait", "timeout": 2}]
+
 
 async def test_a_batch_may_end_with_a_picture(deck, agent_of, tmp_path):  # noqa: F811
     jpeg = b"\xff\xd8\xff\xe0" + b"picture" * 10

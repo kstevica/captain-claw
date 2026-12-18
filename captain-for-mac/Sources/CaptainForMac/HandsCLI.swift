@@ -536,6 +536,66 @@ enum HandsCLI {
             check("a wait with only a time is a pause of that long, five seconds at most",
                   HandsSession.pause(3) == 3 && HandsSession.pause(60) == 5 && HandsSession.pause(1.5) == 1.5 && HandsSession.pause("2") == 2)
             check("…and with no time there is nothing to pause for", HandsSession.pause(nil) == nil && HandsSession.pause(0) == nil && HandsSession.pause("soon") == nil)
+            // A drawn button is told by its label: a click on it, or just beside it, goes to its middle.
+            func drawn(_ w: Int, _ h: Int, scale: CGFloat = 1, _ draw: (CGContext) -> Void) -> CGImage? {
+                guard let ctx = CGContext(data: nil, width: Int(CGFloat(w) * scale), height: Int(CGFloat(h) * scale), bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+                // Counted from the top-left corner, as a window's picture is.
+                ctx.translateBy(x: 0, y: CGFloat(h) * scale)
+                ctx.scaleBy(x: scale, y: -scale)
+                draw(ctx)
+                return ctx.makeImage()
+            }
+            func fill(_ c: CGContext, _ r: CGRect, _ rgb: (CGFloat, CGFloat, CGFloat)) {
+                c.setFillColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+                c.fill(r)
+            }
+            // Letters, as bars: half of the label's box is ink.
+            func letters(_ c: CGContext, _ r: CGRect, _ rgb: (CGFloat, CGFloat, CGFloat) = (1, 1, 1)) {
+                var x = r.minX + 2
+                while x + 5 <= r.maxX - 2 {
+                    fill(c, CGRect(x: x, y: r.minY + 3, width: 5, height: r.height - 6), rgb)
+                    x += 10
+                }
+            }
+            let felt: (CGFloat, CGFloat, CGFloat) = (0.2, 0.45, 0.35), dark: (CGFloat, CGFloat, CGFloat) = (0.12, 0.15, 0.16)
+            let play = CGRect(x: 470, y: 706, width: 140, height: 72), playLabel = CGRect(x: 490, y: 728, width: 100, height: 26)
+            let cash = CGRect(x: 488, y: 370, width: 396, height: 61), cashLabel = CGRect(x: 536, y: 376, width: 300, height: 50)
+            let card = CGRect(x: 500, y: 560, width: 80, height: 138)
+            let menu = CGRect(x: 60, y: 64, width: 160, height: 100)
+            let rows = [CGRect(x: 80, y: 76, width: 70, height: 16), CGRect(x: 80, y: 106, width: 90, height: 16), CGRect(x: 80, y: 136, width: 60, height: 16)]
+            let line = CGRect(x: 700, y: 100, width: 120, height: 18)
+            func board(_ scale: CGFloat) -> CGImage? {
+                drawn(1000, 900, scale: scale) { c in
+                    fill(c, CGRect(x: 0, y: 0, width: 1000, height: 900), felt)
+                    fill(c, CGRect(x: 380, y: 350, width: 600, height: 250), dark)
+                    fill(c, cash, (0.9, 0.57, 0.2)); letters(c, cashLabel)
+                    fill(c, play, (0.2, 0.5, 0.95)); letters(c, playLabel)
+                    fill(c, card, (0.97, 0.97, 0.97))
+                    fill(c, menu, dark); for r in rows { letters(c, r) }
+                    letters(c, line)
+                }
+            }
+            let labels = [playLabel, cashLabel] + rows + [line]
+            if let one = board(1), let two = board(2) {
+                func mid(_ x: CGFloat, _ y: CGFloat, in image: CGImage = one, scale: CGFloat = 1) -> Middle.Found? {
+                    Middle.button(at: CGPoint(x: x, y: y), labels: labels, in: image, scale: scale)
+                }
+                func near(_ f: Middle.Found?, _ r: CGRect) -> Bool {
+                    guard let f else { return false }
+                    return abs(f.middle.x - r.midX) <= 2 && abs(f.middle.y - r.midY) <= 2
+                }
+                check("a point on a drawn button's edge is its middle", near(mid(473, 708), play) && mid(473, 708)?.label == 0)
+                check("…and so is a point a few pixels beside it, on the backdrop", near(mid(620, 740), play) && near(mid(640, 362), cash))
+                check("large words that nearly fill their button: still its middle", near(mid(500, 372), cash) && mid(500, 372)?.label == 1)
+                check("the same in a picture of two pixels a point", near(mid(473, 708, in: two, scale: 2), play) && near(mid(640, 362, in: two, scale: 2), cash))
+                check("a point on another thing next to the button stays where it is", mid(540, 696) == nil)
+                check("a point far from every button stays where it is", mid(300, 500) == nil && mid(640, 740) == nil)
+                check("words on a panel with other things (a drawn menu) are no button", mid(100, 114) == nil && mid(200, 128) == nil)
+                check("nor is a line on the backdrop", mid(760, 109) == nil)
+            } else {
+                check("a picture to find buttons in could be drawn", false)
+            }
             // A window pictured out of its display: its frame counted from the display's corner.
             let second = CGRect(x: 1920, y: -200, width: 2560, height: 1440)
             check("a window on a second display is counted from that display's corner",
@@ -1697,6 +1757,17 @@ enum HandsCLI {
                 check("a point given in another picture size (of) lands on the same place", ok(r) && hit5, r)
                 r = await cact(["action": "press", "at": [Double(px[0]) + 50, 10]])
                 check("a point outside the picture is refused", !ok(r) && code(r) == "bad_request", r)
+                // A drawn button with its label: a point just above its edge means the button, and its middle is clicked.
+                // (The board is shuffled here: the button is “Restock”, at 220, 150, 130 wide and 34 high.)
+                let bx = (220.0 + 24) * ppp, by = (bar + 150 - 5) * ppp
+                n = int("canvasRefill")
+                r = await cact(["action": "press", "at": [bx, by], "exact": true])
+                await nap(0.4)
+                check("exact: the very point is clicked, beside the button", ok(r) && int("canvasRefill") == n && say(r).contains("the point ("), r)
+                r = await cact(["action": "press", "at": [bx, by]])
+                hit5 = await until { int("canvasRefill") == n + 1 }
+                check("a point just beside a drawn button clicks the button's middle, and says so",
+                      ok(r) && hit5 && say(r).contains("the middle of the button “Restock”") && say(r).contains("just beside"), r)
                 // Something attached to the window sticks out of its corner (a menu, a sheet, the keyboard-layout
                 // badge): the picture is still the window alone, as large as its frame, so a point read off it is
                 // that point in the window.

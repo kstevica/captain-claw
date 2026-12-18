@@ -15,6 +15,7 @@ struct PanelView: View {
         VStack(alignment: .leading, spacing: 0) {
             Header()
             Divider().opacity(0.4)
+            StoppedRow()
             Group {
                 switch captain.phase {
                 case .capturing, .compose, .sending:
@@ -28,6 +29,43 @@ struct PanelView: View {
         .frame(width: 460)
         .background(VisualEffect().ignoresSafeArea())
         .font(.system(size: prefs.textSize))
+    }
+}
+
+/// Agents the person stopped on this Mac, said where they look, with the way back beside each: until now that
+/// was only in the menu-bar menu and in Settings.
+struct StoppedRow: View {
+    @ObservedObject var hands = HandsStore.shared
+    @EnvironmentObject var captain: Captain
+
+    /// What the row says of a stopped agent.
+    static func line(_ name: String) -> String { "You stopped \(name) on this Mac. It does nothing here until you let it again." }
+
+    var body: some View {
+        if !hands.stopped.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(hands.stopped, id: \.self) { agent in
+                    HStack(alignment: .center, spacing: 8) {
+                        Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+                        Text(Self.line(hands.label(agent)))
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button("Let it again") {
+                            let name = hands.label(agent)
+                            hands.letAgain(agent)
+                            captain.flash("\(name) can work here again")
+                        }
+                        .controlSize(.small)
+                        .help("It can work on this Mac again; ask it again for what it was doing")
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.orange.opacity(0.12))
+            Divider().opacity(0.4)
+        }
     }
 }
 
