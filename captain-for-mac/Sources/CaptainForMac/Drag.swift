@@ -28,6 +28,8 @@ extension HandsSession {
         var label = ""
         /// Screen points to one unit of the request's own measure (a picture's pixel; 1 for a thing known by ref).
         var scale: CGFloat = 1
+        /// Down the picture, when it isn't the same as across (a point given on a grid of its own).
+        var scaleY: CGFloat?
         /// A place reached by a distance: it may be on no window at all.
         var free = false
     }
@@ -44,7 +46,7 @@ extension HandsSession {
             let place = try picturePlace(t, win, at: req["at"], of: req["of"])
             let at = Self.pair(req["at"]) ?? .zero
             return DragEnd(t: t, win: win, pt: CGPoint(x: place.frame.minX + place.p.x, y: place.frame.minY + place.p.y),
-                           name: "the point (\(Int(at.x)), \(Int(at.y)))", logName: "a point", scale: place.scale)
+                           name: "the point (\(Int(at.x)), \(Int(at.y)))", logName: "a point", scale: place.scale, scaleY: place.scaleY)
         }
         if let ref = req["ref"] as? String, ref.hasPrefix("t"), Int(ref.dropFirst()) != nil {
             guard let entry = seenRefs[ref] else {
@@ -83,7 +85,7 @@ extension HandsSession {
             guard let by = Self.pair(req["by"]), abs(by.x) + abs(by.y) >= 1 else {
                 throw Fail("bad_request", "by is how far to drag: [dx, dy], right and down counted up.")
             }
-            let pt = CGPoint(x: a.pt.x + by.x * a.scale, y: a.pt.y + by.y * a.scale)
+            let pt = CGPoint(x: a.pt.x + by.x * a.scale, y: a.pt.y + by.y * (a.scaleY ?? a.scale))
             guard NSScreen.screens.contains(where: { Self.top($0.frame).insetBy(dx: 1, dy: 1).contains(pt) }) else {
                 throw Fail("bad_request", "That far is off the screen.")
             }

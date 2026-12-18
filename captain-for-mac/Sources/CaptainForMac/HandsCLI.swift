@@ -609,6 +609,8 @@ enum HandsCLI {
             check("a region of a picture is that part of the window", part([128, 80, 640, 400], px, pts) == CGRect(x: 192, y: 120, width: 768, height: 480))
             check("given as a corner and a size it is the same part", part([128, 80, 512, 60], px, pts) == CGRect(x: 192, y: 120, width: 768, height: 90))
             check("what of it is outside the picture is left out", part([1000, 700, 1600, 900], px, pts) == CGRect(x: 1500, y: 1050, width: 420, height: 150))
+            check("a region counted on a grid of 1000 by 1000 is that share of the window",
+                  part([250, 100, 750, 600], CGSize(width: 1000, height: 1000), pts) == CGRect(x: 480, y: 120, width: 960, height: 600))
             check("a region outside the picture, or one of nothing, is none", part([1400, 0, 1500, 50], px, pts) == nil && part([10, 10, 12, 11], px, pts) == nil)
 
             // ── Refs that outlive the element ──
@@ -1757,6 +1759,18 @@ enum HandsCLI {
                 check("a point given in another picture size (of) lands on the same place", ok(r) && hit5, r)
                 r = await cact(["action": "press", "at": [Double(px[0]) + 50, 10]])
                 check("a point outside the picture is refused", !ok(r) && code(r) == "bad_request", r)
+                // A part of the picture, named on a grid of 1000 by 1000 (of): that share of the window, whatever the picture's size.
+                r = await cact(["action": "shot", "region": [500, 250, 1000, 750], "of": [1000, 1000]])
+                let partPlace = (r["window"] as? [String: Any]) ?? [:]
+                let winW = (place["width"] as? Double) ?? 0
+                check("a region on a grid of 1000 is that share of the window",
+                      ok(r) && winW > 0 && abs(((partPlace["width"] as? Double) ?? 0) - winW / 2) <= 2
+                      && abs(((partPlace["height"] as? Double) ?? 0) - winH / 2) <= 2
+                      && abs(((partPlace["x"] as? Double) ?? 0) - (((place["x"] as? Double) ?? 0) + winW / 2)) <= 2, r)
+                try? FileManager.default.removeItem(atPath: (r["path"] as? String) ?? "")
+                r = await cact(["action": "shot", "region": [500, 250, 1200, 750], "of": [1000, 1000]])
+                check("…and what of it is past the grid's edge is left out", ok(r) && abs(((((r["window"] as? [String: Any]) ?? [:])["width"] as? Double) ?? 0) - winW / 2) <= 2, r)
+                try? FileManager.default.removeItem(atPath: (r["path"] as? String) ?? "")
                 // A drawn button with its label: a point just above its edge means the button, and its middle is clicked.
                 // (The board is shuffled here: the button is “Restock”, at 220, 150, 130 wide and 34 high.)
                 let bx = (220.0 + 24) * ppp, by = (bar + 150 - 5) * ppp
