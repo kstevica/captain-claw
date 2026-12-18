@@ -311,6 +311,25 @@ def test_a_held_reply_is_told_never_to_do_done_work_again():
     assert told.count("\n- ") == ml._LINES_TOLD + 1 and "(14 earlier entries: they stand as well)" in told
 
 
+def test_the_marker_copied_puts_on_the_clipboard_is_no_act_of_the_turn():
+    tally = ml.Tally()
+    tally.note("clipboard", {"text": ml.NOT_COPIED}, {"ok": True, "content": "Put 20 characters on the clipboard."})
+    tally.note("clipboard", {}, {"ok": True, "content": "The clipboard holds 20 characters."})
+    assert (tally.looked, tally.acted, tally.lines) == (2, 0, [])
+    tally.note("clipboard", {"text": "a\tb\nc\td"}, {"ok": True, "content": "Put 7 characters on the clipboard."})
+    assert tally.acted == 1
+    # What copied read is in the record, alone or as a batch's step; a read that found nothing isn't.
+    tally.note("copied", {"app": "Numbers"}, {"ok": True, "content": "Copied…", "data": {"in_app": "Numbers", "text": "a\tb\nc\td\n"}})
+    tally.note("copied", {"app": "Numbers"}, {"ok": True, "content": "Nothing was copied…", "data": {"in_app": "Numbers", "text": ""}})
+    tally.note("batch", {"app": "Numbers", "steps": [{"action": "copied"}]},
+               {"ok": True, "content": "All 1 steps done.", "data": {"in_app": "Numbers", "steps": [{"ok": True, "say": "Copied…", "text": "x\ty\n"}]}})
+    assert tally.acted == 1 and tally.looked == 5
+    assert tally.lines[-2:] == ["copied in Numbers — read what is selected there (2 lines, 2 cells a line): a b c d",
+                                "copied in Numbers — read what is selected there (1 line, 2 cells a line): x y"]
+    # A find that matched nothing in a sheet is no sign its cells are empty: the check is told so.
+    assert "no sign that they are empty" in " ".join(ml.check_prompt("Fill the sheet", "Done.", ml.record_lines(tally), []).split())
+
+
 def test_acts_the_quick_way_made_join_the_turns_record():
     agent = Agent.__new__(Agent)
     ml.begin(agent)

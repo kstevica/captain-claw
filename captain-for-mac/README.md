@@ -215,6 +215,11 @@ steps in one go and checks the result. A typical request takes two to four secon
   "in Word, Edit > Paste Special…, Paste link, OK") and go on when that answers. The agent decides which parts
   are that simple; the steps run under the same rules, and they are in the turn's record and its receipt.
   Jev isn't asked about these parts: the goal is the agent's own text, not your request.
+- **Reading cells back.** Some apps keep a sheet's cells out of what they show of a window: Excel shows its
+  name box and formula bar, not the grid, so looking and searching say nothing about what the cells hold. An
+  agent, and the quick loop, read them with `copied`: the Mac copies what is selected and the clipboard is read
+  (a marker put there first, so that what was on it before never passes for the cells). It replaces what is on
+  your clipboard, as putting text there does. In Excel an Escape follows, which ends its "copied" marking.
 - Its closing sentence is checked against what really ran, like every answer. A step that went through
   without a visible change is never done a second time, and a step planned after a search waits until the
   search was read.

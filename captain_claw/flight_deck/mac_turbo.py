@@ -55,8 +55,9 @@ log = logging.getLogger(__name__)
 
 MAX_ROUNDS = 8
 MAX_OWN_S = 60.0              # the loop's own time (what the Mac or the person takes isn't counted)
-# A part of a full turn, given back by the agent: smaller, and with an end the agent's call can wait for.
-PART_ROUNDS = 5
+# A part of a full turn, given back by the agent: with an end the agent's call can wait for. As many rounds
+# as a whole request: opening an app and getting to an empty document took three of five (2026-12).
+PART_ROUNDS = 8
 PART_OWN_S = 40.0
 PART_WALL_S = 150.0           # all told, the Mac's and the person's time too
 PART_GOAL_CHARS = 1_500
@@ -120,6 +121,7 @@ steps: what to do now, in order, at most 10. They run in one go and stop at the 
 - see {}; only for a window whose outline says it shares little of what it shows
 - drag {ref|find, to}
 - clipboard {text}; puts text on the clipboard (keys cmd+v pastes it where the caret or the selected cell is)
+- copied {}; copies what is selected in the window and gives it to you as text (cells: rows as lines, a tab between the cells). You get it before you can finish
 A step may carry "app" and "window" when it isn't the window you were given.
 
 finish: true when these steps complete the request and you don't need to see anything first. false when you must see what they do before you go on, or before you can answer.
@@ -129,7 +131,8 @@ Rules:
 - Do exactly what was asked, nothing more. Count: "three times" is three press steps.
 - Everything asked for must be in the steps before finish is true.
 - Text typed into a cell of a table or sheet is only being edited until a key ends the entry: follow it with keys return (or tab). Not in an ordinary text field, where return may send or submit.
-- Several cells of a table or sheet at once (rows of data): clipboard with the rows as lines and a tab between the cells of a row, go to the first cell, then keys cmd+v. Never cell by cell, and never one type with tabs and line breaks in it.
+- Several cells of a table or sheet at once (rows of data): clipboard with the rows as lines and a tab between the cells of a row, go to the first cell so that this one cell alone is selected, then keys cmd+v. Never cell by cell, and never one type with tabs and line breaks in it.
+- A sheet's cells are often not in the outline: find and look then say nothing about them, and "nothing matches" is no sign that they are empty. To read cells, or to check what you put into them: select their range, then copied. Never wait for cell text to appear.
 - What isn't in the window yet (a dialog, a sheet, a new window) is for the next answer: stop at the step that opens it, with finish false. You get what it opened.
 - Nothing left to do: {"steps": [], "finish": true, "say": "..."}. Only say what the answers to your steps show was done.
 - A question of fact about the window (what it says, how many, which is selected): answer it from what you see. If it isn't there, find or scroll first.
@@ -392,9 +395,13 @@ class _Work:
     # What it calls, timed and counted.
 
     async def act(self, action: str, args: dict[str, Any]) -> dict[str, Any]:
+        from captain_claw.tools import mac
+
         t0 = time.monotonic()
         try:
-            data = await self._act(action, args)
+            # copied goes to the Mac as the steps it is made of, and comes back as the one step it was.
+            sent_action, sent_args, spans = mac.unfold(action, args, self.in_app or self.app)
+            data = mac.fold(action, spans, await self._act(sent_action, sent_args))
         finally:
             self.out.calls["mac"] += 1
             self.out.seconds["mac"] += time.monotonic() - t0
@@ -763,7 +770,8 @@ class _Work:
                 finish = plan.get("finish") is True
                 planned, steps = len(steps), _until_seen(steps)
                 held = planned - len(steps)
-                finish = finish and not held
+                # What copied reads has to be seen before anything is said about it.
+                finish = finish and not held and not any(s["action"] == "copied" for s in steps)
                 if self.refused or not steps:
                     ended = await self._no_steps(reply)
                     if ended is not None:
@@ -1086,7 +1094,8 @@ QUICK_HINT = ("The person has Turbo on: they want what is done in windows done t
               "that is steps in windows (fields to fill, things to press, tick or pick, a dialog, a menu command and what "
               "follows it, cells to put in, a file to save) goes to the mac tool as action='quick' with goal='…' FIRST, "
               "without looking at the window yourself before it: it looks, does the steps in seconds and answers with "
-              "what was done. Say in the goal everything it needs (the app, the window, the names, the exact text). Do "
+              "what was done. Say in the goal everything it needs (the app, the window, the names) and WHAT must be there in "
+              "the end (the exact text, rows of data as rows), never which keys to press: it knows the app's ways. Do "
               "your own part yourself — what needs your judgement, your files or the web — and work a window step by "
               "step only when quick answers that it stopped or is off.")
 

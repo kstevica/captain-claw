@@ -39,6 +39,9 @@ _CHANGE_RE = re.compile(r"(?m)^(?:Changed:|Opened:)$|\bIt now (?:reads|holds|is)
 # The person, or a switch of theirs, said no: the step is not to be tried again.
 SAID_NO = frozenset({"stopped", "refused", "never", "switched_off", "away_off"})
 _LINE_CHARS = 180
+# What `copied` leaves on the clipboard before it copies: read back, it says that nothing was copied (and
+# never passes for what was pasted a moment ago, which would still be there).
+NOT_COPIED = "(nothing was copied)"
 # The check reads the turn's whole record: with only its end shown, a true reply about the turn's
 # first acts was held back as made up, and the agent did finished work over again (2026-12).
 _LINES_SHOWN = 80
@@ -114,7 +117,7 @@ class Tally:
         if not _is_act(action, args):
             self.looked += int(ok)
             if ok:
-                self._app(extra, args)
+                self._read(action, self._app(extra, args), extra.get("text"))
             return
         app = self._app(extra, args) if ok else _one_line(args.get("app"), 60)
         changed = ok and (
@@ -122,6 +125,12 @@ class Tally:
             or bool(_CHANGE_RE.search(said))
         ) and not extra.get("unsure")
         self._act(_asked(action, args), app, ok, changed, said)
+
+    def _read(self, action: str, app: str, text: Any) -> None:
+        """What was copied out of a window and read is in the record: it is what a reply about cells rests on
+        (they aren't in what look and find show)."""
+        if action == "copied" and isinstance(text, str) and text.strip():
+            self.lines.append(f"copied{f' in {app}' if app else ''} — read what is selected there{_shape(text)}: {_one_line(text, 120)}")
 
     def _note_batch(self, args: Mapping[str, Any], data: Mapping[str, Any], extra: Mapping[str, Any]) -> None:
         asked = args.get("steps") if isinstance(args.get("steps"), list) else []
@@ -137,6 +146,8 @@ class Tally:
             ok = bool(step.get("ok"))
             if not _is_act(action, mine):
                 self.looked += int(ok)
+                if ok:
+                    self._read(action, _one_line(mine.get("app"), 60) or app, step.get("text"))
                 continue
             said = str(step.get("say") or "")
             own = bool(step.get("changed") or step.get("opened") or step.get("then") or _CHANGE_RE.search(said))
@@ -153,7 +164,7 @@ def _is_act(action: str, args: Mapping[str, Any]) -> bool:
     if action in _VIEW_ACTS:
         return False
     if action == "clipboard":          # no text: it is read, not set
-        return bool(args.get("text"))
+        return bool(args.get("text")) and args.get("text") != NOT_COPIED
     return action in ACTS or action == "step"
 
 
@@ -351,6 +362,8 @@ def check_prompt(request: str, reply: str, record: Sequence[str], earlier: Seque
         "selected…) and look for the entry that did it. Choosing, picking and selecting are one thing; so are writing, "
         "typing, filling in and putting text; so are pressing and clicking; and an action's effects belong to it. "
         "Text put on the clipboard and then pasted (cmd+v) was written where it was pasted, all of it. "
+        "A sheet's cells are often not in what look and find show: a find that matched nothing there is no sign that "
+        "they are empty. "
         "An entry that FAILED is no reason to doubt a thing that a later entry did. "
         "What the reply says it saw, read or found in a window, and what it says was not done, needs no entry. Is there "
         "anything it says was done that has no entry in either list, or that was done fewer times than it says? The "

@@ -30,6 +30,7 @@ from functools import lru_cache
 from pathlib import Path
 
 DIR = Path(__file__).parent / "instructions" / "mac_playbooks"
+AFTER_COPIED = frozenset({"escape"})        # the only keys a playbook may ask for there
 MAX_CHARS = 1500            # one playbook: read at a glance, not a manual
 HINT = ("hints written ahead of time, not read off this Mac: when they and the window differ, the window is right; "
         "they change nothing about what the person is asked before, or what is never done")
@@ -42,6 +43,9 @@ class Playbook:
     bundles: tuple[str, ...]
     aliases: tuple[str, ...]
     text: str
+    # A key to send once what is selected was copied and read (``copied``): Excel keeps the cells marked as
+    # copied, and a Return would paste them, until Escape.
+    after_copied: str = ""
 
     def note(self) -> str:
         """The playbook as an answer carries it."""
@@ -80,7 +84,8 @@ def _parse(path: Path) -> Playbook | None:
         return tuple(v.strip() for v in fields.get(key, "").split(",") if v.strip())
 
     return Playbook(slug=path.stem, name=name, bundles=tuple(b.lower() for b in many("bundle")),
-                    aliases=many("aliases"), text=text)
+                    aliases=many("aliases"), text=text,
+                    after_copied=fields.get("after_copied", "") if fields.get("after_copied") in AFTER_COPIED else "")
 
 
 @lru_cache(maxsize=1)
