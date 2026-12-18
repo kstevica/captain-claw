@@ -230,6 +230,11 @@ steps in one go and checks the result. A typical request takes two to four secon
   `region: [left, top, right, bottom]`, in the last whole picture's pixels, gives that part at the screen's full
   detail (the smaller the part, the more of it), and a whole picture's answer says so. Points for `press at`
   stay places in the whole picture.
+- **A picture is the window alone.** Something attached to a window can stick out of it: a menu, a sheet, a
+  tooltip, the keyboard-layout badge. The picture stays the window at its own frame then, so a point read off it
+  (`press at`, a text's ref from `see`) is that point in the window.
+- **A pause.** `wait` with only a `timeout` waits that many seconds (five at most) and goes on: for a game's
+  animation or anything that moves by itself and says nothing when it is done.
 - **A picture carries its question.** `shot` takes `ask` ("which words are red?"). An agent whose model sees
   pictures gets the picture itself; any other gets the answer with it. A shot may be a batch's last step, so
   doing something and checking it is one step.

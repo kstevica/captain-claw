@@ -67,7 +67,7 @@ final class FixtureState {
         // H5: a window that draws what it shows and shares none of it.
         // Drag and drop.
         "level": 0, "drops": 0, "dropped": "", "fileDrops": 0, "droppedFile": "", "padOpen": false,
-        "canvasRefill": 0, "canvasDeleted": 0, "canvasIcon": 0, "canvasGear": 0, "canvasShuffles": 0, "canvasOpen": false, "canvasBin": 0, "canvasWiped": 0, "canvasKept": 0, "canvasAsking": false,
+        "canvasRefill": 0, "canvasDeleted": 0, "canvasIcon": 0, "canvasGear": 0, "canvasShuffles": 0, "canvasOpen": false, "canvasBadge": false, "canvasBin": 0, "canvasWiped": 0, "canvasKept": 0, "canvasAsking": false,
     ]
 
     init(path: String) { self.path = path }
@@ -371,6 +371,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
     var messageField: NSTextField?
     var canvasAtStart = false
     var canvasWindow: NSWindow?
+    var badge: NSPanel?
     var canvas: CanvasView?
     var padWindow: NSWindow?
 
@@ -379,6 +380,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
     /// The canvas window, opened or closed.
     @objc func menuCanvas() {
         if let w = canvasWindow {
+            if badge != nil { menuBadge() }
             w.close()
             canvasWindow = nil
             canvas = nil
@@ -465,6 +467,27 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         state.set("canvasAsking", canvas.asking)
     }
 
+    /// Something attached to the canvas window that sticks out of its corner (as a menu, a sheet or the
+    /// keyboard-layout badge does), or gone again.
+    @objc func menuBadge() {
+        if let b = badge {
+            canvasWindow?.removeChildWindow(b)
+            b.orderOut(nil)
+            badge = nil
+            state.set("canvasBadge", false)
+            return
+        }
+        guard let w = canvasWindow else { return }
+        let b = NSPanel(contentRect: NSRect(x: w.frame.minX - 36, y: w.frame.maxY - 30, width: 60, height: 44),
+                        styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+        b.isReleasedWhenClosed = false
+        b.backgroundColor = .systemBlue
+        b.ignoresMouseEvents = true
+        w.addChildWindow(b, ordered: .above)
+        badge = b
+        state.set("canvasBadge", true)
+    }
+
     /// The canvas draws its first button somewhere else, under another name.
     @objc func menuShuffle() {
         guard let canvas else { return }
@@ -495,6 +518,9 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         let canvasItem = NSMenuItem(title: "Canvas", action: #selector(menuCanvas), keyEquivalent: "")
         canvasItem.target = self
         sub.addItem(canvasItem)
+        let badgeItem = NSMenuItem(title: "Badge", action: #selector(menuBadge), keyEquivalent: "")
+        badgeItem.target = self
+        sub.addItem(badgeItem)
         let shuffle = NSMenuItem(title: "Shuffle", action: #selector(menuShuffle), keyEquivalent: "")
         shuffle.target = self
         sub.addItem(shuffle)
