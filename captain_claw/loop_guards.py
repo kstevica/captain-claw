@@ -147,6 +147,22 @@ def range_signature(arguments: Any, declared: Iterable[str]) -> str:
     return "".join(parts)
 
 
+#: How often in a row a tool whose answers change by themselves may be called with the very same arguments.
+LIVE_REPEATS = 4
+
+
+def answers_change(registry: Any, tool_name: str) -> bool:
+    """Does this tool read or act on something that changes by itself (a screen)?
+
+    Its answer to the same call differs from one moment to the next, so the same call later in a turn is a new
+    look, not a repeat. The tool says so itself (``answers_change = True``).
+    """
+    try:
+        return bool(getattr(registry.get(tool_name), "answers_change", False))
+    except Exception:  # noqa: BLE001 — a guard must never break a call
+        return False
+
+
 def declared_params(registry: Any, tool_name: str) -> set[str]:
     """The parameter names a registered tool declares (empty when unknown)."""
     try:

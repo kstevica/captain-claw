@@ -688,7 +688,8 @@ class _Work:
         if not ref:
             return str(step.get("find") or "").strip().lower()
         for message in reversed(self.messages):
-            found = re.search(rf"\[{re.escape(ref)}\][^“\n]*“([^”\n]*)”", message["content"])
+            # (Up to the next ref: on a line that lists several, a thing without words isn't given its neighbour's.)
+            found = re.search(rf"\[{re.escape(ref)}\][^“\n\[]*“([^”\n]*)”", message["content"])
             if found:
                 return found[1].strip().lower()
         return ref
@@ -1035,6 +1036,24 @@ def hand_over_note(outcome: Outcome) -> str:
     return mac_ledger.quick_note(tally.lines[-10:], (
         f"That was the start of this same request; it stopped there ({outcome.why}). "
         "What went through is done, also where no change was seen: never do it again. " + mac.SEE_FIRST + " " + mac.STAY_THERE))
+
+
+PICTURE_NOTE = ("The window this is about is worked from its picture (a game, a canvas). The person has Turbo on, but "
+                "the quick way is not for such a window: don't ask for it there. Work it yourself, a step at a time; "
+                "each step answers with what it changed in the picture.")
+
+
+def notes_for_hand_over(notes: list[str], outcome: Outcome) -> list[str]:
+    """What a full turn is told at its start, once the quick way has given the request over.
+
+    The note that says "use the quick way first" goes when the request was given over because its window is
+    worked from its picture: the two said opposite things, and the first step of every such turn was a refusal.
+    """
+    out = list(notes)
+    if outcome.why == BY_PICTURE_WHY:
+        out = [n for n in out if n != QUICK_HINT] + [PICTURE_NOTE]
+    already = hand_over_note(outcome)
+    return [*out, already] if already else out
 
 
 def whole_receipt(outcome: Outcome, after: dict[str, Any]) -> dict[str, Any]:

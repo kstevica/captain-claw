@@ -122,6 +122,8 @@ extension HandsSession {
         let moving: PictureChange.Blocks?
         /// What was read in it before, when it was read.
         let texts: [SeenText]?
+        /// The lines that reading started from, when it is of the window exactly as it was pictured here.
+        var raw: [SeenText]? = nil
     }
 
     /// What an act changed in a window's picture.
@@ -157,6 +159,13 @@ extension HandsSession {
         guard let image = try? await picture(of: win, t, frame: frame, maxSide: 2400), let before = dots(image, frame) else { return nil }
         var moving = first.flatMap { PictureChange.differ($0, before) }.map(PictureChange.grown)
         if moving?.count == 0 { moving = nil }
+        // The reading given, when the window still looks as it did for it; else the one kept for how it looks now.
+        if let read, let first, first.w == before.w, first.h == before.h, first.px == before.px {
+            return Watched(frame: frame, before: before, moving: moving, texts: read.texts, raw: read.raw.isEmpty ? nil : read.raw)
+        }
+        if let k = kept(of: win, dots: before) {
+            return Watched(frame: frame, before: before, moving: moving, texts: k.texts, raw: k.raw.isEmpty ? nil : k.raw)
+        }
         return Watched(frame: frame, before: before, moving: moving, texts: read?.texts)
     }
 
@@ -208,7 +217,9 @@ extension HandsSession {
             return PictureSeen(say: "Nothing in the picture of the window changed: the step did nothing that can be seen there, "
                                + "and doing it again would do the same.\(apart)")
         }
-        let after = await reading(of: image, frame: frame)
+        // Only where it changed is read again, when what it read before is known line by line.
+        let after = await reading(of: image, frame: frame, was: w.moving == nil ? w.raw : nil, changed: places)
+        keep(after, of: win, dots: now)
         let rows = assignSeen(after.texts, win: win, pid: t.pid)
         var union = places[0]
         for p in places.prefix(Self.maxPlaces) { union = union.union(p) }
@@ -218,7 +229,7 @@ extension HandsSession {
         if area >= size.width * size.height * 0.45 {
             // A new screen: what it reads now, whole.
             out.say = "Most of the picture changed (another screen). It reads now:"
-            out.lines = rows.prefix(60).map { Self.seenLine($0.ref, $0.text, in: size) }
+            out.lines = Self.seenLines(Array(rows.filter { $0.text.cell == nil }.prefix(60)) + rows.filter { $0.text.cell != nil }, in: size)
             if rows.contains(where: { $0.text.dim }) { out.lines.append("(" + Self.dimNote + ")") }
         } else {
             // What is read where the picture changed: a piece of text any part of which lies there (one digit of
@@ -228,18 +239,21 @@ extension HandsSession {
                 return !both.isNull && both.width >= 2 && both.height >= 2
             }
             for place in places.prefix(Self.maxPlaces) {
-                let was = (w.texts ?? []).filter { inside($0.box, place) }.map(\.text).filter { !$0.isEmpty }
+                // A tile with nothing on it counts as what was there, and as what is: a letter that came up on
+                // one, one that turned another colour.
+                let wasThere = (w.texts ?? []).filter { inside($0.box, place) && (!$0.text.isEmpty || $0.blank) }
+                let was = wasThere.map { $0.blank ? Self.what($0) : $0.text }
                 let has = rows.filter { inside($0.text.box, place) }
                 let at = Self.onGrid(CGPoint(x: place.midX, y: place.midY), size)
                 let listed = has.prefix(6).map { Self.seenLine($0.ref, $0.text, in: size) }.joined(separator: "; ")
-                let old = was.prefix(6).map { "“\(ElementWalker.cut($0, 40))”" }.joined(separator: ", ")
+                let old = wasThere.prefix(6).map { Self.what($0, cut: 40) }.joined(separator: ", ")
                 if has.isEmpty && was.isEmpty {
                     out.lines.append("• at \(at): the drawing changed (nothing is read there)")
                 } else if has.isEmpty {
                     out.lines.append("• at \(at): \(old) was read there, nothing is now")
                 } else if w.texts == nil || was.isEmpty {
                     out.lines.append("• now \(listed)" + (w.texts == nil ? "" : " (nothing was read there before)"))
-                } else if was.map(Self.norm).sorted() == has.map({ Self.norm($0.text.text) }).sorted() {
+                } else if wasThere.map({ Self.norm(Self.what($0)) }).sorted() == has.map({ Self.norm(Self.what($0.text)) }).sorted() {
                     out.lines.append("• \(listed): reads the same, looks different (its colour, its face)")
                 } else {
                     out.lines.append("• was \(old), now \(listed)")
@@ -324,6 +338,52 @@ extension PictureChange {
             && found(spun, spunOne, mask: moving)[0].intersects(a), note: "\(found(spun, spunOne, mask: moving))")
         add("…and with nothing else changed, nothing is told", found(plain, spun, mask: moving).isEmpty)
         add("pictures of two sizes aren't compared", differ(plain, Middle.Dots(w: 8, h: 8, px: [UInt8](repeating: 0, count: 256))) == nil)
+        // After a step only the places that changed are read again: each with the whole of any line it touches.
+        func line(_ s: String, _ r: CGRect) -> SeenText { SeenText(text: s, box: r) }
+        let lines = [line("Score: 5", CGRect(x: 40, y: 20, width: 120, height: 18)), line("Far away", CGRect(x: 600, y: 500, width: 90, height: 18))]
+        let size = CGSize(width: 800, height: 600)
+        let parts = HandsSession.parts(toRead: [CGRect(x: 150, y: 22, width: 8, height: 14)], lines: lines, in: size)
+        add("a place that changed is read again with the whole line it is part of, and nothing far from it",
+            parts.count == 1 && parts[0].contains(lines[0].box) && !parts[0].intersects(lines[1].box), note: "\(parts)")
+        let joined = HandsSession.parts(toRead: [CGRect(x: 100, y: 100, width: 20, height: 20), CGRect(x: 130, y: 104, width: 20, height: 20),
+                                                 CGRect(x: 700, y: 40, width: 20, height: 20)], lines: [], in: size)
+        add("places beside each other are read as one part, one far off as another", joined.count == 2, note: "\(joined)")
+        // Read that way, a picture reads as it does read whole.
+        func page(_ score: String) -> CGImage? {
+            guard let ctx = CGContext(data: nil, width: 1600, height: 600, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx.setFillColor(red: 0.08, green: 0.1, blue: 0.16, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: 1600, height: 600))
+            func write(_ text: String, _ x: CGFloat, _ y: CGFloat) {
+                let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 44, nil)
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+                    NSAttributedString.Key(kCTFontAttributeName as String): font,
+                    NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 1, green: 1, blue: 1, alpha: 1),
+                ]))
+                ctx.textPosition = CGPoint(x: x, y: y)
+                CTLineDraw(line, ctx)
+            }
+            write("Score: " + score, 80, 480)
+            write("Lives: 3", 1100, 480)
+            write("Press any key to go on", 420, 120)
+            return ctx.makeImage()
+        }
+        if let a = page("5"), let b = page("6") {
+            let half = CGSize(width: 800, height: 300)
+            let was = HandsSession.lines(of: a, size: half)
+            let whole = HandsSession.lines(of: b, size: half)
+            // The digit is where the two pictures differ.
+            let place = (Middle.dots(a, part: CGRect(x: 0, y: 0, width: 1600, height: 600), by: 2)).flatMap { da in
+                Middle.dots(b, part: CGRect(x: 0, y: 0, width: 1600, height: 600), by: 2).flatMap { db in differ(da, db).map { places($0, without: nil, w: da.w, h: da.h) } }
+            } ?? []
+            let part = HandsSession.lines(of: b, size: half, was: was, changed: place)
+            func told(_ t: [SeenText]) -> [String] { t.map { "\($0.text) @\(Int(($0.box.midX / 10).rounded())),\(Int(($0.box.midY / 10).rounded()))" }.sorted() }
+            add("a picture read only where it changed reads as it does read whole",
+                place.count == 1 && whole.contains { $0.text.contains("6") } && told(part) == told(whole) && was.contains { $0.text.contains("5") },
+                note: "\(place.count) place(s); part \(told(part)); whole \(told(whole))")
+        } else {
+            add("pages of text could be drawn", false)
+        }
         return out
     }
 

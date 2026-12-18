@@ -229,7 +229,10 @@ enum Middle {
         }
         let w = CGFloat(image.width) / scale, h = CGFloat(image.height) / scale
         var texts: [SeenText] = []
-        for var line in ScreenImage.textLines(image) {
+        let r0 = Date()
+        let read = ScreenImage.textLines(image)
+        let readMs = Int(Date().timeIntervalSince(r0) * 1000)
+        for var line in read {
             func points(_ r: CGRect) -> CGRect { CGRect(x: r.minX * w, y: r.minY * h, width: r.width * w, height: r.height * h) }
             line.box = points(line.box)
             for k in line.words.indices { line.words[k].box = points(line.words[k].box) }
@@ -239,6 +242,11 @@ enum Middle {
         let t0 = Date()
         if !args.contains("--whole") { texts = Keys.sorted(texts, in: image, scale: scale) }
         out["sort_ms"] = Int(Date().timeIntervalSince(t0) * 1000)
+        out["read_ms"] = readMs
+        // A second time, as for a window that changed a little: the faces seen before aren't read again.
+        let t1 = Date()
+        if !args.contains("--whole") { _ = Keys.sorted(read.isEmpty ? [] : texts.filter { $0.cell == nil && $0.look == nil }, in: image, scale: scale) }
+        out["sort_again_ms"] = Int(Date().timeIntervalSince(t1) * 1000)
         func box(_ r: CGRect) -> [Int] { [Int(r.minX.rounded()), Int(r.minY.rounded()), Int(r.maxX.rounded()), Int(r.maxY.rounded())] }
         out["buttons"] = texts.enumerated().compactMap { k, t -> [String: Any]? in
             let mid = CGPoint(x: t.box.midX, y: t.box.midY)
@@ -246,6 +254,9 @@ enum Middle {
             return ["label": t.text, "text": box(t.box), "face": box(f.face), "middle": [Int(f.middle.x.rounded()), Int(f.middle.y.rounded())], "n": k]
         }
         out["texts"] = texts.map { ["text": $0.text, "box": box($0.box), "dim": $0.dim] as [String: Any] }
+        // As an agent is told it (refs here are just the order).
+        let inOrder = Geometry.readingOrder(texts) { $0.box }.enumerated().map { (ref: "t\($0.offset + 1)", text: $0.element) }
+        out["lines"] = MainActor.assumeIsolated { HandsSession.seenLines(inOrder, in: CGSize(width: w, height: h)) }
         var asked: [[String: Any]] = []
         var rest = Array(args[(i + 2)...]).filter { $0 != "--whole" }
         if let k = rest.firstIndex(of: "--points") { rest.removeSubrange(k...min(k + 1, rest.count - 1)) }

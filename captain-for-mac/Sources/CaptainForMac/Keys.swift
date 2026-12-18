@@ -54,7 +54,8 @@ enum Keys {
     /// *texts* of a picture (boxes in points from its top-left; *scale* = the picture's pixels per point), each cut
     /// where it lies on more than one drawn face, and marked where it is drawn greyed out.
     static func sorted(_ texts: [SeenText], in image: CGImage, scale: CGFloat) -> [SeenText] {
-        guard scale > 0, !texts.isEmpty else { return texts }
+        // (With no text read at all there may still be a board in the picture.)
+        guard scale > 0 else { return texts }
         let by = max(1, Int(scale.rounded()))
         guard let all = Middle.dots(image, part: CGRect(x: 0, y: 0, width: image.width, height: image.height), by: by) else { return texts }
         // Dots per point, across and down.
@@ -81,7 +82,8 @@ enum Keys {
                   let c = colours(of: inSub, on: f, in: sub.dots) else { continue }
             out[i].look = Look(ink: c.ink, face: c.face, back: c.back, size: CGSize(width: f.width / kx, height: f.height / ky))
         }
-        for i in out.indices where greyed(out[i].look, beside: out, but: i) { out[i].dim = true }
+        // (A tile with nothing on it has no sign to be faint: it is never "greyed out".)
+        for i in out.indices where !out[i].blank && greyed(out[i].look, beside: out, but: i) { out[i].dim = true }
         return out
     }
 
@@ -150,6 +152,10 @@ enum Keys {
                 }
             }
         }
+        // What the picture itself shows as rows of like faces, with no text to start from: a board's tiles (most
+        // of them empty), keys the reader of lines made nothing of.
+        let inDots = texts.map { CGRect(x: $0.box.minX * kx, y: $0.box.minY * ky, width: $0.box.width * kx, height: $0.box.height * ky) }
+        for p in tiles(in: all, texts: inDots) where !taken(p.face) && rowFaces.count < 600 { rowFaces.append(p) }
         guard !rowFaces.isEmpty else { return texts }
         // Each face read on its own: the ones seen before from what is kept, the rest now, side by side.
         var keys: [Int] = []
@@ -160,7 +166,7 @@ enum Keys {
             h.combine(Int(f.face.width)); h.combine(Int(f.face.height))
             if let part = all.part(f.face) { h.combine(part.dots.px) }
             keys.append(h.finalize())
-            signs[i] = known[keys[i]]
+            signs[i] = f.blank ? ("", "") : known[keys[i]]
         }
         knownLock.unlock()
         let todo = signs.indices.filter { signs[$0] == nil }
@@ -193,7 +199,7 @@ enum Keys {
             let lines = texts.filter { t in
                 f.face.contains(CGPoint(x: t.box.midX * kx, y: t.box.midY * ky)) && t.box.width * kx <= f.face.width
             }
-            return settle(signs[i] ?? ("", ""), line: lines.count == 1 ? lines[0].text : "")
+            return f.blank ? "" : settle(signs[i] ?? ("", ""), line: lines.count == 1 ? lines[0].text : "")
         }
         words = inKeeping(words.map { $0 ?? "" }, faces: rowFaces).map { Optional($0) }
         // What the line reader made of that row goes. A face whose sign isn't read for sure (an arrow, a picture, a
@@ -205,11 +211,21 @@ enum Keys {
             return over.contains { $0.face.contains(mid) } || over.count >= 2
         }
         var out = texts.filter { !onRow($0) }
+        // Faces in rows one under the other are told as a board; where its faces differ in colour, each one's is said.
+        let cell = cells(rowFaces)
+        var tinted = Set<Int>()
+        for g in Set(cell.compactMap { $0?.grid }) {
+            let own = rowFaces.indices.filter { cell[$0]?.grid == g }
+            if let first = own.first, own.contains(where: { differ(rowFaces[$0].colour, rowFaces[first].colour) >= 40 }) { tinted.insert(g) }
+        }
         for (i, f) in rowFaces.enumerated() {
             let text = words[i] ?? ""
             let box = CGRect(x: f.sign.minX / kx, y: f.sign.minY / ky, width: f.sign.width / kx, height: f.sign.height / ky)
             var piece = SeenText(text: text, box: box, words: [SeenWord(text: text, box: box, range: text.startIndex..<text.endIndex)])
             piece.look = Look(ink: f.ink, face: f.colour, back: f.back, size: CGSize(width: f.face.width / kx, height: f.face.height / ky))
+            piece.blank = f.blank
+            piece.cell = cell[i]
+            if f.blank || cell[i].map({ tinted.contains($0.grid) }) == true { piece.tint = colourName(f.colour) }
             out.append(piece)
         }
         return out
@@ -262,7 +278,7 @@ enum Keys {
     /// Is the sign on this face something written (a letter, a figure, a word), and not a frame drawn just inside
     /// the face's rim (an empty tile)?
     static func lettered(_ p: Patch) -> Bool {
-        !(p.sign.width >= p.face.width * 0.66 && p.sign.height >= p.face.height * 0.66)
+        !(p.boxed && p.sign.width >= p.face.width * 0.66 && p.sign.height >= p.face.height * 0.66)
     }
 
     /// The button-like faces row *y* of *d* runs through, left to right.
@@ -276,7 +292,7 @@ enum Keys {
             guard let part = d.part(around), mid - part.x >= 1, y - part.y >= 1, mid - part.x < part.dots.w - 1, y - part.y < part.dots.h - 1,
                   let k = key(from: (mid - part.x, y - part.y), in: part.dots) else { continue }
             let dx = CGFloat(part.x), dy = CGFloat(part.y)
-            out.append(Patch(face: k.face.offsetBy(dx: dx, dy: dy), sign: k.sign.offsetBy(dx: dx, dy: dy), ink: k.ink, colour: k.colour, back: k.back))
+            out.append(Patch(face: k.face.offsetBy(dx: dx, dy: dy), sign: k.sign.offsetBy(dx: dx, dy: dy), ink: k.ink, colour: k.colour, back: k.back, boxed: k.boxed))
         }
         return out
     }
@@ -360,10 +376,15 @@ enum Keys {
         let ink: (Int, Int, Int)
         let colour: (Int, Int, Int)
         let back: (Int, Int, Int)
+        /// Nothing is drawn on it (an empty tile): *sign* is then its middle part.
+        var blank = false
+        /// Its sign is a box: marked all along its four sides (a frame, or another face inside this one).
+        var boxed = false
     }
 
     /// The button-like patch the dot *s* is on: one colour, a filled box of a button's size, a sign in its middle.
-    static func key(from s: (Int, Int), in d: Middle.Dots) -> Patch? {
+    /// *orBlank*: or nothing at all on it (an empty tile), told by `blank`.
+    static func key(from s: (Int, Int), in d: Middle.Dots, orBlank: Bool = false) -> Patch? {
         let face = d.at(s.0, s.1)
         func same(_ x: Int, _ y: Int) -> Bool {
             let c = d.at(x, y)
@@ -390,7 +411,8 @@ enum Keys {
         var rim = 0, rimSame = 0
         for x in minX...maxX { for y in [minY + 1, maxY - 1] { rim += 1; if seen[y * d.w + x] { rimSame += 1 } } }
         for y in minY...maxY { for x in [minX + 1, maxX - 1] { rim += 1; if seen[y * d.w + x] { rimSame += 1 } } }
-        guard rimSame * 10 >= rim * 7 else { return nil }
+        // (A small tile among others like it has blurred corners: a little less of its rim will do.)
+        guard rimSame * 100 >= rim * (orBlank ? 60 : 70) else { return nil }
         // The sign: what inside isn't the face's colour, away from the rim.
         let ix = max(2, w / 8), iy = max(2, h / 8)
         var sx0 = Int.max, sx1 = -1, sy0 = Int.max, sy1 = -1, marks = 0
@@ -404,20 +426,185 @@ enum Keys {
             }
         }
         let area = w * h
-        guard marks >= max(10, area / 40), marks * 100 <= area * 60, sx1 - sx0 >= 2, (sy1 - sy0 + 1) * 5 >= h else { return nil }
-        let box = CGRect(x: minX, y: minY, width: w, height: h), sign = CGRect(x: sx0, y: sy0, width: sx1 - sx0 + 1, height: sy1 - sy0 + 1)
-        guard abs(sign.midX - box.midX) <= box.width * 0.25, abs(sign.midY - box.midY) <= box.height * 0.25 else { return nil }
-        ink.sort { $0.0 > $1.0 }
-        let top = ink.prefix(max(3, ink.count / 8)).map(\.1)
+        let box = CGRect(x: minX, y: minY, width: w, height: h)
         func mid(_ px: [(Int, Int, Int)], _ pick: ((Int, Int, Int)) -> Int) -> Int { px.map(pick).sorted()[px.count / 2] }
         // Behind it: a little way out from its edge, all round.
         var out: [(Int, Int, Int)] = []
         func take(_ x: Int, _ y: Int) { if x >= 0, y >= 0, x < d.w, y < d.h { out.append(d.at(x, y)) } }
         for x in (minX - 3)...(maxX + 3) { take(x, minY - 3); take(x, maxY + 3) }
         for y in (minY - 3)...(maxY + 3) { take(minX - 3, y); take(maxX + 3, y) }
-        guard !top.isEmpty, !out.isEmpty else { return nil }
-        return Patch(face: box, sign: sign, ink: (mid(top) { $0.0 }, mid(top) { $0.1 }, mid(top) { $0.2 }), colour: face,
-                     back: (mid(out) { $0.0 }, mid(out) { $0.1 }, mid(out) { $0.2 }))
+        guard !out.isEmpty else { return nil }
+        let back = (mid(out) { $0.0 }, mid(out) { $0.1 }, mid(out) { $0.2 })
+        if marks < max(10, area / 40) {
+            // Nothing on it to speak of: an empty tile, where those are looked for.
+            guard orBlank else { return nil }
+            return Patch(face: box, sign: box.insetBy(dx: box.width * 0.3, dy: box.height * 0.3), ink: face, colour: face, back: back, blank: true)
+        }
+        guard marks * 100 <= area * 60, sx1 - sx0 >= 2, (sy1 - sy0 + 1) * 5 >= h else { return nil }
+        let sign = CGRect(x: sx0, y: sy0, width: sx1 - sx0 + 1, height: sy1 - sy0 + 1)
+        guard abs(sign.midX - box.midX) <= box.width * 0.25, abs(sign.midY - box.midY) <= box.height * 0.25 else { return nil }
+        ink.sort { $0.0 > $1.0 }
+        let top = ink.prefix(max(3, ink.count / 8)).map(\.1)
+        guard !top.isEmpty else { return nil }
+        // Marked all along its four sides: a box, not something written (a letter leaves a side open).
+        func full(_ dots: [(Int, Int)]) -> Bool { dots.filter { !seen[$0.1 * d.w + $0.0] }.count * 100 >= dots.count * 85 }
+        let boxed = full((sx0...sx1).map { ($0, sy0) }) && full((sx0...sx1).map { ($0, sy1) })
+            && full((sy0...sy1).map { (sx0, $0) }) && full((sy0...sy1).map { (sx1, $0) })
+        return Patch(face: box, sign: sign, ink: (mid(top) { $0.0 }, mid(top) { $0.1 }, mid(top) { $0.2 }), colour: face, back: back, boxed: boxed)
+    }
+
+    // ── Tiles the picture itself shows ──
+    //
+    // A board's tiles mostly have nothing on them, and a reader of lines reads none of the lone letters on the
+    // rest: with no text to start from, a board is not in what is read at all. So rows of like boxes are also
+    // looked for in the picture itself: three or more of one size on one line, a regular step apart. Each is
+    // listed, the empty ones too, with its place and its colour.
+
+    /// Are two faces of one size, near enough?
+    static func alike(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.width - b.width) <= max(3, a.width * 0.15) && abs(a.height - b.height) <= max(3, a.height * 0.15)
+    }
+
+    /// The rows of like faces *d* shows, three or more to a row and a regular step apart, with or without a
+    /// sign on them. *texts* = what was read, in dots: the hollow of a large letter is no tile.
+    static func tiles(in d: Middle.Dots, texts: [CGRect] = []) -> [Patch] {
+        var found: [Patch] = []
+        var failed: [Int: Int] = [:]                    // a stretch that was no face → the line it was tried on
+        var tried = 0
+        // Every other line: the clear strip between a tile's rim and a large letter on it is a few dots high.
+        let step = 2
+        var y = step
+        while y < d.h - step, tried < 1500, found.count < 600 {
+            defer { y += step }
+            let line = runs(row: y, in: d, wide: 14).filter { !$0.open && $0.x1 - $0.x0 <= 170 }
+            guard line.count >= 3 else { continue }
+            for run in line {
+                let w = run.x1 - run.x0
+                // Two more stretches of its width on this line: a row, perhaps.
+                guard line.filter({ abs(($0.x1 - $0.x0) - w) <= max(2, w / 8) }).count >= 3 else { continue }
+                let mid = (run.x0 + run.x1) / 2
+                if found.contains(where: { $0.face.contains(CGPoint(x: mid, y: y)) }) { continue }
+                // Not on a face's blurred edge: the colour here is the colour just above and just below.
+                let here = d.at(mid, y)
+                guard differ(here, d.at(mid, y - 1)) <= 12, differ(here, d.at(mid, y + 1)) <= 12 else { continue }
+                let key = run.x0 * 4096 + run.x1
+                if let last = failed[key], y - last <= step { failed[key] = y; continue }
+                tried += 1
+                let around = CGRect(x: run.x0 - 14, y: y - 176, width: w + 29, height: 352)
+                guard let part = d.part(around), mid - part.x >= 1, y - part.y >= 1, mid - part.x < part.dots.w - 1, y - part.y < part.dots.h - 1,
+                      let k = Keys.key(from: (mid - part.x, y - part.y), in: part.dots, orBlank: true) else {
+                    failed[key] = y
+                    continue
+                }
+                // A tile's own rim, with the tile inside it as its "sign": the tile itself is found on a line further down.
+                guard k.blank || lettered(k) else { failed[key] = y; continue }
+                let dx = CGFloat(part.x), dy = CGFloat(part.y)
+                let face = k.face.offsetBy(dx: dx, dy: dy)
+                // Inside a word taller than it: the hollow of a letter.
+                let centre = CGPoint(x: face.midX, y: face.midY)
+                if texts.contains(where: { $0.contains(centre) && $0.height > face.height }) { failed[key] = y; continue }
+                if found.contains(where: { $0.face.intersects(face) }) { continue }
+                found.append(Patch(face: face, sign: k.sign.offsetBy(dx: dx, dy: dy), ink: k.ink, colour: k.colour, back: k.back, blank: k.blank, boxed: k.boxed))
+            }
+        }
+        // Kept: the ones that stand three or more in a row, a regular step apart.
+        var keep = [Bool](repeating: false, count: found.count)
+        let order = found.indices.sorted { found[$0].face.midY < found[$1].face.midY }
+        var used = Set<Int>()
+        for i in order where !used.contains(i) {
+            let own = found[i].face
+            let row = order.filter { !used.contains($0) && alike(found[$0].face, own) && abs(found[$0].face.midY - own.midY) <= own.height * 0.25 }
+                .sorted { found[$0].face.midX < found[$1].face.midX }
+            row.forEach { used.insert($0) }
+            guard row.count >= 3 else { continue }
+            let xs = row.map { found[$0].face.midX }
+            let gaps = zip(xs.dropFirst(), xs).map { $0 - $1 }
+            // The step: the smallest gap between two neighbours (tiles are missing from a row, never squeezed in).
+            guard let p = gaps.filter({ $0 <= own.width * 2.2 }).min(), p >= own.width * 0.9 else { continue }
+            func regular(_ g: CGFloat) -> Bool {
+                let k = (g / p).rounded()
+                return k >= 1 && k <= 8 && abs(g - k * p) <= max(2, p * 0.12)
+            }
+            // Runs of neighbours a whole number of steps apart.
+            var chain = [row[0]]
+            func close() { if chain.count >= 3 { chain.forEach { keep[$0] = true } } }
+            for (n, g) in gaps.enumerated() {
+                if regular(g) { chain.append(row[n + 1]) } else { close(); chain = [row[n + 1]] }
+            }
+            close()
+        }
+        return found.indices.filter { keep[$0] }.map { found[$0] }
+    }
+
+    /// Where a face stands among the faces like it.
+    struct Cell: Equatable {
+        /// Which group of like faces (1, 2, … down the picture), and which row of it (1 = the top one).
+        let grid: Int
+        let row: Int
+    }
+
+    /// *faces* told as groups of rows: faces of one size, in rows one under the other. Nil for a face that is in
+    /// a single row with nothing empty in it (a row of buttons: listed as before, one by one).
+    static func cells(_ faces: [Patch]) -> [Cell?] {
+        var out = [Cell?](repeating: nil, count: faces.count)
+        // Rows: faces of one size on one line.
+        var rows: [[Int]] = []
+        for i in faces.indices.sorted(by: { faces[$0].face.midY < faces[$1].face.midY }) {
+            if let r = rows.indices.last(where: { alike(faces[rows[$0][0]].face, faces[i].face)
+                && abs(faces[rows[$0][0]].face.midY - faces[i].face.midY) <= faces[i].face.height * 0.25 }) {
+                rows[r].append(i)
+            } else {
+                rows.append([i])
+            }
+        }
+        // Groups: rows of one size of face, each within a face and a half under the one before, over the same stretch.
+        var groups: [[Int]] = []                        // indices into rows
+        for r in rows.indices {
+            let a = faces[rows[r][0]].face
+            let x0 = rows[r].map { faces[$0].face.minX }.min()!, x1 = rows[r].map { faces[$0].face.maxX }.max()!
+            if let g = groups.indices.last(where: { g in
+                let last = rows[groups[g].last!]
+                let b = faces[last[0]].face
+                let bx0 = last.map { faces[$0].face.minX }.min()!, bx1 = last.map { faces[$0].face.maxX }.max()!
+                return alike(a, b) && a.midY - b.midY <= b.height * 1.8 && a.midY > b.midY && x0 < bx1 && bx0 < x1
+            }) {
+                groups[g].append(r)
+            } else {
+                groups.append([r])
+            }
+        }
+        var n = 0
+        for g in groups {
+            let members = g.flatMap { rows[$0] }
+            guard g.count >= 2 || members.contains(where: { faces[$0].blank }) else { continue }
+            n += 1
+            for (k, r) in g.enumerated() { for i in rows[r] { out[i] = Cell(grid: n, row: k + 1) } }
+        }
+        return out
+    }
+
+    /// A colour, in a word.
+    static func colourName(_ c: (Int, Int, Int)) -> String {
+        let r = CGFloat(c.0) / 255, g = CGFloat(c.1) / 255, b = CGFloat(c.2) / 255
+        let hi = max(r, g, b), lo = min(r, g, b), span = hi - lo
+        if span < 0.12 || (hi > 0 && span / hi < 0.15) {
+            return hi >= 0.8 ? "white" : hi >= 0.55 ? "light grey" : hi >= 0.22 ? "grey" : "black"
+        }
+        var hue: CGFloat = 0
+        if hi == r { hue = (g - b) / span } else if hi == g { hue = 2 + (b - r) / span } else { hue = 4 + (r - g) / span }
+        hue = (hue * 60 + 360).truncatingRemainder(dividingBy: 360)
+        let name: String
+        switch hue {
+        case ..<15, 345...: name = "red"
+        case ..<45: name = hi < 0.6 ? "brown" : "orange"
+        case ..<70: name = "yellow"
+        case ..<165: name = "green"
+        case ..<200: name = "teal"
+        case ..<260: name = "blue"
+        case ..<295: name = "purple"
+        default: name = "pink"
+        }
+        return (hi < 0.35 ? "dark " : "") + name
     }
 
     /// The colours of a button: of the words in *l*, of the *face* they are on, of what is right behind the face.
@@ -719,6 +906,58 @@ extension Keys {
         } else {
             out.append(("a picture of keys could be drawn", false, ""))
         }
+        // A board: tiles in rows, most with nothing on them, the top row shorter. No text is given to start from.
+        let green: (CGFloat, CGFloat, CGFloat) = (0.3, 0.65, 0.32), white: (CGFloat, CGFloat, CGFloat) = (0.91, 0.91, 0.91)
+        func tile(_ row: Int, _ col: Int) -> CGRect { CGRect(x: 60 + CGFloat(col) * 38, y: 60 + CGFloat(row) * 48, width: 34, height: 44) }
+        // (row, column) → what is on it; the rest of the white ones are blank.
+        let whites: Set<[Int]> = [[0, 2], [0, 3], [1, 1], [1, 2], [1, 3], [1, 4], [2, 0], [2, 5]]
+        let lettered: [[Int]: Character] = [[0, 3]: "E", [1, 2]: "T", [2, 5]: "R"]
+        var places: [[Int]] = []
+        for r in 0..<3 { for c in 0..<6 where !(r == 0 && (c == 0 || c == 5)) { places.append([r, c]) } }
+        func board(_ scale: CGFloat) -> CGImage? {
+            drawn(420, 300, scale: scale) { c in
+                fill(c, CGRect(x: 0, y: 0, width: 420, height: 300), (0, 0, 0))
+                for p in places {
+                    let r = tile(p[0], p[1]), isWhite = whites.contains(p)
+                    fill(c, r, (0.22, 0.5, 0.26))
+                    fill(c, r.insetBy(dx: 2, dy: 2), isWhite ? (0.1, 0.1, 0.1) : (0.85, 0.94, 0.86))
+                    fill(c, r.insetBy(dx: 4, dy: 4), isWhite ? white : green)
+                    if let ch = lettered[p] { letter(c, ch, r, (0, 0, 0)) }
+                }
+                // Three boxes of one size no regular step apart, and one on its own: no board.
+                for x in [40, 96, 190] as [CGFloat] { fill(c, CGRect(x: x, y: 236, width: 30, height: 30), (0.8, 0.3, 0.3)) }
+                fill(c, CGRect(x: 340, y: 236, width: 40, height: 40), (0.3, 0.3, 0.8))
+            }
+        }
+        if let one = board(1), let two = board(2) {
+            for (image, scale, name) in [(one, CGFloat(1), ""), (two, CGFloat(2), " (two pixels a point)")] {
+                let got = Keys.sorted([], in: image, scale: scale)
+                func at(_ p: [Int]) -> SeenText? {
+                    let r = tile(p[0], p[1])
+                    return got.first { abs($0.box.midX - r.midX) <= 2 && abs($0.box.midY - r.midY) <= 2 }
+                }
+                add("a board's tiles are found in the picture itself, with no text to start from: each one, on its middle" + name,
+                    got.count == places.count && places.allSatisfy { at($0) != nil }, note: "\(got.count) of \(places.count)")
+                add("…the ones with nothing on them as blank, the others with their letter" + name,
+                    places.allSatisfy { p in at(p).map { t in lettered[p].map { t.text == String($0) && !t.blank } ?? (t.blank && t.text.isEmpty) } == true },
+                    note: got.filter { !$0.blank }.map(\.text).joined(separator: " | "))
+                add("…each with its colour, and its row on the board" + name,
+                    places.allSatisfy { p in at(p).map { $0.tint == (whites.contains(p) ? "white" : "green") && $0.cell == Cell(grid: 1, row: p[0] + 1) } == true },
+                    note: got.prefix(4).map { "\($0.tint ?? "-") \($0.cell.map { "\($0.grid).\($0.row)" } ?? "-")" }.joined(separator: " | "))
+            }
+            let got = Keys.sorted([], in: one, scale: 1)
+            let lines = MainActor.assumeIsolated {
+                HandsSession.seenLines(got.enumerated().map { (ref: "t\($0.offset + 1)", text: $0.element) }, in: CGSize(width: 420, height: 300))
+            }
+            add("a board is told a row to a line, under a line that says what it is",
+                lines.count == 4 && lines[0].contains("\(places.count) tiles") && lines[0].contains("blank") && lines[1].hasPrefix("  row 1,")
+                && lines[1].components(separatedBy: " · ").count == 4 && lines[2].contains("white “T”") && lines[3].contains("green blank"),
+                note: lines.joined(separator: " / "))
+        } else {
+            out.append(("a picture of a board could be drawn", false, ""))
+        }
+        add("colours have plain names", colourName((231, 231, 231)) == "white" && colourName((76, 170, 79)) == "green" && colourName((10, 10, 10)) == "black"
+            && colourName((240, 208, 72)) == "yellow" && colourName((200, 40, 40)) == "red" && colourName((40, 90, 220)) == "blue" && colourName((120, 120, 120)) == "grey")
         return out
     }
 

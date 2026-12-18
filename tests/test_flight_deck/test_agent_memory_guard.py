@@ -204,6 +204,22 @@ async def test_a_restart_that_does_not_come_back_says_so(monkeypatch, told):
     assert "didn't start again" in told["owner"][0][3] and told["agent"] == []
 
 
+async def test_whoever_waited_on_an_agent_it_ended_can_say_why(monkeypatch, told):
+    """A request from the person's Mac was running when the guard restarted its agent: all the person saw was
+    what the closed socket said of itself."""
+    monkeypatch.setattr(guard, "_srv", lambda: _Deck())
+    guard._ended.clear()
+    assert guard.ended_lately("big") == ""
+    await guard._act("big", {"name": "Analyst"}, guard.Tree("big", 100, 3000, 3700), 2048, "restart")
+    why = guard.ended_lately("big")
+    assert "3.6 GB" in why and "2.0 GB" in why and "restarted it" in why and "Ask again" in why
+    assert guard.ended_lately("other") == ""
+    # Only for a while: a connection that closes an hour later closed for another reason.
+    assert guard.ended_lately("big", now=time.monotonic() + 600) == ""
+    await guard._act("big", {"name": "Analyst"}, guard.Tree("big", 100, 3000, 3000), 2048, "stop")
+    assert "stopped it" in guard.ended_lately("big") and "Start it again" in guard.ended_lately("big")
+
+
 def test_the_line_type_waits_for_the_owner():
     assert line.classify("agent_memory") == ("agent", True, "deck")
 

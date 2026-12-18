@@ -1214,3 +1214,25 @@ async def test_a_mac_says_its_version_and_hears_the_decks(deck, tmp_path, monkey
     assert "mac_app" not in theirs and theirs["extension"]["yours"] == "0.0.1"
     rows = {b["kind"]: b for b in (await c.get("/fd/browsers", headers=jwt)).json()["browsers"]}
     assert rows["browser"]["version"] == "0.0.1" and rows["desktop"]["version"] == "0.3.0"
+
+
+def test_an_agent_that_went_away_mid_turn_is_said_in_words(monkeypatch):
+    """Captain for Mac showed "received 1000 (OK); then sent 1000 (OK)" in red: what a socket says when the
+    other end closes it, which is what a restarted agent's does."""
+    import time
+
+    from websockets.exceptions import ConnectionClosedOK
+    from websockets.frames import Close
+
+    from captain_claw.flight_deck import agent_memory_guard as guard
+
+    closed = ConnectionClosedOK(Close(1000, ""), Close(1000, ""), True)
+    assert "1000" in str(closed)
+    guard._ended.clear()
+    plain = bc._why_it_ended(closed, "helper")
+    assert "1000" not in plain and "went away" in plain and "Ask again" in plain
+    monkeypatch.setitem(guard._ended, "helper", (time.monotonic(), 3700.0, 2048, "restart"))
+    told = bc._why_it_ended(closed, "helper")
+    assert "memory" in told and "restarted it" in told and "1000" not in told
+    # Any other error is still told as it is.
+    assert bc._why_it_ended(RuntimeError("the agent's port is closed"), "helper") == "the agent's port is closed"
