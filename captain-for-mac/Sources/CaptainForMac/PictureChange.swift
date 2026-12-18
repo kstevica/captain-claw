@@ -1,0 +1,338 @@
+import AppKit
+import ApplicationServices
+import Foundation
+
+// What an act changed, as pictures show it.
+//
+// A window worked from its picture (a game, a canvas, a remote screen) says nothing itself about what a click
+// did. Its text read again is no measure: the same letters are read differently from one picture to the next,
+// so a click that did nothing "changed" a row of keys, and one that landed "changed nothing". An agent told
+// that takes a picture after every step, and each picture is a whole turn of its model.
+//
+// The pictures themselves are the measure. One is taken right before the act and one after it, once the
+// window has stopped changing, and the two are compared dot by dot. Where they differ is where the act did
+// something; where nothing differs, it did nothing that can be seen. What moves there by itself (rays turning
+// behind a board, a blinking caret) is known from two pictures taken before the act, and is left out. The
+// answer names each place that changed with what is read there now, and carries a picture of that part: the
+// agent sees what its step did without asking.
+//
+// This is the loop any hands need, whatever they work: see, act, check what the act changed.
+
+enum PictureChange {
+    /// The picture is compared in blocks of this many dots a side.
+    static let block = 8
+
+    struct Blocks {
+        let cols: Int
+        let rows: Int
+        var on: [Bool]
+
+        var count: Int { on.reduce(0) { $0 + ($1 ? 1 : 0) } }
+    }
+
+    /// The blocks in which two pictures of one size differ; nil when they aren't of one size.
+    static func differ(_ a: Middle.Dots, _ b: Middle.Dots, tolerance: Int = 28) -> Blocks? {
+        guard a.w == b.w, a.h == b.h, a.w >= block, a.h >= block else { return nil }
+        let cols = (a.w + block - 1) / block, rows = (a.h + block - 1) / block
+        var n = [UInt8](repeating: 0, count: cols * rows)
+        a.px.withUnsafeBufferPointer { pa in
+            b.px.withUnsafeBufferPointer { pb in
+                for y in 0..<a.h {
+                    let row = (y / block) * cols
+                    var i = y * a.w * 4
+                    for x in 0..<a.w {
+                        if abs(Int(pa[i]) - Int(pb[i])) > tolerance || abs(Int(pa[i + 1]) - Int(pb[i + 1])) > tolerance
+                            || abs(Int(pa[i + 2]) - Int(pb[i + 2])) > tolerance {
+                            let k = row + x / block
+                            if n[k] < 255 { n[k] += 1 }
+                        }
+                        i += 4
+                    }
+                }
+            }
+        }
+        // A dot or two is the grain of a picture, not a change.
+        return Blocks(cols: cols, rows: rows, on: n.map { $0 >= 3 })
+    }
+
+    /// *b* with every block next to one that is on switched on too.
+    static func grown(_ b: Blocks) -> Blocks {
+        var out = b
+        for r in 0..<b.rows {
+            for c in 0..<b.cols where b.on[r * b.cols + c] {
+                for dr in -1...1 {
+                    for dc in -1...1 where r + dr >= 0 && r + dr < b.rows && c + dc >= 0 && c + dc < b.cols {
+                        out.on[(r + dr) * b.cols + c + dc] = true
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /// The places where *b* is on and *mask* isn't, as boxes in dots (of a picture *w* by *h*), largest first.
+    /// Blocks that touch, corner to corner too, are one place; places a block apart are joined.
+    static func places(_ b: Blocks, without mask: Blocks?, w: Int, h: Int) -> [CGRect] {
+        var on = b.on
+        if let mask, mask.cols == b.cols, mask.rows == b.rows {
+            for i in on.indices where mask.on[i] { on[i] = false }
+        }
+        var boxes: [CGRect] = []
+        var stack: [(Int, Int)] = []
+        for r in 0..<b.rows {
+            for c in 0..<b.cols where on[r * b.cols + c] {
+                var c0 = c, c1 = c, r0 = r, r1 = r
+                stack = [(c, r)]
+                on[r * b.cols + c] = false
+                while let (x, y) = stack.popLast() {
+                    c0 = min(c0, x); c1 = max(c1, x); r0 = min(r0, y); r1 = max(r1, y)
+                    for dy in -1...1 {
+                        for dx in -1...1 where y + dy >= 0 && y + dy < b.rows && x + dx >= 0 && x + dx < b.cols && on[(y + dy) * b.cols + x + dx] {
+                            on[(y + dy) * b.cols + x + dx] = false
+                            stack.append((x + dx, y + dy))
+                        }
+                    }
+                }
+                boxes.append(CGRect(x: c0 * block, y: r0 * block, width: (c1 - c0 + 1) * block, height: (r1 - r0 + 1) * block))
+            }
+        }
+        var merged = true
+        while merged {
+            merged = false
+            outer: for i in boxes.indices {
+                for j in boxes.indices where j > i && boxes[i].insetBy(dx: -CGFloat(block), dy: -CGFloat(block)).intersects(boxes[j]) {
+                    boxes[i] = boxes[i].union(boxes[j])
+                    boxes.remove(at: j)
+                    merged = true
+                    break outer
+                }
+            }
+        }
+        let all = CGRect(x: 0, y: 0, width: w, height: h)
+        return boxes.map { $0.intersection(all) }.sorted { $0.width * $0.height > $1.width * $1.height }
+    }
+}
+
+extension HandsSession {
+    /// A window as it was pictured right before an act.
+    struct Watched {
+        let frame: CGRect
+        let before: Middle.Dots
+        /// What changes in it by itself (nil: nothing was seen to).
+        let moving: PictureChange.Blocks?
+        /// What was read in it before, when it was read.
+        let texts: [SeenText]?
+    }
+
+    /// What an act changed in a window's picture.
+    struct PictureSeen {
+        var say: String
+        var lines: [String] = []
+        var changed = false
+        /// A picture of the part that changed, and where that part is (points in the window; nil: the whole window).
+        var image: CGImage?
+        var box: CGRect?
+    }
+
+    /// The most places a change is told as, one by one.
+    static let maxPlaces = 8
+    /// How long a window is given to stop changing after an act.
+    static let settleFor = 1.5
+
+    func dots(_ image: CGImage, _ frame: CGRect) -> Middle.Dots? {
+        let by = max(1, Int((CGFloat(image.width) / max(frame.width, 1)).rounded()))
+        return Middle.dots(image, part: CGRect(x: 0, y: 0, width: image.width, height: image.height), by: by)
+    }
+
+    /// Picture *win* right before an act (*read*: a reading of it taken a moment ago, when there is one).
+    func watchPicture(_ t: Target, _ win: AXUIElement, read: Read?) async -> Watched? {
+        guard ScreenImage.allowed, onScreen(t, win), let frame = AX.frame(win), frame.width > 40, frame.height > 40 else { return nil }
+        var first: Middle.Dots?
+        if let read, abs(read.frame.width - frame.width) < 2, abs(read.frame.height - frame.height) < 2 {
+            first = dots(read.image, frame)
+        } else if let image = try? await picture(of: win, t, frame: frame, maxSide: 2400) {
+            first = dots(image, frame)
+            await HandsCLI.nap(0.15)
+        }
+        guard let image = try? await picture(of: win, t, frame: frame, maxSide: 2400), let before = dots(image, frame) else { return nil }
+        var moving = first.flatMap { PictureChange.differ($0, before) }.map(PictureChange.grown)
+        if moving?.count == 0 { moving = nil }
+        return Watched(frame: frame, before: before, moving: moving, texts: read?.texts)
+    }
+
+    /// A point of a window, as an agent counts it: on the grid of the window's picture, 0 to 1000 across and down.
+    static func onGrid(_ p: CGPoint, _ size: CGSize) -> String {
+        "[\(Int((p.x / max(size.width, 1) * 1000).rounded())), \(Int((p.y / max(size.height, 1) * 1000).rounded()))]"
+    }
+
+    static func gridBox(_ r: CGRect, _ size: CGSize) -> [Int] {
+        [Int((r.minX / max(size.width, 1) * 1000).rounded(.down)), Int((r.minY / max(size.height, 1) * 1000).rounded(.down)),
+         Int((r.maxX / max(size.width, 1) * 1000).rounded(.up)), Int((r.maxY / max(size.height, 1) * 1000).rounded(.up))]
+    }
+
+    /// Picture *win* again once it has stopped changing, and say what differs from *w*.
+    func pictureAfter(_ w: Watched, _ t: Target, _ win: AXUIElement) async -> PictureSeen? {
+        guard AX.raw(win, kAXRoleAttribute).0 == .success, onScreen(t, win), (try? gate.enter(t.app, win, .read)) != nil,
+              let frame = AX.frame(win) else { return nil }
+        guard abs(frame.width - w.frame.width) < 2, abs(frame.height - w.frame.height) < 2 else {
+            return PictureSeen(say: "The window changed size, so its picture can't be compared with the one before: take a shot.", changed: true)
+        }
+        await HandsCLI.nap(0.12)
+        guard var image = try? await picture(of: win, t, frame: frame, maxSide: 2400), var now = dots(image, frame) else { return nil }
+        var settled = false
+        let t0 = Date()
+        while Date().timeIntervalSince(t0) < Self.settleFor {
+            await HandsCLI.nap(0.16)
+            guard let next = try? await picture(of: win, t, frame: frame, maxSide: 2400), let nd = dots(next, frame),
+                  let d = PictureChange.differ(now, nd) else { break }
+            let still = PictureChange.places(d, without: w.moving, w: nd.w, h: nd.h).isEmpty
+            image = next
+            now = nd
+            if still {
+                settled = true
+                break
+            }
+        }
+        guard let diff = PictureChange.differ(w.before, now) else { return nil }
+        let apart = w.moving == nil ? "" : " (What moves there by itself is left out.)"
+        if let m = w.moving, m.count * 10 >= m.on.count * 6 {
+            return PictureSeen(say: "Most of this window moves all the time, so what the step changed can't be told from pictures: take a shot.", changed: true)
+        }
+        // Dots → points in the window.
+        let k = CGFloat(now.w) / max(frame.width, 1)
+        let places = PictureChange.places(diff, without: w.moving, w: now.w, h: now.h)
+            .map { CGRect(x: $0.minX / k, y: $0.minY / k, width: $0.width / k, height: $0.height / k) }
+        // A point given from now on is a place in the window as it is now.
+        pictures[AXKey(el: win)] = Picture(pixels: CGSize(width: image.width, height: image.height), size: frame.size, at: Date())
+        guard !places.isEmpty else {
+            return PictureSeen(say: "Nothing in the picture of the window changed: the step did nothing that can be seen there, "
+                               + "and doing it again would do the same.\(apart)")
+        }
+        let after = await reading(of: image, frame: frame)
+        let rows = assignSeen(after.texts, win: win, pid: t.pid)
+        var union = places[0]
+        for p in places.prefix(Self.maxPlaces) { union = union.union(p) }
+        let area = places.reduce(0) { $0 + $1.width * $1.height }
+        var out = PictureSeen(say: "", changed: true)
+        let size = frame.size
+        if area >= size.width * size.height * 0.45 {
+            // A new screen: what it reads now, whole.
+            out.say = "Most of the picture changed (another screen). It reads now:"
+            out.lines = rows.prefix(60).map { Self.seenLine($0.ref, $0.text, in: size) }
+            if rows.contains(where: { $0.text.dim }) { out.lines.append("(" + Self.dimNote + ")") }
+        } else {
+            // What is read where the picture changed: a piece of text any part of which lies there (one digit of
+            // a count that went up is a small place inside a longer piece).
+            func inside(_ box: CGRect, _ place: CGRect) -> Bool {
+                let both = box.intersection(place.insetBy(dx: -2, dy: -2))
+                return !both.isNull && both.width >= 2 && both.height >= 2
+            }
+            for place in places.prefix(Self.maxPlaces) {
+                let was = (w.texts ?? []).filter { inside($0.box, place) }.map(\.text).filter { !$0.isEmpty }
+                let has = rows.filter { inside($0.text.box, place) }
+                let at = Self.onGrid(CGPoint(x: place.midX, y: place.midY), size)
+                let listed = has.prefix(6).map { Self.seenLine($0.ref, $0.text, in: size) }.joined(separator: "; ")
+                let old = was.prefix(6).map { "“\(ElementWalker.cut($0, 40))”" }.joined(separator: ", ")
+                if has.isEmpty && was.isEmpty {
+                    out.lines.append("• at \(at): the drawing changed (nothing is read there)")
+                } else if has.isEmpty {
+                    out.lines.append("• at \(at): \(old) was read there, nothing is now")
+                } else if w.texts == nil || was.isEmpty {
+                    out.lines.append("• now \(listed)" + (w.texts == nil ? "" : " (nothing was read there before)"))
+                } else if was.map(Self.norm).sorted() == has.map({ Self.norm($0.text.text) }).sorted() {
+                    out.lines.append("• \(listed): reads the same, looks different (its colour, its face)")
+                } else {
+                    out.lines.append("• was \(old), now \(listed)")
+                }
+            }
+            let n = places.count
+            out.say = "The picture of the window changed in \(n) place\(n == 1 ? "" : "s")"
+                + (n > Self.maxPlaces ? ", the \(Self.maxPlaces) largest listed" : "") + "."
+        }
+        if !settled { out.say += String(format: " It was still changing %.1f s after the step (an animation): a wait, then a shot, shows how it ends.", Self.settleFor) }
+        out.say += apart
+        // A picture of the part that changed, with some room around it; of the whole window when that is most of it.
+        var part = union.insetBy(dx: -18, dy: -18)
+        if part.width < 240 { part = part.insetBy(dx: -(240 - part.width) / 2, dy: 0) }
+        if part.height < 160 { part = part.insetBy(dx: 0, dy: -(160 - part.height) / 2) }
+        part = part.intersection(CGRect(origin: .zero, size: size))
+        let whole = part.width * part.height >= size.width * size.height * 0.45
+        let scale = CGFloat(image.width) / max(size.width, 1)
+        var cut: CGImage? = image
+        if !whole {
+            cut = image.cropping(to: CGRect(x: part.minX * scale, y: part.minY * scale, width: part.width * scale, height: part.height * scale).integral)
+            out.box = part
+        }
+        if let c = cut {
+            let side: CGFloat = whole ? 1280 : 1024
+            let longest = CGFloat(max(c.width, c.height))
+            if longest > side, let ctx = CGContext(data: nil, width: max(1, Int(CGFloat(c.width) * side / longest)), height: max(1, Int(CGFloat(c.height) * side / longest)),
+                                                   bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                ctx.interpolationQuality = .high
+                ctx.draw(c, in: CGRect(x: 0, y: 0, width: ctx.width, height: ctx.height))
+                cut = ctx.makeImage() ?? c
+            }
+        }
+        out.image = cut
+        return out
+    }
+}
+
+// The checks of this file that need no window: run by --selftest-hands, and alone by --check-change.
+extension PictureChange {
+    static func checks() -> [(name: String, ok: Bool, note: String)] {
+        var out: [(name: String, ok: Bool, note: String)] = []
+        func add(_ name: String, _ ok: Bool, note: String = "") { out.append((name, ok, note)) }
+        func drawn(_ draw: (CGContext) -> Void) -> Middle.Dots? {
+            guard let ctx = CGContext(data: nil, width: 400, height: 300, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx.translateBy(x: 0, y: 300)
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.setFillColor(red: 0.1, green: 0.3, blue: 0.2, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 300))
+            draw(ctx)
+            return ctx.makeImage().flatMap { Middle.dots($0, part: CGRect(x: 0, y: 0, width: 400, height: 300), by: 1) }
+        }
+        func tile(_ c: CGContext, _ r: CGRect, _ grey: CGFloat) {
+            c.setFillColor(red: grey, green: grey, blue: grey, alpha: 1)
+            c.fill(r)
+        }
+        let a = CGRect(x: 60, y: 80, width: 30, height: 40), b = CGRect(x: 300, y: 200, width: 30, height: 40)
+        let spinner = CGRect(x: 180, y: 20, width: 50, height: 50)
+        guard let plain = drawn({ c in tile(c, a, 0.9); tile(c, b, 0.9); tile(c, spinner, 0.5) }),
+              let same = drawn({ c in tile(c, a, 0.9); tile(c, b, 0.9); tile(c, spinner, 0.5) }),
+              let one = drawn({ c in tile(c, a, 0.2); tile(c, b, 0.9); tile(c, spinner, 0.5) }),
+              let two = drawn({ c in tile(c, a, 0.2); tile(c, b, 0.3); tile(c, spinner, 0.5) }),
+              let spun = drawn({ c in tile(c, a, 0.9); tile(c, b, 0.9); tile(c, spinner, 0.8) }),
+              let spunOne = drawn({ c in tile(c, a, 0.2); tile(c, b, 0.9); tile(c, spinner, 0.65) }) else {
+            return [("pictures could be drawn", false, "")]
+        }
+        func found(_ x: Middle.Dots, _ y: Middle.Dots, mask: Blocks? = nil) -> [CGRect] {
+            differ(x, y).map { places($0, without: mask, w: x.w, h: x.h) } ?? []
+        }
+        add("two pictures of the same thing differ nowhere", found(plain, same).isEmpty)
+        let p1 = found(plain, one)
+        add("one tile that changed is one place, where the tile is",
+            p1.count == 1 && p1[0].insetBy(dx: -1, dy: -1).contains(a) && p1[0].width <= a.width + 16 && p1[0].height <= a.height + 16,
+            note: "\(p1)")
+        let p2 = found(plain, two)
+        add("two tiles far apart are two places", p2.count == 2 && p2.contains { $0.intersects(a) } && p2.contains { $0.intersects(b) }, note: "\(p2)")
+        // What moves by itself is known from two pictures before the act, and left out of what the act changed.
+        let moving = differ(plain, spun).map(grown)
+        add("what moves by itself is left out: only the tile is told", found(spun, spunOne, mask: moving).count == 1
+            && found(spun, spunOne, mask: moving)[0].intersects(a), note: "\(found(spun, spunOne, mask: moving))")
+        add("…and with nothing else changed, nothing is told", found(plain, spun, mask: moving).isEmpty)
+        add("pictures of two sizes aren't compared", differ(plain, Middle.Dots(w: 8, h: 8, px: [UInt8](repeating: 0, count: 256))) == nil)
+        return out
+    }
+
+    static func checkCLI() {
+        let all = checks()
+        let failed = all.filter { !$0.ok }
+        let report: [String: Any] = ["ok": failed.isEmpty, "passed": all.count - failed.count,
+                                     "failed": failed.map { ["check": $0.name, "note": $0.note] }]
+        let data = (try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])) ?? Data()
+        FileHandle.standardOutput.write(data + Data("\n".utf8))
+    }
+}

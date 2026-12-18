@@ -522,6 +522,28 @@ class InsightsManager:
         )
         return [self._row_to_dict(r) for r in rows]
 
+    async def list_tagged(self, tag: str, *, limit: int = 10, scope: Any = _FROM_CONTEXT) -> list[dict[str, Any]]:
+        """The insights that carry *tag* among their tags, newest first (*scope*: who reads)."""
+        tag = " ".join(str(tag or "").split())
+        if not tag:
+            return []
+        await self._ensure_db()
+        assert self._db is not None
+        now = datetime.now(UTC).isoformat(timespec="seconds")
+        conds = ["(',' || REPLACE(COALESCE(tags, ''), ' ', '') || ',') LIKE ? ESCAPE '\\'",
+                 "(expires_at IS NULL OR expires_at = '' OR expires_at >= ?)"]
+        like = tag.replace(" ", "").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        params: list[Any] = [f"%,{like},%", now]
+        who, who_params = self._scope_sql(scope)
+        if who:
+            conds.append(who)
+            params.extend(who_params)
+        rows = await self._db.execute_fetchall(
+            f"SELECT * FROM insights WHERE {' AND '.join(conds)} ORDER BY created_at DESC LIMIT ?",
+            (*params, max(1, int(limit))),
+        )
+        return [self._row_to_dict(r) for r in rows]
+
     async def get(self, insight_id: str, *, scope: Any = _FROM_CONTEXT) -> dict[str, Any] | None:
         """Get a single insight by ID (None when *scope* doesn't read it)."""
         await self._ensure_db()

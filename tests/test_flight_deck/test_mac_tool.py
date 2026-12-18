@@ -34,6 +34,7 @@ from captain_claw.rehearsal_turn import EXEC_REFUSED_TOOLS
 from captain_claw.team_up import _HELPER_REFUSED_TOOLS
 from captain_claw.tools import mac as mac_tool
 from captain_claw.tools.mac import MacTool
+from captain_claw.tools.registry import ToolResult
 
 from .test_mac_hands import (  # noqa: F401 — the deck fixture and the stand-in Mac
     FakeMac,
@@ -912,7 +913,9 @@ def test_every_agent_under_a_deck_has_the_tool_and_the_computer_user_knows_it():
     card = next(a for a in cards if a["id"] == "computer-user")
     assert "mac" in card["tools"] and "`mac`" in card["fleet_instructions"]
     # A long description costs every agent tokens on every call: keep it in hand.
-    assert len(MacTool.description) < 3800        # four more acts (drag, drop, get_file, put_file), the playbooks, quick and copied since it was 2600
+    # (2600 at first; then drag, drop, get_file, put_file, the playbooks, quick and copied; then windows worked
+    # from their picture, and learned.)
+    assert len(MacTool.description) < 4450
 
 
 # ── a web page goes to the browser tool ───────────────────────────────
@@ -1171,3 +1174,186 @@ def test_the_highest_level_is_the_nearest_one_the_model_offers(monkeypatch):
     monkeypatch.setattr(reasoning, "profile_for_provider", lambda provider: reasoning.Profile(family="test", levels=("off", "low"), default="low"))
     agent = _PictureAgent()
     assert mac_tool.think_for_picture(agent, _THIN) is None and agent._turn_effort_override is None
+
+
+# ── See, act, check: a window worked from its picture ─────────────────
+
+
+def test_a_condition_written_out_as_text_is_the_condition():
+    # then='{"text": "Saved", "timeout": 3}' used to be waited for letter by letter, braces and all.
+    assert mac_tool.fit({"then": '{"text": "Saved", "timeout": 3}'})["then"] == {"text": "Saved", "timeout": 3}
+    assert mac_tool.fit({"then": "{'window': 'Export', 'gone': True}"})["then"] == {"window": "Export", "gone": True}
+    # Words stay words, also ones in braces that spell no object.
+    assert mac_tool.fit({"then": "Saved"})["then"] == {"text": "Saved"}
+    assert mac_tool.fit({"then": "{not an object}"})["then"] == {"text": "{not an object}"}
+    assert "then" not in mac_tool.fit({"then": "  "})
+
+
+def test_the_seconds_a_wait_waits_are_not_the_tools_own_limit():
+    # The tool runner reads a `timeout` argument as how long the tool may run: a wait of 3 s was ended at 3 s.
+    assert MacTool.timeout_is_argument is True
+    assert MacTool().timeout_for({"action": "wait", "timeout": 3}) is None       # the tool's own 90 s stand
+
+
+async def test_a_tool_whose_timeout_is_an_argument_keeps_its_own_limit():
+    from captain_claw.tools.registry import Tool, ToolRegistry
+
+    class Waits(Tool):
+        name = "waits"
+        description = "Waits"
+        parameters = {"type": "object", "properties": {"timeout": {"type": "number"}}, "required": []}
+        timeout_seconds = 10.0
+
+        async def execute(self, **kwargs):
+            await asyncio.sleep(1.4)
+            return ToolResult(success=True, content="waited")
+
+    class WaitsItsOwn(Waits):
+        name = "waits_its_own"
+        timeout_is_argument = True
+
+    reg = ToolRegistry()
+    reg.register(Waits())
+    reg.register(WaitsItsOwn())
+    # As before for every other tool: the argument is how long the call may take.
+    with pytest.raises(Exception):
+        got = await reg.execute("waits", {"timeout": 1})
+        assert not got.success
+    got = await reg.execute("waits_its_own", {"timeout": 1})
+    assert got.success and got.content == "waited"
+
+
+async def test_a_point_goes_with_what_it_is_meant_for(deck, agent_of, tmp_path):  # noqa: F811
+    def answer(act):
+        return {"ok": False, "code": "not_that", "error": "At (412, 300) is “W”, not “Q”: nothing was clicked."}
+
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=answer) as mac:
+        got = await MacTool().execute(action="press", at=[322, 500], expect="Q", **_kwargs(tmp_path))
+        assert not got.success and "nothing was clicked" in got.error
+        assert mac.acts[0]["args"] == {"at": [322.0, 500.0], "of": [1000.0, 1000.0], "expect": "Q"}
+
+
+async def test_an_act_in_a_window_worked_from_its_picture_comes_with_what_it_changed(deck, agent_of, tmp_path):  # noqa: F811
+    jpeg = b"\xff\xd8\xff\xe0" + b"part" * 10
+
+    def answer(act):
+        if act["action"] == "batch":
+            return {"ok": True, "content": "All 2 steps done.\nChanged:\n• now [t9] “B” at [310, 420]", "image": base64.b64encode(jpeg).decode(),
+                    "image_type": "image/jpeg", "data": {"in_app": "Board", "by_picture": True, "image_step": 2, "steps": [
+                        {"ok": True, "say": "Clicked “A”."}, {"ok": True, "say": "Clicked “B”.", "picture_changed": True}]}}
+        return {"ok": True, "content": "Clicked “A” with the pointer. The picture of the window changed in 1 place.\nChanged:\n"
+                                       "• was “_”, now [t9] “A” at [310, 420]",
+                "image": base64.b64encode(jpeg).decode(), "image_type": "image/jpeg",
+                "data": {"in_app": "Board", "by_picture": True, "picture_changed": True, "image_box": [250, 380, 420, 470]}}
+
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=answer):
+        # A model that sees gets the part that changed, and how a point in it is given.
+        kw = _kwargs(tmp_path, _look_inline=True)
+        got = await MacTool().execute(action="press", ref="t4", app="Board", **kw)
+        assert got.success and len(got.images) == 1 and "no shot is needed" in got.content
+        assert "region=[250, 380, 420, 470]" in got.content and mac_tool.CLOSER not in got.content
+        assert mac_ledger.of(kw["_agent"]).changed == 1                     # the picture's verdict is the change
+        # A batch: the last step's picture, and which step it follows.
+        got = await MacTool().execute(action="batch", app="Board", steps=[{"action": "press", "ref": "t4"}, {"action": "press", "ref": "t5"}], **kw)
+        assert got.success and len(got.images) == 1 and "(After step 2.)" in got.content
+        # A model that doesn't see is told where the picture is, in a line: no second tool is suggested.
+        got = await MacTool().execute(action="press", ref="t4", app="Board", **_kwargs(tmp_path))
+        assert got.success and not got.images and "A picture of what it changed is kept:" in got.content and "image_vision" not in got.content
+
+
+def test_an_app_found_to_be_worked_from_its_picture_is_thought_about_at_the_top_from_the_first_step(monkeypatch):
+    from captain_claw.llm import reasoning
+
+    monkeypatch.setattr(reasoning, "load_settings", lambda path=None: {"default": None, "channels": {}})
+    monkeypatch.delenv(reasoning.LOCK_ENV, raising=False)
+    agent = _PictureAgent()
+    # An act's answer marked as from such a window, with none of the look's words in it.
+    assert mac_tool.think_for_picture(agent, "Clicked “A”.", flagged=True, app="Board") == "max"
+    # The next request (a new turn) in the same app begins with a press: no look, no mark, and still the top level.
+    agent._turn_effort_override = None
+    assert mac_tool.think_for_picture(agent, "Pressed cmd+z.", app="board") == "max"
+    assert mac_tool.worked_by_picture(agent, "Board")
+    # Another app stays at the level Mac turns run at.
+    agent._turn_effort_override = None
+    assert mac_tool.think_for_picture(agent, "Pressed button “New”.", app="Notes") is None and agent._turn_effort_override is None
+
+
+async def test_quick_is_refused_for_an_app_worked_from_its_picture(deck, agent_of, tmp_path):  # noqa: F811
+    async with FakeMac(deck["ws"], await deck["pat"]()) as mac:
+        kw = _kwargs(tmp_path)
+        mac_tool._picture_apps(kw["_agent"]).add("board")
+        got = await MacTool().execute(action="quick", goal="Press Deal three times", app="Board", **kw)
+        assert not got.success and "worked from its picture" in got.error and not mac.acts
+        # Named only in the goal.
+        got = await MacTool().execute(action="quick", goal="In Board, press Deal", **kw)
+        assert not got.success and "worked from its picture" in got.error and not mac.acts
+
+
+@pytest.fixture
+async def notes(tmp_path, monkeypatch):
+    """A store of insights of its own (nothing here may reach ~/.captain-claw)."""
+    from captain_claw.insights import InsightsManager
+    from captain_claw.tools import insights as insights_tool
+
+    mgr = InsightsManager(tmp_path / "insights.db")
+    monkeypatch.setattr(insights_tool, "_resolve_manager", lambda session_id: mgr)
+    yield mgr
+    await mgr.close()
+
+
+async def test_what_an_agent_confirmed_about_an_app_is_kept_and_comes_back(deck, agent_of, tmp_path, notes):  # noqa: F811
+    def answer(act):
+        if act["action"] == "look":
+            return {"ok": True, "content": "Board — window “Board”\n[t1] “Deal” at [500, 900]", "data": {"in_app": "Board", "by_picture": True}}
+        return {"ok": True, "content": "Clicked “Deal”.\nChanged:\n• now [t2] “7” at [300, 300]", "data": {"in_app": "Board", "by_picture": True, "picture_changed": True}}
+
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=answer) as mac:
+        kw = _kwargs(tmp_path)
+        # Nothing done on the Mac yet in this run: a note now would be a guess.
+        got = await MacTool().execute(action="learned", app="Board", text="A tile must be chosen before a letter goes in.", **kw)
+        assert not got.success and "nothing has been done" in got.error
+        await MacTool().execute(action="press", ref="t1", app="Board", **kw)
+        got = await MacTool().execute(action="learned", app="Board", text="A tile must be chosen before a letter goes in.", **kw)
+        assert got.success and "Kept about Board" in got.content
+        asked = len(mac.acts)
+        # It is an insight like any other: its own category, tagged with the app.
+        rows = await notes.list_tagged("mac-app-board")
+        assert len(rows) == 1 and rows[0]["category"] == "workflow" and rows[0]["source_tool"] == "mac"
+        assert rows[0]["content"] == "Board (on the Mac): A tile must be chosen before a letter goes in."
+        assert await notes.list_tagged("mac-app-boards") == [] and await notes.list_tagged("mac-app") == rows
+        # The same thing again isn't kept twice; a note far too long isn't kept at all.
+        got = await MacTool().execute(action="learned", app="Board", text="A tile must be chosen before a letter goes in.", **kw)
+        assert got.success and "already" in got.content
+        got = await MacTool().execute(action="learned", app="Board", text="x " * 400, **kw)
+        assert not got.success and "one thing per note" in got.error
+        # A later run: the first answer from the app carries it, once.
+        later = _kwargs(tmp_path)
+        got = await MacTool().execute(action="look", app="Board", **later)
+        assert mac_tool.LEARNED_HEAD.format(app="Board") in got.content and "A tile must be chosen" in got.content
+        got = await MacTool().execute(action="look", app="Board", **later)
+        assert "A tile must be chosen" not in got.content
+        # A note that proved wrong is corrected in place.
+        await MacTool().execute(action="press", ref="t1", app="Board", **later)
+        got = await MacTool().execute(action="learned", app="Board", replaces=rows[0]["id"], text="Type the letter: the next free tile takes it.", **later)
+        assert got.success and (await notes.list_tagged("mac-app-board"))[0]["content"].endswith("the next free tile takes it.")
+        got = await MacTool().execute(action="learned", app="Board", replaces="nope", text="Other.", **later)
+        assert not got.success and "no note" in got.error
+        # Reading them asks nothing of the Mac, and neither did keeping them.
+        got = await MacTool().execute(action="learned", app="Board", **later)
+        assert got.success and "the next free tile takes it." in got.content
+        assert [a["action"] for a in mac.acts[asked:]] == ["look", "look", "press"]
+
+
+async def test_a_step_that_works_after_steps_that_changed_nothing_asks_once_to_keep_it(deck, agent_of, tmp_path, notes):  # noqa: F811
+    said = iter([False, False, True, False, False, True])
+
+    def answer(act):
+        changed = next(said)
+        return {"ok": True, "content": "Clicked." + ("\nChanged:\n• now [t2] “7” at [300, 300]" if changed else " Nothing in the picture of the window changed."),
+                "data": {"in_app": "Board", "by_picture": True, "picture_changed": changed}}
+
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=answer):
+        kw = _kwargs(tmp_path)
+        got = [await MacTool().execute(action="press", ref="t1", app="Board", **kw) for _ in range(6)]
+        assert [mac_tool.LEARN_NUDGE in g.content for g in got] == [False, False, True, False, False, False]
+        assert mac_ledger.of(kw["_agent"]).changed == 2

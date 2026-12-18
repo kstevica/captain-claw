@@ -67,8 +67,13 @@ extension HandsSession {
         }
         // The picture is taken once the reader is ready, so what is read is the window as it is now.
         guard await TextReader.shared.wait(patience) else { throw Fail("not_ready", Self.readerStarting + " Try again in a moment.") }
-        let t0 = Date()
         let image = try await picture(of: win, t, frame: frame, maxSide: 2400)
+        return await reading(of: image, frame: frame, mode: mode)
+    }
+
+    /// The text in a picture of a window (*frame* = the window's place when it was taken).
+    func reading(of image: CGImage, frame: CGRect, mode: String = "accurate") async -> Read {
+        let t0 = Date()
         let lines = await Task.detached(priority: .userInitiated) { ScreenImage.textLines(image, mode: mode) }.value
         var texts: [SeenText] = []
         for var line in lines {
@@ -117,9 +122,21 @@ extension HandsSession {
         hypot(a.midX - b.midX, a.midY - b.midY) <= max(6, min(a.height, b.height) * 0.7)
     }
 
-    static func seenLine(_ ref: String, _ text: SeenText) -> String {
-        "[\(ref)] “\(ElementWalker.cut(text.text, 160))”" + (text.dim ? " (greyed out)" : "")
+    /// One thing read off a picture, as an agent is told it: its ref, what it says, and its place as a point on the
+    /// picture's grid (0 to 1000 across and down, *size* = the window's). The place tells two things that read the
+    /// same apart (a key and a tile with the same letter), and is where a point given with at would have to be.
+    static func seenLine(_ ref: String, _ text: SeenText, in size: CGSize) -> String {
+        let what = text.text.isEmpty ? "a drawn key or tile, its sign not read" : "“\(ElementWalker.cut(text.text, 160))”"
+        return "[\(ref)] \(what)" + (text.dim ? " (greyed out)" : "") + " at " + onGrid(CGPoint(x: text.box.midX, y: text.box.midY), size)
     }
+
+    /// What a piece of text is called in an answer: its words, or its ref when its sign wasn't read.
+    static func called(_ text: String, _ ref: String? = nil) -> String {
+        text.isEmpty ? "the drawn key" + (ref.map { " \($0)" } ?? "") : "“\(ElementWalker.cut(text, 60))”"
+    }
+
+    /// Said with a list of things read off a picture.
+    static let placeNote = "Each has its place: a point on the picture's grid, 0 to 1000 across and down."
 
     /// Said with a list that has greyed-out things in it.
     static let dimNote = "One marked (greyed out) is drawn faint beside others like it: it is off, and a press on it is refused."
@@ -133,7 +150,7 @@ extension HandsSession {
 
     /// A press on a drawn thing that is greyed out is refused: it would do nothing, and would read as done.
     static func offDrawn(_ text: String, _ ref: String? = nil) -> Fail {
-        Fail("off", "“\(ElementWalker.cut(text, 60))”\(ref.map { " (\($0))" } ?? "") is drawn greyed out (faint beside the others like it), "
+        Fail("off", "\(text.isEmpty ? "That key" : "“\(ElementWalker.cut(text, 60))”")\(ref.map { " (\($0))" } ?? "") is drawn greyed out (faint beside the others like it), "
              + "so it is off: a press on it would do nothing. Choose one that isn't greyed out. "
              + "(Not off after all? Press its point with at and exact=true.)")
     }
@@ -171,6 +188,7 @@ extension HandsSession {
         // The window's own outline first: the deck's pages are refused there, and a text may sit in a control it names.
         let w = try walkWindow(win)
         let read = try await readWindow(t, win)
+        byPicture.insert(AXKey(el: win))
         var rows = assignSeen(read.texts, win: win, pid: t.pid)
         let total = rows.count
         if let q = (req["text"] as? String) ?? (req["find"] as? String), !q.isEmpty {
@@ -178,7 +196,7 @@ extension HandsSession {
             rows = rows.filter { Self.norm($0.text.text).contains(want) }
         }
         let lines = rows.map { row -> String in
-            var line = Self.seenLine(row.ref, row.text)
+            var line = Self.seenLine(row.ref, row.text, in: read.frame.size)
             if let h = holder(of: row.text.box, in: read.frame, w) { line += " — in " + ElementWalker.line(h) }
             return line
         }
@@ -187,13 +205,13 @@ extension HandsSession {
         if total == 0 {
             say += "no text was found in it."
         } else if rows.count == total {
-            say += "\(total) pieces of text, top to bottom. Press one by its ref."
+            say += "\(total) pieces of text, top to bottom. Press one by its ref. " + Self.placeNote
         } else {
             say += "\(rows.count) of \(total) pieces of text match."
         }
         if read.texts.count > Self.seenCap { say += " Only the first \(Self.seenCap) are listed." }
         if rows.contains(where: { $0.text.dim }) { say += " " + Self.dimNote }
-        return ["say": say, "outline": lines.joined(separator: "\n"), "count": rows.count, "read_ms": read.ms]
+        return ["say": say, "outline": lines.joined(separator: "\n"), "count": rows.count, "read_ms": read.ms, "by_picture": true]
     }
 
     /// For look, in a window that shares little: what a picture of it reads, beyond the outline's own lines.
@@ -208,10 +226,12 @@ extension HandsSession {
         }
         guard let read = try? await readWindow(t, win) else { return ("", []) }
         let rows = assignSeen(read.texts, win: win, pid: t.pid).filter { !inOutline($0.text, frame: read.frame, w) }
+        // From here on an act in this window answers with what it changed in the picture.
+        byPicture.insert(AXKey(el: win))
         guard !rows.isEmpty else { return ("", []) }
-        return ("This window shares little of what it shows. Read from a picture of it (a [t…] ref is pressed like any other):"
-                + (rows.contains { $0.text.dim } ? " " + Self.dimNote : ""),
-                rows.map { Self.seenLine($0.ref, $0.text) })
+        return ("This window shares little of what it shows. Read from a picture of it (a [t…] ref is pressed like any other). "
+                + Self.placeNote + (rows.contains { $0.text.dim } ? " " + Self.dimNote : ""),
+                rows.map { Self.seenLine($0.ref, $0.text, in: read.frame.size) })
     }
 
     // ── Pressing what is known by picture ──
@@ -319,8 +339,10 @@ extension HandsSession {
         if let f = text.flatMap({ _ in Geometry.text(at: p, in: read.texts)?.box }) {
             HandsOverlay.shared.flash(f.offsetBy(dx: read.frame.minX, dy: read.frame.minY))
         }
-        // The record never holds what was read off the window (it may be what a field holds).
-        var out = try await withEffects(t, window: win) {
+        // The record never holds what was read off the window (it may be what a field holds). What the click
+        // changed is told from pictures of the window, before and after (PictureChange).
+        byPicture.insert(AXKey(el: win))
+        return try await withEffects(t, window: win, picture: read) {
             if times == 1, let hit, ElementWalker.controls.contains(role), !ElementWalker.texty.contains(role),
                (AX.attr(hit, kAXEnabledAttribute) as? Bool) != false, ElementWalker.actionNames(hit).contains(kAXPressAction) {
                 let e = AXUIElementPerformAction(hit, kAXPressAction as CFString)
@@ -332,39 +354,10 @@ extension HandsSession {
                 guard let own = self.windowOf(hit), !self.layered(hit) else { return false }
                 return CFEqual(own, win)
             }
-            let said = hit.map { " It landed on \(self.desc($0))." } ?? (text == nil ? " Nothing there has a name." : "")
+            let said = hit.map { " It landed on \(self.desc($0))." } ?? ""
             return Done(say: "\(times > 1 ? "Double-clicked" : "Clicked") \(named) with the pointer.\(said)", way: "pointer",
                         log: text == nil ? "Clicked a point in a picture of the window." : "Clicked text read off a picture of the window.")
         }
-        // What changed, as a picture shows it (the app itself may say nothing). Not when the
-        // window now shows something an agent never reads.
-        await HandsCLI.nap(0.12)
-        guard AX.raw(win, kAXRoleAttribute).0 == .success, onScreen(t, win), (try? gate.enter(t.app, win, .read)) != nil,
-              (try? walkWindow(win, detail: false, assign: false)) != nil, let after = try? await readWindow(t, win) else { return out }
-        let rows = assignSeen(after.texts, win: win, pid: t.pid)
-        var have: [String: Int] = [:]
-        for b in read.texts { have[Self.norm(b.text), default: 0] += 1 }
-        var now: [String: Int] = [:]
-        for a in after.texts { now[Self.norm(a.text), default: 0] += 1 }
-        var lines: [String] = []
-        for b in read.texts {
-            let k = Self.norm(b.text)
-            if let n = now[k], n > 0 { now[k] = n - 1 } else { lines.append("− “\(ElementWalker.cut(b.text, 120))”") }
-        }
-        for row in rows {
-            let k = Self.norm(row.text.text)
-            if let n = have[k], n > 0 { have[k] = n - 1 } else { lines.append("+ " + Self.seenLine(row.ref, row.text)) }
-        }
-        var say = (out["say"] as? String) ?? ""
-        let changed = (out["changed"] as? [String]) ?? []
-        if lines.isEmpty, changed.isEmpty {
-            say += " It was done; the window's text reads the same as before, so doing it again would change nothing you can see."
-        } else if !lines.isEmpty {
-            say += " The text in the window changed."
-            out["changed"] = changed + Array(lines.prefix(30))
-        }
-        out["say"] = say
-        return out
     }
 
     /// Fields of one line: a click in one only puts the caret there.
@@ -382,14 +375,14 @@ extension HandsSession {
         let want = Self.norm(entry.text)
         let same = read.texts.filter { Self.norm($0.text) == want }
         guard let now = same.first(where: { Self.near($0.box, entry.box) }) ?? (same.count == 1 ? same[0] : nil) else {
-            throw Fail("look_again", same.isEmpty ? "“\(ElementWalker.cut(entry.text, 60))” (\(ref)) is no longer in the window. See again."
-                       : "“\(ElementWalker.cut(entry.text, 60))” (\(ref)) moved and is now at \(same.count) places; it won't be guessed. See again.")
+            throw Fail("look_again", same.isEmpty ? "\(Self.called(entry.text)) (\(ref)) is no longer in the window. See again."
+                       : "\(Self.called(entry.text)) (\(ref)) isn't where it was, and there are \(same.count) like it; it won't be guessed. See again.")
         }
         seenRefs[ref]?.box = now.box
         seenRefs[ref]?.dim = now.dim
         if now.dim { throw Self.offDrawn(now.text, ref) }
-        return try await clickPicture(t, entry.win, read, at: CGPoint(x: now.box.midX, y: now.box.midY), text: now.text,
-                                      named: "“\(ElementWalker.cut(now.text, 60))”", times: times)
+        return try await clickPicture(t, entry.win, read, at: CGPoint(x: now.box.midX, y: now.box.midY), text: now.text.isEmpty ? nil : now.text,
+                                      named: Self.called(now.text, ref), times: times)
     }
 
     /// press find="Refill" in a window whose outline has no such thing: the text, if a picture reads it at one place.
@@ -426,6 +419,9 @@ extension HandsSession {
                                       times: (req["double"] as? Bool) == true ? 2 : 1)
     }
 
+    /// How far from a point the thing it was said to be meant for may be, to be clicked in its place (points).
+    static let expectReach: CGFloat = 90
+
     static func pair(_ v: Any?) -> CGPoint? {
         guard let a = v as? [Any], a.count == 2, let x = (a[0] as? NSNumber)?.doubleValue, let y = (a[1] as? NSNumber)?.doubleValue else { return nil }
         return CGPoint(x: x, y: y)
@@ -439,28 +435,32 @@ extension HandsSession {
         var p = try picturePlace(t, win, at: req["at"], of: req["of"]).p
         let at = Self.pair(req["at"]) ?? .zero
         let read = try await readWindow(t, win)
-        _ = assignSeen(read.texts, win: win, pid: t.pid)
+        let rows = assignSeen(read.texts, win: win, pid: t.pid)
         // A point on a drawn button, or a few pixels beside it, means the button: its middle is clicked
         // (its very edge often takes no click). exact: true keeps the point as given.
         var button: SeenText?
         var bare = false
+        // Why the point as it is can't be clicked (on the edge between two, on something greyed out). With the
+        // name of what is meant (expect) that name may still settle it, so it is thrown after that.
+        var refused: Fail?
         if (req["exact"] as? Bool) != true {
             let scale = CGFloat(read.image.width) / max(read.frame.width, 1)
             let pick = Middle.choice(at: p, labels: read.texts.map(\.box), in: read.image, scale: scale)
-            if pick.between { throw Self.betweenTwo(at) }
-            if let found = pick.found {
+            if pick.between {
+                refused = Self.betweenTwo(at)
+            } else if let found = pick.found {
                 button = read.texts[found.label]
-                if button?.dim == true { throw Self.offDrawn(button!.text) }
+                if button?.dim == true { refused = Self.offDrawn(button!.text) }
                 if hypot(found.middle.x - p.x, found.middle.y - p.y) >= 1 { p = found.middle }
             } else {
                 // A key or a tile whose words weren't read is still a button: its middle, the same way.
                 switch Keys.bare(at: p, texts: read.texts.map(\.box), in: read.image, scale: scale) {
-                case .between: throw Self.betweenTwo(at)
+                case .between: refused = Self.betweenTwo(at)
                 case .one(let k):
                     if Keys.greyed(k.look, beside: read.texts) {
-                        throw Fail("off", "What is drawn at (\(Int(at.x)), \(Int(at.y))) is greyed out (faint beside the others like it), "
-                                   + "so it is off: a press on it would do nothing. Choose one that isn't greyed out. "
-                                   + "(Not off after all? Press its point with exact=true.)")
+                        refused = Fail("off", "What is drawn at (\(Int(at.x)), \(Int(at.y))) is greyed out (faint beside the others like it), "
+                                       + "so it is off: a press on it would do nothing. Choose one that isn't greyed out. "
+                                       + "(Not off after all? Press its point with exact=true.)")
                     }
                     bare = true
                     if hypot(k.middle.x - p.x, k.middle.y - p.y) >= 1 { p = k.middle }
@@ -468,15 +468,62 @@ extension HandsSession {
                 }
             }
         }
-        let near = button ?? Geometry.text(at: p, in: read.texts)
-        var named = near.map { "“\(ElementWalker.cut($0.text, 60))”" } ?? "the point (\(Int(at.x)), \(Int(at.y)))"
-        if let button { named = "the middle of the button “\(ElementWalker.cut(button.text, 60))”" }
-        if bare { named = "the middle of the drawn button at (\(Int(at.x)), \(Int(at.y)))" + (near.map { " (“\(ElementWalker.cut($0.text, 40))”)" } ?? "") }
+        var near = button ?? Geometry.text(at: p, in: read.texts)
+        // The point was given with what is written on the thing it is meant for. A point read off a picture is
+        // often a key or two off; the name isn't. So where they disagree the name counts: the one thing of that
+        // name close by is clicked instead, and with none close by nothing is.
+        var moved = ""
+        if let want = (req["expect"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !want.isEmpty, (req["exact"] as? Bool) != true {
+            let w = Self.norm(want)
+            func reads(_ t: SeenText) -> Bool {
+                let n = Self.norm(t.text)
+                return n == w || n.split(separator: " ").contains(Substring(w))
+            }
+            let here = near.flatMap { $0.text.isEmpty ? nil : $0 }
+            if here.map(reads) != true {
+                let those = rows.filter { reads($0.text) }
+                // What is at the point was read as something else: the name is looked for a key or two around.
+                // It wasn't read at all: it may be the very thing meant, so only a next-door neighbour counts.
+                let reach = here == nil ? Self.expectReach / 2 : Self.expectReach
+                let close = those.filter { hypot($0.text.box.midX - p.x, $0.text.box.midY - p.y) <= reach }
+                let there = here.map { "is “\(ElementWalker.cut($0.text, 40))”" } ?? "nothing reads “\(ElementWalker.cut(want, 40))”"
+                if close.count == 1 {
+                    let it = close[0].text
+                    if it.dim { throw Self.offDrawn(it.text, close[0].ref) }
+                    refused = nil
+                    moved = " At the point given, (\(Int(at.x)), \(Int(at.y))), \(there); “\(ElementWalker.cut(want, 40))” is right beside it (\(close[0].ref)), "
+                        + "and that is what was clicked."
+                    p = CGPoint(x: it.box.midX, y: it.box.midY)
+                    near = it
+                    button = it
+                    bare = false
+                } else if !those.isEmpty {
+                    let places = those.prefix(4).map { Self.seenLine($0.ref, $0.text, in: read.frame.size) }.joined(separator: "; ")
+                    throw Fail("not_that", here != nil
+                               ? "At (\(Int(at.x)), \(Int(at.y))) \(there), so nothing was clicked. It is read here: \(places). Press it by that ref."
+                               : "What is at (\(Int(at.x)), \(Int(at.y))) wasn't read, so it can't be told to be “\(ElementWalker.cut(want, 40))”, "
+                                 + "which is read here: \(places). Nothing was clicked. Press it by that ref; if the point is the one "
+                                 + "you mean, give it without expect.")
+                } else if let here {
+                    throw Fail("not_that", "At (\(Int(at.x)), \(Int(at.y))) is “\(ElementWalker.cut(here.text, 40))”, not “\(ElementWalker.cut(want, 40))”, "
+                               + "and nothing in the picture reads that: nothing was clicked. A shot shows where it is; "
+                               + "for the point as it is, leave expect out.")
+                } else {
+                    moved = " (“\(ElementWalker.cut(want, 40))” isn't read anywhere in the picture, so the point couldn't be checked against it.)"
+                }
+            }
+        }
+        if let refused { throw refused }
+        var named = near.map { Self.called($0.text) } ?? "the point (\(Int(at.x)), \(Int(at.y)))"
+        if let button { named = button.text.isEmpty ? "the middle of the drawn key at (\(Int(at.x)), \(Int(at.y)))" : "the middle of the button “\(ElementWalker.cut(button.text, 60))”" }
+        if bare { named = "the middle of the drawn button at (\(Int(at.x)), \(Int(at.y)))" + (near.flatMap { $0.text.isEmpty ? nil : " (“\(ElementWalker.cut($0.text, 40))”)" } ?? "") }
         // A point may be on a picture that has its words beside it: those words count too.
         let around = read.texts.filter { $0.box.insetBy(dx: -28, dy: -28).contains(p) }.map(\.text)
-        var out = try await clickPicture(t, win, read, at: p, text: near?.text, also: around, named: named,
+        var out = try await clickPicture(t, win, read, at: p, text: near.flatMap { $0.text.isEmpty ? nil : $0.text }, also: around, named: named,
                                          times: (req["double"] as? Bool) == true ? 2 : 1)
-        if button != nil || bare, let say = out["say"] as? String {
+        if !moved.isEmpty, let say = out["say"] as? String {
+            out["say"] = say + moved
+        } else if button != nil || bare, let say = out["say"] as? String {
             out["say"] = say + " (The point given, (\(Int(at.x)), \(Int(at.y))), was on or just beside that button.)"
         }
         return out

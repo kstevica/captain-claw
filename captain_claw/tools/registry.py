@@ -1349,7 +1349,9 @@ class ToolRegistry:
                     timeout_seconds = float(timeout_for(arguments) or timeout_seconds)
                 except Exception:
                     pass
-            timeout_override = arguments.get("timeout")
+            # ``timeout`` as an argument sets how long the tool may run, unless the tool says that
+            # word is its own (how long to wait for something): then its own limit stands.
+            timeout_override = None if getattr(tool, "timeout_is_argument", False) else arguments.get("timeout")
             if timeout_override is not None:
                 try:
                     timeout_seconds = float(timeout_override)
