@@ -213,6 +213,16 @@ steps in one go and checks the result. A typical request takes two to four secon
 - What isn't a quick job goes to the agent as before, with a note of what was done already: writing,
   files, the web, a judgement ("what should I answer?"), many items, or steps that get nowhere. So does every
   request with files attached, and everything while your privacy gate is on.
+- **Work that is going well keeps its rounds.** A quick job has eight rounds; a round whose steps changed the window
+  earns one more, sixteen more at most. Colouring a line word by word, a word every two seconds, isn't cut at the
+  eighth word and begun again by the agent. A round that changed nothing earns nothing.
+- **Names an agent reaches for are read.** `click` is a press, `coordinate` is `at`, a press that names only a key
+  is that key, and "open" said of a button that holds a menu shows the menu.
+- **A picture carries its question.** `shot` takes `ask` ("which words are red?"). An agent whose model sees
+  pictures gets the picture itself; any other gets the answer with it. A shot may be a batch's last step, so
+  doing something and checking it is one step.
+- **Text an app calls disabled is still worked.** A word processor reports the page you type in as not enabled;
+  text that has the focus or holds something is clicked and filled like any other. Buttons an app greys out stay off.
 - **Steps written another way are read.** A small model writes a step as `{"open": "Notes"}` or `{"type": {"text": …}}`, the action as the key. Those are read as the steps they are, so the rounds of a quick job aren't spent on telling it so.
 - **When a part stops, the agent stays in the window.** It is told to go on there step by step, never to make a file of its own to open in the app instead (unless a file is what you asked for), and to say what is left when it can't finish.
 - **And back again.** A request the agent took over isn't the agent's to the last press. While Turbo is on, the

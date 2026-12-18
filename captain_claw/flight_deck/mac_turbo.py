@@ -54,6 +54,9 @@ from captain_claw import mac_ledger, mac_playbooks
 log = logging.getLogger(__name__)
 
 MAX_ROUNDS = 8
+# A round whose steps changed the window earns one more, this many at most: work that is going well (a word
+# coloured every two seconds) was cut at eight rounds and begun again by the agent at four seconds a step.
+EARNED_ROUNDS = 16
 MAX_OWN_S = 60.0              # the loop's own time (what the Mac or the person takes isn't counted)
 # A part of a full turn, given back by the agent: with an end the agent's call can wait for. As many rounds
 # as a whole request: opening an app and getting to an empty document took three of five (2026-12).
@@ -772,7 +775,8 @@ class _Work:
         failed = off_track = unread = 0
         watching: asyncio.Task | None = None
         try:
-            while self.out.rounds < self.max_rounds:
+            earned = 0
+            while self.out.rounds < self.max_rounds + earned:
                 spent = time.monotonic() - t0
                 if spent - self.out.seconds["mac"] > self.max_own_s or (self.max_wall_s and spent > self.max_wall_s):
                     return self.end("hand_over", why="it took too long")
@@ -862,6 +866,8 @@ class _Work:
                         return self.end("hand_over", why="its steps kept failing")
                 else:
                     failed = 0
+                    if self.tally.changed > changed and not finish:
+                        earned = min(earned + 1, EARNED_ROUNDS)
                     each = self.tally.changed - changed == self.tally.acted - acted > 0
                     if self.tally.acted > acted and not each:
                         answered = _cut(answered, RESULT_CHARS) + await self._what_is_new(not finish or "wait" in {s["action"] for s in steps})
@@ -1003,7 +1009,7 @@ def hand_over_note(outcome: Outcome) -> str:
         return ""
     return mac_ledger.quick_note(tally.lines[-10:], (
         f"That was the start of this same request; it stopped there ({outcome.why}). "
-        "What went through is done, also where no change was seen: never do it again. Look at the window. " + mac.STAY_THERE))
+        "What went through is done, also where no change was seen: never do it again. " + mac.SEE_FIRST + " " + mac.STAY_THERE))
 
 
 def whole_receipt(outcome: Outcome, after: dict[str, Any]) -> dict[str, Any]:

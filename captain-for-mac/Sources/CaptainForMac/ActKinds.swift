@@ -19,7 +19,12 @@ extension HandsSession {
         "increment": kAXIncrementAction, "decrement": kAXDecrementAction,
     ]
 
-    private func isOff(_ el: AXUIElement) -> Bool { (AX.attr(el, kAXEnabledAttribute) as? Bool) == false }
+    private func isOff(_ el: AXUIElement) -> Bool {
+        guard (AX.attr(el, kAXEnabledAttribute) as? Bool) == false else { return false }
+        let role = (AX.attr(el, kAXRoleAttribute) as? String) ?? ""
+        return ElementWalker.isOff(role: role, enabled: false, focused: (AX.attr(el, kAXFocusedAttribute) as? Bool) ?? false,
+                                   hasText: !((AX.attr(el, kAXValueAttribute) as? String) ?? "").isEmpty)
+    }
 
     func poll(_ limit: Double, _ test: @MainActor () -> Bool) async -> Bool {
         let t0 = Date()
@@ -51,9 +56,11 @@ extension HandsSession {
         let actions = ElementWalker.actionNames(entry.ax)
         var wanted: String? = nil
         if let how = (req["how"] as? String)?.lowercased(), how != "press" {
-            guard let name = Self.pressWords[how] else {
+            guard var name = Self.pressWords[how] else {
                 throw Fail("bad_request", "how can be: " + Self.pressWords.keys.sorted().joined(separator: ", ") + ".")
             }
+            // "Open" said of a button that holds a menu is its menu.
+            if how == "open", !actions.contains(name), actions.contains(kAXShowMenuAction) { name = kAXShowMenuAction }
             guard actions.contains(name) else {
                 let takes = actions.map { $0.hasPrefix("AX") ? String($0.dropFirst(2)) : $0 }.joined(separator: ", ")
                 throw Fail("cant", "\(d) doesn't take “\(how)”." + (takes.isEmpty ? "" : " It takes: \(takes)."))

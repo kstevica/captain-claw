@@ -64,6 +64,9 @@ STAY_THERE = ("Go on in that same window, step by step, with the other actions: 
               "that app. Never make a file of your own to open in its place, unless a file is what they asked for. "
               "What an outline can't show (a colour, a style) one shot checks; don't prove it with other tools. "
               "What you can't get done or can't see there, say so: what is done and what is left.")
+# After a quick part stopped part-way: an agent coloured a line again on top of what was done, and it all ended green.
+SEE_FIRST = ("Before you change anything, see how far it got: look at the window, and where what was done is a "
+             "colour or a style, take one shot.")
 QUICK_WAIT_S = 200.0
 QUICK_TOOL_S = 230.0
 
@@ -73,6 +76,26 @@ _PASS_ARGS = (
     "pages", "front", "url", "with", "all", "limit", "gone", "timeout", "then", "max_side", "at", "of", "marks",
     "full", "in", "to", "to_app", "to_window", "to_kind", "to_of", "by", "hover", "side", "paths",
 )
+# Names a model reaches for that this tool doesn't have, read as what they mean (each cost a step, refused).
+_ALSO_PRESS = frozenset({"click", "tap", "left_click"})
+_ALSO_AT = ("coordinate", "coordinates", "point", "position")
+_NAMES_IT = ("ref", "find", "at", "text")
+
+
+def mend(action: str, raw: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """An action and its arguments under the names this tool has: ``click`` is a press, ``coordinate`` is ``at``,
+    and a press that names a key and nothing to press is that key."""
+    action = str(action or "").strip().lower()
+    if action in _ALSO_PRESS:
+        action = "press"
+    if action in ("press", "drag", "drop", "scroll") and raw.get("at") in (None, ""):
+        point = next((raw[k] for k in _ALSO_AT if raw.get(k) not in (None, "")), None)
+        if point is not None:
+            raw = {**{k: v for k, v in raw.items() if k not in _ALSO_AT}, "at": point}
+    key = raw.get("keys") or raw.get("key")
+    if action == "press" and isinstance(key, str) and key.strip() and not any(raw.get(k) not in (None, "") for k in _NAMES_IT):
+        action, raw = "keys", {**{k: v for k, v in raw.items() if k != "key"}, "keys": key.strip()}
+    return action, raw
 # A picture's longer side when the agent names none: what a model is shown is never larger,
 # so a point it reads off the picture is a point in the picture the Mac took.
 SHOT_SIDE = 1280
@@ -305,7 +328,7 @@ def fit_steps(steps: Any) -> tuple[list[dict[str, Any]], str]:
     for n, step in enumerate(steps, 1):
         if not isinstance(step, dict):
             return [], f"Step {n} isn't an action with its arguments."
-        action = str(step.get("action") or "").strip().lower()
+        action, step = mend(step.get("action"), step)
         room -= _COPIED_SPAN if action == COPIED else 1
         if room < 0:
             return [], (f"A batch holds at most {MAX_BATCH_STEPS} steps, and copied counts as {_COPIED_SPAN}: "
@@ -316,7 +339,7 @@ def fit_steps(steps: Any) -> tuple[list[dict[str, Any]], str]:
         if action == "batch" or action not in ACTIONS:
             return [], f"Step {n}: “{action}” can't be a batch's step. A step is one of: {', '.join(sorted(ACTIONS - {'batch'}))}."
         if action == "shot":
-            return [], f"Step {n}: take a picture (shot) on its own, not inside a batch."
+            return [], f"Step {n}: a picture (shot) is a batch's last step, or taken on its own."
         if action in FILE_ACTS:
             return [], f"Step {n}: pass a file ({action}) on its own, not inside a batch."
         out.append({"action": action, **fit(step)})
@@ -539,9 +562,16 @@ class MacHands:
             return self._playbook()
         if action == QUICK:
             return await self._quick()
+        action, self.kwargs = mend(action, self.kwargs)
         if action not in ACTIONS and action != COPIED:
             return ToolResult(success=False, error=(
                 f"Unknown action '{action}'. Use: status, playbook, quick, copied, {', '.join(sorted(ACTIONS))}."))
+        # A batch that ends with a picture: the steps go as a batch, and the picture is taken after them.
+        last_shot: dict[str, Any] | None = None
+        steps = self.kwargs.get("steps")
+        if (action == "batch" and isinstance(steps, list) and len(steps) > 1 and isinstance(steps[-1], dict)
+                and str(steps[-1].get("action") or "").strip().lower() == "shot"):
+            last_shot, self.kwargs = steps[-1], {**self.kwargs, "steps": steps[:-1]}
         args = fit(self.kwargs)
         if action == "shot":
             try:
@@ -577,7 +607,13 @@ class MacHands:
         mac_ledger.note(self.kwargs.get("_agent"), action, {**args, **({"file": self.kwargs.get("file")} if action == "put_file" else {})}, data)
         if data.get("handed"):
             return self._handed(data)
-        return self._with_playbook(self._shape(action, data), data)
+        result = self._with_playbook(await self._shape(action, data), data)
+        if last_shot is not None and result.success:
+            keep = {k: v for k, v in self.kwargs.items() if k.startswith("_") or k in ("app", "window")}
+            shot = await MacHands({**keep, **{k: v for k, v in last_shot.items() if k != "action"}}).run("shot")
+            result = ToolResult(success=True, images=list(shot.images or []), content=result.content + "\n\n" + (
+                shot.content if shot.success else f"(The picture after them wasn't taken: {shot.error})"))
+        return result
 
     async def _quick(self) -> ToolResult:
         """A part of this turn that is a plain run of steps, done by Flight Deck's quick way: what it did joins
@@ -604,7 +640,7 @@ class MacHands:
                 f"{did}{no}\nWhat went through is done: never do it again. Look only if your next step depends on what the window shows."))
         return ToolResult(success=False, error=(
             f"The quick way stopped before the goal was reached ({str(data.get('why') or 'no reason given')}).{did}{no}"
-            + ("" if no else f"\nWhat went through is done: never do it again. Look at the window. {STAY_THERE}")))
+            + ("" if no else f"\nWhat went through is done: never do it again. {SEE_FIRST} {STAY_THERE}")))
 
     def _playbook(self) -> ToolResult:
         """The notes on one app, or which apps have them. Nothing is asked of the Mac."""
@@ -785,7 +821,19 @@ class MacHands:
                          "is asked at the Mac the first time you want an app.")
         return ToolResult(success=True, content=" ".join(parts))
 
-    def _shape(self, action: str, data: dict[str, Any]) -> ToolResult:
+    async def _answer(self, path: Path, ask: str) -> str:
+        """What a picture shows, for an agent whose model doesn't see pictures: the question goes with the shot,
+        so checking a colour is one step, not a picture and then a second tool about it."""
+        try:
+            from captain_claw.tools.image_ocr import ImageVisionTool
+
+            passed = {k: v for k, v in self.kwargs.items() if k.startswith("_")}
+            got = await ImageVisionTool().execute(path=str(path), prompt=ask, **passed)
+        except Exception as exc:
+            return f"(It couldn't be read here: {exc}. Use image_vision on this path.)"
+        return str(got.content or "").strip() if got.success else f"(It couldn't be read here: {got.error}. Use image_vision on this path.)"
+
+    async def _shape(self, action: str, data: dict[str, Any]) -> ToolResult:
         extra = data.get("data") if isinstance(data.get("data"), dict) else {}
         if not data.get("ok"):
             error = str(data.get("error") or "The Mac couldn't do that.")
@@ -835,11 +883,16 @@ class MacHands:
                 path.write_bytes(base64.b64decode(image, validate=False))
                 self._register(path)
                 look = bool(self.kwargs.get("_look_inline"))
-                content += (f"\nPath: {path}\n"
-                            + ("The picture is attached below — look at it directly." if look else
-                               "Use image_vision or image_ocr on this path to see it."))
+                ask = str(self.kwargs.get("ask") or "").strip()
+                content += f"\nPath: {path}\n"
                 if look:
+                    content += "The picture is attached below — look at it directly." + (f" Answer from it: {ask}" if ask else "")
                     images.append(str(path))
+                elif ask:
+                    content += f"Asked of it: {ask}\n" + await self._answer(path, ask)
+                else:
+                    content += ("Use image_vision or image_ocr on this path to see it, or give shot the question "
+                                "itself (ask) and the answer comes with the picture.")
             except (ValueError, OSError) as exc:
                 content += f"\n(The picture couldn't be kept: {exc})"
         return ToolResult(success=True, content=content or "Done.", images=images)
@@ -1009,6 +1062,9 @@ class MacTool(Tool):
                          "description": f"shot: the picture's longer side in pixels (400–2400, default {SHOT_SIDE})."},
             "marks": {"type": "boolean",
                       "description": "shot: draw each control's ref on the picture, so what you see can be named by its ref."},
+            "ask": {"type": "string",
+                    "description": "shot: what you want to know from the picture (\"which words are red?\"). The answer "
+                                   "comes with it: no second tool. A shot may be a batch's last step."},
             "at": {"type": "array", "items": {"type": "number"},
                    "description": "press/drag/drop: a point [x, y] in the last picture (shot) of the window, in its "
                                   "pixels. Only for what has no ref and no text."},

@@ -315,6 +315,77 @@ async def test_a_batch_is_one_request_and_comes_back_step_by_step(deck, agent_of
         assert len(mac.acts) == before
 
 
+def test_names_this_tool_doesnt_have_are_read_as_what_they_mean():
+    """Each of these cost a model a refused step: a click, a coordinate, a press that names a key."""
+    assert mac_tool.mend("click", {"coordinate": [300, 332], "app": "Notes"}) == ("press", {"at": [300, 332], "app": "Notes"})
+    assert mac_tool.mend("Tap", {"find": "Done"}) == ("press", {"find": "Done"})
+    assert mac_tool.mend("press", {"key": "escape"}) == ("keys", {"keys": "escape"})
+    # A press that names what to press keeps its name; a point already given is the point.
+    assert mac_tool.mend("press", {"find": "Done", "key": "x"})[0] == "press"
+    assert mac_tool.mend("press", {"at": [1, 2], "coordinate": [9, 9]})[1]["at"] == [1, 2]
+    assert mac_tool.mend("look", {"app": "Notes"}) == ("look", {"app": "Notes"})
+    steps, why = mac_tool.fit_steps([{"action": "click", "coordinate": "300, 332"}, {"action": "press", "key": "escape"}])
+    assert not why and steps == [{"action": "press", "at": [300.0, 332.0]}, {"action": "keys", "keys": "escape"}]
+
+
+async def test_a_batch_may_end_with_a_picture(deck, agent_of, tmp_path):  # noqa: F811
+    jpeg = b"\xff\xd8\xff\xe0" + b"picture" * 10
+
+    def answer(act):
+        if act["action"] == "shot":
+            return {"ok": True, "content": "A picture of “Shopping”: 800×600 pixels.", "image": base64.b64encode(jpeg).decode(),
+                    "image_type": "image/jpeg", "data": {"pixels": [800, 600]}}
+        if act["args"]["steps"][0].get("find") == "Gone":
+            return {"ok": False, "code": "not_found", "error": "Nothing is called “Gone”.", "data": {"steps": []}}
+        return {"ok": True, "content": "All 1 steps done.", "data": {"steps": [{"ok": True, "say": "Pressed button “Done”."}]}}
+
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=answer) as mac:
+        kw = _kwargs(tmp_path, _look_inline=True)
+        got = await MacTool().execute(action="batch", app="Notes", steps=[
+            {"action": "press", "find": "Done"}, {"action": "shot"}], **kw)
+        assert got.success and len(got.images) == 1 and "Pressed button “Done”." in got.content and "attached below" in got.content
+        assert [a["action"] for a in mac.acts] == ["batch", "shot"]
+        assert mac.acts[0]["args"]["steps"] == [{"action": "press", "find": "Done"}] and mac.acts[1]["args"]["app"] == "Notes"
+        # Steps that stopped: no picture of what wasn't done.
+        got = await MacTool().execute(action="batch", app="Notes", steps=[
+            {"action": "press", "find": "Gone"}, {"action": "shot"}], **kw)
+        assert not got.success and [a["action"] for a in mac.acts] == ["batch", "shot", "batch"]
+        # Anywhere but last it is still refused, and nothing leaves the agent.
+        got = await MacTool().execute(action="batch", steps=[{"action": "shot"}, {"action": "press", "find": "Done"}], **kw)
+        assert not got.success and "last step" in got.error and len(mac.acts) == 3
+
+
+async def test_a_picture_carries_its_question(deck, agent_of, tmp_path, monkeypatch):  # noqa: F811
+    """Checking a colour was a picture and then a second tool about it: two steps for every look."""
+    from captain_claw.tools import image_ocr
+
+    jpeg = b"\xff\xd8\xff\xe0" + b"picture" * 10
+    shot = {"ok": True, "content": "A picture of “Shopping”: 800×600 pixels.", "image": base64.b64encode(jpeg).decode(),
+            "image_type": "image/jpeg", "data": {"pixels": [800, 600]}}
+    asked = []
+
+    async def read(self, path="", prompt="", **kwargs):
+        asked.append((path, prompt))
+        return mac_tool.ToolResult(success=True, content="The second word is red.")
+
+    monkeypatch.setattr(image_ocr.ImageVisionTool, "execute", read)
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=lambda a: shot) as mac:
+        # A model that sees pictures answers its own question from the picture.
+        got = await MacTool().execute(action="shot", app="Notes", ask="Which words are red?", **_kwargs(tmp_path, _look_inline=True))
+        assert got.success and len(got.images) == 1 and "Answer from it: Which words are red?" in got.content and not asked
+        # One that doesn't gets the answer with the picture's path.
+        got = await MacTool().execute(action="shot", app="Notes", ask="Which words are red?", **_kwargs(tmp_path))
+        assert got.success and got.images == [] and "The second word is red." in got.content
+        assert asked and asked[0][1] == "Which words are red?" and asked[0][0].endswith(".jpg")
+        assert "ask" not in mac.acts[-1]["args"]                    # the question is the agent's, not the Mac's
+
+
+def test_the_agents_own_model_looks_at_the_macs_pictures_itself():
+    from captain_claw import agent_guard_mixin
+
+    assert "mac" in agent_guard_mixin._SHOWS_PICTURES_TOOLS
+
+
 async def test_a_second_look_answers_with_what_is_different(deck, agent_of, tmp_path):  # noqa: F811
     def answer(act):
         if act["args"].get("full"):
@@ -899,7 +970,7 @@ async def test_a_part_given_to_the_quick_way_comes_back_with_what_was_done(deck,
                    "tally": {"looked": 1, "acted": 1, "changed": 1, "failed": 2, "apps": ["Word"], "lines": lines[:1]}})
     got = await MacTool().execute(action="quick", goal="Save it as Report", **kw)
     assert not got.success and "its steps kept failing" in got.error and lines[0] in got.error
-    assert mac_tool.STAY_THERE in got.error and mac_ledger.of(kw["_agent"]).failed == 2
+    assert mac_tool.STAY_THERE in got.error and mac_tool.SEE_FIRST in got.error and mac_ledger.of(kw["_agent"]).failed == 2
 
     # A no from the person is passed on, never worked around.
     answer.update({"kind": "done", "say": "You stopped me there.", "tally": {"said_no": True, "lines": []}})

@@ -303,7 +303,8 @@ def test_the_model_hands_over_too():
     ([plan({"action": "shell", "command": "rm"})] * 3, [], "the steps made no sense"),
     ([plan(PRESS)] * mt.MAX_ROUNDS, [did()] * mt.MAX_ROUNDS, "it needed more steps than a quick job"),
 ])
-def test_what_gets_nowhere_is_handed_over(plans, acts, why):
+def test_what_gets_nowhere_is_handed_over(plans, acts, why, monkeypatch):
+    monkeypatch.setattr(mt, "EARNED_ROUNDS", 0)       # the cap itself; what rounds earn has its own test
     out = Rig(plans, acts).run()
     assert (out.kind, out.why) == ("hand_over", why)
 
@@ -774,8 +775,9 @@ def test_what_names_no_action_is_still_no_step():
     assert mt._steps_of({"steps": [{"press": {"find": "A"}, "type": {"text": "b"}}]})[1]     # two actions: not guessed
 
 
-def test_the_agent_that_takes_over_is_told_to_stay_in_the_window():
+def test_the_agent_that_takes_over_is_told_to_stay_in_the_window(monkeypatch):
     """An agent left with half-done work in a document made a file of its own and opened that instead."""
+    monkeypatch.setattr(mt, "EARNED_ROUNDS", 0)
     rig = Rig([plan(PRESS)] * mt.MAX_ROUNDS, [did()] * mt.MAX_ROUNDS, jev=None)
     note = mt.hand_over_note(rig.run())
     assert mac_tool.STAY_THERE in note and "never do it again" in note
@@ -808,7 +810,8 @@ def test_many_cells_go_in_through_the_clipboard():
 # ── A part of a full turn, given back by the agent ──
 
 
-def test_a_part_of_a_turn_isnt_sorted_first_and_has_its_own_limits():
+def test_a_part_of_a_turn_isnt_sorted_first_and_has_its_own_limits(monkeypatch):
+    monkeypatch.setattr(mt, "EARNED_ROUNDS", 0)
     rig = Rig([plan(PRESS, finish=True, say="Pressed.")], [did()], jev=[{"done": 0.9, "true": 0.9}])
     out = rig.run("Press Sheet3", sort=False)
     assert out.kind == "done" and [set(q) for _, q in rig.questions] == [{"done", "true"}]       # no “quick or long?”
@@ -820,6 +823,35 @@ def test_a_part_of_a_turn_isnt_sorted_first_and_has_its_own_limits():
     rig = Rig([plan(PRESS)] * 3, [did()] * 3)
     out = rig.run(max_wall_s=0.000001)
     assert (out.kind, out.why, rig.worked) == ("hand_over", "it took too long", [])
+
+
+def test_rounds_that_change_the_window_earn_the_next_one(monkeypatch):
+    """A word was coloured every two seconds, and the work was cut at eight rounds and begun again by the agent."""
+    steps = [{"action": "press", "ref": f"e{n}"} for n in range(2, 9)]
+    rig = Rig([plan(s) for s in steps[:5]] + [plan(steps[5], finish=True, say="Pressed them all.")], [did()] * 6)
+    out = rig.run(max_rounds=2)
+    assert (out.kind, out.rounds, len(rig.worked)) == ("done", 6, 6)
+
+    # …as far as the ceiling, and no further.
+    monkeypatch.setattr(mt, "EARNED_ROUNDS", 1)
+    rig = Rig([plan(s) for s in steps], [did()] * 7)
+    out = rig.run(max_rounds=2)
+    assert (out.kind, out.why, out.rounds) == ("hand_over", "it needed more steps than a quick job", 3)
+
+    # A round that changed nothing earns nothing.
+    monkeypatch.setattr(mt, "EARNED_ROUNDS", 16)
+    rig = Rig([plan(s) for s in steps], [did(), did(changed=False), did(changed=False)])
+    out = rig.run(max_rounds=2)
+    assert (out.kind, out.rounds) == ("hand_over", 3)
+
+
+def test_the_agent_that_takes_over_part_way_is_told_to_see_how_far_it_got(monkeypatch):
+    from captain_claw.tools import mac
+
+    monkeypatch.setattr(mt, "EARNED_ROUNDS", 0)
+    rig = Rig([plan(PRESS)] * 2, [did()] * 2)
+    note = mt.hand_over_note(rig.run(max_rounds=1))
+    assert mac.SEE_FIRST in note and mac.STAY_THERE in note
 
 
 SHEET = "Excel — window “Book1” (in front)\n[e1] combo box “name box” = “A1”\n[e2] text area “Formula Bar. A,1”"
