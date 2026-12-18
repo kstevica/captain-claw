@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import CoreText
 
 // What is drawn, sorted out before an agent reads it.
 //
@@ -60,8 +61,9 @@ enum Keys {
         let kx = CGFloat(all.w) * scale / CGFloat(image.width), ky = CGFloat(all.h) * scale / CGFloat(image.height)
         var out: [SeenText] = []
         for t in texts { out += cut(t, in: all, kx: kx, ky: ky) ?? [t] }
+        out = rows(out, in: all, image: image, kx: kx, ky: ky, scale: scale)
         // How far each piece's words stand out from the face they are on (nil: not on a face of its own).
-        for (i, t) in out.enumerated() where t.text.count <= 24 && t.text.split(whereSeparator: \.isWhitespace).count <= 3 {
+        for (i, t) in out.enumerated() where t.look == nil && t.text.count <= 24 && t.text.split(whereSeparator: \.isWhitespace).count <= 3 {
             let l = CGRect(x: t.box.minX * kx, y: t.box.minY * ky, width: t.box.width * kx, height: t.box.height * ky)
             guard l.height >= 5, l.height <= 90, let sub = all.part(Middle.room(l)) else { continue }
             var inSub = l.offsetBy(dx: -CGFloat(sub.x), dy: -CGFloat(sub.y))
@@ -80,6 +82,202 @@ enum Keys {
             out[i].look = Look(ink: c.ink, face: c.face, back: c.back, size: CGSize(width: f.width / kx, height: f.height / ky))
         }
         for i in out.indices where greyed(out[i].look, beside: out, but: i) { out[i].dim = true }
+        return out
+    }
+
+    // ── A row of keys, read a key at a time ──
+    //
+    // A reader of lines is no reader of keys. Given a row of drawn keys or tiles it drops letters, runs others
+    // together and reads the same row differently from one picture to the next ("Q w", "ERTYUI" and no O at all).
+    // No cutting mends a line whose letters aren't there. So where three or more faces of one size stand in a row,
+    // each with a sign on it, what was read along that row is set aside and each face is read on its own: one
+    // piece per face, on its face's middle. A face reads the same as long as it looks the same (what it read as
+    // is kept by how it looks), so a piece only changes when its face did.
+
+    /// What a face read as, by how it looks: the same dots are never read twice.
+    private static var known: [Int: (thrice: String, between: String)] = [:]
+    private static let knownLock = NSLock()
+
+    /// *texts* with every row of keys or tiles read a face at a time (boxes in points; *all* = the picture in dots).
+    static func rows(_ texts: [SeenText], in all: Middle.Dots, image: CGImage, kx: CGFloat, ky: CGFloat, scale: CGFloat) -> [SeenText] {
+        var rowFaces: [Patch] = []                      // in all's dots
+        func taken(_ r: CGRect) -> Bool { rowFaces.contains { $0.face.intersects(r) } }
+        /// The faces along row *y* that are like *own* and stand on its line, when there are three or more.
+        func row(along y: Int, like own: CGRect?, wide: Int) -> [Patch] {
+            let found = faces(along: y, in: all, wide: wide).filter(lettered)
+            guard let own = own ?? found.first?.face else { return [] }
+            let like = found.filter {
+                let w = $0.face.width / own.width, h = $0.face.height / own.height
+                return w >= 0.7 && w <= 1.45 && h >= 0.8 && h <= 1.25
+            }
+            return like.count >= 3 ? like : []
+        }
+        var seeds: [(face: CGRect, wide: Int)] = []
+        for t in texts where t.text.count <= 40 {
+            let l = CGRect(x: t.box.minX * kx, y: t.box.minY * ky, width: t.box.width * kx, height: t.box.height * ky)
+            guard l.height >= 5, l.height <= 90, !taken(l.insetBy(dx: l.width * 0.3, dy: l.height * 0.3)) else { continue }
+            let gap = max(2, Int(l.height * 0.15)), wide = max(4, Int(l.height * 0.45))
+            for y in [Int(l.minY) - gap, Int(l.maxY) - 1 + gap, Int(l.minY) + gap, Int(l.maxY) - 1 - gap] {
+                // The faces of this piece's own size, on its line: its row.
+                guard let own = faces(along: y, in: all, wide: wide).first(where: { $0.face.insetBy(dx: -2, dy: -2).intersects(l) }) else { continue }
+                let like = row(along: y, like: own.face, wide: wide).filter { abs($0.face.midY - own.face.midY) <= own.face.height * 0.25 }
+                if like.count >= 3 { rowFaces += like.filter { !taken($0.face) } }
+                // A face of a size not looked for yet: the rows of such faces above and below it are.
+                if lettered(own), seeds.count < 6, !seeds.contains(where: {
+                    abs($0.face.height - own.face.height) <= 3 && abs($0.face.width - own.face.width) <= 3 && abs($0.face.midX - own.face.midX) <= 400
+                }) { seeds.append((own.face, wide)) }
+                break
+            }
+        }
+        // A keyboard or a board has more rows than the reader of lines found a letter in: the rows of the same
+        // faces above and below each one found.
+        for seed in seeds {
+            let own = seed.face
+            for dir in [-1, 1] {
+                var misses = 0
+                var k = 1
+                while misses < 3, k <= 24, rowFaces.count < 160 {
+                    let y = Int(own.midY) + dir * Int(CGFloat(k - 1) * own.height * 0.5) + (dir < 0 ? -Int(own.height * 0.3) : Int(own.height * 0.3))
+                    k += 1
+                    guard y > 1, y < all.h - 1 else { break }
+                    let more = row(along: y, like: own, wide: seed.wide).filter { !taken($0.face) }
+                    if more.count >= 3 {
+                        rowFaces += more
+                        misses = 0
+                    } else if !rowFaces.contains(where: { CGFloat(y) >= $0.face.minY && CGFloat(y) <= $0.face.maxY }) {
+                        misses += 1
+                    }
+                }
+            }
+        }
+        guard !rowFaces.isEmpty else { return texts }
+        // Each face read on its own: the ones seen before from what is kept, the rest now, side by side.
+        var keys: [Int] = []
+        var signs = [(thrice: String, between: String)?](repeating: nil, count: rowFaces.count)
+        knownLock.lock()
+        for (i, f) in rowFaces.enumerated() {
+            var h = Hasher()
+            h.combine(Int(f.face.width)); h.combine(Int(f.face.height))
+            if let part = all.part(f.face) { h.combine(part.dots.px) }
+            keys.append(h.finalize())
+            signs[i] = known[keys[i]]
+        }
+        knownLock.unlock()
+        let todo = signs.indices.filter { signs[$0] == nil }
+        if !todo.isEmpty {
+            let crops: [CGImage?] = todo.map { i in
+                let f = rowFaces[i].face
+                // Inside the face's rim, in the picture's own pixels.
+                let r = CGRect(x: f.minX / kx * scale, y: f.minY / ky * scale, width: f.width / kx * scale, height: f.height / ky * scale)
+                    .insetBy(dx: f.width / kx * scale * 0.08, dy: f.height / ky * scale * 0.08).integral
+                return image.cropping(to: r.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height)))
+            }
+            var got = [(thrice: String, between: String)](repeating: ("", ""), count: todo.count)
+            let lock = NSLock()
+            DispatchQueue.concurrentPerform(iterations: todo.count) { n in
+                guard let crop = crops[n] else { return }
+                let read = ScreenImage.sign(crop, face: rowFaces[todo[n]].colour)
+                lock.lock(); got[n] = read; lock.unlock()
+            }
+            knownLock.lock()
+            if known.count > 6000 { known.removeAll() }
+            for (n, i) in todo.enumerated() {
+                signs[i] = got[n]
+                known[keys[i]] = got[n]
+            }
+            knownLock.unlock()
+        }
+        // With what the reader of lines made of each face, when it read it as one thing: a third opinion.
+        var words: [String?] = rowFaces.indices.map { i in
+            let f = rowFaces[i]
+            let lines = texts.filter { t in
+                f.face.contains(CGPoint(x: t.box.midX * kx, y: t.box.midY * ky)) && t.box.width * kx <= f.face.width
+            }
+            return settle(signs[i] ?? ("", ""), line: lines.count == 1 ? lines[0].text : "")
+        }
+        words = inKeeping(words.map { $0 ?? "" }, faces: rowFaces).map { Optional($0) }
+        // What the line reader made of that row goes. A face whose sign isn't read for sure (an arrow, a picture, a
+        // letter read two ways) is listed without words: a thing with a place, pressed by its ref like any other.
+        func onRow(_ t: SeenText) -> Bool {
+            let l = CGRect(x: t.box.minX * kx, y: t.box.minY * ky, width: t.box.width * kx, height: t.box.height * ky)
+            let mid = CGPoint(x: l.midX, y: l.midY)
+            let over = rowFaces.filter { $0.face.intersects(l) }
+            return over.contains { $0.face.contains(mid) } || over.count >= 2
+        }
+        var out = texts.filter { !onRow($0) }
+        for (i, f) in rowFaces.enumerated() {
+            let text = words[i] ?? ""
+            let box = CGRect(x: f.sign.minX / kx, y: f.sign.minY / ky, width: f.sign.width / kx, height: f.sign.height / ky)
+            var piece = SeenText(text: text, box: box, words: [SeenWord(text: text, box: box, range: text.startIndex..<text.endIndex)])
+            piece.look = Look(ink: f.ink, face: f.colour, back: f.back, size: CGSize(width: f.face.width / kx, height: f.face.height / ky))
+            out.append(piece)
+        }
+        return out
+    }
+
+    /// What a face reads as, going by two readings of its sign and what the reader of lines made of it: what two
+    /// of the three agree on, else the one reading there is; "" when they disagree (read two ways is not read).
+    static func settle(_ sign: (thrice: String, between: String), line: String) -> String {
+        // A nought and an O, a one and an I are one sign to a reader of lone capitals: which it is, its row says.
+        func fold(_ s: String) -> String { String(s.uppercased().map { $0 == "0" ? "O" : ($0 == "1" || $0 == "|" || $0 == "L" && s == "l") ? "I" : $0 }) }
+        func same(_ a: String, _ b: String) -> Bool { !a.isEmpty && fold(a) == fold(b) }
+        func pick(_ a: String, _ b: String) -> String { a.contains(where: \.isLetter) ? a : b }
+        let line = ScreenImage.latin(line.filter { !$0.isWhitespace })
+        if same(sign.thrice, sign.between) { return pick(sign.thrice, sign.between) }
+        if same(sign.thrice, line) { return pick(sign.thrice, line) }
+        if same(sign.between, line) { return pick(sign.between, line) }
+        let said = [sign.thrice, sign.between, line].filter { !$0.isEmpty }
+        return said.count == 1 ? said[0] : ""
+    }
+
+    /// The readings of a row's faces, in keeping with each other: in a row of capital letters a "0" is an O and a
+    /// "1" an I; in a row of digits it is the other way round.
+    static func inKeeping(_ words: [String], faces: [Patch]) -> [String] {
+        var out = words
+        // Faces of one row: about the same height, on one line.
+        var rows: [[Int]] = []
+        for i in faces.indices.sorted(by: { faces[$0].face.midY < faces[$1].face.midY }) {
+            if let r = rows.indices.last, let j = rows[r].last, abs(faces[j].face.midY - faces[i].face.midY) <= faces[i].face.height * 0.3 {
+                rows[r].append(i)
+            } else {
+                rows.append([i])
+            }
+        }
+        let toLetter: [Character: Character] = ["0": "O", "1": "I", "5": "S", "8": "B", "2": "Z", "|": "I", "l": "I"]
+        let toDigit: [Character: Character] = ["O": "0", "o": "0", "I": "1", "l": "1", "|": "1", "S": "5", "B": "8", "Z": "2"]
+        for row in rows {
+            let ones = row.map { out[$0] }.filter { $0.count == 1 }.compactMap(\.first)
+            let letters = ones.filter { $0.isLetter && $0.isUppercase }.count, digits = ones.filter(\.isNumber).count
+            guard ones.count >= 3 else { continue }
+            for i in row where out[i].count == 1 {
+                let c = out[i].first!
+                if letters * 10 >= ones.count * 7, let l = toLetter[c] { out[i] = String(l) }
+                else if letters * 10 >= ones.count * 7, c.isLetter, c.isLowercase { out[i] = String(c).uppercased() }
+                else if digits * 10 >= ones.count * 7, let d = toDigit[c] { out[i] = String(d) }
+            }
+        }
+        return out
+    }
+
+    /// Is the sign on this face something written (a letter, a figure, a word), and not a frame drawn just inside
+    /// the face's rim (an empty tile)?
+    static func lettered(_ p: Patch) -> Bool {
+        !(p.sign.width >= p.face.width * 0.66 && p.sign.height >= p.face.height * 0.66)
+    }
+
+    /// The button-like faces row *y* of *d* runs through, left to right.
+    static func faces(along y: Int, in d: Middle.Dots, wide: Int) -> [Patch] {
+        var out: [Patch] = []
+        for run in runs(row: y, in: d, wide: wide) where !run.open && run.x1 - run.x0 <= 170 {
+            let mid = (run.x0 + run.x1) / 2
+            if out.contains(where: { $0.face.contains(CGPoint(x: mid, y: y)) }) { continue }
+            // Looked for in the part of the picture around it: a face is no larger than that.
+            let around = CGRect(x: run.x0 - 14, y: y - 176, width: run.x1 - run.x0 + 29, height: 352)
+            guard let part = d.part(around), mid - part.x >= 1, y - part.y >= 1, mid - part.x < part.dots.w - 1, y - part.y < part.dots.h - 1,
+                  let k = key(from: (mid - part.x, y - part.y), in: part.dots) else { continue }
+            let dx = CGFloat(part.x), dy = CGFloat(part.y)
+            out.append(Patch(face: k.face.offsetBy(dx: dx, dy: dy), sign: k.sign.offsetBy(dx: dx, dy: dy), ink: k.ink, colour: k.colour, back: k.back))
+        }
         return out
     }
 
@@ -132,7 +330,7 @@ enum Keys {
         let kx = CGFloat(d.w) / max(cut.width, 1), ky = CGFloat(d.h) / max(cut.height, 1)
         let c = CGPoint(x: (p.x * scale - cut.minX) * kx, y: (p.y * scale - cut.minY) * ky)
         func off(_ r: CGRect) -> CGFloat { max(0, max(r.minX - c.x, c.x - r.maxX, r.minY - c.y, c.y - r.maxY)) }
-        var found: [(face: CGRect, ink: (Int, Int, Int), colour: (Int, Int, Int), back: (Int, Int, Int))] = []
+        var found: [Patch] = []
         var seeds: [(Int, Int)] = [(Int(c.x), Int(c.y))]
         for r in [4, 8, 12] {
             for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)] { seeds.append((Int(c.x) + dx * r, Int(c.y) + dy * r)) }
@@ -155,8 +353,17 @@ enum Keys {
                          look: Look(ink: best.ink, face: best.colour, back: best.back, size: face.size)))
     }
 
+    /// A button-like patch: its face, the box of the sign on it, and the colours of the sign, the face and what is behind it.
+    struct Patch {
+        let face: CGRect
+        let sign: CGRect
+        let ink: (Int, Int, Int)
+        let colour: (Int, Int, Int)
+        let back: (Int, Int, Int)
+    }
+
     /// The button-like patch the dot *s* is on: one colour, a filled box of a button's size, a sign in its middle.
-    static func key(from s: (Int, Int), in d: Middle.Dots) -> (face: CGRect, ink: (Int, Int, Int), colour: (Int, Int, Int), back: (Int, Int, Int))? {
+    static func key(from s: (Int, Int), in d: Middle.Dots) -> Patch? {
         let face = d.at(s.0, s.1)
         func same(_ x: Int, _ y: Int) -> Bool {
             let c = d.at(x, y)
@@ -209,7 +416,8 @@ enum Keys {
         for x in (minX - 3)...(maxX + 3) { take(x, minY - 3); take(x, maxY + 3) }
         for y in (minY - 3)...(maxY + 3) { take(minX - 3, y); take(maxX + 3, y) }
         guard !top.isEmpty, !out.isEmpty else { return nil }
-        return (box, (mid(top) { $0.0 }, mid(top) { $0.1 }, mid(top) { $0.2 }), face, (mid(out) { $0.0 }, mid(out) { $0.1 }, mid(out) { $0.2 }))
+        return Patch(face: box, sign: sign, ink: (mid(top) { $0.0 }, mid(top) { $0.1 }, mid(top) { $0.2 }), colour: face,
+                     back: (mid(out) { $0.0 }, mid(out) { $0.1 }, mid(out) { $0.2 }))
     }
 
     /// The colours of a button: of the words in *l*, of the *face* they are on, of what is right behind the face.
@@ -417,6 +625,22 @@ extension Keys {
             c.setFillColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
             c.fill(r)
         }
+        // A capital letter drawn in the middle of *r*, 26 points tall (the picture counts from its top-left corner).
+        func letter(_ c: CGContext, _ ch: Character, _ r: CGRect, _ rgb: (CGFloat, CGFloat, CGFloat)) {
+            let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 26 / 0.72, nil)
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: String(ch), attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1),
+            ]))
+            let w = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            c.saveGState()
+            c.translateBy(x: r.midX - w / 2, y: r.midY + 13)
+            c.scaleBy(x: 1, y: -1)
+            c.textPosition = .zero
+            CTLineDraw(line, c)
+            c.restoreGState()
+        }
+        let letters = Array("QWERTY")
         // A row of drawn keys is read as one piece: it is cut into a piece per key. A key that is off is drawn
         // sunk into the page, and reads as greyed out.
         let page: (CGFloat, CGFloat, CGFloat) = (0.23, 0.5, 0.77)
@@ -428,9 +652,9 @@ extension Keys {
                 fill(c, CGRect(x: 0, y: 0, width: 420, height: 300), page)
                 for i in 0..<6 {
                     if off.contains(i) {
-                        fill(c, key(i), (0.36, 0.61, 0.84)); fill(c, sign(i), (0.18, 0.46, 0.71))
+                        fill(c, key(i), (0.36, 0.61, 0.84)); letter(c, letters[i], key(i), (0.18, 0.46, 0.71))
                     } else {
-                        fill(c, key(i).insetBy(dx: -2, dy: -2), (0, 0, 0)); fill(c, key(i), (0.92, 0.92, 0.92)); fill(c, sign(i), (0, 0, 0))
+                        fill(c, key(i).insetBy(dx: -2, dy: -2), (0, 0, 0)); fill(c, key(i), (0.92, 0.92, 0.92)); letter(c, letters[i], key(i), (0, 0, 0))
                     }
                 }
                 // One wide button with two words on it, and a line with a word a highlight runs behind.
@@ -465,7 +689,8 @@ extension Keys {
                       got.contains { $0.text == "Play Hand" && !$0.dim } && got.contains { $0.text == "the quick fox" })
             }
             let cut = Keys.sorted([two2], in: one, scale: 1)
-            add("two keys read as two words of a line are two pieces", cut.map(\.text) == ["Q", "W"])
+            add("two keys read as two words of a line are two pieces, and the rest of their row is found with them",
+                  cut.map(\.text).sorted() == ["E", "Q", "R", "T", "W", "Y"], note: cut.map(\.text).joined(separator: " | "))
             // A key whose letter wasn't read is still a button; on the edge between two, none is chosen.
             let read = Keys.sorted([two2], in: one, scale: 1)
             func bare(_ x: CGFloat, _ y: CGFloat, in image: CGImage = one, scale: CGFloat = 1) -> Keys.Choice {

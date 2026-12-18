@@ -599,6 +599,7 @@ enum HandsCLI {
             // A row of drawn keys is a piece per key, the ones that are off read as greyed out, a key whose letter
             // wasn't read is still a button, and a point between two is neither (Keys.checks: no window needed).
             for c in Keys.checks() { check(c.name, c.ok, note: c.note) }
+            for c in PictureChange.checks() { check(c.name, c.ok, note: c.note) }
             // A window pictured out of its display: its frame counted from the display's corner.
             let second = CGRect(x: 1920, y: -200, width: 2560, height: 1440)
             check("a window on a second display is counted from that display's corner",
@@ -1781,6 +1782,8 @@ enum HandsCLI {
                 r = await cact(["action": "press", "at": [bx, by], "exact": true])
                 await nap(0.4)
                 check("exact: the very point is clicked, beside the button", ok(r) && int("canvasRefill") == n && say(r).contains("the point ("), r)
+                check("…and a click that did nothing says so from the pictures: nothing in the picture changed",
+                      say(r).contains("Nothing in the picture of the window changed") && r["image"] == nil && (r["picture_changed"] as? Bool) == false, r)
                 r = await cact(["action": "press", "at": [bx, by]])
                 hit5 = await until { int("canvasRefill") == n + 1 }
                 check("a point just beside a drawn button clicks the button's middle, and says so",
@@ -1800,6 +1803,25 @@ enum HandsCLI {
                 r = await cact(["action": "press", "ref": tossRef])
                 var hitKey = await until { int("canvasToss") == n + 1 }
                 check("a press on one key's ref clicks that key, not its neighbour", ok(r) && hitKey && int("canvasKeep") == keepN, r)
+                check("each thing read off a picture is listed with its place on the picture's grid",
+                      keysSeen.components(separatedBy: "\n").contains { $0.contains("“Toss”") && $0.contains(" at [") }, note: keysSeen)
+                check("an act in a window worked from its picture comes with a picture of the part it changed",
+                      (r["by_picture"] as? Bool) == true && (r["picture_changed"] as? Bool) == true
+                      && ((r["image"] as? String)?.isEmpty == false) && (r["image_box"] as? [Int])?.count == 4 && say(r).contains("The picture of the window changed"), r)
+                // A point given with what it is meant for: the name counts where the point is a key off.
+                n = int("canvasToss")
+                var keepWas = int("canvasKeep")
+                r = await cact(["action": "press", "at": [(26.0 + 27) * ppp, (bar + 62 + 15) * ppp], "expect": "Toss"])
+                hitKey = await until { int("canvasToss") == n + 1 }
+                check("a point on one key given as meant for its neighbour clicks the neighbour, and says so",
+                      ok(r) && hitKey && int("canvasKeep") == keepWas && say(r).contains("right beside it"), r)
+                keepWas = int("canvasKeep")
+                r = await cact(["action": "press", "at": [(26.0 + 27) * ppp, (bar + 62 + 15) * ppp], "expect": "Launch"])
+                await nap(0.4)
+                check("…meant for something the picture doesn't show: nothing is clicked", !ok(r) && code(r) == "not_that" && int("canvasKeep") == keepWas, r)
+                r = await cact(["action": "press", "at": [(26.0 + 27) * ppp, (bar + 62 + 15) * ppp], "expect": "Keep"])
+                hitKey = await until { int("canvasKeep") == keepWas + 1 }
+                check("…meant for the key it is on: that key is clicked", ok(r) && hitKey, r)
                 n = int("canvasHold")
                 r = await cact(["action": "press", "ref": holdRef])
                 await nap(0.4)

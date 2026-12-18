@@ -221,7 +221,13 @@ enum Middle {
             FileHandle.standardError.write(Data("--middle <picture> [x y]…\n".utf8))
             exit(2)
         }
-        let w = CGFloat(image.width), h = CGFloat(image.height)
+        // --points <width>: the picture is of a window that many points wide (the app reads one at about two
+        // pixels a point); without it, a pixel is a point.
+        var scale: CGFloat = 1
+        if let k = args.firstIndex(of: "--points"), k + 1 < args.count, let pts = Double(args[k + 1]), pts > 0 {
+            scale = CGFloat(image.width) / CGFloat(pts)
+        }
+        let w = CGFloat(image.width) / scale, h = CGFloat(image.height) / scale
         var texts: [SeenText] = []
         for var line in ScreenImage.textLines(image) {
             func points(_ r: CGRect) -> CGRect { CGRect(x: r.minX * w, y: r.minY * h, width: r.width * w, height: r.height * h) }
@@ -231,30 +237,32 @@ enum Middle {
         }
         var out: [String: Any] = [:]
         let t0 = Date()
-        if !args.contains("--whole") { texts = Keys.sorted(texts, in: image, scale: 1) }
+        if !args.contains("--whole") { texts = Keys.sorted(texts, in: image, scale: scale) }
         out["sort_ms"] = Int(Date().timeIntervalSince(t0) * 1000)
         func box(_ r: CGRect) -> [Int] { [Int(r.minX.rounded()), Int(r.minY.rounded()), Int(r.maxX.rounded()), Int(r.maxY.rounded())] }
         out["buttons"] = texts.enumerated().compactMap { k, t -> [String: Any]? in
             let mid = CGPoint(x: t.box.midX, y: t.box.midY)
-            guard let f = button(at: mid, labels: texts.map(\.box), in: image, scale: 1), f.label == k else { return nil }
+            guard let f = button(at: mid, labels: texts.map(\.box), in: image, scale: scale), f.label == k else { return nil }
             return ["label": t.text, "text": box(t.box), "face": box(f.face), "middle": [Int(f.middle.x.rounded()), Int(f.middle.y.rounded())], "n": k]
         }
         out["texts"] = texts.map { ["text": $0.text, "box": box($0.box), "dim": $0.dim] as [String: Any] }
         var asked: [[String: Any]] = []
-        let nums = args[(i + 2)...].filter { $0 != "--whole" }.compactMap { Double($0) }
+        var rest = Array(args[(i + 2)...]).filter { $0 != "--whole" }
+        if let k = rest.firstIndex(of: "--points") { rest.removeSubrange(k...min(k + 1, rest.count - 1)) }
+        let nums = rest.compactMap { Double($0) }
         for k in stride(from: 0, to: nums.count - 1, by: 2) {
             let p = CGPoint(x: nums[k], y: nums[k + 1])
-            let pick = choice(at: p, labels: texts.map(\.box), in: image, scale: 1)
+            let pick = choice(at: p, labels: texts.map(\.box), in: image, scale: scale)
             if pick.between {
                 asked.append(["at": [Int(p.x), Int(p.y)], "between": true])
             } else if let f = pick.found {
                 asked.append(["at": [Int(p.x), Int(p.y)], "button": texts[f.label].text, "face": box(f.face),
                               "middle": [Int(f.middle.x.rounded()), Int(f.middle.y.rounded())]])
-            } else if case .one(let k) = Keys.bare(at: p, texts: texts.map(\.box), in: image, scale: 1) {
+            } else if case .one(let k) = Keys.bare(at: p, texts: texts.map(\.box), in: image, scale: scale) {
                 asked.append(["at": [Int(p.x), Int(p.y)], "button": NSNull(), "bare": box(k.face),
                               "middle": [Int(k.middle.x.rounded()), Int(k.middle.y.rounded())],
                               "greyed": Keys.greyed(k.look, beside: texts)])
-            } else if case .between = Keys.bare(at: p, texts: texts.map(\.box), in: image, scale: 1) {
+            } else if case .between = Keys.bare(at: p, texts: texts.map(\.box), in: image, scale: scale) {
                 asked.append(["at": [Int(p.x), Int(p.y)], "button": NSNull(), "between": true])
             } else {
                 asked.append(["at": [Int(p.x), Int(p.y)], "button": NSNull()])

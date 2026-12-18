@@ -251,6 +251,26 @@ steps in one go and checks the result. A typical request takes two to four secon
   two buttons side by side came as one piece ("A S", "DFGHJKL"), and a press on it landed in its middle: between
   two keys. A piece that lies on several drawn faces is cut into a piece per face, each with its own ref and
   placed on its own face's middle.
+- **A row of keys is read a key at a time.** A reader of lines reads a row of drawn keys differently from one
+  picture to the next: letters go missing, two keys merge, a whole row isn't seen. Where three or more faces of
+  one size stand in a row, each face is read on its own, twice, and the two readings and the line's must agree;
+  rows of the same faces above and below are found from it. A face that isn't read for sure is still listed,
+  with its ref and place, as a key whose sign wasn't read: it can be pressed, and a picture shows what it is.
+- **Each thing has its place.** What is read off a picture is listed with its place on the picture's grid
+  (`[t7] “Deal” at [512, 880]`), so two things that read the same are told apart and an agent sees where a
+  point would have to be.
+- **A point says what it is meant for.** `press` with `at` takes `expect`: what is written on the thing meant.
+  Where the point is on something else, the one thing of that name right beside it is clicked and the answer
+  says so; with none there, nothing is clicked and the answer says what is at the point and where the name is
+  read. A point a key off never presses the neighbour.
+- **See, act, check.** A window worked from its picture says nothing about what a click did, and its text read
+  again is no measure (it reads differently each time). So every act there is checked by pictures: one right
+  before it, one after the window has stopped changing, compared dot by dot. The answer says where the picture
+  changed and what is read there now, or that nothing in it changed, and carries a picture of the changed part
+  (`image`, with `image_box` = that part on the grid). What moves by itself (an animation behind a board) is
+  known from two pictures taken before the act and left out. An agent reads what its step did from the answer:
+  no picture has to be taken after each step. `wait` and `then` with a text read the picture too there, also a
+  word spelled across tiles.
 - **Greyed out.** A drawn thing has no "enabled" to ask for. One drawn sunk into the page — its words barely
   differ from its face, its face barely from what is behind it — beside others of its size whose words stand
   out is listed as `(greyed out)`, and a press on it is refused as off, by its ref or by a point (`exact: true`
@@ -259,6 +279,12 @@ steps in one go and checks the result. A typical request takes two to four secon
   someone waits for each. A window that shares little of what it shows is worked from its picture, where every
   step is reading and deciding; once the Mac says so, the rest of the turn runs at the model's highest level.
   A level set for Captain for Mac turns in the agent's settings (Reasoning effort) is kept instead.
+  An app once found to be worked from its picture is thought about at that level from the first step of every
+  later request, and the quick way (Turbo, `quick`) leaves it to the agent: there every step is seen and decided.
+- **What was worked out is kept.** How an app is worked is found by trying. `learned` (app, text) keeps what an
+  agent confirmed, as one of its insights tagged with the app; it comes back with the first answer from that app
+  in a later run, and `replaces` corrects a note that proved wrong. Only how the app works is kept, and only in
+  a run that did something on the Mac.
 - **A pause.** `wait` with only a `timeout` waits that many seconds (five at most) and goes on: for a game's
   animation or anything that moves by itself and says nothing when it is done.
 - **A picture carries its question.** `shot` takes `ask` ("which words are red?"). An agent whose model sees
@@ -549,6 +575,11 @@ answer it.
   to press a button and fill a field in the page inside the test window: done only when the `mac` tool
   handed the page over, the `browser` tool then did both in the stand-in page, and the test window's own
   page was never touched.
+- See, act, check: `--check-change` compares drawn pictures with no window (one tile changed is one place, two
+  far apart are two, what moves by itself is left out); `--check-keys` reads rows of drawn letter keys a key at a
+  time; `--middle <picture> --points <width>` lists what is read in a saved picture as a window that wide.
+  `--selftest-hands` adds, in the canvas window: a click that did nothing says so, an act comes with the changed
+  part, each listed thing has its place, and a point meant for a neighbour's name clicks the neighbour or nothing.
 - Hands plan H7d (voice): `--selftest-voice` makes no sound and uses no microphone — everything is said
   at volume 0, and the person's voice is given as the words a recognizer would have heard. It checks what
   is said (markup, code, tables and addresses are never read out; one or two whole sentences), whose

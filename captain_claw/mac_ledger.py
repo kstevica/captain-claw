@@ -122,7 +122,7 @@ class Tally:
         app = self._app(extra, args) if ok else _one_line(args.get("app"), 60)
         changed = ok and (
             action in _SURE_ACTS or bool(extra.get("then")) or bool(data.get("handed"))
-            or bool(_CHANGE_RE.search(said))
+            or bool(_CHANGE_RE.search(said)) or extra.get("picture_changed") is True
         ) and not extra.get("unsure")
         self._act(_asked(action, args), app, ok, changed, said)
 

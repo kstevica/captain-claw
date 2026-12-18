@@ -101,6 +101,10 @@ OFF_TRACK_MAX = 0.2
 MAX_OFF_TRACK = 2             # rounds in a row
 MAX_FAILED = 3                # rounds in a row in which a step didn't go through
 
+# A window worked from its picture (a game, a canvas, a remote screen) is never the quick way's. Every step there is
+# reading a picture and deciding a move, which a plan made without seeing can't be: given a word game it pressed
+# the same button three times and used up the round's tries.
+BY_PICTURE_WHY = "that window is worked from its picture (a game, a canvas), where every step is the agent's own to see and decide"
 # The person's rules said no: nothing more is tried, the answer says so.
 FINAL = mac_ledger.SAID_NO | {"not_allowed", "no_answer", "locked", "others_turn", "secret", "away_off", "asked"}
 # Nothing on the Mac can be reached: the full agent says what there is to say about it.
@@ -423,6 +427,7 @@ class _Work:
         self.emit = emit or (lambda *a, **k: None)
         self.app, self.window, self.recent, self.pointing = app, window, recent, pointing
         self.out = Outcome("hand_over")
+        self.by_picture = False                              # the window in hand is worked from its picture
         self.tally = self.out.tally
         self.sorted_first = sort          # Jev says first whether it is a quick job at all
         self.last_worked = last_worked    # no app named or given: the window this agent last worked is looked at
@@ -459,6 +464,8 @@ class _Work:
             self.out.calls["mac"] += 1
             self.out.seconds["mac"] += time.monotonic() - t0
         self.tally.note(action, args, data)
+        if mac.by_picture(data):
+            self.by_picture = True
         steps = args.get("steps") if action == "batch" else None
         self._trace(f"{action}({','.join(str(s.get('action')) for s in steps)})" if steps else action, t0,
                     "" if data.get("ok") else str(data.get("code") or "failed"))
@@ -778,6 +785,8 @@ class _Work:
             first = await self._first()
             if first is None:
                 return self.end("hand_over", why="the Mac can't be reached")
+            if self.by_picture:
+                return self.end("hand_over", why=BY_PICTURE_WHY)
             self.messages.append({"role": "user", "content": first})
             return await self._rounds(t0, sort)
         finally:
@@ -794,6 +803,8 @@ class _Work:
                 own = self.max_own_s + earned * EARNED_S
                 if spent - self.out.seconds["mac"] > own or (self.max_wall_s and spent > self.max_wall_s):
                     return self.end("hand_over", why="it took too long")
+                if self.by_picture:
+                    return self.end("hand_over", why=BY_PICTURE_WHY)
                 self.out.rounds += 1
                 planning = asyncio.create_task(self.think(self.messages))
                 try:

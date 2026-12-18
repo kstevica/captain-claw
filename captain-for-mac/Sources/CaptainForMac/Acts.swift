@@ -170,6 +170,8 @@ final class HandsSession {
     var nextSeen = 1
     /// The last whole picture given of each window: a point (press at=) is a place in it.
     var pictures: [AXKey: Picture] = [:]
+    /// The windows an agent works from their picture: an act in one answers with what it changed in the picture.
+    var byPicture: Set<AXKey> = []
     /// What a request cost: how many times a window was read, and how long that took.
     var walks = 0
     var walkMs = 0.0
@@ -792,8 +794,10 @@ final class HandsSession {
         let beyond = await seenBeyond(t, win, w)
         if !beyond.note.isEmpty { lines.append(beyond.note) }
         lines += beyond.lines
-        return ["say": head, "outline": lines.joined(separator: "\n"), "controls": controls, "off_screen": w.deferred,
-                "seen": beyond.lines.count]
+        var out: [String: Any] = ["say": head, "outline": lines.joined(separator: "\n"), "controls": controls, "off_screen": w.deferred,
+                                  "seen": beyond.lines.count]
+        if byPicture.contains(AXKey(el: win)) { out["by_picture"] = true }
+        return out
     }
 
     /// An outline shorter than this is always given whole: the difference would save nothing.
@@ -953,7 +957,7 @@ final class HandsSession {
     /// Run an act and answer with what it changed: the app's own signals say
     /// when it has settled, then the window is read again and compared.
     func withEffects(_ t: Target, window: AXUIElement?, target: RefTable.Entry? = nil, quiet: Double = 0.2, most: Double = 0.45,
-                     reportValue: Bool = true, use: HandsGate.Use = .act,
+                     reportValue: Bool = true, use: HandsGate.Use = .act, picture read: Read? = nil,
                      _ body: @MainActor () async throws -> Done) async throws -> [String: Any] {
         // The gate: not the deck's pages, not while the person is using the window. The frame goes on it.
         try gate.enter(t.app, window, use)
@@ -985,6 +989,9 @@ final class HandsSession {
         }
         let before = snap(t)
         let valueBefore = target.flatMap { $0.secure ? nil : valueString($0.ax) }
+        // A window worked from its picture: pictured right before the act, to tell what the act changes in it.
+        var watched: Watched?
+        if let window, read != nil || byPicture.contains(AXKey(el: window)) { watched = await watchPicture(t, window, read: read) }
         watcher?.reset()
 
         let done: Done
@@ -1078,6 +1085,17 @@ final class HandsSession {
                         say.append("It now holds \(now.count) characters.")
                     }
                 }
+            }
+        }
+        if let watched, let window, let seen = await pictureAfter(watched, t, window) {
+            say.append(seen.say)
+            changed += seen.lines
+            out["by_picture"] = true
+            out["picture_changed"] = seen.changed
+            if let image = seen.image, let jpeg = ScreenImage.jpeg(image) {
+                out["image"] = jpeg.base64EncodedString()
+                out["image_type"] = "image/jpeg"
+                if let box = seen.box, let frame = AX.frame(window) { out["image_box"] = Self.gridBox(box, frame.size) }
             }
         }
         if !changed.isEmpty {
@@ -1178,8 +1196,13 @@ final class HandsSession {
         let t0 = Date()
         var what = ""
         while true {
-            let (is_, words) = holds(c, t)
+            var (is_, words) = holds(c, t)
             what = words
+            // In a window worked from its picture the words are in the picture, not in the outline.
+            if !is_, let text = c["text"] as? String, c["kind"] == nil, c["in"] == nil, let win = try? window(t, c),
+               byPicture.contains(AXKey(el: win)), let read = try? await readWindow(t, win, patience: 2.5) {
+                is_ = Self.reads(text, in: read.texts)
+            }
             if is_ != gone {
                 let took = Date().timeIntervalSince(t0)
                 let waited = took < 0.05 ? "Already" : String(format: "After %.1f s", took)
@@ -1194,6 +1217,19 @@ final class HandsSession {
         }
         throw Fail("timeout", gone ? String(format: "After %.1f s %@ is still there.", limit, what)
                    : String(format: "After %.1f s there is still no %@.", limit, what))
+    }
+
+    /// Do these words stand in what was read off a picture? Along one line, also across keys or tiles that each
+    /// hold a letter of them.
+    static func reads(_ text: String, in texts: [SeenText]) -> Bool {
+        let want = norm(text)
+        guard !want.isEmpty else { return false }
+        let tight = want.replacingOccurrences(of: " ", with: "")
+        for row in Geometry.rows(texts, box: { $0.box }) {
+            let words = row.map { norm($0.text) }.filter { !$0.isEmpty }
+            if words.joined(separator: " ").contains(want) || words.joined().contains(tight) { return true }
+        }
+        return false
     }
 
     // ── batch ──
@@ -1242,8 +1278,20 @@ final class HandsSession {
                 break
             }
         }
+        // Of the pictures the steps came with (what each changed in a window worked from its picture), the last
+        // one travels with the batch's answer.
+        var shown: [String: Any] = [:]
+        for i in results.indices {
+            if let image = results[i]["image"] {
+                shown = ["image": image, "image_type": results[i]["image_type"] ?? "image/jpeg", "image_step": i + 1]
+                if let box = results[i]["image_box"] { shown["image_box"] = box }
+            }
+            if results[i]["by_picture"] != nil { shown["by_picture"] = true }
+            for key in ["image", "image_type", "image_box"] { results[i][key] = nil }
+        }
         var say = ok ? "All \(steps.count) steps done." : "Stopped at step \(results.count) of \(steps.count): \((results.last?["say"] as? String) ?? "")"
         var out: [String: Any] = ["ok": ok, "steps": results, "done": ok ? results.count : results.count - 1]
+        for (k, v) in shown { out[k] = v }
         // What the steps changed, all told: each window they worked is read once and
         // compared with how it read before the first of them.
         var changed: [String] = []

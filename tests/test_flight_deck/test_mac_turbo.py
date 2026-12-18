@@ -1074,3 +1074,31 @@ async def test_a_part_leaves_the_turn_open_and_the_next_request_untold(monkeypat
     out = await mt.run_clip("Press Sheet3 in Excel", owner="alice", slug="scout", host="h", port=1, auth="", jev=False, part=True)
     assert (out.kind, out.text, out.tally.acted) == ("done", "Sheet3 is selected.", 1) and "press" in asked
     assert over == [] and mt.recent("alice", "scout") == []
+
+
+# ── A window worked from its picture is never the quick way's ─────────
+
+
+class Canvas(Rig):
+    """The window in hand is a game or a canvas: the Mac says so with the look."""
+
+    async def act(self, action: str, args: dict) -> dict:
+        if action == "look":
+            self.asked.append((action, args))
+            return {"ok": True, "content": "Board — window “Board”\nThis window shares little of what it shows. Read from a picture of it:\n[t1] “Deal” at [500, 900]",
+                    "data": {"in_app": "Board", "by_picture": True}}
+        return await super().act(action, args)
+
+
+def test_a_window_worked_from_its_picture_goes_to_the_full_agent_before_anything_is_done():
+    rig = Canvas([plan(PRESS, finish=True, say="Done.")], [did()], apps=["Board"])
+    out = rig.run("Play a round", app="Board")
+    assert out.kind == "hand_over" and out.why == mt.BY_PICTURE_WHY
+    assert not rig.worked and not rig.prompts          # no plan was asked for, nothing was pressed
+
+
+def test_a_window_that_turns_out_to_be_one_mid_way_is_handed_over_too():
+    marked = {**did("Clicked “Deal”."), "data": {"in_app": "Board", "by_picture": True, "picture_changed": True}}
+    rig = Rig([plan(PRESS), plan(PRESS, finish=True, say="Done.")], [marked, did()])
+    out = rig.run()
+    assert out.kind == "hand_over" and out.why == mt.BY_PICTURE_WHY and len(rig.worked) == 1

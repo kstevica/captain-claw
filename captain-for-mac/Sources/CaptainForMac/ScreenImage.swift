@@ -173,6 +173,108 @@ enum ScreenImage {
         return req
     }
 
+    /// What is written on one drawn key or tile (*crop* = the face inside its rim; *face* = its colour), read two
+    /// ways. The sign is drawn afresh, black on white whatever its colours were (a greyed-out key's letter is as
+    /// clear as any). A reader of lines often sees nothing in one lone letter, so it is shown the sign three times
+    /// in a row ("QQQ"), and once between two letters it knows ("RQR"), which also say which way up the line is.
+    /// Each is "" when it reads as nothing that way (an arrow, a picture).
+    static func sign(_ crop: CGImage, face: (Int, Int, Int)) -> (thrice: String, between: String) {
+        let w = crop.width, h = crop.height
+        guard w >= 4, h >= 4 else { return ("", "") }
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let drew: Bool = px.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(crop, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drew else { return ("", "") }
+        // How far each dot is from the face's colour; the furthest is the sign's own colour.
+        var far = [Int](repeating: 0, count: w * h)
+        var most = 0
+        for i in 0..<(w * h) {
+            let d = max(abs(Int(px[i * 4]) - face.0), abs(Int(px[i * 4 + 1]) - face.1), abs(Int(px[i * 4 + 2]) - face.2))
+            far[i] = d
+            most = max(most, d)
+        }
+        guard most >= 24 else { return ("", "") }
+        var x0 = w, x1 = -1, y0 = h, y1 = -1
+        for y in 0..<h { for x in 0..<w where far[y * w + x] * 2 >= most {
+            x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y)
+        } }
+        guard x1 >= x0, y1 - y0 >= 3 else { return ("", "") }
+        let gw = x1 - x0 + 1, gh = y1 - y0 + 1
+        var ink = [UInt8](repeating: 255, count: gw * gh)
+        for y in 0..<gh { for x in 0..<gw {
+            ink[y * gw + x] = UInt8(255 - min(255, far[(y + y0) * w + x + x0] * 255 / most))
+        } }
+        guard let grey = CGDataProvider(data: Data(ink) as CFData),
+              let glyph = CGImage(width: gw, height: gh, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: gw, space: CGColorSpaceCreateDeviceGray(),
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: grey, decode: nil,
+                                  shouldInterpolate: true, intent: .defaultIntent) else { return ("", "") }
+        let ch = 96, pad = 60
+        let cw = max(6, Int(CGFloat(gw) * CGFloat(ch) / CGFloat(gh)))
+        func page(_ width: Int, _ draw: (CGContext) -> Void) -> String {
+            guard let ctx = CGContext(data: nil, width: width, height: ch + pad * 2, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return "" }
+            ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: ch + pad * 2))
+            ctx.interpolationQuality = .high
+            draw(ctx)
+            guard let big = ctx.makeImage() else { return "" }
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false          // letters, not a word to correct
+            req.recognitionLanguages = ["en-US"]
+            do { try VNImageRequestHandler(cgImage: big, options: [:]).perform([req]) } catch { return "" }
+            return (req.results ?? []).sorted { $0.boundingBox.minX < $1.boundingBox.minX }
+                .compactMap { $0.topCandidates(1).first?.string }.joined().filter { !$0.isWhitespace }
+        }
+        // Three times over: what it reads as is a third of that, when it divides.
+        let gap = 16
+        var thrice = page(pad * 2 + 3 * cw + 2 * gap) { ctx in
+            for i in 0..<3 { ctx.draw(glyph, in: CGRect(x: pad + i * (cw + gap), y: pad, width: cw, height: ch)) }
+        }
+        if thrice.count % 3 == 0, !thrice.isEmpty, String(repeating: String(thrice.prefix(thrice.count / 3)), count: 3) == thrice {
+            thrice = String(thrice.prefix(thrice.count / 3))
+        } else {
+            thrice = ""
+        }
+        // Between two of a letter the reader knows.
+        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, CGFloat(ch) / 0.72, nil)
+        let side = CTLineCreateWithAttributedString(NSAttributedString(string: String(carrier), attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 0, green: 0, blue: 0, alpha: 1),
+        ]))
+        let sw = Int(CTLineGetTypographicBounds(side, nil, nil, nil).rounded(.up))
+        var between = page(pad * 2 + sw * 2 + 28 + cw) { ctx in
+            ctx.textPosition = CGPoint(x: pad, y: pad)
+            CTLineDraw(side, ctx)
+            ctx.draw(glyph, in: CGRect(x: pad + sw + 14, y: pad, width: cw, height: ch))
+            ctx.textPosition = CGPoint(x: pad + sw + 28 + cw, y: pad)
+            CTLineDraw(side, ctx)
+        }
+        if between.count >= 3, between.first == carrier, between.last == carrier {
+            between.removeFirst()
+            between.removeLast()
+        } else {
+            between = ""
+        }
+        return (latin(thrice), latin(between))
+    }
+
+    /// The letter a sign is put between to be read: one that is no letter upside down, so the line has one way up
+    /// (between two H a W reads as M).
+    static let carrier: Character = "R"
+
+    /// Letters of other alphabets that are drawn like a Latin one, as that one (a reader of lone capitals mixes them).
+    static func latin(_ s: String) -> String {
+        let like: [Character: Character] = ["А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P", "С": "C", "Т": "T",
+                                            "Х": "X", "У": "Y", "Ι": "I", "І": "I", "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z", "Η": "H", "Κ": "K",
+                                            "Μ": "M", "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X"]
+        return String(s.map { like[$0] ?? $0 })
+    }
+
     /// The text in *image*, top to bottom, on this Mac (Vision).
     static func ocr(_ image: CGImage, mode: String = "accurate") -> String {
         let req = textRequest(mode)
