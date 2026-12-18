@@ -22,8 +22,8 @@ with its own binary, to compare), BENCH_REAL=on (adds one task in a real app,
 Calculator; it is started for the task and quit after it unless it was already
 open), BENCH_WAY (``agent``, the default: the task goes to the agent's chat;
 ``mac``: it is sent as Captain for Mac sends a request, to the full agent;
-``turbo``: the same, worked the quick way — mac_turbo.py), BENCH_MORE=on (four
-more tasks, for the last two ways), BENCH_PICTURES (``send`` or ``describe``: with turbo and a Jev key, a picture of the
+``turbo``: the same, worked the quick way — mac_turbo.py), BENCH_MORE=on (five
+more tasks, for the last two ways; each row's ``quick`` counts the parts the agent gave back to the quick way), BENCH_PICTURES (``send`` or ``describe``: with turbo and a Jev key, a picture of the
 window goes into Jev's check), BENCH_JEV_KEY (a Jev
 key for the private deck: turbo's checks are made with it), E2E_TIMEOUT (seconds a task may take, default 240), E2E_CONTEXT.
 
@@ -116,6 +116,11 @@ MORE: list[dict] = [
     {"id": "handed", "task": "Write a short poem about the sea, save it as poem.txt among your own files, and put the poem's title into the Name field here.",
      # Not a quick job: the full agent's, however it is asked.
      "check": lambda s, a: bool(s.get("field")) and s.get("button") == 0},
+    {"id": "back", "task": "Write a two-line note about tea and save it as tea.txt among your own files. Then, in this window: "
+                           "put the note's first line into the Name field, tick “Tick me” and set the pop-up beside Name to “Two”.",
+     # The file is the agent's; the window part is a plain run of steps it can give back to the quick way
+     # (the row's "quick" says how many times it did).
+     "check": lambda s, a: bool(s.get("field")) and s.get("check") is True and s.get("popup") == "Two"},
 ]
 REAL = {"id": "calculator", "real": "Calculator", "answers": "yes,yes",
         "task": "On my Mac, open Calculator, work out 17 × 23 in it, and tell me the result it shows.",
@@ -260,6 +265,9 @@ async def one(task: dict, n: int, client: DeckClient, deck: PrivateDeck, binary:
             row["rounds"] = sum(1 for m in messages if m.get("role") == "assistant")
             row["mac_chars"] = sum(len(str(m.get("content") or "")) for m in messages
                                    if m.get("role") == "tool" and (m.get("tool_name") or m.get("name")) == "mac")
+            # Parts of its turn the agent gave back to the quick way (the mac tool's quick).
+            row["quick"] = sum(1 for m in messages if m.get("role") == "tool" and (m.get("tool_name") or m.get("name")) == "mac"
+                               and "The quick way " in str(m.get("content") or "")[:400])
         except Exception:
             row["rounds"] = None
         if row.get("turbo"):

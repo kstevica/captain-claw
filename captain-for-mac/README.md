@@ -210,6 +210,11 @@ steps in one go and checks the result. A typical request takes two to four secon
 - What isn't a quick job goes to the agent as before, with a note of what was done already: writing,
   files, the web, a judgement ("what should I answer?"), many items, or steps that get nowhere. So does every
   request with files attached, and everything while your privacy gate is on.
+- **And back again.** A request the agent took over isn't the agent's to the last press. While Turbo is on, the
+  agent can give a plain part of its turn back to the quick loop (its `mac` tool, `quick` with a goal in words:
+  "in Word, Edit > Paste Special…, Paste link, OK") and go on when that answers. The agent decides which parts
+  are that simple; the steps run under the same rules, and they are in the turn's record and its receipt.
+  Jev isn't asked about these parts: the goal is the agent's own text, not your request.
 - Its closing sentence is checked against what really ran, like every answer. A step that went through
   without a visible change is never done a second time, and a step planned after a search waits until the
   search was read.
@@ -224,7 +229,8 @@ steps in one go and checks the result. A typical request takes two to four secon
   (its reading of pictures is a preview on its side), the check is made in words.
 
 The loop is `captain_claw/flight_deck/mac_turbo.py`. `checks/bench.py` times it against the agent's own turn
-on the fixture (`BENCH_WAY=turbo`, `BENCH_PICTURES=send`).
+on the fixture (`BENCH_WAY=turbo`, `BENCH_PICTURES=send`; with `BENCH_MORE=on` the tasks `handed` and `back`
+are ones the agent takes over, and a row's `quick` counts the parts it gave back).
 
 ## Recordings: show it once, an agent does it again
 

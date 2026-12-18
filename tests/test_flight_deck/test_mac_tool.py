@@ -336,7 +336,9 @@ def test_the_tool_is_listed_where_the_deck_needs_it_and_nowhere_a_member_reaches
     assert MacTool.name == "mac"
     # The tool asks for what the deck carries, no more.
     assert mac_tool.ACTIONS == mac_hands.ACTIONS and mac_tool.MAX_BATCH_STEPS == mac_hands.MAX_BATCH_STEPS
-    assert set(MacTool.parameters["properties"]["action"]["enum"]) == mac_tool.ACTIONS | {"status"} | mac_tool.LOCAL_ACTIONS
+    # quick never reaches a Mac as itself: Flight Deck works it as acts of the kinds above.
+    assert set(MacTool.parameters["properties"]["action"]["enum"]) == mac_tool.ACTIONS | {"status", "quick"} | mac_tool.LOCAL_ACTIONS
+    assert "quick" not in mac_hands.ACTIONS and tool_risk.risk_for("mac", {"action": "quick"}) == "exec"
     assert mac_tool.ACT_WAIT_S <= mac_hands.ACT_WAIT_MAX and MacTool.timeout_seconds > mac_tool.ACT_WAIT_S + 10
     # Looking is a read; anything that touches a window is not ("show" brings one back on screen).
     for action in ("status", "apps", "look", "find", "see", "wait", "shot"):
@@ -575,7 +577,7 @@ def test_every_agent_under_a_deck_has_the_tool_and_the_computer_user_knows_it():
     card = next(a for a in cards if a["id"] == "computer-user")
     assert "mac" in card["tools"] and "`mac`" in card["fleet_instructions"]
     # A long description costs every agent tokens on every call: keep it in hand.
-    assert len(MacTool.description) < 3250        # four more acts (drag, drop, get_file, put_file) and the playbooks since it was 2600
+    assert len(MacTool.description) < 3700        # four more acts (drag, drop, get_file, put_file), the playbooks and quick since it was 2600
 
 
 # ── a web page goes to the browser tool ───────────────────────────────
@@ -708,4 +710,64 @@ def test_what_is_typed_is_never_in_a_steps_words():
 def test_every_action_has_words_of_its_own():
     from captain_claw.tools.mac import _STEP_WORDS, ACTIONS, LOCAL_ACTIONS
 
-    assert (ACTIONS | LOCAL_ACTIONS | {"status"}) <= set(_STEP_WORDS)
+    assert (ACTIONS | LOCAL_ACTIONS | {"status", "quick"}) <= set(_STEP_WORDS)
+
+
+# ── A plain part of the turn, given to the quick way ──
+
+
+async def test_a_part_given_to_the_quick_way_comes_back_with_what_was_done(deck, agent_of, tmp_path, monkeypatch):  # noqa: F811
+    from captain_claw.flight_deck import mac_turbo
+
+    asked: list[tuple] = []
+    answer: dict = {}
+
+    async def part_for(owner, slug, goal, **kw):
+        asked.append((owner, slug, goal, kw))
+        return answer
+    monkeypatch.setattr(mac_turbo, "part_for", part_for)
+    lines = ["menu “Edit > Paste Special…” in Word — done, the window changed: Chose it.",
+             "press “e9” in Word — done, no change seen: Pressed option “Paste link”."]
+    answer.update({"ok": True, "kind": "done", "say": "The cells are in the document as a link.", "why": "", "rounds": 2,
+                   "tally": {"looked": 2, "acted": 2, "changed": 1, "failed": 0, "said_no": False, "apps": ["Word"], "lines": lines}})
+    kw = _kwargs(tmp_path)
+    got = await MacTool().execute(action="quick", goal="In Word: paste the copied cells as a link", app="Word", **kw)
+    assert got.success and got.content.startswith(mac_tool.SCREEN_NOTE)
+    assert "The cells are in the document as a link." in got.content and all(line in got.content for line in lines)
+    assert "never do it again" in got.content
+    assert asked == [("alice", "scout", "In Word: paste the copied cells as a link", {"app": "Word", "window": "", "origin": "web"})]
+    # What it did is in the turn's own record: the reply is held against it, and the Mac hears the turn's end.
+    tally = mac_ledger.of(kw["_agent"])
+    assert (tally.looked, tally.acted, tally.changed, tally.apps, tally.lines) == (2, 2, 1, ["Word"], lines)
+    assert kw["_agent"]._mac_used_turn is True
+
+    # It stopped short: the agent is told how far it got, and goes on itself.
+    answer.update({"kind": "hand_over", "say": "", "why": "its steps kept failing",
+                   "tally": {"looked": 1, "acted": 1, "changed": 1, "failed": 2, "apps": ["Word"], "lines": lines[:1]}})
+    got = await MacTool().execute(action="quick", goal="Save it as Report", **kw)
+    assert not got.success and "its steps kept failing" in got.error and lines[0] in got.error
+    assert "do the rest yourself" in got.error and mac_ledger.of(kw["_agent"]).failed == 2
+
+    # A no from the person is passed on, never worked around.
+    answer.update({"kind": "done", "say": "You stopped me there.", "tally": {"said_no": True, "lines": []}})
+    got = await MacTool().execute(action="quick", goal="Send it", **kw)
+    assert got.success and "said no" in got.content and "It did nothing on the Mac." in got.content
+    assert mac_ledger.of(kw["_agent"]).said_no
+
+    got = await MacTool().execute(action="quick", **kw)
+    assert not got.success and "needs goal" in got.error and len(asked) == 3
+    assert MacTool().timeout_for({"action": "quick"}) == mac_tool.QUICK_TOOL_S and MacTool().timeout_for({"action": "look"}) is None
+    assert "quick" in MacTool.parameters["properties"]["action"]["enum"] and "goal" in MacTool.parameters["properties"]
+
+
+async def test_with_turbo_off_the_agent_does_the_steps_itself(deck, agent_of, tmp_path, monkeypatch):  # noqa: F811
+    """The real route: the quick way is the person's switch, and nothing is tried without it."""
+    from captain_claw.flight_deck import mac_turbo
+
+    monkeypatch.setattr(mac_turbo, "_WANTS", {})
+    async with FakeMac(deck["ws"], await deck["pat"]()) as mac:
+        kw = _kwargs(tmp_path)
+        got = await MacTool().execute(action="quick", goal="Press Done in Notes", **kw)
+        assert not got.success and "Turbo" in got.error and "Do the steps yourself" in got.error
+        assert mac.acts == [] and not mac_ledger.of(kw["_agent"]).used
+        assert not getattr(kw["_agent"], "_mac_used_turn", False)
