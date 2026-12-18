@@ -1,0 +1,509 @@
+import CoreGraphics
+import Foundation
+
+// What is drawn, sorted out before an agent reads it.
+//
+// Text read off a picture comes as lines. The letters of a drawn keyboard, a
+// row of tiles, two buttons side by side are read as one piece ("A S",
+// "DFGHJKL"), and a press on that piece lands in its middle: between two keys.
+// A piece that lies on several drawn faces is cut into one piece per face,
+// each placed on its own face's middle.
+//
+// A drawn thing has no "enabled" to ask for. One that is off is drawn sunk
+// into the page: its words barely differ from its face and its face barely
+// from what is behind it, beside others of its size whose words stand out in
+// another colour. Those are marked, so they read as greyed out and a press on
+// one is refused instead of clicked for nothing. (Words in a light colour on
+// a strong one, white on orange, are a design, not a button that is off.)
+
+extension Middle.Dots {
+    /// The part of these dots inside *r* (clipped), and where its corner is.
+    func part(_ r: CGRect) -> (dots: Middle.Dots, x: Int, y: Int)? {
+        let c = r.integral.intersection(CGRect(x: 0, y: 0, width: w, height: h))
+        let x0 = Int(c.minX), y0 = Int(c.minY), pw = Int(c.width), ph = Int(c.height)
+        guard pw >= 4, ph >= 4 else { return nil }
+        var out = [UInt8](repeating: 0, count: pw * ph * 4)
+        for y in 0..<ph {
+            let from = ((y0 + y) * w + x0) * 4
+            out.replaceSubrange((y * pw * 4)..<((y + 1) * pw * 4), with: px[from..<(from + pw * 4)])
+        }
+        return (Middle.Dots(w: pw, h: ph, px: out), x0, y0)
+    }
+}
+
+enum Keys {
+    /// What may be read where two faces meet: their edge, not a letter.
+    private static let edges: Set<Character> = ["|", "I", "l", "1", "!", "¦", "·", "•", ".", ":", "'", "‘", "’"]
+
+    /// How a drawn button looks: the colour of its sign, of its face and of what is behind it; its face's size in points.
+    struct Look {
+        let ink: (Int, Int, Int)
+        let face: (Int, Int, Int)
+        let back: (Int, Int, Int)
+        let size: CGSize
+    }
+
+    /// Colours less apart than this (on their furthest channel) barely differ.
+    static let faint = 80
+    /// From this on, they plainly do.
+    static let plain = 150
+
+    static func differ(_ a: (Int, Int, Int), _ b: (Int, Int, Int)) -> Int { max(abs(a.0 - b.0), abs(a.1 - b.1), abs(a.2 - b.2)) }
+
+    /// *texts* of a picture (boxes in points from its top-left; *scale* = the picture's pixels per point), each cut
+    /// where it lies on more than one drawn face, and marked where it is drawn greyed out.
+    static func sorted(_ texts: [SeenText], in image: CGImage, scale: CGFloat) -> [SeenText] {
+        guard scale > 0, !texts.isEmpty else { return texts }
+        let by = max(1, Int(scale.rounded()))
+        guard let all = Middle.dots(image, part: CGRect(x: 0, y: 0, width: image.width, height: image.height), by: by) else { return texts }
+        // Dots per point, across and down.
+        let kx = CGFloat(all.w) * scale / CGFloat(image.width), ky = CGFloat(all.h) * scale / CGFloat(image.height)
+        var out: [SeenText] = []
+        for t in texts { out += cut(t, in: all, kx: kx, ky: ky) ?? [t] }
+        // How far each piece's words stand out from the face they are on (nil: not on a face of its own).
+        for (i, t) in out.enumerated() where t.text.count <= 24 && t.text.split(whereSeparator: \.isWhitespace).count <= 3 {
+            let l = CGRect(x: t.box.minX * kx, y: t.box.minY * ky, width: t.box.width * kx, height: t.box.height * ky)
+            guard l.height >= 5, l.height <= 90, let sub = all.part(Middle.room(l)) else { continue }
+            var inSub = l.offsetBy(dx: -CGFloat(sub.x), dy: -CGFloat(sub.y))
+            var face = Middle.face(of: inSub, in: sub.dots)
+            if face == nil {
+                // The reader's box can sit a little off the sign (on the face's very edge): the sign's own box, then.
+                guard t.words.count <= 1, let own = settled(inSub, in: sub.dots), let f = Middle.face(of: own, in: sub.dots) else { continue }
+                inSub = own
+                face = f
+                out[i].box = CGRect(x: (own.minX + CGFloat(sub.x)) / kx, y: (own.minY + CGFloat(sub.y)) / ky, width: own.width / kx, height: own.height / ky)
+                if out[i].words.count == 1 { out[i].words[0].box = out[i].box }
+            }
+            // A button's words are in its middle (words at a field's side are what is typed in it, or its hint).
+            guard let f = face, abs(inSub.midX - f.midX) <= f.width * 0.3, abs(inSub.midY - f.midY) <= f.height * 0.3,
+                  let c = colours(of: inSub, on: f, in: sub.dots) else { continue }
+            out[i].look = Look(ink: c.ink, face: c.face, back: c.back, size: CGSize(width: f.width / kx, height: f.height / ky))
+        }
+        for i in out.indices where greyed(out[i].look, beside: out, but: i) { out[i].dim = true }
+        return out
+    }
+
+    /// Is a button that looks like *look* drawn greyed out? Its sign barely differs from its face and its face
+    /// barely from what is behind it, beside another of its size (*beside*) whose sign stands out, in another colour.
+    static func greyed(_ look: Look?, beside: [SeenText], but: Int? = nil) -> Bool {
+        guard let m = look, differ(m.ink, m.face) < faint, differ(m.face, m.back) < faint else { return false }
+        return beside.indices.contains { j in
+            guard j != but, let o = beside[j].look, differ(o.ink, o.face) >= plain, differ(o.ink, m.ink) >= 60 else { return false }
+            let w = o.size.width / max(m.size.width, 1), h = o.size.height / max(m.size.height, 1)
+            return w >= 0.7 && w <= 1.43 && h >= 0.7 && h <= 1.43
+        }
+    }
+
+    /// The box of the sign a reader put at *l*, found on the face under it; nil when there is no such face.
+    static func settled(_ l: CGRect, in d: Middle.Dots) -> CGRect? {
+        let gap = max(2, Int(l.height * 0.15)), wide = max(4, Int(l.height * 0.45))
+        for y in [Int(l.minY) - gap, Int(l.maxY) - 1 + gap, Int(l.minY) + gap, Int(l.maxY) - 1 - gap] {
+            guard let run = runs(row: y, in: d, wide: wide).first(where: { !$0.open && CGFloat($0.x0) <= l.midX && l.midX <= CGFloat($0.x1 + 1) }),
+                  let box = ink(on: run, row: y, in: d, near: l) else { continue }
+            return box
+        }
+        return nil
+    }
+
+    /// A drawn button told without its words: a patch of one colour with a sign in its middle.
+    struct Bare {
+        let middle: CGPoint
+        let face: CGRect
+        let look: Look
+    }
+
+    enum Choice {
+        case one(Bare)
+        /// Two of them, and the point is on the edge between them.
+        case between
+        case none
+    }
+
+    /// The drawn button at *p* whose words weren't read (a key, a tile, a button with a picture on it): the one
+    /// *p* is on, else the one it is just beside. *p* in points from the picture's top-left; *scale* = pixels per point.
+    /// *texts* = the boxes of what was read: a patch inside a word (the hollow of a large letter) is no button.
+    static func bare(at p: CGPoint, texts: [CGRect] = [], in image: CGImage, scale: CGFloat, reach: CGFloat = 10) -> Choice {
+        guard scale > 0 else { return .none }
+        let by = max(1, Int(scale.rounded()))
+        let span: CGFloat = 190
+        let part = CGRect(x: (p.x - span) * scale, y: (p.y - span) * scale, width: span * 2 * scale, height: span * 2 * scale)
+        let cut = part.integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard let d = Middle.dots(image, part: cut, by: by) else { return .none }
+        let kx = CGFloat(d.w) / max(cut.width, 1), ky = CGFloat(d.h) / max(cut.height, 1)
+        let c = CGPoint(x: (p.x * scale - cut.minX) * kx, y: (p.y * scale - cut.minY) * ky)
+        func off(_ r: CGRect) -> CGFloat { max(0, max(r.minX - c.x, c.x - r.maxX, r.minY - c.y, c.y - r.maxY)) }
+        var found: [(face: CGRect, ink: (Int, Int, Int), colour: (Int, Int, Int), back: (Int, Int, Int))] = []
+        var seeds: [(Int, Int)] = [(Int(c.x), Int(c.y))]
+        for r in [4, 8, 12] {
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)] { seeds.append((Int(c.x) + dx * r, Int(c.y) + dy * r)) }
+        }
+        for s in seeds where s.0 >= 1 && s.1 >= 1 && s.0 < d.w - 1 && s.1 < d.h - 1 {
+            if found.contains(where: { $0.face.contains(CGPoint(x: s.0, y: s.1)) }) { continue }
+            guard let k = key(from: s, in: d), off(k.face) <= reach * kx else { continue }
+            let mid = CGPoint(x: (k.face.midX / kx + cut.minX) / scale, y: (k.face.midY / ky + cut.minY) / scale)
+            if texts.contains(where: { $0.contains(mid) && ($0.width > k.face.width / kx / scale || $0.height > k.face.height / ky / scale) }) { continue }
+            if !found.contains(where: { $0.face.intersects(k.face) }) { found.append(k) }
+        }
+        guard let best = found.min(by: { off($0.face) < off($1.face) }) else { return .none }
+        // On the edge between two: which one is meant can't be told from the point.
+        if off(best.face) > 0, found.contains(where: { $0.face != best.face && off($0.face) - off(best.face) < 2.5 }) { return .between }
+        func back(_ r: CGRect) -> CGRect {
+            CGRect(x: (r.minX / kx + cut.minX) / scale, y: (r.minY / ky + cut.minY) / scale, width: r.width / kx / scale, height: r.height / ky / scale)
+        }
+        let face = back(best.face)
+        return .one(Bare(middle: CGPoint(x: face.midX, y: face.midY), face: face,
+                         look: Look(ink: best.ink, face: best.colour, back: best.back, size: face.size)))
+    }
+
+    /// The button-like patch the dot *s* is on: one colour, a filled box of a button's size, a sign in its middle.
+    static func key(from s: (Int, Int), in d: Middle.Dots) -> (face: CGRect, ink: (Int, Int, Int), colour: (Int, Int, Int), back: (Int, Int, Int))? {
+        let face = d.at(s.0, s.1)
+        func same(_ x: Int, _ y: Int) -> Bool {
+            let c = d.at(x, y)
+            return abs(c.0 - face.0) <= 24 && abs(c.1 - face.1) <= 24 && abs(c.2 - face.2) <= 24
+        }
+        var seen = [Bool](repeating: false, count: d.w * d.h)
+        var stack = [s]
+        seen[s.1 * d.w + s.0] = true
+        var minX = d.w, maxX = -1, minY = d.h, maxY = -1, count = 0
+        while let (x, y) = stack.popLast() {
+            // It runs out of the part looked at: a backdrop, a page.
+            if x == 0 || y == 0 || x == d.w - 1 || y == d.h - 1 { return nil }
+            count += 1
+            minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            if maxX - minX > 170 || maxY - minY > 170 { return nil }
+            for (nx, ny) in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] where !seen[ny * d.w + nx] && same(nx, ny) {
+                seen[ny * d.w + nx] = true
+                stack.append((nx, ny))
+            }
+        }
+        let w = maxX - minX + 1, h = maxY - minY + 1
+        guard w >= 18, h >= 18, w <= h * 6, h <= w * 4 else { return nil }
+        // A box: its outer rim is nearly all of the colour (a ring, a blob or a letter's own shape isn't).
+        var rim = 0, rimSame = 0
+        for x in minX...maxX { for y in [minY + 1, maxY - 1] { rim += 1; if seen[y * d.w + x] { rimSame += 1 } } }
+        for y in minY...maxY { for x in [minX + 1, maxX - 1] { rim += 1; if seen[y * d.w + x] { rimSame += 1 } } }
+        guard rimSame * 10 >= rim * 7 else { return nil }
+        // The sign: what inside isn't the face's colour, away from the rim.
+        let ix = max(2, w / 8), iy = max(2, h / 8)
+        var sx0 = Int.max, sx1 = -1, sy0 = Int.max, sy1 = -1, marks = 0
+        var ink: [(Int, (Int, Int, Int))] = []
+        for y in (minY + iy)...(maxY - iy) {
+            for x in (minX + ix)...(maxX - ix) where !seen[y * d.w + x] {
+                marks += 1
+                sx0 = min(sx0, x); sx1 = max(sx1, x); sy0 = min(sy0, y); sy1 = max(sy1, y)
+                let c = d.at(x, y)
+                ink.append((abs(c.0 - face.0) + abs(c.1 - face.1) + abs(c.2 - face.2), c))
+            }
+        }
+        let area = w * h
+        guard marks >= max(10, area / 40), marks * 100 <= area * 60, sx1 - sx0 >= 2, (sy1 - sy0 + 1) * 5 >= h else { return nil }
+        let box = CGRect(x: minX, y: minY, width: w, height: h), sign = CGRect(x: sx0, y: sy0, width: sx1 - sx0 + 1, height: sy1 - sy0 + 1)
+        guard abs(sign.midX - box.midX) <= box.width * 0.25, abs(sign.midY - box.midY) <= box.height * 0.25 else { return nil }
+        ink.sort { $0.0 > $1.0 }
+        let top = ink.prefix(max(3, ink.count / 8)).map(\.1)
+        func mid(_ px: [(Int, Int, Int)], _ pick: ((Int, Int, Int)) -> Int) -> Int { px.map(pick).sorted()[px.count / 2] }
+        // Behind it: a little way out from its edge, all round.
+        var out: [(Int, Int, Int)] = []
+        func take(_ x: Int, _ y: Int) { if x >= 0, y >= 0, x < d.w, y < d.h { out.append(d.at(x, y)) } }
+        for x in (minX - 3)...(maxX + 3) { take(x, minY - 3); take(x, maxY + 3) }
+        for y in (minY - 3)...(maxY + 3) { take(minX - 3, y); take(maxX + 3, y) }
+        guard !top.isEmpty, !out.isEmpty else { return nil }
+        return (box, (mid(top) { $0.0 }, mid(top) { $0.1 }, mid(top) { $0.2 }), face, (mid(out) { $0.0 }, mid(out) { $0.1 }, mid(out) { $0.2 }))
+    }
+
+    /// The colours of a button: of the words in *l*, of the *face* they are on, of what is right behind the face.
+    static func colours(of l: CGRect, on face: CGRect, in d: Middle.Dots) -> (ink: (Int, Int, Int), face: (Int, Int, Int), back: (Int, Int, Int))? {
+        let b = l.integral
+        let x0 = Int(b.minX), x1 = Int(b.maxX) - 1, y0 = Int(b.minY), y1 = Int(b.maxY) - 1
+        guard x0 >= 1, y0 >= 1, x1 < d.w - 1, y1 < d.h - 1, x1 > x0, y1 > y0 else { return nil }
+        func median(_ px: [(Int, Int, Int)]) -> (Int, Int, Int)? {
+            guard !px.isEmpty else { return nil }
+            func mid(_ pick: ((Int, Int, Int)) -> Int) -> Int { px.map(pick).sorted()[px.count / 2] }
+            return (mid { $0.0 }, mid { $0.1 }, mid { $0.2 })
+        }
+        var ring: [(Int, Int, Int)] = []
+        for x in (x0 - 1)...(x1 + 1) { ring.append(d.at(x, y0 - 1)); ring.append(d.at(x, y1 + 1)) }
+        for y in y0...y1 { ring.append(d.at(x0 - 1, y)); ring.append(d.at(x1 + 1, y)) }
+        // Behind the face: a little way out from its edge, all round.
+        let fx0 = Int(face.minX) - 3, fx1 = Int(face.maxX) + 2, fy0 = Int(face.minY) - 3, fy1 = Int(face.maxY) + 2
+        var out: [(Int, Int, Int)] = []
+        func take(_ x: Int, _ y: Int) { if x >= 0, y >= 0, x < d.w, y < d.h { out.append(d.at(x, y)) } }
+        if fx1 > fx0, fy1 > fy0 {
+            for x in fx0...fx1 { take(x, fy0); take(x, fy1) }
+            for y in fy0...fy1 { take(fx0, y); take(fx1, y) }
+        }
+        guard let f = median(ring), let back = median(out) else { return nil }
+        // The words' own colour: what in the box is furthest from the face (the strokes' cores, not their blurred rims).
+        var inside: [(Int, (Int, Int, Int))] = []
+        for y in y0...y1 {
+            for x in x0...x1 {
+                let c = d.at(x, y)
+                inside.append((abs(c.0 - f.0) + abs(c.1 - f.1) + abs(c.2 - f.2), c))
+            }
+        }
+        inside.sort { $0.0 > $1.0 }
+        guard let ink = median(inside.prefix(max(3, inside.count / 8)).map(\.1)) else { return nil }
+        return (ink, f, back)
+    }
+
+    /// The stretches of one colour along row *y* of *d*, each at least *wide*: where a row of faces is crossed,
+    /// one stretch per face. `open` = it runs out of the part looked at (the backdrop, not a face).
+    static func runs(row y: Int, in d: Middle.Dots, wide: Int) -> [(x0: Int, x1: Int, open: Bool)] {
+        guard y >= 0, y < d.h, d.w > 2 else { return [] }
+        var out: [(Int, Int, Bool)] = []
+        var start = 0
+        var first = d.at(0, y), last = first
+        func far(_ a: (Int, Int, Int), _ b: (Int, Int, Int), _ t: Int) -> Bool {
+            abs(a.0 - b.0) > t || abs(a.1 - b.1) > t || abs(a.2 - b.2) > t
+        }
+        func close(_ end: Int) {
+            if end - start + 1 >= wide { out.append((start, end, start == 0 || end == d.w - 1)) }
+        }
+        for x in 1..<d.w {
+            let c = d.at(x, y)
+            // A step from the dot before, or a drift from where the stretch began.
+            if far(c, last, 24) || far(c, first, 48) {
+                close(x - 1)
+                start = x
+                first = c
+            }
+            last = c
+        }
+        close(d.w - 1)
+        return out
+    }
+
+    /// Where the sign on one face is: the box of what isn't the face's colour, inside the face (*run* is the face
+    /// along *row*; *near* = where the reader put it). Nil when the face has no clear sign.
+    static func ink(on run: (x0: Int, x1: Int, open: Bool), row: Int, in d: Middle.Dots, near: CGRect) -> CGRect? {
+        guard run.x1 - run.x0 >= 4, row >= 0, row < d.h else { return nil }
+        let face = d.at((run.x0 + run.x1) / 2, row)
+        func same(_ x: Int, _ y: Int) -> Bool {
+            let c = d.at(x, y)
+            return abs(c.0 - face.0) <= 24 && abs(c.1 - face.1) <= 24 && abs(c.2 - face.2) <= 24
+        }
+        // How far the face goes up and down: along its left and right margins, clear of the sign.
+        var top = row, bottom = row
+        let margins = [run.x0 + 1, run.x1 - 1]
+        while top > 0, margins.allSatisfy({ same($0, top - 1) }) { top -= 1 }
+        while bottom < d.h - 1, margins.allSatisfy({ same($0, bottom + 1) }) { bottom += 1 }
+        guard bottom - top >= 6 else { return nil }
+        var minX = Int.max, maxX = -1, minY = Int.max, maxY = -1
+        for y in (top + 1)..<bottom {
+            for x in (run.x0 + 2)...(run.x1 - 2) where !same(x, y) {
+                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        guard maxX >= minX, maxY - minY >= 3 else { return nil }
+        let box = CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+        // The reader's box says which sign: what was found must be about there.
+        guard box.intersects(near.insetBy(dx: -2, dy: -2)) else { return nil }
+        return box
+    }
+
+    /// *t* as one piece per drawn face it lies on, or nil when it lies on one face, on none, or it can't be told.
+    static func cut(_ t: SeenText, in all: Middle.Dots, kx: CGFloat, ky: CGFloat) -> [SeenText]? {
+        let tokens = t.text.split(whereSeparator: \.isWhitespace)
+        guard t.text.filter({ !$0.isWhitespace }).count >= 2 else { return nil }
+        // Every word with its own box, else the piece as one word.
+        var words = t.words.count == tokens.count ? t.words : []
+        if words.isEmpty {
+            guard tokens.count == 1 else { return nil }
+            words = [SeenWord(text: String(tokens[0]), box: t.box, range: t.text.startIndex..<t.text.endIndex)]
+        }
+        let l = CGRect(x: t.box.minX * kx, y: t.box.minY * ky, width: t.box.width * kx, height: t.box.height * ky)
+        guard l.height >= 5, l.height <= 90, let sub = all.part(Middle.room(l)) else { return nil }
+        let d = sub.dots
+        let ox = CGFloat(sub.x), oy = CGFloat(sub.y)
+        func inSub(_ r: CGRect) -> CGRect { CGRect(x: r.minX * kx - ox, y: r.minY * ky - oy, width: r.width * kx, height: r.height * ky) }
+        func back(_ r: CGRect) -> CGRect { CGRect(x: (r.minX + ox) / kx, y: (r.minY + oy) / ky, width: r.width / kx, height: r.height / ky) }
+        let label = inSub(t.box)
+        let gap = max(2, Int(label.height * 0.15))
+        let wide = max(4, Int(label.height * 0.45)), touch = max(2, label.height * 0.2)
+        // Right above the words, else right below: on the faces, clear of the letters. A line's box can be as tall
+        // as the faces themselves, so also just inside it.
+        for y in [Int(label.minY) - gap, Int(label.maxY) - 1 + gap, Int(label.minY) + gap, Int(label.maxY) - 1 - gap] {
+            let faces = runs(row: y, in: d, wide: wide)
+            guard faces.count >= 2 else { continue }
+            // Each face's share of the words, left to right.
+            var on: [Int: [(text: String, box: CGRect)]] = [:]
+            var fits = true
+            for word in words {
+                let b = inSub(word.box)
+                let over = faces.indices.filter { min(b.maxX, CGFloat(faces[$0].x1 + 1)) - max(b.minX, CGFloat(faces[$0].x0)) >= touch }
+                let letters = Array(word.text)
+                // A sign is placed by the ink on its face: the reader's box is only about right.
+                func put(_ text: String, _ f: Int, _ guess: CGRect) {
+                    on[f, default: []].append((text, faces[f].open ? guess : ink(on: faces[f], row: y, in: d, near: guess) ?? guess))
+                }
+                func letter(_ ch: Character, _ f: Int) {
+                    let w = min(CGFloat(faces[f].x1 - faces[f].x0 + 1) * 0.6, b.height * 0.7)
+                    let mid = CGFloat(faces[f].x0 + faces[f].x1 + 1) / 2
+                    put(String(ch), f, CGRect(x: mid - w / 2, y: b.minY, width: w, height: b.height))
+                }
+                if over.isEmpty {
+                    // Read off the edge between two faces, not a word.
+                    if letters.allSatisfy({ edges.contains($0) }) { continue }
+                    fits = false
+                } else if over.count == 1 {
+                    put(word.text, over[0], b)
+                } else if letters.count == over.count {
+                    // One "word" across several faces: its letters, one per face.
+                    for (ch, f) in zip(letters, over) { letter(ch, f) }
+                } else if letters.count > 1 {
+                    // By where each letter stands in the word; one read off an edge is left out.
+                    let glyph = min(b.height * 0.7, b.width / CGFloat(letters.count))
+                    let pitch = (b.width - glyph) / CGFloat(letters.count - 1)
+                    var taken: Set<Int> = []
+                    for (i, ch) in letters.enumerated() {
+                        let x = b.minX + glyph / 2 + CGFloat(i) * pitch
+                        if let f = over.first(where: { CGFloat(faces[$0].x0) <= x && x <= CGFloat(faces[$0].x1 + 1) }), !taken.contains(f) {
+                            taken.insert(f)
+                            letter(ch, f)
+                        } else if !edges.contains(ch) {
+                            fits = false
+                        }
+                    }
+                } else {
+                    fits = false
+                }
+                if !fits { break }
+            }
+            // A row of faces: two at least (one patch behind a word of a line is a highlight, not a row of keys).
+            guard fits, on.keys.filter({ !faces[$0].open }).count >= 2 else { continue }
+            var pieces: [SeenText] = []
+            var theirs: [CGRect] = []
+            var faced = true
+            for f in on.keys.sorted() {
+                let parts = on[f]!
+                var box = parts[0].box
+                for p in parts.dropFirst() { box = box.union(p.box) }
+                let text = parts.map(\.text).joined(separator: " ")
+                if faces[f].open {
+                    // Words on the backdrop beside the row (a caption, a count): a piece of their own, as read.
+                    let ws = parts.map { SeenWord(text: $0.text, box: back($0.box), range: text.startIndex..<text.endIndex) }
+                    pieces.append(SeenText(text: text, box: back(box), words: ws))
+                    continue
+                }
+                // Each piece on a face of its own: words a highlight runs behind, a striped page, the letters of
+                // one button (they share its face) are left whole.
+                guard let own = Middle.face(of: box, in: d), !theirs.contains(where: { $0.intersects(own) }) else { faced = false; break }
+                theirs.append(own)
+                let ws = parts.map { SeenWord(text: $0.text, box: back($0.box), range: text.startIndex..<text.endIndex) }
+                pieces.append(SeenText(text: text, box: back(box), words: ws))
+            }
+            if faced { return pieces }
+        }
+        return nil
+    }
+}
+
+// The checks of this file that need no window: run by --selftest-hands, and alone by --check-keys.
+extension Keys {
+    static func checks() -> [(name: String, ok: Bool, note: String)] {
+        var out: [(name: String, ok: Bool, note: String)] = []
+        func add(_ name: String, _ ok: Bool, note: String = "") { out.append((name, ok, note)) }
+        func drawn(_ w: Int, _ h: Int, scale: CGFloat = 1, _ draw: (CGContext) -> Void) -> CGImage? {
+            guard let ctx = CGContext(data: nil, width: Int(CGFloat(w) * scale), height: Int(CGFloat(h) * scale), bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            // Counted from the top-left corner, as a window's picture is.
+            ctx.translateBy(x: 0, y: CGFloat(h) * scale)
+            ctx.scaleBy(x: scale, y: -scale)
+            draw(ctx)
+            return ctx.makeImage()
+        }
+        func fill(_ c: CGContext, _ r: CGRect, _ rgb: (CGFloat, CGFloat, CGFloat)) {
+            c.setFillColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+            c.fill(r)
+        }
+        // A row of drawn keys is read as one piece: it is cut into a piece per key. A key that is off is drawn
+        // sunk into the page, and reads as greyed out.
+        let page: (CGFloat, CGFloat, CGFloat) = (0.23, 0.5, 0.77)
+        func key(_ i: Int) -> CGRect { CGRect(x: 50 + CGFloat(i) * 52, y: 100, width: 44, height: 55) }
+        func sign(_ i: Int) -> CGRect { CGRect(x: key(i).midX - 8, y: key(i).midY - 13, width: 16, height: 26) }
+        let off: Set<Int> = [2, 4]
+        func keyboard(_ scale: CGFloat) -> CGImage? {
+            drawn(420, 300, scale: scale) { c in
+                fill(c, CGRect(x: 0, y: 0, width: 420, height: 300), page)
+                for i in 0..<6 {
+                    if off.contains(i) {
+                        fill(c, key(i), (0.36, 0.61, 0.84)); fill(c, sign(i), (0.18, 0.46, 0.71))
+                    } else {
+                        fill(c, key(i).insetBy(dx: -2, dy: -2), (0, 0, 0)); fill(c, key(i), (0.92, 0.92, 0.92)); fill(c, sign(i), (0, 0, 0))
+                    }
+                }
+                // One wide button with two words on it, and a line with a word a highlight runs behind.
+                fill(c, CGRect(x: 50, y: 200, width: 150, height: 40), (0.2, 0.5, 0.95))
+                fill(c, CGRect(x: 70, y: 211, width: 40, height: 18), (1, 1, 1)); fill(c, CGRect(x: 130, y: 211, width: 50, height: 18), (1, 1, 1))
+                fill(c, CGRect(x: 250, y: 208, width: 40, height: 24), (0.95, 0.85, 0.3))
+                for x in [220, 256, 300] as [CGFloat] { fill(c, CGRect(x: x, y: 212, width: 26, height: 16), (0, 0, 0)) }
+            }
+        }
+        if let one = keyboard(1), let two = keyboard(2) {
+            // As a reader gives it: the six letters as one word, its box from the first sign to the last, a little loose.
+            let row = sign(0).union(sign(5)).insetBy(dx: -2, dy: -3)
+            let whole = SeenText(text: "QWERTY", box: row, words: [SeenWord(text: "QWERTY", box: row, range: "QWERTY".startIndex..<"QWERTY".endIndex)])
+            let pair = sign(0).union(sign(1)).insetBy(dx: -1, dy: -2)
+            func word(_ s: String, _ r: CGRect) -> SeenWord { SeenWord(text: s, box: r, range: s.startIndex..<s.endIndex) }
+            let two2 = SeenText(text: "Q W", box: pair, words: [word("Q", sign(0).insetBy(dx: -1, dy: -2)), word("W", sign(1).insetBy(dx: -1, dy: -2))])
+            let wide = SeenText(text: "Play Hand", box: CGRect(x: 70, y: 211, width: 110, height: 18),
+                                words: [word("Play", CGRect(x: 70, y: 211, width: 40, height: 18)), word("Hand", CGRect(x: 130, y: 211, width: 50, height: 18))])
+            let lit = SeenText(text: "the quick fox", box: CGRect(x: 220, y: 212, width: 106, height: 16),
+                               words: [word("the", CGRect(x: 220, y: 212, width: 26, height: 16)), word("quick", CGRect(x: 256, y: 212, width: 26, height: 16)),
+                                       word("fox", CGRect(x: 300, y: 212, width: 26, height: 16))])
+            for (image, scale, name) in [(one, CGFloat(1), ""), (two, CGFloat(2), " (two pixels a point)")] {
+                let got = Keys.sorted([whole, wide, lit], in: image, scale: scale)
+                let keys = got.filter { $0.text.count == 1 }
+                add("a row of drawn keys read as one word is a piece per key, each on its own key's middle" + name,
+                      keys.map(\.text) == ["Q", "W", "E", "R", "T", "Y"]
+                      && keys.enumerated().allSatisfy { abs($1.box.midX - key($0).midX) <= 2 && abs($1.box.midY - key($0).midY) <= 2 },
+                      note: got.map(\.text).joined(separator: " | "))
+                add("the keys drawn sunk into the page are greyed out, the others aren't" + name,
+                      keys.count == 6 && keys.enumerated().allSatisfy { $1.dim == off.contains($0) })
+                add("two words on one button stay one piece, and so does a line with a highlight behind a word" + name,
+                      got.contains { $0.text == "Play Hand" && !$0.dim } && got.contains { $0.text == "the quick fox" })
+            }
+            let cut = Keys.sorted([two2], in: one, scale: 1)
+            add("two keys read as two words of a line are two pieces", cut.map(\.text) == ["Q", "W"])
+            // A key whose letter wasn't read is still a button; on the edge between two, none is chosen.
+            let read = Keys.sorted([two2], in: one, scale: 1)
+            func bare(_ x: CGFloat, _ y: CGFloat, in image: CGImage = one, scale: CGFloat = 1) -> Keys.Choice {
+                Keys.bare(at: CGPoint(x: x, y: y), texts: read.map(\.box), in: image, scale: scale)
+            }
+            func isKey(_ c: Keys.Choice, _ i: Int) -> Bool {
+                if case .one(let k) = c { return abs(k.middle.x - key(i).midX) <= 2 && abs(k.middle.y - key(i).midY) <= 2 }
+                return false
+            }
+            func isBetween(_ c: Keys.Choice) -> Bool { if case .between = c { return true }; return false }
+            func isNone(_ c: Keys.Choice) -> Bool { if case .none = c { return true }; return false }
+            add("a point in the corner of a key whose letter wasn't read is that key's middle",
+                  isKey(bare(key(3).minX + 3, key(3).maxY - 4), 3) && isKey(bare(key(5).maxX - 3, key(5).minY + 4, in: two, scale: 2), 5))
+            add("…and so is a point on its letter, or a few pixels beside the key", isKey(bare(sign(3).midX, sign(3).midY), 3) && isKey(bare(key(5).maxX + 6, key(5).midY), 5))
+            add("a point on the edge between two keys is neither", isBetween(bare(key(0).maxX + 4, key(0).midY)) && isBetween(bare(key(3).maxX + 4, key(3).midY, in: two, scale: 2)))
+            add("a point on the page is no key", isNone(bare(300, 40)) && isNone(bare(400, 280)))
+            var greyedKey = false, liveKey = true
+            if case .one(let k) = bare(key(4).midX + 10, key(4).midY + 12) { greyedKey = Keys.greyed(k.look, beside: read) }
+            if case .one(let k) = bare(key(3).midX + 10, key(3).midY + 12) { liveKey = Keys.greyed(k.look, beside: read) }
+            add("an unread key drawn sunk into the page is greyed out, an unread live one isn't", greyedKey && !liveKey)
+            let labels2 = read.map(\.box)
+            let between = Middle.choice(at: CGPoint(x: key(0).maxX + 4, y: key(0).midY), labels: labels2, in: one, scale: 1)
+            let inside = Middle.choice(at: CGPoint(x: key(1).minX + 3, y: key(1).minY + 4), labels: labels2, in: one, scale: 1)
+            add("between two keys that were read: neither; in the corner of one: its middle",
+                  between.between && between.found == nil && !inside.between && abs((inside.found?.middle.x ?? 0) - key(1).midX) <= 2)
+        } else {
+            out.append(("a picture of keys could be drawn", false, ""))
+        }
+        return out
+    }
+
+    /// --check-keys: those checks alone, as JSON (debug builds).
+    static func checkCLI() {
+        let all = checks()
+        let failed = all.filter { !$0.ok }
+        let report: [String: Any] = ["ok": failed.isEmpty, "passed": all.count - failed.count,
+                                     "failed": failed.map { ["check": $0.name, "note": $0.note] }]
+        let data = (try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])) ?? Data()
+        FileHandle.standardOutput.write(data + Data("\n".utf8))
+    }
+}

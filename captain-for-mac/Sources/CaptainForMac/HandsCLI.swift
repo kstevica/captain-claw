@@ -596,6 +596,9 @@ enum HandsCLI {
             } else {
                 check("a picture to find buttons in could be drawn", false)
             }
+            // A row of drawn keys is a piece per key, the ones that are off read as greyed out, a key whose letter
+            // wasn't read is still a button, and a point between two is neither (Keys.checks: no window needed).
+            for c in Keys.checks() { check(c.name, c.ok, note: c.note) }
             // A window pictured out of its display: its frame counted from the display's corner.
             let second = CGRect(x: 1920, y: -200, width: 2560, height: 1440)
             check("a window on a second display is counted from that display's corner",
@@ -1782,6 +1785,40 @@ enum HandsCLI {
                 hit5 = await until { int("canvasRefill") == n + 1 }
                 check("a point just beside a drawn button clicks the button's middle, and says so",
                       ok(r) && hit5 && say(r).contains("the middle of the button “Restock”") && say(r).contains("just beside"), r)
+                // Three drawn keys side by side (the shuffled board has them: “Keep” at 26, 62, “Toss” at 86, “Hold”
+                // at 146, each 54 wide and 30 high; “Hold” is drawn greyed out). Each is a piece of its own.
+                r = await cact(["action": "see"])
+                let keysSeen = (r["outline"] as? String) ?? ""
+                let tossRef = tref("Toss", in: keysSeen), holdRef = tref("Hold", in: keysSeen)
+                check("keys drawn side by side are each a piece of text with its own ref",
+                      ok(r) && !tref("Keep", in: keysSeen).isEmpty && !tossRef.isEmpty && !keysSeen.contains("Keep Toss"), r, note: keysSeen)
+                check("the one drawn greyed out reads as greyed out, the others don't",
+                      keysSeen.components(separatedBy: "\n").contains { $0.contains("“Hold”") && $0.contains("(greyed out)") }
+                      && !keysSeen.components(separatedBy: "\n").contains { $0.contains("“Toss”") && $0.contains("greyed") } && say(r).contains("greyed out"), r)
+                n = int("canvasToss")
+                let keepN = int("canvasKeep")
+                r = await cact(["action": "press", "ref": tossRef])
+                var hitKey = await until { int("canvasToss") == n + 1 }
+                check("a press on one key's ref clicks that key, not its neighbour", ok(r) && hitKey && int("canvasKeep") == keepN, r)
+                n = int("canvasHold")
+                r = await cact(["action": "press", "ref": holdRef])
+                await nap(0.4)
+                check("a press on the greyed-out key's ref is refused: it is off", !ok(r) && code(r) == "off" && int("canvasHold") == n, r)
+                let hx = (146.0 + 8) * ppp, hy = (bar + 62 + 6) * ppp
+                r = await cact(["action": "press", "at": [hx, hy]])
+                await nap(0.4)
+                check("…and so is a point on it", !ok(r) && code(r) == "off" && int("canvasHold") == n, r)
+                r = await cact(["action": "press", "at": [hx, hy], "exact": true])
+                hitKey = await until { int("canvasHold") == n + 1 }
+                check("…unless the very point is asked for (exact)", ok(r) && hitKey, r)
+                n = int("canvasToss")
+                r = await cact(["action": "press", "at": [(80.0 + 3) * ppp, (bar + 62 + 15) * ppp]])
+                await nap(0.4)
+                check("a point on the edge between two keys clicks neither, and says why",
+                      !ok(r) && code(r) == "between" && int("canvasToss") == n && int("canvasKeep") == keepN, r)
+                r = await cact(["action": "press", "at": [(86.0 + 4) * ppp, (bar + 62 + 4) * ppp]])
+                hitKey = await until { int("canvasToss") == n + 1 }
+                check("a point in a key's corner clicks the key's middle", ok(r) && hitKey && say(r).contains("the middle of the button “Toss”"), r)
                 // Something attached to the window sticks out of its corner (a menu, a sheet, the keyboard-layout
                 // badge): the picture is still the window alone, as large as its frame, so a point read off it is
                 // that point in the window.

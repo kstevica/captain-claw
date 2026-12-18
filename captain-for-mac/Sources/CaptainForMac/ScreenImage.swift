@@ -335,4 +335,8 @@ struct SeenText {
     var text: String
     var box: CGRect
     var words: [SeenWord] = []
+    /// Drawn greyed out: faint on its face, beside others like it that aren't (Keys).
+    var dim = false
+    /// How the drawn button it is the words of looks; nil when it is on no face of its own.
+    var look: Keys.Look?
 }

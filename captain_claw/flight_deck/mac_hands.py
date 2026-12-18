@@ -289,7 +289,7 @@ def act_words(action: str, args: dict | None = None) -> tuple[str, str]:
 _FAILED_WORDS = {
     "not_found": "It didn't find that.", "ambiguous": "More than one thing fitted.",
     "then_failed": "What should have followed didn't.", "no_effect": "Nothing changed.",
-    "off": "That control is off.", "cant": "That can't be done to it.", "needs_window": "The window isn't on screen.",
+    "off": "That control is off.", "between": "The point was on the edge between two buttons.", "cant": "That can't be done to it.", "needs_window": "The window isn't on screen.",
     "bad_request": "The request made no sense.", "dropped": "Dropped: nobody was waiting for it any more.",
     "look_again": "The window had changed since it was read.", "covered": "Something else was in the way.",
     "needs_pointer": "Only a click reaches it, and the pointer isn't allowed.", "no_permission": "The Mac isn't allowed to picture the screen.",

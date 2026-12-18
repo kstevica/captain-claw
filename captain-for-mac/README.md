@@ -243,8 +243,22 @@ steps in one go and checks the result. A typical request takes two to four secon
 - **The middle of a drawn button.** A point read off a picture is often a few pixels beside the button it was
   meant for, or on its very edge, where a click does nothing. A drawn button is told by its label (words on a
   patch of one colour that ends close by on every side): a `press` with `at` on it, or just beside it with
-  nothing else in between, clicks the button's middle and says so. `exact: true` clicks the very point. Things
-  with no words on them (a card, an icon) are clicked where the point is.
+  nothing else in between, clicks the button's middle and says so. `exact: true` clicks the very point. A key
+  or a tile whose letter wasn't read is a button too (a patch of one colour with a sign in its middle). A point
+  on the edge between two of them is clicked on neither: the answer says so. Things that aren't such a patch (a
+  card, a picture) are clicked where the point is.
+- **A key each.** Text read off a picture comes as lines, so the letters of a drawn keyboard, a row of tiles or
+  two buttons side by side came as one piece ("A S", "DFGHJKL"), and a press on it landed in its middle: between
+  two keys. A piece that lies on several drawn faces is cut into a piece per face, each with its own ref and
+  placed on its own face's middle.
+- **Greyed out.** A drawn thing has no "enabled" to ask for. One drawn sunk into the page — its words barely
+  differ from its face, its face barely from what is behind it — beside others of its size whose words stand
+  out is listed as `(greyed out)`, and a press on it is refused as off, by its ref or by a point (`exact: true`
+  clicks it all the same). Light words on a strong colour are a design, not a button that is off.
+- **A game is thought about.** Work in a Mac's windows runs at a low thinking level: its steps are small and
+  someone waits for each. A window that shares little of what it shows is worked from its picture, where every
+  step is reading and deciding; once the Mac says so, the rest of the turn runs at the model's highest level.
+  A level set for Captain for Mac turns in the agent's settings (Reasoning effort) is kept instead.
 - **A pause.** `wait` with only a `timeout` waits that many seconds (five at most) and goes on: for a game's
   animation or anything that moves by itself and says nothing when it is done.
 - **A picture carries its question.** `shot` takes `ask` ("which words are red?"). An agent whose model sees
