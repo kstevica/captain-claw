@@ -854,6 +854,39 @@ def test_the_agent_that_takes_over_part_way_is_told_to_see_how_far_it_got(monkey
     assert mac.SEE_FIRST in note and mac.STAY_THERE in note
 
 
+def test_a_part_is_said_to_be_one_and_work_that_repeats_isnt_anothers(monkeypatch):
+    """Colouring every third word was handed back in a second, twice: “composing original text”, “word-level
+    selection”. The agent then did it at four seconds a step and gave up half way."""
+    for told in ("Never another's for being long or exact", "every third word", "three sentences", "open it"):
+        assert told in mt.SYSTEM
+    assert "going through many items, or" not in mt.SYSTEM
+    assert "every third word" in mt.SORT["job"]["options"]["quick"] and "decided on" in mt.SORT["job"]["options"]["long"]
+
+    rig = Rig([plan(PRESS, finish=True, say="Pressed.")], [did()])
+    rig.run("Colour every third word blue", sort=False, part=True)
+    assert mt.PART in rig.prompts[0][1]["content"]
+    rig = Rig([plan(PRESS, finish=True, say="Pressed.")], [did()])
+    rig.run("Colour every third word blue")
+    assert mt.PART not in rig.prompts[0][1]["content"]
+
+
+def test_a_round_that_earned_the_next_brings_its_time(monkeypatch):
+    class Slow(Rig):
+        async def think(self, messages, tokens):
+            await asyncio.sleep(0.15)
+            return await super().think(messages, tokens)
+
+    steps = [{"action": "press", "ref": f"e{n}"} for n in range(2, 9)]
+    monkeypatch.setattr(mt, "EARNED_S", 0.0)
+    out = Slow([plan(s) for s in steps], [did()] * 7).run(max_rounds=2, max_own_s=0.2)
+    assert (out.kind, out.why) == ("hand_over", "it took too long") and out.rounds < 6
+
+    monkeypatch.setattr(mt, "EARNED_S", 1_000.0)
+    rig = Slow([plan(s) for s in steps[:5]] + [plan(steps[5], finish=True, say="Pressed them all.")], [did()] * 6)
+    out = rig.run(max_rounds=2, max_own_s=0.2)
+    assert (out.kind, out.rounds) == ("done", 6)
+
+
 SHEET = "Excel — window “Book1” (in front)\n[e1] combo box “name box” = “A1”\n[e2] text area “Formula Bar. A,1”"
 
 

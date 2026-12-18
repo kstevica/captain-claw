@@ -251,7 +251,7 @@ extension HandsSession {
     /// *text*: the words at that place. *also*: more words the click is judged by (the whole
     /// line a name was part of; the words close to a point, which may be on a picture beside its label).
     func clickPicture(_ t: Target, _ win: AXUIElement, _ read: Read, at p: CGPoint, text: String?, also: [String] = [],
-                      named: String) async throws -> [String: Any] {
+                      named: String, times: Int = 1) async throws -> [String: Any] {
         let pt = CGPoint(x: read.frame.minX + p.x, y: read.frame.minY + p.y)
         var hit = try await element(at: pt, t, win)
         var role = hit.flatMap { AX.string($0, kAXRoleAttribute) } ?? ""
@@ -275,7 +275,7 @@ extension HandsSession {
                 }
             }
         }
-        try await confirm(t, win, "click \(named)", why)
+        try await confirm(t, win, times > 1 ? "double-click \(named)" : "click \(named)", why)
         if why != nil {
             // The person took their time: the place must still hold what they said yes to.
             let now = try await readWindow(t, win)
@@ -292,19 +292,19 @@ extension HandsSession {
         }
         // The record never holds what was read off the window (it may be what a field holds).
         var out = try await withEffects(t, window: win) {
-            if let hit, ElementWalker.controls.contains(role), !ElementWalker.texty.contains(role),
+            if times == 1, let hit, ElementWalker.controls.contains(role), !ElementWalker.texty.contains(role),
                (AX.attr(hit, kAXEnabledAttribute) as? Bool) != false, ElementWalker.actionNames(hit).contains(kAXPressAction) {
                 let e = AXUIElementPerformAction(hit, kAXPressAction as CFString)
                 if e == .success || e == .cannotComplete {
                     return Done(say: "Pressed \(self.desc(hit)), which is at \(named).", way: "element", log: "Pressed \(self.desc(hit)).")
                 }
             }
-            try await self.pointerClick(t, win, at: pt, what: named) { hit in
+            try await self.pointerClick(t, win, at: pt, what: named, times: times) { hit in
                 guard let own = self.windowOf(hit), !self.layered(hit) else { return false }
                 return CFEqual(own, win)
             }
             let said = hit.map { " It landed on \(self.desc($0))." } ?? (text == nil ? " Nothing there has a name." : "")
-            return Done(say: "Clicked \(named) with the pointer.\(said)", way: "pointer",
+            return Done(say: "\(times > 1 ? "Double-clicked" : "Clicked") \(named) with the pointer.\(said)", way: "pointer",
                         log: text == nil ? "Clicked a point in a picture of the window." : "Clicked text read off a picture of the window.")
         }
         // What changed, as a picture shows it (the app itself may say nothing). Not when the
@@ -342,7 +342,7 @@ extension HandsSession {
     private static let fields: Set<String> = ["AXTextField", "AXSearchField", "AXComboBox"]
 
     /// press ref=t12: the text must still be where it was read (or at the one place it is now).
-    func pressSeen(_ ref: String) async throws -> [String: Any] {
+    func pressSeen(_ ref: String, times: Int = 1) async throws -> [String: Any] {
         guard let entry = seenRefs[ref] else {
             throw Fail("no_ref", "There is no \(ref). Text refs come from see (and from look, in a window that shares little).")
         }
@@ -358,7 +358,7 @@ extension HandsSession {
         }
         seenRefs[ref]?.box = now.box
         return try await clickPicture(t, entry.win, read, at: CGPoint(x: now.box.midX, y: now.box.midY), text: now.text,
-                                      named: "“\(ElementWalker.cut(now.text, 60))”")
+                                      named: "“\(ElementWalker.cut(now.text, 60))”", times: times)
     }
 
     /// press find="Refill" in a window whose outline has no such thing: the text, if a picture reads it at one place.
@@ -390,7 +390,8 @@ extension HandsSession {
         _ = assignSeen(read.texts, win: win, pid: t.pid)
         // Judged by the whole line it is part of ("Order" of "Order now").
         return try await clickPicture(t, win, read, at: CGPoint(x: hits[0].at.box.midX, y: hits[0].at.box.midY), text: hits[0].at.text,
-                                      also: [hits[0].line.text], named: "“\(ElementWalker.cut(hits[0].at.text, 60))”")
+                                      also: [hits[0].line.text], named: "“\(ElementWalker.cut(hits[0].at.text, 60))”",
+                                      times: (req["double"] as? Bool) == true ? 2 : 1)
     }
 
     static func pair(_ v: Any?) -> CGPoint? {
@@ -411,7 +412,8 @@ extension HandsSession {
         let named = near.map { "“\(ElementWalker.cut($0.text, 60))”" } ?? "the point (\(Int(at.x)), \(Int(at.y)))"
         // A point may be on a picture that has its words beside it: those words count too.
         let around = read.texts.filter { $0.box.insetBy(dx: -28, dy: -28).contains(p) }.map(\.text)
-        return try await clickPicture(t, win, read, at: p, text: near?.text, also: around, named: named)
+        return try await clickPicture(t, win, read, at: p, text: near?.text, also: around, named: named,
+                                      times: (req["double"] as? Bool) == true ? 2 : 1)
     }
 
     /// at=[x, y] (of = the size it was read in): a place in the last picture of *win* the agent was given.

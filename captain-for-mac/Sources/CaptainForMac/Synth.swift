@@ -162,12 +162,16 @@ enum Synth {
 
     /// A real click (the pointer moves there). The caller checks what's at
     /// that point first and puts the pointer back after.
-    static func click(at pt: CGPoint) {
-        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
-            guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: pt, mouseButton: .left) else { continue }
-            e.setIntegerValueField(.eventSourceUserData, value: mark)
-            e.post(tap: .cghidEventTap)
-            usleep(30_000)
+    /// *times* 2 is a double-click: the second press says it is the second (that is what selects a word).
+    static func click(at pt: CGPoint, times: Int = 1) {
+        for n in 1...max(1, min(times, 3)) {
+            for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+                guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: pt, mouseButton: .left) else { continue }
+                e.setIntegerValueField(.mouseEventClickState, value: Int64(n))
+                e.setIntegerValueField(.eventSourceUserData, value: mark)
+                e.post(tap: .cghidEventTap)
+                usleep(30_000)
+            }
         }
     }
 

@@ -75,6 +75,7 @@ def normalize_level(value: Any) -> str | None:
 
 _TURN: ContextVar[str | None] = ContextVar("cc_reasoning_turn", default=None)
 _CALL: ContextVar[str | None] = ContextVar("cc_reasoning_call", default=None)
+_CEILING: ContextVar[int | None] = ContextVar("cc_reasoning_ceiling", default=None)
 
 
 @contextmanager
@@ -88,13 +89,17 @@ def turn_effort(level: Any) -> Iterator[str | None]:
 
 
 @contextmanager
-def call_effort(level: Any) -> Iterator[str | None]:
+def call_effort(level: Any, ceiling: int | None = None) -> Iterator[str | None]:
     """Apply *level* to the LLM call made inside (None: the model's default —
-    a housekeeping call, or a turn nobody picked a level for)."""
+    a housekeeping call, or a turn nobody picked a level for). *ceiling*: the
+    most thinking, in characters, the call may stream before it is stopped
+    and asked again without (``thinking_watch``); None: what goes with the level."""
     token = _CALL.set(normalize_level(level))
+    mark = _CEILING.set(ceiling if isinstance(ceiling, int) and ceiling > 0 else None)
     try:
         yield _CALL.get()
     finally:
+        _CEILING.reset(mark)
         _CALL.reset(token)
 
 
@@ -145,6 +150,11 @@ def locked_effort() -> str | None:
 def requested_effort() -> str | None:
     """The level the provider should apply to the request it is building."""
     return _CALL.get()
+
+
+def requested_ceiling() -> int | None:
+    """A ceiling on this call's thinking that is lower than its level's own, or None."""
+    return _CEILING.get()
 
 
 # ── The agent's own settings (every source but the web chat) ──────────

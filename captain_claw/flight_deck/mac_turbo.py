@@ -64,6 +64,13 @@ PART_ROUNDS = 8
 PART_OWN_S = 40.0
 PART_WALL_S = 150.0           # all told, the Mac's and the person's time too
 PART_GOAL_CHARS = 1_500
+# The loop's own time a round that earned the next one adds: rounds earned and no time for them end the same.
+EARNED_S = 5.0
+# Said to the model with a part: the agent that gives it has done the writing and the judging, and a part
+# handed back as "needs original text" or "too exact" was done by that agent at ten times the cost.
+PART = ("This is a part of a job an agent is doing for the person: it judged this part to be steps in windows and "
+        "gave it to you. What it says must be there in the end is given: type or paste it as it is. It is yours "
+        "however many steps it takes; hand it over only when it can't be done in windows at all.")
 PLAN_TOKENS = 900
 PLAN_TIMEOUT_S = 40.0
 JEV_TIMEOUT_S = 4.0
@@ -105,11 +112,12 @@ ONE_APP = frozenset({"never", "not_allowed", "secret", "refused", "no_answer", "
 SYSTEM = """You work a person's Mac for them, quickly: short requests, few steps. You get the request, the apps that are open and one window as an outline. What can be acted on has a ref like [e12].
 
 Answer with ONE JSON object and nothing else. First decide whose job it is:
-- It needs more than working windows: writing a text of your own (a poem, a letter, a summary), making or reading files of yours, searching the web, what was said in an earlier conversation, going through many items, or the agent's own judgement (what something means, what to reply, whether it is right, what to do about it). Then the whole request is another's, even when a part of it is in the window. Do nothing of it: {"hand_over": "why"}
+- It needs more than working windows: writing a longer text of your own (a poem, a letter, a summary), making or reading files of yours, searching the web, what was said in an earlier conversation, going through many items that each have to be read and decided on (a mailbox, a folder of files), or the agent's own judgement (what something means, what to reply, whether it is right, what to do about it). Then the whole request is another's, even when a part of it is in the window. Do nothing of it: {"hand_over": "why"}
+- Never another's for being long or exact: the same few steps done again and again on things in one window (every third word, each row, every sheet) are yours, ten steps at a time with finish false until the last. Nor for a little text the request leaves to you (a test line, three sentences): write it. Nor because the app isn't open: open it.
 - Otherwise it is yours: {"steps": [...], "finish": true or false, "say": "..."}
 
 steps: what to do now, in order, at most 10. They run in one go and stop at the first that fails. Each is {"action": ..., its arguments}. Name a thing by "ref" from the outline, or by "find": what it is called (add "kind": "button", "text field", "checkbox", "row"… when the name fits several).
-- press {ref|find}; "how": "open"|"menu"|"confirm"|"increment"|"decrement" for another of its actions
+- press {ref|find}; "how": "open"|"menu"|"confirm"|"increment"|"decrement" for another of its actions; "double": true is a double-click
 - tick {ref|find, on: true|false}
 - set_text {ref|find, text}; replaces what a field holds
 - type {text}; at the caret, or with ref/find
@@ -354,10 +362,12 @@ SORT = {
         "type": "choice",
         "instructions": "A person asks an assistant that can work their Mac for this. What kind of job is it?",
         "options": {
-            "quick": ("A short job in windows of their Mac: a few presses, keys, menu commands or fields to fill, "
-                      "opening something, or telling what a window shows."),
+            "quick": ("A job in windows of their Mac: presses, keys, menu commands or fields to fill, opening "
+                      "something, a few sentences typed, the same few steps repeated on things in one window "
+                      "(every third word, each row), or telling what a window shows."),
             "long": ("It needs more than working a window: searching the web, making or reading files, writing a "
-                     "longer text, working something out, many items, or what was said in an earlier conversation."),
+                     "longer text (a letter, a summary), working something out, many items that each have to be "
+                     "read and decided on, or what was said in an earlier conversation."),
         },
     },
 }
@@ -407,7 +417,7 @@ class _Work:
     def __init__(self, request: str, *, act: Act, think: Think, jev: AskJev | None, emit: Emit | None,
                  app: str, window: str, recent: list[str], pointing: str = "", pictures: str = "off",
                  describe: Describe | None = None, sort: bool = True, max_rounds: int = 0,
-                 max_own_s: float = 0.0, max_wall_s: float = 0.0, last_worked: bool = False) -> None:
+                 max_own_s: float = 0.0, max_wall_s: float = 0.0, last_worked: bool = False, part: bool = False) -> None:
         self.request = str(request or "").strip()[:REQUEST_CHARS]
         self._act, self._think, self._jev = act, think, jev
         self.emit = emit or (lambda *a, **k: None)
@@ -416,6 +426,7 @@ class _Work:
         self.tally = self.out.tally
         self.sorted_first = sort          # Jev says first whether it is a quick job at all
         self.last_worked = last_worked    # no app named or given: the window this agent last worked is looked at
+        self.part = part                  # given by the agent in the middle of its turn
         self.max_rounds = max_rounds or MAX_ROUNDS
         self.max_own_s, self.max_wall_s = max_own_s or MAX_OWN_S, max_wall_s
         self.messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM}]
@@ -528,6 +539,8 @@ class _Work:
         if args.get("app") == self.app and self.window:
             args["window"] = self.window
         parts = [f"<request>\n{self.request}\n</request>"]
+        if self.part:
+            parts.append(PART)
         if self.pointing:
             parts.append(f"When they asked (“this”, “here”, “it”): {self.pointing}")
         if self.recent:
@@ -657,7 +670,7 @@ class _Work:
         return "type" in kinds and "set_text" in kinds
 
     def _same(self, a: dict[str, Any], b: dict[str, Any]) -> bool:
-        if any(a.get(k) != b.get(k) for k in ("action", "keys", "path", "text", "to", "how")):
+        if any(a.get(k) != b.get(k) for k in ("action", "keys", "path", "text", "to", "how", "double")):
             return False
         ra, rb = (str(s.get("ref") or "").strip("[] ") for s in (a, b))
         return ra == rb if ra and rb else self._name(a) == self._name(b)
@@ -778,7 +791,8 @@ class _Work:
             earned = 0
             while self.out.rounds < self.max_rounds + earned:
                 spent = time.monotonic() - t0
-                if spent - self.out.seconds["mac"] > self.max_own_s or (self.max_wall_s and spent > self.max_wall_s):
+                own = self.max_own_s + earned * EARNED_S
+                if spent - self.out.seconds["mac"] > own or (self.max_wall_s and spent > self.max_wall_s):
                     return self.end("hand_over", why="it took too long")
                 self.out.rounds += 1
                 planning = asyncio.create_task(self.think(self.messages))
@@ -949,7 +963,7 @@ class _Work:
 async def work(request: str, *, act: Act, think: Think, jev: AskJev | None = None, emit: Emit | None = None,
                app: str = "", window: str = "", recent: list[str] | None = None, pointing: str = "",
                pictures: str = "off", describe: Describe | None = None, sort: bool = True, max_rounds: int = 0,
-               max_own_s: float = 0.0, max_wall_s: float = 0.0, last_worked: bool = False) -> Outcome:
+               max_own_s: float = 0.0, max_wall_s: float = 0.0, last_worked: bool = False, part: bool = False) -> Outcome:
     """Do *request* on the person's Mac. *app* / *window*: where the person was when they asked;
     *pointing*: what was under their pointer or selected then. *pictures*: whether Jev's checks get a
     picture of the window after the steps: "send" (the picture itself) or "describe" (what *describe*
@@ -957,11 +971,11 @@ async def work(request: str, *, act: Act, think: Think, jev: AskJev | None = Non
     *sort* off: nobody asks first whether it is a quick job (the agent that gave it said so). The limits
     left at 0 are the module's own; *max_wall_s* counts the Mac's and the person's time as well.
     *last_worked*: with no app named or given, start from the window this agent last worked (the Mac knows
-    which), not from the list of apps alone."""
+    which), not from the list of apps alone. *part*: the agent gave it in the middle of its turn (``PART``)."""
     return await _Work(request, act=act, think=think, jev=jev, emit=emit, app=app, window=window,
                        recent=list(recent or []), pointing=pointing, pictures=pictures, describe=describe,
                        sort=sort, max_rounds=max_rounds, max_own_s=max_own_s, max_wall_s=max_wall_s,
-                       last_worked=last_worked).run()
+                       last_worked=last_worked, part=part).run()
 
 
 def pointing_at(pointer: Any, selected: str) -> str:
@@ -1125,7 +1139,7 @@ async def run_clip(request: str, *, owner: str, slug: str, host: str, port: int,
     try:
         try:
             limits = {"sort": False, "max_rounds": PART_ROUNDS, "max_own_s": PART_OWN_S, "max_wall_s": PART_WALL_S,
-                      "last_worked": True} if part else {}
+                      "last_worked": True, "part": True} if part else {}
             out = await work(request, act=act, think=think, jev=await _jev_for(owner, slug) if jev else None,
                              pictures=pictures, describe=describe, emit=emit, app=app, window=window, pointing=pointing,
                              recent=[] if part else recent(owner, slug), **limits)

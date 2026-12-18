@@ -327,6 +327,16 @@ def test_names_this_tool_doesnt_have_are_read_as_what_they_mean():
     steps, why = mac_tool.fit_steps([{"action": "click", "coordinate": "300, 332"}, {"action": "press", "key": "escape"}])
     assert not why and steps == [{"action": "press", "at": [300.0, 332.0]}, {"action": "keys", "keys": "escape"}]
 
+    # A picture under another name, a closer one, a double-click, and a menu named under another word.
+    assert mac_tool.mend("screenshot", {"app": "Notes"}) == ("shot", {"app": "Notes"})
+    assert mac_tool.mend("zoom", {"region": [150, 510, 1200, 690]}) == ("shot", {"region": [150, 510, 1200, 690]})
+    assert mac_tool.mend("shot", {"box": [1, 2, 30, 40]}) == ("shot", {"region": [1, 2, 30, 40]})
+    assert mac_tool.mend("double_click", {"coordinate": [290, 274]}) == ("press", {"double": True, "at": [290, 274]})
+    assert mac_tool.mend("menu", {"menu": "Tools > Macro"}) == ("menu", {"path": "Tools > Macro"})
+    assert mac_tool.mend("menu", {"path": "File > Save", "menu": "File"})[1]["path"] == "File > Save"
+    steps, why = mac_tool.fit_steps([{"action": "double_click", "coordinate": [290, 274]}, {"action": "press", "ref": "e101"}])
+    assert not why and steps == [{"action": "press", "double": True, "at": [290.0, 274.0]}, {"action": "press", "ref": "e101"}]
+
 
 async def test_a_batch_may_end_with_a_picture(deck, agent_of, tmp_path):  # noqa: F811
     jpeg = b"\xff\xd8\xff\xe0" + b"picture" * 10
@@ -378,6 +388,24 @@ async def test_a_picture_carries_its_question(deck, agent_of, tmp_path, monkeypa
         assert got.success and got.images == [] and "The second word is red." in got.content
         assert asked and asked[0][1] == "Which words are red?" and asked[0][0].endswith(".jpg")
         assert "ask" not in mac.acts[-1]["args"]                    # the question is the agent's, not the Mac's
+
+
+async def test_a_whole_picture_says_how_to_get_a_closer_one(deck, agent_of, tmp_path):  # noqa: F811
+    """A model cut a window's picture out and enlarged it three times to tell a word's colour: no more detail."""
+    jpeg = b"\xff\xd8\xff\xe0" + b"picture" * 10
+    shot = {"ok": True, "content": "A picture of “Shopping”: 800×600 pixels.", "image": base64.b64encode(jpeg).decode(),
+            "image_type": "image/jpeg", "data": {"pixels": [800, 600]}}
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=lambda a: shot) as mac:
+        got = await MacTool().execute(action="shot", app="Notes", **_kwargs(tmp_path, _look_inline=True))
+        assert got.success and mac_tool.CLOSER in got.content
+        # The closer one itself: the region goes to the Mac, and nothing more is said about getting closer.
+        got = await MacTool().execute(action="zoom", app="Notes", region=[100, 200, 400, 260], **_kwargs(tmp_path, _look_inline=True))
+        assert got.success and len(got.images) == 1 and mac_tool.CLOSER not in got.content
+        assert mac.acts[-1]["action"] == "shot" and mac.acts[-1]["args"]["region"] == [100, 200, 400, 260]
+        got = await MacTool().execute(action="double_click", app="Notes", find="river", **_kwargs(tmp_path))
+        assert mac.acts[-1]["action"] == "press" and mac.acts[-1]["args"]["double"] is True
+        got = await MacTool().execute(action="menu", app="Notes", menu="Format > Font", **_kwargs(tmp_path))
+        assert mac.acts[-1]["action"] == "menu" and mac.acts[-1]["args"]["path"] == "Format > Font"
 
 
 def test_the_agents_own_model_looks_at_the_macs_pictures_itself():

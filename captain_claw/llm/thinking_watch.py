@@ -119,8 +119,10 @@ class ThinkingWatch:
     stopping then would throw away what was already shown.
     """
 
-    def __init__(self, effort: str | None = None, *, limit: int | None = None) -> None:
+    def __init__(self, effort: str | None = None, *, limit: int | None = None, at_most: int | None = None) -> None:
         self.limit = limit if limit is not None else ceiling_for(effort)
+        if at_most:                      # the call's own ceiling, never above its level's
+            self.limit = min(self.limit, at_most)
         self.chars = 0
         self.armed = True
         self._tail = ""

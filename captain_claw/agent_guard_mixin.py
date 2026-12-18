@@ -506,6 +506,17 @@ class AgentGuardMixin:
         except Exception:
             return None
 
+    def _turn_thinking_ceiling(self, effort: str | None) -> int | None:
+        """A lower ceiling on one call's thinking than *effort*'s own, where the
+        turn's source has one (``turn_source.BUILT_IN_THINKING``), else None."""
+        from captain_claw import turn_source
+
+        src = getattr(self, "_turn_source", None)
+        try:
+            return turn_source.built_in_thinking(src[0] if isinstance(src, tuple) and src else "", effort)
+        except Exception:
+            return None
+
     async def _gate_outgoing(self, messages: list[Message], interaction_label: str = "") -> list[Message]:
         """*messages* as the model may read them: unchanged unless the person's
         privacy gate covers the whole chat — then anonymized (each text once,
@@ -624,7 +635,7 @@ class AgentGuardMixin:
         try:
             with (
                 reasoning.quiet_call() if _label in _REASONING_EXEMPT_LABELS
-                else reasoning.call_effort(_effort)
+                else reasoning.call_effort(_effort, self._turn_thinking_ceiling(_effort))
             ):
                 response = await self.provider.complete_with_callback(
                     messages=messages,

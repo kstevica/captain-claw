@@ -251,3 +251,34 @@ async def test_thinking_that_moves_is_one_call_as_before(monkeypatch):
     assert asked == 1
     assert response.content == "Done."
     assert len(response.reasoning_content) > 29_000
+
+
+async def test_a_call_may_carry_a_lower_ceiling_than_its_level(monkeypatch):
+    """A step in a window is small: a model that thought 9,000 to 16,000 characters over one, eight times in a
+    turn at Low, is stopped sooner there and asked again without."""
+    assert ThinkingWatch("low", at_most=6_000).limit == 6_000
+    assert ThinkingWatch("minimal", at_most=60_000).limit == tw.CEILINGS["minimal"]      # never above the level's own
+    assert ThinkingWatch("low").limit == tw.CEILINGS["low"]
+
+    streams = [_Stream(_pieces(_moving(9_000)) + [_calls("press", "{}")]), _Stream([_calls("press", '{"ref": "e2"}')])]
+    asked: list[tuple[str | None, int | None]] = []
+
+    async def fake_tolerant(kwargs, provider=None):
+        asked.append((reasoning.requested_effort(), reasoning.requested_ceiling()))
+        return streams[len(asked) - 1]
+
+    monkeypatch.setattr(llm_mod, "_acompletion_tolerant", fake_tolerant)
+    with reasoning.call_effort("low", 6_000):
+        response = await _provider().complete_with_callback(
+            messages=[Message(role="user", content="press it")], on_chunk=lambda _c: None)
+    assert asked == [("low", 6_000), ("off", None)] and streams[0].closed
+    assert response.tool_calls[0].arguments == {"ref": "e2"}
+    assert reasoning.requested_ceiling() is None
+
+    # The same thinking under the level's own ceiling is one call, as before.
+    streams = [_Stream(_pieces(_moving(9_000)) + [_calls("press", '{"ref": "e3"}')])]
+    asked.clear()
+    with reasoning.call_effort("low"):
+        response = await _provider().complete_with_callback(
+            messages=[Message(role="user", content="press it")], on_chunk=lambda _c: None)
+    assert asked == [("low", None)] and response.tool_calls[0].arguments == {"ref": "e3"}

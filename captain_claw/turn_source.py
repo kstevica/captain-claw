@@ -72,6 +72,11 @@ SETTINGS_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 # source, none for its channel, no default). Work in the windows of a person's Mac is many short steps, each one
 # waited for by someone watching: a model left to its own level thought for minutes of a four-minute turn there.
 BUILT_IN_EFFORT: dict[str, str] = {"browser:mac": "low"}
+# The most one call of such a turn thinks, in characters, while it runs at that level: past it the call is
+# stopped and asked again with thinking off (thinking_watch). A step in a window is small. A model that wrote
+# 9,000 to 16,000 characters over one, eight times in a turn, spent four of its seven minutes on them, and the
+# three it was stopped on answered well without.
+BUILT_IN_THINKING: dict[str, int] = {"browser:mac": 6_000}
 
 # A turn's automation kind (mail_authority.AUTOMATION_KINDS) → its source.
 _AUTOMATION_SOURCES = {
@@ -201,6 +206,13 @@ def settings_key(source: str) -> str:
 def built_in_effort(source: Any) -> str | None:
     """The level turns from *source* run at when no setting covers them, or None (the model's own)."""
     return BUILT_IN_EFFORT.get(normalize(source))
+
+
+def built_in_thinking(source: Any, effort: Any) -> int | None:
+    """The ceiling on one call's thinking for a turn from *source* running at *effort*, or None (the level's
+    own). Only at the source's built-in level: a higher level someone set says they want the thinking."""
+    key = normalize(source)
+    return BUILT_IN_THINKING.get(key) if effort and effort == BUILT_IN_EFFORT.get(key) else None
 
 
 def settings_catalog() -> list[dict[str, Any]]:
