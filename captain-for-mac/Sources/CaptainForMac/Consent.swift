@@ -367,7 +367,7 @@ final class HandsGate {
 
     func general() throws {
         if store.stopped.contains(agent) {
-            throw Fail("stopped", "The person stopped \(who) on this Mac. Only they can let it work here again (Captain for Mac › Settings › Hands).")
+            throw Fail("stopped", "The person stopped \(who) on this Mac. Only they can let it work here again (“Let it again”, in Captain for Mac's window, its menu or Settings › Hands).")
         }
         guard store.on else {
             throw Fail("switched_off", "Agents can't use this Mac: the person hasn't switched it on (Captain for Mac › Settings › Hands › Agents can use this Mac).")

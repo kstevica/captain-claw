@@ -138,8 +138,8 @@ NOT_SET_UP = (
     "Tell them; nothing on a Mac can be done until they do."
 )
 STOPPED = (
-    "The person stopped you on their Mac. Only they can let you work there again (Captain for Mac › Settings › "
-    "Hands › Let it again): ask them to, and don't try again until they say so."
+    "The person stopped you on their Mac. Only they can let you work there again (“Let it again”, in Captain for "
+    "Mac's window, its menu or Settings › Hands): ask them to, and don't try again until they say so."
 )
 OLD_MAC_FILES = (
     "The Captain for Mac running on the person's Mac is older and can't pass files: it has to be updated first "

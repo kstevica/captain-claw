@@ -151,7 +151,7 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   that agent for something from Captain is a go-on too: a pause never outlives your next request. What Captain
   presses itself in your window (⌘C to read your selection, ⌘V to paste an answer) doesn't count as your input.
 - **Stop:** Esc twice, the label on the window, the menu-bar icon, the held key, or Flight Deck
-  (Connections → Browser). A stopped agent stays stopped until you let it again here.
+  (Connections → Browser). A stopped agent stays stopped until you let it again here: Captain's window says so while one is stopped, with **Let it again** beside it, and the menu-bar menu has it too.
 - **A locked screen:** nothing is read or worked until you unlock it.
 - **Away mode** (Settings → Hands, off until you turn it on at the Mac; it turns itself off after the
   time you chose, and goes off with the main switch). Off: only a chat you are having at a computer —
