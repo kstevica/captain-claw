@@ -97,6 +97,19 @@ enum ShipCLI {
                     && AppSignature(kind: .none).words == "Not signed.")
             check("only a Developer ID build keeps the permissions across updates",
                   AppSignature(kind: .developerID).keepsPermissions && !AppSignature(kind: .other).keepsPermissions && !AppSignature(kind: .adhoc).keepsPermissions)
+            // ── Turbo: what a request says about it ──
+            func turbo(_ on: Bool, _ jev: Bool, _ p: TurboPictures, _ hands: Bool) -> String {
+                Prefs.turboMeta(on: on, jev: jev, pictures: p, hands: hands).map { "\($0["jev"] as? Bool == true)/\($0["pictures"] as? String ?? "?")" } ?? "none"
+            }
+            check("Turbo off, or agents not let use this Mac: a request says nothing about it",
+                  turbo(false, true, .send, true) == "none" && turbo(true, true, .send, false) == "none")
+            check("Turbo on: the request says whether Jev checks, and which picture goes with that",
+                  turbo(true, true, .off, true) == "true/off" && turbo(true, true, .send, true) == "true/send"
+                      && turbo(true, true, .describe, true) == "true/describe")
+            check("without Jev's check no picture is ever asked for", turbo(true, false, .send, true) == "false/off"
+                      && turbo(true, false, .describe, true) == "false/off")
+            check("a picture for Jev is off until the person chooses one",
+                  UserDefaults.standard.object(forKey: "turboPictures") == nil ? Prefs.shared.turboPictures == .off : true)
             check("a binary outside an app bundle calls itself a development build", AppInfo.version == "dev" && AppInfo.versionLine == "dev")
 
             let failed = checks.filter { ($0["ok"] as? Bool) != true }.compactMap { $0["check"] as? String }

@@ -297,13 +297,96 @@ def parse_state(raw: Any) -> str | dict[str, Any] | list[Any]:
     return state
 
 
-def build_request(state: Any, questions: Any, model: str | None = None) -> dict[str, Any]:
-    """A validated ``POST /v1/systemone`` body."""
-    return {
+def build_request(state: Any, questions: Any, model: str | None = None,
+                  assets: dict[str, Any] | None = None) -> dict[str, Any]:
+    """A validated ``POST /v1/systemone`` body. *assets*: pictures (see :func:`picture_asset`),
+    each named in the state or a question by its key."""
+    body = {
         "model": (str(model or "").strip() or DEFAULT_MODEL),
         "state": parse_state(state),
         "questions": normalize_questions(questions),
     }
+    if assets:
+        body["assets"] = _clean_assets(assets, body)
+    return body
+
+
+# ── pictures ────────────────────────────────────────────────────────
+#
+# Jev reads PNG and JPEG pictures (a preview on its side: the format can change between its
+# releases). A picture is an entry of ``assets``; the state or a question names it by its key,
+# as a string. A request with one carries IMAGES_HEADER.
+
+IMAGES_HEADER = "TypeSafe-Danger-Zone-Images"
+MAX_PICTURES = 4
+MAX_PICTURE_BYTES = 8 * 1024 * 1024       # Jev takes 16 MiB; nothing here needs that
+PICTURE_SIDE = (280, 1568)                # each side, in pixels: Jev refuses what is outside, and resizes nothing
+PICTURE_PIXELS = (78_400, 2_458_624)
+_FORMATS = {"image/png": "png", "image/jpeg": "jpg", "image/jpg": "jpg"}
+
+
+def picture_size(data: bytes) -> tuple[int, int] | None:
+    """``(width, height)`` of a PNG or JPEG, read from its header; None when it is neither."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR" and len(data) >= 24:
+        return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    if data[:2] != b"\xff\xd8":
+        return None
+    at = 2
+    while at + 9 <= len(data):
+        if data[at] != 0xFF:
+            return None
+        marker = data[at + 1]
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:      # no length follows these
+            at += 2
+            continue
+        size = int.from_bytes(data[at + 2:at + 4], "big")
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            return int.from_bytes(data[at + 7:at + 9], "big"), int.from_bytes(data[at + 5:at + 7], "big")
+        if size < 2:
+            return None
+        at += 2 + size
+    return None
+
+
+def picture_fits(data: bytes) -> str:
+    """Why Jev wouldn't take this picture ("" when it would)."""
+    if not data or len(data) > MAX_PICTURE_BYTES:
+        return "it is empty or too large a file"
+    size = picture_size(data)
+    if size is None:
+        return "it is neither a PNG nor a JPEG"
+    low, high = PICTURE_SIDE
+    if not all(low <= side <= high for side in size) or not PICTURE_PIXELS[0] <= size[0] * size[1] <= PICTURE_PIXELS[1]:
+        return f"it is {size[0]}×{size[1]} pixels; each side must be {low} to {high}"
+    return ""
+
+
+def picture_asset(data: bytes, mime: str = "") -> dict[str, str]:
+    """One picture as an entry of ``assets``; :class:`JevInputError` when Jev wouldn't take it."""
+    import base64
+
+    why = picture_fits(data)
+    if why:
+        raise JevInputError(f"Jev can't take this picture: {why}")
+    kind = "png" if data[:4] == b"\x89PNG" else _FORMATS.get(str(mime or "").lower(), "jpg")
+    return {"type": "image", "format": kind, "data_base64": base64.b64encode(data).decode("ascii")}
+
+
+def _clean_assets(assets: Any, body: dict[str, Any]) -> dict[str, dict[str, str]]:
+    if not isinstance(assets, dict) or len(assets) > MAX_PICTURES:
+        raise JevInputError(f"assets is an object of at most {MAX_PICTURES} pictures")
+    said = json.dumps([body["state"], [(q.get("instructions"), q.get("criteria")) for q in body["questions"].values()]],
+                      ensure_ascii=False)
+    out: dict[str, dict[str, str]] = {}
+    for key, asset in assets.items():
+        key = str(key)
+        if not isinstance(asset, dict) or asset.get("format") not in ("png", "jpg", "jpeg") or not asset.get("data_base64"):
+            raise JevInputError(f"asset '{key}' is not a picture: make it with picture_asset()")
+        if len(key) < 8 or json.dumps(key, ensure_ascii=False)[1:-1] not in said:
+            # Jev refuses a picture nothing refers to; a short key could match ordinary text.
+            raise JevInputError(f"asset '{key}' must be named in the state or a question (and be 8+ characters)")
+        out[key] = {"type": "image", "format": str(asset["format"]), "data_base64": str(asset["data_base64"])}
+    return out
 
 
 # ── reading answers ─────────────────────────────────────────────────
@@ -481,7 +564,8 @@ class JevAPI:
         self.max_retries = max(0, int(max_retries))
         self._client = client
 
-    async def _send(self, method: str, path: str, body: dict[str, Any] | None) -> dict[str, Any]:
+    async def _send(self, method: str, path: str, body: dict[str, Any] | None,
+                    extra_headers: dict[str, str] | None = None) -> dict[str, Any]:
         if not self.api_key:
             raise JevError(0, "No Jev API key")
         if not self.api_key.isascii() or any(c.isspace() for c in self.api_key):
@@ -491,7 +575,7 @@ class JevAPI:
                 "The Jev API key has characters a key can't have (hidden spaces or "
                 "curly quotes from copying) — copy it again",
             )
-        headers = {"Authorization": f"Bearer {self.api_key}", "Accept": "application/json"}
+        headers = {"Authorization": f"Bearer {self.api_key}", "Accept": "application/json", **(extra_headers or {})}
         url = f"{self.base_url}{path}"
         attempt = 0
         while True:
@@ -525,10 +609,13 @@ class JevAPI:
                 continue
             raise _jev_error(resp)
 
-    async def ask(self, state: Any, questions: Any, model: str | None = None) -> dict[str, Any]:
-        """``POST /v1/systemone``; validates first (:func:`build_request`)."""
-        body = build_request(state, questions, model)
-        data = await self._send("POST", "/v1/systemone", body)
+    async def ask(self, state: Any, questions: Any, model: str | None = None,
+                  assets: dict[str, Any] | None = None) -> dict[str, Any]:
+        """``POST /v1/systemone``; validates first (:func:`build_request`). With *assets* the
+        request says it carries pictures."""
+        body = build_request(state, questions, model, assets)
+        said = {"extra_headers": {IMAGES_HEADER: "true"}} if body.get("assets") else {}
+        data = await self._send("POST", "/v1/systemone", body, **said)
         if not isinstance(data.get("answers"), dict):
             raise JevError(200, "Jev returned no answers")
         return data

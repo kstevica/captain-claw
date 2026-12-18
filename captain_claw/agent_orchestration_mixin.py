@@ -1871,7 +1871,8 @@ class AgentOrchestrationMixin:
         messages = self.session.messages if self.session else []
         record = mac_ledger.record_lines(
             tally, mac_ledger.other_lines(fabrication_guard.tool_steps(messages[turn_start_idx:])))
-        earlier = mac_ledger.earlier_lines(fabrication_guard.tool_steps(messages[:turn_start_idx]))
+        earlier = [*mac_ledger.earlier_lines(fabrication_guard.tool_steps(messages[:turn_start_idx])),
+                   *mac_ledger.quick_lines(user_input)]
         # The check's own answer must not replace what the reply left for its message.
         kept = getattr(self, "_pending_reasoning_content", "")
         try:

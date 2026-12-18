@@ -105,6 +105,19 @@ enum HearWith: String, CaseIterable, Identifiable {
     }
 }
 
+/// With Turbo on: does a picture of the window go into Jev's check of what was done?
+enum TurboPictures: String, CaseIterable, Identifiable {
+    case off, send, describe
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .off: return "Off"
+        case .send: return "Send a picture of the window"
+        case .describe: return "Describe it first"
+        }
+    }
+}
+
 /// Everything the person sets, kept in UserDefaults (the token is in the Keychain).
 final class Prefs: ObservableObject {
     static let shared = Prefs()
@@ -131,6 +144,9 @@ final class Prefs: ObservableObject {
     @Published var speakVoice: String { didSet { d.set(speakVoice, forKey: "speakVoice") } }
     @Published var speakInterrupt: Bool { didSet { d.set(speakInterrupt, forKey: "speakInterrupt") } }
     @Published var textSize: Double { didSet { d.set(textSize, forKey: "textSize") } }
+    @Published var turbo: Bool { didSet { d.set(turbo, forKey: "turbo") } }
+    @Published var turboJev: Bool { didSet { d.set(turboJev, forKey: "turboJev") } }
+    @Published var turboPictures: TurboPictures { didSet { d.set(turboPictures.rawValue, forKey: "turboPictures") } }
 
     private init() {
         d.register(defaults: [
@@ -155,6 +171,9 @@ final class Prefs: ObservableObject {
             "speakVoice": "",
             "speakInterrupt": false,
             "textSize": 13.0,
+            "turbo": false,
+            "turboJev": true,
+            "turboPictures": TurboPictures.off.rawValue,
         ])
         deckURL = d.string(forKey: "deckURL") ?? "http://localhost:25080"
         agentSlug = d.string(forKey: "agentSlug") ?? ""
@@ -177,6 +196,21 @@ final class Prefs: ObservableObject {
         speakVoice = d.string(forKey: "speakVoice") ?? ""
         speakInterrupt = d.bool(forKey: "speakInterrupt")
         textSize = min(18, max(11, d.double(forKey: "textSize")))
+        turbo = d.bool(forKey: "turbo")
+        turboJev = d.bool(forKey: "turboJev")
+        turboPictures = TurboPictures(rawValue: d.string(forKey: "turboPictures") ?? "") ?? .off
+    }
+
+    /// What a request says about Turbo (nil: not asked for). A request in words, to an agent that may work this
+    /// Mac, is then done the quick way by Flight Deck; one that isn't a quick job goes to the agent as before.
+    /// A picture is only ever asked for together with Jev's check: nothing else would look at it.
+    func turboMeta(hands: Bool) -> [String: Any]? {
+        Self.turboMeta(on: turbo, jev: turboJev, pictures: turboPictures, hands: hands)
+    }
+
+    static func turboMeta(on: Bool, jev: Bool, pictures: TurboPictures, hands: Bool) -> [String: Any]? {
+        guard on, hands else { return nil }
+        return ["jev": jev, "pictures": (jev ? pictures : .off).rawValue]
     }
 
     /// The deck's address without a trailing slash ("" when it isn't one).

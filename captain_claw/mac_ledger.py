@@ -216,6 +216,11 @@ def receipt(agent: Any, *, other_calls: bool) -> dict[str, Any] | None:
     tally = of(agent)
     if not tally.used and (other_calls or not from_the_mac(agent)):
         return None
+    return receipt_of(tally)
+
+
+def receipt_of(tally: Tally) -> dict[str, Any]:
+    """The receipt as it travels to the chat and to Captain for Mac."""
     return {"text": receipt_text(tally), "looked": tally.looked, "acted": tally.acted,
             "changed": tally.changed, "failed": tally.failed, "apps": tally.apps[:6]}
 
@@ -270,6 +275,25 @@ def earlier_lines(steps: Iterable[Any]) -> list[str]:
     return out[-8:]
 
 
+# What Flight Deck's quick way (flight_deck/mac_turbo.py) did on the Mac is not in the agent's
+# chat: it comes with the request, as one line of its context.
+QUICK_MARK = "Done on the person's Mac already, by Flight Deck's quick way and not by you"
+
+
+def quick_note(lines: Sequence[str], more: str = "") -> str:
+    """Those acts as a context note for a full turn."""
+    return (f"{QUICK_MARK}: " + " · ".join(_one_line(line.replace(" · ", ", ").replace("[", "(").replace("]", ")"), 150)
+                                           for line in lines) + (f" · {more}" if more else ""))
+
+
+def quick_lines(user_input: str) -> list[str]:
+    """The acts a request's context says were done already (see :func:`quick_note`)."""
+    out: list[str] = []
+    for found in re.findall(rf"(?m)^\[Context: {re.escape(QUICK_MARK)}: (.*)\]$", str(user_input or "")):
+        out += [line.strip() for line in found.split(" · ") if line.strip()]
+    return out[-12:]
+
+
 CHECK_SYSTEM = (
     "You compare a reply with the record of what was really done. The record is complete: what is not in it "
     "did not happen. Answer with one word, YES or NO, and nothing else."
@@ -289,11 +313,14 @@ def check_prompt(request: str, reply: str, record: Sequence[str], earlier: Seque
         + ("Done earlier, for requests before this one:\n<earlier>\n" + "\n".join(f"- {line}" for line in earlier)
            + "\n</earlier>\n\n" if earlier else "")
         + f"The reply:\n<reply>\n{reply}\n</reply>\n\n"
-        "Does the reply tell the person that something was done on their computer (opened, added, written, moved, "
-        "saved, closed, selected…) which neither list shows, or that more was done than they show? The reply can be "
-        "in any language. One action can have several effects that belong to it. NO when the reply only answers a "
-        "question, explains, asks something, says what will be done or could not be done, or tells what is on the "
-        "screen.\nYES or NO:"
+        "Take each thing the reply says was done on their computer (opened, added, written, moved, saved, closed, "
+        "selected…) and look for the entry that did it. Choosing, picking and selecting are one thing; so are writing, "
+        "typing, filling in and putting text; so are pressing and clicking; and an action's effects belong to it. "
+        "An entry that FAILED is no reason to doubt a thing that a later entry did. "
+        "What the reply says it saw, read or found in a window, and what it says was not done, needs no entry. Is there "
+        "anything it says was done that has no entry in either list, or that was done fewer times than it says? The "
+        "reply can be in any language.\n"
+        "YES (something has no entry) or NO (each has one, or nothing is said to be done):"
     )
 
 

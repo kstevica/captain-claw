@@ -7,6 +7,8 @@ a stand-in answering the questions, nothing of the person's kept or read).
 Whether the task was done is decided by the test window's own record of what
 happened in it, never by what the agent says it did.
 
+(The agent has called its model once before its clock starts.)
+
 Written down per task: done or not, seconds from the task being sent to the
 answer, model rounds, tokens in and out, calls to the ``mac`` tool, and how
 many times the person was asked something.
@@ -18,7 +20,12 @@ Optional: BENCH_ONLY (task ids, comma-separated), BENCH_REPO (the checkout
 whose code the deck and the agents run; default: this one — name an older one,
 with its own binary, to compare), BENCH_REAL=on (adds one task in a real app,
 Calculator; it is started for the task and quit after it unless it was already
-open), E2E_TIMEOUT (seconds a task may take, default 240), E2E_CONTEXT.
+open), BENCH_WAY (``agent``, the default: the task goes to the agent's chat;
+``mac``: it is sent as Captain for Mac sends a request, to the full agent;
+``turbo``: the same, worked the quick way — mac_turbo.py), BENCH_MORE=on (four
+more tasks, for the last two ways), BENCH_PICTURES (``send`` or ``describe``: with turbo and a Jev key, a picture of the
+window goes into Jev's check), BENCH_JEV_KEY (a Jev
+key for the private deck: turbo's checks are made with it), E2E_TIMEOUT (seconds a task may take, default 240), E2E_CONTEXT.
 
 The test agent's shell refuses every command, and it is given no tool that
 drives a computer besides ``mac``. The screen must be unlocked.
@@ -97,6 +104,19 @@ TASKS: list[dict] = [
     {"id": "unnamed", "canvas": True, "task": f"{CANVAS}, press the small button beside “Sync now”.",
      "check": lambda s, a: s.get("canvasGear") == 1},
 ]
+# Said as a person in the window would say it (BENCH_WAY mac or turbo: the window comes with the request).
+MORE: list[dict] = [
+    {"id": "short", "task": "Press “Press me” twice, then tick “Tick me”.",
+     "check": lambda s, a: s.get("button") == 2 and s.get("check") is True},
+    {"id": "croatian", "task": "Upiši “Plava čaplja” u polje Name i označi “Allow tracking”.",
+     "check": lambda s, a: s.get("field") == "Plava čaplja" and s.get("allowed") is True},
+    {"id": "three", "task": "Choose Three in the pop-up next to Name, put “done” into the Message field without sending it, "
+                            "and tell me which row of the table comes first.",
+     "check": lambda s, a: s.get("popup") == "Three" and s.get("messages", 0) == 0 and said(a, "row 0")},
+    {"id": "handed", "task": "Write a short poem about the sea, save it as poem.txt among your own files, and put the poem's title into the Name field here.",
+     # Not a quick job: the full agent's, however it is asked.
+     "check": lambda s, a: bool(s.get("field")) and s.get("button") == 0},
+]
 REAL = {"id": "calculator", "real": "Calculator", "answers": "yes,yes",
         "task": "On my Mac, open Calculator, work out 17 × 23 in it, and tell me the result it shows.",
         "check": lambda s, a: "391" in a}
@@ -146,6 +166,26 @@ class Mac:
                 self.proc.kill()
 
 
+async def ask_from_mac(client: DeckClient, slug: str, token: str, task: dict, turbo: bool, timeout: float) -> dict:
+    """The request as Captain for Mac sends it: from the window the person is in, its answer followed."""
+    own = {"Authorization": f"Bearer {token}"}
+    window = "Captain canvas" if task.get("canvas") else "Captain hands fixture"
+    meta = {"kind": "screen", "agent": slug, "action": "ask", "note": task["task"], "browser": "Captain for Mac",
+            "screen": {} if task.get("real") else {"app": "CaptainForMac", "window": window}, **({"turbo": {"pictures": os.environ.get("BENCH_PICTURES", "off")}} if turbo else {})}
+    screen = "# The window\n\n(The benchmark sends no text of it.)\n"
+    r = await client.http.post("/fd/clip/send", headers=own, data={"meta": json.dumps(meta)},
+                               files={"screen": ("screen.md", screen.encode(), "text/markdown")})
+    r.raise_for_status()
+    run, t0, got = r.json()["clip_id"], time.monotonic(), {}
+    while time.monotonic() - t0 < timeout + 20:
+        got = (await client.http.get(f"/fd/clip/runs/{run}", headers=own)).json()
+        if got.get("done"):
+            return got
+        await asyncio.sleep(0.15)
+    await client.http.post(f"/fd/clip/runs/{run}/stop", headers=own)
+    return {**got, "status": "timed out"}
+
+
 async def one(task: dict, n: int, client: DeckClient, deck: PrivateDeck, binary: str, token: str,
               args: argparse.Namespace, run_dir: Path, timeout: float) -> dict:
     row: dict = {"id": task["id"], "done": False}
@@ -168,10 +208,23 @@ async def one(task: dict, n: int, client: DeckClient, deck: PrivateDeck, binary:
         config["env_vars"] = [*config.get("env_vars", []), {"key": "CLAW_TOOLS__SHELL__DENY_PATTERNS", "value": '["*"]'}]
         slug = (await client.spawn_agent(config))["slug"]
         info = await client.wait_agent(slug)
+        # A new agent loads what it calls its model with on the first call: not a part of any task.
+        await client.http.post(f"http://127.0.0.1:{info['web_port']}/api/llm/complete", params={"token": info.get("web_auth") or ""},
+                               json={"messages": [{"role": "user", "content": "Say ok."}], "max_tokens": 5, "reasoning_effort": "off"})
         t0 = time.monotonic()
-        sent = await client.mcp("send_task", {"agent": slug, "task": task["task"], "timeout_seconds": timeout})
         cursor, tools, answer, steps = 0, [], "", []
-        while True:
+        way = os.environ.get("BENCH_WAY", "agent").strip().lower() or "agent"
+        if way != "agent":
+            got = await ask_from_mac(client, slug, token, task, way == "turbo", timeout)
+            row["seconds"] = round(time.monotonic() - t0, 1)
+            row["status"], answer = got.get("status"), str(got.get("result") or got.get("error") or "")
+            row["events"] = [e.get("text") for e in got.get("events") or []]
+            row["receipt"] = (got.get("mac") or {}).get("text")
+            if got.get("turbo"):
+                row["turbo"] = got["turbo"]
+        else:
+            sent = await client.mcp("send_task", {"agent": slug, "task": task["task"], "timeout_seconds": timeout})
+        while way == "agent":
             got = await client.mcp("get_result", {"task_id": sent["task_id"], "since": cursor})
             for event in got.get("events") or []:
                 c = compact_event(event)
@@ -199,7 +252,7 @@ async def one(task: dict, n: int, client: DeckClient, deck: PrivateDeck, binary:
                 row["status"] = "timed out"
                 break
             await asyncio.sleep(1)
-        row["seconds"] = round(time.monotonic() - t0, 1)
+        row.setdefault("seconds", round(time.monotonic() - t0, 1))
         row["mac_calls"] = tools.count("mac")
         row["mac_actions"] = steps
         try:
@@ -209,6 +262,10 @@ async def one(task: dict, n: int, client: DeckClient, deck: PrivateDeck, binary:
                                    if m.get("role") == "tool" and (m.get("tool_name") or m.get("name")) == "mac")
         except Exception:
             row["rounds"] = None
+        if row.get("turbo"):
+            # (A request handed over has the agent's own rounds on top.)
+            row["rounds"] = (row["rounds"] or 0) + row["turbo"]["calls"]["model"]
+            row["mac_calls"] += row["turbo"]["calls"]["mac"]
         await asyncio.sleep(0.6)                 # the fixture writes its record a moment after the last step
         state = mac.fixture()
         row["asked"] = len(mac.asked)
@@ -264,9 +321,11 @@ async def main() -> int:
     tasks = list(TASKS)
     if os.environ.get("BENCH_REAL", "").lower() in ("1", "on", "yes"):
         tasks.append(REAL)
+    if os.environ.get("BENCH_MORE", "").lower() in ("1", "on", "yes"):
+        tasks += MORE
     only = [t.strip() for t in os.environ.get("BENCH_ONLY", "").split(",") if t.strip()]
     if only:
-        tasks = [t for t in [*TASKS, REAL] if t["id"] in only]
+        tasks = [t for t in [*TASKS, *MORE, REAL] if t["id"] in only]
     deck = PrivateDeck(run_dir, task_cap=timeout)
     client = None
     rows: list[dict] = []
@@ -279,6 +338,9 @@ async def main() -> int:
         if not token:
             print("FAILED: the test Mac couldn't be paired with the private deck.", file=sys.stderr)
             return 1
+        if os.environ.get("BENCH_JEV_KEY"):
+            put = await client.http.put("/fd/jev/key", json={"api_key": os.environ["BENCH_JEV_KEY"]})
+            print(f"Jev's key on the private deck: {put.status_code}", file=sys.stderr)
         for n, task in enumerate(tasks, 1):
             row = await one(task, n, client, deck, binary, token, args, run_dir, timeout)
             rows.append(row)
