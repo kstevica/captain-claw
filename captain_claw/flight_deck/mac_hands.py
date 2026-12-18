@@ -636,6 +636,25 @@ def _refusal(action: str, args: dict) -> str:
     return ""
 
 
+class QuickBody(BaseModel):
+    """A part of the agent's turn that is a plain run of steps, for the quick way (mac_turbo.py)."""
+    goal: str = Field(..., min_length=1, max_length=4000)
+    app: str = Field("", max_length=200)
+    window: str = Field("", max_length=300)
+    origin: str = Field("", max_length=60)
+
+
+@agent_router.post("/quick")
+async def agent_quick(body: QuickBody, request: Request) -> dict:
+    """Work *goal* on the person's Mac in the quick loop and answer with what was done. Every step in it
+    is this agent's own request to the Mac (:func:`act_for`), so nothing is allowed that an act isn't.
+    Only while the person has Turbo on."""
+    from captain_claw.flight_deck import mac_turbo
+
+    owner, slug = _owner_of(request)
+    return await mac_turbo.part_for(owner, slug, body.goal, app=body.app, window=body.window, origin=body.origin)
+
+
 @agent_router.post("/act")
 async def agent_act(body: ActBody, request: Request) -> dict:
     """Do one thing on the person's Mac and answer with what happened."""

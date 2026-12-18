@@ -39,7 +39,11 @@ _CHANGE_RE = re.compile(r"(?m)^(?:Changed:|Opened:)$|\bIt now (?:reads|holds|is)
 # The person, or a switch of theirs, said no: the step is not to be tried again.
 SAID_NO = frozenset({"stopped", "refused", "never", "switched_off", "away_off"})
 _LINE_CHARS = 180
-_LINES_SHOWN = 14
+# The check reads the turn's whole record: with only its end shown, a true reply about the turn's
+# first acts was held back as made up, and the agent did finished work over again (2026-12).
+_LINES_SHOWN = 80
+# …and the model is told its end, when its reply was held.
+_LINES_TOLD = 16
 
 
 def _one_line(text: Any, limit: int = _LINE_CHARS) -> str:
@@ -49,11 +53,20 @@ def _one_line(text: Any, limit: int = _LINE_CHARS) -> str:
 
 def _asked(action: str, args: Mapping[str, Any]) -> str:
     """One call, as the record names it: ``menu “Insert > Sheet”``."""
-    for key in ("path", "keys", "text", "find", "option", "url", "file", "ref", "app"):
+    for key in ("goal", "path", "keys", "text", "find", "option", "url", "file", "ref", "app"):
         value = args.get(key)
         if isinstance(value, str) and value.strip():
-            return f"{action} “{_one_line(value, 60)}”"
+            return f"{action} “{_one_line(value, 60)}”" + (_shape(value) if action == "clipboard" else "")
     return action
+
+
+def _shape(text: str) -> str:
+    """Rows of cells put on the clipboard, counted: the record's line shows only how the text begins."""
+    rows = [row for row in text.splitlines() if row.strip()]
+    cells = max((row.count("\t") + 1 for row in rows), default=0)
+    if len(rows) < 2 and cells < 2:
+        return ""
+    return f" ({len(rows)} line{'s' if len(rows) != 1 else ''}" + (f", {cells} cells a line)" if cells > 1 else ")")
 
 
 @dataclass
@@ -172,6 +185,24 @@ def note(agent: Any, action: str, args: Mapping[str, Any], data: Mapping[str, An
         pass
 
 
+def take_in(agent: Any, done: Any) -> None:
+    """Acts that Flight Deck's quick way made inside this turn (the ``mac`` tool's ``quick``), counted there by
+    the same tally and told with its answer: they join the turn's own, for the check and the receipt."""
+    if agent is None or not isinstance(done, Mapping):
+        return
+    try:
+        if not isinstance(getattr(agent, "_mac_tally", None), Tally):
+            begin(agent)
+        tally: Tally = agent._mac_tally
+        for name in ("looked", "acted", "changed", "failed"):
+            setattr(tally, name, getattr(tally, name) + max(0, int(done.get(name) or 0)))
+        tally.said_no = tally.said_no or bool(done.get("said_no"))
+        tally.apps += [app for app in (_one_line(a, 60) for a in done.get("apps") or []) if app and app not in tally.apps]
+        tally.lines += [_one_line(line, _LINE_CHARS + 120) for line in done.get("lines") or [] if str(line).strip()]
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def from_the_mac(agent: Any) -> bool:
     """Was this turn asked for in Captain for Mac?"""
     source = getattr(agent, "_turn_source", None)
@@ -248,7 +279,10 @@ def record_lines(tally: Tally, others: Sequence[str] = ()) -> list[str]:
     """The turn's record as the check reads it: the acts, then other tools' calls."""
     lines = tally.lines[-_LINES_SHOWN:]
     if len(tally.lines) > len(lines):
-        lines = [f"({len(tally.lines) - len(lines)} earlier actions)"] + lines
+        cut = tally.lines[: len(tally.lines) - len(lines)]
+        went = sum(" — done" in line for line in cut)
+        lines = [f"({len(cut)} earlier actions are not listed, {went} of them went through: what the reply says "
+                 "was done may be one of those, and then it has its entry)"] + lines
     if tally.looked:
         lines.append(f"looked at the Mac {tally.looked} time{'s' if tally.looked != 1 else ''} (looking changes nothing)")
     return lines + list(others)
@@ -271,7 +305,7 @@ def earlier_lines(steps: Iterable[Any]) -> list[str]:
 
     out = [f"{_asked(step.action, step.arguments)}: {_one_line(step.content.removeprefix(SCREEN_NOTE), 100)}"
            for step in steps if step.name == MAC_TOOL and step.ok and (
-               step.action == "batch" or _is_act(step.action, step.arguments))]
+               step.action in ("batch", "quick") or _is_act(step.action, step.arguments))]
     return out[-8:]
 
 
@@ -316,6 +350,7 @@ def check_prompt(request: str, reply: str, record: Sequence[str], earlier: Seque
         "Take each thing the reply says was done on their computer (opened, added, written, moved, saved, closed, "
         "selected…) and look for the entry that did it. Choosing, picking and selecting are one thing; so are writing, "
         "typing, filling in and putting text; so are pressing and clicking; and an action's effects belong to it. "
+        "Text put on the clipboard and then pasted (cmd+v) was written where it was pasted, all of it. "
         "An entry that FAILED is no reason to doubt a thing that a later entry did. "
         "What the reply says it saw, read or found in a window, and what it says was not done, needs no entry. Is there "
         "anything it says was done that has no entry in either list, or that was done fewer times than it says? The "
@@ -339,15 +374,19 @@ def corrective(tally: Tally, record: Sequence[str], *, can_act: bool) -> str:
         text = ("Your reply tells the person that something was done on their Mac, but the record of this turn shows "
                 f"no action there: {done}. Nothing you described happened. Writing it down does not do it. ")
     else:
+        told = list(record)
+        if len(told) > _LINES_TOLD:
+            told = [f"({len(told) - _LINES_TOLD} earlier entries: they stand as well)"] + told[-_LINES_TOLD:]
         text = ("Your reply says more was done on the person's Mac than the record of this turn shows. The record:\n"
-                + "\n".join(f"- {line}" for line in record) + "\n")
+                + "\n".join(f"- {line}" for line in told) + "\n")
     if tally.said_no:
         return text + ("The person, or a setting of theirs, refused or stopped a step: don't try it again. Say plainly "
                        "what was and what was not done.")
     if not can_act:
         return text + "Say plainly what was and what was not done."
-    return text + ("Do what is missing now with the mac tool, with real calls, and report only what their answers show. "
-                   "If it can't be done, or an earlier turn already did it, say so plainly.")
+    return text + ("What the record shows as done is done: never do it again, and never undo it to do it over. Do only "
+                   "what is missing, with real calls of the mac tool, and report only what their answers show. "
+                   "If nothing is missing, it can't be done, or an earlier turn already did it, say so plainly.")
 
 
 NOTHING_REPLY = f"{NOTHING}. The request ended without a single action there, so please ask again."

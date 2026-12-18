@@ -1826,6 +1826,11 @@ async def clip_send(request: Request, user: dict = Depends(get_clip_caller)):
 
         # What was done without the agent's chat is told to it (nothing, when turbo wasn't used lately).
         turn["context_notes"] = [*turn["context_notes"], *mac_turbo.context_notes(user_id, str(agent.get("slug") or ""))]
+        # Turbo is the person's switch on their Mac, said with each request: while it is on, the agent
+        # may give a plain part of its turn back to the quick way (mac_turbo.part_for), and is told so.
+        mac_turbo.note_wants(user_id, _turbo_wants(meta["turbo"]) if meta.get("turbo") else None)
+        if meta.get("turbo"):
+            turn["context_notes"] = [*turn["context_notes"], mac_turbo.QUICK_HINT]
         # Files to work from and a recording to run are never a quick job.
         if meta.get("turbo") and not saved["files"] and not saved["unfetched"] and not saved.get("recording"):
             where = _screen_clip(root / folder) if follow and not app_name else {"app": app_name, "window": title if title != app_name else ""}

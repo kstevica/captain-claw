@@ -300,7 +300,7 @@ def test_the_model_hands_over_too():
     (["I will press it.", "Pressing now."], [], "no plan came back"),
     ([plan(PRESS)] * 3, [no("not_found")] * 3, "its steps kept failing"),
     ([plan({"action": "shell", "command": "rm"})] * 3, [], "the steps made no sense"),
-    ([plan(PRESS)] * 6, [did()] * 6, "it needed more steps than a quick job"),
+    ([plan(PRESS)] * mt.MAX_ROUNDS, [did()] * mt.MAX_ROUNDS, "it needed more steps than a quick job"),
 ])
 def test_what_gets_nowhere_is_handed_over(plans, acts, why):
     out = Rig(plans, acts).run()
@@ -308,7 +308,7 @@ def test_what_gets_nowhere_is_handed_over(plans, acts, why):
 
 
 def test_going_in_circles_is_handed_over():
-    rig = Rig([plan(PRESS)] * 6, [did()] * 6, jev=[QUICK] + [{"on_track": 0.05}] * 5)
+    rig = Rig([plan(PRESS)] * mt.MAX_ROUNDS, [did()] * mt.MAX_ROUNDS, jev=[QUICK] + [{"on_track": 0.05}] * mt.MAX_ROUNDS)
     out = rig.run()
     assert (out.kind, out.why) == ("hand_over", "it wasn't getting closer") and out.rounds < mt.MAX_ROUNDS
 
@@ -702,3 +702,164 @@ async def test_stopping_it_stops_what_the_mac_is_doing():
     with pytest.raises(asyncio.CancelledError):
         await task
     assert sent[-1] == {"type": "cancel", "id": "a1"}
+
+
+# ── What slips cost, after the first long request (2026-12-18) ──
+
+
+USE_PRESS = "button “Sheet1” isn't a row, a tab or a pop-up. Use press."
+
+
+def test_a_button_picked_with_select_is_pressed_and_no_round_is_spent():
+    """A small model selects a button; the Mac says "Use press". That is the same step by its right name."""
+    turned = no("cant", f"Stopped at step 2 of 3: {USE_PRESS}", done=1,
+                steps=[{"ok": True, "say": "Pressed.", "changed": ["+ x"]}, {"ok": False, "say": USE_PRESS}])
+    rig = Rig([plan(PRESS, {"action": "select", "ref": "e1"}, {"action": "keys", "keys": "cmd+s"}, finish=True, say="Saved.")],
+              [turned, went("Pressed button “Sheet1”.", "Sent ⌘S.")])
+    out = rig.run("Press Sheet3, pick Sheet1 and save")
+    assert out.kind == "done" and out.rounds == 1 and len(rig.prompts) == 1
+    assert rig.worked[1] == ("batch", {"steps": [{"action": "press", "ref": "e1"}, {"action": "keys", "keys": "cmd+s"}]})
+    assert (out.tally.acted, out.tally.failed) == (3, 0) and not any("FAILED" in line for line in out.tally.lines)
+
+
+def test_a_select_that_fails_for_another_reason_stays_failed():
+    rig = Rig([plan({"action": "select", "ref": "e1"}), plan(finish=True, say="It can't be picked.")],
+              [no("cant", "button “Sheet1” has no options to choose from.")])
+    out = rig.run("Pick Sheet1")
+    assert len(rig.worked) == 1 and out.tally.failed == 1
+    assert mt._as_press({"action": "select", "ref": "e1", "option": "Blue"}, {"error": USE_PRESS}) is None
+    assert mt._as_press({"action": "press", "ref": "e1"}, {"error": USE_PRESS}) is None
+
+
+def test_a_return_that_moved_on_may_be_pressed_for_the_next_cell():
+    """The record counted it as a change (the focus moved), the guard against doing a step twice didn't,
+    and the request went to the full agent as "it kept repeating a step"."""
+    cell = [{"action": "type", "text": "Name"}, {"action": "keys", "keys": "return"}]
+    # As the Mac answers a batch: what changed is told once for all its steps, not step by step.
+    entered = {"ok": True, "content": "All 2 steps done.\nChanged:\n+ [e9] cell “Name”", "data": {"in_app": "Excel", "done": 2, "steps": [
+        {"ok": True, "say": "Typed 4 characters."}, {"ok": True, "say": "Sent return to Excel. Focus is now on row “A2”."}]}}
+    rig = Rig([plan(*cell), plan(*cell, finish=True, say="Both cells are filled.")], [entered, entered], jev=None)
+    out = rig.run("Write Name in A1 and in A2")
+    assert out.kind == "done" and len(rig.worked) == 2 and out.tally.acted == 4
+    assert not any("never done twice" in m["content"] for p in rig.prompts for m in p)
+
+
+def test_many_cells_go_in_through_the_clipboard():
+    assert "- clipboard {text}" in mt.SYSTEM and "Several cells" in mt.SYSTEM and "keys cmd+v" in mt.SYSTEM
+    rows = "Name\tAge\nAna\t30"
+    steps, why = mt._steps_of({"steps": [{"action": "clipboard", "text": rows}, {"action": "keys", "keys": "cmd+v"}]})
+    assert not why and steps[0] == {"action": "clipboard", "text": rows}
+    from captain_claw import mac_playbooks
+
+    for name in ("Excel", "Numbers"):
+        assert "clipboard" in mac_playbooks.asked_for(name).text
+
+
+# ── A part of a full turn, given back by the agent ──
+
+
+def test_a_part_of_a_turn_isnt_sorted_first_and_has_its_own_limits():
+    rig = Rig([plan(PRESS, finish=True, say="Pressed.")], [did()], jev=[{"done": 0.9, "true": 0.9}])
+    out = rig.run("Press Sheet3", sort=False)
+    assert out.kind == "done" and [set(q) for _, q in rig.questions] == [{"done", "true"}]       # no “quick or long?”
+
+    rig = Rig([plan(PRESS)] * 3, [did()] * 3)
+    out = rig.run(max_rounds=2)
+    assert (out.kind, out.why, out.rounds, len(rig.worked)) == ("hand_over", "it needed more steps than a quick job", 2, 2)
+
+    rig = Rig([plan(PRESS)] * 3, [did()] * 3)
+    out = rig.run(max_wall_s=0.000001)
+    assert (out.kind, out.why, rig.worked) == ("hand_over", "it took too long", [])
+
+
+def test_a_part_with_no_app_named_starts_from_the_window_last_worked():
+    rig = Rig([plan(PRESS, finish=True, say="Pressed.")], [did()])
+    out = rig.run("Press the third tab", app="", last_worked=True)
+    assert out.kind == "done" and rig.asked[1] == ("look", {"full": True}) and "[e2] button “Sheet3”" in rig.prompts[0][1]["content"]
+    # A request of the person's own that names no app is not read from whatever is in front.
+    rig = Rig([plan(finish=True, say="Which app?")])
+    rig.run("Press the third tab", app="")
+    assert [a for a, _ in rig.asked] == ["apps"]
+
+
+async def test_the_quick_way_is_the_persons_switch(monkeypatch):
+    async def never(*a, **kw):
+        raise AssertionError("reached")
+    monkeypatch.setattr(mt, "_WANTS", {})
+    monkeypatch.setattr(mt, "run_clip", never)
+    monkeypatch.setattr(mt, "_gated", _off)
+    off = await mt.part_for("alice", "scout", "Press Sheet3")
+    assert (off["ok"], off["code"]) == (False, "turbo_off") and "Do the steps yourself" in off["error"]
+    mt.note_wants("alice", None)
+    assert (await mt.part_for("alice", "scout", "Press Sheet3"))["code"] == "turbo_off"
+    mt.note_wants("alice", {"jev": True, "pictures": "off"})
+    assert (await mt.part_for("bob", "scout", "Press Sheet3"))["code"] == "turbo_off"          # each person's own
+    assert (await mt.part_for("alice", "scout", "  "))["code"] == "bad_request"
+
+    async def on(owner: str) -> bool:
+        return True
+    monkeypatch.setattr(mt, "_gated", on)
+    assert (await mt.part_for("alice", "scout", "Press Sheet3"))["code"] == "gated"
+    monkeypatch.setattr(mt, "_gated", _off)
+    monkeypatch.setattr(mt, "_agent_at", lambda owner, slug: ("", 0))
+    assert (await mt.part_for("alice", "scout", "Press Sheet3"))["code"] == "no_agent"
+
+
+async def test_a_part_is_worked_as_the_agents_own_and_told_with_its_record(monkeypatch):
+    seen: dict[str, Any] = {}
+    counted: list[tuple] = []
+
+    async def run_clip(request, **kw):
+        seen.update(kw, request=request)
+        out = _outcome()
+        out.kind, out.text, out.rounds = "done", "Sheet3 is selected.", 1
+        await kw["count"](321)
+        return out
+
+    async def count(user_id, slug, tokens):
+        counted.append((user_id, slug, tokens))
+    monkeypatch.setattr(mt, "_WANTS", {})
+    monkeypatch.setattr(mt, "run_clip", run_clip)
+    monkeypatch.setattr(mt, "_gated", _off)
+    monkeypatch.setattr(mt, "_agent_at", lambda owner, slug: ("agent-host", 4242))
+    monkeypatch.setattr(bc, "_agent_auth", lambda port: f"token-{port}")
+    monkeypatch.setattr(bc, "_count_lens_tokens", count)
+    mt.note_wants("alice", {"jev": True, "pictures": "send"})
+    got = await mt.part_for("alice", "scout", "Press Sheet3 " + "x" * 3000, app="Excel", origin="browser:mac")
+    assert (got["ok"], got["kind"], got["say"], got["rounds"]) == (True, "done", "Sheet3 is selected.", 1)
+    assert got["tally"]["acted"] == 1 and "Sheet3" in got["tally"]["lines"][0] and got["tally"]["apps"] == ["Excel"]
+    # The goal is the agent's own text: it never goes to Jev, whatever the person set for their own requests.
+    assert (seen["part"], seen["jev"], seen["pictures"], seen["host"], seen["port"], seen["auth"]) == (True, False, "off", "agent-host", 4242, "token-4242")
+    assert (seen["owner"], seen["slug"], seen["app"], seen["origin"]) == ("alice", "scout", "Excel", "browser:mac")
+    assert len(seen["request"]) == mt.PART_GOAL_CHARS and counted == [("alice", "scout", 321)]
+
+
+async def test_a_part_leaves_the_turn_open_and_the_next_request_untold(monkeypatch):
+    """The agent's turn goes on after it: the Mac hears the end from the agent, and its chat from the call's answer."""
+    asked, over = [], []
+
+    async def act_for(owner, slug, body):
+        asked.append(body.action)
+        if body.action == "apps":
+            return {"ok": True, "content": "Excel", "data": {"apps": [{"name": "Excel"}]}}
+        if body.action == "look":
+            return {"ok": True, "content": WINDOW, "data": {"in_app": "Excel"}}
+        return did()
+
+    async def turn_over_for(owner, slug):
+        over.append((owner, slug))
+
+    async def complete(host, port, auth, messages, tokens):
+        return ("NO" if tokens < 100 else plan(PRESS, finish=True, say="Sheet3 is selected.")), 50
+
+    async def no_jev(owner, slug):
+        raise AssertionError("Jev asked for with jev off")
+    monkeypatch.setattr(mac_hands, "act_for", act_for)
+    monkeypatch.setattr(mac_hands, "turn_over_for", turn_over_for)
+    monkeypatch.setattr(mt, "_complete", complete)
+    monkeypatch.setattr(mt, "_jev_for", no_jev)
+    monkeypatch.setattr(mt, "_gated", _off)
+    monkeypatch.setattr(mt, "_RECENT", {})
+    out = await mt.run_clip("Press Sheet3 in Excel", owner="alice", slug="scout", host="h", port=1, auth="", jev=False, part=True)
+    assert (out.kind, out.text, out.tally.acted) == ("done", "Sheet3 is selected.", 1) and "press" in asked
+    assert over == [] and mt.recent("alice", "scout") == []

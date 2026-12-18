@@ -280,3 +280,58 @@ async def test_an_automated_turn_is_left_to_the_other_checks():
     agent, provider, _ = _agent([_say("Sheet added.")])
     await agent.complete("Add a sheet", turn_origin="cron")
     assert provider.asked == []
+
+
+# ── A long turn, and what the quick way did inside one ──
+
+
+def _acts(n: int) -> ml.Tally:
+    t = ml.Tally()
+    for i in range(n):
+        t.note("press", {"find": f"Button {i}"}, PRESSED)
+    return t
+
+
+def test_the_check_reads_the_whole_record_of_a_long_turn():
+    """With only its last 14 acts shown, a true reply about the turn's first acts was held back as made up,
+    and the agent undid finished work to do it over."""
+    record = ml.record_lines(_acts(30))
+    assert len(record) == 30 and "“Button 0”" in record[0] and "“Button 29”" in record[-1]
+    assert "“Button 0”" in ml.check_prompt("Fill the sheet", "Done.", record, [])
+
+    long = ml.record_lines(_acts(ml._LINES_SHOWN + 5))
+    assert len(long) == ml._LINES_SHOWN + 1 and long[0].startswith("(5 earlier actions are not listed, 5 of them went through")
+
+
+def test_a_held_reply_is_told_never_to_do_done_work_again():
+    t = _acts(30)
+    told = ml.corrective(t, ml.record_lines(t), can_act=True)
+    assert "never do it again" in told and "Do only what is missing" in told
+    # The model is told the record's end, not all of it.
+    assert told.count("\n- ") == ml._LINES_TOLD + 1 and "(14 earlier entries: they stand as well)" in told
+
+
+def test_acts_the_quick_way_made_join_the_turns_record():
+    agent = Agent.__new__(Agent)
+    ml.begin(agent)
+    ml.note(agent, "press", {"find": "Insert Sheet"}, PRESSED)
+    ml.take_in(agent, {"looked": 2, "acted": 3, "changed": 2, "failed": 1, "said_no": False, "apps": ["Numbers", "Pages"],
+                       "lines": ["menu “Edit > Paste Special…” in Pages — done, the window changed: Chose it.", "", "x" * 900]})
+    t = ml.of(agent)
+    assert (t.looked, t.acted, t.changed, t.failed, t.apps) == (2, 4, 3, 1, ["Numbers", "Pages"])
+    assert len(t.lines) == 3 and "Paste Special" in t.lines[1] and len(t.lines[2]) <= ml._LINE_CHARS + 120
+    assert "Paste Special" in "\n".join(ml.record_lines(t))
+    ml.take_in(agent, {"said_no": True, "acted": -4, "lines": "no"})
+    assert ml.of(agent).said_no and ml.of(agent).acted == 4
+    ml.take_in(None, {"acted": 1})
+    ml.take_in(agent, "nonsense")
+
+
+def test_rows_put_on_the_clipboard_are_counted_in_the_record():
+    """Its line shows how the text begins; "10 rows, 4 columns" in a reply needs the count."""
+    t = ml.Tally()
+    t.note("clipboard", {"text": "Name\tAge\tCity\nAna\t30\tSplit\nIvo\t41\tPula\n"}, _ok("Put 30 characters on the clipboard."))
+    t.note("clipboard", {"text": "one line"}, _ok("Put 8 characters on the clipboard."))
+    t.note("keys", {"keys": "cmd+v"}, _ok("Sent ⌘V to Numbers. Focus is now on table."))
+    assert "(3 lines, 3 cells a line)" in t.lines[0] and "(" not in t.lines[1].split(" — ")[0]
+    assert "pasted (cmd+v) was written where it was pasted" in ml.check_prompt("Put data in", "Done.", ml.record_lines(t), [])

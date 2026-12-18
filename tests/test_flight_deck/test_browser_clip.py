@@ -1004,6 +1004,7 @@ async def test_which_screen_requests_go_the_quick_way(deck, monkeypatch):
         return out
     monkeypatch.setattr(mac_turbo, "run_clip", run_clip)
     monkeypatch.setattr(mac_turbo, "_RECENT", {})
+    monkeypatch.setattr(mac_turbo, "_WANTS", {})
     c = deck["client"]
     pat = {"Authorization": f"Bearer {await _pair(c, deck['jwt'])}"}
     meta = {"kind": "screen", "agent": "scout", "action": "auto", "note": "Click this", "turbo": {"jev": False},
@@ -1020,6 +1021,8 @@ async def test_which_screen_requests_go_the_quick_way(deck, monkeypatch):
     request, kw = asked[0]
     assert (request, kw["owner"], kw["slug"], kw["app"], kw["window"], kw["jev"], kw["pictures"]) == ("Click this", "alice", "scout", "Excel", "Book1", False, "off")
     assert "“Sheet3”" in kw["pointing"]
+    # The switch as the Mac last said it is kept: while on, the agent may give a part of a turn back.
+    assert mac_turbo.wants("alice") == {"jev": False, "pictures": "off"}
 
     await send({"kind": "screen", "agent": "scout", "action": "ask", "note": "And the one before it", "turbo": {"pictures": "send"},
                 "follow_up": {"folder": run["folder"]}})
@@ -1029,10 +1032,13 @@ async def test_which_screen_requests_go_the_quick_way(deck, monkeypatch):
     full = await send({**meta, "turbo": False})
     assert "turbo" not in full and len(asked) == 2
     assert "Click this" in deck["agent"].frames[0]["context_notes"][-1]       # and the agent hears what was done without it
+    assert mac_turbo.wants("alice") is None and mac_turbo.QUICK_HINT not in deck["agent"].frames[0]["context_notes"]
     await send({**meta, "note": ""})
     await send({**meta, "action": "reply"})
     await send(meta, file=[("plan.pdf", b"%PDF")])
     assert len(asked) == 2 and len(deck["agent"].frames) == 4
+    # A request the agent takes with Turbo on comes with the word that plain parts can go back.
+    assert deck["agent"].frames[-1]["context_notes"][-1] == mac_turbo.QUICK_HINT and mac_turbo.wants("alice")
 
 
 @pytest.mark.asyncio
