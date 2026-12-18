@@ -1074,7 +1074,8 @@ class MacTool(Tool):
                                     "and you no longer have the rest."},
             "limit": {"type": "integer", "description": "find: how many matches at most (default 25)."},
             "gone": {"type": "boolean", "description": "wait: wait for it to go away instead of appearing."},
-            "timeout": {"type": "number", "description": "wait: seconds to wait at most (default 5, up to 30)."},
+            "timeout": {"type": "number", "description": "wait: seconds to wait at most (default 5, up to 30). wait with "
+                                                         "only a timeout is a pause of that long (5 at most), for an animation."},
             "then": {"type": ["object", "string"],
                      "description": "On an act: what must be true after it — text that must be in the window "
                                     "(\"Save As\"), or {\"text\": …, \"kind\": \"text field\", \"in\": \"sheet\"}, "

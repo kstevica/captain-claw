@@ -1152,10 +1152,21 @@ final class HandsSession {
         return (false, "")
     }
 
+    /// How long a wait that names nothing pauses: the seconds given, five at most. Nil when none are given.
+    static func pause(_ v: Any?) -> Double? {
+        guard let s = (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap(Double.init), s > 0 else { return nil }
+        return min(max(s, 0.1), 5)
+    }
+
     func wait(_ req: [String: Any]) async throws -> [String: Any] {
         let cond = (req["for"] as? [String: Any]) ?? req
         guard cond["window"] != nil || cond["text"] != nil || cond["ref"] != nil else {
-            throw Fail("bad_request", "wait needs what to wait for: window (a title), text (anything in the window), or ref; gone: true waits for it to go.")
+            // Only a time: a short pause, for what moves by itself (a game's animation, a picture still drawing).
+            if let s = Self.pause(req["timeout"] ?? req["seconds"]) {
+                await HandsCLI.nap(s)
+                return ["say": String(format: "Paused %.1f s.", s)]
+            }
+            throw Fail("bad_request", "wait needs what to wait for: window (a title), text (anything in the window), or ref; gone: true waits for it to go. With only a timeout it is a pause of that many seconds (5 at most).")
         }
         var c = cond
         if c["app"] == nil, let app = req["app"] { c["app"] = app }

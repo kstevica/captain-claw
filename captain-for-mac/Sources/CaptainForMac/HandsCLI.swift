@@ -532,6 +532,17 @@ enum HandsCLI {
             check("so is a text field that has the focus", !offIs("AXTextField", false, true, false))
             check("an empty text field out of focus is still greyed out", offIs("AXTextField", false, false, false))
             check("a button the app calls off is off, text or not", offIs("AXButton", false, true, true) && !offIs("AXButton", true, false, false))
+            // A wait that names nothing to wait for is a short pause.
+            check("a wait with only a time is a pause of that long, five seconds at most",
+                  HandsSession.pause(3) == 3 && HandsSession.pause(60) == 5 && HandsSession.pause(1.5) == 1.5 && HandsSession.pause("2") == 2)
+            check("…and with no time there is nothing to pause for", HandsSession.pause(nil) == nil && HandsSession.pause(0) == nil && HandsSession.pause("soon") == nil)
+            // A window pictured out of its display: its frame counted from the display's corner.
+            let second = CGRect(x: 1920, y: -200, width: 2560, height: 1440)
+            check("a window on a second display is counted from that display's corner",
+                  ScreenImage.part(CGRect(x: 2000, y: 100, width: 800, height: 600), of: second) == CGRect(x: 80, y: 300, width: 800, height: 600))
+            check("a window partly off its display isn't cut out of it",
+                  ScreenImage.part(CGRect(x: 4000, y: 100, width: 800, height: 600), of: second) == nil
+                  && ScreenImage.part(CGRect(x: 100, y: 100, width: 800, height: 600), of: second) == nil)
             // A part of a picture, in the window's points: the picture may be smaller than the window.
             let part = HandsSession.regionInWindow
             let px = CGSize(width: 1280, height: 800), pts = CGSize(width: 1920, height: 1200)
@@ -1686,6 +1697,51 @@ enum HandsCLI {
                 check("a point given in another picture size (of) lands on the same place", ok(r) && hit5, r)
                 r = await cact(["action": "press", "at": [Double(px[0]) + 50, 10]])
                 check("a point outside the picture is refused", !ok(r) && code(r) == "bad_request", r)
+                // Something attached to the window sticks out of its corner (a menu, a sheet, the keyboard-layout
+                // badge): the picture is still the window alone, as large as its frame, so a point read off it is
+                // that point in the window.
+                func dots(_ path: String) -> (w: Int, h: Int, px: [UInt8])? {
+                    guard let img = NSImage(contentsOfFile: path)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+                    var buf = [UInt8](repeating: 0, count: img.width * img.height * 4)
+                    guard let ctx = CGContext(data: &buf, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: img.width * 4,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+                    ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+                    return (img.width, img.height, buf)
+                }
+                r = await cact(["action": "shot"])
+                let barePath = (r["path"] as? String) ?? ""
+                let bare = dots(barePath)
+                try? FileManager.default.removeItem(atPath: barePath)
+                _ = await act(["action": "menu", "path": "Fixture > Badge"])
+                let badged = await until(3) { flag("canvasBadge") }
+                await nap(0.5)
+                r = await cact(["action": "shot"])
+                let withPath = (r["path"] as? String) ?? ""
+                let with = dots(withPath)
+                try? FileManager.default.removeItem(atPath: withPath)
+                var differ = 0
+                var counted = 0
+                if let a = bare, let b = with, a.w == b.w, a.h == b.h {
+                    // Not the corner the badge lies over.
+                    let cornerX = Int(40 * ppp), cornerY = Int(50 * ppp)
+                    for y in stride(from: 0, to: a.h, by: 2) {
+                        for x in stride(from: 0, to: a.w, by: 2) where !(x < cornerX && y < cornerY) {
+                            counted += 1
+                            let i = (y * a.w + x) * 4
+                            if (0..<4).contains(where: { abs(Int(a.px[i + $0]) - Int(b.px[i + $0])) > 48 }) { differ += 1 }
+                        }
+                    }
+                }
+                check("something attached that sticks out of the window: its picture is still the window alone, in place",
+                      badged && counted > 1000 && differ * 200 < counted, r, note: "\(differ) of \(counted) places differ")
+                n = int("canvasIcon")
+                r = await cact(["action": "press", "at": [ix, iy]])
+                hit5 = await until { int("canvasIcon") == n + 1 }
+                check("…and a point in that picture is clicked where it is", ok(r) && hit5, r)
+                _ = await act(["action": "menu", "path": "Fixture > Badge"])
+                _ = await until(3) { !flag("canvasBadge") }
+                r = await cact(["action": "shot"])
+                try? FileManager.default.removeItem(atPath: (r["path"] as? String) ?? "")
                 // A drawn bin with no words on it; what it does is written beside it.
                 let askedBin = asks()
                 asker.next = ["no"]

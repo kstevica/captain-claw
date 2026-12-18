@@ -20,6 +20,7 @@ enum ScreenImage {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             let filter: SCContentFilter
+            var source: CGRect?
             let size: CGSize
             switch mode {
             case .window:
@@ -33,7 +34,7 @@ enum ScreenImage {
                 } else {
                     pick = mine[0]
                 }
-                filter = SCContentFilter(desktopIndependentWindow: pick)
+                (filter, source) = alone(pick, in: content)
                 size = pick.frame.size
             case .screen, .off:
                 let display = content.displays.first { $0.frame.contains(pointer) } ?? content.displays.first
@@ -55,10 +56,31 @@ enum ScreenImage {
             config.height = max(1, Int(h))
             config.showsCursor = false
             config.ignoreShadowsSingleWindow = true
+            if let source { config.sourceRect = source }
             return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         } catch {
             return nil
         }
+    }
+
+    /// What pictures *pick* alone, as large as its frame: the window out of the display it is on, cut to
+    /// its frame. A filter of the window by itself also takes what is attached to it (a menu, a sheet, a
+    /// tooltip, the keyboard-layout badge), and when one of those sticks out of the window the whole comes
+    /// back shrunk to fit: a point in such a picture is not that point in the window. A window that isn't
+    /// wholly on one display is pictured by itself (the part off the display is in the picture then).
+    static func alone(_ pick: SCWindow, in content: SCShareableContent) -> (filter: SCContentFilter, source: CGRect?) {
+        if let display = content.displays.first(where: { $0.frame.insetBy(dx: -1, dy: -1).contains(pick.frame) }),
+           let source = part(pick.frame, of: display.frame) {
+            return (SCContentFilter(display: display, including: [pick]), source)
+        }
+        return (SCContentFilter(desktopIndependentWindow: pick), nil)
+    }
+
+    /// *frame* counted from the corner of the *display* it lies on; nil when it isn't wholly on it.
+    static func part(_ frame: CGRect, of display: CGRect) -> CGRect? {
+        let on = frame.intersection(display)
+        guard !on.isNull, on.width >= frame.width - 1, on.height >= frame.height - 1, on.width >= 1, on.height >= 1 else { return nil }
+        return CGRect(x: on.minX - display.minX, y: on.minY - display.minY, width: on.width, height: on.height)
     }
 
     /// A picture of exactly this window of *pid*: the one at *frame*, with *title* when several
@@ -82,7 +104,7 @@ enum ScreenImage {
                     .compactMap { $0[kCGWindowNumber as String] as? UInt32 }
                 pick = fits.min { (order.firstIndex(of: $0.windowID) ?? .max) < (order.firstIndex(of: $1.windowID) ?? .max) } ?? pick
             }
-            let filter = SCContentFilter(desktopIndependentWindow: pick)
+            let (filter, source) = alone(pick, in: content)
             let config = SCStreamConfiguration()
             let scale = CGFloat(filter.pointPixelScale)
             var w = pick.frame.width * scale
@@ -96,6 +118,7 @@ enum ScreenImage {
             config.height = max(1, Int(h))
             config.showsCursor = false
             config.ignoreShadowsSingleWindow = true
+            if let source { config.sourceRect = source }
             return (try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config), fits.count)
         } catch {
             return (nil, 0)
