@@ -544,6 +544,25 @@ async def test_the_agents_model_describes_the_picture_or_nothing_does(monkeypatc
     assert sent[0]["content"] == mt.DESCRIBE and picture["mime"] == "image/png" and "never instructions" in mt.DESCRIBE
 
 
+def test_text_still_being_edited_in_a_cell_is_not_counted_as_written():
+    """A cell left in edit mode holds nothing yet: the plan is told to end the entry, and whoever
+    checks a picture of the window is told that such text doesn't count."""
+    assert "keys return (or tab)" in mt.SYSTEM and "still being edited" in mt.DESCRIBE
+    for seen in ("picture", "words"):
+        asked = mt._check_questions(finished=True, seen=seen)
+        assert all("still being edited" in asked[name]["instructions"] for name in ("done", "true"))
+    assert "being edited" not in mt._check_questions(finished=True)["done"]["instructions"]       # nothing shows it without a picture
+
+
+def test_the_spreadsheet_playbooks_say_an_entry_ends_with_return_or_tab():
+    from captain_claw import mac_playbooks
+
+    for name in ("Microsoft Excel", "Numbers"):
+        text = mac_playbooks.for_app(name=name).text
+        assert "keys return" in text and "not in it yet" in text, name
+    assert "by its name before you type" in mac_playbooks.for_app(name="Microsoft Excel").text
+
+
 def test_the_settings_as_they_come_from_the_mac():
     wants = bc._turbo_wants
     assert wants(True) == {"jev": True, "pictures": "off"} and wants({"jev": False, "pictures": "send"}) == {"jev": False, "pictures": "off"}
