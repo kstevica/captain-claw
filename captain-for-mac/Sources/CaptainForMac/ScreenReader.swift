@@ -333,9 +333,24 @@ final class ScreenReader {
         return text
     }
 
+    /// Is it one of this app's own windows that a click at *pt* (top-left origin) would land on?
+    /// Asked of the window server and of nothing else, so any thread may ask. Accessibility, asked about this
+    /// app's own windows, answers on the thread that asks: off the main thread that runs AppKit and SwiftUI
+    /// where they must not run, and what they hold when that fails is never let go — the app stops for good.
+    static func ownWindow(at pt: CGPoint) -> Bool {
+        let top = CGDisplayBounds(CGMainDisplayID()).height
+        let n = NSWindow.windowNumber(at: NSPoint(x: pt.x, y: top - pt.y), belowWindowWithWindowNumber: 0)
+        guard n > 0, let found = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(n)) as? [[String: Any]],
+              let owner = found.first?[kCGWindowOwnerPID as String] as? Int else { return false }
+        return pid_t(owner) == getpid()
+    }
+
     /// What's under the pointer: the thing itself and the line around it.
     private func readPointer(_ mouse: CGPoint) -> PointerInfo {
         var info = PointerInfo(x: mouse.x, y: mouse.y)
+        // The pointer rests on Captain's own window (the key was held with it there): that is nothing of the
+        // person's work, and this runs off the main thread, where this app must not be asked about itself.
+        if Self.ownWindow(at: mouse) { return info }
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.4)
         var hit: AXUIElement?
@@ -343,6 +358,7 @@ final class ScreenReader {
             return info
         }
         let pid = AX.pid(el)
+        if pid == getpid() { return info }      // its own after all: nothing more is asked of it
         info.app = NSRunningApplication(processIdentifier: pid)?.localizedName ?? ""
         var cur: AXUIElement? = el
         var hops = 0
@@ -657,5 +673,59 @@ final class TextWalker {
         }
         let joined = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         return joined.count > cap ? String(joined.prefix(cap)) + "\n…" : joined
+    }
+}
+
+extension ScreenReader {
+    /// --check-own-window (debug builds): a small window of this program's own in a corner of the screen, asked
+    /// about from a thread that isn't the main one, as the reading of the screen asks. No click, no key.
+    static func checkOwnWindowCLI() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        guard let vf = NSScreen.main?.visibleFrame else { exit(1) }
+        let top = CGDisplayBounds(CGMainDisplayID()).height
+        let panel = NSPanel(contentRect: NSRect(x: vf.maxX - 102, y: vf.minY + 12, width: 90, height: 50),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.level = .floating
+        panel.backgroundColor = .systemGray
+        panel.orderFrontRegardless()
+        let mid = CGPoint(x: panel.frame.midX, y: top - panel.frame.midY)
+        func spin(_ seconds: TimeInterval) {
+            let until = Date().addingTimeInterval(seconds)
+            while Date() < until { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
+        }
+        func asked(_ pt: CGPoint) -> Bool? {
+            var out: Bool?
+            var main = true
+            DispatchQueue.global(qos: .userInitiated).async {
+                let onMain = Thread.isMainThread
+                let own = ownWindow(at: pt)
+                DispatchQueue.main.async {
+                    main = onMain
+                    out = own
+                }
+            }
+            let until = Date().addingTimeInterval(3)
+            while out == nil && Date() < until { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
+            return main ? nil : out
+        }
+        spin(0.3)
+        let solid = asked(mid)
+        panel.ignoresMouseEvents = true
+        spin(0.2)
+        let through = asked(mid)
+        panel.orderOut(nil)
+        spin(0.2)
+        let gone = asked(mid)
+        let checks: [(String, Bool)] = [
+            ("a point on this app's own window is told as its own, from a thread that isn't the main one", solid == true),
+            ("a window of its own that lets clicks through isn't in the way: the point is what lies under it", through == false),
+            ("with the window gone the point is nobody's of its own", gone == false),
+        ]
+        let failed = checks.filter { !$0.1 }.map { $0.0 }
+        let report: [String: Any] = ["ok": failed.isEmpty, "passed": checks.count - failed.count, "failed": failed]
+        let data = (try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])) ?? Data()
+        FileHandle.standardOutput.write(data + Data("\n".utf8))
+        exit(failed.isEmpty ? 0 : 1)
     }
 }
