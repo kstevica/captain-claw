@@ -509,6 +509,7 @@ final class Captain: ObservableObject {
         }
         let note = task.trimmingCharacters(in: .whitespacesAndNewlines)
         let act = action ?? "auto"
+        HandsLink.shared.personAsked(slug: agent.slug, name: agent.name)
         var screen: [String: Any] = [
             "app": cap.appName, "bundle": cap.bundleID, "window": cap.windowTitle, "url": cap.url,
             "text_from": useScreen ? cap.textFrom : "none",
@@ -553,6 +554,7 @@ final class Captain: ObservableObject {
     func sendFollowUp() {
         let note = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !note.isEmpty, let folder, let agent, phase == .finished else { return }
+        HandsLink.shared.personAsked(slug: agent.slug, name: agent.name)
         dropVoice()
         let cap = capture ?? ScreenCapture()
         // About a recording the agent ran: its name stands where the window's would.
@@ -583,6 +585,7 @@ final class Captain: ObservableObject {
         guard phase != .sending && phase != .running else {
             throw DeckError(message: "An agent is still working on what you sent. Wait for it, or stop it in the panel.", status: 0)
         }
+        HandsLink.shared.personAsked(slug: slug)
         let r = try await deck.runRecording(rec.id, agent: slug, inputs: inputs, note: note, label: Self.label,
                                             hands: HandsStore.shared.on)
         guard phase != .sending && phase != .running else {
@@ -721,13 +724,7 @@ final class Captain: ObservableObject {
         hidePanel?()
         sourceApp?.activate()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            let src = CGEventSource(stateID: .hidSystemState)
-            let down = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: true)
-            let up = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: false)
-            down?.flags = .maskCommand
-            up?.flags = .maskCommand
-            down?.post(tap: .cghidEventTap)
-            up?.post(tap: .cghidEventTap)
+            Synth.command(9)      // ⌘V, as this app's own
         }
     }
 

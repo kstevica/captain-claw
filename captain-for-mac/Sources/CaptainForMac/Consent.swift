@@ -573,7 +573,7 @@ final class HandsGate {
             }
         }
         if use != .read, paused {
-            throw Fail("paused", "The person is using that window themself, so \(who) is paused. It goes on when they say so (the label on the window, or Captain for Mac › Settings › Hands).")
+            throw Fail("paused", "The person is using that window themself, so \(who) is paused. It goes on when they say so: Go on, on the window's label, in Captain's menu-bar menu (right-click) or in Settings › Hands; or when they ask you again from Captain for Mac.")
         }
         workingWindow = win
         workingPid = app.processIdentifier
@@ -603,11 +603,14 @@ final class HandsGate {
         HandsOverlay.shared.refresh()
     }
 
-    func goOn() {
+    /// The person says go on: the label on the window, Settings › Hands, the menu-bar menu. *asked*: they
+    /// asked this agent for something from this Mac, which is their go-on too — a pause outlived the run
+    /// that set it, and the next request was answered "you're using that window" step after step.
+    func goOn(asked: Bool = false) {
         guard paused else { return }
         paused = false
         if store.working?.agent == agent { store.working?.paused = false }
-        store.note(agent, workingName, "The person let it go on.")
+        store.note(agent, workingName, asked ? "The person asked it for more: it goes on." : "The person let it go on.")
         HandsOverlay.shared.refresh()
     }
 

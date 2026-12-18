@@ -147,6 +147,9 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   that isn't in the way. Captain's own panel lets such a click through; a question waiting for you never does
   (`ClickWay.swift`).
 - **Your input wins:** click or type in the window an agent is working and it pauses until you say go on.
+  **Go on** is on the window's label, in the menu-bar icon's menu (right-click) and in Settings → Hands. Asking
+  that agent for something from Captain is a go-on too: a pause never outlives your next request. What Captain
+  presses itself in your window (⌘C to read your selection, ⌘V to paste an answer) doesn't count as your input.
 - **Stop:** Esc twice, the label on the window, the menu-bar icon, the held key, or Flight Deck
   (Connections → Browser). A stopped agent stays stopped until you let it again here.
 - **A locked screen:** nothing is read or worked until you unlock it.

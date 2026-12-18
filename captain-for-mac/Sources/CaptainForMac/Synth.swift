@@ -108,6 +108,21 @@ enum Synth {
         return Combo(code: code, flags: flags.union(.maskShift), printable: flags.isDisjoint(with: [.maskCommand, .maskControl]), words: name, key: key)
     }
 
+    /// ⌘ and one key, as this app's own (marked): one half of the press.
+    static func commandEvent(_ code: CGKeyCode, down: Bool) -> CGEvent? {
+        guard let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { return nil }
+        e.flags = .maskCommand
+        e.setIntegerValueField(.eventSourceUserData, value: mark)
+        return e
+    }
+
+    /// ⌘ and one key to the app in front, for what Captain does there itself (⌘C to read the person's
+    /// selection, ⌘V to paste an answer back). Without the mark the watch for the person's own input
+    /// took it for their typing and paused an agent that had that window.
+    static func command(_ code: CGKeyCode) {
+        for down in [true, false] { commandEvent(code, down: down)?.post(tap: .cghidEventTap) }
+    }
+
     static func key(_ combo: Combo, to pid: pid_t) {
         if let text = combo.text {
             type(text, to: pid)

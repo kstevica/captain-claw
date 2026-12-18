@@ -149,7 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let w {
             b.image = NSImage(systemSymbolName: w.paused ? "hand.raised" : "hand.point.up.left.fill", accessibilityDescription: "An agent is working this Mac")
             let who = HandsStore.shared.label(w.agent)
-            b.toolTip = w.paused ? "\(who) is paused in \(w.app) — right-click to stop it"
+            b.toolTip = w.paused ? "\(who) is paused in \(w.app) — right-click to let it go on, or to stop it"
                 : "\(who) is working in \(w.app) — right-click to stop it, or press Esc twice"
         } else if RecordingUI.shared.recording {
             b.image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: "Recording what you do")
@@ -189,6 +189,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let prefs = Prefs.shared
         let hands = HandsStore.shared
         if let w = hands.working {
+            if w.paused {
+                let go = NSMenuItem(title: "Let \(hands.label(w.agent)) go on", action: #selector(menuGoOn(_:)), keyEquivalent: "")
+                go.target = self
+                go.representedObject = w.agent
+                menu.addItem(go)
+            }
             let stop = NSMenuItem(title: "Stop \(hands.label(w.agent))", action: #selector(menuStop), keyEquivalent: "")
             stop.target = self
             menu.addItem(stop)
@@ -240,6 +246,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuStop() { HandsStore.shared.stopAll() }
+    @objc private func menuGoOn(_ sender: NSMenuItem) {
+        if let agent = sender.representedObject as? String { HandsLink.shared.goOn(agent) }
+    }
     @objc private func menuLetAgain(_ sender: NSMenuItem) {
         if let agent = sender.representedObject as? String { HandsStore.shared.letAgain(agent) }
     }
