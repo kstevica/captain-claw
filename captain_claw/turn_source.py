@@ -62,11 +62,16 @@ KIND_LABELS: dict[str, str] = {
 # not among them — its effort is the chat box's picker.
 SETTINGS_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Messaging", ("whatsapp", "telegram", "messenger", "discord")),
-    ("Apps and devices", ("app", "browser", "glasses", "device:sticks3", "device:stopwatch", "device:papercolor",
+    ("Apps and devices", ("app", "browser", "browser:mac", "glasses", "device:sticks3", "device:stopwatch", "device:papercolor",
                           "device:epaper154", "device:epaper154_touch")),
     ("Automated", ("scheduled", "flow", "agent", "autonomy", "taskboard", "line", "api", "link")),
     ("Other people", ("member", "public")),
 )
+
+# The level a source's turns run at while the agent's settings say nothing that covers them (no level for the
+# source, none for its channel, no default). Work in the windows of a person's Mac is many short steps, each one
+# waited for by someone watching: a model left to its own level thought for minutes of a four-minute turn there.
+BUILT_IN_EFFORT: dict[str, str] = {"browser:mac": "low"}
 
 # A turn's automation kind (mail_authority.AUTOMATION_KINDS) → its source.
 _AUTOMATION_SOURCES = {
@@ -193,9 +198,16 @@ def settings_key(source: str) -> str:
     return channel if channel in listed else found
 
 
+def built_in_effort(source: Any) -> str | None:
+    """The level turns from *source* run at when no setting covers them, or None (the model's own)."""
+    return BUILT_IN_EFFORT.get(normalize(source))
+
+
 def settings_catalog() -> list[dict[str, Any]]:
     """The sources the agent settings offer, grouped, with their names."""
     return [
-        {"title": title, "sources": [{"key": key, "label": label_for(key)} for key in keys]}
+        {"title": title, "sources": [
+            {"key": key, "label": label_for(key), **({"built_in": BUILT_IN_EFFORT[key]} if key in BUILT_IN_EFFORT else {})}
+            for key in keys]}
         for title, keys in SETTINGS_GROUPS
     ]

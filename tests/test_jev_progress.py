@@ -17,6 +17,7 @@ import pytest
 
 from captain_claw import jev_client as jc
 from captain_claw import jev_progress as jp
+from captain_claw import mac_ledger
 from captain_claw.agent import Agent
 from captain_claw.config import get_config
 from captain_claw.llm import LLMProvider, LLMResponse, Message, ToolCall, ToolDefinition
@@ -269,6 +270,59 @@ async def test_progress_alone_gives_a_working_agent_more_steps(jev):
     ext = _gate_steps(outputs)
     assert ext[0]["step"] == "iteration_budget_extended" and ext[0]["judge"] == "progress"
     assert ext[0]["previous_limit"] == 3 and ext[0]["new_limit"] == 9
+
+
+class SameStepTool(Tool):
+    """The person's Mac, for a run that repeats one step: each call is counted in the turn's record of the Mac
+    the way the real tool counts it, as having changed the window or not."""
+
+    name = "mac"
+    description = "Work the person's Mac"
+    parameters = {"type": "object", "properties": {"action": {"type": "string"}, "keys": {"type": "string"}}}
+
+    def __init__(self, agent: Agent, answer: str):
+        self.agent, self.answer = agent, answer
+
+    async def execute(self, **kwargs) -> ToolResult:
+        mac_ledger.note(self.agent, "keys", {"keys": "tab"}, {"ok": True, "content": self.answer, "data": {}})
+        return ToolResult(success=True, content=self.answer)
+
+
+class SameStepProvider(WorkingProvider):
+    """The same call with the same arguments on every step, as work in a window goes ("the next word")."""
+
+    async def complete(self, messages, tools=None, temperature=None, max_tokens=None) -> LLMResponse:
+        if tools and self.probes < self.steps:
+            self.probes += 1
+            return LLMResponse(content="", tool_calls=[ToolCall(id=f"c{self.probes}", name="mac",
+                                                                arguments={"action": "keys", "keys": "tab"})])
+        return LLMResponse(content="Every other word is red now.")
+
+
+def _stuck(outputs: list[dict]) -> bool:
+    return any(o["name"] == "completion_gate" and o["args"].get("step") == "stuck_detected" for o in outputs)
+
+
+async def test_the_same_step_repeated_on_a_mac_is_progress_while_the_window_changes(jev):
+    """A run colouring a document word by word made the same call each time; counted by new tool calls alone it
+    read as going nowhere, and was stopped at its step limit while it worked."""
+    outputs: list[dict] = []
+    agent = _agent(SameStepProvider(steps=10), outputs)
+    agent.tools.register(SameStepTool(agent, "Sent tab to Notes.\nChanged:\n+ [e7] row “next”"))
+    result = await agent.complete("colour every other word red")
+    assert result.endswith("Every other word is red now.") and not _stuck(outputs)
+    # Every extension came from what the Mac saw change, past the point where a judge is asked too.
+    ext = _gate_steps(outputs)
+    assert len(ext) >= 2 and all(e["step"] == "iteration_budget_extended" and e["judge"] == "progress" for e in ext)
+    assert jev.calls == []
+
+
+async def test_the_same_step_that_changes_nothing_is_still_going_nowhere(jev):
+    outputs: list[dict] = []
+    agent = _agent(SameStepProvider(steps=10), outputs)
+    agent.tools.register(SameStepTool(agent, "Sent tab to Notes. The window reads the same as before."))
+    result = await agent.complete("colour every other word red")
+    assert _stuck(outputs) and not result.endswith("Every other word is red now.")
 
 
 async def test_jev_yes_gives_a_long_running_agent_more_steps(jev):

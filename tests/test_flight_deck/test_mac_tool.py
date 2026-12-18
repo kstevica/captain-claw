@@ -899,7 +899,7 @@ async def test_a_part_given_to_the_quick_way_comes_back_with_what_was_done(deck,
                    "tally": {"looked": 1, "acted": 1, "changed": 1, "failed": 2, "apps": ["Word"], "lines": lines[:1]}})
     got = await MacTool().execute(action="quick", goal="Save it as Report", **kw)
     assert not got.success and "its steps kept failing" in got.error and lines[0] in got.error
-    assert "do the rest yourself" in got.error and mac_ledger.of(kw["_agent"]).failed == 2
+    assert mac_tool.STAY_THERE in got.error and mac_ledger.of(kw["_agent"]).failed == 2
 
     # A no from the person is passed on, never worked around.
     answer.update({"kind": "done", "say": "You stopped me there.", "tally": {"said_no": True, "lines": []}})

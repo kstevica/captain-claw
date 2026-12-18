@@ -732,6 +732,55 @@ def test_a_select_that_fails_for_another_reason_stays_failed():
     assert mt._as_press({"action": "press", "ref": "e1"}, {"error": USE_PRESS}) is None
 
 
+def test_steps_written_with_the_action_as_their_key_are_read():
+    """A small model wrote whole plans as {"open": "Notes"} and {"type": {"text": …}}; each was answered with
+    "that can't be a step", three times, and the request left the quick way before a single step."""
+    keyed = json.dumps({"steps": [{"keys": "cmd+n"}, {"type": {"text": "Hello"}}, {"press": "e12"}, {"press": "Save"},
+                                  {"menu": "File > Save"}], "finish": True, "say": "Written and saved."})
+    done = {"ok": True, "content": "All 5 steps done.", "data": {"in_app": "Notes", "done": 5, "steps": [
+        {"ok": True, "say": s} for s in ("Sent cmd+n.", "Typed 5 characters.", "Pressed.", "Pressed.", "Chose it.")]}}
+    rig = Rig([keyed, plan(finish=True, say="Written and saved.")], [done], jev=None, apps=["Notes"])
+    out = rig.run("Write Hello in a new note and save it", app="Notes")
+    assert out.kind == "done" and rig.worked[0][1]["steps"] == [
+        {"action": "keys", "keys": "cmd+n"}, {"action": "type", "text": "Hello"}, {"action": "press", "ref": "e12"},
+        {"action": "press", "find": "Save"}, {"action": "menu", "path": "File > Save"}]
+
+
+@pytest.mark.parametrize("step, read", [
+    ({"open": "Notes"}, {"action": "open", "app": "Notes"}),
+    ({"open": "~/Documents/list.txt"}, {"action": "open", "path": "~/Documents/list.txt"}),
+    ({"open": "https://example.com/a"}, {"action": "open", "url": "https://example.com/a"}),
+    ({"look": {"app": "Notes", "window": "List"}}, {"action": "look", "app": "Notes", "window": "List"}),
+    ({"press": {"find": "Bold"}, "app": "Notes"}, {"action": "press", "find": "Bold", "app": "Notes"}),
+    ({"press": {"ref": "e3"}, "find": "Bold"}, {"action": "press", "ref": "e3", "find": "Bold"}),
+    ({"find": "Red"}, {"action": "find", "text": "Red"}),
+    ({"find": {"text": "Red", "kind": "button"}}, {"action": "find", "text": "Red", "kind": "button"}),
+    ({"see": {}}, {"action": "see"}),
+    ({"copied": {}}, {"action": "copied"}),
+    ({"tick": {"find": "Bold", "on": True}}, {"action": "tick", "find": "Bold", "on": True}),
+    # What has its action is left as it came, and so is what names none.
+    ({"action": "press", "find": "OK"}, {"action": "press", "find": "OK"}),
+])
+def test_a_step_keyed_by_its_action_is_that_action(step, read):
+    steps, why = mt._steps_of({"steps": [step]})
+    assert not why and len(steps) == 1
+    got = {k: v for k, v in steps[0].items() if k != "timeout"}
+    assert got == read
+
+
+def test_what_names_no_action_is_still_no_step():
+    assert mt._steps_of({"steps": [{"text": "Hello"}]})[1]
+    assert mt._steps_of({"steps": [{"shell": "rm -rf x"}]})[1]
+    assert mt._steps_of({"steps": [{"press": {"find": "A"}, "type": {"text": "b"}}]})[1]     # two actions: not guessed
+
+
+def test_the_agent_that_takes_over_is_told_to_stay_in_the_window():
+    """An agent left with half-done work in a document made a file of its own and opened that instead."""
+    rig = Rig([plan(PRESS)] * mt.MAX_ROUNDS, [did()] * mt.MAX_ROUNDS, jev=None)
+    note = mt.hand_over_note(rig.run())
+    assert mac_tool.STAY_THERE in note and "never do it again" in note
+
+
 def test_a_return_that_moved_on_may_be_pressed_for_the_next_cell():
     """The record counted it as a change (the focus moved), the guard against doing a step twice didn't,
     and the request went to the full agent as "it kept repeating a step"."""

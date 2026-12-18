@@ -159,7 +159,10 @@ export function KioskReasoningSettings({ kind, agentKey }: { kind: 'process' | '
                           onChange={(v) => pickSource(src.key, v)}
                           disabled={!!saving}
                           options={[
-                            { value: INHERIT, text: `Default · ${defaultLevel(defaultValue, profile)}` },
+                            // With no default set, a source may have a level built in (work on a Mac: Low).
+                            { value: INHERIT, text: defaultValue === AUTO && src.built_in
+                              ? `Default · ${LEVEL_LABEL[src.built_in as ReasoningLevel] ?? src.built_in} here`
+                              : `Default · ${defaultLevel(defaultValue, profile)}` },
                             { value: AUTO, text: levelText(AUTO, profile) },
                             ...levels.map((l) => ({ value: l, text: LEVEL_LABEL[l] })),
                             ...(value && value !== AUTO && !levels.includes(value as ReasoningLevel)

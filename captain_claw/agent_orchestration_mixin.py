@@ -3050,6 +3050,8 @@ class AgentOrchestrationMixin:
         max_stagnant_iterations = 6
         stagnant_iterations = 0
         progress_window: list[bool] = []
+        # Steps under which a window on the person's Mac changed (mac_ledger): work seen done.
+        mac_window: list[bool] = []
         previous_progress_snapshot: dict[str, Any] | None = None
         last_completion_feedback_signature = ""
         # Write-loop detection: track how many times each file path is written.
@@ -3171,6 +3173,12 @@ class AgentOrchestrationMixin:
                     recent_progress, remaining_work, soft_turn_iterations,
                     free_extension_limit, judge_available=True,
                 )
+                # Windows on the person's Mac changing under the last steps is work seen
+                # done, not a guess at it: it earns the steps with no judge, as far as the
+                # hard ceiling. (A judge reading "the same call again" scored a run that
+                # was colouring a document word by word as going nowhere.)
+                if can_extend and not extend and any(mac_window[-4:]):
+                    extend = True
                 jev_ready = False
                 if not extend and can_extend and self.session:
                     jev_ready = await jev_progress.ready()
@@ -3280,6 +3288,8 @@ class AgentOrchestrationMixin:
                     last_completion_feedback_signature = completion_feedback_signature
                 progressed = snapshot_progress or feedback_progress
                 progress_window.append(progressed)
+                mac_window.append(int(current_snapshot.get("mac_changed", 0))
+                                  > int(previous_progress_snapshot.get("mac_changed", 0)))
                 if progressed:
                     stagnant_iterations = 0
                 else:
@@ -3325,6 +3335,7 @@ class AgentOrchestrationMixin:
                         return finish(MSG_STUCK, success=False)
             else:
                 progress_window.append(False)
+                mac_window.append(False)
             previous_progress_snapshot = current_snapshot
 
             # ── LLM call ──────────────────────────────────────────

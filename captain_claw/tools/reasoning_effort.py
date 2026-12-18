@@ -118,8 +118,11 @@ def _report(agent: Any, here: str, profile: reasoning.Profile | None) -> str:
         why = "the chat box's pick" if now else "the chat box is on Auto"
     else:
         now = settings.get("default") if key == "default" else settings["channels"].get(key)
+        built_in = None if now else turn_source.built_in_effort(here)
         why = (f"your setting for {_where(key)}" if now
+               else f"no setting covers it — what {origin} runs at unless one does" if built_in
                else "no setting for it — the model's default")
+        now = now or built_in
     lines.append(f"This message ({origin}): {_level_text(now, profile)} — {why}.")
     lines.append("Levels by channel (the web chat's is the chat box's picker):")
     lines.append(f"- Default: {_level_text(settings.get('default'), profile) if settings.get('default') else 'Auto (not set)'}")

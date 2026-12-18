@@ -86,6 +86,30 @@ def test_configured_effort_most_specific_first():
     assert reasoning.configured_effort("web", cfg) is None  # the chat box decides
 
 
+def test_work_on_a_mac_runs_at_low_until_a_setting_covers_it():
+    """Left to the model's own level, a turn from a person's Mac thought for minutes between steps they
+    were watching. Any setting that covers such a turn goes before the built-in level."""
+    mac = "browser:mac"
+    assert reasoning.configured_effort(mac, {"channels": {}}) == "low"
+    assert reasoning.configured_effort(mac, {"channels": {"telegram": "high"}}) == "low"
+    assert reasoning.configured_effort(mac, {"default": "high", "channels": {}}) == "high"
+    assert reasoning.configured_effort(mac, {"channels": {"browser": "medium"}}) == "medium"
+    assert reasoning.configured_effort(mac, {"channels": {mac: "off", "browser": "medium"}}) == "off"
+    assert reasoning.configured_effort(mac, {"channels": {mac: "auto"}}) is None        # the model's own, asked for
+    assert reasoning.configured_effort(mac, {"default": "auto", "channels": {}}) is None
+    # Only there: the browser extension, a phone, an unknown source keep the model's own.
+    for other in ("browser", "browser:chrome", "telegram", "scheduled", ""):
+        assert reasoning.configured_effort(other, {"channels": {}}) is None
+
+
+def test_the_settings_show_the_mac_and_its_built_in_level():
+    rows = {s["key"]: s for g in turn_source.settings_catalog() for s in g["sources"]}
+    assert rows["browser:mac"] == {"key": "browser:mac", "label": "Captain for Mac", "built_in": "low"}
+    assert "built_in" not in rows["browser"] and "built_in" not in rows["telegram"]
+    assert turn_source.settings_key("browser:mac") == "browser:mac"
+    assert reasoning.governing_key("browser:mac", {"channels": {"browser:mac": "high"}}) == "browser:mac"
+
+
 def test_load_settings_rereads_on_change(tmp_path, monkeypatch):
     path = tmp_path / "reasoning_effort.json"
     monkeypatch.setattr(reasoning, "SETTINGS_PATH", path)

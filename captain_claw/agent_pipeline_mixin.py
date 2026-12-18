@@ -1539,7 +1539,13 @@ class AgentPipelineMixin:
             pipeline_index = int(planning_pipeline.get("current_index", -1))
             pipeline_task_id = str(planning_pipeline.get("current_task_id", "")).strip()
 
+        # Steps on a person's Mac that the Mac saw change something (mac_ledger). The same call with the same
+        # arguments is how work goes there — "select the next word, colour it" again and again — so a count of
+        # new tool signatures reads a run that is going well as one going nowhere.
+        from captain_claw import mac_ledger
+
         return {
+            "mac_changed": mac_ledger.of(self).changed,
             "successful_tools": successful_tool_count,
             "write_success": write_success_count,
             "unique_write_paths": len(write_paths),
@@ -1556,6 +1562,9 @@ class AgentPipelineMixin:
         if int(current.get("unique_write_paths", 0)) > int(previous.get("unique_write_paths", 0)):
             return True
         if int(current.get("unique_tool_signatures", 0)) > int(previous.get("unique_tool_signatures", 0)):
+            return True
+        # A window on the person's Mac changed under a step: that is work done, whatever the call looked like.
+        if int(current.get("mac_changed", 0)) > int(previous.get("mac_changed", 0)):
             return True
         # Assistant text variation alone is NOT progress — the LLM always
         # produces slightly different text.  Only count it when accompanied

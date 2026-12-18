@@ -229,11 +229,46 @@ _LOOKS = frozenset({"find", "look", "see"})
 _ONCE = frozenset({"press", "keys", "menu", "type", "drag", "drop"})
 
 
+# A step written with its action as the key ({"open": "Word"}, {"type": {"text": "…"}}): what a bare value there is.
+_BARE = {"open": "app", "look": "app", "type": "text", "clipboard": "text", "wait": "text", "find": "text",
+         "keys": "keys", "menu": "path", "press": "find", "select": "find", "tick": "find", "scroll": "find",
+         "set_text": "find", "drag": "find"}
+_KEYED = frozenset(_BARE) | {"see", "copied", "drop", "show"}
+
+
+def _keyed(step: dict[str, Any]) -> dict[str, Any]:
+    """A step with no "action" whose one action is a key of it, as {"action": …, its arguments}: a small model
+    writes ``{"open": "Microsoft Word"}`` and ``{"press": {"ref": "e1"}}`` for whole plans, and telling it so
+    costs the rounds a quick job has. Anything else is left as it came."""
+    if str(step.get("action") or "").strip():
+        return step
+    named = [key for key in step if key in _KEYED]
+    if len(named) > 1:
+        named = [key for key in named if key != "find"]      # beside another action, find names its thing
+    if len(named) != 1:
+        return step
+    action, value = named[0], step[named[0]]
+    rest = {key: val for key, val in step.items() if key != action}
+    if isinstance(value, dict):
+        return {**rest, **value, "action": action}
+    if isinstance(value, str) and value.strip() and action in _BARE:
+        key = _BARE[action]
+        if key == "find" and _REF_RE.fullmatch(value.strip().strip("[]")):
+            key = "ref"
+        if action == "open" and ("/" in value or value.strip().startswith("~")):
+            key = "url" if "://" in value else "path"
+        return {**rest, key: value, "action": action}
+    if value in (None, "", True, [], {}) or action not in _BARE:
+        return {**rest, "action": action}
+    return step
+
+
 def _plain(step: Any) -> Any:
-    """A step the way small models write it, as it is meant: ``find: {text, kind}`` and a name given as a ref."""
+    """A step the way small models write it, as it is meant: the action as the key, ``find: {text, kind}``
+    and a name given as a ref."""
     if not isinstance(step, dict):
         return step
-    step = dict(step)
+    step = _keyed(dict(step))
     if isinstance(step.get("find"), dict):
         named = step.pop("find")
         step.update({"find": named.get("text") or named.get("find") or named.get("name") or "",
@@ -961,12 +996,14 @@ def context_notes(owner: str, slug: str) -> list[str]:
 
 def hand_over_note(outcome: Outcome) -> str:
     """For the full agent that takes a request over: what was done of it already ("" when nothing was)."""
+    from captain_claw.tools import mac
+
     tally = outcome.tally
     if not (tally.acted or tally.failed):
         return ""
     return mac_ledger.quick_note(tally.lines[-10:], (
         f"That was the start of this same request; it stopped there ({outcome.why}). "
-        "What went through is done, also where no change was seen: never do it again. Look at the window and go on from there."))
+        "What went through is done, also where no change was seen: never do it again. Look at the window. " + mac.STAY_THERE))
 
 
 def whole_receipt(outcome: Outcome, after: dict[str, Any]) -> dict[str, Any]:
