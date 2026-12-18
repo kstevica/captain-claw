@@ -220,6 +220,11 @@ steps in one go and checks the result. A typical request takes two to four secon
   agent, and the quick loop, read them with `copied`: the Mac copies what is selected and the clipboard is read
   (a marker put there first, so that what was on it before never passes for the cells). It replaces what is on
   your clipboard, as putting text there does. In Excel an Escape follows, which ends its "copied" marking.
+  Two more things are settled for such an app without asking a model to remember them. A cell's name written
+  into Excel's Name Box goes as `$A$1`: when the box already reads `A1`, writing `A1` writes nothing, and the
+  Return after it moves one cell down, so a table lands a row low. And typing into a cell shows no change in
+  the window: the answer says so in those words, and the quick loop never runs the same go-there-and-type
+  steps twice.
 - Its closing sentence is checked against what really ran, like every answer. A step that went through
   without a visible change is never done a second time, and a step planned after a search waits until the
   search was read.

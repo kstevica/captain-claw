@@ -90,6 +90,83 @@ async def test_a_look_and_an_act_go_to_the_mac_and_come_back_in_words(deck, agen
         assert not any(k.startswith("_") for act in mac.acts for k in act["args"])
 
 
+NAME_BOX = " [e266] combo box “name box” = “A1”\n [e269] text area “Formula Bar. A,1” (focused)"
+
+
+def test_a_cell_name_written_into_a_sheets_cell_box_is_made_firm():
+    """A real run: the Name Box already read A1, so writing A1 into it wrote nothing and left the focus in the
+    grid; the Return that followed moved one cell down and the table landed in row 2. $A$1 is the same cell and
+    never what the box reads."""
+    assert mac_tool.firm_cell("A1") == "$A$1" and mac_tool.firm_cell(" a1:c8 ") == "$A$1:$C$8"
+    assert mac_tool.firm_cell("XFD1048576") == "$XFD$1048576"
+    for other in ("", "Q4 report", "Sheet3!A1", "$A$1", "A0", "ABCD1", "A1:", "12", "Total", None):
+        assert mac_tool.firm_cell(other) == ""
+
+    mac_tool._BOXES.clear()
+    excel = "Microsoft Excel"
+    box, bar = {"action": "set_text", "ref": "e266", "text": "A1"}, {"action": "set_text", "ref": "e269", "text": "Q1"}
+    batch = {"app": excel, "steps": [box, {"action": "keys", "keys": "return"}, bar]}
+    # Nothing is known yet about which ref is the box: nothing is touched. Named by find, it is known.
+    assert mac_tool.firm_cells("batch", batch) == batch
+    by_name = {"app": excel, "find": "Name Box", "text": "B3"}
+    assert mac_tool.firm_cells("set_text", by_name)["text"] == "$B$3"
+
+    mac_tool.note_boxes(excel, NAME_BOX)
+    firm = mac_tool.firm_cells("batch", batch)
+    assert [s.get("text") for s in firm["steps"]] == ["$A$1", None, "Q1"]      # the formula bar holds a heading "Q1"
+    assert batch["steps"][0]["text"] == "A1"                                  # what was asked is left as it was
+    assert mac_tool.firm_cells("set_text", {"app": "Excel", "ref": "[e266]", "text": "a1:c8"})["text"] == "$A$1:$C$8"
+    # Other texts into the box, other actions and other apps are left alone.
+    assert mac_tool.firm_cells("set_text", {"app": excel, "ref": "e266", "text": "Sheet3!A1"})["text"] == "Sheet3!A1"
+    assert mac_tool.firm_cells("type", {"app": excel, "ref": "e266", "text": "A1"})["text"] == "A1"
+    assert mac_tool.firm_cells("set_text", {"app": "Numbers", "ref": "e266", "text": "A1"})["text"] == "A1"
+    assert mac_tool.firm_cells("set_text", {"ref": "e266", "text": "A1"})["text"] == "A1"      # no app named
+    # The same ref shown as something else (a save sheet's name field) is the box no longer.
+    mac_tool.note_boxes(excel, "Changed:\n+ [e266] text field “Save As:” = “Book2”")
+    assert mac_tool.firm_cells("set_text", {"app": excel, "ref": "e266", "text": "Q1"})["text"] == "Q1"
+    mac_tool._BOXES.clear()
+
+
+def test_typing_into_a_cell_is_said_as_what_it_is():
+    """The Mac sees no change when a cell is typed into, and says so. Read as "it didn't work", one value was
+    typed into one cell four times."""
+    typed = "Typed 6 characters into group “Content Area”. Its text didn't change, as far as the app shows."
+    field = "Typed 4 characters into text field “Save As:”. Its text didn't change, as far as the app shows."
+    data = {"ok": True, "content": "All 2 steps done.", "data": {"steps": [{"ok": True, "say": typed}, {"ok": True, "say": field}]}}
+    said = [s["say"] for s in mac_tool.sheet_words(data, "Microsoft Excel")["data"]["steps"]]
+    assert said[0] == "Typed 6 characters into group “Content Area”." + mac_tool.CELLS_UNSEEN
+    assert "Never type it again" in said[0] and "copied" in said[0] and "didn't change" not in said[0]
+    assert said[1] == field                                    # a field shows its text: there the Mac's words stand
+    one = mac_tool.sheet_words({"ok": True, "content": typed}, "Excel")
+    assert one["content"].endswith(mac_tool.CELLS_UNSEEN)
+    assert mac_tool.sheet_words(data, "Notes") == data and mac_tool.sheet_words(data, "") == data
+    assert data["data"]["steps"][0]["say"] == typed
+
+
+async def test_the_agents_own_steps_into_a_sheet_get_both(deck, agent_of, tmp_path):  # noqa: F811
+    typed = "Typed 6 characters into group “Content Area”. Its text didn't change, as far as the app shows."
+
+    def answer(act):
+        if act["action"] == "look":
+            return {"ok": True, "content": "Microsoft Excel — window “Book2”\n" + NAME_BOX, "data": {"in_app": "Microsoft Excel"}}
+        return {"ok": True, "content": "All 4 steps done.", "data": {"done": 4, "in_app": "Microsoft Excel", "steps": [
+            {"ok": True, "say": "Wrote 4 characters into combo box “name box”."}, {"ok": True, "say": "Sent return to Microsoft Excel."},
+            {"ok": True, "say": typed}, {"ok": True, "say": "Sent return to Microsoft Excel."}]}}
+
+    mac_tool._BOXES.clear()
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=answer) as mac:
+        kw = _kwargs(tmp_path)
+        assert (await MacTool().execute(action="look", app="Microsoft Excel", **kw)).success
+        got = await MacTool().execute(action="batch", app="Microsoft Excel", steps=[
+            {"action": "set_text", "ref": "e266", "text": "A1"}, {"action": "keys", "keys": "return"},
+            {"action": "type", "text": "800000"}, {"action": "keys", "keys": "return"}], **kw)
+        assert got.success
+        assert mac.acts[-1]["args"]["steps"][0] == {"action": "set_text", "ref": "e266", "text": "$A$1"}
+        assert "3. Typed 6 characters into group “Content Area”." + mac_tool.CELLS_UNSEEN in got.content
+        assert "didn't change" not in got.content
+    mac_tool._BOXES.clear()
+
+
 async def test_what_is_selected_is_copied_and_read_back_as_one_step(deck, agent_of, tmp_path):  # noqa: F811
     """A sheet's cells aren't in what look and find show (a real run: "nothing matches", read as "the sheet is
     empty", and a table that had landed was typed all over again). Copying the selection and reading the

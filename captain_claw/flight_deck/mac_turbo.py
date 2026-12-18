@@ -132,7 +132,7 @@ Rules:
 - Everything asked for must be in the steps before finish is true.
 - Text typed into a cell of a table or sheet is only being edited until a key ends the entry: follow it with keys return (or tab). Not in an ordinary text field, where return may send or submit.
 - Several cells of a table or sheet at once (rows of data): clipboard with the rows as lines and a tab between the cells of a row, go to the first cell so that this one cell alone is selected, then keys cmd+v. Never cell by cell, and never one type with tabs and line breaks in it.
-- A sheet's cells are often not in the outline: find and look then say nothing about them, and "nothing matches" is no sign that they are empty. To read cells, or to check what you put into them: select their range, then copied. Never wait for cell text to appear.
+- A sheet's cells are often not in the outline: find and look then say nothing about them, and "nothing matches" is no sign that they are empty. What you type into a cell shows no change either, and it is in the cell: never type it again. To read cells, or to check what you put into them: select their range, then copied. Never wait for cell text to appear.
 - What isn't in the window yet (a dialog, a sheet, a new window) is for the next answer: stop at the step that opens it, with finish false. You get what it opened.
 - Nothing left to do: {"steps": [], "finish": true, "say": "..."}. Only say what the answers to your steps show was done.
 - A question of fact about the window (what it says, how many, which is selected): answer it from what you see. If it isn't there, find or scroll first.
@@ -391,6 +391,7 @@ class _Work:
         self._describe = describe
         self.in_app = ""                  # the app the last step was in
         self.unseen: list[dict[str, Any]] = []      # steps that went through and showed no change
+        self.entered: list[list[dict[str, Any]]] = []       # rounds that went through and put text somewhere named
 
     # What it calls, timed and counted.
 
@@ -399,9 +400,12 @@ class _Work:
 
         t0 = time.monotonic()
         try:
+            app = str(args.get("app") or self.in_app or self.app or "")
+            # A cell's name written into a sheet's cell box goes as $A$1 (see tools/mac.py, the cells of a sheet).
+            args = mac.firm_cells(action, args, app, lambda step: bool(mac.cell_box(app)) and mac.cell_box(app) in self._name(step))
             # copied goes to the Mac as the steps it is made of, and comes back as the one step it was.
             sent_action, sent_args, spans = mac.unfold(action, args, self.in_app or self.app)
-            data = mac.fold(action, spans, await self._act(sent_action, sent_args))
+            data = mac.sheet_words(mac.fold(action, spans, await self._act(sent_action, sent_args)), app)
         finally:
             self.out.calls["mac"] += 1
             self.out.seconds["mac"] += time.monotonic() - t0
@@ -602,6 +606,18 @@ class _Work:
         sure", a message would be sent twice: what isn't seen is never a reason to repeat."""
         return next((s for s in steps if s["action"] in _ONCE and any(self._same(s, was) for was in self.unseen)), None)
 
+    def _entered_already(self, steps: list[dict[str, Any]]) -> bool:
+        """Whether *steps* are, one for one, a round that went through before and that goes to a named place
+        and types there. Its text is in: typed again it is there twice, or the same value once more for nothing
+        (a cell shows no change, which read as "it didn't work")."""
+        return any(len(was) == len(steps) and all(self._same(a, b) for a, b in zip(steps, was, strict=True))
+                   for was in self.entered)
+
+    @staticmethod
+    def _enters(steps: list[dict[str, Any]]) -> bool:
+        kinds = {s["action"] for s in steps}
+        return "type" in kinds and "set_text" in kinds
+
     def _same(self, a: dict[str, Any], b: dict[str, Any]) -> bool:
         if any(a.get(k) != b.get(k) for k in ("action", "keys", "path", "text", "to", "how")):
             return False
@@ -785,8 +801,19 @@ class _Work:
                                "already, it just showed no change. It is never done twice. Give only steps that weren't done yet, "
                                "or finish with what was done.")
                     continue
+                if self._enters(steps) and self._entered_already(steps):
+                    failed += 1
+                    if failed >= MAX_FAILED:
+                        return self.end("hand_over", why="it kept repeating a step")
+                    self._tell("Nothing of this was run: these are the very steps of an earlier round, and every one of them "
+                               "went through then. What is typed into a sheet's cell shows no change in the outline, and it is "
+                               "in the cell all the same. To check it, select the cell and use copied. Otherwise finish with "
+                               "what was done.")
+                    continue
                 acted, changed = self.tally.acted, self.tally.changed
                 ok, code, answered = await self._run_steps(steps)
+                if ok and self._enters(steps):
+                    self.entered.append(steps)
                 if code in UNREACHED:
                     return self.end("hand_over", why="the Mac can't be reached")
                 if not ok:

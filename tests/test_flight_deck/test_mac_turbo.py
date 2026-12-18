@@ -26,6 +26,7 @@ from captain_claw import mac_ledger
 from captain_claw.flight_deck import browser_clip as bc
 from captain_claw.flight_deck import hands_link, mac_hands
 from captain_claw.flight_deck import mac_turbo as mt
+from captain_claw.tools import mac as mac_tool
 
 WINDOW = "Excel — window “Book1” (in front)\n[e1] button “Sheet1”\n[e2] button “Sheet3”"
 
@@ -770,6 +771,53 @@ def test_a_part_of_a_turn_isnt_sorted_first_and_has_its_own_limits():
     rig = Rig([plan(PRESS)] * 3, [did()] * 3)
     out = rig.run(max_wall_s=0.000001)
     assert (out.kind, out.why, rig.worked) == ("hand_over", "it took too long", [])
+
+
+SHEET = "Excel — window “Book1” (in front)\n[e1] combo box “name box” = “A1”\n[e2] text area “Formula Bar. A,1”"
+
+
+class Sheet(Rig):
+    async def act(self, action: str, args: dict) -> dict:
+        if action == "look":
+            self.asked.append((action, args))
+            return {"ok": True, "content": SHEET, "data": {"in_app": "Excel"}}
+        return await super().act(action, args)
+
+
+def test_a_cell_is_gone_to_by_its_firm_name_and_what_is_typed_there_is_never_typed_again():
+    """A real run: one value was typed into one cell four times (a cell shows no change, which read as "it didn't
+    work") and the part was given up; and a table landed a row low, because the Name Box already read A1."""
+    typed = "Typed 6 characters into group “Content Area”. Its text didn't change, as far as the app shows."
+    enter = [{"action": "set_text", "ref": "e1", "text": "A1"}, {"action": "keys", "keys": "return"},
+             {"action": "type", "text": "800000"}, {"action": "keys", "keys": "return"}]
+    done = went("Wrote 4 characters into combo box “name box”.", "Sent return to Excel.", typed, "Sent return to Excel.")
+    rig = Sheet([plan(*enter), plan(*enter), plan(finish=True, say="A1 holds 800000.")], [done])
+    out = rig.run("Put 800000 into A1")
+    assert (out.kind, out.text, out.rounds) == ("done", "A1 holds 800000.", 3)
+    # The Mac was asked once, and the name went as the one the box never already reads.
+    assert len(rig.worked) == 1 and rig.worked[0][1]["steps"][0]["text"] == "$A$1"
+    assert out.tally.acted == 4
+    # After the first round the model is told what typing into a cell is…
+    first = rig.prompts[1][-1]["content"]
+    assert "3. Typed 6 characters into group “Content Area”." + mac_tool.CELLS_UNSEEN in first and "didn't change" not in first
+    # …and when it gives the very same steps again, that nothing was run and how to check.
+    again = rig.prompts[2][-1]["content"]
+    assert again.startswith("Nothing of this was run: these are the very steps of an earlier round")
+    assert "select the cell and use copied" in again
+    assert "never type it again" in mt.SYSTEM
+
+    # It is only a round that goes to a named place and types there. Typing the same again without one (a value
+    # into the next cell down), other texts, and a round that didn't go through are run.
+    down = [{"action": "type", "text": "0"}, {"action": "keys", "keys": "return"}]
+    rig = Sheet([plan(*down), plan(*down, finish=True, say="Two zeros.")], [went("Typed.", "Sent."), went("Typed.", "Sent.")])
+    assert rig.run("Two zeros, one under the other").kind == "done" and len(rig.worked) == 2
+    other = [{**enter[0], "text": "A2"}, *enter[1:]]
+    rig = Sheet([plan(*enter), plan(*other, finish=True, say="Both hold it.")], [done, done])
+    assert rig.run("Put 800000 into A1 and A2").kind == "done"
+    assert [w[1]["steps"][0]["text"] for w in rig.worked] == ["$A$1", "$A$2"]
+    rig = Sheet([plan(*enter), plan(*enter, finish=True, say="A1 holds 800000.")],
+                [no("not_found", "Stopped at step 1 of 4: Nothing there.", done=0), done])
+    assert rig.run("Put 800000 into A1").kind == "done" and len(rig.worked) == 2
 
 
 def test_cells_are_checked_by_copying_them_back_and_the_answer_waits_for_what_they_hold():
