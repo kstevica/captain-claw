@@ -36,6 +36,8 @@ struct Picture {
 
 extension HandsSession {
     static let seenCap = 200
+    /// The most tiles of boards listed on top of that (they are told a row to a line).
+    static let cellCap = 400
     /// The window's own buttons: every window has them, they say nothing about what it shows.
     private static let chrome: Set<String> = ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton", "AXToolbarButton"]
     static let noRecording = "Captain for Mac isn't allowed to record the screen (System Settings › Privacy & Security › Screen & System Audio Recording)."
@@ -46,6 +48,29 @@ extension HandsSession {
         let frame: CGRect
         let image: CGImage
         let ms: Int
+        /// The lines as the reader of lines gave them, before keys and tiles were told apart.
+        var raw: [SeenText] = []
+    }
+
+    /// A reading of a window, kept for as long as the window looks the same.
+    struct KeptRead {
+        let dots: Middle.Dots
+        let mode: String
+        let texts: [SeenText]
+        let raw: [SeenText]
+    }
+
+    /// Keep *read* as what *win* reads while it looks like *dots*.
+    func keep(_ read: Read, of win: AXUIElement, dots: Middle.Dots?, mode: String = "accurate") {
+        guard let dots else { return }
+        if keptReads.count >= 4 { keptReads.removeAll() }
+        keptReads[AXKey(el: win)] = KeptRead(dots: dots, mode: mode, texts: read.texts, raw: read.raw)
+    }
+
+    /// What *win* read as when it last looked exactly like *dots* (a window that hasn't changed isn't read twice).
+    func kept(of win: AXUIElement, dots: Middle.Dots?, mode: String = "accurate") -> KeptRead? {
+        guard let dots, let k = keptReads[AXKey(el: win)], k.mode == mode, k.dots.w == dots.w, k.dots.h == dots.h, k.dots.px == dots.px else { return nil }
+        return k
     }
 
     /// Does this window share too little of what it shows to be worked by its outline alone?
@@ -68,30 +93,99 @@ extension HandsSession {
         // The picture is taken once the reader is ready, so what is read is the window as it is now.
         guard await TextReader.shared.wait(patience) else { throw Fail("not_ready", Self.readerStarting + " Try again in a moment.") }
         let image = try await picture(of: win, t, frame: frame, maxSide: 2400)
-        return await reading(of: image, frame: frame, mode: mode)
+        // Looking exactly as when it was last read, it reads the same: reading is the slow part of every step.
+        let now = dots(image, frame)
+        if let k = kept(of: win, dots: now, mode: mode) {
+            return Read(texts: k.texts, frame: frame, image: image, ms: 0, raw: k.raw)
+        }
+        let read = await reading(of: image, frame: frame, mode: mode)
+        keep(read, of: win, dots: now, mode: mode)
+        return read
     }
 
-    /// The text in a picture of a window (*frame* = the window's place when it was taken).
-    func reading(of image: CGImage, frame: CGRect, mode: String = "accurate") async -> Read {
-        let t0 = Date()
-        let lines = await Task.detached(priority: .userInitiated) { ScreenImage.textLines(image, mode: mode) }.value
-        var texts: [SeenText] = []
-        for var line in lines {
-            // Shares of the picture → points in the window.
-            func points(_ r: CGRect) -> CGRect {
-                CGRect(x: r.minX * frame.width, y: r.minY * frame.height, width: r.width * frame.width, height: r.height * frame.height)
+    /// The parts of a window to read again when only *changed* places of it differ from a picture whose lines
+    /// were *lines*: each place with some room, grown to hold whole every line it touches, the ones that meet as one.
+    nonisolated static func parts(toRead changed: [CGRect], lines: [SeenText], in size: CGSize) -> [CGRect] {
+        let whole = CGRect(origin: .zero, size: size)
+        var parts: [CGRect] = []
+        for place in changed {
+            var p = place.insetBy(dx: -14, dy: -14)
+            if p.width < 160 { p = p.insetBy(dx: -(160 - p.width) / 2, dy: 0) }
+            if p.height < 64 { p = p.insetBy(dx: 0, dy: -(64 - p.height) / 2) }
+            var grew = true
+            while grew {
+                grew = false
+                for t in lines where t.box.intersects(p) && !p.contains(t.box) {
+                    p = p.union(t.box.insetBy(dx: -6, dy: -6))
+                    grew = true
+                }
             }
-            line.box = points(line.box)
-            for i in line.words.indices { line.words[i].box = points(line.words[i].box) }
-            texts += Geometry.pieces(line)
+            parts.append(p.intersection(whole))
         }
+        var merged = true
+        while merged {
+            merged = false
+            outer: for i in parts.indices {
+                for j in parts.indices where j > i && parts[i].intersects(parts[j]) {
+                    parts[i] = parts[i].union(parts[j])
+                    parts.remove(at: j)
+                    merged = true
+                    break outer
+                }
+            }
+        }
+        // Growing one may have reached a line another holds only part of: once more, with the merged ones.
+        return parts.map { p in
+            var p = p
+            for t in lines where t.box.intersects(p) && !p.contains(t.box) { p = p.union(t.box.insetBy(dx: -6, dy: -6)) }
+            return p.intersection(whole)
+        }
+    }
+
+    /// The lines of text in a picture of a window *size* points large, as the reader of lines gives them.
+    /// *was* and *changed*: the lines a picture from just before read as, and the only places (points in the
+    /// window) where this one differs from it. Then only those places are read again, and the rest is kept.
+    nonisolated static func lines(of image: CGImage, size: CGSize, mode: String = "accurate", was: [SeenText]? = nil, changed: [CGRect] = []) -> [SeenText] {
+        var texts: [SeenText] = []
+        func take(_ lines: [SeenText], in part: CGRect) {
+            for var line in lines {
+                // Shares of the part pictured → points in the window.
+                func points(_ r: CGRect) -> CGRect {
+                    CGRect(x: part.minX + r.minX * part.width, y: part.minY + r.minY * part.height, width: r.width * part.width, height: r.height * part.height)
+                }
+                line.box = points(line.box)
+                for i in line.words.indices { line.words[i].box = points(line.words[i].box) }
+                texts += Geometry.pieces(line)
+            }
+        }
+        let parts = was == nil || changed.isEmpty ? [] : parts(toRead: changed, lines: was ?? [], in: size)
+        let area = parts.reduce(0) { $0 + $1.width * $1.height }
+        guard let was, !parts.isEmpty, parts.count <= 8, area <= size.width * size.height * 0.4 else {
+            take(ScreenImage.textLines(image, mode: mode), in: CGRect(origin: .zero, size: size))
+            return texts
+        }
+        texts = was.filter { t in !parts.contains { $0.intersects(t.box) } }
+        let scale = CGFloat(image.width) / max(size.width, 1), scaleY = CGFloat(image.height) / max(size.height, 1)
+        for p in parts {
+            let r = CGRect(x: p.minX * scale, y: p.minY * scaleY, width: p.width * scale, height: p.height * scaleY).integral
+                .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            guard r.width >= 8, r.height >= 8, let cut = image.cropping(to: r) else { continue }
+            take(ScreenImage.textLines(cut, mode: mode), in: CGRect(x: r.minX / scale, y: r.minY / scaleY, width: r.width / scale, height: r.height / scaleY))
+        }
+        return texts
+    }
+
+    /// The text in a picture of a window (*frame* = the window's place when it was taken). *was*, *changed*: see lines.
+    func reading(of image: CGImage, frame: CGRect, mode: String = "accurate", was: [SeenText]? = nil, changed: [CGRect] = []) async -> Read {
+        let t0 = Date()
+        let size = frame.size
+        let raw = await Task.detached(priority: .userInitiated) { Self.lines(of: image, size: size, mode: mode, was: was, changed: changed) }.value
         // One piece per drawn key or tile, and the greyed-out ones marked.
-        let read = texts
-        texts = await Task.detached(priority: .userInitiated) {
-            Keys.sorted(read, in: image, scale: CGFloat(image.width) / max(frame.width, 1))
+        var texts = await Task.detached(priority: .userInitiated) {
+            Keys.sorted(raw, in: image, scale: CGFloat(image.width) / max(frame.width, 1))
         }.value
         texts = Geometry.readingOrder(texts) { $0.box }
-        return Read(texts: texts, frame: frame, image: image, ms: Int(Date().timeIntervalSince(t0) * 1000))
+        return Read(texts: texts, frame: frame, image: image, ms: Int(Date().timeIntervalSince(t0) * 1000), raw: raw)
     }
 
     /// Give each piece of text its ref. The same words at the same place keep the ref they had.
@@ -99,7 +193,11 @@ extension HandsSession {
         let key = AXKey(el: win)
         var old = seenRefs.filter { AXKey(el: $0.value.win) == key }
         var out: [(String, SeenText)] = []
-        for text in texts.prefix(Self.seenCap) {
+        var plain = 0, cells = 0
+        for text in texts {
+            // A board's tiles don't crowd out the rest, nor the rest the board.
+            if text.cell == nil { plain += 1 } else { cells += 1 }
+            guard text.cell == nil ? plain <= Self.seenCap : cells <= Self.cellCap else { continue }
             let want = Self.norm(text.text)
             if let have = old.first(where: { Self.norm($0.value.text) == want && Self.near($0.value.box, text.box) }) {
                 old[have.key] = nil
@@ -126,13 +224,47 @@ extension HandsSession {
     /// picture's grid (0 to 1000 across and down, *size* = the window's). The place tells two things that read the
     /// same apart (a key and a tile with the same letter), and is where a point given with at would have to be.
     static func seenLine(_ ref: String, _ text: SeenText, in size: CGSize) -> String {
-        let what = text.text.isEmpty ? "a drawn key or tile, its sign not read" : "“\(ElementWalker.cut(text.text, 160))”"
-        return "[\(ref)] \(what)" + (text.dim ? " (greyed out)" : "") + " at " + onGrid(CGPoint(x: text.box.midX, y: text.box.midY), size)
+        "[\(ref)] \(what(text))" + (text.dim ? " (greyed out)" : "") + " at " + onGrid(CGPoint(x: text.box.midX, y: text.box.midY), size)
+    }
+
+    /// What a thing read off a picture is, in words: what it says, or that it is a tile with nothing on it.
+    static func what(_ text: SeenText, cut: Int = 160) -> String {
+        if text.blank { return "a blank \(text.tint.map { $0 + " " } ?? "")tile" }
+        if text.text.isEmpty { return "a drawn key or tile, its sign not read" }
+        return "“\(ElementWalker.cut(text.text, cut))”" + (text.tint.map { " on \($0)" } ?? "")
+    }
+
+    /// Things read off a picture, as an agent is told them: one to a line, and the tiles of a board a row to a
+    /// line. *more*: what else is said of one that has a line of its own.
+    static func seenLines(_ rows: [(ref: String, text: SeenText)], in size: CGSize,
+                          more: ((ref: String, text: SeenText)) -> String = { _ in "" }) -> [String] {
+        var out = rows.filter { $0.text.cell == nil }.map { seenLine($0.ref, $0.text, in: size) + more($0) }
+        let boards = Dictionary(grouping: rows.filter { $0.text.cell != nil }) { $0.text.cell!.grid }
+        func across(_ t: SeenText) -> Int { Int((t.box.midX / max(size.width, 1) * 1000).rounded()) }
+        for g in boards.keys.sorted() {
+            let tiles = boards[g]!
+            let byRow = Dictionary(grouping: tiles) { $0.text.cell!.row }
+            let blanks = tiles.filter { $0.text.blank }.count
+            let tinted = tiles.contains { $0.text.tint != nil }
+            out.append("A board of \(tiles.count) tiles like each other, in \(byRow.count) row\(byRow.count == 1 ? "" : "s"), found in the picture"
+                       + (blanks > 0 ? " (\(blanks) of them blank: nothing is on them)" : "")
+                       + ". A row to a line: how far down it is on the grid, then its tiles from the left, each as [ref] how far across"
+                       + (tinted ? ", its colour" : "") + ", what is on it:")
+            for r in byRow.keys.sorted() {
+                let line = byRow[r]!.sorted { $0.text.box.midX < $1.text.box.midX }
+                let down = Int((line.map { $0.text.box.midY }.reduce(0, +) / CGFloat(line.count) / max(size.height, 1) * 1000).rounded())
+                out.append("  row \(r), \(down) down: " + line.map { t -> String in
+                    let on = t.text.blank ? "blank" : t.text.text.isEmpty ? "(not read)" : "“\(ElementWalker.cut(t.text.text, 24))”"
+                    return "[\(t.ref)] \(across(t.text))" + (t.text.tint.map { " " + $0 } ?? "") + " " + on + (t.text.dim ? " (greyed out)" : "")
+                }.joined(separator: " · "))
+            }
+        }
+        return out
     }
 
     /// What a piece of text is called in an answer: its words, or its ref when its sign wasn't read.
     static func called(_ text: String, _ ref: String? = nil) -> String {
-        text.isEmpty ? "the drawn key" + (ref.map { " \($0)" } ?? "") : "“\(ElementWalker.cut(text, 60))”"
+        text.isEmpty ? "the drawn key or tile" + (ref.map { " \($0)" } ?? "") : "“\(ElementWalker.cut(text, 60))”"
     }
 
     /// Said with a list of things read off a picture.
@@ -169,6 +301,7 @@ extension HandsSession {
     private func inOutline(_ text: SeenText, frame: CGRect, _ w: ElementWalker) -> Bool {
         let centre = CGPoint(x: frame.minX + text.box.midX, y: frame.minY + text.box.midY)
         let want = Self.norm(text.text)
+        guard !want.isEmpty else { return false }
         return w.elements.contains { e in
             guard let f = e.frame, f.insetBy(dx: -4, dy: -4).contains(centre) else { return false }
             let label = Self.norm(e.label)
@@ -195,21 +328,19 @@ extension HandsSession {
             let want = Self.norm(q)
             rows = rows.filter { Self.norm($0.text.text).contains(want) }
         }
-        let lines = rows.map { row -> String in
-            var line = Self.seenLine(row.ref, row.text, in: read.frame.size)
-            if let h = holder(of: row.text.box, in: read.frame, w) { line += " — in " + ElementWalker.line(h) }
-            return line
+        let lines = Self.seenLines(rows, in: read.frame.size) { row in
+            self.holder(of: row.text.box, in: read.frame, w).map { " — in " + ElementWalker.line($0) } ?? ""
         }
         let title = AX.string(win, kAXTitleAttribute) ?? ""
         var say = "Read from a picture of “\(title)”: "
         if total == 0 {
             say += "no text was found in it."
         } else if rows.count == total {
-            say += "\(total) pieces of text, top to bottom. Press one by its ref. " + Self.placeNote
+            say += "\(total) things, top to bottom. Press one by its ref. " + Self.placeNote
         } else {
             say += "\(rows.count) of \(total) pieces of text match."
         }
-        if read.texts.count > Self.seenCap { say += " Only the first \(Self.seenCap) are listed." }
+        if total < read.texts.count { say += " Only the first \(total) are listed." }
         if rows.contains(where: { $0.text.dim }) { say += " " + Self.dimNote }
         return ["say": say, "outline": lines.joined(separator: "\n"), "count": rows.count, "read_ms": read.ms, "by_picture": true]
     }
@@ -231,7 +362,7 @@ extension HandsSession {
         guard !rows.isEmpty else { return ("", []) }
         return ("This window shares little of what it shows. Read from a picture of it (a [t…] ref is pressed like any other). "
                 + Self.placeNote + (rows.contains { $0.text.dim } ? " " + Self.dimNote : ""),
-                rows.map { Self.seenLine($0.ref, $0.text, in: read.frame.size) })
+                Self.seenLines(rows, in: read.frame.size))
     }
 
     // ── Pressing what is known by picture ──

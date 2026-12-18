@@ -283,9 +283,27 @@ def _end_leftovers(tree: Tree) -> int:
     return len(left)
 
 
+# The agents this guard ended a moment ago: slug → (when, memory used, the limit, restart | stop). Whoever was
+# waiting on one (a request from the person's Mac, a chat) can say why its connection closed.
+_ended: dict[str, tuple[float, float, int, str]] = {}
+
+
+def ended_lately(slug: str, within: float = 90.0, now: float | None = None) -> str:
+    """Why *slug* went away, in words, when this guard ended it within the last *within* seconds; else ""."""
+    hit = _ended.get(slug)
+    if not hit or (time.monotonic() if now is None else now) - hit[0] > within:
+        return ""
+    _, used, limit, action = hit
+    again = ("the deck restarted it" if action == "restart" else "the deck stopped it")
+    return (f"The agent was using {gb(used)} of memory (the limit is {gb(limit)}), so {again} in the middle of this. "
+            "What it had done up to then stays done; what it was doing was stopped. "
+            + ("Ask again to go on." if action == "restart" else "Start it again in Flight Deck, then ask again."))
+
+
 async def _act(slug: str, entry: dict, tree: Tree, limit: int, action: str) -> None:
     srv = _srv()
     name = str(entry.get("name") or slug)
+    _ended[slug] = (time.monotonic(), tree.total_mb, limit, action)
     log.warning("memory guard: agent over its memory limit", slug=slug, action=action,
                 used_mb=round(tree.total_mb), own_mb=round(tree.own_mb), limit_mb=limit)
     started = False

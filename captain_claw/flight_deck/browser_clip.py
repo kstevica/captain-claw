@@ -1912,11 +1912,23 @@ async def _run_turbo(run: _ClipRun, turn: dict, host: str, port: int, auth: str,
         run.updated = time.monotonic()
         return
     run.emit("status", f"Handing it to {run.agent.get('name')}")
-    already = mac_turbo.hand_over_note(out)
-    if already:
-        turn["context_notes"] = [*turn["context_notes"], already]
+    turn["context_notes"] = mac_turbo.notes_for_hand_over(turn["context_notes"], out)
     await _run_clip(run, turn, host, port, auth, screenshot, browser, source=SCREEN_SOURCE)
     run.receipt = mac_turbo.whole_receipt(out, run.receipt)
+
+
+def _why_it_ended(exc: BaseException, slug: str) -> str:
+    """What the person is told when a turn ends on an error. An agent that went away mid-turn closes its
+    connection, and what a socket says of that ("received 1000 (OK); then sent 1000 (OK)") tells a person nothing."""
+    from websockets.exceptions import ConnectionClosed
+
+    if isinstance(exc, ConnectionClosed):
+        from captain_claw.flight_deck import agent_memory_guard
+
+        return agent_memory_guard.ended_lately(slug) or (
+            "The agent went away in the middle of this: it was restarted or switched off. What it had done up to "
+            "then stays done. Ask again to go on.")
+    return one_line(str(exc) or type(exc).__name__, 300)
 
 
 async def _run_clip(run: _ClipRun, turn: dict, host: str, port: int, auth: str,
@@ -2025,7 +2037,7 @@ async def _run_clip(run: _ClipRun, turn: dict, host: str, port: int, auth: str,
     except Exception as exc:  # noqa: BLE001 — told to the extension, never raised
         log.warning("browser clip %s: %s", run.id, exc)
         run.status = "error"
-        run.error = one_line(str(exc) or type(exc).__name__, 300)
+        run.error = _why_it_ended(exc, str(run.agent.get("slug") or ""))
         if parts:
             run.result = "\n\n".join(parts)
     finally:

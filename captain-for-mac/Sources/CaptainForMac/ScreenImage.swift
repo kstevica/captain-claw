@@ -441,4 +441,10 @@ struct SeenText {
     var dim = false
     /// How the drawn button it is the words of looks; nil when it is on no face of its own.
     var look: Keys.Look?
+    /// A tile with nothing drawn on it: listed for its place and its colour.
+    var blank = false
+    /// Where it stands among tiles like it, when those are in rows one under the other.
+    var cell: Keys.Cell?
+    /// Its face's colour in a word, where that tells it from the others like it.
+    var tint: String?
 }

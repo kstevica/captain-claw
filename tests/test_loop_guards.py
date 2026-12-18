@@ -487,6 +487,8 @@ class _Mac(Tool):
     description = "mac"
     parameters = {"type": "object", "properties": {"action": {"type": "string"}, "app": {"type": "string"},
                                                    "ref": {"type": "string"}, "steps": {"type": "array"}}}
+    # As the real tool says of itself: the screen changes by itself, and by what the person does.
+    answers_change = True
 
     def __init__(self) -> None:
         self.count = 0
@@ -524,14 +526,48 @@ async def test_looking_at_a_window_after_working_it_is_new(agent):
     assert not _blocked(after) and after[0]["content"] == "count 3"
 
 
-async def test_looking_again_with_nothing_done_on_the_mac_is_still_a_repeat(agent):
+async def test_the_same_look_later_in_a_turn_is_a_new_look(agent):
+    """The person went to another desktop while an agent worked: its next picture failed, and when it asked
+    which apps are open — as it had at the start of the turn — it was told that "already ran". A screen
+    changes by itself and by what the person does, so only looks in between is no reason to refuse one."""
     agent.tools.register(_Mac())
+    first = await _call(agent, "mac", action="apps")
     await _call(agent, "mac", action="look", app="Notes")
-    assert _blocked(await _call(agent, "mac", action="look", app="Notes"))
-    # Other looks change nothing.
+    await _call(agent, "mac", action="shot", app="Notes")
+    again = await _call(agent, "mac", action="apps")
+    assert not _blocked(first) and not _blocked(again)
+
+
+async def test_the_very_same_call_again_and_again_is_still_a_loop(agent):
+    agent.tools.register(_Mac())
+    look = {"action": "look", "app": "Notes"}
+    runs = [await _call(agent, "mac", **look) for _ in range(lg.LIVE_REPEATS + 1)]
+    assert not any(_blocked(r) for r in runs[:-1])
+    refused = _blocked(runs[-1])
+    assert refused and "in a row" in refused[0]
+    # Still refused while nothing else is done; another call in between, and it is a new look.
+    assert _blocked(await _call(agent, "mac", **look))
     await _call(agent, "mac", action="apps")
-    await _call(agent, "mac", action="find", app="Notes")
-    assert _blocked(await _call(agent, "mac", action="look", app="Notes"))
+    assert not _blocked(await _call(agent, "mac", **look))
+
+
+async def test_a_tool_that_does_not_say_its_answers_change_keeps_the_turn_count(agent):
+    class _Still(_Mac):
+        name = "still"
+        answers_change = False
+
+    agent.tools.register(_Still())
+    await _call(agent, "still", action="look", app="Notes")
+    await _call(agent, "still", action="apps")
+    assert _blocked(await _call(agent, "still", action="look", app="Notes"))
+
+
+def test_the_mac_tool_says_its_answers_change():
+    from captain_claw.tools.mac import MacTool
+
+    assert MacTool.answers_change is True
+    assert lg.answers_change({"mac": MacTool}, "mac") and not lg.answers_change({}, "mac")
+    assert not lg.answers_change(None, "mac")
 
 
 def test_what_an_act_on_the_mac_forgets():

@@ -1097,6 +1097,26 @@ def test_a_window_worked_from_its_picture_goes_to_the_full_agent_before_anything
     assert not rig.worked and not rig.prompts          # no plan was asked for, nothing was pressed
 
 
+def test_an_agent_given_a_picture_worked_window_is_not_told_to_try_the_quick_way_first():
+    """Each turn in a game began with a refused call: the note that came with the request said "the quick way
+    FIRST", and the quick way is not for such a window."""
+    rig = Canvas([plan(PRESS, finish=True, say="Done.")], [did()], apps=["Board"])
+    out = rig.run("Play a round", app="Board")
+    notes = mt.notes_for_hand_over(["Earlier: a note.", mt.QUICK_HINT], out)
+    assert mt.QUICK_HINT not in notes and notes[0] == "Earlier: a note." and notes[-1] == mt.PICTURE_NOTE
+    assert "a step at a time" in mt.PICTURE_NOTE and "don't ask for it" in mt.PICTURE_NOTE
+
+
+def test_given_over_for_another_reason_the_quick_way_is_still_offered():
+    marked = {**did("Clicked “Deal”.")}
+    rig = Rig([plan(PRESS), json.dumps({"hand_over": "it needs a letter written"})], [marked, did()])
+    out = rig.run()
+    assert out.kind == "hand_over" and out.why != mt.BY_PICTURE_WHY
+    notes = mt.notes_for_hand_over([mt.QUICK_HINT], out)
+    assert notes[0] == mt.QUICK_HINT and mt.PICTURE_NOTE not in notes
+    assert len(notes) == (2 if mt.hand_over_note(out) else 1)
+
+
 def test_a_window_that_turns_out_to_be_one_mid_way_is_handed_over_too():
     marked = {**did("Clicked “Deal”."), "data": {"in_app": "Board", "by_picture": True, "picture_changed": True}}
     rig = Rig([plan(PRESS), plan(PRESS, finish=True, say="Done.")], [marked, did()])

@@ -1357,6 +1357,9 @@ class MacTool(Tool):
     # ``timeout`` here is how long wait (or a then) waits for something on the Mac, not this call's own limit: a
     # wait of 3 s was ended at 3 s by the tool runner, before the Mac had answered.
     timeout_is_argument = True
+    # The Mac's screen changes by itself and by what the person does: the same call later in a turn (which apps
+    # are open, what a window shows) is a new look, not a repeat of the first.
+    answers_change = True
 
     def timeout_for(self, arguments: dict[str, Any]) -> float | None:
         """quick is several steps, and the person may be asked at the Mac during them."""

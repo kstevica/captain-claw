@@ -282,7 +282,17 @@ final class Captain: ObservableObject {
 
     /// The button, the menu or the held key: read what's on screen, open the panel. *held*: by the key,
     /// which also listens.
-    func trigger(held: Bool = false) {
+    /// The apps a request can be about: the ones with windows of their own, by name (never this app).
+    var openApps: [NSRunningApplication] {
+        NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular && !$0.isTerminated
+                && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !($0.localizedName ?? "").isEmpty }
+            .sorted { ($0.localizedName ?? "").localizedCaseInsensitiveCompare($1.localizedName ?? "") == .orderedAscending }
+    }
+
+    /// Start over. *chosen*: the app the person picked in Captain's window; else the one in front (or, with
+    /// Captain itself in front, the one they were in last).
+    func trigger(held: Bool = false, app chosen: NSRunningApplication? = nil) {
         if phase == .sending || phase == .running {
             showPanel?(nil)
             focusPanel?()
@@ -290,7 +300,8 @@ final class Captain: ObservableObject {
             return
         }
         let front = NSWorkspace.shared.frontmostApplication
-        let app = (front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front) ?? lastApp
+        let app = chosen ?? (front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front) ?? lastApp
+        if chosen != nil { lastApp = chosen }
         let mouse = Self.mouseTopLeft()
         sourceApp = app
         resetRun()

@@ -1545,6 +1545,15 @@ class AgentToolLoopMixin:
                 log.info("Repeat call is new: a file it touches changed",
                          tool=tc.name, call_id=tc.id)
                 _dup_count = 0
+            # A tool that reads or acts on something that changes by itself (a
+            # screen): the same call later in the turn is a new look, not a
+            # repeat. Only the very same call again and again, with no other
+            # call between, is a loop.
+            _live = loop_guards.answers_change(getattr(self, "tools", None), tc.name)
+            _live_row: tuple[str, int] = getattr(self, "_turn_live_row", ("", 0))
+            if _live:
+                _dup_count = _live_row[1] if _live_row[0] == _dup_sig else 0
+                _dup_max = max(_dup_max, loop_guards.LIVE_REPEATS)
             # Stateful tools (index→search, CRUD operations) get a higher
             # threshold — repeated calls with *different* args are normal,
             # but identical args 3+ times is almost certainly a loop.
@@ -1600,6 +1609,13 @@ class AgentToolLoopMixin:
                         "Do NOT repeat it — tell the user what those results say was "
                         "changed, and list any IDs they say were NOT changed (with "
                         "the reason) so the user can try those later."
+                    )
+                elif _live:
+                    dup_msg = (
+                        f"DUPLICATE CALL BLOCKED: `{tc.name}` was called with these exact "
+                        f"arguments {_dup_count} times in a row. If the step does its work, "
+                        "look at what it changed before repeating it; if it changed nothing, "
+                        "it won't the next time either: try another way."
                     )
                 elif _tool_lower in _STATEFUL_TOOLS:
                     # Don't claim "the content has not changed" about a store
@@ -1662,7 +1678,10 @@ class AgentToolLoopMixin:
                     "content": dup_msg,
                 })
                 continue
-            _dup_counts[_dup_sig] = _dup_count + 1
+            # (For a tool whose answers change by themselves the count above is
+            # of calls in a row; the turn's own count goes on as for any other.)
+            _dup_counts[_dup_sig] = (_dup_counts.get(_dup_sig, 0) if _live else _dup_count) + 1
+            self._turn_live_row = (_dup_sig, _live_row[1] + 1 if _live_row[0] == _dup_sig else 1)
             if not hasattr(self, "_turn_tool_call_counts"):
                 self._turn_tool_call_counts = _dup_counts
 

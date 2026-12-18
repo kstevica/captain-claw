@@ -2150,6 +2150,9 @@ class AgentOrchestrationMixin:
         # ...and the state of the files each of those calls touched, after its
         # last run (loop_guards.fingerprint): a changed file makes a repeat new.
         self._turn_tool_call_fps: dict[str, tuple] = {}
+        # ...and the last call with how often it came in a row (a tool that
+        # reads a live screen is a loop only when repeated back to back).
+        self._turn_live_row: tuple[str, int] = ("", 0)
         # Reset blind-rewrite tracker — a full write in a PREVIOUS turn must
         # not block a rewrite the user explicitly asked for in this turn.
         self._blind_write_paths: set[str] = set()

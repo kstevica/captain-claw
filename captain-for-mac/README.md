@@ -31,6 +31,8 @@ menu says so ([Updates](#updates)).
   reply, Improve, Translate, What's wrong?, Make tasks, Remember, Save it.
 - The agent's steps and answer show in the panel; **Copy** or **Paste into
   <app>** puts it back where you were; ask follow-ups about the same capture.
+- **Select application.** The line above a request names the window it is about. Its menu lists the open
+  apps: pick one and Captain reads that app's window afresh, without your leaving Captain's window to click it.
 - **Speech to text: this Mac or Soniox.** Settings → Voice → Speech to text: "This Mac (Apple)", or "Soniox,
   through Flight Deck" — what you say goes to your deck while you speak and from there to Soniox, with the
   deck's Soniox connection (the Mac holds no key), and the words come back as you go. The language is a hint;
@@ -256,6 +258,15 @@ steps in one go and checks the result. A typical request takes two to four secon
   one size stand in a row, each face is read on its own, twice, and the two readings and the line's must agree;
   rows of the same faces above and below are found from it. A face that isn't read for sure is still listed,
   with its ref and place, as a key whose sign wasn't read: it can be pressed, and a picture shows what it is.
+- **A board's tiles are found in the picture itself.** Most tiles of a board have nothing on them, and a reader
+  of lines reads none of the lone letters on the rest, so a board was not in the listing at all. Rows of like
+  boxes are now looked for in the picture with no text to start from: three or more of one size on a line, a
+  regular step apart. Each tile is listed with its ref, the empty ones too ("blank"), and with its colour where
+  the tiles differ in it. A board is told a row to a line (`row 2, 437 down: [t21] 617 white blank ·
+  [t26] 765 white “T” · …`), so it stays short and its rows can be seen. Up to 400 tiles are listed.
+- **A window that looks the same isn't read twice.** A reading is kept for as long as the window's picture is
+  exactly the same, and after a step only the places that changed are read again (each with the whole of any
+  line it touches).
 - **Each thing has its place.** What is read off a picture is listed with its place on the picture's grid
   (`[t7] “Deal” at [512, 880]`), so two things that read the same are told apart and an agent sees where a
   point would have to be.
