@@ -220,8 +220,8 @@ steps in one go and checks the result. A typical request takes two to four secon
 - **Pictures for Jev**, off unless you choose one: *Send a picture of the window* gives Jev the picture
   itself with that check; *Describe it first* has the agent's model (it must see pictures) describe the
   picture, and Jev gets the words only. A picture shows everything in the window, also what you didn't ask
-  about. Jev's reading of pictures is a preview on its side: when it doesn't take one, the check is made in
-  words.
+  about. Captain needs Screen Recording allowed to take it; without that, or when Jev doesn't take a picture
+  (its reading of pictures is a preview on its side), the check is made in words.
 
 The loop is `captain_claw/flight_deck/mac_turbo.py`. `checks/bench.py` times it against the agent's own turn
 on the fixture (`BENCH_WAY=turbo`, `BENCH_PICTURES=send`).

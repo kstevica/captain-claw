@@ -500,8 +500,8 @@ struct HandsTab: View {
                 .disabled(!store.on || !prefs.turbo || !prefs.turboJev)
                 if store.on, prefs.turbo, prefs.turboJev, prefs.turboPictures != .off {
                     Text(prefs.turboPictures == .send
-                         ? "After the steps, a picture of the window they were done in goes to Jev (TypeSafe's service, outside your Flight Deck) with the check. A picture shows everything in the window, also what you didn't ask about. Jev's reading of pictures is still a preview."
-                         : "After the steps, your agent's model looks at a picture of the window and Jev gets its description, never the picture. A few seconds slower. The agent needs a model that sees pictures.")
+                         ? "After the steps, a picture of the window they were done in goes to Jev (TypeSafe's service, outside your Flight Deck) with the check. A picture shows everything in the window, also what you didn't ask about. Jev's reading of pictures is still a preview. Needs Screen Recording allowed for Captain."
+                         : "After the steps, your agent's model looks at a picture of the window and Jev gets its description, never the picture. A few seconds slower. The agent needs a model that sees pictures, and Captain needs Screen Recording allowed.")
                         .font(.caption).foregroundStyle(.orange)
                 }
             } header: {
