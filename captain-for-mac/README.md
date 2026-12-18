@@ -210,14 +210,26 @@ steps in one go and checks the result. A typical request takes two to four secon
 
 - Everything this Mac asks you stays the same: app by app, and before anything that can't be taken back.
   Esc twice, or Stop in the panel, stops it.
-- What isn't a quick job goes to the agent as before, with a note of what was done already: writing,
-  files, the web, a judgement ("what should I answer?"), many items, or steps that get nowhere. So does every
-  request with files attached, and everything while your privacy gate is on.
+- What isn't a quick job goes to the agent as before, with a note of what was done already: a longer text to
+  write, files, the web, a judgement ("what should I answer?"), many items that each have to be read and decided
+  on, or steps that get nowhere. So does every request with files attached, and everything while your privacy
+  gate is on.
+- **Long is not the same as not quick.** The same few steps repeated in one window (every third word, each row,
+  every sheet) are a quick job, and so is a little text the request leaves open ("three sentences"), and an app
+  that isn't open yet. A part the agent hands back is told that what must be there in the end is given, so it
+  isn't returned as "needs original text".
 - **Work that is going well keeps its rounds.** A quick job has eight rounds; a round whose steps changed the window
-  earns one more, sixteen more at most. Colouring a line word by word, a word every two seconds, isn't cut at the
+  earns one more, sixteen more at most, and five seconds with it. Colouring a line word by word, a word every two seconds, isn't cut at the
   eighth word and begun again by the agent. A round that changed nothing earns nothing.
 - **Names an agent reaches for are read.** `click` is a press, `coordinate` is `at`, a press that names only a key
-  is that key, and "open" said of a button that holds a menu shows the menu.
+  is that key, and "open" said of a button that holds a menu shows the menu. `screenshot` and `zoom` are a
+  `shot`, `double_click` is a press with `double`, and a menu named as `menu=` is its `path`.
+- **A double-click.** `press` with `double: true` clicks twice with the pointer, on a thing by its ref or name or
+  at a point of the last picture: on a word of a text it selects the word. A recorded double-click replays as one.
+- **A closer picture.** A whole window's picture is too small to tell a word's colour. `shot` with
+  `region: [left, top, right, bottom]`, in the last whole picture's pixels, gives that part at the screen's full
+  detail (the smaller the part, the more of it), and a whole picture's answer says so. Points for `press at`
+  stay places in the whole picture.
 - **A picture carries its question.** `shot` takes `ask` ("which words are red?"). An agent whose model sees
   pictures gets the picture itself; any other gets the answer with it. A shot may be a batch's last step, so
   doing something and checking it is one step.

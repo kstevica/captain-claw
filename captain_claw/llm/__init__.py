@@ -4632,7 +4632,8 @@ class LiteLLMProvider(LLMProvider):
         try:
             thinking_dropped = 0
             try:
-                collected = await _streamed(ThinkingWatch(reasoning.requested_effort()))
+                collected = await _streamed(ThinkingWatch(reasoning.requested_effort(),
+                                                          at_most=reasoning.requested_ceiling()))
             except ThinkingStopped as stop:
                 # The same request once more with thinking off: what the model
                 # was turning over is in the conversation it reads again, and

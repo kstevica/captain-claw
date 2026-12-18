@@ -532,6 +532,13 @@ enum HandsCLI {
             check("so is a text field that has the focus", !offIs("AXTextField", false, true, false))
             check("an empty text field out of focus is still greyed out", offIs("AXTextField", false, false, false))
             check("a button the app calls off is off, text or not", offIs("AXButton", false, true, true) && !offIs("AXButton", true, false, false))
+            // A part of a picture, in the window's points: the picture may be smaller than the window.
+            let part = HandsSession.regionInWindow
+            let px = CGSize(width: 1280, height: 800), pts = CGSize(width: 1920, height: 1200)
+            check("a region of a picture is that part of the window", part([128, 80, 640, 400], px, pts) == CGRect(x: 192, y: 120, width: 768, height: 480))
+            check("given as a corner and a size it is the same part", part([128, 80, 512, 60], px, pts) == CGRect(x: 192, y: 120, width: 768, height: 90))
+            check("what of it is outside the picture is left out", part([1000, 700, 1600, 900], px, pts) == CGRect(x: 1500, y: 1050, width: 420, height: 150))
+            check("a region outside the picture, or one of nothing, is none", part([1400, 0, 1500, 50], px, pts) == nil && part([10, 10, 12, 11], px, pts) == nil)
 
             // ── Refs that outlive the element ──
             r = await act(["action": "find", "text": "Fresh", "kind": "button"])
@@ -1269,6 +1276,13 @@ enum HandsCLI {
                 let now = Synth.pointer
                 check("the pointer is put back", AgentPointer.shared.lastGaveWay || (home != nil && now != nil && abs(home!.x - now!.x) < 3 && abs(home!.y - now!.y) < 3))
                 check("the front app is put back", NSWorkspace.shared.frontmostApplication?.processIdentifier == frontBefore)
+                // A double-click: two presses of the button, the second one said to be the second.
+                n = int("pointer")
+                let doubles = int("doubles")
+                r = await act(["action": "press", "find": "Pointer only", "double": true])
+                let twice = await until { int("pointer") == n + 2 && int("doubles") == doubles + 1 }
+                check("a double-click is two clicks with the pointer, the second as the second", ok(r) && way(r) == "pointer" && twice, r,
+                      note: "clicks \(int("pointer") - n), doubles \(int("doubles") - doubles)")
 
                 // The person's mouse wins: moved by hand on the way, the real pointer is left where they put it.
                 if let home {

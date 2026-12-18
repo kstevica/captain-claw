@@ -74,20 +74,43 @@ QUICK_TOOL_S = 230.0
 _PASS_ARGS = (
     "app", "window", "ref", "find", "kind", "text", "mode", "how", "on", "keys", "path", "option", "dir",
     "pages", "front", "url", "with", "all", "limit", "gone", "timeout", "then", "max_side", "at", "of", "marks",
-    "full", "in", "to", "to_app", "to_window", "to_kind", "to_of", "by", "hover", "side", "paths",
+    "full", "in", "to", "to_app", "to_window", "to_kind", "to_of", "by", "hover", "side", "paths", "double", "region",
 )
+# Said with a picture of a whole window: small things in it (a word's colour, small print) can't be read off it, and
+# a model that cut the file out and enlarged it got no more detail, three times in one turn.
+CLOSER = ("Too small to tell (a word's colour, small print)? shot with region=[left, top, right, bottom] in this "
+          "picture's pixels gives that part at full detail, and shot with ref pictures one thing. Enlarging this "
+          "file yourself adds nothing.")
 # Names a model reaches for that this tool doesn't have, read as what they mean (each cost a step, refused).
 _ALSO_PRESS = frozenset({"click", "tap", "left_click"})
 _ALSO_AT = ("coordinate", "coordinates", "point", "position")
+_ALSO_DOUBLE = frozenset({"double_click", "doubleclick", "double-click", "double_press", "double_tap"})
+_ALSO_SHOT = frozenset({"screenshot", "screen_shot", "capture", "snapshot", "zoom", "crop"})
+_ALSO_REGION = ("box", "rect", "area", "bbox")
+_ALSO_PATH = ("menu", "item", "menu_path", "name")
 _NAMES_IT = ("ref", "find", "at", "text")
 
 
 def mend(action: str, raw: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """An action and its arguments under the names this tool has: ``click`` is a press, ``coordinate`` is ``at``,
-    and a press that names a key and nothing to press is that key."""
+    a press that names a key and nothing to press is that key, ``double_click`` is a press with ``double``,
+    ``screenshot`` and ``zoom`` are a shot (of a ``region`` when one is named), and a menu named under another
+    word than ``path`` is that path."""
     action = str(action or "").strip().lower()
     if action in _ALSO_PRESS:
         action = "press"
+    elif action in _ALSO_DOUBLE:
+        action, raw = "press", {**raw, "double": True}
+    elif action in _ALSO_SHOT:
+        action = "shot"
+    if action == "shot" and raw.get("region") in (None, ""):
+        box = next((raw[k] for k in _ALSO_REGION if raw.get(k) not in (None, "")), None)
+        if box is not None:
+            raw = {**{k: v for k, v in raw.items() if k not in _ALSO_REGION}, "region": box}
+    if action == "menu" and raw.get("path") in (None, "", []):
+        named = next((raw[k] for k in _ALSO_PATH if isinstance(raw.get(k), (str, list)) and raw.get(k)), None)
+        if named is not None:
+            raw = {**{k: v for k, v in raw.items() if k not in _ALSO_PATH}, "path": named}
     if action in ("press", "drag", "drop", "scroll") and raw.get("at") in (None, ""):
         point = next((raw[k] for k in _ALSO_AT if raw.get(k) not in (None, "")), None)
         if point is not None:
@@ -893,6 +916,8 @@ class MacHands:
                 else:
                     content += ("Use image_vision or image_ocr on this path to see it, or give shot the question "
                                 "itself (ask) and the answer comes with the picture.")
+                if not any(self.kwargs.get(k) not in (None, "", []) for k in ("ref", "region")):
+                    content += "\n" + CLOSER
             except (ValueError, OSError) as exc:
                 content += f"\n(The picture couldn't be kept: {exc})"
         return ToolResult(success=True, content=content or "Done.", images=images)
@@ -1065,6 +1090,11 @@ class MacTool(Tool):
             "ask": {"type": "string",
                     "description": "shot: what you want to know from the picture (\"which words are red?\"). The answer "
                                    "comes with it: no second tool. A shot may be a batch's last step."},
+            "region": {"type": "array", "items": {"type": "number"},
+                       "description": "shot: [left, top, right, bottom] in the last whole picture's pixels: only that "
+                                      "part, at full detail (to read small things)."},
+            "double": {"type": "boolean",
+                       "description": "press: a double-click with the pointer (on a word in a text: selects that word)."},
             "at": {"type": "array", "items": {"type": "number"},
                    "description": "press/drag/drop: a point [x, y] in the last picture (shot) of the window, in its "
                                   "pixels. Only for what has no ref and no text."},

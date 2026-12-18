@@ -39,7 +39,9 @@ extension HandsSession {
 
     func press(_ req: [String: Any]) async throws -> [String: Any] {
         // Known by picture only: a piece of text read off it, or a point in it.
-        if let ref = req["ref"] as? String, ref.hasPrefix("t"), Int(ref.dropFirst()) != nil { return try await pressSeen(ref) }
+        // double: a double-click with the pointer (on a word of a text it selects the word).
+        let times = (req["double"] as? Bool) == true ? 2 : 1
+        if let ref = req["ref"] as? String, ref.hasPrefix("t"), Int(ref.dropFirst()) != nil { return try await pressSeen(ref, times: times) }
         if req["at"] != nil { return try await pressAt(req) }
         let entry: RefTable.Entry
         do {
@@ -67,8 +69,12 @@ extension HandsSession {
             }
             wanted = name
         }
-        try await confirm(t, win, "press \(d)", risk(ofPressing: entry))
+        try await confirm(t, win, times > 1 ? "double-click \(d)" : "press \(d)", risk(ofPressing: entry))
         return try await withEffects(t, window: win, target: entry) {
+            if times > 1 {
+                try await self.pointerClick(t, entry, win, times: times)
+                return Done(say: "Double-clicked \(d) with the pointer.", way: "pointer")
+            }
             if let name = wanted ?? (actions.contains(kAXPressAction) ? kAXPressAction : nil) {
                 let e = AXUIElementPerformAction(entry.ax, name as CFString)
                 let verb = name == kAXPressAction ? "Pressed" : "Did “\(name.dropFirst(2))” on"
@@ -87,7 +93,7 @@ extension HandsSession {
 
     /// Ladder step 3: a real click. Needs the app in front; what's at the
     /// point is checked before, the pointer and the front app are put back after.
-    func pointerClick(_ t: Target, _ entry: RefTable.Entry, _ win: AXUIElement?) async throws {
+    func pointerClick(_ t: Target, _ entry: RefTable.Entry, _ win: AXUIElement?, times: Int = 1) async throws {
         let d = desc(entry)
         guard allowPointer else {
             throw Fail("needs_pointer", "\(d) takes no press: only a click with the pointer works it, and the pointer isn't allowed here.")
@@ -102,14 +108,14 @@ extension HandsSession {
         guard let frame = AX.frame(entry.ax), frame.width > 2, frame.height > 2 else {
             throw Fail("cant", "\(d) has no place on screen to click.")
         }
-        try await pointerClick(t, win, at: CGPoint(x: frame.midX, y: frame.midY), what: d) {
+        try await pointerClick(t, win, at: CGPoint(x: frame.midX, y: frame.midY), what: d, times: times) {
             self.reaches($0, entry.ax, at: CGPoint(x: frame.midX, y: frame.midY), win)
         }
     }
 
     /// A real click at a point of the screen, in *t*'s window. *isTarget* says whether
     /// the thing found at that point, once the app is in front, is what was meant.
-    func pointerClick(_ t: Target, _ win: AXUIElement?, at pt: CGPoint, what d: String,
+    func pointerClick(_ t: Target, _ win: AXUIElement?, at pt: CGPoint, what d: String, times: Int = 1,
                       isTarget: @MainActor (AXUIElement) -> Bool) async throws {
         guard allowPointer else {
             throw Fail("needs_pointer", "Only a click with the pointer reaches \(d), and the pointer isn't allowed here.")
@@ -165,7 +171,7 @@ extension HandsSession {
         if let what = inTheWay(at: pt, t, win, isTarget) { throw await leave(covered(what)) }
         // Where the person has the pointer now, when they took it on the way: it goes back there.
         let theirs = went ? home : Synth.pointer
-        Synth.click(at: pt)
+        Synth.click(at: pt, times: times)
         await HandsCLI.nap(0.05)
         put()
         if went {
@@ -882,11 +888,27 @@ extension HandsSession {
         }
     }
 
+    /// [left, top, right, bottom] in a picture's pixels (or [x, y, width, height], when the last two aren't past
+    /// the first two) as a part of the window, in points from its corner. Nil when nothing of it is in the window.
+    static func regionInWindow(_ r: [Double], pixels: CGSize, window: CGSize) -> CGRect? {
+        guard r.count == 4, pixels.width > 0, pixels.height > 0, r.allSatisfy({ $0.isFinite }) else { return nil }
+        let corners = r[2] > r[0] && r[3] > r[1]
+        let w = corners ? r[2] - r[0] : r[2]
+        let h = corners ? r[3] - r[1] : r[3]
+        guard w > 0, h > 0 else { return nil }
+        let kx = window.width / pixels.width
+        let ky = window.height / pixels.height
+        let got = CGRect(x: r[0] * kx, y: r[1] * ky, width: w * kx, height: h * ky)
+            .intersection(CGRect(origin: .zero, size: window))
+        return got.isNull || got.width < 8 || got.height < 8 ? nil : got
+    }
+
     /// A picture of the window, with what's needed to turn a point in it into a point on screen.
     /// marks: the refs of the things on screen are drawn on it. ref: only that thing, with a little around it.
     func shot(_ req: [String: Any]) async throws -> [String: Any] {
         var only: RefTable.Entry?
         if let ref = req["ref"] as? String, !ref.isEmpty { only = try resolve(ref) }
+        let region = only == nil ? (req["region"] as? [Any])?.compactMap({ ($0 as? NSNumber)?.doubleValue }) : nil
         let t = try only.map { try target(pid: $0.pid) } ?? targetApp(req)
         guard let win = try only.flatMap({ windowOf($0.ax) }) ?? window(t, req) as AXUIElement? else {
             throw Fail("no_window", "\(t.name) has no window open.")
@@ -898,7 +920,21 @@ extension HandsSession {
         let side = CGFloat(min(max((req["max_side"] as? Int) ?? 1600, 400), 2400))
         let marks = (req["marks"] as? Bool) == true
         // A crop or marks are made from the window at its full size, then fitted.
-        let whole = only == nil && !marks
+        // region: a part of the last whole picture, in its pixels, taken again at full size.
+        var part: CGRect?
+        if let region {
+            guard region.count == 4 else {
+                throw Fail("bad_request", "region is [left, top, right, bottom] in the pixels of the last picture of the window.")
+            }
+            guard let pic = pictures[AXKey(el: win)], abs(frame.width - pic.size.width) <= 2, abs(frame.height - pic.size.height) <= 2 else {
+                throw Fail("look_again", "A region is a part of the last picture of the window, and there is none of the window as it is now: take a whole picture first.")
+            }
+            part = Self.regionInWindow(region, pixels: pic.pixels, window: frame.size)
+            guard part != nil else {
+                throw Fail("bad_request", "That region is outside the picture (\(Int(pic.pixels.width))×\(Int(pic.pixels.height))) or too small: [left, top, right, bottom] in its pixels.")
+            }
+        }
+        let whole = only == nil && !marks && part == nil
         var image = try await picture(of: win, t, frame: frame, maxSide: whole ? side : 2400)
         var scale = Double(image.width) / Double(max(frame.width, 1))
         var place: [String: Any] = ["x": Double(frame.minX), "y": Double(frame.minY), "width": Double(frame.width), "height": Double(frame.height)]
@@ -931,6 +967,15 @@ extension HandsSession {
             place = ["x": Double(around.minX), "y": Double(around.minY), "width": Double(around.width), "height": Double(around.height)]
             said = "A picture of \(desc(only))"
         }
+        if let part {
+            let crop = CGRect(x: part.minX * scale, y: part.minY * scale, width: part.width * scale, height: part.height * scale).integral
+            guard crop.width >= 2, crop.height >= 2, let cut = image.cropping(to: crop) else {
+                throw Fail("no_effect", "Couldn't take a picture of that part of the window.")
+            }
+            image = cut
+            place = ["x": Double(frame.minX + part.minX), "y": Double(frame.minY + part.minY), "width": Double(part.width), "height": Double(part.height)]
+            said = "A picture of a part of “\(AX.string(win, kAXTitleAttribute) ?? "")”"
+        }
         // Fitted to the size asked for (a whole picture came at that size already).
         if !whole, CGFloat(max(image.width, image.height)) > side {
             let k = side / CGFloat(max(image.width, image.height))
@@ -948,7 +993,8 @@ extension HandsSession {
         }
         said += ": \(image.width)×\(image.height) pixels."
         if marked > 0 { said += " \(marked) things in it carry their ref: act on one by that ref." }
-        if only == nil {
+        if part != nil { said += " A point (press at) is still a place in the whole picture, not in this one." }
+        if only == nil, part == nil {
             // A point given later (press at=) is a place in this picture.
             pictures[AXKey(el: win)] = Picture(pixels: CGSize(width: image.width, height: image.height), size: frame.size, at: Date())
         }

@@ -60,7 +60,7 @@ final class FixtureState {
     var values: [String: Any] = [
         "button": 0, "check": false, "field": "", "fieldEdits": 0, "textView": "start", "textViewEdits": 0,
         "selectedRow": -1, "popup": "One", "suiButton": 0, "suiToggle": false, "suiField": "", "menu": 0,
-        "web": "{}", "pointer": 0, "secretEdits": 0, "sheetSaved": "", "later": false, "second": 0, "thanks": 0,
+        "web": "{}", "pointer": 0, "doubles": 0, "secretEdits": 0, "sheetSaved": "", "later": false, "second": 0, "thanks": 0,
         "fresh": 0, "twins": 0, "tab": "Sheet1", "rebuilds": 0, "rowButton": 0,
         // H2: things that can't be taken back.
         "sent": 0, "deleted": 0, "confirmed": 0, "allowed": false, "messages": 0, "message": "",
@@ -110,8 +110,12 @@ struct FixtureSwiftUI: View {
 /// Looks like a button and says it is one, but takes no press: only a real click works it.
 final class PointerOnly: NSView {
     var onClick: (() -> Void)?
+    var onDouble: (() -> Void)?
 
-    override func mouseDown(with event: NSEvent) { onClick?() }
+    override func mouseDown(with event: NSEvent) {
+        onClick?()
+        if event.clickCount == 2 { onDouble?() }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.controlColor.setFill()
@@ -610,6 +614,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         }
         let po = PointerOnly(frame: NSRect(x: x, y: y, width: 130, height: 28))
         po.onClick = { [weak self] in self?.state.bump("pointer") }
+        po.onDouble = { [weak self] in self?.state.bump("doubles") }
         c.addSubview(po)
         let off = button("Not now", "off", #selector(pressed), at: x + 150)
         off.isEnabled = false

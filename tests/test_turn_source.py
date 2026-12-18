@@ -285,3 +285,21 @@ async def test_route_is_owner_only(deck):
         r = await c.put("/fd/agent-reasoning/process/bob-agent", headers=_hdr("eve"), json={"default": "max"})
     assert r.status_code in (403, 404)
     assert not (deck / "reasoning_effort.json").exists()
+
+
+def test_a_turn_from_the_mac_thinks_less_per_call_at_its_built_in_level():
+    from types import SimpleNamespace
+
+    from captain_claw.agent_guard_mixin import AgentGuardMixin
+
+    assert turn_source.built_in_thinking("browser:mac", "low") == turn_source.BUILT_IN_THINKING["browser:mac"]
+    # A higher level someone set says they want the thinking; other sources have none.
+    assert turn_source.built_in_thinking("browser:mac", "high") is None
+    assert turn_source.built_in_thinking("browser:mac", None) is None
+    assert turn_source.built_in_thinking("web", "low") is None and turn_source.built_in_thinking("", "low") is None
+
+    ceiling = AgentGuardMixin._turn_thinking_ceiling
+    assert ceiling(SimpleNamespace(_turn_source=("browser:mac", "")), "low") == turn_source.BUILT_IN_THINKING["browser:mac"]
+    assert ceiling(SimpleNamespace(_turn_source=("browser:mac", "")), "medium") is None
+    assert ceiling(SimpleNamespace(_turn_source=("telegram", "")), "low") is None
+    assert ceiling(SimpleNamespace(), "low") is None
