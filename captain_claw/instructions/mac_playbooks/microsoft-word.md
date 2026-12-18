@@ -3,7 +3,7 @@ name: Microsoft Word
 bundle: com.microsoft.Word
 aliases: Word
 ---
-Documents. Started on its own it shows a gallery: press "Blank Document"; it may open at once, press Create only if the gallery is still there.
+Documents. A new blank document: keys cmd+n (the gallery it starts with needs no press).
 - The page is a text area: type to write. set_text there may replace the whole text.
 - The ribbon has tabs (Home, Insert, Layout, References, Review, View): select a tab, then find the button by name — it is a deep outline. The menu bar is often surer: menu path='Insert > Break > Page Break'.
 - Styles: keys cmd+option+1 / 2 / 3 for Heading 1 / 2 / 3 · bold cmd+b · page break cmd+return.

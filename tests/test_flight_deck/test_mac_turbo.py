@@ -772,6 +772,55 @@ def test_a_part_of_a_turn_isnt_sorted_first_and_has_its_own_limits():
     assert (out.kind, out.why, rig.worked) == ("hand_over", "it took too long", [])
 
 
+def test_cells_are_checked_by_copying_them_back_and_the_answer_waits_for_what_they_hold():
+    """A real run: the table had landed, find said "nothing matches" (a sheet's cells aren't in the outline),
+    and it was typed all over again. copied reads the cells; nothing is said about them before that is seen."""
+    cells = "Word\tCount\nthe\t14\n"
+    select = {"action": "set_text", "ref": "e1", "text": "A1:B2"}
+    read = {"ok": True, "content": "All 5 steps done.", "data": {"in_app": "Excel", "done": 5, "steps": [
+        {"ok": True, "say": "Wrote 5 characters into combo box “name box”."}, {"ok": True, "say": "Put 20 characters on the clipboard."},
+        {"ok": True, "say": "Sent ⌘C to Excel."}, {"ok": True, "say": "The clipboard holds 18 characters.", "text": cells},
+        {"ok": True, "say": "Sent escape to Excel."}]}}
+    rig = Rig([plan(select, {"action": "copied"}, finish=True, say="The table is in."),
+               plan(finish=True, say="The table is in A1:B2.")], [read])
+    out = rig.run("Put the two rows into the sheet and check them")
+    assert out.kind == "done" and out.text == "The table is in A1:B2." and out.rounds == 2
+    # The Mac got the steps copied is made of: a marker, the copy, the read — and Escape, which Excel's playbook
+    # asks for (its cells stay marked as copied, and a Return would paste them).
+    assert [(s["action"], s.get("keys")) for s in rig.asked[2][1]["steps"]] == [
+        ("set_text", None), ("clipboard", None), ("keys", "cmd+c"), ("clipboard", None), ("keys", "escape")]
+    assert rig.asked[2][1]["steps"][1]["text"] == mac_ledger.NOT_COPIED
+    # …and the model the cells themselves, as one step's answer, before it was let to finish.
+    told = rig.prompts[1][-1]["content"]
+    assert "2. Copied what is selected and read it: 18 characters (2 lines, 2 cells a line).\n" + cells in told
+    assert "Put 20 characters" not in told and mac_ledger.NOT_COPIED not in told and "All 2 steps done." in told
+    # Reading is no act: the record holds the one real act, and what was read — the reply about the cells rests on it.
+    assert out.tally.acted == 1 and not any("nothing was copied" in line for line in out.tally.lines)
+    assert out.tally.lines[-1] == "copied in Excel — read what is selected there (2 lines, 2 cells a line): Word Count the 14"
+    assert "read what is selected there" in rig.checked[0]
+
+    for words in ("- copied {}", "this one cell alone is selected", "“nothing matches” is no sign", "Never wait for cell text"):
+        assert words.replace("“", '"').replace("”", '"') in mt.SYSTEM
+    from captain_claw import mac_playbooks
+
+    excel = mac_playbooks.asked_for("Excel").note()
+    for words in ("Cells are never in look or find", "then copied gives them", "Used range: A1 to B6",
+                  "so it alone is selected", "keys cmd+n"):
+        assert words in excel, words
+    assert mac_playbooks.asked_for("Excel").after_copied == "escape" and not mac_playbooks.asked_for("Numbers").after_copied
+    assert "keys cmd+n" in mac_playbooks.asked_for("Word").note() and "then copied gives them" in mac_playbooks.asked_for("Numbers").note()
+
+
+def test_a_part_gets_as_many_rounds_as_a_request_and_its_goal_says_what_not_which_keys():
+    """Both parts of a real run ran out of five rounds: opening the app and getting to an empty document took
+    three. And a goal that spelled out the keys had the cells typed one by one, one of them skipped."""
+    from captain_claw.tools.mac import MacTool
+
+    assert mt.PART_ROUNDS == mt.MAX_ROUNDS
+    assert "never which keys to press" in mt.QUICK_HINT and "rows of data as rows" in mt.QUICK_HINT
+    assert "not which keys to press" in MacTool.description
+
+
 def test_a_part_with_no_app_named_starts_from_the_window_last_worked():
     rig = Rig([plan(PRESS, finish=True, say="Pressed.")], [did()])
     out = rig.run("Press the third tab", app="", last_worked=True)

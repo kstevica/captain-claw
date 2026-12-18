@@ -10,4 +10,5 @@ Spreadsheets. A new one starts in the template chooser: select "Blank" and press
 - New sheet: the + at the left of the tabs.
 - Other formats: menu File > Export To > Excel… / CSV… / PDF….
 - Many cells: never one by one. clipboard them (rows as lines, a tab between cells), select the first cell, cmd+v. Or make a CSV, put_file it, and open that path with with_app='Numbers'.
+- To check cells that look doesn't show: select them, then copied gives them as text (rows as lines, tabs between cells).
 - To read a large table, export it as CSV into the Captain folder and get_file it.

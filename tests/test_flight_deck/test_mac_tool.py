@@ -90,6 +90,80 @@ async def test_a_look_and_an_act_go_to_the_mac_and_come_back_in_words(deck, agen
         assert not any(k.startswith("_") for act in mac.acts for k in act["args"])
 
 
+async def test_what_is_selected_is_copied_and_read_back_as_one_step(deck, agent_of, tmp_path):  # noqa: F811
+    """A sheet's cells aren't in what look and find show (a real run: "nothing matches", read as "the sheet is
+    empty", and a table that had landed was typed all over again). Copying the selection and reading the
+    clipboard does show them; a marker put there first keeps what was pasted a moment ago from passing for it."""
+    cells = "Word\tCount\nthe\t14\nand\t4\n"
+
+    def answer(act):
+        steps = act["args"]["steps"]
+        read = {"ok": True, "say": "The clipboard holds 24 characters.", "text": cells}
+        if act["args"].get("app") == "Empty":
+            read = {"ok": True, "say": "The clipboard holds 20 characters.", "text": mac_ledger.NOT_COPIED}
+        if act["args"].get("app") == "Shut":
+            return {"ok": False, "code": "not_allowed", "error": "Stopped at step 2 of 3: Shut is not an app you may use.",
+                    "data": {"done": 1, "steps": [{"ok": True, "say": "Put 20 characters on the clipboard."},
+                                                  {"ok": False, "code": "not_allowed", "say": "Shut is not an app you may use."}]}}
+        said = [{"ok": True, "say": "Put 20 characters on the clipboard."}, {"ok": True, "say": "Sent ⌘C to Grid."}, read]
+        if len(steps) == 3:
+            return {"ok": True, "content": "All 3 steps done.", "data": {"done": 3, "in_app": "Grid", "steps": said}}
+        if act["args"].get("app") == "Microsoft Excel":
+            return {"ok": True, "content": "All 4 steps done.", "data": {"done": 4, "in_app": "Microsoft Excel", "steps": [
+                *said, {"ok": True, "say": "Sent escape to Microsoft Excel."}]}}
+        if steps[0].get("find") == "Gone":
+            return {"ok": False, "code": "not_found", "error": "Stopped at step 5 of 5: Nothing is called “Gone”.",
+                    "data": {"done": 4, "steps": [{"ok": True, "say": "Wrote 5 characters."}, *said,
+                                                  {"ok": False, "code": "not_found", "say": "Nothing is called “Gone”."}]}}
+        return {"ok": True, "content": "All 5 steps done.\nChanged:\n+ [e9] button “Copy”",
+                "data": {"done": 5, "steps": [{"ok": True, "say": "Wrote 5 characters."}, *said, {"ok": True, "say": "Sent tab to Grid."}]}}
+
+    marker, read = {"action": "clipboard", "text": mac_ledger.NOT_COPIED}, {"action": "clipboard"}
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=answer) as mac:
+        kw = _kwargs(tmp_path)
+        got = await MacTool().execute(action="copied", app="Grid", **kw)
+        assert got.success and got.content.startswith(mac_tool.SCREEN_NOTE)
+        assert "Copied what is selected and read it: 24 characters (3 lines, 2 cells a line).\n" + cells in got.content
+        assert mac.acts[0]["action"] == "batch" and mac.acts[0]["args"] == {
+            "app": "Grid", "steps": [marker, {"action": "keys", "keys": "cmd+c"}, read]}
+        # It read the Mac and did nothing there: the marker is no act of the turn's. What was read is in the record,
+        # for the check before the reply — a reply about cells rests on it.
+        tally = mac_ledger.of(kw["_agent"])
+        assert (tally.looked, tally.acted) == (1, 0)
+        assert tally.lines == ["copied in Grid — read what is selected there (3 lines, 2 cells a line): Word Count the 14 and 4"]
+
+        # Excel keeps the cells marked as copied, and a Return would paste them: its playbook asks for Escape after.
+        got = await MacTool().execute(action="copied", app="Microsoft Excel", **kw)
+        assert got.success and cells in got.content and "escape" not in got.content
+        assert mac.acts[-1]["args"]["steps"] == [marker, {"action": "keys", "keys": "cmd+c"}, read, {"action": "keys", "keys": "escape"}]
+
+        # Nothing selected: the marker comes back, and that is said, not passed on as what the cells hold.
+        got = await MacTool().execute(action="copied", app="Empty", **kw)
+        assert got.success and "Nothing was copied" in got.content and mac_ledger.NOT_COPIED not in got.content
+
+        # A no from the Mac is the Mac's own words, without the count of steps the agent never gave.
+        got = await MacTool().execute(action="copied", app="Shut", **kw)
+        assert not got.success and got.error.startswith("Shut is not an app you may use.") and "step 2 of 3" not in got.error
+
+        # In a batch it is one step among the others: three for the Mac, one in the answer.
+        got = await MacTool().execute(action="batch", app="Grid", steps=[
+            {"action": "set_text", "find": "Name Box", "text": "A1:B3"}, {"action": "copied"}, {"action": "keys", "keys": "tab"}], **kw)
+        assert got.success and "All 3 steps done." in got.content
+        assert "2. Copied what is selected and read it: 24 characters (3 lines, 2 cells a line).\n" + cells in got.content
+        assert "3. Sent tab to Grid." in got.content and "Put 20 characters" not in got.content
+        assert [s["action"] for s in mac.acts[-1]["args"]["steps"]] == ["set_text", "clipboard", "keys", "clipboard", "keys"]
+
+        got = await MacTool().execute(action="batch", app="Grid", steps=[
+            {"action": "set_text", "find": "Gone", "text": "A1:B3"}, {"action": "copied"}, {"action": "press", "find": "Gone"}], **kw)
+        assert not got.success and got.error.startswith("Stopped at step 3 of 3: Nothing is called “Gone”.")
+
+    # Counted as the most steps it can be: a batch never grows past what the Mac takes.
+    some = [{"action": "keys", "keys": "tab"}] * 7
+    assert mac_tool.fit_steps([*some, {"action": "copied"}])[1].startswith("A batch holds at most 10 steps, and copied counts as 4")
+    steps, why = mac_tool.fit_steps([*some[:6], {"action": "COPIED", "app": "Excel", "text": "x"}])
+    assert not why and steps[-1] == {"action": "copied", "app": "Excel"}
+
+
 async def test_a_batch_is_one_request_and_comes_back_step_by_step(deck, agent_of, tmp_path):  # noqa: F811
     def answer(act):
         steps = act["args"]["steps"]
@@ -337,7 +411,9 @@ def test_the_tool_is_listed_where_the_deck_needs_it_and_nowhere_a_member_reaches
     # The tool asks for what the deck carries, no more.
     assert mac_tool.ACTIONS == mac_hands.ACTIONS and mac_tool.MAX_BATCH_STEPS == mac_hands.MAX_BATCH_STEPS
     # quick never reaches a Mac as itself: Flight Deck works it as acts of the kinds above.
-    assert set(MacTool.parameters["properties"]["action"]["enum"]) == mac_tool.ACTIONS | {"status", "quick"} | mac_tool.LOCAL_ACTIONS
+    assert set(MacTool.parameters["properties"]["action"]["enum"]) == mac_tool.ACTIONS | {"status", "quick", "copied"} | mac_tool.LOCAL_ACTIONS
+    # copied is made here from steps the Mac has; it presses keys and replaces the clipboard, so it is no mere read.
+    assert "copied" not in mac_hands.ACTIONS and tool_risk.risk_for("mac", {"action": "copied"}) == "exec"
     assert "quick" not in mac_hands.ACTIONS and tool_risk.risk_for("mac", {"action": "quick"}) == "exec"
     assert mac_tool.ACT_WAIT_S <= mac_hands.ACT_WAIT_MAX and MacTool.timeout_seconds > mac_tool.ACT_WAIT_S + 10
     # Looking is a read; anything that touches a window is not ("show" brings one back on screen).
@@ -577,7 +653,7 @@ def test_every_agent_under_a_deck_has_the_tool_and_the_computer_user_knows_it():
     card = next(a for a in cards if a["id"] == "computer-user")
     assert "mac" in card["tools"] and "`mac`" in card["fleet_instructions"]
     # A long description costs every agent tokens on every call: keep it in hand.
-    assert len(MacTool.description) < 3700        # four more acts (drag, drop, get_file, put_file), the playbooks and quick since it was 2600
+    assert len(MacTool.description) < 3800        # four more acts (drag, drop, get_file, put_file), the playbooks, quick and copied since it was 2600
 
 
 # ── a web page goes to the browser tool ───────────────────────────────
