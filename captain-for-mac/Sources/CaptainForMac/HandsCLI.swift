@@ -526,6 +526,12 @@ enum HandsCLI {
             n = int("button")
             r = await act(["action": "press", "find": "Not now"])
             check("a greyed-out button is refused", !ok(r) && code(r) == "off" && int("button") == n, r)
+            // What an app calls not enabled isn't always greyed out: a word processor says it of its page.
+            let offIs = ElementWalker.isOff
+            check("a page that holds text is worked, whatever the app says of it", !offIs("AXTextArea", false, false, true))
+            check("so is a text field that has the focus", !offIs("AXTextField", false, true, false))
+            check("an empty text field out of focus is still greyed out", offIs("AXTextField", false, false, false))
+            check("a button the app calls off is off, text or not", offIs("AXButton", false, true, true) && !offIs("AXButton", true, false, false))
 
             // ── Refs that outlive the element ──
             r = await act(["action": "find", "text": "Fresh", "kind": "button"])

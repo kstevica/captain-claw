@@ -113,6 +113,14 @@ final class ElementWalker {
         "AXMenuItem", "AXMenuBarItem", "AXSwitch", "AXToggle", "AXTab", "AXComboBox",
     ]
     static let texty: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+
+    /// Is it greyed out? What an app says isn't always so: a word processor reports the page the person
+    /// types in as not enabled. Text that has the focus, or that holds something, is worked like any other;
+    /// every step on such a page was refused as "off", and the outline called it greyed out.
+    static func isOff(role: String, enabled: Bool, focused: Bool, hasText: Bool) -> Bool {
+        if enabled { return false }
+        return !(texty.contains(role) && (focused || hasText))
+    }
     /// Kinds that are pressed (when they say they take a press).
     static let pressy: Set<String> = ["AXButton", "AXCheckBox", "AXRadioButton", "AXLink", "AXMenuButton", "AXPopUpButton",
                                       "AXDisclosureTriangle", "AXMenuItem"]
@@ -285,7 +293,8 @@ final class ElementWalker {
             e.plain = plainPress
             e.foldsText = plainPress || role == "AXRow"
             e.path = path
-            e.enabled = (v[8] as? Bool) ?? true
+            e.enabled = !Self.isOff(role: role, enabled: (v[8] as? Bool) ?? true, focused: (v[9] as? Bool) ?? false,
+                                    hasText: !((v[4] as? String) ?? "").isEmpty)
             e.focused = (v[9] as? Bool) ?? false
             e.selected = (v[10] as? Bool) ?? false
             if !title.isEmpty {
