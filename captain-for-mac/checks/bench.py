@@ -23,7 +23,8 @@ Calculator; it is started for the task and quit after it unless it was already
 open), BENCH_WAY (``agent``, the default: the task goes to the agent's chat;
 ``mac``: it is sent as Captain for Mac sends a request, to the full agent;
 ``turbo``: the same, worked the quick way — mac_turbo.py), BENCH_MORE=on (four
-more tasks, for the last two ways), BENCH_JEV_KEY (a Jev
+more tasks, for the last two ways), BENCH_PICTURES (``send`` or ``describe``: with turbo and a Jev key, a picture of the
+window goes into Jev's check), BENCH_JEV_KEY (a Jev
 key for the private deck: turbo's checks are made with it), E2E_TIMEOUT (seconds a task may take, default 240), E2E_CONTEXT.
 
 The test agent's shell refuses every command, and it is given no tool that
@@ -170,7 +171,7 @@ async def ask_from_mac(client: DeckClient, slug: str, token: str, task: dict, tu
     own = {"Authorization": f"Bearer {token}"}
     window = "Captain canvas" if task.get("canvas") else "Captain hands fixture"
     meta = {"kind": "screen", "agent": slug, "action": "ask", "note": task["task"], "browser": "Captain for Mac",
-            "screen": {} if task.get("real") else {"app": "CaptainForMac", "window": window}, **({"turbo": True} if turbo else {})}
+            "screen": {} if task.get("real") else {"app": "CaptainForMac", "window": window}, **({"turbo": {"pictures": os.environ.get("BENCH_PICTURES", "off")}} if turbo else {})}
     screen = "# The window\n\n(The benchmark sends no text of it.)\n"
     r = await client.http.post("/fd/clip/send", headers=own, data={"meta": json.dumps(meta)},
                                files={"screen": ("screen.md", screen.encode(), "text/markdown")})

@@ -256,16 +256,17 @@ async def _log_call(
 
 async def ask_for_owner(
     owner: str, state: Any, questions: Any, model: str | None = None,
-    *, source: str, agent: str = "",
+    *, source: str, agent: str = "", assets: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Ask Jev with *owner*'s key.
+    """Ask Jev with *owner*'s key. *assets*: pictures the state or a question names
+    (``jev_client.picture_asset``).
 
     Returns ``{model, answers, usage, values, summary, latency_ms}``. Raises
     :class:`JevInputError` (malformed request — checked before anything else),
     :class:`JevNotConnected` (no key) or :class:`JevError` (Jev refused or
     failed).
     """
-    body = jev_client.build_request(state, questions, model)
+    body = jev_client.build_request(state, questions, model, assets)
     key = await get_key(owner)
     if not key:
         raise JevNotConnected()
@@ -273,7 +274,8 @@ async def ask_for_owner(
     resp: dict[str, Any] = {}
     status, ok = 0, False
     try:
-        resp = await _api(key).ask(body["state"], body["questions"], body["model"])
+        resp = await _api(key).ask(body["state"], body["questions"], body["model"],
+                                   **({"assets": body["assets"]} if body.get("assets") else {}))
         status, ok = 200, True
     except JevError as exc:
         # A malformed 2xx keeps its real status but is still a failed call.

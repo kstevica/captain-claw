@@ -516,10 +516,11 @@ final class Captain: ObservableObject {
         if usePointer, let p = cap.pointer, !(p.text.isEmpty && p.near.isEmpty) {
             screen["pointer"] = ["role": p.role, "text": p.text, "app": p.app, "x": Int(p.x), "y": Int(p.y)]
         }
-        let meta: [String: Any] = [
+        var meta: [String: Any] = [
             "kind": "screen", "agent": agent.slug, "action": act, "note": note, "browser": Self.label,
             "captured_at": ISO8601DateFormatter().string(from: cap.capturedAt), "screen": screen, "aloud": aloud,
         ]
+        if let turbo = prefs.turboMeta(hands: HandsStore.shared.on) { meta["turbo"] = turbo }
         var parts = [FormPart(name: "screen", filename: "screen.md", type: "text/markdown",
                               data: Data(ScreenDoc.markdown(cap, screenText: useScreen, selection: useSelection,
                                                             pointer: usePointer).utf8))]
@@ -556,10 +557,12 @@ final class Captain: ObservableObject {
         let cap = capture ?? ScreenCapture()
         // About a recording the agent ran: its name stands where the window's would.
         let about: [String: Any] = recordingName.map { ["app": "", "window": $0] } ?? ["app": cap.appName, "window": cap.windowTitle]
-        let meta: [String: Any] = [
+        var meta: [String: Any] = [
             "kind": "screen", "agent": agent.slug, "action": "ask", "note": note, "browser": Self.label,
             "follow_up": ["folder": folder], "screen": about, "aloud": aloud,
         ]
+        // (Not for a question about a recording that was run: that is the agent's to answer.)
+        if recordingName == nil, let turbo = prefs.turboMeta(hands: HandsStore.shared.on) { meta["turbo"] = turbo }
         history.append(Exchange(asked: asked, answer: answer.isEmpty ? (runError ?? "") : answer, failed: answer.isEmpty,
                                 receipt: receipt))
         followUp = ""

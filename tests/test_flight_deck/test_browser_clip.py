@@ -1018,11 +1018,12 @@ async def test_which_screen_requests_go_the_quick_way(deck, monkeypatch):
     assert (run["status"], run["result"], run["turbo"]["kind"]) == ("done", "Sheet3 is selected.", "done")
     assert run["mac"]["text"] == "On your Mac: 1 action in Excel, it showed a change" and not deck["agent"].frames
     request, kw = asked[0]
-    assert (request, kw["owner"], kw["slug"], kw["app"], kw["window"], kw["jev"]) == ("Click this", "alice", "scout", "Excel", "Book1", False)
+    assert (request, kw["owner"], kw["slug"], kw["app"], kw["window"], kw["jev"], kw["pictures"]) == ("Click this", "alice", "scout", "Excel", "Book1", False, "off")
     assert "“Sheet3”" in kw["pointing"]
 
-    await send({"kind": "screen", "agent": "scout", "action": "ask", "note": "And the one before it", "turbo": True,
+    await send({"kind": "screen", "agent": "scout", "action": "ask", "note": "And the one before it", "turbo": {"pictures": "send"},
                 "follow_up": {"folder": run["folder"]}})
+    assert asked[1][1]["pictures"] == "send"
     assert (asked[1][1]["app"], asked[1][1]["window"], asked[1][1]["jev"], asked[1][1]["pointing"]) == ("Excel", "Book1", True, "")
 
     full = await send({**meta, "turbo": False})

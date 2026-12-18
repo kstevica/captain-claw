@@ -198,6 +198,34 @@ The same count is checked before an answer goes out. When the agent says more th
 answer goes back to it, and it has to do the work or say plainly that it wasn't done. The count proves that
 an action ran and changed something, not that it was the right one.
 
+### Turbo: short requests, done in seconds
+
+Settings → Hands → **Turbo** (off by default). With it on, what you ask in a few words ("click Sheet3", "fill
+this in and save") isn't given to the agent as a whole turn. Flight Deck looks at the window once, asks the
+agent's own model for a short plan (the window, your request and nothing of its long conversation), runs the
+steps in one go and checks the result. A typical request takes two to four seconds.
+
+- Everything this Mac asks you stays the same: app by app, and before anything that can't be taken back.
+  Esc twice, or Stop in the panel, stops it.
+- What isn't a quick job goes to the agent as before, with a note of what was done already: writing,
+  files, the web, a judgement ("what should I answer?"), many items, or steps that get nowhere. So does every
+  request with files attached, and everything while your privacy gate is on.
+- Its closing sentence is checked against what really ran, like every answer. A step that went through
+  without a visible change is never done a second time, and a step planned after a search waits until the
+  search was read.
+- **Check progress with Jev**: Jev (TypeSafe's service, outside your Flight Deck) is told your request and
+  what the steps answered, and says whether it is done, whether the answer is true, and whether the steps
+  are getting anywhere. It needs a Jev key in your Flight Deck. Without one, or with this off, the agent's
+  model makes the closing check.
+- **Pictures for Jev**, off unless you choose one: *Send a picture of the window* gives Jev the picture
+  itself with that check; *Describe it first* has the agent's model (it must see pictures) describe the
+  picture, and Jev gets the words only. A picture shows everything in the window, also what you didn't ask
+  about. Jev's reading of pictures is a preview on its side: when it doesn't take one, the check is made in
+  words.
+
+The loop is `captain_claw/flight_deck/mac_turbo.py`. `checks/bench.py` times it against the agent's own turn
+on the fixture (`BENCH_WAY=turbo`, `BENCH_PICTURES=send`).
+
 ## Recordings: show it once, an agent does it again
 
 Menu-bar icon → **Record what I do** (or Settings → Recordings → Record). Do the thing in your apps as you

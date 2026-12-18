@@ -1832,7 +1832,7 @@ async def clip_send(request: Request, user: dict = Depends(get_clip_caller)):
             pointing = "" if follow else mac_turbo.pointing_at(screen.get("pointer"), _clip_text(root / folder / "selection.md"))
             run.aio = asyncio.create_task(_run_turbo(run, turn, host, port, auth, screenshot, browser_label(meta.get("browser")),
                                                      note=note, pointing=pointing, **where,
-                                                     jev=not isinstance(meta["turbo"], dict) or meta["turbo"].get("jev") is not False))
+                                                     **_turbo_wants(meta["turbo"])))
     if run.aio is None:
         run.aio = asyncio.create_task(_run_clip(run, turn, host, port, auth, screenshot, browser_label(meta.get("browser")),
                                                 source=SCREEN_SOURCE if is_screen else "browser"))
@@ -1848,6 +1848,16 @@ async def clip_send(request: Request, user: dict = Depends(get_clip_caller)):
 
 _QUIET_STATUSES = {"", "thinking", "ready", "idle", "done", "completed", "agent_connected",
                    "agent_reconnecting", "subscribed"}
+
+
+def _turbo_wants(asked: Any) -> dict[str, Any]:
+    """Captain for Mac's Turbo settings as they travel with a request: ``true``, or
+    ``{"jev": false, "pictures": "send" | "describe"}``. A picture of the window goes into a
+    check only when the person switched that on there."""
+    asked = asked if isinstance(asked, dict) else {}
+    jev = asked.get("jev") is not False
+    pictures = str(asked.get("pictures") or "off")
+    return {"jev": jev, "pictures": pictures if jev and pictures in ("send", "describe") else "off"}
 
 
 def _clip_text(path: Path) -> str:
@@ -1868,7 +1878,7 @@ def _screen_clip(folder: Path) -> dict[str, str]:
 
 
 async def _run_turbo(run: _ClipRun, turn: dict, host: str, port: int, auth: str, screenshot: bytes, browser: str, *,
-                     note: str, app: str, window: str, jev: bool, pointing: str = "") -> None:
+                     note: str, app: str, window: str, jev: bool, pointing: str = "", pictures: str = "off") -> None:
     """A short request worked the quick way (mac_turbo.py); the full agent takes what isn't quick."""
     from captain_claw import mac_ledger
     from captain_claw.flight_deck import agent_idle, mac_turbo
@@ -1884,13 +1894,14 @@ async def _run_turbo(run: _ClipRun, turn: dict, host: str, port: int, auth: str,
 
         out = await mac_turbo.run_clip(note, owner=run.user_id, slug=slug,
                                        host=host, port=port, auth=auth, app=app, window=window, pointing=pointing, origin=SCREEN_SOURCE,
-                                       jev=jev, emit=run.emit, count=count)
+                                       jev=jev, pictures=pictures, emit=run.emit, count=count)
     except asyncio.CancelledError:
         run.status = "stopped"
         run.updated = time.monotonic()
         raise
     run.turbo = {"kind": out.kind, "why": out.why, "rounds": out.rounds, "calls": out.calls,
-                 "seconds": {k: round(v, 2) for k, v in out.seconds.items()}, "trace": out.trace}
+                 "seconds": {k: round(v, 2) for k, v in out.seconds.items()}, "trace": out.trace,
+                 "pictures": out.pictures}
     if out.kind == "done":
         run.result, run.receipt, run.status = out.text, mac_ledger.receipt_of(out.tally), "done"
         run.updated = time.monotonic()

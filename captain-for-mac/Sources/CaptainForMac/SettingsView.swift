@@ -384,6 +384,7 @@ struct PermissionsTab: View {
 
 struct HandsTab: View {
     @ObservedObject private var store = HandsStore.shared
+    @ObservedObject private var prefs = Prefs.shared
     @ObservedObject private var link = HandsLink.shared
 
     private struct Row: Identifiable {
@@ -486,6 +487,27 @@ struct HandsTab: View {
                 }
             } footer: {
                 Text("Off: no agent reads or works anything here, and this Mac isn't on your Flight Deck's list for agents. On: your own agents can, app by app — the first time one wants an app, this Mac asks you (unless you let them use any app without asking). Anything that can't be taken back (send, delete, pay, install…) needs your yes each time, unless you switch that question off. Password managers, System Settings, the system's own prompts, Captain's windows and your Flight Deck are never theirs. Esc twice stops an agent.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Turbo: do short requests the quick way", isOn: $prefs.turbo)
+                    .disabled(!store.on)
+                Toggle("Check progress with Jev", isOn: $prefs.turboJev)
+                    .disabled(!store.on || !prefs.turbo)
+                Picker("Pictures for Jev", selection: $prefs.turboPictures) {
+                    ForEach(TurboPictures.allCases) { Text($0.label).tag($0) }
+                }
+                .disabled(!store.on || !prefs.turbo || !prefs.turboJev)
+                if store.on, prefs.turbo, prefs.turboJev, prefs.turboPictures != .off {
+                    Text(prefs.turboPictures == .send
+                         ? "After the steps, a picture of the window they were done in goes to Jev (TypeSafe's service, outside your Flight Deck) with the check. A picture shows everything in the window, also what you didn't ask about. Jev's reading of pictures is still a preview."
+                         : "After the steps, your agent's model looks at a picture of the window and Jev gets its description, never the picture. A few seconds slower. The agent needs a model that sees pictures.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            } header: {
+                Text("Turbo")
+            } footer: {
+                Text("On: what you ask in a few words (“click Sheet3”, “fill this in and save”) is done in seconds. Your agent's model plans the steps from the window alone, without its long conversation, and its closing sentence is checked against what really ran. Anything bigger (writing, files, the web, a judgement) goes to the agent as before, and so does everything while your privacy gate is on. The questions this Mac asks you stay the same, and Esc twice still stops it. Jev is told your request and what the steps answered, and says whether it is done and on track; it needs a Jev key in your Flight Deck. Without one, your agent's model does that check.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {

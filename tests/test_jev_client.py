@@ -315,6 +315,34 @@ class TestJevAPI:
             "questions": {"urgent": {"type": "noul", "instructions": "Does this need a reply today?"}},
         }
 
+    async def test_a_picture_travels_as_an_asset_named_in_the_state(self):
+        png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + (800).to_bytes(4, "big") + (600).to_bytes(4, "big") + b"\x08\x06\x00\x00\x00"
+        server = _Server(_ok())
+        asset = jc.picture_asset(png, "image/png")
+        await _api(server).ask({"window_now": "window-picture-1"}, _Q, assets={"window-picture-1": asset})
+        assert server.requests[0].headers[jc.IMAGES_HEADER] == "true"
+        sent = server.body()["assets"]["window-picture-1"]
+        assert sent["type"] == "image" and sent["format"] == "png" and "\n" not in sent["data_base64"]
+        await _api(server).ask("no picture here", _Q)
+        assert jc.IMAGES_HEADER not in server.requests[1].headers and "assets" not in server.body()
+
+    def test_a_picture_jev_wouldnt_take_is_never_sent(self):
+        def png(w, h):
+            return b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + w.to_bytes(4, "big") + h.to_bytes(4, "big") + b"\x08\x06\x00\x00\x00"
+        jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xc0\x00\x11\x08\x02\x58\x03\x20\x03\x01\x22\x00"
+        assert jc.picture_size(png(800, 600)) == (800, 600) and jc.picture_size(jpeg) == (800, 600) and jc.picture_size(b"GIF89a") is None
+        assert jc.picture_fits(png(800, 600)) == "" and jc.picture_fits(jpeg) == ""
+        for bad in (png(279, 600), png(800, 1569), png(1568, 1569), b"", b"plain text"):
+            assert jc.picture_fits(bad)
+            with pytest.raises(jc.JevInputError):
+                jc.picture_asset(bad)
+        asset = jc.picture_asset(png(800, 600))
+        for state, assets in (("nothing names it", {"window-picture-1": asset}), ({"p": "short"}, {"short": asset}),
+                              ({"p": "window-picture-1"}, {"window-picture-1": {"format": "gif", "data_base64": "x"}}),
+                              ({"p": "k" * 9}, {f"{'k' * 9}{n}": asset for n in range(5)})):
+            with pytest.raises(jc.JevInputError):
+                jc.build_request(state, _Q, assets=assets)
+
     async def test_models(self):
         server = _Server(httpx.Response(200, json={"models": [{"name": "jev-1"}, "junk"]}))
         assert await _api(server).models() == [{"name": "jev-1"}]
