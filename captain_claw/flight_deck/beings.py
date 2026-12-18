@@ -454,7 +454,8 @@ class BeingsStore:
                 -- The ground (space plan Phase 1): the village's civic places,
                 -- designed once by the architect (LLM with a deterministic
                 -- fallback) on a PLOT_SIZE² plot. Each being's own home is NOT
-                -- a row — it is computed from its slug (being_world.home_xy).
+                -- a row here — it is a point on the being's own row
+                -- (beings.home_x/home_y, see being_world.allot_homes).
                 -- Affordances come from a fixed vocabulary; the map is physics.
                 CREATE TABLE IF NOT EXISTS village_places (
                     owner_id    TEXT NOT NULL,
@@ -837,6 +838,13 @@ class BeingsStore:
                 # fixed vocabulary in being_world.
                 ("home_name", "TEXT NOT NULL DEFAULT ''"),
                 ("home_look", "TEXT NOT NULL DEFAULT ''"),
+                # Where the cottage stands, in plot units. The slug alone
+                # used to decide it, and two slugs could land on the same
+                # tiles; now each being is given a spot once
+                # (being_world.allot_homes) and keeps it. NULL = not given
+                # yet (a row from before) — settled just below.
+                ("home_x", "INTEGER"),
+                ("home_y", "INTEGER"),
             ]:
                 try:
                     self._c().execute(f"ALTER TABLE beings ADD COLUMN {col} {ddl}")
@@ -851,6 +859,39 @@ class BeingsStore:
                                   " WHERE cognition = 'monolith'")
                 self._c().execute("PRAGMA user_version = 1")
             self._c().commit()
+            # Beings from before homes were stored get theirs now: each
+            # keeps the spot its slug gave it unless an older neighbour
+            # already stands there. A failure leaves the old slug spots
+            # in force and is tried again at the next start.
+            try:
+                owners = [r[0] for r in self._c().execute(
+                    "SELECT DISTINCT owner_id FROM beings"
+                    " WHERE home_x IS NULL OR home_y IS NULL").fetchall()]
+                for owner_id in owners:
+                    self._settle_homes(owner_id)
+                self._c().commit()
+            except Exception as e:  # noqa: BLE001
+                self._c().rollback()
+                log.warning("settling homes failed", error=str(e))
+
+    def _settle_homes(self, owner_id: str) -> None:
+        """Give a home to every being of this village that has none, so no
+        two cottages share a tile (being_world.allot_homes decides where).
+        The caller holds the lock and commits: on a new being this runs in
+        the same transaction as its INSERT, so two processes cannot hand
+        out the same ground."""
+        c = self._c()
+        rows = [dict(r) for r in c.execute(
+            "SELECT slug, home_x, home_y FROM beings WHERE owner_id = ?"
+            " ORDER BY rowid", (owner_id,)).fetchall()]
+        if all(r["home_x"] is not None and r["home_y"] is not None
+               for r in rows):
+            return
+        from captain_claw.flight_deck import being_world
+        for slug, (x, y) in being_world.allot_homes(
+                self, owner_id, rows).items():
+            c.execute("UPDATE beings SET home_x = ?, home_y = ?"
+                      " WHERE slug = ?", (int(x), int(y), slug))
 
     # ── Registry ─────────────────────────────────────────────────────
 
@@ -906,6 +947,7 @@ class BeingsStore:
                 " VALUES (?,?,?)",
                 (bid, allowance_preset, _iso(now)),
             )
+            self._settle_homes(owner_id)
             c.commit()
         self.record_event(bid, "conceived", {"sheet": sheet, "name": name}, now=now)
         return self.get(owner_id, slug)
@@ -998,6 +1040,7 @@ class BeingsStore:
                 " VALUES (?,?,?)",
                 (bid, allowance_preset, _iso(now)),
             )
+            self._settle_homes(owner_id)
             c.commit()
         for f in funders:
             self._apply(owner_id, tokens=share, reason="procreation",
@@ -1082,6 +1125,7 @@ class BeingsStore:
                  wallet.get("daily_burn_cap"), wallet.get("savings_ceiling"),
                  int(wallet.get("reserve_tokens") or 0), _iso(now)),
             )
+            self._settle_homes(owner_id)
             c.commit()
         balance = int(wallet.get("balance_tokens") or 0)
         if balance > 0:
@@ -1204,7 +1248,8 @@ class BeingsStore:
     def list(self, owner_id: str) -> list[dict]:
         rows = self._c().execute(
             "SELECT b.slug, b.name, b.stage, b.state, b.born_at, b.hatched_at,"
-            " b.died_at, w.balance_tokens, w.allowance_preset"
+            " b.died_at, b.home_x, b.home_y,"
+            " w.balance_tokens, w.allowance_preset"
             " FROM beings b LEFT JOIN being_wallets w ON w.being_id = b.id"
             " WHERE b.owner_id = ? ORDER BY b.born_at",
             (owner_id,),

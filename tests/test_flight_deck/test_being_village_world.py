@@ -5,6 +5,9 @@ anchor a being remembers."""
 
 from __future__ import annotations
 
+import itertools
+import types
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -13,6 +16,7 @@ from captain_claw import vfs
 from captain_claw.flight_deck import being_life as life
 from captain_claw.flight_deck import being_society as society
 from captain_claw.flight_deck import being_world as world
+from captain_claw.flight_deck import beings as beings_mod
 from captain_claw.flight_deck.beings import BeingError, BeingsStore
 
 NOW = datetime(2026, 7, 16, 12, 0, tzinfo=timezone.utc)
@@ -34,6 +38,36 @@ def _being(store, name="Zvjezdana", stage=None):
     if stage:
         store.set_stage(OWNER, b["slug"], stage, now=NOW - timedelta(days=2))
     return store.get(OWNER, b["slug"])
+
+
+def _being_with_id(store, monkeypatch, name, id4):
+    """A being whose id starts with `id4`. A slug ends in those four
+    characters and the slug decides which spot a home asks for, so this
+    is how a test picks two beings that ask for the same ground."""
+    first = [id4]
+
+    class _Ids:
+        @staticmethod
+        def uuid4():
+            u = uuid.uuid4()
+            if first:
+                return types.SimpleNamespace(hex=first.pop() + u.hex[4:])
+            return u
+
+    with monkeypatch.context() as m:
+        m.setattr(beings_mod, "uuid", _Ids)
+        b = store.conceive(OWNER, name, preset="explorer",
+                           allowance_preset="5M", now=NOW - timedelta(days=2))
+    assert b["slug"].endswith("-" + id4)
+    return b
+
+
+def _no_two_homes_share_a_tile(store):
+    rows = store.list(OWNER)
+    for r1, r2 in itertools.combinations(rows, 2):
+        assert not (set(world.home_tiles(r1)) & set(world.home_tiles(r2))), (
+            r1["slug"], r2["slug"])
+    return rows
 
 
 def _events(store, slug, kind):
@@ -551,6 +585,84 @@ def test_your_own_door_is_open_others_are_not(store):
     blocked_for_a = world.walk_blocked(store, OWNER, a)
     assert not (set(world.home_tiles(a)) & blocked_for_a)
     assert set(world.home_tiles(bb)) <= blocked_for_a
+
+
+# ═══ Homes never share ground ══════════════════════════════════════════════
+# iskra-ana-0020 and iskra-bura-0000 are a pair whose slugs ask for the same
+# ground: tiles (3..4, 22..23) and (3..4, 23..24). With random ids that
+# happens to about one pair in 24.
+
+def test_two_slugs_can_ask_for_the_same_ground():
+    ana = set(world.home_tiles({"slug": "iskra-ana-0020"}))
+    bura = set(world.home_tiles({"slug": "iskra-bura-0000"}))
+    assert ana & bura                     # the slug alone is not enough
+
+
+def test_the_second_home_moves_next_door(store, monkeypatch):
+    a = _being_with_id(store, monkeypatch, "Ana", "0020")
+    bb = _being_with_id(store, monkeypatch, "Bura", "0000")
+    assert world.home_xy(a) == world.slug_home_xy(a["slug"])   # first keeps
+    assert not (set(world.home_tiles(a)) & set(world.home_tiles(bb)))
+    ax, ay = world.home_xy(a)
+    bx, by = world.home_xy(bb)
+    wx, wy = world.slug_home_xy(bb["slug"])
+    assert (bx, by) == (wx, wy + world.TILE)       # one tile down, no more
+    world.ensure_village(store, OWNER, now=NOW)
+    blocked_for_a = world.walk_blocked(store, OWNER, a)
+    assert not (set(world.home_tiles(a)) & blocked_for_a)
+    assert set(world.home_tiles(bb)) <= blocked_for_a
+    # the map, the list and the being itself all name the same home
+    assert [tuple(world.home_xy(r)) for r in store.list(OWNER)] == [
+        (ax, ay), (bx, by)]
+    # …and a home, once given, stays: a later neighbour never moves it
+    _being_with_id(store, monkeypatch, "Cvita", "0020")
+    assert world.home_xy(store.get(OWNER, a["slug"])) == (ax, ay)
+    assert world.home_xy(store.get(OWNER, bb["slug"])) == (bx, by)
+    _no_two_homes_share_a_tile(store)
+
+
+def test_homes_from_before_are_settled_when_the_store_opens(store,
+                                                            monkeypatch):
+    a = _being_with_id(store, monkeypatch, "Ana", "0020")
+    bb = _being_with_id(store, monkeypatch, "Bura", "0000")
+    far = _being_with_id(store, monkeypatch, "Dunja", "0001")
+    c = store._c()                         # rows as they were before homes
+    c.execute("UPDATE beings SET home_x = NULL, home_y = NULL")   # were kept
+    c.commit()
+    old = {b["slug"]: world.home_xy(store.get(OWNER, b["slug"]))
+           for b in (a, bb, far)}
+    assert old == {b["slug"]: world.slug_home_xy(b["slug"])
+                   for b in (a, bb, far)}
+    again = BeingsStore(db_path=store.db_path)
+    new = {r["slug"]: world.home_xy(r) for r in again.list(OWNER)}
+    assert new[a["slug"]] == old[a["slug"]]        # the older one stays
+    assert new[far["slug"]] == old[far["slug"]]    # nobody in its way
+    assert new[bb["slug"]] != old[bb["slug"]]      # only the newcomer moves
+    _no_two_homes_share_a_tile(again)
+    third = BeingsStore(db_path=store.db_path)     # settled once, for good
+    assert {r["slug"]: world.home_xy(r) for r in third.list(OWNER)} == new
+
+
+def test_a_crowded_village_still_gives_everyone_their_own_ground(
+        store, monkeypatch):
+    world.ensure_village(store, OWNER, now=NOW)
+    for i in range(70):                    # more than the home strip holds
+        _being_with_id(store, monkeypatch, f"Iskra {i}", f"{i:04x}")
+    rows = _no_two_homes_share_a_tile(store)
+    assert len(rows) == 70
+    asked = [r for r in rows
+             if world.home_xy(r) == world.slug_home_xy(r["slug"])]
+    assert rows[0] in asked and len(asked) >= 15   # early ones got theirs
+    in_use = world._ground_in_use(store, OWNER)
+    for r in rows:
+        if r not in asked:                 # a moved home lands on free ground
+            assert not (set(world.home_tiles(r)) & in_use), r["slug"]
+    gw, gh = world.grid_dims(store, OWNER)
+    for r in rows:
+        assert all(0 < tx < gw - 1 and 0 < ty < gh - 1
+                   for tx, ty in world.home_tiles(r))
+    east = [r for r in rows if world.home_tiles(r)[0][0] > world.HOME_LANE_TX]
+    assert east                            # the strip filled; the rest went on
 
 
 # ═══ Phase 3 — the look ════════════════════════════════════════════════════
