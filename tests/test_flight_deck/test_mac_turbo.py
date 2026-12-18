@@ -220,9 +220,63 @@ def test_a_no_is_final(code):
 
 
 def test_a_false_word_after_a_no_is_replaced_by_the_record():
-    rig = Rig([plan(PRESS, finish=True, say="Done."), plan(finish=True, say="Sheet3 is selected.")], [no("refused")],
+    rig = Rig([plan(PRESS, finish=True, say="Done."), plan(finish=True, say="Sheet3 is selected.")], [no("refused", "The person said no.")],
               checks=["YES"])
-    assert rig.run().text == "Nothing was done on your Mac: an action didn't go through."
+    assert rig.run().text == "The person said no. Nothing was done on your Mac: an action didn't go through."
+
+
+# ── asked from a window no agent reads ────────────────────────────────
+
+NEVER = "Dia shows your Flight Deck: an agent never reads or works it."
+OPEN = [{"action": "open", "app": "Microsoft Excel"}, {"action": "wait", "text": "Excel"}]
+
+
+class Elsewhere(Rig):
+    """The person asked from a window (in Dia) that the Mac lets no agent read."""
+
+    def __init__(self, *a: Any, code: str = "never", **kw: Any) -> None:
+        super().__init__(*a, **{"apps": ["Dia", "Finder"], **kw})
+        self.code = code
+
+    async def act(self, action: str, args: dict) -> dict:
+        if action == "look" and args.get("app") == "Dia":
+            self.asked.append((action, args))
+            return no(self.code, NEVER, in_app="Dia")
+        return await super().act(action, args)
+
+
+@pytest.mark.parametrize("code", sorted(mt.ONE_APP))
+def test_a_window_no_agent_reads_is_no_answer_to_a_request_about_another_app(code):
+    """Asked from such a window, “open Excel and…” is still done: the no was about where they were."""
+    rig = Elsewhere([plan(*OPEN), plan({"action": "set_text", "find": "D5", "text": "Hello"}, finish=True, say="Excel is open and D5 says Hello.")],
+                    [did("Opened Microsoft Excel."), did("Typed into D5.")], code=code)
+    out = rig.run("open excel, write Hello in D5", app="Dia", window="A page")
+    first = rig.prompts[0][-1]["content"]
+    assert (out.kind, out.text) == ("done", "Excel is open and D5 says Hello.") and out.tally.acted and not out.tally.said_no
+    assert "is not for an agent to read" in first and NEVER in first and "open it first" in first
+    assert [a for a, _ in rig.worked] == ["batch", "set_text"]
+    assert [args.get("app") for a, args in rig.asked if a == "look"].count("Dia") == 1            # that window is never tried again
+
+
+def test_a_request_about_the_window_no_agent_reads_ends_with_why():
+    rig = Elsewhere([plan(finish=True, say="That window can't be read by an agent, so nothing was done.")])
+    out = rig.run("what does this say?", app="Dia")
+    assert (out.kind, out.text, rig.worked) == ("done", "That window can't be read by an agent, so nothing was done.", [])
+
+
+def test_the_app_they_named_refused_is_final_and_the_answer_says_why():
+    """They named Dia: its no is the answer. With no word from the model, the Mac's own words and the count."""
+    rig = Elsewhere([plan({"action": "press", "find": "Reload"}, finish=False)])
+    out = rig.run("Reload the page in Dia", app="Finder")
+    assert out.kind == "done" and rig.worked == []
+    assert out.text == NEVER + " Only looked at your Mac, nothing was changed."
+
+
+@pytest.mark.parametrize("code", ["stopped", "switched_off", "locked", "others_turn", "away_off"])
+def test_a_no_that_is_about_the_whole_mac_stays_final_wherever_they_asked(code):
+    rig = Elsewhere([plan(*OPEN)], code=code)
+    out = rig.run("open excel, write Hello in D5", app="Dia")
+    assert out.kind == "done" and rig.worked == [] and out.text.startswith(NEVER)
 
 
 def test_a_long_job_goes_to_the_full_agent_before_anything_is_done():

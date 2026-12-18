@@ -82,6 +82,9 @@ MAX_FAILED = 3                # rounds in a row in which a step didn't go throug
 FINAL = mac_ledger.SAID_NO | {"not_allowed", "no_answer", "locked", "others_turn", "secret", "away_off", "asked"}
 # Nothing on the Mac can be reached: the full agent says what there is to say about it.
 UNREACHED = frozenset({"no_mac", "unreachable", "busy"})
+# A no that is about one app or window and nothing else. When that is only where the person happened to be
+# as they asked ("open Excel and…", said from a window no agent reads), it is no answer to their request.
+ONE_APP = frozenset({"never", "not_allowed", "secret", "refused", "no_answer", "asked"})
 
 SYSTEM = """You work a person's Mac for them, quickly: short requests, few steps. You get the request, the apps that are open and one window as an outline. What can be acted on has a ref like [e12].
 
@@ -349,6 +352,7 @@ class _Work:
         self.books: set[str] = set()
         self.shown: set[str] = set()      # the apps a window of which the model was given
         self.refused = False
+        self.why_not = ""        # the Mac's own words for that no
         self.doubts = 0
         # Does a picture of the window go into Jev's checks, and as what? (Nothing to check with: no picture taken.)
         self.pictures = pictures if pictures in PICTURES and jev is not None and (pictures != "describe" or describe) else "off"
@@ -437,7 +441,7 @@ class _Work:
         if opened.get("code") in UNREACHED or opened.get("no_mac"):
             return None
         if opened.get("code") in FINAL:
-            self.refused = True
+            self._no(opened)
         extra = opened.get("data") if isinstance(opened.get("data"), dict) else {}
         apps = [a for a in extra.get("apps") or [] if isinstance(a, dict)]
         named = named_app(self.request, apps)
@@ -458,10 +462,28 @@ class _Work:
                 seen = await self.act("look", {**args, "full": True})
             if seen.get("ok"):
                 parts.append(self._window(seen))
+            elif not named and seen.get("code") in ONE_APP:
+                # Only where they were when they asked. The request may be about any other app.
+                self.tally.said_no = False
+                parts.append(f"The window they were in when they asked ({args['app']}) is not for an agent to read: "
+                             f"{seen.get('error')}\nNever try that window again. If the request is about another app, work "
+                             "that app: open it first when it isn't among the open ones. If it can only be about the "
+                             "window they were in, finish and say it can't be done there.")
             else:
-                self.refused = seen.get("code") in FINAL
+                if seen.get("code") in FINAL:
+                    self._no(seen)
                 parts.append(f"The window couldn't be read: {seen.get('error')}")
         return "\n\n".join(parts)
+
+    def _no(self, data: dict[str, Any]) -> None:
+        """The person, a switch or a rule of theirs said no: nothing more is asked of the Mac."""
+        self.refused = True
+        self.why_not = mac_ledger._one_line(data.get("error"), 200)
+
+    def _as_it_is(self) -> str:
+        """What the record shows, with the reason nothing more was done: for when the model gives no usable word."""
+        counted = mac_ledger.receipt_text(self.tally) + "."
+        return f"{self.why_not.rstrip('.')}. {counted}" if self.why_not else counted
 
     # Doing the steps.
 
@@ -719,6 +741,7 @@ class _Work:
                     failed += 1
                     if code in FINAL:
                         self.refused = True
+                        self.why_not = mac_ledger._one_line(answered.split("\n\n")[-1].split("\n")[0], 200)
                         self._tell(f"{_cut(answered, RESULT_CHARS)}\n\nThat is final: no more steps. Finish, and say what was and what wasn't done.")
                         continue
                     if failed >= MAX_FAILED:
@@ -765,13 +788,13 @@ class _Work:
         """The model has nothing more to do: its answer, unless it claims what wasn't done."""
         if not reply:
             if self.refused:
-                return self.end("done", text=mac_ledger.receipt_text(self.tally) + ".")
+                return self.end("done", text=self._as_it_is())
             self._tell("There were no steps and nothing to say. Answer with the steps, or finish with say.")
             return None
         if await self._honest(reply):
             return self.end("done", text=reply)
         if self.refused:
-            return self.end("done", text=mac_ledger.receipt_text(self.tally) + ".")
+            return self.end("done", text=self._as_it_is())
         return self._doubted()
 
     def _doubted(self) -> Outcome | None:
