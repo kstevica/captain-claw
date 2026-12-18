@@ -524,7 +524,9 @@ export interface AgentReasoning {
   /** The levels its configured model offers; null when it has none. */
   profile: unknown
   model: { provider: string; model: string }
-  catalog: { title: string; sources: { key: string; label: string }[] }[]
+  /** built_in: the level this source runs at while no setting covers it (none
+   *  of its own, none for its channel, no default). */
+  catalog: { title: string; sources: { key: string; label: string; built_in?: string }[] }[]
 }
 
 export const getAgentReasoning = (kind: 'process' | 'docker', id: string) =>

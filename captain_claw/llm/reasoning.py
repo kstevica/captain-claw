@@ -234,12 +234,19 @@ def governing_key(source: str, settings: dict[str, Any] | None = None) -> str:
 def configured_effort(source: str, settings: dict[str, Any] | None = None) -> str | None:
     """The level the agent's settings give a turn from *source*, or None
     (send nothing). The web chat has the chat box's picker instead; an
-    unknown source takes the default."""
+    unknown source takes the default. Where no setting covers the source —
+    none for it, none for its channel, no default — it runs at the level
+    built in for it, if it has one (``turn_source.BUILT_IN_EFFORT``); "auto"
+    picked for it, like any other setting, goes before that."""
+    from captain_claw import turn_source
+
     cfg = settings if settings is not None else load_settings()
     key = governing_key(source, cfg)
     if key == "web":
         return None
     value = cfg.get("default") if key == "default" else (cfg.get("channels") or {}).get(key)
+    if key == "default" and value in (None, ""):
+        return turn_source.built_in_effort(source)
     return None if value in (None, "", AUTO) else value
 
 

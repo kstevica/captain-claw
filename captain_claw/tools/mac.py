@@ -57,6 +57,13 @@ QUICK = "quick"
 COPIED = "copied"
 NOTHING_COPIED = ("Nothing was copied: nothing is selected there, or the app didn't copy it. Select what to read "
                   "first (cells: their range, e.g. A1:B6 in a name box, then return).")
+# What an agent is told when the quick way stopped part-way: the rest is done where the person asked for it.
+# (One, left with half-coloured words in a document, wrote a file of its own, opened that in the app instead
+# and spent minutes proving the file was wrong.)
+STAY_THERE = ("Go on in that same window, step by step, with the other actions: the person asked for this in "
+              "that app. Never make a file of your own to open in its place, unless a file is what they asked for. "
+              "What an outline can't show (a colour, a style) one shot checks; don't prove it with other tools. "
+              "What you can't get done or can't see there, say so: what is done and what is left.")
 QUICK_WAIT_S = 200.0
 QUICK_TOOL_S = 230.0
 
@@ -597,8 +604,7 @@ class MacHands:
                 f"{did}{no}\nWhat went through is done: never do it again. Look only if your next step depends on what the window shows."))
         return ToolResult(success=False, error=(
             f"The quick way stopped before the goal was reached ({str(data.get('why') or 'no reason given')}).{did}{no}"
-            + ("" if no else "\nWhat went through is done: never do it again. Look at the window and do the rest yourself, "
-                             "with the other actions.")))
+            + ("" if no else f"\nWhat went through is done: never do it again. Look at the window. {STAY_THERE}")))
 
     def _playbook(self) -> ToolResult:
         """The notes on one app, or which apps have them. Nothing is asked of the Mac."""

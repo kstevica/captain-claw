@@ -210,6 +210,8 @@ steps in one go and checks the result. A typical request takes two to four secon
 - What isn't a quick job goes to the agent as before, with a note of what was done already: writing,
   files, the web, a judgement ("what should I answer?"), many items, or steps that get nowhere. So does every
   request with files attached, and everything while your privacy gate is on.
+- **Steps written another way are read.** A small model writes a step as `{"open": "Notes"}` or `{"type": {"text": …}}`, the action as the key. Those are read as the steps they are, so the rounds of a quick job aren't spent on telling it so.
+- **When a part stops, the agent stays in the window.** It is told to go on there step by step, never to make a file of its own to open in the app instead (unless a file is what you asked for), and to say what is left when it can't finish.
 - **And back again.** A request the agent took over isn't the agent's to the last press. While Turbo is on, the
   agent can give a plain part of its turn back to the quick loop (its `mac` tool, `quick` with a goal in words:
   "in Word, Edit > Paste Special…, Paste link, OK") and go on when that answers. The agent decides which parts
