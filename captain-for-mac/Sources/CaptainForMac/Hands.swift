@@ -336,6 +336,15 @@ final class HandsLink: ObservableObject {
         }
     }
 
+    /// The person said go on for that agent (Settings, the menu-bar menu).
+    func goOn(_ slug: String) { sessions[slug]?.gate.goOn() }
+
+    /// The person asked that agent for something from this Mac: a pause they set earlier ends with it.
+    func personAsked(slug: String, name: String = "") {
+        let found = sessions[slug] ?? sessions.first { !name.isEmpty && store.agentNames[$0.key] == name }?.value
+        found?.gate.goOn(asked: true)
+    }
+
     private func session(for slug: String) -> HandsSession {
         if let s = sessions[slug] { return s }
         let gate = HandsGate(store: store, agent: slug, asker: AwayAsker(makeAsker?() ?? PanelAsker(), desk: desk, store: store))

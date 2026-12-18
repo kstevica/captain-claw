@@ -541,6 +541,7 @@ struct HandsTab: View {
                     HStack {
                         Text("\(store.label(w.agent)) \(w.paused ? "is paused in" : "is working in") \(w.app)")
                         Spacer()
+                        if w.paused { Button("Go on") { HandsLink.shared.goOn(w.agent) } }
                         Button("Stop") { store.stop(w.agent) }
                     }
                 }

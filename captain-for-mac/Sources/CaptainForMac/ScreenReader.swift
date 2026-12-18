@@ -316,13 +316,7 @@ final class ScreenReader {
             item.types.compactMap { t in item.data(forType: t).map { (t, $0) } }
         }
         let before = pb.changeCount
-        let src = CGEventSource(stateID: .hidSystemState)
-        let down = CGEvent(keyboardEventSource: src, virtualKey: 8, keyDown: true)
-        let up = CGEvent(keyboardEventSource: src, virtualKey: 8, keyDown: false)
-        down?.flags = .maskCommand
-        up?.flags = .maskCommand
-        down?.post(tap: .cghidEventTap)
-        up?.post(tap: .cghidEventTap)
+        Synth.command(8)      // ⌘C, as this app's own
         let start = Date()
         while pb.changeCount == before && Date().timeIntervalSince(start) < 0.4 {
             Thread.sleep(forTimeInterval: 0.02)

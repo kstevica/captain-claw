@@ -1072,6 +1072,18 @@ enum HandsCLI {
                     gate.goOn()
                     r = await act(["action": "press", "find": "Press me"])
                     check("told to go on: it acts again", ok(r) && int("button") == n + 1, r)
+                    // The app's own ⌘C (reading the person's selection) and ⌘V are marked as its own.
+                    let own = Synth.commandEvent(8, down: true).flatMap { NSEvent(cgEvent: $0) }
+                    check("the app's own ⌘C carries its mark", own.map { !RealInput.notOurs($0) } == true)
+                    own.map(InputWatch.shared.feed)
+                    check("the app's own ⌘C doesn't pause the agent", !gate.paused)
+                    // A pause outlives the run that set it; the person's next request to that agent ends it.
+                    click(inside).map(InputWatch.shared.feed)
+                    check("paused again by the person's click", gate.paused)
+                    gate.goOn(asked: true)
+                    r = await act(["action": "press", "find": "Press me"])
+                    check("a new request from the person is their go-on: it acts again", !gate.paused && ok(r) && int("button") == n + 2, r)
+                    check("the record says why it went on", store.log.last(where: { $0.words.contains("goes on") }) != nil)
                 } else {
                     check("the pause checks were skipped: another window covers the fixture", true, note: "skipped")
                 }
