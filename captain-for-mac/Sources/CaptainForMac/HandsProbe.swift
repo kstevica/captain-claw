@@ -70,6 +70,8 @@ final class FixtureState {
         "canvasRefill": 0, "canvasDeleted": 0, "canvasIcon": 0, "canvasGear": 0, "canvasShuffles": 0, "canvasOpen": false, "canvasBadge": false, "canvasBin": 0, "canvasWiped": 0, "canvasKept": 0, "canvasAsking": false,
         // A second window that draws what it shows, opened by a press in the first.
         "sideOpen": false, "sideLantern": 0,
+        // Keys, as something that goes by the key and by how long it is down sees them.
+        "keyDowns": 0, "keyUps": 0, "keyCode": -1, "keyChar": "", "keyMs": 0, "keysTogether": 0,
     ]
 
     init(path: String) { self.path = path }
@@ -259,7 +261,27 @@ final class CanvasView: NSView {
     override func accessibilityChildren() -> [Any]? { [] }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    // It goes by the key, not by the letter, and by how long the key is down (as a game does).
+    private var downAt: [UInt16: TimeInterval] = [:]
+    override var acceptsFirstResponder: Bool { true }
+
+    override func keyDown(with event: NSEvent) {
+        guard !event.isARepeat, downAt[event.keyCode] == nil else { return }
+        downAt[event.keyCode] = ProcessInfo.processInfo.systemUptime
+        state.values["keysTogether"] = downAt.count
+        state.values["keyCode"] = Int(event.keyCode)
+        state.values["keyChar"] = event.characters ?? ""
+        state.bump("keyDowns")
+    }
+
+    override func keyUp(with event: NSEvent) {
+        guard let t0 = downAt.removeValue(forKey: event.keyCode) else { return }
+        state.values["keyMs"] = Int((ProcessInfo.processInfo.systemUptime - t0) * 1000)
+        state.bump("keyUps")
+    }
+
     override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
         let p = convert(event.locationInWindow, from: nil)
         if asking {
             if yes.contains(p) { state.bump("canvasWiped") }

@@ -288,6 +288,12 @@ steps in one go and checks the result. A typical request takes two to four secon
 - **A window that opens has its own grid.** When a step in a window worked from its picture opens another
   window, that one is read from its own picture in the same answer, its places counted in it, and a point may
   be given in it next. What of it shows over the first window isn't told as a change of the first.
+- **A key is the key, and it is down for a while.** A letter sent with `keys` goes out as the key that makes it
+  on the keyboard in use, with the letter as its text: a field takes the text, and what goes by the key (a
+  game) takes the key. A tap stays down about as long as a quick finger's, since a press with no time in it is
+  no press to anything that reads the keyboard once a frame. `keys` with `hold` (seconds, up to 10) puts up to
+  four keys down together and keeps them down, for what happens only while a key is down; they are let go
+  whatever happens to the step. In a window worked from its picture the answer to the first tapped keys says so.
 - **The middle of a drawn button.** A point read off a picture is often a few pixels beside the button it was
   meant for, or on its very edge, where a click does nothing. A drawn button is told by its label (words on a
   patch of one colour that ends close by on every side): a `press` with `at` on it, or just beside it with
@@ -653,6 +659,11 @@ answer it.
   neither and name both, the name of one settles it, two places on one button click it; `find` lists what only
   a picture reads; and a second drawn window opened from the canvas (Fixture > Side) is read on its own grid
   with the step that opened it, and a place it was told at is clicked there.
+- Keys: `--check-aim` also checks, with no window, that a letter is made as its own key with its text, a
+  capital as that key with ⇧, and that a character no key makes is typed as text and can't be held.
+  `--selftest-hands` adds, in the canvas (which goes by the key and by how long it is down): a letter arrives
+  as that key, down long enough to be seen; keys with `hold` stay down that long, several together; a hold
+  that is too long or of too many keys sends nothing.
 - Hands plan H7d (voice): `--selftest-voice` makes no sound and uses no microphone — everything is said
   at volume 0, and the person's voice is given as the words a recognizer would have heard. It checks what
   is said (markup, code, tables and addresses are never read out; one or two whole sentences), whose

@@ -1447,3 +1447,19 @@ async def test_a_click_that_changed_nothing_comes_with_a_close_up_of_where_it_we
         got = await MacTool().execute(action="press", at=[594, 36], app="Board", **_kwargs(tmp_path))
         assert got.success and not got.images and "A close-up of where the click went is kept:" in got.content
         assert "A picture of what it changed is kept" not in got.content
+
+
+def test_keys_can_be_held_and_the_seconds_go_as_a_number():
+    """What moves only while a key is down (a game) needs the key held: hold goes through to the app, as a number."""
+    fit = mac_tool.fit
+    assert fit({"app": "Board", "keys": "d", "hold": 2}) == {"app": "Board", "keys": "d", "hold": 2}
+    assert fit({"keys": "right space", "hold": "1.5"})["hold"] == 1.5
+    assert fit({"keys": "d", "hold": "2 s"})["hold"] == 2.0
+    assert fit({"keys": "d", "hold": "3 seconds"})["hold"] == 3.0
+    # Words that are no number stay as they are: the app refuses them in words, nothing is guessed.
+    assert fit({"keys": "d", "hold": "a while"})["hold"] == "a while"
+    assert "hold" not in fit({"keys": "d"})
+    assert "hold" in MacTool.parameters["properties"]
+    steps, why = mac_tool.fit_steps([{"action": "keys", "keys": "d", "hold": 1}])
+    assert not why and steps == [{"action": "keys", "keys": "d", "hold": 1}]
+

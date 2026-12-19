@@ -428,18 +428,67 @@ extension HandsSession {
             if c.text == nil, !presses { moved = true }
         }
         let sent = combos.map(\.words).joined(separator: " ")
+        // hold: the keys go down together and stay down that long (what moves only while a key is down).
+        var hold: Double?
+        if let given = req["hold"], !(given is NSNull) {
+            guard let h = (given as? NSNumber)?.doubleValue ?? (given as? String).flatMap({ Double($0.trimmingCharacters(in: .whitespaces)) }),
+                  h > 0, h <= Self.maxHold else {
+                throw Fail("bad_request", "hold is how many seconds the keys stay down, up to \(Int(Self.maxHold)). For longer, hold again.")
+            }
+            guard combos.count <= Self.maxHeld else {
+                throw Fail("bad_request", "With hold the keys go down together: at most \(Self.maxHeld) of them. Keys one after another go without hold.")
+            }
+            if let none = combos.first(where: { !$0.keyed }) {
+                throw Fail("bad_request", "“\(none.words)” has no key of its own on this keyboard, so it can't be held.")
+            }
+            hold = h
+        }
         try await confirm(t, win, "send \(combos.contains { $0.text != nil } ? "keys" : sent)", risk(ofKeys: combos, t, win, focused), use: .keys)
         // The record never holds what was typed.
         let typed = combos.filter(\.printable).count
         let log = typed == 0 ? "Sent \(sent) to \(t.name)." : "Sent \(combos.count) keys to \(t.name)."
-        return try await withEffects(t, window: win, use: .keys) {
+        let pid = t.pid
+        var out = try await withEffects(t, window: win, use: .keys) {
+            if let hold {
+                // Let go whatever happens (a stop, an error): a key left down keeps acting.
+                var down: [Synth.Combo] = []
+                defer { for c in down.reversed() { Synth.event(c, down: false)?.postToPid(pid) } }
+                for c in combos {
+                    Synth.event(c, down: true)?.postToPid(pid)
+                    down.append(c)
+                    await HandsCLI.nap(0.02)
+                }
+                let t0 = Date()
+                while Date().timeIntervalSince(t0) < hold, !Task.isCancelled { await HandsCLI.nap(0.04) }
+                let held = String(format: "%.1f", Date().timeIntervalSince(t0))
+                return Done(say: "Held \(combos.map(\.words).joined(separator: " + ")) down for \(held) s in \(t.name).", way: "keys",
+                            log: typed == 0 ? "Held \(sent) down for \(held) s in \(t.name)." : "Held \(combos.count) keys down for \(held) s in \(t.name).")
+            }
             for c in combos {
-                Synth.key(c, to: t.pid)
+                if c.keyed {
+                    // Down, a quick finger's time, up: a press with no time in it is no press to a game.
+                    Synth.event(c, down: true)?.postToPid(pid)
+                    await HandsCLI.nap(Synth.tapFor)
+                    Synth.event(c, down: false)?.postToPid(pid)
+                } else {
+                    Synth.key(c, to: pid)
+                }
                 await HandsCLI.nap(0.03)
             }
             return Done(say: "Sent \(sent) to \(t.name).", way: "keys", log: log)
         }
+        // In a window worked from its picture (a game, a canvas) a tap often isn't what is wanted: said once.
+        if hold == nil, plain, (out["by_picture"] as? Bool) == true, let win, !toldHold.contains(AXKey(el: win)), let say = out["say"] as? String {
+            toldHold.insert(AXKey(el: win))
+            out["say"] = say + " (Each key was tapped. Where something moves only while a key is down, as in a game, send keys with "
+                + "hold=seconds: they stay down that long, together.)"
+        }
+        return out
     }
+
+    /// The longest keys are held in one step (seconds), and the most keys held together.
+    static let maxHold = 10.0
+    static let maxHeld = 4
 
     private func menuTitle(_ el: AXUIElement) -> String { AX.string(el, kAXTitleAttribute) ?? "" }
 

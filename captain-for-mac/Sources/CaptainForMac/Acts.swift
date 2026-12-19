@@ -174,6 +174,8 @@ final class HandsSession {
     var pictures: [AXKey: Picture] = [:]
     /// The windows an agent works from their picture: an act in one answers with what it changed in the picture.
     var byPicture: Set<AXKey> = []
+    /// Windows whose agent was told that keys can be held (ActKinds, keys).
+    var toldHold: Set<AXKey> = []
     /// What each window read as when it last looked as it does (Seen): a window that hasn't changed isn't read again.
     var keptReads: [AXKey: KeptRead] = [:]
     /// What a request cost: how many times a window was read, and how long that took.

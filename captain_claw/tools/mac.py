@@ -77,7 +77,7 @@ _PASS_ARGS = (
     "app", "window", "ref", "find", "kind", "text", "mode", "how", "on", "keys", "path", "option", "dir",
     "pages", "front", "url", "with", "all", "limit", "gone", "timeout", "then", "max_side", "at", "of", "marks",
     "full", "in", "to", "to_app", "to_window", "to_kind", "to_of", "by", "hover", "side", "paths", "double", "region",
-    "exact", "expect",
+    "exact", "expect", "hold",
 )
 # Said with a picture of a whole window: small things in it (a word's colour, small print) can't be read off it, and
 # a model that cut the file out and enlarged it got no more detail, three times in one turn.
@@ -362,6 +362,11 @@ def fit(raw: dict[str, Any]) -> dict[str, Any]:
             value = _pair(value)
         elif key == "to" and (not isinstance(value, str) or _POINT.match(value)):
             value = _pair(value)                  # a point; any other text is a ref or a name
+        elif key == "hold" and isinstance(value, str):
+            try:                                  # "2", "1.5 s": the seconds, as a number
+                value = float(value.strip().lower().removesuffix("seconds").removesuffix("sec").removesuffix("s").strip())
+            except ValueError:
+                pass                              # anything else is the app's to refuse, in words
         out[key] = value
     window = out.get("window")
     if isinstance(window, str) and window.strip().isdigit():
@@ -1434,7 +1439,12 @@ class MacTool(Tool):
             "on": {"type": "boolean", "description": "tick: true to tick (default), false to untick."},
             "keys": {"type": "string",
                      "description": "keys: one shortcut (\"cmd+shift+s\") or keys in order, space-separated "
-                                    "(\"down down return\"; tab, esc, pagedown, a letter)."},
+                                    "(\"down down return\"; tab, esc, pagedown, a letter). Each is a short tap; "
+                                    "with hold they go down together and stay down."},
+            "hold": {"type": "number",
+                     "description": "keys: seconds the keys stay down (up to 10), all of them together (\"d\", or "
+                                    "\"right space\"). For what happens only while a key is down — moving or "
+                                    "steering in a game, a key that repeats. Without it every key is a tap."},
             "path": {"type": "string",
                      "description": "menu: the command's place in the menu bar (\"File > Export as PDF…\"). "
                                     "open: a file or folder on the Mac (\"~/Documents/plan.pdf\"). drop: the "
