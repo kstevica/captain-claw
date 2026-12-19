@@ -25,9 +25,20 @@ struct PanelView: View {
                     RunView()
                 }
             }
-            .padding(14)
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 6)
+            .frame(maxHeight: .infinity, alignment: .top)
+            // The lower edge: dragged, the window gets taller or shorter. Nothing else changes its size.
+            ZStack {
+                Capsule().fill(Color.secondary.opacity(0.35)).frame(width: 36, height: 4)
+                PanelGrip()
+            }
+            .frame(height: 12)
+            .help("Drag to make the window taller or shorter")
         }
-        .frame(width: 460)
+        .frame(width: PanelSize.width)
+        .frame(maxHeight: .infinity, alignment: .top)
         .background(VisualEffect().ignoresSafeArea())
         .font(.system(size: prefs.textSize))
     }
@@ -107,6 +118,7 @@ struct Header: View {
                     Button("New topic with \(a.name)") { captain.newTopic() }
                 }
                 Button("Open Flight Deck") { captain.openDeck() }
+                Button("Copy the log of this run") { captain.copyLog() }.disabled(!captain.hasLog)
                 Button(GoLive.shared.state == .off ? "Go live" : "End the stream") {
                     let live = GoLive.shared
                     if live.state != .off {
@@ -184,7 +196,7 @@ struct ComposeView: View {
             ContextCard()
             TaskBox(text: $captain.task,
                     placeholder: captain.agent.map { "What should \($0.name) do? Empty = Handle it" } ?? "What should Captain do?",
-                    onSubmit: { captain.send() })
+                    onSubmit: { captain.send() }, maxHeight: .infinity)
             if let problem = captain.voice.problem {
                 Label(problem, systemImage: "mic.slash").font(.caption).foregroundStyle(.orange)
             }
@@ -446,12 +458,21 @@ struct TaskBox: View {
     let placeholder: String
     let onSubmit: () -> Void
     var minHeight: CGFloat = 58
+    /// How tall it may get: in a window whose height is fixed, the box for a new request takes the room left.
+    var maxHeight: CGFloat = 130
+
+    /// How tall a box under a run is: as its words need, a line at least and about six at most. (In a window
+    /// that keeps its height the room goes to the run above it, not to an empty box.)
+    static func height(for text: String, size: Double, across: Int = 50) -> CGFloat {
+        let lines = text.components(separatedBy: "\n").reduce(0) { $0 + max(1, ($1.count + across - 1) / across) }
+        return min(130, max(22, CGFloat(lines) * CGFloat(size) * 1.3 + 4))
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             ZStack(alignment: .topLeading) {
                 TaskTextView(text: $text, onSubmit: onSubmit, fontSize: prefs.textSize + 1)
-                    .frame(minHeight: minHeight, maxHeight: 130)
+                    .frame(minHeight: minHeight, maxHeight: maxHeight)
                 if text.isEmpty {
                     Text(voice.listening ? (voice.text.isEmpty ? "Listening… say what you need" : voice.text) : placeholder)
                         .foregroundStyle(voice.listening ? Color.primary.opacity(0.75) : Color.secondary)
@@ -598,8 +619,6 @@ struct RunView: View {
     @EnvironmentObject var captain: Captain
     @EnvironmentObject var prefs: Prefs
     @ObservedObject var hands = HandsStore.shared
-    @State private var contentHeight: CGFloat = 80
-
     var running: Bool { captain.phase == .running }
 
     /// The app an agent is in right now, when it isn't the one the request was asked about.
@@ -677,10 +696,10 @@ struct RunView: View {
                         Color.clear.frame(height: 1).id("bottom")
                     }
                     .padding(.trailing, 6)
-                    .background(GeometryReader { g in Color.clear.preference(key: HeightKey.self, value: g.size.height) })
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(height: min(max(contentHeight, 60), 420))
-                .onPreferenceChange(HeightKey.self) { contentHeight = $0 }
+                // The room the window leaves: the window's height is the person's, not what is written here.
+                .frame(maxHeight: .infinity)
                 .onChange(of: captain.live) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
                 .onChange(of: captain.events.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
                 .onChange(of: captain.phase) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
@@ -707,6 +726,13 @@ struct RunView: View {
                     .disabled(!captain.canPaste)
                     .help("Back to the app you were in, with the answer pasted where you were")
                 }
+                Button {
+                    captain.copyLog()
+                } label: {
+                    Label("Copy log", systemImage: "list.bullet.clipboard")
+                }
+                .disabled(!captain.hasLog)
+                .help("The whole run as text: what you asked, every step with its time, the answer")
                 Spacer()
                 if let n = captain.note {
                     Text(n).font(.caption).foregroundStyle(.secondary).transition(.opacity)
@@ -717,7 +743,8 @@ struct RunView: View {
             HStack(alignment: .bottom, spacing: 8) {
                 TaskBox(text: $captain.followUp,
                         placeholder: running ? "Add to it while \(captain.agent?.name ?? "the agent") works…" : "Ask a follow-up…",
-                        onSubmit: { running ? captain.addToRun() : captain.sendFollowUp() }, minHeight: 22)
+                        onSubmit: { running ? captain.addToRun() : captain.sendFollowUp() }, minHeight: 22,
+                        maxHeight: TaskBox.height(for: captain.followUp, size: prefs.textSize + 1))
                 Button {
                     if running { captain.addToRun() } else { captain.sendFollowUp() }
                 } label: {
@@ -750,11 +777,6 @@ struct LiveRow: View {
             }
         }
     }
-}
-
-struct HeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 /// Captain is saying its short line: how to quiet it.

@@ -44,6 +44,8 @@ final class Captain: ObservableObject {
     @Published var events: [RunEvent] = []
     /// When the last of them came.
     var lastEventAt: Date?
+    /// When each of *events* came, one for one: the log of a run says how far into it each line was.
+    var eventTimes: [Date] = []
     @Published var live = ""
     @Published var answer = ""
     @Published var receipt: MacReceipt?   // what was done on this Mac, by count
@@ -792,6 +794,7 @@ final class Captain: ObservableObject {
         clipID = id
         self.asked = asked
         events = []
+        eventTimes = []
         lastEventAt = nil
         live = ""
         answer = ""
@@ -843,6 +846,7 @@ final class Captain: ObservableObject {
         if !r.events.isEmpty {
             events.append(contentsOf: r.events)
             lastEventAt = Date()
+            eventTimes.append(contentsOf: Array(repeating: Date(), count: r.events.count))
         }
         nextEvent = r.next
         live = r.live ?? ""
@@ -871,6 +875,7 @@ final class Captain: ObservableObject {
         folder = nil
         asked = ""
         events = []
+        eventTimes = []
         lastEventAt = nil
         live = ""
         answer = ""
@@ -894,6 +899,23 @@ final class Captain: ObservableObject {
     }
 
     // ── With the answer ──
+
+    /// Is there a run to copy the log of?
+    var hasLog: Bool { (phase == .running || phase == .finished) && !(asked.isEmpty && events.isEmpty) }
+
+    /// The whole run as text to the clipboard: what was asked, every line as it came, the answer. (The window
+    /// shows the lines shortened and the repeated ones as one; this is all of them.)
+    func copyLog() {
+        guard hasLog else { return }
+        let about = capture.map { $0.windowTitle.isEmpty ? $0.appName : "\($0.appName) — \($0.windowTitle)" } ?? ""
+        let text = ActivityLog.text(asked: asked, events: events, times: eventTimes, startedAt: startedAt, agent: agent?.name ?? "",
+                                    about: about, answer: answer.isEmpty ? live : answer, receipt: receipt?.text, error: runError,
+                                    running: phase == .running)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        flash("Log copied")
+    }
 
     func copyAnswer() {
         let pb = NSPasteboard.general

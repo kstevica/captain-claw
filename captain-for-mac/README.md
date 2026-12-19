@@ -216,6 +216,14 @@ the sheets"), its steps ("Pressing “Sheet3” in Microsoft Excel"), and what i
 thinking…", with how long once it takes a while. What is typed is never shown, only that something is. Over,
 it folds to one line, "Worked through 7 steps · See what happened" (`ActivityLog.swift`).
 
+**Copy log** (beside Stop and Copy, and in the "…" menu) puts the whole run on the clipboard as text: what was
+asked, every line as it came with how far into the run it was, each time the model was asked, what you added
+meanwhile, then the answer and Captain's own count of what was done. Nothing is shortened or folded there.
+
+Captain's window keeps its size. It is as wide as it is, and as tall as you make it: drag its lower edge (the
+small bar there). What is in the window never resizes it — a long answer scrolls, and the box for a new request
+takes the room there is. The height is kept between openings (`PanelSize` in `App.swift`).
+
 ### What was really done
 
 Under each answer the panel (and the chat in Flight Deck) says what was done on this Mac: "On your Mac:
@@ -724,6 +732,12 @@ answer it.
   the app's own run with a small window on top, the same inside TLS, a certificate nobody signed refused, an
   address nobody answers at, and that the stream key is never in what the app says. Nothing is played and
   nothing leaves the Mac. Not covered by a check: the microphone, an app's real sound, and a real service.
+- Captain's window: `--check-aim` also checks the height it keeps and what a drag of its lower edge makes of
+  it, and the log of a run as it is copied. `--panel-picture <folder>` (debug builds) lays the window out off
+  the screen at several heights, with little in it and with a lot, checks that it is still the size it was
+  given, and writes a picture of each state. Not covered by a check: the drag itself, with a real pointer.
+- Colours of a board: `--check-keys` also checks that brown is not called orange nor magenta pink, that two
+  colours of one board that can be told apart never get the same word, and that one colour is one word there.
 - Keys: `--check-aim` also checks, with no window, that a letter is made as its own key with its text, a
   capital as that key with ⇧, and that a character no key makes is typed as text and can't be held.
   `--selftest-hands` adds, in the canvas (which goes by the key and by how long it is down): a letter arrives
