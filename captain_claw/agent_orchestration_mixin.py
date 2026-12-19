@@ -589,6 +589,34 @@ _STALL_FIRST_LINE_RE = _re.compile(
 # The least any turn gets; a Drive level may allow more (drive.py), never fewer.
 MAX_STALL_RETRIES = 2
 
+# A reply that held a tool call written as text which could not be run (see
+# ``_unrun_call_markup``) goes back to the model this often in one turn.
+MAX_CALL_AS_TEXT_RETRIES = 2
+_CALL_AS_TEXT_RETRY = (
+    "Your last reply held a tool call written out as text. Text runs nothing, so "
+    "that call was NOT made. Make it now as a real tool call: the tool's exact "
+    "name and its arguments, with nothing written around it."
+)
+_CALL_AS_TEXT_NO_TOOLS = (
+    "Your last reply held a tool call written out as text. No tool can be called "
+    "in this reply, and text runs nothing. Answer in plain words instead."
+)
+
+
+def _unrun_call_markup(content: Any) -> str | None:
+    """The words left of a reply that holds call markup (``dsml.py``,
+    ``call_markup.py``), for a reply none of whose markup could be run; None
+    when the reply holds no such markup."""
+    text = str(content or "")
+    if not text:
+        return None
+    from captain_claw.call_markup import has_call_markup, strip_call_markup
+    from captain_claw.dsml import has_dsml, strip_dsml
+
+    if not (has_dsml(text) or has_call_markup(text)):
+        return None
+    return strip_call_markup(strip_dsml(text)).strip()
+
 # Finish reasons that mean a text answer stopped before it was done: the
 # output limit, or a stream that broke mid-generation (set by the LiteLLM
 # stream collector). Such an answer is continued, up to this many times.
@@ -2384,6 +2412,9 @@ class AgentOrchestrationMixin:
                 from captain_claw.dsml import strip_dsml
 
                 text = strip_dsml(text)  # DeepSeek's call markup is never an answer
+                from captain_claw.call_markup import strip_call_markup
+
+                text = strip_call_markup(text)  # nor is any other model's
             return text
 
         def _backstopped(text: Any) -> Any:
@@ -3060,6 +3091,9 @@ class AgentOrchestrationMixin:
         # Write-loop detection: track how many times each file path is written.
         _write_path_counts: dict[str, int] = {}
         _write_loop_nudged = False
+        # A reply whose tool call was written as text and could not be run goes
+        # back to the model this many times a turn.
+        _call_as_text_sent_back = 0
         if planned_turn_iterations != base_turn_iterations:
             self._emit_tool_output(
                 "completion_gate",
@@ -4219,6 +4253,34 @@ class AgentOrchestrationMixin:
 
             # ── Embedded tool calls (fallback) ────────────────────
             embedded_calls = self._extract_tool_calls_from_content(response.content)
+            # A call written as text that could not be read (broken or cut off
+            # markup, a tool there isn't) ran nothing, and what is left of the
+            # reply is at best "making the call now". It ended the turn that
+            # way: silently, mid-task. It goes back to the model instead.
+            if not embedded_calls:
+                _unrun = _unrun_call_markup(response.content)
+                if _unrun is not None and _call_as_text_sent_back < MAX_CALL_AS_TEXT_RETRIES:
+                    _call_as_text_sent_back += 1
+                    turn_register.note_check("stall", "sent_back", "call_as_text")
+                    _has_tools = bool(tool_defs)
+                    log.warning(
+                        "Tool call written as text could not be run; sent back",
+                        attempt=_call_as_text_sent_back,
+                        force_tool=_has_tools,
+                        words_left=len(_unrun),
+                    )
+                    if _unrun:
+                        self._add_session_message(role="assistant", content=_unrun, origin="rejected")
+                    self._add_session_message(
+                        role="user",
+                        content=_CALL_AS_TEXT_RETRY if _has_tools else _CALL_AS_TEXT_NO_TOOLS,
+                    )
+                    if _has_tools:
+                        self._force_tool_on_next_call()
+                    continue
+                if _unrun is not None:
+                    # Sent back as often as it may be: what goes on is the words.
+                    response.content = _unrun
             if embedded_calls:
                 log.info(
                     "Tool calls found in response text",
@@ -4229,7 +4291,9 @@ class AgentOrchestrationMixin:
                 # DeepSeek's tool-call markup is the call, never chat text.
                 from captain_claw.dsml import strip_dsml
 
-                _emb_text = strip_dsml(str(response.content or "").strip())
+                from captain_claw.call_markup import strip_call_markup
+
+                _emb_text = strip_call_markup(strip_dsml(str(response.content or "").strip()))
                 # Judged after the calls, like explicit ones (see above).
                 _held_claim = (_emb_text if self._claims_send(_emb_text, user_input, _offered_tools)
                                else "")

@@ -1442,6 +1442,11 @@ class AgentSessionMixin:
 
             if has_dsml(content):
                 content = strip_dsml(content)
+            # So is the call markup of any other model's template (call_markup.py).
+            from captain_claw.call_markup import has_call_markup, strip_call_markup
+
+            if has_call_markup(content):
+                content = strip_call_markup(content)
         # Attach model label for assistant messages so the UI can display it.
         model_label = ""
         if role == "assistant":
