@@ -1821,6 +1821,12 @@ async def clip_send(request: Request, user: dict = Depends(get_clip_caller)):
     host, port = str(agent.get("host") or "localhost"), int(agent["port"])
     auth = _agent_auth(port)
     note = str(meta.get("note") or "").strip()
+    if is_screen:
+        from captain_claw.flight_deck import mac_hands
+
+        # A Mac that lends its hands: the agent may go to another app than the one captured, and start one.
+        if mac_hands.connected_token_ids(user_id):
+            turn["context_notes"] = [*turn["context_notes"], mac_hands.OTHER_APP_NOTE]
     if is_screen and note and action in ("auto", "ask"):
         from captain_claw.flight_deck import mac_turbo
 

@@ -31,8 +31,14 @@ menu says so ([Updates](#updates)).
   reply, Improve, Translate, What's wrong?, Make tasks, Remember, Save it.
 - The agent's steps and answer show in the panel; **Copy** or **Paste into
   <app>** puts it back where you were; ask follow-ups about the same capture.
-- **Select application.** The line above a request names the window it is about. Its menu lists the open
-  apps: pick one and Captain reads that app's window afresh, without your leaving Captain's window to click it.
+- **Select application**, always there. Captain reads the app that was in front when you called it, and that
+  isn't always the one you mean (you look at one window while the keyboard is in another). The menu is in
+  Captain's window in every state — while you write a request and after an answer — and lists the open apps:
+  pick one and Captain reads that app's window afresh, without your leaving Captain to click it. What you had
+  written stays. The app an agent last worked in is first in the list, marked.
+- **The app in hand moves with the agent.** When an agent goes to another app for a request, Captain's window
+  says where it is now ("→ now in …"). A request you ask from Captain's own window afterwards is about that
+  app, until you go to another one yourself.
 - **Speech to text: this Mac or Soniox.** Settings → Voice → Speech to text: "This Mac (Apple)", or "Soniox,
   through Flight Deck" — what you say goes to your deck while you speak and from there to Soniox, with the
   deck's Soniox connection (the Mac holds no key), and the words come back as you go. The language is a hint;
@@ -143,6 +149,15 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   is right. A playbook changes no rule — what you are asked first and what is never worked stay as they are.
   The pages are plain text files in `captain_claw/instructions/mac_playbooks/`, one per app; adding one is
   adding a file (`captain_claw/mac_playbooks.py`).
+- **An agent goes to the app a request needs, and starts it.** The capture is of the app that was in front;
+  a request can be about another one, or about one that isn't open. The agent is told so with each request
+  from the Mac, and not to ask you to switch for it. `open` starts an app by what you would call it: its whole
+  name, the beginning of it, or a word of it ("Paint" for a suite's paint program, a game's name). Apps are
+  looked for where they are installed: Applications and its folders, your own Applications folder, the
+  system's apps, and where game stores keep their games. Several that fit are all named, none is guessed.
+  `apps` with `all: true` also lists what is installed and not open. Downloads, the Desktop and mounted disk
+  images are not searched: an app there is opened by its path, which asks you. The first use of an app is
+  still asked at the Mac ("App by app" above), unless you turned that off.
 - **A click is checked first.** Before the pointer presses anything, Captain asks what is at that point. Another
   app's window, another window of the same app, a sheet or another control there: nothing is clicked, and the
   agent is told what is in the way. Some apps name only the area at a point (a strip of sheet tabs, for one);

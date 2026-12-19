@@ -131,6 +131,8 @@ final class HandsSession {
     var dropped: (() -> Bool)?
     static let droppedSay = "Not done: nobody was waiting for this request any more."
     private var currentPid: pid_t?
+    /// The most installed apps `apps` names in one answer.
+    static let installedCap = 150
     private var watches: [pid_t: Watch] = [:]
     private var baselines: [AXKey: (lines: [String], at: Date)] = [:]
     /// H6: the last reading of a window, used again while its app has said nothing since.
@@ -301,7 +303,7 @@ final class HandsSession {
 
     private func dispatch(_ action: String, _ req: [String: Any], inBatch: Bool) async throws -> [String: Any] {
         switch action {
-        case "apps": return apps()
+        case "apps": return apps(req)
         case "look": return try await look(req)
         case "find": return try await find(req)
         case "see": return try await see(req)
@@ -683,7 +685,8 @@ final class HandsSession {
 
     // ── apps, look, find ──
 
-    func apps() -> [String: Any] {
+    /// What is open; with all=true also what is installed and not open (find = a part of a name, to narrow it).
+    func apps(_ req: [String: Any] = [:]) -> [String: Any] {
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         var lines: [String] = []
         var list: [[String: Any]] = []
@@ -712,7 +715,20 @@ final class HandsSession {
             list.append(["name": name, "bundle": app.bundleIdentifier ?? "", "pid": Int(app.processIdentifier),
                          "front": app.processIdentifier == front, "hidden": app.isHidden, "windows": Array(titles), "allowed": true])
         }
-        return ["say": lines.joined(separator: "\n"), "apps": list]
+        var out: [String: Any] = ["apps": list]
+        if (req["all"] as? Bool) ?? false {
+            let open = Set(list.compactMap { ($0["name"] as? String).map(Self.norm) })
+            let want = Self.norm((req["find"] as? String) ?? "")
+            let rest = Installed.all().filter { !$0.system && !open.contains(Self.norm($0.name)) && (want.isEmpty || Self.norm($0.name).contains(want)) }
+            let names = rest.prefix(Self.installedCap).map(\.name)
+            lines.append("")
+            lines.append(names.isEmpty ? "Installed and not open: none" + (want.isEmpty ? "." : " whose name has “\(want)”.")
+                         : "Installed and not open (open starts one by its name): " + names.joined(separator: ", ")
+                           + (rest.count > names.count ? " — and \(rest.count - names.count) more: narrow it with find='a part of the name'." : "."))
+            out["installed"] = Array(names)
+        }
+        out["say"] = lines.joined(separator: "\n")
+        return out
     }
 
     func windowState(_ t: Target, _ win: AXUIElement) -> String {

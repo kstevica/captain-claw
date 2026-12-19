@@ -238,6 +238,8 @@ def act_words(action: str, args: dict | None = None) -> tuple[str, str]:
     args = args if isinstance(args, dict) else {}
     app = app_said(args)
     if action == "apps":
+        if args.get("all"):
+            return "Seeing which apps are installed", "Saw which apps are installed"
         return "Seeing which apps are open", "Saw which apps are open"
     if action == "look":
         return f"Looking at {app or 'a window'}", f"Looked at {app or 'a window'}"
@@ -359,6 +361,18 @@ def _for_agent(owner: str, slug: str) -> list[_Conn]:
     then one whose screen isn't locked."""
     pinned = _PINNED.get((str(owner), str(slug)))
     return sorted(connections(owner), key=lambda c: (c.token_id != pinned, bool(c.locked)))
+
+
+# With a request from a Mac that lends its hands. The capture is of the app that was in front when the person
+# asked, and they don't always mean that one: they looked at a game and the keyboard was in a browser, or they
+# asked for something to be done in an app that wasn't open at all. An agent that took the capture for the
+# subject answered about the wrong window, or asked the person to go to the right one first.
+OTHER_APP_NOTE = (
+    "The capture shows the app that was in front when this was asked, which is not always the app it is about. "
+    "When the request names or needs another app — one that isn't open, or a game, too — go there yourself with "
+    "the mac tool: apps lists what is open (all=true: also what is installed), open starts an app by its name, "
+    "show with front=true brings an open one forward. Don't ask the person to switch to it or to start it for you. "
+    "When it is about the captured window, stay in that window.")
 
 
 def connected_token_ids(user_id: str) -> set[str]:

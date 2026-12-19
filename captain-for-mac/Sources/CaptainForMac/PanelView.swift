@@ -212,6 +212,39 @@ struct ComposeView: View {
     }
 }
 
+/// Which app a request is about. Captain reads the app that was in front when it was called, and that isn't
+/// always the one the person means (they look at one window and the keyboard is in another): here they pick
+/// it, without leaving Captain. In every state of Captain's window; off only while something is under way.
+struct AppPicker: View {
+    @EnvironmentObject var captain: Captain
+
+    /// An app's icon at the size of a menu's row.
+    static func small(_ icon: NSImage?) -> NSImage {
+        let out = (icon?.copy() as? NSImage) ?? NSImage()
+        out.size = NSSize(width: 16, height: 16)
+        return out
+    }
+
+    var body: some View {
+        Menu("Select application") {
+            ForEach(captain.appsToPick) { row in
+                Button {
+                    captain.trigger(app: row.app)
+                } label: {
+                    Label {
+                        Text(row.title)
+                    } icon: {
+                        Image(nsImage: Self.small(row.app.icon))
+                    }
+                }
+            }
+        }
+        .menuStyle(.borderlessButton).fixedSize().font(.caption)
+        .disabled(captain.phase == .running || captain.phase == .sending || captain.phase == .capturing)
+        .help("Choose the app this is about: Captain reads its window afresh")
+    }
+}
+
 struct ContextCard: View {
     @EnvironmentObject var captain: Captain
 
@@ -221,6 +254,8 @@ struct ContextCard: View {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("Reading the screen…").foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    AppPicker()
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             } else if let cap = captain.capture {
@@ -236,6 +271,7 @@ struct ContextCard: View {
                         }
                     }
                     Spacer(minLength: 0)
+                    AppPicker()
                 }
                 FlowLayout(spacing: 6) {
                     if !cap.selection.isEmpty {
@@ -551,16 +587,16 @@ struct ReceiptRow: View {
 struct RunView: View {
     @EnvironmentObject var captain: Captain
     @EnvironmentObject var prefs: Prefs
+    @ObservedObject var hands = HandsStore.shared
     @State private var contentHeight: CGFloat = 80
 
-    /// An app's icon at the size of a menu's row.
-    static func small(_ icon: NSImage?) -> NSImage {
-        let out = (icon?.copy() as? NSImage) ?? NSImage()
-        out.size = NSSize(width: 16, height: 16)
-        return out
-    }
-
     var running: Bool { captain.phase == .running }
+
+    /// The app an agent is in right now, when it isn't the one the request was asked about.
+    var movedTo: String? {
+        guard running, let app = hands.working?.app, !app.isEmpty, app != captain.capture?.appName else { return nil }
+        return app
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -569,30 +605,23 @@ struct RunView: View {
                     AppIcon(bundleID: cap.bundleID).frame(width: 16, height: 16)
                     Text(cap.windowTitle.isEmpty ? cap.appName : cap.windowTitle)
                         .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).font(.caption)
-                    Spacer()
-                    // Which app the request is about: the person picks it here, instead of leaving Captain,
-                    // clicking that app's window and calling Captain again.
-                    Menu("Select application") {
-                        ForEach(captain.openApps, id: \.processIdentifier) { app in
-                            Button {
-                                captain.trigger(app: app)
-                            } label: {
-                                Label {
-                                    Text((app.localizedName ?? "") + (app.processIdentifier == cap.pid ? " (read again)" : ""))
-                                } icon: {
-                                    Image(nsImage: Self.small(app.icon))
-                                }
-                            }
-                        }
+                    if let app = movedTo {
+                        // The agent went to another app for this (opened it, or brought it forward).
+                        Text("→ now in \(app)").lineLimit(1).foregroundStyle(.secondary).font(.caption)
                     }
-                    .menuStyle(.borderlessButton).fixedSize().font(.caption).disabled(running)
-                    .help("Choose the app this is about: Captain reads its window afresh")
-                }
-            } else if let name = captain.recordingName {
-                HStack(spacing: 6) {
-                    Image(systemName: "record.circle").foregroundStyle(.secondary)
-                    Text("Your recording “\(name)”").lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).font(.caption)
                     Spacer()
+                    AppPicker()
+                }
+            } else {
+                HStack(spacing: 6) {
+                    if let name = captain.recordingName {
+                        Image(systemName: "record.circle").foregroundStyle(.secondary)
+                        Text("Your recording “\(name)”").lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).font(.caption)
+                    } else if let app = movedTo {
+                        Text("Now in \(app)").lineLimit(1).foregroundStyle(.secondary).font(.caption)
+                    }
+                    Spacer()
+                    AppPicker()
                 }
             }
             SpeakingRow()

@@ -1236,3 +1236,34 @@ def test_an_agent_that_went_away_mid_turn_is_said_in_words(monkeypatch):
     assert "memory" in told and "restarted it" in told and "1000" not in told
     # Any other error is still told as it is.
     assert bc._why_it_ended(RuntimeError("the agent's port is closed"), "helper") == "the agent's port is closed"
+
+
+@pytest.mark.asyncio
+async def test_a_request_from_a_mac_that_lends_its_hands_says_the_agent_may_go_to_another_app(deck, monkeypatch):
+    """A request was asked with a browser in front and a game on screen: the agent answered about the browser,
+    and asked the person to go to the game. The capture is where they were, not always what they mean."""
+    from captain_claw.flight_deck import mac_hands
+
+    c = deck["client"]
+    pat = {"Authorization": f"Bearer {await _pair(c, deck['jwt'])}"}
+    meta = {"kind": "screen", "agent": "scout", "action": "ask", "note": "Start the game and play a round",
+            "screen": {"app": "Notes", "window": "Shopping"}}
+
+    async def send(m):
+        res = await c.post("/fd/clip/send", headers=pat, files=_form(m, screen=[("screen.md", b"# Notes\n")]))
+        assert res.status_code == 200, res.text
+        return await _until_done(c, pat, res.json()["clip_id"])
+
+    # No Mac lends its hands: nothing to go anywhere with.
+    monkeypatch.setattr(mac_hands, "connected_token_ids", lambda user_id: set())
+    await send(meta)
+    assert mac_hands.OTHER_APP_NOTE not in deck["agent"].frames[-1]["context_notes"]
+    monkeypatch.setattr(mac_hands, "connected_token_ids", lambda user_id: {"tok"})
+    await send(meta)
+    notes = deck["agent"].frames[-1]["context_notes"]
+    assert mac_hands.OTHER_APP_NOTE in notes
+    for word in ("not always the app it is about", "open starts an app", "all=true", "Don't ask the person to switch",
+                 "stay in that window"):
+        assert word in mac_hands.OTHER_APP_NOTE
+    assert mac_hands.act_words("apps", {"all": True})[0] == "Seeing which apps are installed"
+    assert mac_hands.act_words("apps", {})[0] == "Seeing which apps are open"
