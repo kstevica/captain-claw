@@ -13,6 +13,10 @@ import CoreGraphics
 // The deck answers each picture ("frame_ok") when it has been taken in. With "as fast as they are described"
 // the next is taken then; with a pace, one goes every so often, as long as no more than a few are still
 // being described. A picture in which nothing changed goes as a word, with no picture.
+//
+// When the agent doesn't read the descriptions, the deck stops making them: it holds the newest picture and
+// answers "idle" (a moment late, so "as fast as they are described" slows down by itself). The agent's next
+// read describes that picture and wakes the view.
 
 @MainActor
 final class LiveView {
@@ -77,7 +81,8 @@ final class LiveView {
             var out = "Live view: picture \(pictures) sent \(Self.ago(now.timeIntervalSince(sentAt))) ago"
             if let doneAt {
                 let took = Self.ago(doneAt.timeIntervalSince(sentAt))
-                out += letGo != nil ? ", not described (the deck was still on earlier ones)"
+                out += letGo == "idle" ? ", held, not described: the agent isn't reading the live view (it wakes when it does)"
+                    : letGo != nil ? ", not described (the deck was still on earlier ones)"
                     : ", described \(Self.ago(now.timeIntervalSince(doneAt))) ago · took \(took)"
             } else {
                 out += ", being described…" + (tookBefore.map { " · the one before took \(Self.ago($0))" } ?? "")
@@ -289,6 +294,9 @@ final class LiveView {
             note: p.words(now: t0.addingTimeInterval(15)))
         p.sameAt = nil; p.letGo = "busy"
         add("one the deck let go says so", p.words(now: t0.addingTimeInterval(2)).hasSuffix("not described (the deck was still on earlier ones)"))
+        p.letGo = "idle"
+        add("…and one that is held while the agent doesn't read says that, and that it wakes",
+            p.words(now: t0.addingTimeInterval(2)).hasSuffix("held, not described: the agent isn't reading the live view (it wakes when it does)"))
         p.off = "privacy"
         add("…and one that was ended says why", p.words(now: t0).hasPrefix("Live view. Off for this run: your privacy gate is on"))
         add("a long time is said in minutes", Progress.ago(75) == "1 min 15 s" && Progress.ago(-1) == "0.0 s")
