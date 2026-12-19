@@ -791,17 +791,29 @@ extension HandsSession {
         return ["/Applications/", "/System/Applications/", "/System/Library/CoreServices/"].contains { path.hasPrefix($0) }
     }
 
+    /// The one installed app *name* stands for (its bundle id, its name, or enough of its name): Installed.swift.
     private static func appURL(_ name: String) -> URL? {
         if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: name) { return u }
-        let want = norm(name.hasSuffix(".app") ? String(name.dropLast(4)) : name)
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        for dir in ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities", home + "/Applications"] {
-            guard let items = try? FileManager.default.contentsOfDirectory(atPath: dir) else { continue }
-            if let hit = items.first(where: { $0.hasSuffix(".app") && norm(String($0.dropLast(4))) == want }) {
-                return URL(fileURLWithPath: dir).appendingPathComponent(hit)
-            }
-        }
+        if case .one(let app) = Installed.find(name, in: Installed.all()) { return app.url }
         return nil
+    }
+
+    /// The app to start for *name*, or why none is: several fit (which), or nothing does (and what is near).
+    private static func appToStart(_ name: String) throws -> URL {
+        if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: name) { return u }
+        let apps = Installed.all()
+        switch Installed.find(name, in: apps) {
+        case .one(let app):
+            return app.url
+        case .several(let some):
+            throw Fail("ambiguous", "Several apps on this Mac fit “\(name)”: " + some.map { "“\($0.name)”" }.joined(separator: ", ")
+                       + ". Name the one you mean.")
+        case .none:
+            let near = Installed.near(name, in: apps)
+            throw Fail("not_found", "No app “\(name)” on this Mac."
+                       + (near.isEmpty ? "" : " Near it: " + near.map { "“\($0)”" }.joined(separator: ", ") + ".")
+                       + " apps with all=true lists what is installed.")
+        }
     }
 
     /// Start an app, or open a file or an address. Brought to the front when asked, or when the person wants to
@@ -864,16 +876,18 @@ extension HandsSession {
         if let running = Self.findApp(name) {
             let t = try target(pid: running.processIdentifier)
             if asked || (front && !windows(t).isEmpty) { return try await show(["app": "pid:\(running.processIdentifier)", "front": true]) }
-            return ["say": "\(running.localizedName ?? name) is already open.", "way": "none"]
+            return ["say": "\(running.localizedName ?? name) is already open. Steps that name no app go to it from here on.", "way": "none"]
         }
-        guard let url = Self.appURL(name) else { throw Fail("not_found", "No app “\(name)” on this Mac.") }
+        let url = try Self.appToStart(name)
         try admit(at: url, name)
         do {
             let app = try await NSWorkspace.shared.openApplication(at: url, configuration: cfg)
             let t = try target(pid: app.processIdentifier)
-            _ = await poll(6) { !self.windows(t).isEmpty }
+            // A game takes its time to its first window.
+            _ = await poll(12) { !self.windows(t).isEmpty }
             let n = windows(t).count
-            return ["say": "Opened \(t.name) (\(where_))" + (n == 0 ? "; it has no window yet." : "."), "way": "element"]
+            return ["say": "Started \(t.name) (\(where_))" + (n == 0 ? "; it has no window yet: wait for one." : ".")
+                    + " Steps that name no app go to it from here on.", "way": "element"]
         } catch let f as Fail { throw f } catch {
             throw Fail("no_effect", "Couldn't open \(name): \(error.localizedDescription)")
         }

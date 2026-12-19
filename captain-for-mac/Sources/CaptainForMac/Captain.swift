@@ -71,6 +71,12 @@ final class Captain: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var pairTask: Task<Void, Never>?
     private var lastApp: NSRunningApplication?
+    /// When the person last went to an app themself.
+    private var lastAppAt = Date.distantPast
+    /// The app an agent last worked in on this Mac, and when: the app in hand moves with the agent, so a
+    /// request asked from Captain's own window after it is about that app.
+    @Published private(set) var agentApp: NSRunningApplication?
+    private var agentAppAt = Date.distantPast
     private var sourceApp: NSRunningApplication?
     private var bag: Set<AnyCancellable> = []
     // The voice (Speech.swift): a run asked by voice ends with a short spoken line.
@@ -94,6 +100,15 @@ final class Captain: ObservableObject {
                 guard let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                       app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
                 self?.lastApp = app
+                self?.lastAppAt = Date()
+            }
+            .store(in: &bag)
+        HandsStore.shared.$working
+            .sink { [weak self] working in
+                guard let name = working?.app, !name.isEmpty, let app = HandsSession.findApp(name),
+                      app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+                self?.agentApp = app
+                self?.agentAppAt = Date()
             }
             .store(in: &bag)
         voice.onFinish = { [weak self] text, _ in self?.voiceDone(text) }
@@ -290,8 +305,40 @@ final class Captain: ObservableObject {
             .sorted { ($0.localizedName ?? "").localizedCaseInsensitiveCompare($1.localizedName ?? "") == .orderedAscending }
     }
 
+    /// One row of the "Select application" menu.
+    struct PickRow: Identifiable {
+        let app: NSRunningApplication
+        let title: String
+        var id: pid_t { app.processIdentifier }
+    }
+
+    /// The agent's app, while it still runs.
+    private var agentAppNow: NSRunningApplication? {
+        guard let a = agentApp, !a.isTerminated else { return nil }
+        return a
+    }
+
+    /// The menu's rows: the app an agent last worked in first, then the others by name.
+    var appsToPick: [PickRow] {
+        let agent = agentAppNow?.processIdentifier
+        let apps = openApps.sorted { a, b in (a.processIdentifier == agent ? 0 : 1) < (b.processIdentifier == agent ? 0 : 1) }
+        return apps.map { app in
+            var notes: [String] = []
+            if app.processIdentifier == agent { notes.append("the agent worked here") }
+            if app.processIdentifier == capture?.pid { notes.append("read again") }
+            return PickRow(app: app, title: (app.localizedName ?? "") + (notes.isEmpty ? "" : " (" + notes.joined(separator: ", ") + ")"))
+        }
+    }
+
+    /// The app a request asked from Captain's own window is about: the one the person was in last, or the one
+    /// an agent has worked in since.
+    private var appBehind: NSRunningApplication? {
+        if let a = agentAppNow, agentAppAt > lastAppAt { return a }
+        return lastApp
+    }
+
     /// Start over. *chosen*: the app the person picked in Captain's window; else the one in front (or, with
-    /// Captain itself in front, the one they were in last).
+    /// Captain itself in front, the one they were in last, or the one an agent has worked in since).
     func trigger(held: Bool = false, app chosen: NSRunningApplication? = nil) {
         if phase == .sending || phase == .running {
             showPanel?(nil)
@@ -300,12 +347,17 @@ final class Captain: ObservableObject {
             return
         }
         let front = NSWorkspace.shared.frontmostApplication
-        let app = chosen ?? (front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front) ?? lastApp
-        if chosen != nil { lastApp = chosen }
+        let app = chosen ?? (front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front) ?? appBehind
+        if chosen != nil {
+            lastApp = chosen
+            lastAppAt = Date()
+        }
+        // Another app picked while a request is being written: what is written stays.
+        let written = chosen != nil && phase == .compose ? task : ""
         let mouse = Self.mouseTopLeft()
         sourceApp = app
         resetRun()
-        task = ""
+        task = written
         error = nil
         capture = nil
         phase = .capturing
