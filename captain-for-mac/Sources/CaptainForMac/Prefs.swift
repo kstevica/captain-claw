@@ -144,6 +144,8 @@ final class Prefs: ObservableObject {
     @Published var speakVoice: String { didSet { d.set(speakVoice, forKey: "speakVoice") } }
     @Published var speakInterrupt: Bool { didSet { d.set(speakInterrupt, forKey: "speakInterrupt") } }
     @Published var textSize: Double { didSet { d.set(textSize, forKey: "textSize") } }
+    /// How tall Captain's window is: the person's to set (they drag its lower edge), never changed by what is in it.
+    @Published var panelHeight: Double { didSet { d.set(panelHeight, forKey: "panelHeight") } }
     @Published var turbo: Bool { didSet { d.set(turbo, forKey: "turbo") } }
     @Published var turboJev: Bool { didSet { d.set(turboJev, forKey: "turboJev") } }
     @Published var turboPictures: TurboPictures { didSet { d.set(turboPictures.rawValue, forKey: "turboPictures") } }
@@ -192,6 +194,7 @@ final class Prefs: ObservableObject {
             "speakVoice": "",
             "speakInterrupt": false,
             "textSize": 13.0,
+            "panelHeight": PanelSize.usual,
             "turbo": false,
             "turboJev": true,
             "turboPictures": TurboPictures.off.rawValue,
@@ -229,6 +232,7 @@ final class Prefs: ObservableObject {
         speakVoice = d.string(forKey: "speakVoice") ?? ""
         speakInterrupt = d.bool(forKey: "speakInterrupt")
         textSize = min(18, max(11, d.double(forKey: "textSize")))
+        panelHeight = PanelSize.kept(d.double(forKey: "panelHeight"), room: .greatestFiniteMagnitude)
         turbo = d.bool(forKey: "turbo")
         turboJev = d.bool(forKey: "turboJev")
         turboPictures = TurboPictures(rawValue: d.string(forKey: "turboPictures") ?? "") ?? .off

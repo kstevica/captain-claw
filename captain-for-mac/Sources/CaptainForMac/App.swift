@@ -16,7 +16,7 @@ enum Main {
         #if !DEBUG
         let devOnly = ["--probe", "--fixture", "--hands-trial", "--survey", "--outline", "--act", "--selftest-hands", "--selftest", "--demo",
                        "--hands-link", "--selftest-link", "--selftest-record", "--selftest-voice", "--say", "--selftest-away", "--selftest-ship",
-                       "--middle", "--check-keys", "--check-own-window", "--check-change", "--check-apps", "--check-aim", "--stream-test"]
+                       "--middle", "--check-keys", "--check-own-window", "--check-change", "--check-apps", "--check-aim", "--stream-test", "--panel-picture"]
         if let flag = devOnly.first(where: args.contains) {
             FileHandle.standardError.write(Data("\(flag) exists only in a debug build (swift build).\n".utf8))
             exit(2)
@@ -38,6 +38,7 @@ enum Main {
         // The buttons drawn in a picture file, and where a click at a point of it would go.
         if args.contains("--middle") { Middle.cli(args); return }
         if args.contains("--check-keys") { Keys.checkCLI(); return }
+        if args.contains("--panel-picture") { PanelCheck.run(args); return }
         if args.contains("--check-change") { PictureChange.checkCLI(); return }
         // Pointing at the exact spot: small print read, a name's own place, a part's shape, where a click went.
         if args.contains("--check-aim") { ScreenImage.aimCheckCLI(); return }
@@ -335,7 +336,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var top: CGFloat?
 
     init(captain: Captain, prefs: Prefs) {
-        panel = CaptainPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 300),
+        panel = CaptainPanel(contentRect: NSRect(x: 0, y: 0, width: PanelSize.width, height: prefs.panelHeight),
                              styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
                              backing: .buffered, defer: false)
         super.init()
@@ -350,8 +351,10 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.delegate = self
         panel.onEscape = { MainActor.assumeIsolated { Captain.shared.close() } }
         let host = NSHostingController(rootView: PanelView().environmentObject(captain).environmentObject(prefs))
-        host.sizingOptions = [.preferredContentSize]
+        // The window is as wide as it is and as tall as the person made it: what is in it never resizes it.
+        host.sizingOptions = []
         panel.contentViewController = host
+        panel.setContentSize(NSSize(width: PanelSize.width, height: prefs.panelHeight))
         panel.contentView?.wantsLayer = true
         panel.contentView?.layer?.cornerRadius = 14
         panel.contentView?.layer?.masksToBounds = true
@@ -364,11 +367,13 @@ final class PanelController: NSObject, NSWindowDelegate {
             let cocoa = NSPoint(x: mouse.x, y: h - mouse.y)
             let screen = NSScreen.screens.first { $0.frame.contains(cocoa) } ?? NSScreen.main ?? NSScreen.screens[0]
             let vf = screen.visibleFrame
-            let w = panel.frame.width
+            let w = PanelSize.width
             let x = cocoa.x > vf.midX ? vf.minX + 24 : vf.maxX - w - 24
             let topY = vf.maxY - 60
             top = topY
-            panel.setFrameOrigin(NSPoint(x: x, y: topY - panel.frame.height))
+            // As tall as the person left it, or as this screen has room for under where it opens.
+            let tall = PanelSize.kept(Prefs.shared.panelHeight, room: topY - vf.minY - 12)
+            panel.setFrame(NSRect(x: x, y: topY - tall, width: w, height: tall), display: true)
         }
         panel.orderFrontRegardless()
     }
@@ -394,6 +399,74 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     func windowDidMove(_ notification: Notification) {
         top = panel.frame.maxY
+    }
+}
+
+/// How big Captain's window is. Its width is fixed; its height is the person's: they drag the lower edge, and
+/// that height is kept. Nothing in the window changes either by itself.
+enum PanelSize {
+    static let width: CGFloat = 460
+    static let usual: Double = 560
+    static let least: Double = 360
+
+    /// A height asked for, kept to what a window can be: never under *least*, never over the *room* there is.
+    static func kept(_ height: Double, room: Double) -> Double {
+        let h = height.isFinite && height > 0 ? height : usual
+        return max(least, min(h, max(least, room)))
+    }
+
+    /// The height after a drag of the lower edge: *down* points further down the screen make it that much taller.
+    static func dragged(from height: Double, down: Double, room: Double) -> Double { kept(height + down, room: room) }
+
+    static func checks() -> [(name: String, ok: Bool, note: String)] {
+        var out: [(name: String, ok: Bool, note: String)] = []
+        func add(_ name: String, _ ok: Bool, note: String = "") { out.append((name, ok, note)) }
+        add("Captain's window is as tall as the person made it, within what a screen has room for",
+            kept(700, room: 900) == 700 && kept(700, room: 500) == 500 && kept(100, room: 900) == least && kept(0, room: 900) == usual
+                && kept(.nan, room: 900) == usual && kept(700, room: 200) == least)
+        add("…and dragging its lower edge down makes it taller, up shorter, by as much as the pointer went",
+            dragged(from: 500, down: 120, room: 900) == 620 && dragged(from: 500, down: -80, room: 900) == 420
+                && dragged(from: 500, down: -400, room: 900) == least && dragged(from: 500, down: 4000, room: 900) == 900)
+        add("the box under a run is as tall as its words need, never an empty half of the window",
+            TaskBox.height(for: "", size: 14) == 22.2 && TaskBox.height(for: "one\ntwo\nthree", size: 14) > 50
+                && TaskBox.height(for: String(repeating: "word ", count: 30), size: 14) > 50
+                && TaskBox.height(for: String(repeating: "a\n", count: 40), size: 14) == 130, note: "\(TaskBox.height(for: "", size: 14))")
+        return out
+    }
+}
+
+/// The lower edge of Captain's window: dragged, it changes the window's height (the top stays where it is).
+struct PanelGrip: NSViewRepresentable {
+    func makeNSView(context: Context) -> GripView { GripView() }
+    func updateNSView(_ v: GripView, context: Context) {}
+
+    final class GripView: NSView {
+        private var startHeight: CGFloat = 0
+        private var startY: CGFloat = 0
+        private var top: CGFloat = 0
+
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeUpDown) }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let w = window else { return }
+            startHeight = w.frame.height
+            startY = NSEvent.mouseLocation.y
+            top = w.frame.maxY
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let w = window else { return }
+            let floor = (w.screen ?? NSScreen.main)?.visibleFrame.minY ?? 0
+            let h = PanelSize.dragged(from: startHeight, down: startY - NSEvent.mouseLocation.y, room: top - floor - 4)
+            w.setFrame(NSRect(x: w.frame.minX, y: top - h, width: w.frame.width, height: h), display: true)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard let w = window else { return }
+            Prefs.shared.panelHeight = Double(w.frame.height)
+        }
     }
 }
 

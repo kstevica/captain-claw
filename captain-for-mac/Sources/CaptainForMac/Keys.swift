@@ -214,9 +214,14 @@ enum Keys {
         // Faces in rows one under the other are told as a board; where its faces differ in colour, each one's is said.
         let cell = cells(rowFaces)
         var tinted = Set<Int>()
+        var named: [Int: String] = [:]
         for g in Set(cell.compactMap { $0?.grid }) {
             let own = rowFaces.indices.filter { cell[$0]?.grid == g }
-            if let first = own.first, own.contains(where: { differ(rowFaces[$0].colour, rowFaces[first].colour) >= 40 }) { tinted.insert(g) }
+            if let first = own.first, own.contains(where: { differ(rowFaces[$0].colour, rowFaces[first].colour) >= 40 }) {
+                tinted.insert(g)
+                // Named together: two colours of one board are never the same word.
+                for (i, word) in zip(own, tints(own.map { rowFaces[$0].colour })) { named[i] = word }
+            }
         }
         for (i, f) in rowFaces.enumerated() {
             let text = words[i] ?? ""
@@ -225,7 +230,7 @@ enum Keys {
             piece.look = Look(ink: f.ink, face: f.colour, back: f.back, size: CGSize(width: f.face.width / kx, height: f.face.height / ky))
             piece.blank = f.blank
             piece.cell = cell[i]
-            if f.blank || cell[i].map({ tinted.contains($0.grid) }) == true { piece.tint = colourName(f.colour) }
+            if f.blank || cell[i].map({ tinted.contains($0.grid) }) == true { piece.tint = named[i] ?? colourName(f.colour) }
             out.append(piece)
         }
         return out
@@ -596,15 +601,45 @@ enum Keys {
         let name: String
         switch hue {
         case ..<15, 345...: name = "red"
-        case ..<45: name = hi < 0.6 ? "brown" : "orange"
+        // Brown is orange with less light in it, or with less colour: a strong, light one is orange.
+        case ..<45: name = hi < 0.72 || (span / hi < 0.45 && hi < 0.82) ? "brown" : "orange"
         case ..<70: name = "yellow"
         case ..<165: name = "green"
-        case ..<200: name = "teal"
-        case ..<260: name = "blue"
+        // (Cyan is at 180; a sky's blue, near 200, is blue.)
+        case ..<190: name = "teal"
+        // (Pure blue is at 240: past 250 there is red in it, and it is violet.)
+        case ..<250: name = "blue"
         case ..<295: name = "purple"
+        case ..<330: name = "magenta"
         default: name = "pink"
         }
         return (hi < 0.35 ? "dark " : "") + name
+    }
+
+    /// The colours of one board's tiles, each in a word, so that two colours that are told apart on the board
+    /// are never called the same: where one word would do for two of them, they are “lighter …” and “darker …”
+    /// (three or more: “… shade 1” for the lightest, and on). Which tile is which colour is often the whole game.
+    static func tints(_ colours: [(Int, Int, Int)]) -> [String] {
+        // Colours as near each other as one tile's own shading are one colour, and one colour has one word:
+        // the word for what its tiles are together (a colour at the edge of a word isn't two words on one board).
+        var kinds: [[Int]] = []
+        for i in colours.indices {
+            if let k = kinds.firstIndex(where: { differ(colours[$0[0]], colours[i]) < 40 }) { kinds[k].append(i) } else { kinds.append([i]) }
+        }
+        func mean(_ k: [Int]) -> (Int, Int, Int) {
+            (k.map { colours[$0].0 }.reduce(0, +) / k.count, k.map { colours[$0].1 }.reduce(0, +) / k.count, k.map { colours[$0].2 }.reduce(0, +) / k.count)
+        }
+        func light(_ k: [Int]) -> Int { let c = mean(k); return c.0 * 3 + c.1 * 6 + c.2 }
+        let names = kinds.map { colourName(mean($0)) }
+        var out = Array(repeating: "", count: colours.count)
+        for name in Set(names) {
+            let same = kinds.indices.filter { names[$0] == name }.sorted { light(kinds[$0]) > light(kinds[$1]) }
+            for (n, k) in same.enumerated() {
+                let word = same.count == 1 ? name : same.count == 2 ? (n == 0 ? "lighter \(name)" : "darker \(name)") : "\(name) shade \(n + 1)"
+                for i in kinds[k] { out[i] = word }
+            }
+        }
+        return out
     }
 
     /// The colours of a button: of the words in *l*, of the *face* they are on, of what is right behind the face.
@@ -956,6 +991,21 @@ extension Keys {
         } else {
             out.append(("a picture of a board could be drawn", false, ""))
         }
+        add("brown is not orange, and magenta is not pink",
+            colourName((154, 114, 88)) == "brown" && colourName((215, 157, 75)) == "orange" && colourName((139, 69, 19)) == "brown"
+                && colourName((255, 140, 0)) == "orange" && colourName((244, 182, 203)) == "pink" && colourName((182, 112, 166)) == "magenta"
+                && colourName((123, 100, 178)) == "purple" && colourName((133, 198, 240)) == "blue",
+            note: "\(colourName((154, 114, 88))) \(colourName((215, 157, 75))) \(colourName((182, 112, 166)))")
+        let board = tints([(157, 206, 127), (214, 238, 202), (160, 208, 125), (133, 198, 240), (60, 120, 60), (200, 40, 40)])
+        add("two colours of one board that are told apart are never called the same",
+            board == ["green shade 2", "green shade 1", "green shade 2", "blue", "green shade 3", "red"]
+                && tints([(157, 206, 127), (214, 238, 202), (133, 198, 240)]) == ["darker green", "lighter green", "blue"]
+                && tints([(157, 206, 127), (160, 208, 125)]) == ["green", "green"] && tints([]).isEmpty, note: "\(board)")
+        // One colour read a little differently from tile to tile, right at the edge between two words.
+        let edge = tints([(131, 200, 240), (136, 196, 240), (133, 198, 240), (244, 182, 203)])
+        add("…and one colour is one word on a board, also at the edge between two words",
+            Set(edge.prefix(3)).count == 1 && edge[3] == "pink" && colourName((133, 198, 240)) == "blue" && colourName((0, 160, 160)) == "teal",
+            note: "\(edge)")
         add("colours have plain names", colourName((231, 231, 231)) == "white" && colourName((76, 170, 79)) == "green" && colourName((10, 10, 10)) == "black"
             && colourName((240, 208, 72)) == "yellow" && colourName((200, 40, 40)) == "red" && colourName((40, 90, 220)) == "blue" && colourName((120, 120, 120)) == "grey")
         return out

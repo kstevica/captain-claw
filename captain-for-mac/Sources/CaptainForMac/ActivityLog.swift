@@ -79,11 +79,89 @@ struct ActivityLog: Equatable {
     /// “Worked through 4 steps”, for the folded line once it is over.
     var summary: String { steps == 0 ? "No steps recorded" : "Worked through \(steps) step\(steps == 1 ? "" : "s")" }
 
+    /// A run as text, for the clipboard: what was asked, every line as it came with how far into the run it was
+    /// (minutes:seconds), then the answer. Nothing is shortened and nothing is folded: also each time the model
+    /// was asked, which the window only shows as “is thinking”.
+    static func text(asked: String, events: [RunEvent], times: [Date], startedAt: Date, agent: String, about: String,
+                     answer: String, receipt: String?, error: String?, running: Bool, now: Date = Date()) -> String {
+        let who = agent.isEmpty ? "Captain" : agent
+        func at(_ i: Int) -> String {
+            guard i < times.count else { return "     " }
+            let s = max(0, Int(times[i].timeIntervalSince(startedAt)))
+            return String(format: "%2d:%02d", s / 60, s % 60)
+        }
+        /// A line of several lines keeps them, under its first.
+        func laid(_ text: String) -> String { text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\n       ") }
+        let day = DateFormatter()
+        day.locale = Locale(identifier: "en_US_POSIX")
+        day.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        var out = ["Captain for Mac: log of a run", "Agent: \(who)"]
+        if !about.isEmpty { out.append("About: \(about)") }
+        out.append("Started: \(day.string(from: startedAt))")
+        if running {
+            out.append("Still running after \(Working.time(now.timeIntervalSince(startedAt)))")
+        } else if let last = times.last {
+            out.append("Last line after \(Working.time(last.timeIntervalSince(startedAt)))")
+        }
+        out.append("")
+        out.append("Asked: \(laid(asked.trimmingCharacters(in: .whitespacesAndNewlines)))")
+        out.append("")
+        for (i, e) in events.enumerated() {
+            let text = e.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let line: String
+            if e.kind == "said" {
+                guard !text.isEmpty else { continue }
+                line = "You added: \(text)"
+            } else if e.kind == "activity" {
+                let tool = e.tool ?? ""
+                let plain = text.isEmpty || text == "Running: \(tool)" || text == "Using \(tool)"
+                let label = tools[tool] ?? "Using \(tool.replacingOccurrences(of: "_", with: " "))"
+                line = plain ? (tool.isEmpty ? label : "\(label) (\(tool))") : text
+            } else if e.narration == true {
+                line = "\(who): \(text)"
+            } else {
+                guard !text.isEmpty else { continue }
+                line = text
+            }
+            out.append("\(at(i))  \(laid(line))")
+        }
+        if events.isEmpty { out.append("(no lines came)") }
+        out.append("")
+        let said = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        out.append(said.isEmpty ? (running ? "No answer yet." : "No answer.") : (running ? "Answer so far:\n" : "Answer:\n") + said)
+        if let receipt, !receipt.isEmpty { out.append("\nOn this Mac, by Captain's count: \(receipt)") }
+        if let error, !error.isEmpty { out.append("\nProblem: \(error)") }
+        return out.joined(separator: "\n") + "\n"
+    }
+
     /// What the person adds while the agent works, as the panel shows it and as the deck says what became of it.
     static func checks() -> [(name: String, ok: Bool, note: String)] {
         var out: [(name: String, ok: Bool, note: String)] = []
         func add(_ name: String, _ ok: Bool, note: String = "") { out.append((name, ok, note)) }
         func ev(_ kind: String, _ text: String, _ tool: String? = nil) -> RunEvent { RunEvent(kind: kind, text: text, tool: tool) }
+        // The log of a run, as it goes to the clipboard.
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        var words = ev("status", "Pressing the first one.\nThen the next.")
+        words.narration = true
+        let run = [ev("status", "Sent to Scout"), ev("status", "Calling LLM (m) · 1,200 ctx tokens…"), ev("activity", "Running: mac", "mac"),
+                   ev("activity", "Running: mac", "mac"), words, ev("said", "And make it bold"), ev("activity", "Pressed “OK”", "mac")]
+        let when = [0, 2, 31, 65, 66, 70, 3725].map { t0.addingTimeInterval($0) }
+        let copied = text(asked: " Make it red\n", events: run, times: when, startedAt: t0, agent: "Scout", about: "Notes — List",
+                          answer: "Done.\nIt is red.", receipt: "2 steps done", error: nil, running: false)
+        let rows = copied.components(separatedBy: "\n")
+        add("the log of a run is every line as it came, with how far into the run it was",
+            rows.contains(" 0:00  Sent to Scout") && rows.contains(" 0:02  Calling LLM (m) · 1,200 ctx tokens…")
+                && rows.filter { $0.hasSuffix("Working on your Mac (mac)") } == [" 0:31  Working on your Mac (mac)", " 1:05  Working on your Mac (mac)"]
+                && rows.contains(" 1:10  You added: And make it bold") && rows.contains("62:05  Pressed “OK”"), note: copied)
+        add("…with what was asked, the agent's own words whole, the answer and Captain's count",
+            rows.contains("Asked: Make it red") && rows.contains(" 1:06  Scout: Pressing the first one.") && rows.contains("       Then the next.")
+                && copied.contains("Answer:\nDone.\nIt is red.\n") && copied.contains("On this Mac, by Captain's count: 2 steps done")
+                && rows.contains("Agent: Scout") && rows.contains("About: Notes — List") && rows.contains("Last line after 62m 5s"))
+        let early = text(asked: "Make it red", events: Array(run.prefix(1)), times: [], startedAt: t0, agent: "", about: "", answer: "",
+                         receipt: nil, error: "The deck didn't answer", running: true, now: t0.addingTimeInterval(9))
+        add("…and a run still going, or one that failed, says so",
+            early.contains("Still running after 9s") && early.contains("No answer yet.") && early.contains("Problem: The deck didn't answer")
+                && early.contains("       Sent to Scout") && early.contains("Agent: Captain") && !early.contains("About:"), note: early)
         let log = ActivityLog([ev("status", "Sent to Scout"), ev("activity", "Running: mac", "mac"), ev("said", "And make it bold"),
                                ev("said", "Calling LLM is what I wrote"), ev("activity", "Running: mac", "mac")], agent: "Scout")
         add("what the person added while the agent works is a line of its own, between the steps",
