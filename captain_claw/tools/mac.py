@@ -42,7 +42,7 @@ READS = frozenset({"apps", "look", "find", "see", "wait", "shot"})
 # A file between the Mac and this agent rides inside one request or its answer, never inside a batch.
 FILE_ACTS = frozenset({"get_file", "put_file"})
 MAX_FILE_BYTES = 8 * 1024 * 1024
-ACTS = frozenset({"press", "tick", "set_text", "type", "keys", "menu", "select", "scroll", "show", "open",
+ACTS = frozenset({"press", "tick", "set_text", "type", "keys", "menu", "select", "scroll", "zoom", "show", "open",
                   "clipboard", "drag", "drop", "batch"}) | FILE_ACTS
 ACTIONS = READS | ACTS
 MAX_BATCH_STEPS = 10
@@ -87,7 +87,7 @@ _PASS_ARGS = (
     "app", "window", "ref", "find", "kind", "text", "mode", "how", "on", "keys", "path", "option", "dir",
     "pages", "front", "url", "with", "all", "limit", "gone", "timeout", "then", "max_side", "at", "of", "marks",
     "full", "in", "to", "to_app", "to_window", "to_kind", "to_of", "by", "hover", "side", "paths", "double", "region",
-    "exact", "expect", "hold",
+    "exact", "expect", "hold", "notches",
 )
 # Said with a picture of a whole window: small things in it (a word's colour, small print) can't be read off it, and
 # a model that cut the file out and enlarged it got no more detail, three times in one turn.
@@ -118,7 +118,15 @@ _WHOLE_NOTE = " A point (press at) is still a place in the whole picture, not in
 _ALSO_PRESS = frozenset({"click", "tap", "left_click"})
 _ALSO_AT = ("coordinate", "coordinates", "point", "position")
 _ALSO_DOUBLE = frozenset({"double_click", "doubleclick", "double-click", "double_press", "double_tap"})
-_ALSO_SHOT = frozenset({"screenshot", "screen_shot", "capture", "snapshot", "zoom", "crop"})
+_ALSO_SHOT = frozenset({"screenshot", "screen_shot", "capture", "snapshot", "crop"})
+# zoom is an act of its own: what the app shows gets bigger or smaller. A model also says "zoom" for a closer
+# picture of a part (it names a region and no way in or out): that is still a shot.
+_ZOOM_IN = frozenset({"in", "closer", "bigger", "+", "zoom_in", "zoomin"})
+_ZOOM_OUT = frozenset({"out", "away", "smaller", "-", "zoom_out", "zoomout"})
+_ALSO_ZOOM = {"zoom_in": "in", "zoomin": "in", "zoom_out": "out", "zoomout": "out", "pinch": ""}
+_ALSO_WHEEL = frozenset({"wheel", "scroll_wheel", "mouse_wheel", "scroll_at"})
+_ALSO_DIR = ("direction", "way")
+_ALSO_NOTCHES = ("amount", "steps", "clicks", "ticks", "count", "times")
 _ALSO_REGION = ("box", "rect", "area", "bbox")
 _ALSO_PATH = ("menu", "item", "menu_path", "name")
 _ALSO_WAIT = frozenset({"sleep", "pause", "delay"})
@@ -129,9 +137,31 @@ _NAMES_IT = ("ref", "find", "at", "text")
 def mend(action: str, raw: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """An action and its arguments under the names this tool has: ``click`` is a press, ``coordinate`` is ``at``,
     a press that names a key and nothing to press is that key, ``double_click`` is a press with ``double``,
-    ``screenshot`` and ``zoom`` are a shot (of a ``region`` when one is named), a menu named under another
-    word than ``path`` is that path, and ``sleep`` is a wait whose seconds, under any name, are its ``timeout``."""
+    ``screenshot`` is a shot (of a ``region`` when one is named), and so is a ``zoom`` that names no way in or
+    out (a closer picture is what was meant); ``zoom_in`` is a zoom whose ``dir`` is in, ``wheel`` a scroll, a
+    menu named under another word than ``path`` is that path, and ``sleep`` is a wait whose seconds, under any
+    name, are its ``timeout``."""
     action = str(action or "").strip().lower()
+    if action in _ALSO_ZOOM:
+        way = _ALSO_ZOOM[action]
+        action, raw = "zoom", ({**raw, "dir": way} if way and raw.get("dir") in (None, "") else raw)
+    elif action in _ALSO_WHEEL:
+        action = "scroll"
+    if action in ("zoom", "scroll"):
+        if raw.get("dir") in (None, ""):
+            said = next((raw[k] for k in _ALSO_DIR if isinstance(raw.get(k), str) and raw.get(k)), None)
+            if said is not None:
+                raw = {**{k: v for k, v in raw.items() if k not in _ALSO_DIR}, "dir": said}
+        if raw.get("notches") in (None, ""):
+            n = next((raw[k] for k in _ALSO_NOTCHES if isinstance(raw.get(k), (int, float)) and not isinstance(raw.get(k), bool)), None)
+            if n is not None:
+                raw = {**{k: v for k, v in raw.items() if k not in _ALSO_NOTCHES}, "notches": n}
+    if action == "zoom":
+        way = str(raw.get("dir") or "").strip().lower()
+        if way in _ZOOM_IN | _ZOOM_OUT:
+            raw = {**raw, "dir": "in" if way in _ZOOM_IN else "out"}
+        elif not way:
+            action = "shot"                       # "zoom" on a region, with no way in or out: a closer picture
     if action in _ALSO_PRESS:
         action = "press"
     elif action in _ALSO_DOUBLE:
@@ -152,7 +182,7 @@ def mend(action: str, raw: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         named = next((raw[k] for k in _ALSO_PATH if isinstance(raw.get(k), (str, list)) and raw.get(k)), None)
         if named is not None:
             raw = {**{k: v for k, v in raw.items() if k not in _ALSO_PATH}, "path": named}
-    if action in ("press", "drag", "drop", "scroll") and raw.get("at") in (None, ""):
+    if action in ("press", "drag", "drop", "scroll", "zoom") and raw.get("at") in (None, ""):
         point = next((raw[k] for k in _ALSO_AT if raw.get(k) not in (None, "")), None)
         if point is not None:
             raw = {**{k: v for k, v in raw.items() if k not in _ALSO_AT}, "at": point}
@@ -307,7 +337,7 @@ async def _call(method: str, path: str, body: dict[str, Any] | None, timeout: fl
 _STEP_WORDS = {
     "status": "Checking on your Mac", "apps": "Looking at what's open", "look": "Looking at the window", "see": "Reading the screen",
     "shot": "Taking a picture of the window", "press": "Pressing something", "tick": "Ticking a box", "set_text": "Filling in a field",
-    "type": "Typing", "keys": "Pressing keys", "menu": "Choosing from the menu", "select": "Selecting", "scroll": "Scrolling",
+    "type": "Typing", "keys": "Pressing keys", "menu": "Choosing from the menu", "select": "Selecting", "scroll": "Scrolling", "zoom": "Zooming",
     "drag": "Dragging", "drop": "Dropping files", "show": "Bringing the window up", "open": "Opening", "wait": "Waiting for the window", "clipboard": "Using the clipboard",
     "put_file": "Putting a file on your Mac", "get_file": "Getting a file from your Mac", "playbook": "Reading its notes on the app", "learned": "Keeping what it worked out about the app",
     "batch": "Working through a few steps", "find": "Looking for something", "quick": "Doing a few steps the quick way",
@@ -1412,7 +1442,8 @@ class MacTool(Tool):
         "actions) · tick (on=true/false) · set_text (text; mode=replace|append|insert) · type (text, at "
         "the focus or into ref/find) · keys ('cmd+s', or 'down down return') · menu (path='File > Export as "
         "PDF…') · select (a row, tab or radio button; option='…' picks from a pop-up) · scroll (ref/find "
-        "brings it into view; or dir=up|down|left|right|top|bottom with pages) · show (the app's "
+        "brings it into view; or dir=up|down|left|right|top|bottom with pages; with at=[x, y]: the wheel, turned "
+        "there, notches) · zoom (dir=in|out, at=[x, y], notches, how) · show (the app's "
         "window back on screen; front=true to the front) · open (app: starts it, a part of its name will do; or path "
         "= a file, optional with_app; or url) · clipboard (text sets it; none reads it) · copied (what is selected, as "
         "text: how to read or check a sheet's cells, which look and find often don't show) · drag (ref/find/at, let go "
@@ -1460,7 +1491,7 @@ class MacTool(Tool):
         "type": "object",
         "properties": {
             "action": {"type": "string", "enum": ["look", "find", "see", "press", "tick", "set_text", "type", "keys",
-                                                  "menu", "select", "scroll", "show", "open", "drag", "drop",
+                                                  "menu", "select", "scroll", "zoom", "show", "open", "drag", "drop",
                                                   "get_file", "put_file", "wait", "shot", "clipboard", "batch",
                                                   "apps", "status", "playbook", "quick", "copied", "learned", "live"],
                        "description": "What to do. live: what the last pictures of the window you are working "
@@ -1490,7 +1521,9 @@ class MacTool(Tool):
                      "description": "set_text: replace the field's text (default), append to it, or insert at the caret."},
             "how": {"type": "string",
                     "description": "press: another of the control's own actions — open, menu, confirm, cancel, "
-                                   "pick, increment, decrement."},
+                                   "pick, increment, decrement. zoom: pinch (two fingers on a trackpad; the default), "
+                                   "wheel (the wheel alone, as a map or a 3D view takes it), or cmd+wheel, ctrl+wheel, "
+                                   "alt+wheel, shift+wheel. Which one an app listens to shows in what changed."},
             "on": {"type": "boolean", "description": "tick: true to tick (default), false to untick."},
             "keys": {"type": "string",
                      "description": "keys: one shortcut (\"cmd+shift+s\") or keys in order, space-separated "
@@ -1535,9 +1568,13 @@ class MacTool(Tool):
             "with_app": {"type": "string", "description": "open: the app to open the file with."},
             "url": {"type": "string", "description": "open: a web address (http/https), in the default browser."},
             "option": {"type": "string", "description": "select: the option to pick in a pop-up or combo box."},
-            "dir": {"type": "string", "enum": ["up", "down", "left", "right", "top", "bottom"],
-                    "description": "scroll: which way (or leave it out and give ref/find to bring that into view)."},
+            "dir": {"type": "string", "enum": ["up", "down", "left", "right", "top", "bottom", "in", "out"],
+                    "description": "scroll: which way (or leave it out and give ref/find to bring that into view). "
+                                   "zoom: in (bigger) or out (smaller)."},
             "pages": {"type": "number", "description": "scroll: how many screenfuls (default 1)."},
+            "notches": {"type": "number",
+                        "description": "scroll with at, and zoom: how many notches of the wheel or steps of the pinch "
+                                       "(default 3, at most 50). Start small and read what changed."},
             "front": {"type": "boolean",
                       "description": "show/open: bring it to the front. Rarely needed: the person's own setting decides whether the window you work in comes to the front by itself."},
             "all": {"type": "boolean", "description": "look: include what is off screen (long lists stay capped). apps: also the "

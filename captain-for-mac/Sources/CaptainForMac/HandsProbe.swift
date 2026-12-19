@@ -72,6 +72,9 @@ final class FixtureState {
         "sideOpen": false, "sideLantern": 0,
         // Keys, as something that goes by the key and by how long it is down sees them.
         "keyDowns": 0, "keyUps": 0, "keyCode": -1, "keyChar": "", "keyMs": 0, "keysTogether": 0,
+        // The wheel and a pinch, as a view with no scroll bar gets them: notches up (down: less), to the left, with ⌘
+        // held (which this view takes and draws nothing for), and how much a pinch made things bigger, in thousandths.
+        "wheels": 0, "wheelY": 0, "wheelX": 0, "wheelCmd": 0, "pinches": 0, "pinchMilli": 0, "pinchEnds": 0,
     ]
 
     init(path: String) { self.path = path }
@@ -280,6 +283,28 @@ final class CanvasView: NSView {
         state.bump("keyUps")
     }
 
+    // The wheel and a pinch where the pointer is: this view has no scroll bar to ask.
+    private func sum(_ key: String, _ by: Int) { state.set(key, ((state.values[key] as? Int) ?? 0) + by) }
+
+    override func scrollWheel(with event: NSEvent) {
+        func notch(_ d: CGFloat) -> Int { d > 0 ? 1 : d < 0 ? -1 : 0 }
+        if event.modifierFlags.contains(.command) {
+            sum("wheelCmd", notch(event.deltaY))
+        } else {
+            sum("wheelY", notch(event.deltaY))
+            sum("wheelX", notch(event.deltaX))
+        }
+        state.bump("wheels")
+        needsDisplay = true
+    }
+
+    override func magnify(with event: NSEvent) {
+        sum("pinchMilli", Int((event.magnification * 1000).rounded()))
+        if event.phase == .ended { state.bump("pinchEnds") }
+        state.bump("pinches")
+        needsDisplay = true
+    }
+
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         let p = convert(event.locationInWindow, from: nil)
@@ -346,6 +371,10 @@ final class CanvasView: NSView {
         NSColor(calibratedRed: 0.8, green: 0.15, blue: 0.15, alpha: 1).setFill()
         NSBezierPath(rect: bin).fill()
         words("Erase forever", at: NSPoint(x: 258, y: 201))
+        // Drawn only while they aren't where they began, so a turn of the wheel and a pinch can be seen.
+        let wheel = (state.values["wheelY"] as? Int) ?? 0, side = (state.values["wheelX"] as? Int) ?? 0, pinch = (state.values["pinchMilli"] as? Int) ?? 0
+        if wheel != 0 || side != 0 { words("Wheel \(wheel) \(side)", at: NSPoint(x: 20, y: 204)) }
+        if pinch != 0 { words("Zoom \(100 + pinch / 10)%", at: NSPoint(x: 120, y: 204)) }
     }
 }
 

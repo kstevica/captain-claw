@@ -248,5 +248,53 @@ enum Synth {
         e.post(tap: .cghidEventTap)
     }
 
+    /// One turn of the wheel where the pointer is (*pt*): *dy* notches up (down when less than 0), *dx* to the
+    /// left. *flags*: the keys held with it (⌘ with the wheel is how many apps zoom). Marked as this app's own.
+    static func wheel(dy: Int32, dx: Int32 = 0, flags: CGEventFlags = [], at pt: CGPoint) {
+        guard let e = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) else { return }
+        e.location = pt
+        // Always said, also when none: left to itself the event takes the keys held at that moment, and a wheel
+        // turned with ⌘ held is another thing altogether (a zoom, in many apps). The caller has seen that the
+        // person holds none (`held`), and lets go of the ones it sent (`letGo`).
+        e.flags = flags
+        e.setIntegerValueField(.eventSourceUserData, value: mark)
+        e.post(tap: .cghidEventTap)
+    }
+
+    /// The keys beside the letters that the Mac counts as held right now: by the person, or left behind.
+    static var held: CGEventFlags {
+        CGEventSource.flagsState(.hidSystemState).intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
+    }
+
+    /// The keys a wheel was turned with are let go. An event sent with a key in its flags leaves that key held
+    /// as far as the Mac knows (every click and key after it would count as made with it) until its release is
+    /// sent too: the wheel alone never says so.
+    static func letGo(_ flags: CGEventFlags) {
+        let keys: [(flag: CGEventFlags, code: CGKeyCode)] = [(.maskCommand, 55), (.maskControl, 59), (.maskAlternate, 58), (.maskShift, 56)]
+        for key in keys where flags.contains(key.flag) {
+            guard let e = CGEvent(keyboardEventSource: source, virtualKey: key.code, keyDown: false) else { continue }
+            e.type = .flagsChanged
+            e.flags = []
+            e.setIntegerValueField(.eventSourceUserData, value: mark)
+            e.post(tap: .cghidEventTap)
+        }
+    }
+
+    /// A moment of a pinch on a trackpad where the pointer is: *by* is how much bigger what is shown gets (0.05 =
+    /// a twentieth; less than 0: smaller). *phase*: 1 it begins, 2 it goes on, 4 it ends. There is no public
+    /// way to make one: this is the event a trackpad's own pinch arrives as (a gesture, of the zoom kind).
+    static func pinch(_ by: Double, phase: Int64, at pt: CGPoint) {
+        guard let e = CGEvent(source: source), let gesture = CGEventType(rawValue: 29),
+              let kind = CGEventField(rawValue: 110), let amount = CGEventField(rawValue: 113), let stage = CGEventField(rawValue: 132) else { return }
+        e.type = gesture
+        e.location = pt
+        e.flags = []                        // as with the wheel: none of the keys held at that moment
+        e.setIntegerValueField(kind, value: 8)
+        e.setDoubleValueField(amount, value: by)
+        e.setIntegerValueField(stage, value: phase)
+        e.setIntegerValueField(.eventSourceUserData, value: mark)
+        e.post(tap: .cghidEventTap)
+    }
+
     static var pointer: CGPoint? { CGEvent(source: nil)?.location }
 }

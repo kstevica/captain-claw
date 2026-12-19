@@ -123,7 +123,7 @@ READS = frozenset({"apps", "look", "find", "see", "wait", "shot"})
 FILE_ACTS = frozenset({"get_file", "put_file"})
 MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_FILE_CHARS = 4 * ((MAX_FILE_BYTES + 2) // 3)        # that many bytes as base64
-ACTS = frozenset({"press", "tick", "set_text", "type", "keys", "menu", "select", "scroll", "show", "open",
+ACTS = frozenset({"press", "tick", "set_text", "type", "keys", "menu", "select", "scroll", "zoom", "show", "open",
                   "clipboard", "drag", "drop", "batch"}) | FILE_ACTS
 ACTIONS = READS | ACTS
 MAX_BATCH_STEPS = 10
@@ -265,6 +265,8 @@ def act_words(action: str, args: dict | None = None) -> tuple[str, str]:
         return f"Choosing an option{_in(app)}", f"Chose an option{_in(app)}"
     if action == "scroll":
         return f"Scrolling{_in(app)}", f"Scrolled{_in(app)}"
+    if action == "zoom":
+        return f"Zooming{_in(app)}", f"Zoomed{_in(app)}"
     if action == "show":
         return f"Bringing {app or 'a window'} into view", f"Brought {app or 'a window'} into view"
     if action == "open":

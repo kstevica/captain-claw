@@ -96,7 +96,7 @@ final class HandsSession {
     /// Requests that change nothing.
     static let reads: Set<String> = ["apps", "look", "find", "see", "wait", "shot"]
     /// Acts whose refusal or doing goes in the record.
-    static let acts: Set<String> = ["press", "tick", "set_text", "type", "keys", "menu", "select", "scroll", "show", "open", "clipboard",
+    static let acts: Set<String> = ["press", "tick", "set_text", "type", "keys", "menu", "select", "scroll", "zoom", "show", "open", "clipboard",
                                     "drag", "drop", "get_file", "put_file"]
     /// Refusals that are the person's rules, worth a line in the record whatever was asked.
     static let ruled: Set<String> = ["never", "not_allowed", "stopped", "switched_off", "paused", "refused", "no_answer", "alone",
@@ -317,6 +317,7 @@ final class HandsSession {
         case "menu": return try await menu(req)
         case "select": return try await select(req)
         case "scroll": return try await scroll(req)
+        case "zoom": return try await zoom(req)
         case "show": return try await show(req)
         case "open": return try await open(req)
         case "wait": return try await wait(req)
@@ -330,7 +331,7 @@ final class HandsSession {
             guard !inBatch else { throw Fail("bad_request", "A batch can't hold a batch.") }
             return try await batch(req)
         default:
-            throw Fail("bad_request", "No action “\(action)”. There are: apps, look, find, see, press, tick, set_text, type, keys, menu, select, scroll, show, open, drag, drop, get_file, put_file, wait, shot, clipboard, batch.")
+            throw Fail("bad_request", "No action “\(action)”. There are: apps, look, find, see, press, tick, set_text, type, keys, menu, select, scroll, zoom, show, open, drag, drop, get_file, put_file, wait, shot, clipboard, batch.")
         }
     }
 

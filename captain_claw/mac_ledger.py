@@ -29,8 +29,8 @@ from typing import Any
 MAC_TOOL = "mac"
 # The chat source of a request made in Captain for Mac (turn_source.py).
 MAC_SOURCE = "browser:mac"
-# Acts that bring something into view and do nothing to it.
-_VIEW_ACTS = frozenset({"scroll"})
+# Acts that bring something into view (or closer, or further away) and do nothing to it.
+_VIEW_ACTS = frozenset({"scroll", "zoom"})
 # The acts whose success is the change itself: a file put or fetched, the clipboard set.
 _SURE_ACTS = frozenset({"put_file", "get_file", "clipboard"})
 # The Mac's words for what an act did to the window (Captain for Mac, Acts.swift).

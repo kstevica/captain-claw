@@ -1980,6 +1980,57 @@ enum HandsCLI {
                 check("a hold longer than the most is refused, and nothing is sent", !ok(r) && code(r) == "bad_request" && int("keyDowns") == n, r)
                 r = await cact(["action": "keys", "keys": "a s d f g", "hold": 0.3])
                 check("…and so is a hold of more keys than a hand holds", !ok(r) && code(r) == "bad_request" && int("keyDowns") == n, r)
+                // The wheel and a pinch at a point of a window with no scroll bar: real ones, where the pointer is.
+                _ = await cact(["action": "shot"])
+                let mid: [Double] = [500, 600]
+                n = int("wheels")
+                r = await cact(["action": "scroll", "at": mid, "of": [1000, 1000], "dir": "down", "notches": 3])
+                var turned = await until(3) { int("wheels") == n + 3 }
+                check("the wheel turned at a point reaches what is under it, a notch at a time",
+                      ok(r) && turned && int("wheelY") == -3 && int("wheelX") == 0 && say(r).contains("Turned the wheel 3 notches down"), r,
+                      note: "wheels \(int("wheels") - n) y \(int("wheelY")) x \(int("wheelX"))")
+                check("…and the answer says what it changed in the picture", (r["picture_changed"] as? Bool) == true, r)
+                n = int("wheels")
+                r = await cact(["action": "scroll", "at": mid, "of": [1000, 1000], "dir": "left"])
+                turned = await until(3) { int("wheels") == n + 3 }
+                check("…sideways too, three notches when no number is given", ok(r) && turned && int("wheelX") == 3 && int("wheelY") == -3, r,
+                      note: "x \(int("wheelX")) y \(int("wheelY"))")
+                _ = await cact(["action": "scroll", "at": mid, "of": [1000, 1000], "dir": "right", "notches": 3])
+                r = await cact(["action": "scroll", "at": mid, "of": [1000, 1000], "dir": "up", "notches": 3])
+                turned = await until(3) { int("wheelY") == 0 && int("wheelX") == 0 }
+                check("…and back the other way", ok(r) && turned, r, note: "x \(int("wheelX")) y \(int("wheelY"))")
+                n = int("wheels")
+                r = await cact(["action": "scroll", "at": mid, "of": [1000, 1000], "dir": "top"])
+                check("with a point there is no top or bottom: nothing is turned", !ok(r) && code(r) == "bad_request" && int("wheels") == n, r)
+                r = await cact(["action": "zoom", "at": mid, "of": [1000, 1000], "notches": 2])
+                check("a zoom says which way", !ok(r) && code(r) == "bad_request" && int("wheels") == n && int("pinches") == 0, r)
+                r = await cact(["action": "zoom", "at": mid, "of": [1000, 1000], "dir": "in", "notches": 2])
+                var pinched = await until(3) { int("pinchEnds") == 1 }
+                check("a pinch made at a point reaches what is under it, and makes it that much bigger",
+                      ok(r) && pinched && (350...450).contains(int("pinchMilli")) && say(r).contains("Zoomed in") && say(r).contains("a pinch"), r,
+                      note: "pinches \(int("pinches")) milli \(int("pinchMilli")) ends \(int("pinchEnds"))")
+                check("…and what it changed is told", (r["picture_changed"] as? Bool) == true && !say(r).contains("another way"), r)
+                r = await cact(["action": "zoom", "dir": "out", "notches": 2])
+                pinched = await until(3) { int("pinchEnds") == 2 }
+                check("…out again, in the middle of the window when no point is given",
+                      ok(r) && pinched && abs(int("pinchMilli")) <= 2 && say(r).contains("the middle of the window"), r, note: "milli \(int("pinchMilli"))")
+                n = int("wheels")
+                r = await cact(["action": "zoom", "at": mid, "of": [1000, 1000], "dir": "in", "how": "cmd+wheel", "notches": 2])
+                turned = await until(3) { int("wheels") == n + 2 }
+                check("a zoom by the wheel with ⌘ held is that, the key with it",
+                      ok(r) && turned && int("wheelCmd") == 2 && int("wheelY") == 0 && say(r).contains("the wheel with ⌘ held"), r,
+                      note: "cmd \(int("wheelCmd")) y \(int("wheelY"))")
+                check("…and the key is let go after it: nothing is left held for what comes next", Synth.held.isEmpty,
+                      note: "held \(String(Synth.held.rawValue, radix: 16))")
+                check("…and where it changes nothing that can be seen, the other ways are named",
+                      (r["picture_changed"] as? Bool) == false && say(r).contains("another way") && say(r).contains("how=\"pinch\""), r)
+                r = await cact(["action": "zoom", "at": mid, "of": [1000, 1000], "dir": "in", "how": "sideways"])
+                check("a way of zooming there isn't is refused in words", !ok(r) && code(r) == "bad_request" && say(r).contains("pinch"), r)
+                let noPointer = HandsSession(gate: gate)
+                noPointer.allowPointer = false
+                n = int("wheels")
+                r = await noPointer.run(["action": "scroll", "app": app, "window": "Captain canvas", "at": mid, "of": [1000, 1000], "dir": "down"])
+                check("no pointer allowed: the wheel isn't turned", !ok(r) && code(r) == "needs_pointer" && int("wheels") == n, r)
                 // Live view: pictures of the window being worked go out at the pace chosen; one in which nothing
                 // changed goes as a word; with "as fast as they are taken in" the next waits for the answer.
                 _ = await cact(["action": "see"])
