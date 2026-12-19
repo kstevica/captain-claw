@@ -511,6 +511,30 @@ struct HandsTab: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
+                Toggle("Live view: send pictures of the window an agent is working", isOn: $prefs.liveView)
+                    .disabled(!store.on)
+                Picker("A picture", selection: $prefs.liveEvery) {
+                    ForEach(LiveView.paces, id: \.self) { pace in
+                        Text(pace <= 0 ? "As fast as they are described" : pace == 1 ? "Every second" : "Every \(pace.formatted()) s").tag(pace)
+                    }
+                }
+                .disabled(!store.on || !prefs.liveView)
+                Picker("The agent goes by the last", selection: $prefs.liveKeep) {
+                    ForEach(LiveView.keeps, id: \.self) { Text("\($0) pictures").tag($0) }
+                }
+                .disabled(!store.on || !prefs.liveView)
+                if store.on, prefs.liveView {
+                    Text(!link.deckLive && link.state.isConnected ? "Your Flight Deck doesn't take a live view yet: it needs an update."
+                         : link.liveWords.isEmpty ? "Nothing is going out now: pictures go only while an agent is working a window here." : link.liveWords)
+                        .font(.caption).foregroundStyle(link.liveWords.hasPrefix("Sending") ? .orange : .secondary)
+                }
+            } header: {
+                Text("Live view")
+            } footer: {
+                Text("For windows that don't wait, like a game. While an agent's run is working a window here, a picture of that window goes to your Flight Deck every so often. Your agent's model describes each one, apart from the agent's turn, and the agent chooses its next move from the last few descriptions instead of asking for a picture and waiting. Every picture is a call to the agent's model, so a faster pace costs more; a picture in which nothing changed costs nothing. Only the window being worked is pictured, never while you use it yourself, and no picture is kept. Needs Screen Recording allowed for Captain and a model that sees pictures; off while your privacy gate is on.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
                 Toggle("Away mode", isOn: Binding(get: { store.away }, set: { store.setAway($0) }))
                     .disabled(!store.on)
                 Picker("Stays on for", selection: $store.awayHours) {

@@ -294,6 +294,18 @@ steps in one go and checks the result. A typical request takes two to four secon
   no press to anything that reads the keyboard once a frame. `keys` with `hold` (seconds, up to 10) puts up to
   four keys down together and keeps them down, for what happens only while a key is down; they are let go
   whatever happens to the step. In a window worked from its picture the answer to the first tapped keys says so.
+- **Live view, for a window that doesn't wait.** Off unless switched on (Settings › Hands › Live view). While an
+  agent's run is working a window, a picture of that window (960 a side at most) goes to Flight Deck over the
+  socket the Mac already holds: one every 0.5, 1, 2 or 5 s, or the next as soon as the last was taken in. The
+  agent's own model describes each one in a side call, up to three at once, apart from the agent's turn; the
+  last 5, 10 or 20 descriptions are kept in the order the pictures were taken, and the agent reads them with
+  `live` (with `timeout`: after watching that long) to choose its next move without asking for a picture and
+  waiting. A picture in which nothing changed goes as a word and costs no call. Only the window being worked is
+  pictured, never while the person uses it, the screen is locked or the agent is stopped; nothing is kept past
+  the run, on the Mac or on the deck; it is off while the privacy gate is on, and for a deck that doesn't say
+  it takes it.
+- **Stop lets held keys go.** Keys held with `hold` come up the moment the person stops the agent, takes the
+  window themself, or the deck takes the request back, not when their time is over.
 - **The middle of a drawn button.** A point read off a picture is often a few pixels beside the button it was
   meant for, or on its very edge, where a click does nothing. A drawn button is told by its label (words on a
   patch of one colour that ends close by on every side): a `press` with `at` on it, or just beside it with
@@ -659,6 +671,12 @@ answer it.
   neither and name both, the name of one settles it, two places on one button click it; `find` lists what only
   a picture reads; and a second drawn window opened from the canvas (Fixture > Side) is read on its own grid
   with the step that opened it, and a place it was told at is clicked there.
+- Live view: `--check-aim` also checks, with no window, when two pictures count as the same and how a frame
+  is made. `--selftest-hands` runs the sender on the canvas with a stand-in for the deck: a picture of the
+  worked window goes out at the pace chosen, one in which nothing changed goes as a word, what a step changed
+  goes out as a picture again, with no pace the next waits for the answer, and nothing goes out once it isn't
+  wanted. It also stops the agent while a key is held: the key comes up at once. The deck's side is
+  `tests/test_flight_deck/test_mac_stream.py`.
 - Keys: `--check-aim` also checks, with no window, that a letter is made as its own key with its text, a
   capital as that key with ⇧, and that a character no key makes is typed as text and can't be held.
   `--selftest-hands` adds, in the canvas (which goes by the key and by how long it is down): a letter arrives

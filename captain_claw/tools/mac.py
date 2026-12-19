@@ -54,6 +54,15 @@ ACT_WAIT_S = 55.0
 # A part of the turn given to Flight Deck's quick way (flight_deck/mac_turbo.py): several steps, and the
 # person may be asked there too.
 QUICK = "quick"
+# The live view of the window being worked (flight_deck/mac_stream.py): what its last pictures showed, as the
+# agent's own model described them while the turn went on. Switched on by the person, at the Mac.
+LIVE = "live"
+LIVE_WAIT_S = 25.0
+# Said once in a while with a step's answer, when pictures of the window are coming in.
+LIVE_HINT = ("(A live view of this window is on: mac action=\"live\" tells what its last pictures showed, oldest "
+             "first, without taking a shot; with timeout=seconds it watches that long first. Use it to follow "
+             "what moves between your steps.)")
+LIVE_HINT_EVERY_S = 600.0
 # What is selected, copied and read back as text. Made here from three steps the Mac already has (a marker on
 # the clipboard, cmd+c, the clipboard read): the way to read cells that an app keeps out of its outline.
 COPIED = "copied"
@@ -301,7 +310,7 @@ _STEP_WORDS = {
     "drag": "Dragging", "drop": "Dropping files", "show": "Bringing the window up", "open": "Opening", "wait": "Waiting for the window", "clipboard": "Using the clipboard",
     "put_file": "Putting a file on your Mac", "get_file": "Getting a file from your Mac", "playbook": "Reading its notes on the app", "learned": "Keeping what it worked out about the app",
     "batch": "Working through a few steps", "find": "Looking for something", "quick": "Doing a few steps the quick way",
-    "copied": "Reading what is selected",
+    "copied": "Reading what is selected", "live": "Watching the window",
 }
 # The steps whose *find* names what they work on.
 _NAMED_STEPS = {"press": "Pressing", "tick": "Ticking", "set_text": "Filling in", "find": "Looking for", "select": "Selecting"}
@@ -882,10 +891,12 @@ class MacHands:
             return await self._learned()
         if action == QUICK:
             return await self._quick()
+        if action == LIVE:
+            return await self._live()
         action, self.kwargs = mend(action, self.kwargs)
         if action not in ACTIONS and action != COPIED:
             return ToolResult(success=False, error=(
-                f"Unknown action '{action}'. Use: status, playbook, learned, quick, copied, {', '.join(sorted(ACTIONS))}."))
+                f"Unknown action '{action}'. Use: status, playbook, learned, quick, live, copied, {', '.join(sorted(ACTIONS))}."))
         # A batch that ends with a picture: the steps go as a batch, and the picture is taken after them.
         last_shot: dict[str, Any] | None = None
         steps = self.kwargs.get("steps")
@@ -918,7 +929,9 @@ class MacHands:
             if why:
                 return ToolResult(success=False, error=why)
             body["file"] = file
-        data = fold(action, spans, await _call("POST", "/fd/mac-hands/agent/act", body, ACT_WAIT_S + 10))
+        raw = await _call("POST", "/fd/mac-hands/agent/act", body, ACT_WAIT_S + 10)
+        live = raw.get("live") is True
+        data = fold(action, spans, raw)
         extra = data.get("data") if isinstance(data.get("data"), dict) else {}
         in_app = str(args.get("app") or extra.get("in_app") or "")
         data = sheet_words(data, in_app)
@@ -933,12 +946,47 @@ class MacHands:
             return self._handed(data)
         result = self._with_playbook(await self._shape(action, data), data)
         result = self._nudged(await self._with_learned(result, in_app), extra, in_app)
+        if live and result.success:
+            result = self._live_hint(result)
         if last_shot is not None and result.success:
             keep = {k: v for k, v in self.kwargs.items() if k.startswith("_") or k in ("app", "window")}
             shot = await MacHands({**keep, **{k: v for k, v in last_shot.items() if k != "action"}}).run("shot")
             result = ToolResult(success=True, images=list(shot.images or []), content=result.content + "\n\n" + (
                 shot.content if shot.success else f"(The picture after them wasn't taken: {shot.error})"))
         return result
+
+    async def _live(self) -> ToolResult:
+        """What the last pictures of the window being worked showed (the live view), oldest first."""
+        try:
+            watch = min(10.0, max(0.0, float(self.kwargs.get("timeout") or 0)))
+        except (TypeError, ValueError):
+            watch = 0.0
+        data = await _call("POST", "/fd/mac-hands/agent/live", {"watch": watch}, LIVE_WAIT_S)
+        if not data.get("ok"):
+            return ToolResult(success=False, error=str(data.get("error") or data.get("detail") or "The live view couldn't be read."))
+        self._live_told()
+        return ToolResult(success=True, content=f"{SCREEN_NOTE}\n\n{data.get('content') or ''}")
+
+    def _live_told(self) -> bool:
+        """True when the agent hasn't been told of the live view for a while (and notes that it is now)."""
+        import time
+
+        agent = self.kwargs.get("_agent")
+        if agent is None:
+            return False
+        now = time.monotonic()
+        try:
+            if now - float(getattr(agent, "_mac_live_told", 0.0) or 0.0) < LIVE_HINT_EVERY_S and getattr(agent, "_mac_live_told", 0.0):
+                return False
+            agent._mac_live_told = now
+        except Exception:
+            return False
+        return True
+
+    def _live_hint(self, result: ToolResult) -> ToolResult:
+        if not self._live_told():
+            return result
+        return result.model_copy(update={"content": f"{result.content}\n\n{LIVE_HINT}"})
 
     async def _quick(self) -> ToolResult:
         """A part of this turn that is a plain run of steps, done by Flight Deck's quick way: what it did joins
@@ -1408,8 +1456,9 @@ class MacTool(Tool):
             "action": {"type": "string", "enum": ["look", "find", "see", "press", "tick", "set_text", "type", "keys",
                                                   "menu", "select", "scroll", "show", "open", "drag", "drop",
                                                   "get_file", "put_file", "wait", "shot", "clipboard", "batch",
-                                                  "apps", "status", "playbook", "quick", "copied", "learned"],
-                       "description": "What to do."},
+                                                  "apps", "status", "playbook", "quick", "copied", "learned", "live"],
+                       "description": "What to do. live: what the last pictures of the window you are working "
+                                      "showed, oldest first (only while the person has live view on at the Mac)."},
             "app": {"type": "string",
                     "description": "The app, by name as `apps` shows it (\"Notes\"). Left out: the app you last "
                                    "worked, else the one in front."},
@@ -1493,7 +1542,8 @@ class MacTool(Tool):
             "limit": {"type": "integer", "description": "find: how many matches at most (default 25)."},
             "gone": {"type": "boolean", "description": "wait: wait for it to go away instead of appearing."},
             "timeout": {"type": "number", "description": "wait: seconds to wait at most (default 5, up to 30). wait with "
-                                                         "only a timeout is a pause of that long (5 at most), for an animation."},
+                                                         "only a timeout is a pause of that long (5 at most), for an animation. "
+                                                         "live: seconds to watch first (up to 10)."},
             "then": {"type": ["object", "string"],
                      "description": "On an act: what must be true after it — text that must be in the window "
                                     "(\"Save As\"), or {\"text\": …, \"kind\": \"text field\", \"in\": \"sheet\"}, "

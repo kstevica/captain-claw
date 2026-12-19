@@ -87,7 +87,7 @@ _READ_ACTIONS = frozenset({
 })
 _READ_PREFIXES = ("list_", "get_", "search_", "read_")
 # The person's Mac: what only looks (tools/mac.py).
-_MAC_READS = frozenset({"status", "apps", "look", "find", "see", "wait", "shot"})
+_MAC_READS = frozenset({"status", "apps", "look", "find", "see", "wait", "shot", "live"})
 
 # Actions that reach outside on a tool that is otherwise a "write".
 _SEND_ACTIONS: dict[str, frozenset[str]] = {

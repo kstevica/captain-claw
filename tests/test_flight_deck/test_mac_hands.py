@@ -241,7 +241,7 @@ async def test_an_agents_request_runs_on_its_owners_mac_and_comes_back(deck):
     assert off["no_mac"] and "Agents can use this Mac" in off["error"]
     async with FakeMac(deck["ws"], raw, answer=lambda a: answers[a["action"]]) as mac:
         assert {k: v for k, v in mac.welcome.items() if k != "app"} == {
-            "type": "welcome", "protocol": 1, "away": True, "user": "Alice"}
+            "type": "welcome", "protocol": 1, "away": True, "live": True, "user": "Alice"}
         status = (await c.get("/fd/mac-hands/agent/status", headers=_agent())).json()
         assert status["connected"] and status["set_up"] and status["macs"][0]["mac"] == "Studio Mac"
         got = await _act(c, "shot", {"app": "Notes"})

@@ -28,6 +28,11 @@ final class HandsLink: ObservableObject {
         case waiting(String)        // lost; trying again (why)
         case denied(String)         // the deck doesn't take this Mac's token
 
+        var isConnected: Bool {
+            if case .connected = self { return true }
+            return false
+        }
+
         var words: String {
             switch self {
             case .off: return "Off. No agent can reach this Mac."
@@ -55,6 +60,14 @@ final class HandsLink: ObservableObject {
     var preAllowed: Set<String> = []
     /// Apps that count as browsers besides the known ones (the checks' own test window).
     var alsoBrowsers: Set<pid_t> = []
+
+    /// Live view (LiveView.swift): pictures of the window an agent is working, for a deck that takes them.
+    let live = LiveView()
+    @Published private(set) var deckLive = false
+    /// The live view goes whatever the person's switch says (the checks' own channel, which keeps no settings).
+    var liveAlways = false
+    /// What the live view is doing now, for Settings ("" when nothing goes out).
+    @Published private(set) var liveWords = ""
 
     private var base = ""
     private var token = ""
@@ -113,7 +126,29 @@ final class HandsLink: ObservableObject {
         desk.reaches = { [weak self] in self?.socket != nil && self?.deckAway == true }
         if store.away, store.awayKeepAwake { AwayPower.shared.set(true) }      // kept across a restart
         store.$working.dropFirst().removeDuplicates()
-            .sink { [weak self] w in self?.sendState(working: .some(w)) }
+            .sink { [weak self] w in
+                self?.sendState(working: .some(w))
+                DispatchQueue.main.async { self?.live.poke() }       // after the deck has heard who works what
+            }
+            .store(in: &bag)
+        // Live view: which window, and how a picture goes out.
+        live.target = { [weak self] in
+            guard let self, let w = self.store.working, !w.paused, !ScreenLock.locked, !self.store.stopped.contains(w.agent),
+                  let gate = self.sessions[w.agent]?.gate, let win = gate.workingWindow, gate.workingPid != 0 else { return nil }
+            return LiveView.Target(slug: w.agent, pid: gate.workingPid, win: win, app: w.app)
+        }
+        live.send = { [weak self] message in
+            guard let self, self.socket != nil, self.deckLive else { return false }
+            self.send(message)
+            return true
+        }
+        live.wanted = { [weak self] in
+            guard let self else { return false }
+            return (Prefs.shared.liveView || self.liveAlways) && self.store.on && self.deckLive && self.socket != nil && self.store.working != nil
+        }
+        live.say = { [weak self] words in if self?.liveWords != words { self?.liveWords = words } }
+        Prefs.shared.$liveView.dropFirst().removeDuplicates()
+            .sink { [weak self] _ in DispatchQueue.main.async { self?.live.poke() } }
             .store(in: &bag)
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
             .sink { [weak self] _ in DispatchQueue.main.async { self?.reconnect() } }
@@ -233,11 +268,13 @@ final class HandsLink: ObservableObject {
             s.turnOver()
             desk.drop(agent: slug, why: "run_over")      // an answer is for the run that asked
             lastAsked[slug] = nil
+            live.runOver(slug)
         }
     }
 
     private func lost(_ why: String) {
         socket = nil
+        deckLive = false
         // Nobody waits any more for what was asked over that connection, and the deck's word
         // that a run is over can't arrive: this Mac takes the runs as over.
         dropped.formUnion(pending)
@@ -288,6 +325,8 @@ final class HandsLink: ObservableObject {
             retries = 0
             state = .connected((msg["user"] as? String) ?? "")
             deckAway = (msg["away"] as? Bool) == true
+            deckLive = (msg["live"] as? Bool) == true
+            live.poke()
             if let app = msg["app"] as? [String: Any] { Updates.shared.heard(app) }
         case "denied":
             // The token was removed on the deck: no retry until the Mac is connected again.
@@ -297,6 +336,8 @@ final class HandsLink: ObservableObject {
             socket = nil
         case "act":
             act(msg)
+        case "frame_ok":
+            live.heard(msg)
         case "cancel":
             // The deck stopped waiting for that request: a question it has open is taken back.
             // The request itself is dropped too: not started if it is still waiting its turn,

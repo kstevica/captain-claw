@@ -106,6 +106,12 @@ enum HandsCLI {
             asker.next = (HandsProbe.arg(args, "--answers") ?? "").split(separator: ",").map { $0 == "none" ? nil : String($0) }
             let link = HandsLink(store: store)
             link.keepsAwake = false
+            // --live <seconds>: the live view is on, at that pace (nothing of the person's settings is read or kept).
+            if let pace = HandsProbe.arg(args, "--live").flatMap(Double.init) {
+                link.liveAlways = true
+                link.live.pace = { pace }
+                link.live.keep = { 5 }
+            }
             // --nobody: nobody is at the Mac — its questions run out unanswered (away mode's checks).
             let nobody = WaitAsker()
             let atMac: Asker = args.contains("--nobody") ? nobody : asker
@@ -1974,6 +1980,70 @@ enum HandsCLI {
                 check("a hold longer than the most is refused, and nothing is sent", !ok(r) && code(r) == "bad_request" && int("keyDowns") == n, r)
                 r = await cact(["action": "keys", "keys": "a s d f g", "hold": 0.3])
                 check("…and so is a hold of more keys than a hand holds", !ok(r) && code(r) == "bad_request" && int("keyDowns") == n, r)
+                // Live view: pictures of the window being worked go out at the pace chosen; one in which nothing
+                // changed goes as a word; with "as fast as they are taken in" the next waits for the answer.
+                _ = await cact(["action": "see"])
+                let lv = LiveView()
+                var frames: [[String: Any]] = []
+                var answers = true, lvOn = true, lvPace = 0.3
+                lv.pace = { lvPace }
+                lv.keep = { 20 }
+                lv.wanted = { lvOn }
+                lv.target = { gate.workingWindow.map { LiveView.Target(slug: "Test agent", pid: gate.workingPid, win: $0, app: "Fixture") } }
+                lv.send = { m in
+                    frames.append(m)
+                    if answers, let q = m["seq"] as? Int { DispatchQueue.main.async { lv.heard(["seq": q, "kept": true, "ms": 400]) } }
+                    return true
+                }
+                func pictured(_ m: [String: Any]) -> NSBitmapImageRep? {
+                    (m["image"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap { NSBitmapImageRep(data: $0) }
+                }
+                lv.poke()
+                var some = await until(5) { frames.count >= 3 }
+                let firstPic = frames.first.flatMap(pictured)
+                check("live view: a picture of the window being worked goes out, no larger than it needs to be",
+                      some && firstPic != nil && max(firstPic?.pixelsWide ?? 0, firstPic?.pixelsHigh ?? 0) <= Int(LiveView.side)
+                      && (frames.first?["agent"] as? String) == "Test agent" && (frames.first?["window"] as? String) == "Captain canvas"
+                      && (frames.first?["keep"] as? Int) == 20 && (frames.first?["every"] as? Double) == 0.3,
+                      note: "\(frames.count) frames, first \(firstPic?.pixelsWide ?? 0)x\(firstPic?.pixelsHigh ?? 0)")
+                check("…and one in which nothing changed goes as a word, with no picture",
+                      frames.dropFirst().prefix(2).allSatisfy { ($0["same"] as? Bool) == true && $0["image"] == nil },
+                      note: "\(frames.dropFirst().prefix(2).map { $0["same"] ?? "picture" })")
+                var from = frames.count
+                _ = await cact(["action": "press", "at": [(220.0 + 65) * ppp, (bar + 150 + 17) * ppp]])
+                some = await until(4) { frames.dropFirst(from).contains { $0["image"] != nil } }
+                check("…what a step changed goes out as a picture again", some, note: "\(frames.count - from) frames after the step")
+                // As fast as they are taken in: nothing more goes while one is unanswered.
+                answers = false
+                lvPace = 0
+                await nap(0.8)
+                from = frames.count
+                await nap(1.2)
+                let heldBack = frames.count - from
+                if let q = frames.last?["seq"] as? Int { lv.heard(["seq": q, "kept": true]) }
+                let nextCame = await until(3) { frames.count > from + heldBack }
+                check("…with no pace, the next waits until the last was taken in", heldBack <= 1 && nextCame, note: "\(heldBack) while unanswered")
+                lvOn = false
+                await nap(0.6)
+                from = frames.count
+                await nap(0.8)
+                check("…and nothing goes out once it isn't wanted", frames.count == from, note: "\(frames.count - from) more")
+                // Stop while keys are held: they come up now, not when their time is over.
+                n = int("keyUps")
+                let downs = int("keyDowns")
+                let stopHeld = Task { @MainActor in
+                    _ = await until(3) { int("keyDowns") > downs }
+                    await nap(0.4)
+                    store.stop("Test agent")
+                }
+                let heldFrom = Date()
+                r = await cact(["action": "keys", "keys": "d", "hold": 6])
+                _ = await stopHeld.value
+                let cameUp = await until(2) { int("keyUps") == n + 1 }
+                check("stopped while keys are held: they are let go at once", !ok(r) && code(r) == "stopped" && cameUp
+                      && Date().timeIntervalSince(heldFrom) < 3 && int("keyMs") < 2500, r, note: "\(int("keyMs")) ms down")
+                store.stopped.removeAll { $0 == "Test agent" }
+                await nap(0.2)
                 // Something attached to the window sticks out of its corner (a menu, a sheet, the keyboard-layout
                 // badge): the picture is still the window alone, as large as its frame, so a point read off it is
                 // that point in the window.
