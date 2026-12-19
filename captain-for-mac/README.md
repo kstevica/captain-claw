@@ -277,6 +277,17 @@ steps in one go and checks the result. A typical request takes two to four secon
   point given after one of them is a place in what was read; no `shot` has to come first.
 - **Busy is not closed.** An app busy with what a step started may answer nothing for a moment. Its windows are
   called closed only when the app says they are gone; otherwise the answer says the app isn't answering yet.
+- **A point that can mean two places is never guessed.** A point read in a picture of a part comes with that
+  part, and is turned into the window's place from it. An agent that works the window's place out itself and
+  still names the part has its point counted twice. When such a point is also a place inside the part as it
+  was given, the deck sends both readings (`at`, counted in the part, and `alone`, as given). The same thing at
+  both is clicked. A name given with the point (`expect`) picks the place that says it. Otherwise nothing is
+  clicked (`two_places`) and the answer names both places with what is read at each.
+- **`find` reads the picture too.** In a window whose outline has nothing of that name, what a picture of the
+  window reads is looked through: each piece with its ref and place, words inside a longer piece with their own.
+- **A window that opens has its own grid.** When a step in a window worked from its picture opens another
+  window, that one is read from its own picture in the same answer, its places counted in it, and a point may
+  be given in it next. What of it shows over the first window isn't told as a change of the first.
 - **The middle of a drawn button.** A point read off a picture is often a few pixels beside the button it was
   meant for, or on its very edge, where a click does nothing. A drawn button is told by its label (words on a
   patch of one colour that ends close by on every side): a `press` with `at` on it, or just beside it with
@@ -636,6 +647,12 @@ answer it.
   named in the answer, a name that is some words of a line is clicked at those words, and a click that changed
   nothing comes with a close-up of where it went. The test windows now stay for ten minutes: the run had grown
   past the three they had, and ended with them.
+- A point with two readings, `find` and a window that opens: `--check-aim` also checks, with no window, when two
+  places are the same thing (one button, one word of a row), how the two are named, and that a changed place
+  under a window lying over this one is left out. `--selftest-hands` adds: two keys under the two readings click
+  neither and name both, the name of one settles it, two places on one button click it; `find` lists what only
+  a picture reads; and a second drawn window opened from the canvas (Fixture > Side) is read on its own grid
+  with the step that opened it, and a place it was told at is clicked there.
 - Hands plan H7d (voice): `--selftest-voice` makes no sound and uses no microphone — everything is said
   at volume 0, and the person's voice is given as the words a recognizer would have heard. It checks what
   is said (markup, code, tables and addresses are never read out; one or two whole sentences), whose

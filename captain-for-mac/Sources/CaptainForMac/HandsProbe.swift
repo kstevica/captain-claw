@@ -68,6 +68,8 @@ final class FixtureState {
         // Drag and drop.
         "level": 0, "drops": 0, "dropped": "", "fileDrops": 0, "droppedFile": "", "padOpen": false,
         "canvasRefill": 0, "canvasDeleted": 0, "canvasIcon": 0, "canvasGear": 0, "canvasShuffles": 0, "canvasOpen": false, "canvasBadge": false, "canvasBin": 0, "canvasWiped": 0, "canvasKept": 0, "canvasAsking": false,
+        // A second window that draws what it shows, opened by a press in the first.
+        "sideOpen": false, "sideLantern": 0,
     ]
 
     init(path: String) { self.path = path }
@@ -195,9 +197,41 @@ final class TabStandIn: NSAccessibilityElement {
 
 /// Draws its own buttons and text and tells Accessibility nothing of them: only a
 /// picture shows what is here, and only a real click works it (hands plan H5).
+/// A small window's content, drawn by itself like the canvas: two words, one of which counts its presses.
+final class SideView: NSView {
+    let state: FixtureState
+    let lantern = NSRect(x: 24, y: 28, width: 120, height: 34)
+
+    init(frame: NSRect, state: FixtureState) {
+        self.state = state
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+    override func isAccessibilityElement() -> Bool { false }
+    override func accessibilityChildren() -> [Any]? { [] }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        if lantern.contains(convert(event.locationInWindow, from: nil)) { state.bump("sideLantern") }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.windowBackgroundColor.setFill()
+        bounds.fill()
+        let font: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 20, weight: .medium), .foregroundColor: NSColor.labelColor]
+        ("Lantern" as NSString).draw(at: NSPoint(x: lantern.minX + 6, y: lantern.minY + 4), withAttributes: font)
+        ("Compass" as NSString).draw(at: NSPoint(x: 24, y: 86), withAttributes: font)
+    }
+}
+
 final class CanvasView: NSView {
     let state: FixtureState
     var shuffled = false
+    /// A press on the drawn circle opens a window of its own (Fixture > Side arms it).
+    var onIcon: (() -> Void)?
     private var base = 0
     /// The view draws a question of its own, with its two answers.
     var asking = false
@@ -237,7 +271,10 @@ final class CanvasView: NSView {
             state.bump("canvasDeleted")
             base = (state.values["canvasRefill"] as? Int) ?? 0      // the count it shows starts again
         }
-        if icon.contains(p) { state.bump("canvasIcon") }
+        if icon.contains(p) {
+            state.bump("canvasIcon")
+            onIcon?()
+        }
         if bin.contains(p) { state.bump("canvasBin") }
         if shuffled {
             if keep.contains(p) { state.bump("canvasKeep") }
@@ -393,6 +430,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
     var badge: NSPanel?
     var canvas: CanvasView?
     var padWindow: NSWindow?
+    var sideWindow: NSWindow?
 
     init(path: String) { state = FixtureState(path: path) }
 
@@ -507,6 +545,29 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         state.set("canvasBadge", true)
     }
 
+    /// The next press on the canvas's drawn circle opens a small window that draws what it shows, lying over
+    /// a part of the canvas; chosen again, that window is closed and the circle opens nothing.
+    @objc func menuSide() {
+        if let w = sideWindow {
+            w.close()
+            sideWindow = nil
+            canvas?.onIcon = nil
+            state.set("sideOpen", false)
+            return
+        }
+        canvas?.onIcon = { [weak self] in
+            guard let self, self.sideWindow == nil, let base = self.canvasWindow else { return }
+            let w = NSWindow(contentRect: NSRect(x: base.frame.minX + 170, y: base.frame.minY + 30, width: 220, height: 140),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+            w.title = "Captain side"
+            w.isReleasedWhenClosed = false
+            w.contentView = SideView(frame: NSRect(x: 0, y: 0, width: 220, height: 140), state: self.state)
+            w.makeKeyAndOrderFront(nil)
+            self.sideWindow = w
+            self.state.set("sideOpen", true)
+        }
+    }
+
     /// The canvas draws its first button somewhere else, under another name.
     @objc func menuShuffle() {
         guard let canvas else { return }
@@ -543,6 +604,9 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         let shuffle = NSMenuItem(title: "Shuffle", action: #selector(menuShuffle), keyEquivalent: "")
         shuffle.target = self
         sub.addItem(shuffle)
+        let side = NSMenuItem(title: "Side", action: #selector(menuSide), keyEquivalent: "")
+        side.target = self
+        sub.addItem(side)
         let ask = NSMenuItem(title: "Ask", action: #selector(menuAsk), keyEquivalent: "")
         ask.target = self
         sub.addItem(ask)

@@ -480,7 +480,8 @@ async def test_a_picture_is_said_without_its_pixels_and_a_point_in_a_part_lands_
         # The point read in that part, given with the part: the Mac gets the place in the whole picture.
         got = await MacTool().execute(action="click", app="Board", coordinate=[500, 500], region=[300, 470, 1000, 700], **kw)
         assert got.success and mac.acts[-1]["action"] == "press"
-        assert mac.acts[-1]["args"] == {"app": "Board", "at": [650.0, 585.0], "of": [1000.0, 1000.0]}
+        # (The point as it came is a place inside that part too, so it goes along: the Mac tells which is meant.)
+        assert mac.acts[-1]["args"] == {"app": "Board", "at": [650.0, 585.0], "of": [1000.0, 1000.0], "alone": [500.0, 500.0]}
         # A point in pixels of a large picture never reaches the Mac.
         sent = len(mac.acts)
         got = await MacTool().execute(action="press", app="Board", at=[1230, 62], **kw)
@@ -1382,7 +1383,9 @@ async def test_a_thin_strip_is_pictured_with_more_around_it_and_a_point_in_it_co
         assert "more of the window around it" in got.content and "2048" not in got.content
         # The point read in it, given with the part the answer named: its place in the whole picture.
         got = await MacTool().execute(action="press", app="Board", at=[500, 100], region=[0, 0, 1000, 398.8], **kw)
-        assert got.success and mac.acts[-1]["args"] == {"app": "Board", "at": [500.0, 39.88], "of": [1000.0, 1000.0]}
+        # (It is a place inside that part on the whole grid as well, so it goes with that reading too: see below.)
+        assert got.success and mac.acts[-1]["args"] == {"app": "Board", "at": [500.0, 39.88], "of": [1000.0, 1000.0],
+                                                        "alone": [500.0, 100.0]}
         # An app that names no part pictured the one asked for.
         grown.clear()
         got = await MacTool().execute(action="shot", app="Board", region=[0, 0, 1000, 60], **kw)
@@ -1391,6 +1394,33 @@ async def test_a_thin_strip_is_pictured_with_more_around_it_and_a_point_in_it_co
     assert mac_tool.pictured_part({"region": [0, 0, 640, 40], "of": [1280, 803]}, {"region": [0.0, 0.0, 1000.0, 398.8]}) == [0, 0, 640, 40]
     assert mac_tool.pictured_part({"region": [0, 0, 1000, 60]}, {"region": "nonsense"}) == [0, 0, 1000, 60]
     assert mac_tool.pictured_part({}, {"region": [0.0, 0.0, 1000.0, 398.8]}) is None
+
+
+def test_a_point_with_a_part_that_is_also_a_place_inside_that_part_goes_with_both_readings():
+    """A model read a row in a close-up of a menu, worked the window's place out itself, and still gave the region
+    as the close-up's words told it to: the point was counted twice and the click landed rows up, on another
+    command. Which reading is meant can't be told from the numbers, so both go and the Mac tells by what is there."""
+    out, why = mac_tool.on_grid("press", {"at": [380, 240], "region": [320, 55, 440, 250]})
+    assert not why and out["at"] == [365.6, 101.8] and out["alone"] == [380.0, 240.0] and out["of"] == [1000.0, 1000.0]
+    assert "region" not in out
+    # A point outside the part on the whole grid can only have been read in the part.
+    out, why = mac_tool.on_grid("press", {"at": [960, 150], "region": [190, 46.8, 570, 198.2]})
+    assert not why and "alone" not in out
+    # The whole picture as the part: one place either way.
+    out, why = mac_tool.on_grid("press", {"at": [380, 240], "region": [0, 0, 1000, 1000]})
+    assert not why and "alone" not in out and out["at"] == [380.0, 240.0]
+    # No part, no second reading; and the second reading is never the agent's to give.
+    out, why = mac_tool.on_grid("press", {"at": [380, 240]})
+    assert not why and "alone" not in out
+    assert "alone" not in mac_tool.fit({"at": [1, 2], "alone": [3, 4]})
+    assert "alone" not in mac_tool.on_grid("press", {"at": [10, 20], "alone": [3, 4]})[0]
+    # A batch's step, the same.
+    steps, why = mac_tool.fit_steps([{"action": "press", "at": [380, 240], "region": [320, 55, 440, 250]}])
+    assert not why and steps[0]["alone"] == [380.0, 240.0]
+    # The close-up says whose numbers to give.
+    said = mac_tool.grid_words("A picture of a part of “Board”: 481×490 pixels.", [320, 55, 440, 250])
+    assert "counted in this picture as it is" in said and "don't work that out yourself" in said
+    assert "region=[320, 55, 440, 250]" in said and "goes as at alone" in said
 
 
 async def test_a_click_that_changed_nothing_comes_with_a_close_up_of_where_it_went(deck, agent_of, tmp_path):  # noqa: F811

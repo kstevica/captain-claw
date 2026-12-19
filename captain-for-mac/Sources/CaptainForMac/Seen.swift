@@ -580,9 +580,20 @@ extension HandsSession {
         let win = try window(t, req)
         try gate.enter(t.app, win, .read)
         var p = try picturePlace(t, win, at: req["at"], of: req["of"]).p
-        let at = Self.pair(req["at"]) ?? .zero
+        var at = Self.pair(req["at"]) ?? .zero
         let read = try await readWindow(t, win)
         let rows = assignSeen(read.texts, win: win, pid: t.pid)
+        // The point came with a part of the window, and is a place inside that part as it was given, too
+        // (TwoPlaces): what is at both tells which is meant, or nothing is clicked.
+        var whose = ""
+        if req["alone"] != nil, let other = try? picturePlace(t, win, at: req["alone"], of: req["of"]).p {
+            let which = try meantAlone(req, counted: p, alone: other, in: read)
+            if which.alone {
+                p = other
+                at = Self.pair(req["alone"]) ?? at
+                whose = which.note
+            }
+        }
         // A point on a drawn button, or a few pixels beside it, means the button: its middle is clicked
         // (its very edge often takes no click). exact: true keeps the point as given.
         var button: SeenText?
@@ -689,6 +700,7 @@ extension HandsSession {
         } else if button != nil || bare, let say = out["say"] as? String {
             out["say"] = say + " (The point given, (\(Int(at.x)), \(Int(at.y))), was on or just beside that button.)"
         }
+        if !whose.isEmpty, let say = out["say"] as? String { out["say"] = say + whose }
         return out
     }
 

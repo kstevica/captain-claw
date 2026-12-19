@@ -141,3 +141,57 @@ class TestFinalize:
         assert finalized is False and "MUST run the script via shell" in feedback
         finalized, text, _ok, _feedback, _pw = await _finalize(stub)
         assert finalized is True and text == "Here is the new CSS."
+
+
+class TestHandedOn:
+    """A script written for another machine and given to it isn't asked to be run here.
+
+    An agent wrote a script for an app on the person's computer, put the file there and ran it in that app. The
+    gate then asked for a shell run: the script failed here (the app's own module isn't here), the agent rewrote
+    it to exit quietly and put a second copy on the computer."""
+
+    def test_a_script_put_on_another_machine_counts_as_used(self):
+        stub = _Stub(_session(
+            ("write", {"path": SCRIPT, "content": "print('x')"}, "Written 10 chars"),
+            ("mac", {"action": "put_file", "file": SCRIPT}, "Saved “css_audit.py” on the Mac."),
+        ))
+        assert stub._turn_has_unexecuted_script(0) == (False, "")
+
+    def test_under_another_folder_name_too(self):
+        stub = _Stub(_session(
+            ("write", {"path": SCRIPT, "content": "print('x')"}, "Written 10 chars"),
+            ("send_file", {"files": ["~/My Files/css_audit.py"]}, "Sent."),
+        ))
+        assert stub._turn_has_unexecuted_script(0) == (False, "")
+
+    def test_not_when_the_hand_over_failed(self):
+        stub = _Stub(_session(
+            ("write", {"path": SCRIPT, "content": "print('x')"}, "Written 10 chars"),
+            ("mac", {"action": "put_file", "file": SCRIPT}, "Error: no Mac is connected."),
+        ))
+        assert stub._turn_has_unexecuted_script(0) == (True, SCRIPT)
+
+    def test_not_when_it_was_only_read_or_talked_about(self):
+        stub = _Stub(_session(
+            ("write", {"path": SCRIPT, "content": "print('x')"}, "Written 10 chars"),
+            ("read", {"path": SCRIPT}, "print('x')"),
+            ("todo", {"action": "add", "content": "run css_audit.py later, then report"}, "Added."),
+            ("todo", {"action": "add", "content": "then look at " + SCRIPT}, "Added."),
+        ))
+        assert stub._turn_has_unexecuted_script(0) == (True, SCRIPT)
+
+    def test_not_when_it_was_handed_on_before_it_was_written_again(self):
+        stub = _Stub(_session(
+            ("mac", {"action": "put_file", "file": SCRIPT}, "Saved."),
+            ("write", {"path": SCRIPT, "content": "print('y')"}, "Written 10 chars"),
+        ))
+        assert stub._turn_has_unexecuted_script(0) == (True, SCRIPT)
+
+    async def test_the_answer_goes_without_a_run_here(self):
+        stub = _Stub(_session(
+            ("write", {"path": SCRIPT, "content": "print('x')"}, "Written 10 chars"),
+            ("mac", {"action": "put_file", "file": SCRIPT}, "Saved “css_audit.py” on the Mac."),
+        ))
+        finalized, text, _ok, _feedback, _pw = await _finalize(stub)
+        assert finalized is True and text == "Here is the new CSS."
+        assert "script_execution_enforcement" not in stub.emitted

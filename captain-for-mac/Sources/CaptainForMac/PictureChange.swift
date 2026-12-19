@@ -185,7 +185,18 @@ extension HandsSession {
     }
 
     /// Picture *win* again once it has stopped changing, and say what differs from *w*.
-    func pictureAfter(_ w: Watched, _ t: Target, _ win: AXUIElement, aim: CGPoint? = nil) async -> PictureSeen? {
+    /// The places of *places* that a window lying at *over* doesn't cover (a place mostly under it is that window's).
+    nonisolated static func uncovered(_ places: [CGRect], by over: CGRect) -> [CGRect] {
+        places.filter { p in
+            let both = p.intersection(over.insetBy(dx: -4, dy: -4))
+            return both.isNull || both.width * both.height < p.width * p.height * 0.6
+        }
+    }
+
+    /// *under*: a window the step opened that lies over this one (its frame in points from this window's corner):
+    /// what shows there is that window's, told on its own grid, and is left out of what changed here.
+    func pictureAfter(_ w: Watched, _ t: Target, _ win: AXUIElement, aim: CGPoint? = nil,
+                      under: (frame: CGRect, title: String)? = nil) async -> PictureSeen? {
         guard AX.raw(win, kAXRoleAttribute).0 == .success, onScreen(t, win), (try? gate.enter(t.app, win, .read)) != nil,
               let frame = AX.frame(win) else { return nil }
         guard abs(frame.width - w.frame.width) < 2, abs(frame.height - w.frame.height) < 2 else {
@@ -214,10 +225,22 @@ extension HandsSession {
         }
         // Dots → points in the window.
         let k = CGFloat(now.w) / max(frame.width, 1)
-        let places = PictureChange.places(diff, without: w.moving, w: now.w, h: now.h)
+        var places = PictureChange.places(diff, without: w.moving, w: now.w, h: now.h)
             .map { CGRect(x: $0.minX / k, y: $0.minY / k, width: $0.width / k, height: $0.height / k) }
         // A point given from now on is a place in the window as it is now.
         pictures[AXKey(el: win)] = Picture(pixels: CGSize(width: image.width, height: image.height), size: frame.size, at: Date())
+        var covered = ""
+        if let under {
+            let all = places.count
+            places = Self.uncovered(places, by: under.frame)
+            if places.count != all {
+                covered = " (“\(ElementWalker.cut(under.title, 60))” lies over a part of this window now: what shows there is that window's, "
+                    + "told with it on its own grid, and is left out here.)"
+                if places.isEmpty {
+                    return PictureSeen(say: "Nothing else in the picture of this window changed." + covered + apart, changed: true)
+                }
+            }
+        }
         guard !places.isEmpty else {
             var none = PictureSeen(say: "Nothing in the picture of the window changed: the step did nothing that can be seen there, "
                                    + "and doing it again would do the same.\(apart)")
@@ -284,7 +307,7 @@ extension HandsSession {
                 + (n > Self.maxPlaces ? ", the \(Self.maxPlaces) largest listed" : "") + "."
         }
         if !settled { out.say += String(format: " It was still changing %.1f s after the step (an animation): a wait, then a shot, shows how it ends.", Self.settleFor) }
-        out.say += apart
+        out.say += covered + apart
         // A picture of the part that changed, with some room around it; of the whole window when that is most of it.
         var part = union.insetBy(dx: -18, dy: -18)
         if part.width < 240 { part = part.insetBy(dx: -(240 - part.width) / 2, dy: 0) }
