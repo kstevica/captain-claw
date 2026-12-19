@@ -16,6 +16,7 @@ struct PanelView: View {
             Header()
             Divider().opacity(0.4)
             StoppedRow()
+            StreamBar()
             Group {
                 switch captain.phase {
                 case .capturing, .compose, .sending:
@@ -106,6 +107,15 @@ struct Header: View {
                     Button("New topic with \(a.name)") { captain.newTopic() }
                 }
                 Button("Open Flight Deck") { captain.openDeck() }
+                Button(GoLive.shared.state == .off ? "Go live" : "End the stream") {
+                    let live = GoLive.shared
+                    if live.state != .off {
+                        live.stop()
+                    } else if !live.begin() {
+                        captain.settingsTab = "live"
+                        captain.openSettings?()
+                    }
+                }
                 Divider()
                 Button("Settings…") { captain.openSettings?() }
             } label: {

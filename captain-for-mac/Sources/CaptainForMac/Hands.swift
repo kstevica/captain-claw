@@ -63,6 +63,12 @@ final class HandsLink: ObservableObject {
 
     /// Live view (LiveView.swift): pictures of the window an agent is working, for a deck that takes them.
     let live = LiveView()
+
+    /// The window an agent is working now, for a stream to show (GoLive.swift).
+    var workingPlace: GoLive.Target? {
+        guard let w = store.working, let gate = sessions[w.agent]?.gate, let win = gate.workingWindow, gate.workingPid != 0 else { return nil }
+        return GoLive.Target(pid: gate.workingPid, frame: AX.frame(win), name: w.app)
+    }
     @Published private(set) var deckLive = false
     /// The live view goes whatever the person's switch says (the checks' own channel, which keeps no settings).
     var liveAlways = false

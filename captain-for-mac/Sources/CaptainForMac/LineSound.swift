@@ -59,6 +59,8 @@ final class StreamPlayer {
                 out[i] = Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: i * 2, as: Int16.self))) / 32768
             }
         }
+        // A stream that is on gets the same sound (GoLive.swift).
+        if GoLive.streaming { GoLive.voice(int16: Data(odd.prefix(n * 2)), rate: format.sampleRate) }
         odd = odd.count % 2 == 1 ? Data(odd.suffix(1)) : Data()
         buf.frameLength = AVAudioFrameCount(n)
         seconds += Double(n) / format.sampleRate
@@ -84,6 +86,7 @@ final class StreamPlayer {
     func stop() {
         guard !stopped else { return }
         stopped = true
+        if !(ended && playing == 0) { GoLive.voiceCut() }       // cut off: a stream doesn't say the rest either
         if let changes { NotificationCenter.default.removeObserver(changes) }
         changes = nil
         node.stop()

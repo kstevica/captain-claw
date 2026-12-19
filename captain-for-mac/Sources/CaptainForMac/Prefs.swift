@@ -153,6 +153,21 @@ final class Prefs: ObservableObject {
     @Published var liveEvery: Double { didSet { d.set(liveEvery, forKey: "liveEvery") } }
     /// …and the deck keeps this many descriptions.
     @Published var liveKeep: Int { didSet { d.set(liveKeep, forKey: "liveKeep") } }
+    /// Going live (GoLive.swift): where the stream goes (its key is in the Keychain)…
+    @Published var streamService: StreamService { didSet { d.set(streamService.rawValue, forKey: "streamService") } }
+    /// …at which address, by service (empty: the service's usual one)…
+    @Published var streamServers: [String: String] { didSet { d.set(streamServers, forKey: "streamServers") } }
+    /// …how large and how fast its picture is…
+    @Published var streamSize: String { didSet { d.set(streamSize, forKey: "streamSize") } }
+    @Published var streamFps: Int { didSet { d.set(streamFps, forKey: "streamFps") } }
+    @Published var streamKbps: Int { didSet { d.set(streamKbps, forKey: "streamKbps") } }
+    /// …whether Captain's own window is drawn on it, and where…
+    @Published var streamOverlay: Bool { didSet { d.set(streamOverlay, forKey: "streamOverlay") } }
+    @Published var streamOverlayCorner: StageCorner { didSet { d.set(streamOverlayCorner.rawValue, forKey: "streamOverlayCorner") } }
+    @Published var streamOverlayShare: Double { didSet { d.set(streamOverlayShare, forKey: "streamOverlayShare") } }
+    /// …and which sounds are in it (the microphone has its own button, off when a stream begins).
+    @Published var streamAppSound: Bool { didSet { d.set(streamAppSound, forKey: "streamAppSound") } }
+    @Published var streamVoice: Bool { didSet { d.set(streamVoice, forKey: "streamVoice") } }
 
     private init() {
         d.register(defaults: [
@@ -183,6 +198,15 @@ final class Prefs: ObservableObject {
             "liveView": false,
             "liveEvery": 1.0,
             "liveKeep": 10,
+            "streamService": StreamService.twitch.rawValue,
+            "streamSize": "1920x1080",
+            "streamFps": 30,
+            "streamKbps": 6000,
+            "streamOverlay": true,
+            "streamOverlayCorner": StageCorner.bottomRight.rawValue,
+            "streamOverlayShare": 0.3,
+            "streamAppSound": true,
+            "streamVoice": true,
         ])
         deckURL = d.string(forKey: "deckURL") ?? "http://localhost:25080"
         agentSlug = d.string(forKey: "agentSlug") ?? ""
@@ -211,6 +235,16 @@ final class Prefs: ObservableObject {
         liveView = d.bool(forKey: "liveView")
         liveEvery = LiveView.paces.contains(d.double(forKey: "liveEvery")) ? d.double(forKey: "liveEvery") : 1.0
         liveKeep = LiveView.keeps.contains(d.integer(forKey: "liveKeep")) ? d.integer(forKey: "liveKeep") : 10
+        streamService = StreamService(rawValue: d.string(forKey: "streamService") ?? "") ?? .twitch
+        streamServers = (d.dictionary(forKey: "streamServers") as? [String: String]) ?? [:]
+        streamSize = Stage.size(d.string(forKey: "streamSize") ?? "").id
+        streamFps = Stage.rates.contains(d.integer(forKey: "streamFps")) ? d.integer(forKey: "streamFps") : 30
+        streamKbps = Stage.kbps.contains(d.integer(forKey: "streamKbps")) ? d.integer(forKey: "streamKbps") : 6000
+        streamOverlay = d.bool(forKey: "streamOverlay")
+        streamOverlayCorner = StageCorner(rawValue: d.string(forKey: "streamOverlayCorner") ?? "") ?? .bottomRight
+        streamOverlayShare = Stage.shares.contains(d.double(forKey: "streamOverlayShare")) ? d.double(forKey: "streamOverlayShare") : 0.3
+        streamAppSound = d.bool(forKey: "streamAppSound")
+        streamVoice = d.bool(forKey: "streamVoice")
     }
 
     /// What a request says about Turbo (nil: not asked for). A request in words, to an agent that may work this
@@ -223,6 +257,12 @@ final class Prefs: ObservableObject {
     static func turboMeta(on: Bool, jev: Bool, pictures: TurboPictures, hands: Bool) -> [String: Any]? {
         guard on, hands else { return nil }
         return ["jev": jev, "pictures": (jev ? pictures : .off).rawValue]
+    }
+
+    /// Where the chosen service takes a stream in: the address the person gave for it, else its usual one.
+    var streamAddress: String {
+        let own = (streamServers[streamService.rawValue] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return own.isEmpty ? (streamService.server ?? "") : own
     }
 
     /// The deck's address without a trailing slash ("" when it isn't one).

@@ -32,6 +32,7 @@ struct SettingsView: View {
             PermissionsTab().tabItem { Label("Permissions", systemImage: "lock.shield") }.tag("permissions")
             HandsTab().tabItem { Label("Hands", systemImage: "hand.point.up.left") }.tag("hands")
             RecordingsTab().tabItem { Label("Recordings", systemImage: "record.circle") }.tag("recordings")
+            GoLiveTab().tabItem { Label("Go live", systemImage: "dot.radiowaves.left.and.right") }.tag("live")
             AboutTab().tabItem { Label("About", systemImage: "info.circle") }.tag("about")
         }
         .padding(18)
