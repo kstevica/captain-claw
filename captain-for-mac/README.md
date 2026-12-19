@@ -309,7 +309,12 @@ steps in one go and checks the result. A typical request takes two to four secon
   waiting. A picture in which nothing changed goes as a word and costs no call. Only the window being worked is
   pictured, never while the person uses it, the screen is locked or the agent is stopped; nothing is kept past
   the run, on the Mac or on the deck; it is off while the privacy gate is on, and for a deck that doesn't say
-  it takes it. While it goes, a line in the panel says how it stands: which picture went and how long ago, when
+  it takes it. A view nobody reads rests: after five descriptions the agent hasn't read, the deck only holds
+  the newest picture, and the agent's next read describes that one and wakes the view, so a board that waits
+  for the agent costs next to nothing. While the agent works the window by keys, what the view last saw
+  stands in for a plain shot of the whole window when it is fresh (8 s); asked once more, the shot is taken.
+  A window worked with the pointer always gets its picture: words have no places in them. While it goes, a
+  line in the panel says how it stands: which picture went and how long ago, when
   the deck said it was described and how long that took (sending included), and that nothing has changed since.
 - **Stop lets held keys go.** Keys held with `hold` come up the moment the person stops the agent, takes the
   window themself, or the deck takes the request back, not when their time is over.

@@ -344,6 +344,21 @@ async def main(binary: str) -> int:
                 again = await until(lambda: len(described) > calls, 6)
                 check("…and what a step changes there is described again", bool(clicked.get("ok")) and again,
                       f"{len(described) - calls} described after the step")
+                # Nobody reads: after a few the deck only holds the newest picture, and a read wakes the view.
+                mac_stream.IDLE_AFTER = 2
+                for _ in range(4):
+                    await act("press", {"ref": ref.group(1) if ref else "t0"})
+                    await asyncio.sleep(0.9)
+                rested = await until(lambda: bool(view() and view().held is not None), 6)
+                calls = len(described)
+                await asyncio.sleep(1.5)
+                check("…a view nobody reads rests: its newest picture is held, not described",
+                      rested and len(described) == calls and view().idled > 0, f"{view().idled if view() else 0} held")
+                r = await client.post("/fd/mac-hands/agent/live", headers=agent, json={"watch": 0})
+                check("…and the agent's next read describes that picture and wakes the view",
+                      r.status_code == 200 and bool(r.json().get("ok")) and len(described) == calls + 1 and view().held is None,
+                      f"{len(described) - calls} described on the read")
+                mac_stream.IDLE_AFTER = 5
                 await act("menu", {"app": fx, "path": "Fixture > Canvas"})
 
             # The person's rules hold through the channel.

@@ -618,6 +618,9 @@ class ActBody(BaseModel):
     # Said by the tool as well: where the agent's turn came from (a turn source). A turn that
     # didn't start at a computer uses the Mac only while away mode is on there.
     origin: str = Field("", max_length=60)
+    # Said by the tool for a plain shot of the whole window: what a live view of it last saw may stand in
+    # for the picture, when that is fresh (mac_stream.instead_of_shot).
+    or_live: bool = False
 
 
 async def _set_up(owner: str) -> bool:
@@ -690,8 +693,13 @@ async def agent_live(body: LiveBody, request: Request) -> dict:
 async def agent_act(body: ActBody, request: Request) -> dict:
     """Do one thing on the person's Mac and answer with what happened."""
     owner, slug = _owner_of(request)
+    if body.action == "shot" and body.or_live and not _others_turn(owner, slug):
+        instead = await mac_stream.instead_of_shot(owner, slug, body.args)
+        if instead is not None:
+            return instead
     result = await act_for(owner, slug, body)
-    if isinstance(result, dict) and mac_stream.live(owner, slug):
+    mac_stream.noted(owner, slug, body.action, body.args, result)
+    if isinstance(result, dict) and body.action != "apps" and mac_stream.live(owner, slug):
         result["live"] = True             # the tool says once that the window can be followed without a shot
     return result
 

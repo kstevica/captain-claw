@@ -38,6 +38,9 @@ def stream(monkeypatch):
         return bool(say.get("gated"))
 
     monkeypatch.setattr(ms, "_LIVE", {})
+    monkeypatch.setattr(ms, "_BY_KEYS", {})
+    monkeypatch.setattr(ms, "IDLE_AFTER", 10 ** 6)          # the tests of idling say when it idles
+    monkeypatch.setattr(ms, "IDLE_ANSWER_S", 0.01)
     monkeypatch.setattr(ms, "_describe", describe)
     monkeypatch.setattr(ms, "_gated", gated)
     return {"seen": seen, "hold": hold, "say": say}
@@ -244,6 +247,136 @@ async def test_watching_waits_first(deck, stream, monkeypatch):
         assert (await ms.told_for("alice", "ledger", 3))["ok"] is False and 3 not in slept     # nothing to watch
 
 
+# ── nobody reads: the view rests ─────────────────────────────────────
+
+
+async def test_a_view_nobody_reads_rests_and_a_read_wakes_it(deck, stream, monkeypatch):
+    """A board that waits for the agent is played from the picture each step answers with: the view's
+    descriptions went unread, one model call each. Past a few unread, the newest picture is only held."""
+    monkeypatch.setattr(ms, "IDLE_AFTER", 2)
+    c = deck["client"]
+    async with FakeMac(deck["ws"], await deck["pat"]()) as mac:
+        await _working(mac)
+        for seq in (1, 2, 3, 4):
+            await mac.send(_frame(seq))
+            await _until(lambda s=seq: any(m["seq"] == s for m in _oks(mac)))
+        oks = {m["seq"]: m for m in _oks(mac)}
+        assert [oks[s]["kept"] for s in (1, 2, 3, 4)] == [True, True, False, False]
+        assert oks[3]["why"] == oks[4]["why"] == "idle" and len(stream["seen"]) == 2
+        view = ms._LIVE[("alice", "scout")]
+        assert view.idle and view.held.seq == 4 and view.idled == 2
+        # A picture the same as the held one: the held one stands for the window as it is now.
+        await mac.send(_frame(5, same=True, image=None))
+        await _until(lambda: any(m["seq"] == 5 for m in _oks(mac)))
+        assert view.held.until_seq == 5 and not any(e.same for e in view.entries)
+        # The agent reads: the held picture is described first, so what it reads is the window as it last was.
+        got = await _live(c)
+        assert got["ok"] and len(stream["seen"]) == 3 and "#3" in got["content"] and got["data"]["idled"] == 2
+        assert view.held is None and not view.idle and view.unread == 0
+        # …and the next pictures are described again, until they go unread.
+        await mac.send(_frame(6))
+        await _until(lambda: any(m["seq"] == 6 for m in _oks(mac)))
+        assert [m for m in _oks(mac) if m["seq"] == 6][0]["kept"] is True and len(stream["seen"]) == 4
+
+
+async def test_a_view_that_is_read_never_rests(deck, stream, monkeypatch):
+    monkeypatch.setattr(ms, "IDLE_AFTER", 2)
+    c = deck["client"]
+    async with FakeMac(deck["ws"], await deck["pat"]()) as mac:
+        await _working(mac)
+        for seq in range(1, 7):
+            await mac.send(_frame(seq))
+            await _until(lambda s=seq: any(m["seq"] == s for m in _oks(mac)))
+            assert (await _live(c))["ok"]
+        assert all(m["kept"] for m in _oks(mac)) and len(stream["seen"]) == 6
+
+
+def test_the_describer_names_only_what_is_written():
+    assert "only where the picture itself has the name written" in ms.DESCRIBE and "never guess" in ms.DESCRIBE
+
+
+# ── a fresh description stands in for a shot ─────────────────────────
+
+
+async def _act(c, action, args=None, **more):
+    r = await c.post("/fd/mac-hands/agent/act", headers=_agent(),
+                     json={"action": action, "args": {"app": "Board", **(args or {})}, "wait": 5, **more})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_what_the_view_last_saw_stands_in_for_a_shot_while_the_window_is_worked_by_keys(deck, stream, monkeypatch):
+    c = deck["client"]
+    async with FakeMac(deck["ws"], await deck["pat"]()) as mac:
+        await _working(mac)
+        await mac.send(_frame(1))
+        await _until(lambda: len(_oks(mac)) == 1)
+        # Nothing done there yet: the first picture is the agent's own to take.
+        await _act(c, "shot", or_live=True)
+        assert [a["action"] for a in mac.acts] == ["shot"]
+        await _act(c, "keys", {"keys": "d"})
+        got = await _act(c, "shot", or_live=True)
+        assert [a["action"] for a in mac.acts] == ["shot", "keys"]            # no picture was asked of the Mac
+        assert got["ok"] and got["data"]["instead_of_shot"] is True and got["data"]["in_app"] == "Board"
+        assert got["content"].startswith("No new picture was taken") and "Live view of" in got["content"] and "#1" in got["content"]
+        assert "ask for the shot once more" in got["content"]
+        # Asked once more: it wants the picture, and gets it, and the next ones for a while.
+        await _act(c, "shot", or_live=True)
+        await _act(c, "shot", or_live=True)
+        assert [a["action"] for a in mac.acts] == ["shot", "keys", "shot", "shot"]
+        view = ms._LIVE[("alice", "scout")]
+        view.shots_until = 0.0
+        assert (await _act(c, "shot", or_live=True))["data"].get("instead_of_shot") is True
+        view.stood_in_at = 0.0
+        # A part of the window, one thing in it, another app, or a caller that didn't say a view may stand in.
+        for args, more in (({"region": [0, 0, 500, 500]}, {"or_live": True}), ({"ref": "t3"}, {"or_live": True}),
+                           ({"app": "Mail"}, {"or_live": True}), ({}, {})):
+            before = len(mac.acts)
+            await _act(c, "shot", args, **more)
+            assert len(mac.acts) == before + 1, (args, more)
+        # Too old to go by: the picture is taken.
+        monkeypatch.setattr(ms, "NOT_OLD_S", 0.0)
+        before = len(mac.acts)
+        await _act(c, "shot", or_live=True)
+        assert len(mac.acts) == before + 1
+
+
+async def test_a_place_to_press_takes_the_picture_itself(deck, stream):
+    """Worked with the pointer, the window is worked from pictures: words have no places in them."""
+    c = deck["client"]
+    async with FakeMac(deck["ws"], await deck["pat"]()) as mac:
+        await _working(mac)
+        await mac.send(_frame(1))
+        await _until(lambda: len(_oks(mac)) == 1)
+        await _act(c, "keys", {"keys": "d"})
+        await _act(c, "press", {"at": [100, 100]})
+        await _act(c, "shot", or_live=True)
+        assert [a["action"] for a in mac.acts] == ["keys", "press", "shot"]
+        # A batch of keys alone is by keys; one with a press in it is not; a step that failed says nothing.
+        ms.noted("alice", "scout", "batch", {"steps": [{"action": "keys"}, {"action": "wait"}, {"action": "type"}]}, {"ok": True})
+        assert ms._BY_KEYS[("alice", "scout")] is True
+        ms.noted("alice", "scout", "batch", {"steps": [{"action": "keys"}, {"action": "press"}]}, {"ok": True})
+        assert ms._BY_KEYS[("alice", "scout")] is False
+        ms.noted("alice", "scout", "keys", {}, {"ok": False})
+        ms.noted("alice", "scout", "look", {}, {"ok": True})
+        assert ms._BY_KEYS[("alice", "scout")] is False
+
+
+async def test_a_resting_view_is_caught_up_before_it_stands_in(deck, stream, monkeypatch):
+    monkeypatch.setattr(ms, "IDLE_AFTER", 1)
+    c = deck["client"]
+    async with FakeMac(deck["ws"], await deck["pat"]()) as mac:
+        await _working(mac)
+        for seq in (1, 2):
+            await mac.send(_frame(seq))
+            await _until(lambda s=seq: any(m["seq"] == s for m in _oks(mac)))
+        assert len(stream["seen"]) == 1 and ms._LIVE[("alice", "scout")].held is not None
+        await _act(c, "keys", {"keys": "d"})
+        got = await _act(c, "shot", or_live=True)
+        assert got["data"]["instead_of_shot"] is True and len(stream["seen"]) == 2 and "#2" in got["content"]
+        assert [a["action"] for a in mac.acts] == ["keys"]
+
+
 # ── the agent's tool ──────────────────────────────────────────────────
 
 
@@ -280,3 +413,11 @@ async def test_the_agent_reads_the_live_view_with_its_tool_and_is_told_once_that
         assert len(mac.acts) == 3                                             # reading it asks nothing of the Mac
         assert "live" in mac_tool.MacTool.parameters["properties"]["action"]["enum"]
         assert mac_tool._STEP_WORDS["live"] == "Watching the window"
+        # A plain shot while it works the window by keys: what the view last saw, as words, and no picture.
+        got = await mac_tool.MacTool().execute(action="shot", app="Board", **kw)
+        assert got.success and got.content.startswith("No new picture was taken") and not got.images and len(mac.acts) == 3
+        # A part of it, or a question to answer from the picture, is the picture's own: the Mac is asked.
+        await mac_tool.MacTool().execute(action="shot", app="Board", region=[0, 0, 500, 500], **kw)
+        ms._LIVE[("alice", "scout")].stood_in_at = 0.0
+        await mac_tool.MacTool().execute(action="shot", app="Board", ask="Is the door open?", **kw)
+        assert [a["action"] for a in mac.acts[3:]] == ["shot", "shot"]

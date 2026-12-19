@@ -60,8 +60,9 @@ LIVE = "live"
 LIVE_WAIT_S = 25.0
 # Said once in a while with a step's answer, when pictures of the window are coming in.
 LIVE_HINT = ("(A live view of this window is on: mac action=\"live\" tells what its last pictures showed, oldest "
-             "first, without taking a shot; with timeout=seconds it watches that long first. Use it to follow "
-             "what moves between your steps.)")
+             "first, without taking a shot; with timeout=seconds it watches that long first. Use it instead of a "
+             "shot to see how the window is now, and to follow what moves between your steps. Its pictures are "
+             "described while you read it, and it rests when you don't.)")
 LIVE_HINT_EVERY_S = 600.0
 # What is selected, copied and read back as text. Made here from three steps the Mac already has (a marker on
 # the clipboard, cmd+c, the clipboard read): the way to read cells that an app keeps out of its outline.
@@ -922,6 +923,11 @@ class MacHands:
         sent_action, sent_args, spans = unfold(action, args)
         body: dict[str, Any] = {"action": sent_action, "args": sent_args, "wait": ACT_WAIT_S, "browser_tool": self._has_browser(),
                                 "origin": _origin(self.kwargs.get("_agent"))}
+        # A plain shot of the whole window: what a live view last saw may stand in for it. Never for a part
+        # of the window, one thing in it, a question to answer from the picture, or the picture after a batch.
+        if action == "shot" and not self.kwargs.get("_after_steps") and not any(
+                self.kwargs.get(k) not in (None, "", [], {}) for k in ("region", "ref", "ask", "path", "screen")):
+            body["or_live"] = True
         if action in FILE_ACTS:
             body["args"] = {"path": args["path"]} if action == "get_file" and args.get("path") else {}
         if action == "put_file":
@@ -950,7 +956,7 @@ class MacHands:
             result = self._live_hint(result)
         if last_shot is not None and result.success:
             keep = {k: v for k, v in self.kwargs.items() if k.startswith("_") or k in ("app", "window")}
-            shot = await MacHands({**keep, **{k: v for k, v in last_shot.items() if k != "action"}}).run("shot")
+            shot = await MacHands({**keep, "_after_steps": True, **{k: v for k, v in last_shot.items() if k != "action"}}).run("shot")
             result = ToolResult(success=True, images=list(shot.images or []), content=result.content + "\n\n" + (
                 shot.content if shot.success else f"(The picture after them wasn't taken: {shot.error})"))
         return result
