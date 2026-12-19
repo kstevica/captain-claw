@@ -117,6 +117,32 @@ def _call_name_and_args(call: Any) -> tuple[str, Any]:
     return name, args
 
 
+# Tools that leave a script where it was written: reading it, changing it, looking for it. A call of any other
+# tool that is given the script's file hands it on (see _turn_has_unexecuted_script).
+_SCRIPT_KEPT_HERE = frozenset({"write", "edit", "read", "glob", "grep", "ls", "list", "search", "shell"})
+
+
+_PATH_START = re.compile(r"^(/|~|\.{1,2}/|[A-Za-z][A-Za-z0-9+.-]*:)")
+
+
+def _file_names(value: Any) -> set[str]:
+    """The file name of every argument in *value* that is a path: a text of one line with no spaces, or one that
+    begins as a path does (a sentence that ends in a path is talk about the file, not the file)."""
+    names: set[str] = set()
+    if isinstance(value, str):
+        text = value.strip()
+        if (text and "\n" not in text and len(text) <= 1024
+                and (not any(ch.isspace() for ch in text) or _PATH_START.match(text))):
+            names.add(text.replace("\\", "/").rsplit("/", 1)[-1])
+    elif isinstance(value, dict):
+        for item in value.values():
+            names |= _file_names(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            names |= _file_names(item)
+    return names
+
+
 class AgentToolLoopMixin:
     """Extract commands, parse embedded tool calls, and execute tool loops."""
 
@@ -656,6 +682,12 @@ class AgentToolLoopMixin:
         catch cases where the LLM writes a script and forgets to run it, not
         to enforce success.  A separate gate (failed shell + pip install)
         handles retry-after-fix scenarios.
+
+        A script that was handed on after it was written also counts as used:
+        another tool was given the file itself (it was put on the person's
+        computer, sent, copied somewhere).  It was written to run there, not
+        here, and asking for a run here has the agent run it where it cannot
+        work and then bend it until it exits cleanly.
         """
         if not self.session:
             return False, ""
@@ -665,6 +697,8 @@ class AgentToolLoopMixin:
         script_writes: list[tuple[int, str]] = []
         # Collect ALL shell executions and their positions (including failures).
         shell_executions: list[tuple[int, str]] = []
+        # Calls that gave a file to another tool, with the names of the files given.
+        handed_on: list[tuple[int, set[str]]] = []
 
         for idx, msg in enumerate(messages):
             if msg.get("role") != "tool":
@@ -681,6 +715,10 @@ class AgentToolLoopMixin:
                 cmd = str(args.get("command", ""))
                 shell_executions.append((idx, cmd))
 
+            elif (tool not in _SCRIPT_KEPT_HERE
+                  and not str(msg.get("content", "")).lstrip().lower().startswith("error:")):
+                handed_on.append((idx, _file_names(args)))
+
         if not script_writes:
             return False, ""
 
@@ -692,6 +730,10 @@ class AgentToolLoopMixin:
         for shell_idx, cmd in shell_executions:
             if shell_idx > last_write_idx and script_basename in cmd:
                 return False, ""  # Script was attempted after write
+
+        for call_idx, names in handed_on:
+            if call_idx > last_write_idx and script_basename in names:
+                return False, ""  # Script was given to another tool: it runs elsewhere
 
         return True, last_write_path
 

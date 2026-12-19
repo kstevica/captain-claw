@@ -894,7 +894,38 @@ final class HandsSession {
         var say = found.isEmpty ? "Nothing in “\(AX.string(win, kAXTitleAttribute) ?? "")” matches “\(q)”."
             : "\(found.count) found" + (found.count > limit ? ", the first \(limit) shown." : ".")
         if w.hitDeadline { say += " The window is very large: not all of it was read." }
+        // An app that draws its window itself names next to nothing in its outline: "nothing" there says little.
+        // What a picture of the window reads is looked through as well (as press with a name does).
+        if found.isEmpty, let seen = await findInPicture(q, t, win, limit: limit) { return seen }
         return ["say": say, "found": Array(lines), "count": found.count]
+    }
+
+    /// find, in what a picture of the window reads: the pieces that say *q*, each with its ref and place, and
+    /// those words inside a longer piece with their own place. Nil when no picture can be read now, or none says it.
+    func findInPicture(_ q: String, _ t: Target, _ win: AXUIElement, limit: Int) async -> [String: Any]? {
+        guard ScreenImage.allowed, onScreen(t, win), let read = try? await readWindow(t, win, patience: 2.5) else { return nil }
+        let want = Self.norm(q)
+        guard !want.isEmpty else { return nil }
+        let rows = assignSeen(read.texts, win: win, pid: t.pid)
+        var lines: [String] = []
+        var inside = false
+        for r in rows {
+            if let s = Self.spot(of: want, in: r.text), s != r.text.box {
+                inside = true
+                lines.append("“\(ElementWalker.cut(q, 60))” at " + Self.onGrid(CGPoint(x: s.midX, y: s.midY), read.frame.size)
+                             + " (words of [\(r.ref)] “\(ElementWalker.cut(r.text.text, 60))”)")
+            } else if Self.norm(r.text.text).contains(want) {
+                lines.append(Self.seenLine(r.ref, r.text, in: read.frame.size))
+            }
+        }
+        guard !lines.isEmpty else { return nil }
+        byPicture.insert(AXKey(el: win))
+        let n = lines.count
+        var say = "Nothing in the outline of “\(AX.string(win, kAXTitleAttribute) ?? "")” matches “\(q)”, but a picture of the window "
+            + "reads it at \(n) place\(n == 1 ? "" : "s")" + (n > limit ? ", the first \(limit) shown" : "") + ". " + Self.placeNote
+            + " Press a piece by its ref."
+        if inside { say += " Words of a longer piece have no ref of their own: press them at their point, with expect." }
+        return ["say": say, "found": Array(lines.prefix(limit)), "count": n, "by_picture": true]
     }
 
     // ── What an act changed ──
@@ -1066,9 +1097,24 @@ final class HandsSession {
         }
         for k in closed.prefix(3) { say.append("The window “\(before.titles[k] ?? "")” closed.") }
         for k in opened.prefix(3) { say.append("A window “\(after.titles[k] ?? "")” opened.") }
+        // The window that opened, where it lies over the one the step was done in (points from that one's corner).
+        var over: (frame: CGRect, title: String)?
         if let first = opened.first, let w = try? walkWindow(first.el) {
-            let lines = w.lines(maxChars: 3000)
+            var lines = w.lines(maxChars: 3000)
             baselines[first] = (Self.bare(lines), Date())
+            // A window opened from one that is worked from its picture is as likely drawn by the app itself. It
+            // is read from its own picture at once: its places are on its own grid, and a place of it counted
+            // in the first window's picture (where it may show, lying over it) would be another place in it.
+            if watched != nil, let window, ScreenImage.allowed, onScreen(t, first.el),
+               let r = try? await readWindow(t, first.el, patience: 2.5), !r.texts.isEmpty {
+                let rows = assignSeen(r.texts, win: first.el, pid: t.pid)
+                byPicture.insert(first)
+                let title = after.titles[first] ?? ""
+                lines.append("Read from a picture of “\(title)”" + (rows.count > Self.maxOpened ? " (the first \(Self.maxOpened) of \(rows.count) pieces)" : "")
+                             + ". It has its own picture and its own grid: a place below is counted in it, not in the window the step was done in.")
+                lines += Self.seenLines(Array(rows.prefix(Self.maxOpened)), in: r.frame.size)
+                if let base = AX.frame(window) { over = (r.frame.offsetBy(dx: -base.minX, dy: -base.minY), title) }
+            }
             out["opened"] = lines.joined(separator: "\n")
         }
         if let f = after.focused, f != before.focused, target.map({ !CFEqual($0.ax, f.el) }) ?? true {
@@ -1125,7 +1171,7 @@ final class HandsSession {
                 }
             }
         }
-        if let watched, let window, let seen = await pictureAfter(watched, t, window, aim: aim) {
+        if let watched, let window, let seen = await pictureAfter(watched, t, window, aim: aim, under: over) {
             say.append(seen.say)
             changed += seen.lines
             out["by_picture"] = true
@@ -1156,6 +1202,8 @@ final class HandsSession {
     }
 
     static let maxChanged = 30
+    /// How many pieces of a window that just opened are listed with the step that opened it.
+    static let maxOpened = 40
 
     /// A path's kinds of place without their names: “window “Budget sheet” › sheet” → “window › sheet”.
     static func kinds(inPath path: String) -> String {

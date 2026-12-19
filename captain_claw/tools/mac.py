@@ -93,7 +93,11 @@ GRID_WORDS = ("A point in it is [x, y], each from 0 to 1000: [0, 0] is its top-l
               "bottom-right (not pixels).")
 # For a part: the same sentence first, the region after it (with the region's numbers inside the sentence about the
 # grid, a model mixed them into its point).
-PART_WORDS = GRID_WORDS + " To press a point read here, give it as at together with {box} (this part)."
+# A model worked the window's place out itself and still gave the region, so its point was counted twice (a click
+# two rows up, on another command): the words say whose numbers to give, and on_grid sends both readings (alone).
+PART_WORDS = (GRID_WORDS + " To press a point read here, give it as at, counted in this picture as it is, together "
+              "with {box} (this part): that turns it into the window's place, so don't work that out yourself. (A "
+              "point already on the whole window's grid goes as at alone.)")
 OFF_GRID = ("A point is [x, y] on the picture's own grid, each from 0 to 1000 ([0, 0] its top-left corner, "
             "[1000, 1000] its bottom-right), not pixels: {point} is outside it.")
 BAD_REGION = ("region is [left, top, right, bottom] on the last whole picture's grid, each from 0 to 1000 "
@@ -421,8 +425,13 @@ def on_grid(action: str, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
     A point (``at``, a drag's ``to``) is on the grid of the picture it was read in, and goes with ``of`` = the
     grid's size, so the Mac turns it into a place in the window whatever size the picture had. A point read in a
     part of the picture (``region`` beside ``at``) is moved onto the whole picture's grid here. A ``shot`` of a
-    region goes with the grid's size too. A request that names its own ``of`` is counted in that, as it came."""
+    region goes with the grid's size too. A request that names its own ``of`` is counted in that, as it came.
+
+    A point given with a region that is also a place inside that region on the whole grid can mean either (a model
+    that worked the window's place out itself, and named the part all the same): it goes with both readings,
+    ``at`` counted in the part and ``alone`` as it came, and the Mac tells by what is at each which one is meant."""
     out = dict(args)
+    out.pop("alone", None)                       # ours to say, never the agent's
     box: list[float] | None = None
     if out.get("region") not in (None, "", []):
         box = grid_box(out["region"])
@@ -440,7 +449,11 @@ def on_grid(action: str, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
         if not _on_grid(at):
             return out, OFF_GRID.format(point="(" + ", ".join(_number(v) for v in at) + ")")
         if box is not None:
+            given = at
             at = [box[0] + at[0] * (box[2] - box[0]) / GRID, box[1] + at[1] * (box[3] - box[1]) / GRID]
+            if (box[0] <= given[0] <= box[2] and box[1] <= given[1] <= box[3]
+                    and max(abs(given[0] - at[0]), abs(given[1] - at[1])) >= 1):
+                out["alone"] = [round(float(given[0]), 2), round(float(given[1]), 2)]
         out["at"], out["of"] = [round(at[0], 2), round(at[1], 2)], [GRID, GRID]
     to = out.get("to")
     if isinstance(to, list) and "to_of" not in out:
@@ -711,7 +724,8 @@ PICTURE_EFFORT = "max"
 # Said with the picture an act in such a window comes with.
 ACT_PICTURE = ("The picture attached below is what the step changed{part}: it is the check of the step, so no shot "
                "is needed after it.")
-ACT_PART = (" (the part {box} of the window's picture; a point read in it goes as at with region={box})")
+ACT_PART = (" (the part {box} of the window's picture; a point read in it is counted in this part, 0 to 1000 across "
+            "it, and goes as at with region={box})")
 # Said with the close-up a click that changed nothing comes with: where it went, so the next point is a correction
 # of this one and not a new guess.
 AIM_PICTURE = ("The picture attached below is a close-up of where the click went{part}: the ring drawn on it is "

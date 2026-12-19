@@ -404,7 +404,7 @@ extension ScreenImage {
     }
 
     static func aimCheckCLI() {
-        let all = aimChecks()
+        let all = aimChecks() + HandsSession.twoPlacesChecks()
         let failed = all.filter { !$0.ok }
         let report: [String: Any] = ["ok": failed.isEmpty, "passed": all.count - failed.count,
                                      "failed": failed.map { ["check": $0.name, "note": $0.note] },

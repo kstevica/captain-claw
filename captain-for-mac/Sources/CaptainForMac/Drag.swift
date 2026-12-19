@@ -43,8 +43,15 @@ extension HandsSession {
             let t = try targetApp(req)
             let win = try window(t, req)
             try gate.enter(t.app, win, .read)
-            let place = try picturePlace(t, win, at: req["at"], of: req["of"])
-            let at = Self.pair(req["at"]) ?? .zero
+            var place = try picturePlace(t, win, at: req["at"], of: req["of"])
+            var at = Self.pair(req["at"]) ?? .zero
+            // A point that can mean two places (TwoPlaces): what is at both tells which, or nothing is dragged.
+            if req["alone"] != nil, let other = try? picturePlace(t, win, at: req["alone"], of: req["of"]),
+               let read = try? await readWindow(t, win, patience: 2.5),
+               try meantAlone(req, counted: place.p, alone: other.p, in: read).alone {
+                place = other
+                at = Self.pair(req["alone"]) ?? at
+            }
             return DragEnd(t: t, win: win, pt: CGPoint(x: place.frame.minX + place.p.x, y: place.frame.minY + place.p.y),
                            name: "the point (\(Int(at.x)), \(Int(at.y)))", logName: "a point", scale: place.scale, scaleY: place.scaleY)
         }

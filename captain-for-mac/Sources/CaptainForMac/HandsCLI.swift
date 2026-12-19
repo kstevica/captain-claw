@@ -1883,6 +1883,64 @@ enum HandsCLI {
                 r = await cact(["action": "press", "at": [(86.0 + 4) * ppp, (bar + 62 + 4) * ppp]])
                 hitKey = await until { int("canvasToss") == n + 1 }
                 check("a point in a key's corner clicks the key's middle", ok(r) && hitKey && say(r).contains("the middle of the button “Toss”"), r)
+                // A point that came with a part of the window and is a place inside that part as it was given, too
+                // (alone): what is at the two places tells which one is meant, and nothing is guessed.
+                let keepAt: [Double] = [(26.0 + 27) * ppp, (bar + 62 + 15) * ppp], tossAt: [Double] = [(86.0 + 27) * ppp, (bar + 62 + 15) * ppp]
+                n = int("canvasToss")
+                keepWas = int("canvasKeep")
+                r = await cact(["action": "press", "at": keepAt, "alone": tossAt])
+                await nap(0.4)
+                check("a point that can mean two places with different things at them clicks neither, and names both",
+                      !ok(r) && code(r) == "two_places" && say(r).contains("“Keep”") && say(r).contains("“Toss”")
+                      && int("canvasToss") == n && int("canvasKeep") == keepWas, r)
+                r = await cact(["action": "press", "at": keepAt, "alone": tossAt, "expect": "Toss"])
+                hitKey = await until { int("canvasToss") == n + 1 }
+                check("…the name of what is meant settles it: the place that says it is clicked, and the answer says which was taken",
+                      ok(r) && hitKey && int("canvasKeep") == keepWas && say(r).contains("taken as a place in the window"), r)
+                n = int("canvasToss")
+                r = await cact(["action": "press", "at": keepAt, "alone": tossAt, "expect": "Keep"])
+                hitKey = await until { int("canvasKeep") == keepWas + 1 }
+                check("…named for the place as it was counted, that one is clicked", ok(r) && hitKey && int("canvasToss") == n && !say(r).contains("taken as a place"), r)
+                n = int("canvasRefill")
+                r = await cact(["action": "press", "at": [(220.0 + 30) * ppp, (bar + 150 + 17) * ppp], "alone": [(220.0 + 100) * ppp, (bar + 150 + 17) * ppp]])
+                hitKey = await until { int("canvasRefill") == n + 1 }
+                check("…and two places on the same button are one thing: it is clicked", ok(r) && hitKey, r)
+                // find, in a window whose outline names next to nothing: what a picture of it reads counts too.
+                r = await cact(["action": "find", "text": "Restock"])
+                let foundSeen = ((r["found"] as? [String]) ?? []).joined(separator: "\n")
+                check("find looks through what a picture of the window reads when its outline has no such thing",
+                      ok(r) && (r["by_picture"] as? Bool) == true && foundSeen.contains("“Restock”") && foundSeen.contains(" at [")
+                      && !tref("Restock", in: foundSeen).isEmpty && say(r).contains("a picture of the window reads it"), r)
+                r = await cact(["action": "find", "text": "board"])
+                check("…words inside a longer piece come with their own place",
+                      ok(r) && (((r["found"] as? [String]) ?? []).first ?? "").contains("“board” at [") && say(r).contains("with expect"), r)
+                r = await cact(["action": "find", "text": "no such words anywhere"])
+                check("…and what no picture reads either is still nothing", ok(r) && (r["count"] as? Int) == 0 && say(r).contains("Nothing in"), r)
+                // A step opens a window of its own that draws what it shows: it is read at once, on its own grid,
+                // and what of it shows over the first window isn't told as a change of the first.
+                _ = await act(["action": "menu", "path": "Fixture > Side"])
+                await nap(0.3)
+                n = int("canvasIcon")
+                r = await cact(["action": "press", "at": [ix, iy]])
+                let sideUp = await until(3) { flag("sideOpen") }
+                let openedSeen = (r["opened"] as? String) ?? ""
+                let lanternLine = openedSeen.components(separatedBy: "\n").first { $0.contains("“Lantern”") } ?? ""
+                check("a window opened by a step in a window worked from its picture is read from its own picture, on its own grid",
+                      ok(r) && sideUp && say(r).contains("“Captain side” opened") && openedSeen.contains("its own grid")
+                      && lanternLine.contains(" at [") && openedSeen.contains("“Compass”"), r, note: openedSeen)
+                check("…and its words aren't told as a change of the first window", !changed(r).contains("Lantern") && !changed(r).contains("Compass"), note: changed(r) + " | " + say(r))
+                // The place the answer gave for “Lantern”, as a point in the new window: no picture has to be taken first.
+                var lanternAt: [Double] = []
+                if let a = lanternLine.range(of: " at ["), let b = lanternLine.range(of: "]", range: a.upperBound..<lanternLine.endIndex) {
+                    lanternAt = lanternLine[a.upperBound..<b.lowerBound].split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+                }
+                n = int("sideLantern")
+                r = await act(["action": "press", "window": "Captain side", "at": lanternAt, "of": [1000, 1000], "expect": "Lantern"])
+                hitKey = await until { int("sideLantern") == n + 1 }
+                check("…a place it was told at is a point in the new window", lanternAt.count == 2 && ok(r) && hitKey, r)
+                _ = await act(["action": "menu", "path": "Fixture > Side"])
+                _ = await until(3) { !flag("sideOpen") }
+                await nap(0.3)
                 // Something attached to the window sticks out of its corner (a menu, a sheet, the keyboard-layout
                 // badge): the picture is still the window alone, as large as its frame, so a point read off it is
                 // that point in the window.
