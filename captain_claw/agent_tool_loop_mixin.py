@@ -945,6 +945,7 @@ class AgentToolLoopMixin:
         - {tool => "shell", args => { --command "ls -la" }}
         - ```tool\\ncommand\\n```
         - <invoke name="shell"><command>value</command></invoke>
+        - a model's own call markup (dsml.py, call_markup.py)
         """
         import re
 
@@ -983,6 +984,27 @@ class AgentToolLoopMixin:
 
         for _dsml_name, _dsml_args in dsml_calls(content):
             _append_tool_call(_dsml_name, _dsml_args)
+
+        # Pattern 0b: the call markup of a model's own chat template
+        # (<tool_call> <function=read> <parameter=path> … or <tool_call>{json}),
+        # written as text instead of a tool call (see captain_claw/call_markup.py).
+        # Only for a tool there is: a name nobody registered is words about a
+        # call, and goes back to the model (agent_orchestration_mixin).
+        from captain_claw.call_markup import markup_calls
+
+        _registry = getattr(self, "tools", None)
+        for _call in markup_calls(content):
+            _call_name = _call.name.strip().lower()
+            _props: dict[str, Any] | None = None
+            if _registry is not None:
+                try:
+                    if not _registry.has_tool(_call_name):
+                        continue
+                    _schema = getattr(_registry.get(_call_name), "parameters", None)
+                    _props = _schema.get("properties") if isinstance(_schema, dict) else None
+                except Exception:
+                    _props = None
+            _append_tool_call(_call_name, _call.typed(_props))
 
         # Pattern 1: @tool\ncommand: value
         pattern1 = r'@(\w+)\s*\n\s*command:\s*(.+?)(?:\n\n|\n\*|$)'
