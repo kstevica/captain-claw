@@ -1941,6 +1941,39 @@ enum HandsCLI {
                 _ = await act(["action": "menu", "path": "Fixture > Side"])
                 _ = await until(3) { !flag("sideOpen") }
                 await nap(0.3)
+                // Keys in a window that goes by the key and by how long it is down (a game): a letter goes out as its
+                // own key, a tap has time in it, and hold keeps keys down together.
+                _ = await cact(["action": "press", "at": [(220.0 + 65) * ppp, (bar + 150 + 17) * ppp]])
+                await nap(0.4)
+                let dKey = Int(Synth.layout["d"] ?? 999)
+                n = int("keyUps")
+                r = await cact(["action": "keys", "keys": "d"])
+                var keyed = await until { int("keyUps") == n + 1 }
+                check("a letter sent to a window that goes by the key is that key, down long enough to be seen",
+                      ok(r) && keyed && int("keyCode") == dKey && str("keyChar") == "d" && int("keyMs") >= 25, r,
+                      note: "code \(int("keyCode")) “\(str("keyChar"))” \(int("keyMs")) ms")
+                check("…and the answer says once that keys can be held", say(r).contains("hold=seconds"), r)
+                n = int("keyUps")
+                r = await cact(["action": "keys", "keys": "right right right"])
+                keyed = await until { int("keyUps") == n + 3 }
+                check("…keys one after another are each a press of their own, and the hint isn't said twice",
+                      ok(r) && keyed && int("keyCode") == 124 && int("keyMs") >= 25 && !say(r).contains("hold=seconds"), r,
+                      note: "ups \(int("keyUps") - n) \(int("keyMs")) ms")
+                n = int("keyUps")
+                r = await cact(["action": "keys", "keys": "d", "hold": 0.8])
+                keyed = await until(3) { int("keyUps") == n + 1 }
+                check("keys with hold stay down that long", ok(r) && keyed && int("keyCode") == dKey && (700...1500).contains(int("keyMs"))
+                      && say(r).contains("Held d down for"), r, note: "\(int("keyMs")) ms")
+                n = int("keyUps")
+                r = await cact(["action": "keys", "keys": "right d", "hold": 0.5])
+                keyed = await until(3) { int("keyUps") == n + 2 }
+                check("…several go down together and all come up", ok(r) && keyed && int("keysTogether") == 2 && (400...1200).contains(int("keyMs")),
+                      r, note: "together \(int("keysTogether")) \(int("keyMs")) ms")
+                n = int("keyDowns")
+                r = await cact(["action": "keys", "keys": "d", "hold": 99])
+                check("a hold longer than the most is refused, and nothing is sent", !ok(r) && code(r) == "bad_request" && int("keyDowns") == n, r)
+                r = await cact(["action": "keys", "keys": "a s d f g", "hold": 0.3])
+                check("…and so is a hold of more keys than a hand holds", !ok(r) && code(r) == "bad_request" && int("keyDowns") == n, r)
                 // Something attached to the window sticks out of its corner (a menu, a sheet, the keyboard-layout
                 // badge): the picture is still the window alone, as large as its frame, so a point read off it is
                 // that point in the window.

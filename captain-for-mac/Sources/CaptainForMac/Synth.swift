@@ -69,13 +69,28 @@ enum Synth {
         var text: String? = nil
         /// The key by name ("return", "s"), without its modifiers.
         var key = ""
+        /// It has a key of its own on this keyboard. A character that has none ("é" on a US layout) can only be
+        /// typed as text: nothing that reads which key is down (a game) sees it, and it can't be held.
+        var keyed = true
     }
+
+    /// How long a key that is tapped stays down, in seconds: a quick finger's press. Down and up with no time
+    /// between them is a key that was never down to anything that reads the keyboard once a frame.
+    static let tapFor = 0.045
 
     /// "cmd+shift+s", "return", "pagedown", "a".
     static func parse(_ combo: String) -> Combo? {
-        // A character on its own ("+", "A", "é") is typed as it is.
+        // A character on its own ("+", "A", "é") is typed as it is. It goes out as the key that makes it, where
+        // this keyboard has one: sent as text alone it carried the code of another key (the first one, A), and a
+        // game that goes by the key took a D for an A.
         if combo.count == 1, named[combo.lowercased()] == nil {
-            return Combo(code: 0, flags: [], printable: true, words: combo, text: combo)
+            if combo == combo.lowercased(), let code = layout[combo] {
+                return Combo(code: code, flags: [], printable: true, words: combo, text: combo, key: combo)
+            }
+            if let code = shifted[combo] {
+                return Combo(code: code, flags: .maskShift, printable: true, words: combo, text: combo, key: combo.lowercased())
+            }
+            return Combo(code: 0, flags: [], printable: true, words: combo, text: combo, keyed: false)
         }
         var parts = combo.lowercased().split(separator: "+", omittingEmptySubsequences: false).map {
             $0.trimmingCharacters(in: .whitespaces)
@@ -123,17 +138,56 @@ enum Synth {
         for down in [true, false] { commandEvent(code, down: down)?.post(tap: .cghidEventTap) }
     }
 
-    static func key(_ combo: Combo, to pid: pid_t) {
+    /// One half of a key press, as this app's own (marked). A character goes with its text as well as its key:
+    /// a field takes the text, whatever the key; what reads keys takes the key.
+    static func event(_ combo: Combo, down: Bool) -> CGEvent? {
+        guard let e = CGEvent(keyboardEventSource: source, virtualKey: combo.code, keyDown: down) else { return nil }
+        e.flags = combo.flags      // (a modifier the person holds must not turn a letter into a shortcut)
         if let text = combo.text {
+            var units = Array(text.utf16)
+            e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+        }
+        e.setIntegerValueField(.eventSourceUserData, value: mark)
+        return e
+    }
+
+    /// A key pressed and let go at once, to one app.
+    static func key(_ combo: Combo, to pid: pid_t) {
+        if let text = combo.text, !combo.keyed {
             type(text, to: pid)
             return
         }
-        for down in [true, false] {
-            guard let e = CGEvent(keyboardEventSource: source, virtualKey: combo.code, keyDown: down) else { continue }
-            e.flags = combo.flags
-            e.setIntegerValueField(.eventSourceUserData, value: mark)
-            e.postToPid(pid)
+        for down in [true, false] { event(combo, down: down)?.postToPid(pid) }
+    }
+
+    /// How a key is made, checked without sending one.
+    static func keyChecks() -> [(name: String, ok: Bool, note: String)] {
+        var out: [(name: String, ok: Bool, note: String)] = []
+        func add(_ name: String, _ ok: Bool, note: String = "") { out.append((name, ok, note)) }
+        func code(_ e: CGEvent?) -> Int { Int(e?.getIntegerValueField(.keyboardEventKeycode) ?? -1) }
+        func text(_ e: CGEvent?) -> String {
+            var n = 0
+            var units = [UniChar](repeating: 0, count: 8)
+            e?.keyboardGetUnicodeString(maxStringLength: 8, actualStringLength: &n, unicodeString: &units)
+            return String(utf16CodeUnits: units, count: n)
         }
+        let d = parse("d"), a = parse("a")
+        add("a letter on its own goes out as its own key", d?.keyed == true && d?.code == layout["d"] && d?.code != a?.code && d?.text == "d",
+            note: "\(String(describing: d?.code)) \(String(describing: a?.code))")
+        let ev = d.flatMap { event($0, down: true) }
+        add("…and its event carries that key and the letter", code(ev) == Int(layout["d"] ?? 999) && text(ev) == "d"
+            && ev?.getIntegerValueField(.eventSourceUserData) == mark, note: "\(code(ev)) “\(text(ev))”")
+        let up = parse("D")
+        add("a capital is the same key with ⇧", up?.keyed == true && up?.code == d?.code && up?.flags.contains(.maskShift) == true && up?.text == "D")
+        let plus = parse("+")
+        add("a character that needs ⇧ on this keyboard goes with it",
+            plus?.keyed == false || layout["+"] != nil || plus?.flags.contains(.maskShift) == true, note: "\(String(describing: plus?.code))")
+        let none = parse("\u{4E2D}")
+        add("a character no key makes is still typed as text, and is not a key to hold", none?.keyed == false && none?.text == "\u{4E2D}")
+        let right = parse("right")
+        add("a named key is a key, with no text of its own", right?.keyed == true && right?.text == nil && right?.code == 124)
+        add("a tap lasts as long as a quick finger's press", tapFor >= 0.03 && tapFor <= 0.08)
+        return out
     }
 
     /// Text as key presses to one app. A line break is Return, a tab is Tab.
