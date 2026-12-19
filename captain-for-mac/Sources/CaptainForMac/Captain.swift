@@ -101,6 +101,7 @@ final class Captain: ObservableObject {
                       app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
                 self?.lastApp = app
                 self?.lastAppAt = Date()
+                self?.refreshApps()
             }
             .store(in: &bag)
         HandsStore.shared.$working
@@ -109,8 +110,26 @@ final class Captain: ObservableObject {
                       app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
                 self?.agentApp = app
                 self?.agentAppAt = Date()
+                self?.refreshApps()
             }
             .store(in: &bag)
+        // What Captain's window says about the Mac's apps is read when it is drawn, and it was drawn before
+        // the person started a game or closed the app an agent had worked in: the menu offered an app that
+        // was gone and not the one in front. An app that starts, quits, hides or comes back, and Captain's
+        // own window taking the keyboard, each have it read again.
+        let ws = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification,
+                     NSWorkspace.didHideApplicationNotification, NSWorkspace.didUnhideApplicationNotification] {
+            ws.publisher(for: name)
+                .sink { [weak self] n in self?.appsChanged(started: n.name == NSWorkspace.didLaunchApplicationNotification) }
+                .store(in: &bag)
+        }
+        NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)
+            .merge(with: NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
+            .sink { [weak self] _ in self?.focused() }
+            .store(in: &bag)
+        $capture.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in self?.refreshApps() }.store(in: &bag)
+        refreshApps()
         voice.onFinish = { [weak self] text, _ in self?.voiceDone(text) }
         voice.$text.sink { [weak self] heard in self?.heardOver(heard) }.store(in: &bag)
         speaker.fetch = { [weak self] text, language in
@@ -160,7 +179,8 @@ final class Captain: ObservableObject {
     /// The demo's fictional scene has no real app behind it (--demo only).
     var demoMode = false
     var pasteAppName: String { sourceApp?.localizedName ?? capture?.appName ?? "the app" }
-    var canPaste: Bool { !answer.isEmpty && (sourceApp != nil || demoMode) }
+    /// An app that has quit since is not one to paste into.
+    var canPaste: Bool { !answer.isEmpty && ((sourceApp != nil && sourceApp?.isTerminated == false) || demoMode) }
 
     // ── The deck ──
 
@@ -306,10 +326,19 @@ final class Captain: ObservableObject {
     }
 
     /// One row of the "Select application" menu.
-    struct PickRow: Identifiable {
+    struct PickRow: Identifiable, Equatable {
         let app: NSRunningApplication
         let title: String
         var id: pid_t { app.processIdentifier }
+
+        /// The app's icon; one that has none of its own (a game started by a store's launcher) gets its file's.
+        var icon: NSImage {
+            if let icon = app.icon { return icon }
+            if let path = (app.bundleURL ?? app.executableURL)?.path { return NSWorkspace.shared.icon(forFile: path) }
+            return NSWorkspace.shared.icon(for: .application)
+        }
+
+        static func == (a: PickRow, b: PickRow) -> Bool { a.id == b.id && a.title == b.title }
     }
 
     /// The agent's app, while it still runs.
@@ -318,23 +347,57 @@ final class Captain: ObservableObject {
         return a
     }
 
-    /// The menu's rows: the app an agent last worked in first, then the others by name.
-    var appsToPick: [PickRow] {
-        let agent = agentAppNow?.processIdentifier
-        let apps = openApps.sorted { a, b in (a.processIdentifier == agent ? 0 : 1) < (b.processIdentifier == agent ? 0 : 1) }
-        return apps.map { app in
-            var notes: [String] = []
-            if app.processIdentifier == agent { notes.append("the agent worked here") }
-            if app.processIdentifier == capture?.pid { notes.append("read again") }
-            return PickRow(app: app, title: (app.localizedName ?? "") + (notes.isEmpty ? "" : " (" + notes.joined(separator: ", ") + ")"))
+    /// The menu's rows as they were last read: the app an agent last worked in first, then the others by name.
+    /// Kept, not worked out when the menu is drawn: a menu is drawn once and then shown as it was.
+    @Published private(set) var appsToPick: [PickRow] = []
+
+    /// Read the open apps again, and say so only when the rows are other rows.
+    func refreshApps() {
+        let open = openApps
+        let order = OpenApps.rows(open: open.map { ($0.processIdentifier, $0.localizedName ?? "") },
+                                  agent: agentAppNow?.processIdentifier, captured: capture?.pid)
+        let rows = order.compactMap { row in open.first { $0.processIdentifier == row.pid }.map { PickRow(app: $0, title: row.title) } }
+        if rows != appsToPick { appsToPick = rows }
+    }
+
+    /// An app started, quit, hid or came back. One that has just started is often not yet an app with windows
+    /// and a name (a game behind its launcher): it is looked for again shortly after.
+    private func appsChanged(started: Bool) {
+        refreshApps()
+        if sourceApp?.isTerminated == true { objectWillChange.send() }     // nothing left to paste into
+        guard started else { return }
+        for wait in [1.0, 4.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.refreshApps() }
+        }
+    }
+
+    /// Captain's window took the keyboard: what it says about the Mac is read again, and so is the record of
+    /// what was done there in the run it shows.
+    private func focused() {
+        refreshApps()
+        refreshRun()
+    }
+
+    private var runReadAt = Date.distantPast
+
+    /// The finished run on show, asked for once more: what was done on the Mac, by the deck's record, and
+    /// anything that came after the last time it was asked for.
+    private func refreshRun() {
+        guard phase == .finished, let id = clipID, Date().timeIntervalSince(runReadAt) > 3 else { return }
+        runReadAt = Date()
+        Task { [weak self] in
+            guard let self, let r = try? await self.deck.run(id, since: self.nextEvent),
+                  self.clipID == id, self.phase == .finished else { return }
+            self.apply(r)
         }
     }
 
     /// The app a request asked from Captain's own window is about: the one the person was in last, or the one
-    /// an agent has worked in since.
+    /// an agent has worked in since. Never one that has quit.
     private var appBehind: NSRunningApplication? {
         if let a = agentAppNow, agentAppAt > lastAppAt { return a }
-        return lastApp
+        guard let last = lastApp, !last.isTerminated else { return nil }
+        return last
     }
 
     /// Start over. *chosen*: the app the person picked in Captain's window; else the one in front (or, with

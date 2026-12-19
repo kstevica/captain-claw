@@ -154,6 +154,16 @@ enum Installed {
         add("a part of a word finds nothing", find("Pain", in: apps) == .none && find("", in: apps) == .none)
         add("names that share a word are offered when nothing fits", near("Quest Tiles Deluxe", in: apps) == ["Tile Quest", "Tile Quest Editor"],
             note: "\(near("Quest Tiles Deluxe", in: apps))")
+        // The rows of "Select application", from what is open now.
+        let open: [(pid: pid_t, name: String)] = [(11, "Atlas"), (12, "Board Game"), (13, ""), (14, "Notes")]
+        let rows = OpenApps.rows(open: open, agent: 14, captured: 12)
+        add("the agent's app is the first row and says so; the captured one says read again",
+            rows.map(\.title) == ["Notes (the agent worked here)", "Atlas", "Board Game (read again)"], note: "\(rows.map(\.title))")
+        let after = OpenApps.rows(open: [(11, "Atlas"), (15, "New Game")], agent: 14, captured: 12)
+        add("an app that quit is no row, whoever worked in it; one that started is a row",
+            after.map(\.title) == ["Atlas", "New Game"] && after.map(\.pid) == [11, 15], note: "\(after.map(\.title))")
+        let both = OpenApps.rows(open: [(11, "Atlas"), (12, "Board Game")], agent: 12, captured: 12)
+        add("one app can be both", both.first?.title == "Board Game (the agent worked here, read again)", note: "\(both.map(\.title))")
         return (passed, failed)
     }
 
@@ -169,5 +179,22 @@ enum Installed {
         if let data = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]),
            let text = String(data: data, encoding: .utf8) { print(text) }
         exit(r.failed.isEmpty ? 0 : 1)
+    }
+}
+
+/// The rows of "Select application", from the apps that are open: which first, and what each is called.
+enum OpenApps {
+    /// *open*: the apps with windows of their own, in the order to show them (by name). The app an agent last
+    /// worked in comes first and says so; the one the capture on show was read from says "read again". An app
+    /// with no name is no row, and neither is the agent's or the captured app once it is not among the open.
+    static func rows(open: [(pid: pid_t, name: String)], agent: pid_t?, captured: pid_t?) -> [(pid: pid_t, title: String)] {
+        let named = open.filter { !$0.name.isEmpty }
+        let ordered = named.filter { $0.pid == agent } + named.filter { $0.pid != agent }
+        return ordered.map { app in
+            var notes: [String] = []
+            if app.pid == agent { notes.append("the agent worked here") }
+            if app.pid == captured { notes.append("read again") }
+            return (app.pid, app.name + (notes.isEmpty ? "" : " (" + notes.joined(separator: ", ") + ")"))
+        }
     }
 }
