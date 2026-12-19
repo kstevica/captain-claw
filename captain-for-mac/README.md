@@ -413,6 +413,31 @@ The loop is `captain_claw/flight_deck/mac_turbo.py`. `checks/bench.py` times it 
 on the fixture (`BENCH_WAY=turbo`, `BENCH_PICTURES=send`; with `BENCH_MORE=on` the tasks `handed` and `back`
 are ones the agent takes over, and a row's `quick` counts the parts it gave back).
 
+## Going live: an agent's work as a stream
+
+Captain can send the window an agent is working to Twitch, YouTube or any service that takes RTMP, so people
+can watch an agent work or play. Set it up in Settings › Go live, then start it from the menu-bar menu, the
+"…" menu of Captain's window or that tab.
+
+- **Picture.** One window: the one an agent is working, and it stays on that one between the agent's steps;
+  before an agent has worked one, the app Captain's window is about. The person picking another app in
+  Captain's window moves it there. A stream never follows the person to another app by itself, and nothing
+  else on the screen is in it. The window is fitted into the size chosen (720p, 1080p, 1440p, or upright
+  1080 × 1920) with its shape kept: bars where it doesn't fill, never stretched. Captain's own window can be
+  drawn on top in a corner, at 20, 30 or 40 % of the stream's width.
+- **Sound.** What that app plays and what Captain says for the agent, each with its own switch. Your
+  microphone has its own button in Captain's window while a stream is on, and every stream begins with it
+  off. With speakers on, the microphone hears the app too: use headphones.
+- **Where it goes.** The service's address and your stream key. The key is kept in the Keychain, goes to that
+  service only, and is taken out of anything the service says back before it is shown. The usual addresses
+  use TLS (`rtmps://`); a service's own regional address can be put in their place.
+- **While it is on.** A row in Captain's window says how long it has been live, how fast it is sending, which
+  app is shown and whether pictures had to be dropped on a slow line, with the microphone's button and End.
+  When the service ends it or the line breaks, the stream stops and the row says why.
+
+Why Captain sends the stream itself and isn't a virtual camera and microphone: macOS loads those only from an
+app signed with a paid developer certificate, which a build made on your own Mac doesn't have.
+
 ## Recordings: show it once, an agent does it again
 
 Menu-bar icon → **Record what I do** (or Settings → Recordings → Record). Do the thing in your apps as you
@@ -689,6 +714,16 @@ answer it.
   goes out as a picture again, with no pace the next waits for the answer, and nothing goes out once it isn't
   wanted. It also stops the agent while a key is held: the key comes up at once. The deck's side is
   `tests/test_flight_deck/test_mac_stream.py`.
+- Going live: `--check-aim` also checks, with no window, screen, network or sound, how a window is fitted into
+  a stream of another shape and where Captain's window goes on it, one composed picture (bars, the window's
+  own part only, the overlay), H.264 and AAC made from a picture and a tone held in memory, the mix (a source
+  held back a moment, added, turned off, run dry, too loud, too far behind), sound in the shapes the screen
+  and a microphone give it, the stream's commands and chunks written and read back, and which window a stream
+  shows. `checks/stream_check.py <binary>` then sends real streams to ffmpeg on this Mac (it needs ffmpeg and
+  ffprobe) and reads what came: size, pace, sound, bars in an upright stream, a window taken from the screen,
+  the app's own run with a small window on top, the same inside TLS, a certificate nobody signed refused, an
+  address nobody answers at, and that the stream key is never in what the app says. Nothing is played and
+  nothing leaves the Mac. Not covered by a check: the microphone, an app's real sound, and a real service.
 - Keys: `--check-aim` also checks, with no window, that a letter is made as its own key with its text, a
   capital as that key with ⇧, and that a character no key makes is typed as text and can't be held.
   `--selftest-hands` adds, in the canvas (which goes by the key and by how long it is down): a letter arrives

@@ -394,6 +394,14 @@ final class Captain: ObservableObject {
         }
     }
 
+    /// The app Captain's window is about, for a stream to show while no agent is working a window (GoLive.swift).
+    /// Only ever the app Captain was opened on or the one picked in its window: a stream never follows the
+    /// person to another app by itself.
+    var stagePlace: (GoLive.Target, Date)? {
+        guard let c = capture, c.pid != 0 else { return nil }
+        return (GoLive.Target(pid: c.pid, frame: c.windowFrame, name: c.appName), c.capturedAt)
+    }
+
     /// The app a request asked from Captain's own window is about: the one the person was in last, or the one
     /// an agent has worked in since. Never one that has quit.
     private var appBehind: NSRunningApplication? {

@@ -16,7 +16,7 @@ enum Main {
         #if !DEBUG
         let devOnly = ["--probe", "--fixture", "--hands-trial", "--survey", "--outline", "--act", "--selftest-hands", "--selftest", "--demo",
                        "--hands-link", "--selftest-link", "--selftest-record", "--selftest-voice", "--say", "--selftest-away", "--selftest-ship",
-                       "--middle", "--check-keys", "--check-own-window", "--check-change", "--check-apps", "--check-aim"]
+                       "--middle", "--check-keys", "--check-own-window", "--check-change", "--check-apps", "--check-aim", "--stream-test"]
         if let flag = devOnly.first(where: args.contains) {
             FileHandle.standardError.write(Data("\(flag) exists only in a debug build (swift build).\n".utf8))
             exit(2)
@@ -41,6 +41,8 @@ enum Main {
         if args.contains("--check-change") { PictureChange.checkCLI(); return }
         // Pointing at the exact spot: small print read, a name's own place, a part's shape, where a click went.
         if args.contains("--check-aim") { ScreenImage.aimCheckCLI(); return }
+        // A stream sent to an address for some seconds: a made-up picture and tone, or a window of its own.
+        if args.contains("--stream-test") { StreamTest.run(args); return }
         // An app found by what a person calls it, among the places apps are installed in.
         if args.contains("--check-apps") { Installed.checkCLI(); return }
         // Is a point on one of this app's own windows, asked off the main thread (a small window in a corner).
@@ -94,6 +96,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         captain.hidePanel = { [weak panel] in panel?.hide() }
         captain.focusPanel = { [weak panel] in panel?.focus() }
         captain.openSettings = { [weak self] in self?.showSettings() }
+        // A stream shows the window an agent is working, else the app Captain's window is about.
+        GoLive.shared.working = { HandsLink.shared.workingPlace }
+        GoLive.shared.picked = { Captain.shared.stagePlace }
+        GoLive.shared.panelNumber = { [weak panel] in
+            guard let w = panel?.panel, w.isVisible else { return 0 }
+            return w.windowNumber
+        }
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let b = item.button {
@@ -237,6 +246,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let recs = NSMenuItem(title: "Recordings…", action: #selector(menuRecordings), keyEquivalent: "")
         recs.target = self
         menu.addItem(recs)
+        let stream = NSMenuItem(title: GoLive.shared.state == .off ? "Go live…" : "End the stream", action: #selector(menuGoLive), keyEquivalent: "")
+        stream.target = self
+        menu.addItem(stream)
         menu.addItem(.separator())
         if Updates.shared.offer {
             let update = NSMenuItem(title: "Captain for Mac \(Updates.shared.served) is ready…", action: #selector(menuAbout), keyEquivalent: "")
@@ -274,6 +286,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuAbout() {
         Captain.shared.settingsTab = "about"
         showSettings()
+    }
+
+    @objc private func menuGoLive() {
+        let live = GoLive.shared
+        if live.state != .off {
+            live.stop()
+        } else if live.begin() {
+            Captain.shared.showPanel?(nil)
+        } else {
+            Captain.shared.settingsTab = "live"
+            showSettings()
+        }
     }
 
     @objc private func menuRecordings() {

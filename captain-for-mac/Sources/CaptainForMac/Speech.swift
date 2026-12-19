@@ -374,6 +374,7 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
     private var player: AVAudioPlayer?
     private var next: String?                  // what the agent did meanwhile: said after this line
     private let synth = AVSpeechSynthesizer()
+    private let streamSynth = AVSpeechSynthesizer()
     private var utterance: AVSpeechUtterance?
     private var monitors: [Any] = []
     private var asking: String?
@@ -478,7 +479,10 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
         if utterance != nil {
             utterance = nil
             synth.stopSpeaking(at: .immediate)
+            streamSynth.stopSpeaking(at: .immediate)
+            GoLive.voiceCut()
         }
+        if player != nil { GoLive.voiceCut() }
         finish(was, why)
     }
 
@@ -571,6 +575,7 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
         p.delegate = self
         p.volume = volume
         guard p.prepareToPlay(), p.play() else { return false }
+        if GoLive.streaming { Self.toStream(data) }
         player = p
         late?.invalidate()
         late = nil
@@ -578,6 +583,16 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
         arm(p.duration, mine)
         if let line { onStart?(line, kind) }
         return true
+    }
+
+    /// A whole sound file, for a stream that is on: read as samples and handed to its mix.
+    private static func toStream(_ data: Data) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("captain-line-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard (try? data.write(to: url)) != nil, let file = try? AVAudioFile(forReading: url), file.length > 0,
+              let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+              (try? file.read(into: buf)) != nil else { return }
+        GoLive.voice(buf)
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ p: AVAudioPlayer, successfully ok: Bool) {
@@ -626,6 +641,15 @@ final class Speaker: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpeech
         utterance = u
         through = "mac"
         synth.speak(u)
+        if GoLive.streaming {
+            // The same words made once more as samples, for the stream's mix.
+            let again = AVSpeechUtterance(string: text)
+            again.voice = voice
+            again.volume = volume
+            streamSynth.write(again) { buf in
+                if let b = buf as? AVAudioPCMBuffer, b.frameLength > 0 { GoLive.voice(b) }
+            }
+        }
         arm(Double(text.count) / 8 + 6, mine)
         onStart?(was, kind)
     }
