@@ -1267,3 +1267,250 @@ async def test_a_request_from_a_mac_that_lends_its_hands_says_the_agent_may_go_t
         assert word in mac_hands.OTHER_APP_NOTE
     assert mac_hands.act_words("apps", {"all": True})[0] == "Seeing which apps are installed"
     assert mac_hands.act_words("apps", {})[0] == "Seeing which apps are open"
+
+
+# ── a message added while the run is on ──────────────────────────────
+
+
+class _TurnAgent:
+    """An agent whose turn stays on until told, and takes what is added meanwhile as a real one does."""
+
+    def __init__(self):
+        self.frames: list[dict] = []
+        self.on = False
+        self.accept, self.again, self.end = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        self.asks_again = False
+        self.unread: list[str] | None = None      # what its turn's end says was never read (None: an agent from before)
+
+    async def handler(self, ws):
+        await ws.send(json.dumps({"type": "welcome", "session": {"id": "s1"}}))
+        turn = None
+        async for raw in ws:
+            frame = json.loads(raw)
+            self.frames.append(frame)
+            if frame.get("type") == "btw":
+                await ws.send(json.dumps({"type": "command_result", "command": "/btw", "busy": self.on, "content": "Got it"}))
+            elif frame.get("type") == "cancel":
+                self.end.set()
+            elif frame.get("type") == "chat":
+                turn = asyncio.create_task(self.turn(ws, frame))
+        if turn:
+            turn.cancel()
+
+    async def turn(self, ws, frame):
+        await self.accept.wait()
+        self.on = True
+        await ws.send(json.dumps({"type": "status", "status": "thinking", "client_msg_id": frame.get("client_msg_id")}))
+        await ws.send(json.dumps({"type": "status", "status": "Calling LLM (m) · 900 ctx tokens..."}))
+        await self.again.wait()
+        # With a mark in front, the answer to that call has begun: no new call.
+        await ws.send(json.dumps({"type": "status", "status": "⚡ Calling LLM (m) · 900 ctx tokens..."}))
+        if self.asks_again:
+            await ws.send(json.dumps({"type": "status", "status": "Calling LLM (m) · 950 ctx tokens..."}))
+        await self.end.wait()
+        await ws.send(json.dumps({"type": "chat_message", "role": "assistant", "content": "Done."}))
+        self.on = False
+        if self.unread is not None:
+            await ws.send(json.dumps({"type": "btw_unread", "items": self.unread}))
+        await ws.send(json.dumps({"type": "status", "status": "ready"}))
+
+    @property
+    def added(self) -> list[dict]:
+        return [f for f in self.frames if f.get("type") == "btw"]
+
+
+async def _wait(test, why: str) -> None:
+    for _ in range(300):
+        if test():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(why)
+
+
+async def _started(deck, monkeypatch, note: str = "Make the table") -> tuple[_TurnAgent, dict, str, bc._ClipRun]:
+    agent = _TurnAgent()
+    monkeypatch.setattr(deck["agent"], "handler", agent.handler, raising=False)
+    c = deck["client"]
+    pat = {"Authorization": f"Bearer {await _pair(c, deck['jwt'])}"}
+    meta = {"kind": "screen", "agent": "scout", "action": "ask", "note": note, "screen": {"app": "Notes", "window": "List"}}
+    res = await c.post("/fd/clip/send", headers=pat, files=_form(meta, screen=[("screen.md", b"# Notes\n")]))
+    assert res.status_code == 200, res.text
+    clip = res.json()["clip_id"]
+    return agent, pat, clip, bc._runs[clip]
+
+
+@pytest.mark.asyncio
+async def test_a_message_added_to_a_run_goes_into_the_agents_turn(deck, monkeypatch):
+    c = deck["client"]
+    agent, pat, clip, run = await _started(deck, monkeypatch)
+    agent.accept.set()
+    await _wait(lambda: run.accepted, "the turn never began")
+    said = await c.post(f"/fd/clip/runs/{clip}/say", headers=pat, json={"text": "  And make the header bold  "})
+    assert said.status_code == 200 and said.json() == {"ok": True, "taken": "now"}
+    await _wait(lambda: agent.added, "nothing reached the agent")
+    assert agent.added == [{"type": "btw", "content": "And make the header bold", "running_only": True}]
+    await _wait(lambda: run.unread == ["And make the header bold"], "the agent's word on it never came")
+    # The model is asked again: what was added is in what it reads now.
+    agent.asks_again = True
+    agent.again.set()
+    await _wait(lambda: not run.unread, "the next model call didn't count")
+    state = (await c.get(f"/fd/clip/runs/{clip}", headers=pat)).json()
+    assert {"kind": "said", "text": "And make the header bold"}.items() <= next(e for e in state["events"] if e["kind"] == "said").items()
+    assert not state["done"] and "unsaid" not in state
+    agent.end.set()
+    done = await _until_done(c, pat, clip)
+    assert (done["status"], done["result"]) == ("done", "Done.") and "unsaid" not in done
+    # The chat message of the request itself was one frame; nothing else was sent to the agent.
+    assert [f["type"] for f in agent.frames] == ["chat", "btw"]
+
+
+@pytest.mark.asyncio
+async def test_a_message_the_turn_took_and_no_model_read_comes_back(deck, monkeypatch):
+    """Added while the last answer was being written: the turn was on, and the model was never asked again."""
+    c = deck["client"]
+    agent, pat, clip, run = await _started(deck, monkeypatch)
+    agent.accept.set()
+    await _wait(lambda: run.accepted, "the turn never began")
+    assert (await c.post(f"/fd/clip/runs/{clip}/say", headers=pat, json={"text": "Also the footer"})).json()["taken"] == "now"
+    await _wait(lambda: run.unread, "the agent's word on it never came")
+    agent.again.set()
+    agent.end.set()
+    done = await _until_done(c, pat, clip)
+    assert done["status"] == "done" and done["unsaid"] == ["Also the footer"]
+
+
+@pytest.mark.asyncio
+async def test_the_agents_own_count_of_what_it_never_read_is_the_one_that_holds(deck, monkeypatch):
+    """Its turn's end says which added messages came after the model was last asked: also one that a model
+    call seemed to follow, and never one it did read without saying a call was on."""
+    c = deck["client"]
+    agent, pat, clip, run = await _started(deck, monkeypatch)
+    agent.accept.set()
+    await _wait(lambda: run.accepted, "the turn never began")
+    for text in ("First", "Second"):
+        assert (await c.post(f"/fd/clip/runs/{clip}/say", headers=pat, json={"text": text})).json()["taken"] == "now"
+    await _wait(lambda: run.told == ["First", "Second"], "the agent's word on them never came")
+    agent.asks_again = True            # a call followed both…
+    agent.unread = ["Second", "Someone else's, from the web chat"]     # …and the agent says one of them missed it
+    agent.again.set()
+    agent.end.set()
+    assert (await _until_done(c, pat, clip))["unsaid"] == ["Second"]
+    # Read, though no call was seen to follow: nothing comes back.
+    agent, pat2, clip, run = await _started(deck, monkeypatch)
+    agent.accept.set()
+    await _wait(lambda: run.accepted, "the turn never began")
+    await c.post(f"/fd/clip/runs/{clip}/say", headers=pat2, json={"text": "Third"})
+    await _wait(lambda: run.told, "the agent's word on it never came")
+    agent.unread = []
+    agent.again.set()
+    agent.end.set()
+    assert "unsaid" not in await _until_done(c, pat2, clip)
+
+
+@pytest.mark.asyncio
+async def test_a_message_that_came_after_the_turn_comes_back(deck, monkeypatch):
+    c = deck["client"]
+    agent, pat, clip, run = await _started(deck, monkeypatch)
+    agent.accept.set()
+    await _wait(lambda: run.accepted, "the turn never began")
+    agent.on = False                   # the agent's turn is over; its "ready" hasn't come yet
+    assert (await c.post(f"/fd/clip/runs/{clip}/say", headers=pat, json={"text": "One more row"})).json()["taken"] == "now"
+    await _wait(lambda: run.unsaid == ["One more row"], "the agent's no never came")
+    agent.again.set()
+    agent.end.set()
+    assert (await _until_done(c, pat, clip))["unsaid"] == ["One more row"]
+
+
+@pytest.mark.asyncio
+async def test_a_message_added_before_the_turn_began_waits_for_it(deck, monkeypatch):
+    """Until the agent starts this run's turn, a turn of another message may be on there: nothing is passed in."""
+    c = deck["client"]
+    agent, pat, clip, run = await _started(deck, monkeypatch)
+    await _wait(lambda: run.ws is not None and agent.frames, "the request never reached the agent")
+    said = await c.post(f"/fd/clip/runs/{clip}/say", headers=pat, json={"text": "In blue"})
+    assert said.json() == {"ok": True, "taken": "soon"}
+    await asyncio.sleep(0.05)
+    assert not agent.added and run.said == ["In blue"]
+    agent.accept.set()
+    await _wait(lambda: agent.added, "it never went in once the turn began")
+    assert agent.added[0]["content"] == "In blue" and not run.said
+    agent.asks_again = True
+    agent.again.set()
+    agent.end.set()
+    assert "unsaid" not in await _until_done(c, pat, clip)
+
+
+@pytest.mark.asyncio
+async def test_what_a_run_takes_no_more_of(deck, monkeypatch):
+    c = deck["client"]
+    agent, pat, clip, run = await _started(deck, monkeypatch)
+    agent.accept.set()
+    await _wait(lambda: run.accepted, "the turn never began")
+    assert (await c.post(f"/fd/clip/runs/{clip}/say", headers=pat, json={"text": "   "})).status_code == 422
+    assert (await c.post("/fd/clip/runs/nope/say", headers=pat, json={"text": "x"})).status_code == 404
+    assert (await c.post(f"/fd/clip/runs/{clip}/say", json={"text": "x"})).status_code in (401, 403)
+    long = await c.post(f"/fd/clip/runs/{clip}/say", headers=pat, json={"text": "a" * 5000})
+    assert long.json()["taken"] == "now"
+    await _wait(lambda: agent.added, "nothing reached the agent")
+    assert len(agent.added[0]["content"]) == bc.SAY_CHARS
+    monkeypatch.setattr(bc, "SAY_MOST", 1)
+    assert (await c.post(f"/fd/clip/runs/{clip}/say", headers=pat, json={"text": "again"})).status_code == 429
+    monkeypatch.setattr(bc, "SAY_MOST", 30)
+    # Being stopped, and over: it is the app's to send as its own message.
+    assert (await c.post(f"/fd/clip/runs/{clip}/stop", headers=pat)).json()["status"] == "stopping"
+    assert (await c.post(f"/fd/clip/runs/{clip}/say", headers=pat, json={"text": "wait"})).json() == {"ok": False, "taken": "over"}
+    agent.again.set()
+    done = await _until_done(c, pat, clip)
+    assert done["status"] == "stopped" and done["unsaid"] == ["a" * bc.SAY_CHARS]
+    assert (await c.post(f"/fd/clip/runs/{clip}/say", headers=pat, json={"text": "late"})).json() == {"ok": False, "taken": "over"}
+    assert [f["content"] for f in agent.added] == ["a" * bc.SAY_CHARS]
+
+
+@pytest.mark.asyncio
+async def test_a_message_added_while_the_quick_way_works_goes_to_the_full_agent(deck, monkeypatch):
+    from captain_claw.flight_deck import mac_turbo
+
+    began, kinds = asyncio.Event(), ["hand_over", "done"]
+
+    async def run_clip(request, **kw):
+        began.set()
+        kind = kinds.pop(0)
+        if kind == "done":
+            await asyncio.sleep(0.05)
+            return mac_turbo.Outcome("done", text="Clicked.")
+        for _ in range(300):
+            if kw["added"]():
+                return mac_turbo.Outcome("hand_over", why=mac_turbo.ADDED_WHY)
+            await asyncio.sleep(0.01)
+        raise AssertionError("the quick way was never told")
+    monkeypatch.setattr(mac_turbo, "run_clip", run_clip)
+    monkeypatch.setattr(mac_turbo, "_WANTS", {})
+    agent = _TurnAgent()
+    monkeypatch.setattr(deck["agent"], "handler", agent.handler, raising=False)
+    c = deck["client"]
+    pat = {"Authorization": f"Bearer {await _pair(c, deck['jwt'])}"}
+    meta = {"kind": "screen", "agent": "scout", "action": "auto", "note": "Click this", "turbo": {"jev": False},
+            "screen": {"app": "Notes", "window": "List"}}
+
+    async def send() -> str:
+        began.clear()
+        res = await c.post("/fd/clip/send", headers=pat, files=_form(meta, screen=[("screen.md", b"# Notes\n")]))
+        assert res.status_code == 200, res.text
+        await _wait(began.is_set, "the quick way never began")
+        return res.json()["clip_id"]
+
+    clip = await send()
+    assert (await c.post(f"/fd/clip/runs/{clip}/say", headers=pat, json={"text": "Twice"})).json() == {"ok": True, "taken": "soon"}
+    agent.accept.set()
+    await _wait(lambda: agent.added, "what was added never reached the full agent")
+    assert [f["type"] for f in agent.frames] == ["chat", "btw"] and agent.added[0]["content"] == "Twice"
+    agent.asks_again = True
+    agent.again.set()
+    agent.end.set()
+    done = await _until_done(c, pat, clip)
+    assert done["status"] == "done" and done["turbo"]["why"] == mac_turbo.ADDED_WHY and "unsaid" not in done
+    # The quick way ended it before it looked: what was added comes back.
+    clip = await send()
+    assert (await c.post(f"/fd/clip/runs/{clip}/say", headers=pat, json={"text": "And once more"})).json()["taken"] == "soon"
+    done = await _until_done(c, pat, clip)
+    assert (done["result"], done["unsaid"]) == ("Clicked.", ["And once more"])

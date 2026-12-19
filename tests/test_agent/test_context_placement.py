@@ -304,6 +304,7 @@ def test_question_and_btw_survive_a_tight_budget():
         contents = [m.content for m in messages]
         assert any(c.endswith("latest question") for c in contents)
         assert any("keep it short" in c for c in contents)
+        assert agent._btw_read == 1          # how many added notes the model has been given
         assert agent.last_context_window["dropped_messages"] > 0
     finally:
         set_config(old_cfg)

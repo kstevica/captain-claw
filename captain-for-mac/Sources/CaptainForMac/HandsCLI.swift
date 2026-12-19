@@ -1990,6 +1990,8 @@ enum HandsCLI {
                 lv.keep = { 20 }
                 lv.wanted = { lvOn }
                 lv.target = { gate.workingWindow.map { LiveView.Target(slug: "Test agent", pid: gate.workingPid, win: $0, app: "Fixture") } }
+                var shown: [LiveView.Progress?] = []
+                lv.shows = { shown.append($0) }
                 lv.send = { m in
                     frames.append(m)
                     if answers, let q = m["seq"] as? Int { DispatchQueue.main.async { lv.heard(["seq": q, "kept": true, "ms": 400]) } }
@@ -2009,6 +2011,15 @@ enum HandsCLI {
                 check("…and one in which nothing changed goes as a word, with no picture",
                       frames.dropFirst().prefix(2).allSatisfy { ($0["same"] as? Bool) == true && $0["image"] == nil },
                       note: "\(frames.dropFirst().prefix(2).map { $0["same"] ?? "picture" })")
+                // The line in the panel: when the last picture went, when it was described, that nothing changed since.
+                let out1 = shown.compactMap { $0 }.first { $0.sentAt != nil }
+                let done1 = shown.compactMap { $0 }.first { $0.doneAt != nil }
+                let quiet = shown.compactMap { $0 }.last
+                check("…the panel is told when the picture went, when it was described, and that nothing changed since",
+                      (shown.first ?? nil)?.sentAt == nil && out1?.pictures == 1 && out1?.doneAt == nil && done1?.pictures == 1
+                      && (done1.flatMap { d in d.sentAt.map { d.doneAt!.timeIntervalSince($0) } } ?? -1) >= 0
+                      && quiet?.pictures == 1 && quiet?.sameAt != nil && quiet?.words(now: Date()).contains("nothing changed since") == true,
+                      note: quiet?.words(now: Date()) ?? "nothing shown")
                 var from = frames.count
                 _ = await cact(["action": "press", "at": [(220.0 + 65) * ppp, (bar + 150 + 17) * ppp]])
                 some = await until(4) { frames.dropFirst(from).contains { $0["image"] != nil } }
@@ -2027,7 +2038,8 @@ enum HandsCLI {
                 await nap(0.6)
                 from = frames.count
                 await nap(0.8)
-                check("…and nothing goes out once it isn't wanted", frames.count == from, note: "\(frames.count - from) more")
+                check("…and nothing goes out once it isn't wanted", frames.count == from && shown.last == .some(nil),
+                      note: "\(frames.count - from) more")
                 // Stop while keys are held: they come up now, not when their time is over.
                 n = int("keyUps")
                 let downs = int("keyDowns")

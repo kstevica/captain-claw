@@ -31,6 +31,12 @@ menu says so ([Updates](#updates)).
   reply, Improve, Translate, What's wrong?, Make tasks, Remember, Save it.
 - The agent's steps and answer show in the panel; **Copy** or **Paste into
   <app>** puts it back where you were; ask follow-ups about the same capture.
+- **Tell the agent something while it works.** The message box stays in the panel during a run: what you write
+  (or say) there goes into the agent's turn, which reads it at its next step. Nothing is stopped or begun again,
+  and what you added shows among its steps ("You added: …"). Before the agent's turn has begun it waits for it;
+  while the quick way works a request, the request goes to the full agent with what you added. A message that
+  came too late to be read (the agent was already writing its answer) is sent by itself as the next message
+  after a run that ended well, and waits in the box after one that was stopped or failed.
 - **Select application**, always there. Captain reads the app that was in front when you called it, and that
   isn't always the one you mean (you look at one window while the keyboard is in another). The menu is in
   Captain's window in every state — while you write a request and after an answer — and lists the open apps:
@@ -303,7 +309,8 @@ steps in one go and checks the result. A typical request takes two to four secon
   waiting. A picture in which nothing changed goes as a word and costs no call. Only the window being worked is
   pictured, never while the person uses it, the screen is locked or the agent is stopped; nothing is kept past
   the run, on the Mac or on the deck; it is off while the privacy gate is on, and for a deck that doesn't say
-  it takes it.
+  it takes it. While it goes, a line in the panel says how it stands: which picture went and how long ago, when
+  the deck said it was described and how long that took (sending included), and that nothing has changed since.
 - **Stop lets held keys go.** Keys held with `hold` come up the moment the person stops the agent, takes the
   window themself, or the deck takes the request back, not when their time is over.
 - **The middle of a drawn button.** A point read off a picture is often a few pixels beside the button it was

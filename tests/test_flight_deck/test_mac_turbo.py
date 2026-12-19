@@ -1122,3 +1122,20 @@ def test_a_window_that_turns_out_to_be_one_mid_way_is_handed_over_too():
     rig = Rig([plan(PRESS), plan(PRESS, finish=True, say="Done.")], [marked, did()])
     out = rig.run()
     assert out.kind == "hand_over" and out.why == mt.BY_PICTURE_WHY and len(rig.worked) == 1
+
+
+def test_what_the_person_adds_gives_the_request_over_before_the_next_round():
+    """They added to the request while it was being worked: the full agent reads what they added."""
+    rounds = {"n": 0}
+
+    def added() -> bool:
+        rounds["n"] += 1
+        return rounds["n"] > 1
+
+    rig = Rig([plan(PRESS), plan(PRESS, finish=True, say="Done.")], [did()])
+    out = rig.run(added=added)
+    assert (out.kind, out.why, out.rounds) == ("hand_over", mt.ADDED_WHY, 1) and rig.worked == [("press", {"ref": "e2"})]
+    assert "the person added to the request" in mt.hand_over_note(out)
+    # Nothing added: it goes on as ever.
+    rig = Rig([plan(PRESS, finish=True, say="Done.")], [did()])
+    assert rig.run(added=lambda: False).kind == "done"

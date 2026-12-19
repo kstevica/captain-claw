@@ -46,6 +46,52 @@ final class LiveView {
     var keep: () -> Int = { Prefs.shared.liveKeep }
     /// A line for Settings: what is going out.
     var say: (String) -> Void = { _ in }
+    /// Where it stands, for the panel that follows the run (nil: nothing is going out).
+    var shows: (Progress?) -> Void = { _ in }
+
+    /// The last picture that went, and what became of it.
+    struct Progress: Equatable {
+        /// Pictures sent this run, the last one's time, and when the deck said it was described (nil: not yet).
+        var pictures = 0
+        var sentAt: Date?
+        var doneAt: Date?
+        /// Why the deck let the last picture go without describing it ("busy").
+        var letGo: String?
+        /// How long the one before took, while this one is still out.
+        var tookBefore: Double?
+        /// The last look at the window in which nothing had changed (later than the last picture).
+        var sameAt: Date?
+        /// Why the deck ended the live view for this run.
+        var off: String?
+
+        static func ago(_ s: Double) -> String {
+            let s = max(0, s)
+            if s < 10 { return String(format: "%.1f s", s) }
+            if s < 60 { return "\(Int(s)) s" }
+            return "\(Int(s) / 60) min \(Int(s) % 60) s"
+        }
+
+        func words(now: Date) -> String {
+            if let off { return "Live view. " + LiveView.offWords(off) }
+            guard let sentAt else { return "Live view: taking the first picture…" }
+            var out = "Live view: picture \(pictures) sent \(Self.ago(now.timeIntervalSince(sentAt))) ago"
+            if let doneAt {
+                let took = Self.ago(doneAt.timeIntervalSince(sentAt))
+                out += letGo != nil ? ", not described (the deck was still on earlier ones)"
+                    : ", described \(Self.ago(now.timeIntervalSince(doneAt))) ago · took \(took)"
+            } else {
+                out += ", being described…" + (tookBefore.map { " · the one before took \(Self.ago($0))" } ?? "")
+            }
+            if let sameAt, sameAt > sentAt {
+                out += " · nothing changed since (looked \(Self.ago(now.timeIntervalSince(sameAt))) ago)"
+            }
+            return out
+        }
+    }
+
+    private var progress = Progress()
+    /// The number of the last picture that went (a word that nothing changed has a number too).
+    private var pictureSeq = 0
 
     private var loop: Task<Void, Never>?
     private var seq = 0
@@ -63,21 +109,33 @@ final class LiveView {
             if !wanted() { say("") }
             return
         }
+        progress = Progress(pictures: sent)
+        shows(progress)
         loop = Task { [weak self] in
             await self?.run()
             self?.loop = nil
             self?.say("")
+            self?.shows(nil)
         }
     }
 
     /// The deck's answer for one picture.
     func heard(_ msg: [String: Any]) {
         guard let n = (msg["seq"] as? NSNumber)?.intValue, let was = waiting.removeValue(forKey: n) else { return }
-        if let off = msg["off"] as? String, !off.isEmpty { offFor[was.slug] = off }
+        if let off = msg["off"] as? String, !off.isEmpty {
+            offFor[was.slug] = off
+            progress.off = off
+        }
         if let ms = (msg["ms"] as? NSNumber)?.doubleValue {
             took.append(ms / 1000)
             if took.count > 8 { took.removeFirst() }
         }
+        if n == pictureSeq, progress.sentAt != nil {
+            // The last picture's answer: described (or let go) now, the time counted here, sending included.
+            progress.doneAt = Date()
+            progress.letGo = (msg["kept"] as? Bool) == false ? (msg["why"] as? String ?? "let go") : nil
+        }
+        if loop != nil { shows(progress) }
         tell(was.slug)
     }
 
@@ -86,6 +144,9 @@ final class LiveView {
         if let slug { offFor[slug] = nil } else { offFor.removeAll() }
         last = nil
         lastOf = ""
+        sent = 0
+        progress = Progress()
+        if loop != nil { shows(progress) }
     }
 
     nonisolated static func offWords(_ why: String) -> String {
@@ -159,12 +220,23 @@ final class LiveView {
         }
         seq += 1
         guard send(Self.frame(seq: seq, slug: t.slug, app: t.app, window: title, pace: pace, keep: keep(), jpeg: jpeg)) else { return }
-        waiting[seq] = (Date(), t.slug)
+        let at = Date()
+        waiting[seq] = (at, t.slug)
         if !unchanged {
             last = dots
             lastOf = of
             sent += 1
+            if let s = progress.sentAt, let d = progress.doneAt, progress.letGo == nil { progress.tookBefore = d.timeIntervalSince(s) }
+            pictureSeq = seq
+            progress.pictures = sent
+            progress.sentAt = at
+            progress.doneAt = nil
+            progress.letGo = nil
+            progress.sameAt = nil
+        } else {
+            progress.sameAt = at
         }
+        shows(progress)
         tell(t.slug)
     }
 
@@ -198,6 +270,28 @@ final class LiveView {
         add("…and a number of kept ones that isn't a choice is the usual one", (without["keep"] as? Int) == 10)
         add("every pace and size on offer is one the deck knows", paces.contains(0) && paces.allSatisfy { $0 >= 0 && $0 <= 60 } && keeps == [5, 10, 20])
         add("what ended it is said in words", ["privacy", "no_pictures", "no_agent", "failed"].allSatisfy { offWords($0).hasPrefix("Off for this run") })
+        // The line in the panel: when the last picture went, when it was described, how long that took.
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        var p = Progress()
+        add("before the first picture the panel says one is being taken", p.words(now: t0) == "Live view: taking the first picture…")
+        p.pictures = 3; p.sentAt = t0; p.tookBefore = 1.25
+        add("a picture that is out says when it went, and how long the one before took",
+            p.words(now: t0.addingTimeInterval(0.8)) == "Live view: picture 3 sent 0.8 s ago, being described… · the one before took 1.2 s"
+            || p.words(now: t0.addingTimeInterval(0.8)) == "Live view: picture 3 sent 0.8 s ago, being described… · the one before took 1.3 s",
+            note: p.words(now: t0.addingTimeInterval(0.8)))
+        p.doneAt = t0.addingTimeInterval(1.5)
+        add("a described one says when it went, when it was described and how long that took",
+            p.words(now: t0.addingTimeInterval(4)) == "Live view: picture 3 sent 4.0 s ago, described 2.5 s ago · took 1.5 s",
+            note: p.words(now: t0.addingTimeInterval(4)))
+        p.sameAt = t0.addingTimeInterval(14)
+        add("…and that nothing has changed since, when the window was looked at again",
+            p.words(now: t0.addingTimeInterval(15)) == "Live view: picture 3 sent 15 s ago, described 13 s ago · took 1.5 s · nothing changed since (looked 1.0 s ago)",
+            note: p.words(now: t0.addingTimeInterval(15)))
+        p.sameAt = nil; p.letGo = "busy"
+        add("one the deck let go says so", p.words(now: t0.addingTimeInterval(2)).hasSuffix("not described (the deck was still on earlier ones)"))
+        p.off = "privacy"
+        add("…and one that was ended says why", p.words(now: t0).hasPrefix("Live view. Off for this run: your privacy gate is on"))
+        add("a long time is said in minutes", Progress.ago(75) == "1 min 15 s" && Progress.ago(-1) == "0.0 s")
         return out
     }
 }
