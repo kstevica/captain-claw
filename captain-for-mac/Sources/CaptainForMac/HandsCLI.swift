@@ -1738,8 +1738,17 @@ enum HandsCLI {
                 s.allowPointer = true
 
                 // A point in a picture: the last resort, checked the same way.
-                r = await cact(["action": "press", "at": [10, 10]])
-                check("a point with no picture taken is refused", !ok(r) && code(r) == "bad_request", r)
+                // In a window nothing was read or pictured of, a point is a place in nothing: refused.
+                let unread = HandsSession(gate: gate)
+                unread.board = pb
+                r = await unread.run(["action": "press", "app": app, "window": "Captain canvas", "at": [500, 500], "of": [1000, 1000]])
+                check("a point in a window nothing was read or pictured of is refused", !ok(r) && code(r) == "bad_request" && say(r).contains("none was taken yet"), r)
+                // Once the window was read (its texts were told with their places on the grid), a point is a place in
+                // that reading's picture: no picture has to be taken first.
+                r = await unread.run(["action": "see", "app": app, "window": "Captain canvas"])
+                r = await unread.run(["action": "press", "app": app, "window": "Captain canvas", "at": [975, 975], "of": [1000, 1000], "exact": true])
+                check("after a reading of the window a point is a place in what was read: no picture has to be taken first",
+                      ok(r) && say(r).contains("the point ("), r)
                 r = await cact(["action": "shot"])
                 let shotPath = (r["path"] as? String) ?? ""
                 let px = (r["pixels"] as? [Int]) ?? [0, 0]
@@ -1775,6 +1784,31 @@ enum HandsCLI {
                 r = await cact(["action": "shot", "region": [500, 250, 1200, 750], "of": [1000, 1000]])
                 check("…and what of it is past the grid's edge is left out", ok(r) && abs(((((r["window"] as? [String: Any]) ?? [:])["width"] as? Double) ?? 0) - winW / 2) <= 2, r)
                 try? FileManager.default.removeItem(atPath: (r["path"] as? String) ?? "")
+                // A thin strip across the window: pictured as asked, unless more around it may be added (grow); the
+                // answer names the part it pictured, in what the region was counted in.
+                r = await cact(["action": "shot", "region": [0, 0, 1000, 60], "of": [1000, 1000]])
+                let thin = (r["region"] as? [Double]) ?? []
+                let thinPx = (r["pixels"] as? [Int]) ?? [0, 0]
+                check("a thin strip is pictured as it was asked for, and the answer names the part pictured",
+                      ok(r) && thin.count == 4 && abs(thin[3] - 60) < 1 && abs(thin[2] - 1000) < 1 && !say(r).contains("thin strip"), r, note: "\(thin) \(thinPx)")
+                check("a part of the window is never pictured with less detail than the whole picture had, and a small window's part isn't called blurry",
+                      thinPx[0] >= px[0] && !say(r).contains("hardly sharper"), note: "\(thinPx[0]) pixels across, the whole had \(px[0])")
+                try? FileManager.default.removeItem(atPath: (r["path"] as? String) ?? "")
+                r = await cact(["action": "shot", "region": [0, 0, 1000, 60], "of": [1000, 1000], "grow": true])
+                let grown = (r["region"] as? [Double]) ?? []
+                let grownPx = (r["pixels"] as? [Int]) ?? [0, 1]
+                check("…with grow, more of the window around it is in the picture, at most four times as wide as high, and the answer says which part",
+                      ok(r) && grown.count == 4 && grown[3] > 200 && abs(grown[2] - 1000) < 1 && grown[0] == 0 && grown[1] == 0
+                      && Double(grownPx[0]) / Double(max(grownPx[1], 1)) <= 4.05 && say(r).contains("thin strip"), r, note: "\(grown) \(grownPx)")
+                try? FileManager.default.removeItem(atPath: (r["path"] as? String) ?? "")
+                // A name that is some of the words of a longer piece: pressed at those words, not at the piece's middle.
+                // (“Orders board” is one line: the point is on “Orders”, what is meant is “board”.)
+                r = await cact(["action": "press", "at": [40.0 * ppp, (bar + 26) * ppp], "expect": "board"])
+                check("a point on other words of the piece that says the name: the name's own words are clicked, and the answer says so",
+                      ok(r) && say(r).contains("its own words are what was clicked"), r)
+                r = await cact(["action": "press", "at": [300.0 * ppp, (bar + 255) * ppp], "expect": "board"])
+                check("…far from it nothing is clicked, and the answer gives the place of those words in the longer piece",
+                      !ok(r) && code(r) == "not_that" && say(r).contains("(words of [t") && say(r).contains("“board” at ["), r)
                 // A drawn button with its label: a point just above its edge means the button, and its middle is clicked.
                 // (The board is shuffled here: the button is “Restock”, at 220, 150, 130 wide and 34 high.)
                 let bx = (220.0 + 24) * ppp, by = (bar + 150 - 5) * ppp
@@ -1783,7 +1817,10 @@ enum HandsCLI {
                 await nap(0.4)
                 check("exact: the very point is clicked, beside the button", ok(r) && int("canvasRefill") == n && say(r).contains("the point ("), r)
                 check("…and a click that did nothing says so from the pictures: nothing in the picture changed",
-                      say(r).contains("Nothing in the picture of the window changed") && r["image"] == nil && (r["picture_changed"] as? Bool) == false, r)
+                      say(r).contains("Nothing in the picture of the window changed") && (r["picture_changed"] as? Bool) == false, r)
+                check("…and comes with a close-up of where the click went, the spot ringed",
+                      (r["image_kind"] as? String) == "aim" && ((r["image"] as? String)?.isEmpty == false) && (r["image_box"] as? [Int])?.count == 4
+                      && say(r).contains("A close-up of where the click went"), r)
                 r = await cact(["action": "press", "at": [bx, by]])
                 hit5 = await until { int("canvasRefill") == n + 1 }
                 check("a point just beside a drawn button clicks the button's middle, and says so",
@@ -1805,8 +1842,12 @@ enum HandsCLI {
                 check("a press on one key's ref clicks that key, not its neighbour", ok(r) && hitKey && int("canvasKeep") == keepN, r)
                 check("each thing read off a picture is listed with its place on the picture's grid",
                       keysSeen.components(separatedBy: "\n").contains { $0.contains("“Toss”") && $0.contains(" at [") }, note: keysSeen)
+                // (A press on “Toss” draws nothing new; one on “Restock” changes the count the board shows.)
+                n = int("canvasRefill")
+                r = await cact(["action": "press", "find": "Restock"])
+                _ = await until { int("canvasRefill") == n + 1 }
                 check("an act in a window worked from its picture comes with a picture of the part it changed",
-                      (r["by_picture"] as? Bool) == true && (r["picture_changed"] as? Bool) == true
+                      (r["by_picture"] as? Bool) == true && (r["picture_changed"] as? Bool) == true && r["image_kind"] == nil
                       && ((r["image"] as? String)?.isEmpty == false) && (r["image_box"] as? [Int])?.count == 4 && say(r).contains("The picture of the window changed"), r)
                 // A point given with what it is meant for: the name counts where the point is a key off.
                 n = int("canvasToss")
@@ -1834,10 +1875,11 @@ enum HandsCLI {
                 hitKey = await until { int("canvasHold") == n + 1 }
                 check("…unless the very point is asked for (exact)", ok(r) && hitKey, r)
                 n = int("canvasToss")
+                keepWas = int("canvasKeep")
                 r = await cact(["action": "press", "at": [(80.0 + 3) * ppp, (bar + 62 + 15) * ppp]])
                 await nap(0.4)
                 check("a point on the edge between two keys clicks neither, and says why",
-                      !ok(r) && code(r) == "between" && int("canvasToss") == n && int("canvasKeep") == keepN, r)
+                      !ok(r) && code(r) == "between" && int("canvasToss") == n && int("canvasKeep") == keepWas, r)
                 r = await cact(["action": "press", "at": [(86.0 + 4) * ppp, (bar + 62 + 4) * ppp]])
                 hitKey = await until { int("canvasToss") == n + 1 }
                 check("a point in a key's corner clicks the key's middle", ok(r) && hitKey && say(r).contains("the middle of the button “Toss”"), r)

@@ -134,7 +134,12 @@ extension HandsSession {
         /// A picture of the part that changed, and where that part is (points in the window; nil: the whole window).
         var image: CGImage?
         var box: CGRect?
+        /// The picture shows where a click went (one that changed nothing), not what a step changed.
+        var aim = false
     }
+
+    /// Said with the close-up of a click that changed nothing.
+    static let aimNote = " A close-up of where the click went is attached: the ring is drawn on it around the very spot (the ring isn't in the window)."
 
     /// The most places a change is told as, one by one.
     static let maxPlaces = 8
@@ -180,7 +185,7 @@ extension HandsSession {
     }
 
     /// Picture *win* again once it has stopped changing, and say what differs from *w*.
-    func pictureAfter(_ w: Watched, _ t: Target, _ win: AXUIElement) async -> PictureSeen? {
+    func pictureAfter(_ w: Watched, _ t: Target, _ win: AXUIElement, aim: CGPoint? = nil) async -> PictureSeen? {
         guard AX.raw(win, kAXRoleAttribute).0 == .success, onScreen(t, win), (try? gate.enter(t.app, win, .read)) != nil,
               let frame = AX.frame(win) else { return nil }
         guard abs(frame.width - w.frame.width) < 2, abs(frame.height - w.frame.height) < 2 else {
@@ -214,8 +219,23 @@ extension HandsSession {
         // A point given from now on is a place in the window as it is now.
         pictures[AXKey(el: win)] = Picture(pixels: CGSize(width: image.width, height: image.height), size: frame.size, at: Date())
         guard !places.isEmpty else {
-            return PictureSeen(say: "Nothing in the picture of the window changed: the step did nothing that can be seen there, "
-                               + "and doing it again would do the same.\(apart)")
+            var none = PictureSeen(say: "Nothing in the picture of the window changed: the step did nothing that can be seen there, "
+                                   + "and doing it again would do the same.\(apart)")
+            // A click that did nothing was most likely beside what it was meant for: the agent is shown where it
+            // went, close up, and can say how far off that is instead of guessing the whole point again.
+            if let aim {
+                let part = ScreenImage.around(aim, in: frame.size)
+                let scale = CGFloat(image.width) / max(frame.width, 1)
+                let crop = CGRect(x: part.minX * scale, y: part.minY * scale, width: part.width * scale, height: part.height * scale).integral
+                if let cut = image.cropping(to: crop),
+                   let ring = ScreenImage.ringed(cut, at: CGPoint(x: aim.x * scale - crop.minX, y: aim.y * scale - crop.minY), scale: scale) {
+                    none.image = ring
+                    none.box = CGRect(x: crop.minX / scale, y: crop.minY / scale, width: crop.width / scale, height: crop.height / scale)
+                    none.aim = true
+                    none.say += Self.aimNote
+                }
+            }
+            return none
         }
         // Only where it changed is read again, when what it read before is known line by line.
         let after = await reading(of: image, frame: frame, was: w.moving == nil ? w.raw : nil, changed: places)

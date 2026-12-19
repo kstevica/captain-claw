@@ -230,7 +230,8 @@ enum Middle {
         let w = CGFloat(image.width) / scale, h = CGFloat(image.height) / scale
         var texts: [SeenText] = []
         let r0 = Date()
-        let read = ScreenImage.textLines(image)
+        // --plain: read whole only, as a picture with no size in points is.
+        let read = args.contains("--plain") ? ScreenImage.textLines(image) : ScreenImage.textLines(image, points: CGSize(width: w, height: h))
         let readMs = Int(Date().timeIntervalSince(r0) * 1000)
         for var line in read {
             func points(_ r: CGRect) -> CGRect { CGRect(x: r.minX * w, y: r.minY * h, width: r.width * w, height: r.height * h) }
@@ -258,7 +259,7 @@ enum Middle {
         let inOrder = Geometry.readingOrder(texts) { $0.box }.enumerated().map { (ref: "t\($0.offset + 1)", text: $0.element) }
         out["lines"] = MainActor.assumeIsolated { HandsSession.seenLines(inOrder, in: CGSize(width: w, height: h)) }
         var asked: [[String: Any]] = []
-        var rest = Array(args[(i + 2)...]).filter { $0 != "--whole" }
+        var rest = Array(args[(i + 2)...]).filter { $0 != "--whole" && $0 != "--plain" }
         if let k = rest.firstIndex(of: "--points") { rest.removeSubrange(k...min(k + 1, rest.count - 1)) }
         let nums = rest.compactMap { Double($0) }
         for k in stride(from: 0, to: nums.count - 1, by: 2) {

@@ -260,6 +260,23 @@ steps in one go and checks the result. A typical request takes two to four secon
   it into a place in the window. A point read in a closer picture goes with that picture's `region`, and is
   moved onto the whole picture by code. A `shot` of a `region` is named on the same grid. The app itself still
   takes a point in the picture's pixels, or in any size named with `of`.
+- **Small print is read close up.** Text is read off a picture of the window. Read whole, a large window loses
+  its small print, and a dark one can come back with no text at all. So a window is also read in overlapping
+  parts, each enlarged, and the readings are put together word by word. What is read is what an agent presses
+  by name, so the more is read, the fewer points have to be guessed.
+- **A name inside a longer line.** A row of tabs or a toolbar is often read as one line. A name that is some
+  words of it (`expect`) is pressed at those words' own middle, and where it is too far from the point given,
+  the answer gives the place of those words, not of the whole line.
+- **A closer picture is really closer.** A `region` is cut from the window at all the detail the screen has and
+  keeps it when it is wide. A thin strip across the window reads badly, so with `grow` (the deck sends it) the
+  picture takes in more of the window around it, and the answer names the part pictured (`region`), which is
+  what a point read in it is counted in. A part nearly as large as the window is said to be no sharper.
+- **A click that changed nothing shows where it went.** Its answer comes with a close-up of the window around
+  the spot, a ring drawn on it there (`image_kind: "aim"`), so the next point is a correction of this one.
+- **A reading counts as a picture.** `look`, `see` and `find` tell each text with its place on the grid, so a
+  point given after one of them is a place in what was read; no `shot` has to come first.
+- **Busy is not closed.** An app busy with what a step started may answer nothing for a moment. Its windows are
+  called closed only when the app says they are gone; otherwise the answer says the app isn't answering yet.
 - **The middle of a drawn button.** A point read off a picture is often a few pixels beside the button it was
   meant for, or on its very edge, where a click does nothing. A drawn button is told by its label (words on a
   patch of one colour that ends close by on every side): a `press` with `at` on it, or just beside it with
@@ -609,6 +626,16 @@ answer it.
   time; `--middle <picture> --points <width>` lists what is read in a saved picture as a window that wide.
   `--selftest-hands` adds, in the canvas window: a click that did nothing says so, an act comes with the changed
   part, each listed thing has its place, and a point meant for a neighbour's name clicks the neighbour or nothing.
+- Small print and where a click goes: `--check-aim` needs no window. It draws small dim labels on a dark page and
+  checks that reading the page in enlarged, overlapping parts finds each at its place (read whole, such a page
+  can come back with nothing), that a name inside a longer line is placed at its own words, that a thin strip
+  grows to at most four times as wide as high, that a part keeps its detail when fitted, and that the ring on a
+  click's close-up is where the click was. `--middle … --plain` reads a saved picture whole, the old way, to
+  compare. `--selftest-hands` adds: a point right after a reading of the window is accepted (in a window nothing
+  was read of it is refused), a strip is pictured as asked or, with `grow`, with more around it and the part
+  named in the answer, a name that is some words of a line is clicked at those words, and a click that changed
+  nothing comes with a close-up of where it went. The test windows now stay for ten minutes: the run had grown
+  past the three they had, and ended with them.
 - Hands plan H7d (voice): `--selftest-voice` makes no sound and uses no microphone — everything is said
   at volume 0, and the person's voice is given as the words a recognizer would have heard. It checks what
   is said (markup, code, tables and addresses are never read out; one or two whole sentences), whose
