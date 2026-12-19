@@ -234,7 +234,7 @@ struct AppPicker: View {
                     Label {
                         Text(row.title)
                     } icon: {
-                        Image(nsImage: Self.small(row.app.icon))
+                        Image(nsImage: Self.small(row.icon))
                     }
                 }
             }

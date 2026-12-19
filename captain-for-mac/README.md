@@ -35,7 +35,10 @@ menu says so ([Updates](#updates)).
   isn't always the one you mean (you look at one window while the keyboard is in another). The menu is in
   Captain's window in every state — while you write a request and after an answer — and lists the open apps:
   pick one and Captain reads that app's window afresh, without your leaving Captain to click it. What you had
-  written stays. The app an agent last worked in is first in the list, marked.
+  written stays. The app an agent last worked in is first in the list, marked. The list is read again
+  whenever an app starts, quits, hides or comes forward and when Captain's window takes the keyboard, so a
+  game you have just started is in it and an app you have closed is not; with it, the record of what was
+  done on your Mac in the run on show is asked for once more, and "Paste into …" goes away with its app.
 - **The app in hand moves with the agent.** When an agent goes to another app for a request, Captain's window
   says where it is now ("→ now in …"). A request you ask from Captain's own window afterwards is about that
   app, until you go to another one yourself.
