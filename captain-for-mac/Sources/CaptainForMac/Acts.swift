@@ -506,7 +506,7 @@ final class HandsSession {
         } ?? false
     }
 
-    static func norm(_ s: String) -> String {
+    nonisolated static func norm(_ s: String) -> String {
         var t = s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).trimmingCharacters(in: .whitespacesAndNewlines)
         while t.hasSuffix("…") || t.hasSuffix(".") { t.removeLast() }
         return t
@@ -975,7 +975,7 @@ final class HandsSession {
     /// Run an act and answer with what it changed: the app's own signals say
     /// when it has settled, then the window is read again and compared.
     func withEffects(_ t: Target, window: AXUIElement?, target: RefTable.Entry? = nil, quiet: Double = 0.2, most: Double = 0.45,
-                     reportValue: Bool = true, use: HandsGate.Use = .act, picture read: Read? = nil,
+                     reportValue: Bool = true, use: HandsGate.Use = .act, picture read: Read? = nil, aim: CGPoint? = nil,
                      _ body: @MainActor () async throws -> Done) async throws -> [String: Any] {
         // The gate: not the deck's pages, not while the person is using the window. The frame goes on it.
         try gate.enter(t.app, window, use)
@@ -1035,7 +1035,23 @@ final class HandsSession {
             await HandsCLI.nap(0.02)
         }
 
-        let after = snap(t)
+        var after = snap(t)
+        // An app busy with what the step started answers nothing for a moment, and its windows read as gone. A
+        // window has closed when the app says it is no more, not when the app says nothing.
+        var silent = false
+        func unanswered() -> Bool {
+            !t.app.isTerminated && before.windows.contains { k in
+                !after.windows.contains(k) && { let e = AX.raw(k.el, kAXRoleAttribute).0; return e != .success && e != .invalidUIElement }()
+            }
+        }
+        if unanswered() {
+            let s0 = Date()
+            while unanswered(), Date().timeIntervalSince(s0) < 2.5 {
+                await HandsCLI.nap(0.25)
+                after = snap(t)
+            }
+            silent = unanswered()
+        }
         var say = [done.say]
         var out = done.extra
         out["log"] = done.log ?? done.say
@@ -1043,7 +1059,11 @@ final class HandsSession {
         if done.unsure { out["unsure"] = true }
 
         let opened = after.windows.filter { !before.windows.contains($0) }
-        let closed = before.windows.filter { !after.windows.contains($0) }
+        // (A window still there, though the app left it out of its list for a moment, hasn't closed either.)
+        let closed = silent ? [] : before.windows.filter { !after.windows.contains($0) && AX.raw($0.el, kAXRoleAttribute).0 != .success }
+        if silent {
+            say.append("\(t.name) isn't answering right now (it may be busy with what the step started), so whether its windows are still there can't be told yet: wait a moment, then look.")
+        }
         for k in closed.prefix(3) { say.append("The window “\(before.titles[k] ?? "")” closed.") }
         for k in opened.prefix(3) { say.append("A window “\(after.titles[k] ?? "")” opened.") }
         if let first = opened.first, let w = try? walkWindow(first.el) {
@@ -1105,7 +1125,7 @@ final class HandsSession {
                 }
             }
         }
-        if let watched, let window, let seen = await pictureAfter(watched, t, window) {
+        if let watched, let window, let seen = await pictureAfter(watched, t, window, aim: aim) {
             say.append(seen.say)
             changed += seen.lines
             out["by_picture"] = true
@@ -1114,6 +1134,7 @@ final class HandsSession {
                 out["image"] = jpeg.base64EncodedString()
                 out["image_type"] = "image/jpeg"
                 if let box = seen.box, let frame = AX.frame(window) { out["image_box"] = Self.gridBox(box, frame.size) }
+                if seen.aim { out["image_kind"] = "aim" }
             }
         }
         if !changed.isEmpty {
@@ -1299,14 +1320,25 @@ final class HandsSession {
         // Of the pictures the steps came with (what each changed in a window worked from its picture), the last
         // one travels with the batch's answer.
         var shown: [String: Any] = [:]
+        var byPicture = false
         for i in results.indices {
             if let image = results[i]["image"] {
-                shown = ["image": image, "image_type": results[i]["image_type"] ?? "image/jpeg", "image_step": i + 1]
-                if let box = results[i]["image_box"] { shown["image_box"] = box }
+                let aim = (results[i]["image_kind"] as? String) == "aim"
+                // What a step changed outranks the close-up of a click that changed nothing.
+                if !aim || shown["image"] == nil || shown["image_kind"] != nil {
+                    shown = ["image": image, "image_type": results[i]["image_type"] ?? "image/jpeg", "image_step": i + 1]
+                    if let box = results[i]["image_box"] { shown["image_box"] = box }
+                    if aim { shown["image_kind"] = "aim" }
+                }
             }
-            if results[i]["by_picture"] != nil { shown["by_picture"] = true }
-            for key in ["image", "image_type", "image_box"] { results[i][key] = nil }
+            if results[i]["by_picture"] != nil { byPicture = true }
+            for key in ["image", "image_type", "image_box", "image_kind"] { results[i][key] = nil }
         }
+        // A step whose close-up doesn't travel doesn't say it is attached.
+        for i in results.indices where (shown["image_kind"] as? String) != "aim" || (shown["image_step"] as? Int) != i + 1 {
+            if let say = results[i]["say"] as? String, say.contains(Self.aimNote) { results[i]["say"] = say.replacingOccurrences(of: Self.aimNote, with: "") }
+        }
+        if byPicture { shown["by_picture"] = true }
         var say = ok ? "All \(steps.count) steps done." : "Stopped at step \(results.count) of \(steps.count): \((results.last?["say"] as? String) ?? "")"
         var out: [String: Any] = ["ok": ok, "steps": results, "done": ok ? results.count : results.count - 1]
         for (k, v) in shown { out[k] = v }

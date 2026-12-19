@@ -430,7 +430,9 @@ def on_grid(action: str, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
             return out, BAD_REGION
     if action == "shot":
         if box is not None and "of" not in out:
-            out["region"], out["of"] = box, [GRID, GRID]
+            # grow: a strip across the window (a row of tabs) may be pictured with more around it; the answer
+            # names the part it pictured (PICTURED), and a point read in it is counted in that part.
+            out["region"], out["of"], out["grow"] = box, [GRID, GRID], True
         return out, ""
     out.pop("region", None)                      # only a picture has a region; here it says where a point was read
     at = out.get("at")
@@ -446,6 +448,14 @@ def on_grid(action: str, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
             return out, OFF_GRID.format(point="(" + ", ".join(_number(v) for v in to) + ")")
         out["to_of"] = [GRID, GRID]
     return out, ""
+
+
+def pictured_part(asked: dict[str, Any], extra: Any) -> Any:
+    """The part of the window a picture shows: the one the Mac says it pictured (a thin strip is pictured with more
+    around it), when the region went on the grid; else the region as it was asked for."""
+    if asked.get("region") in (None, "", []) or "of" in asked or not isinstance(extra, dict):
+        return asked.get("region")
+    return extra["region"] if grid_box(extra.get("region")) else asked.get("region")
 
 
 def grid_words(content: str, region: Any = None, one_thing: bool = False) -> str:
@@ -702,6 +712,10 @@ PICTURE_EFFORT = "max"
 ACT_PICTURE = ("The picture attached below is what the step changed{part}: it is the check of the step, so no shot "
                "is needed after it.")
 ACT_PART = (" (the part {box} of the window's picture; a point read in it goes as at with region={box})")
+# Said with the close-up a click that changed nothing comes with: where it went, so the next point is a correction
+# of this one and not a new guess.
+AIM_PICTURE = ("The picture attached below is a close-up of where the click went{part}: the ring drawn on it is "
+               "around the very spot. If what you meant is beside the ring, give its point from this close-up.")
 NOT_QUICK = ("quick isn't for {app}: its window is worked from its picture (a game, a canvas), where every step "
              "is yours to see and decide. Do the steps yourself, a press at a time; each answers with what it "
              "changed in the picture.")
@@ -1257,15 +1271,19 @@ class MacHands:
                 look = bool(self.kwargs.get("_look_inline"))
                 ask = str(self.kwargs.get("ask") or "").strip()
                 if action == "shot":
-                    content = grid_words(content, self.kwargs.get("region"), one_thing=bool(self.kwargs.get("ref")))
+                    content = grid_words(content, pictured_part(self.kwargs, extra), one_thing=bool(self.kwargs.get("ref")))
                 else:
                     # What an act changed in a window worked from its picture: seen where the model sees, else on file.
                     box = grid_box(extra.get("image_box"))
                     part = ACT_PART.format(box="[" + ", ".join(_number(round(v)) for v in box) + "]") if box else ""
                     step = extra.get("image_step")
+                    aim = extra.get("image_kind") == "aim"
                     if look:
-                        content += "\n" + ACT_PICTURE.format(part=part) + (f" (After step {step}.)" if step else "")
+                        content += ("\n" + (AIM_PICTURE if aim else ACT_PICTURE).format(part=part)
+                                    + (f" (After step {step}.)" if step else ""))
                         images.append(str(path))
+                    elif aim:
+                        content += f"\nA close-up of where the click went is kept: {path}"
                     else:
                         content += f"\nA picture of what it changed is kept: {path}"
                     return ToolResult(success=True, content=content or "Done.", images=images)

@@ -439,7 +439,7 @@ def test_a_point_is_counted_on_the_pictures_grid_and_turned_into_a_place_by_code
     assert on("press", {"at": [250.0, 100.0], "region": [300, 600, 400, 200]})[0]["at"] == [400.0, 620.0]    # a corner and a size
     assert on("press", {"at": [5.0, 5.0], "region": "nowhere"})[1] == mac_tool.BAD_REGION
     # A picture of a part: its region goes on the grid, cut to it.
-    assert on("shot", {"region": [500, 250, 1200, 750]}) == ({"region": [500.0, 250.0, 1000.0, 750.0], "of": grid}, "")
+    assert on("shot", {"region": [500, 250, 1200, 750]}) == ({"region": [500.0, 250.0, 1000.0, 750.0], "of": grid, "grow": True}, "")
     assert on("shot", {"region": [1100, 0, 1200, 50]})[1] == mac_tool.BAD_REGION
     assert on("shot", {"app": "Notes"}) == ({"app": "Notes"}, "")
     # In a batch a step that can't go stops the batch before anything is sent.
@@ -1357,3 +1357,63 @@ async def test_a_step_that_works_after_steps_that_changed_nothing_asks_once_to_k
         got = [await MacTool().execute(action="press", ref="t1", app="Board", **kw) for _ in range(6)]
         assert [mac_tool.LEARN_NUDGE in g.content for g in got] == [False, False, True, False, False, False]
         assert mac_ledger.of(kw["_agent"]).changed == 2
+
+
+async def test_a_thin_strip_is_pictured_with_more_around_it_and_a_point_in_it_counts_in_what_was_pictured(deck, agent_of, tmp_path):  # noqa: F811
+    """A model asked for the row of tabs at the top of a window as a strip 26 times as wide as high, read a point
+    in it far off, and clicked the title bar. The Mac may picture more around such a strip; the part it pictured
+    is the one a point read in the picture is counted in."""
+    jpeg = b"\xff\xd8\xff\xe0" + b"strip" * 10
+    grown = {"region": [0.0, 0.0, 1000.0, 398.8]}
+
+    def answer(act):
+        if act["action"] == "shot" and act["args"].get("region"):
+            said = ("A picture of a part of “Board”: 2048×512 pixels. A point (press at) is still a place in the whole picture, "
+                    "not in this one. The part named was a thin strip, which reads badly, so more of the window around it is in the picture.")
+            return {"ok": True, "content": said, "image": base64.b64encode(jpeg).decode(), "image_type": "image/jpeg",
+                    "data": {"pixels": [2048, 512], **grown}}
+        return {"ok": True, "content": "Clicked the point with the pointer.", "data": {"way": "pointer"}}
+
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=answer) as mac:
+        kw = _kwargs(tmp_path, _look_inline=True)
+        got = await MacTool().execute(action="shot", app="Board", region=[0, 0, 1000, 60], **kw)
+        assert got.success and mac.acts[-1]["args"]["grow"] is True and mac.acts[-1]["args"]["region"] == [0.0, 0.0, 1000.0, 60.0]
+        assert "region=[0, 0, 1000, 398.8]" in got.content and "region=[0, 0, 1000, 60]" not in got.content
+        assert "more of the window around it" in got.content and "2048" not in got.content
+        # The point read in it, given with the part the answer named: its place in the whole picture.
+        got = await MacTool().execute(action="press", app="Board", at=[500, 100], region=[0, 0, 1000, 398.8], **kw)
+        assert got.success and mac.acts[-1]["args"] == {"app": "Board", "at": [500.0, 39.88], "of": [1000.0, 1000.0]}
+        # An app that names no part pictured the one asked for.
+        grown.clear()
+        got = await MacTool().execute(action="shot", app="Board", region=[0, 0, 1000, 60], **kw)
+        assert got.success and "region=[0, 0, 1000, 60]" in got.content
+    # A region counted in a size of the agent's own goes as it came, and so does what is said of it.
+    assert mac_tool.pictured_part({"region": [0, 0, 640, 40], "of": [1280, 803]}, {"region": [0.0, 0.0, 1000.0, 398.8]}) == [0, 0, 640, 40]
+    assert mac_tool.pictured_part({"region": [0, 0, 1000, 60]}, {"region": "nonsense"}) == [0, 0, 1000, 60]
+    assert mac_tool.pictured_part({}, {"region": [0.0, 0.0, 1000.0, 398.8]}) is None
+
+
+async def test_a_click_that_changed_nothing_comes_with_a_close_up_of_where_it_went(deck, agent_of, tmp_path):  # noqa: F811
+    """A model pressed a tab three times at points beside it, each answered "nothing changed", and guessed the
+    whole point again each time. Shown where its click went, it can say how far off that was."""
+    jpeg = b"\xff\xd8\xff\xe0" + b"ring" * 10
+    said = ("Clicked the point (594, 36) with the pointer. Nothing in the picture of the window changed: the step did nothing "
+            "that can be seen there, and doing it again would do the same. A close-up of where the click went is attached: "
+            "the ring is drawn on it around the very spot (the ring isn't in the window).")
+
+    def answer(act):
+        return {"ok": True, "content": said, "image": base64.b64encode(jpeg).decode(), "image_type": "image/jpeg",
+                "data": {"in_app": "Board", "by_picture": True, "picture_changed": False, "image_box": [481, 0, 707, 220], "image_kind": "aim"}}
+
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=answer):
+        kw = _kwargs(tmp_path, _look_inline=True)
+        before = mac_ledger.of(kw["_agent"]).changed
+        got = await MacTool().execute(action="press", at=[594, 36], app="Board", **kw)
+        assert got.success and len(got.images) == 1
+        assert "close-up of where the click went (the part [481, 0, 707, 220]" in got.content
+        assert "region=[481, 0, 707, 220]" in got.content and "no shot is needed" not in got.content
+        assert mac_ledger.of(kw["_agent"]).changed == before                 # a close-up is no change
+        # A model that doesn't see is told where it is kept.
+        got = await MacTool().execute(action="press", at=[594, 36], app="Board", **_kwargs(tmp_path))
+        assert got.success and not got.images and "A close-up of where the click went is kept:" in got.content
+        assert "A picture of what it changed is kept" not in got.content

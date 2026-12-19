@@ -641,7 +641,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         if canvasAtStart { menuCanvas() }
         state.write()
         // Never left behind when the one that opened it has gone.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 180) { NSApp.terminate(nil) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 600) { NSApp.terminate(nil) }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.state.write() }
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.state.write() }
     }

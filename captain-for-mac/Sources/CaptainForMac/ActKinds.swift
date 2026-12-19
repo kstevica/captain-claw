@@ -936,6 +936,8 @@ extension HandsSession {
         // A crop or marks are made from the window at its full size, then fitted.
         // region: a part of the last whole picture, in its pixels, taken again at full size.
         var part: CGRect?
+        var counted = CGSize.zero
+        var grown = false
         if let region {
             guard region.count == 4 else {
                 throw Fail("bad_request", "region is [left, top, right, bottom] in the pixels of the last picture of the window.")
@@ -944,15 +946,24 @@ extension HandsSession {
                 throw Fail("look_again", "A region is a part of the last picture of the window, and there is none of the window as it is now: take a whole picture first.")
             }
             // of: the size the region is counted in, when it isn't the picture's own pixels (a grid of 1000 by 1000).
-            let counted = Self.pair(req["of"]).map { CGSize(width: $0.x, height: $0.y) } ?? pic.pixels
+            counted = Self.pair(req["of"]).map { CGSize(width: $0.x, height: $0.y) } ?? pic.pixels
             part = Self.regionInWindow(region, pixels: counted, window: frame.size)
-            guard part != nil else {
+            guard let asked = part else {
                 throw Fail("bad_request", "That region is outside the picture (\(Int(counted.width))×\(Int(counted.height))) or too small: [left, top, right, bottom].")
+            }
+            // A strip across the window (a row of tabs, a toolbar) is a shape many models read badly: with grow it
+            // is pictured with more of the window around it, and the answer says which part that is.
+            if (req["grow"] as? Bool) == true {
+                let shaped = Self.shaped(asked, in: frame.size)
+                grown = shaped != asked
+                part = shaped
             }
         }
         let whole = only == nil && !marks && part == nil
-        var image = try await picture(of: win, t, frame: frame, maxSide: whole ? side : 2400)
+        // A part is cut from the window at all the detail the screen has.
+        var image = try await picture(of: win, t, frame: frame, maxSide: whole ? side : (part != nil && !marks ? 4000 : 2400))
         var scale = Double(image.width) / Double(max(frame.width, 1))
+        let had = scale
         var place: [String: Any] = ["x": Double(frame.minX), "y": Double(frame.minY), "width": Double(frame.width), "height": Double(frame.height)]
         var said = "A picture of “\(AX.string(win, kAXTitleAttribute) ?? "")”"
         var marked = 0
@@ -992,9 +1003,12 @@ extension HandsSession {
             place = ["x": Double(frame.minX + part.minX), "y": Double(frame.minY + part.minY), "width": Double(part.width), "height": Double(part.height)]
             said = "A picture of a part of “\(AX.string(win, kAXTitleAttribute) ?? "")”"
         }
-        // Fitted to the size asked for (a whole picture came at that size already).
-        if !whole, CGFloat(max(image.width, image.height)) > side {
-            let k = side / CGFloat(max(image.width, image.height))
+        // Fitted to the size asked for (a whole picture came at that size already). A part is fitted by how much
+        // it holds, so that a wide one keeps its detail.
+        let fit = part != nil ? Self.fit(part: CGSize(width: image.width, height: image.height), side: side)
+                              : side / CGFloat(max(image.width, image.height, 1))
+        if !whole, fit < 1 {
+            let k = fit
             let w = max(1, Int(CGFloat(image.width) * k))
             let h = max(1, Int(CGFloat(image.height) * k))
             if let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
@@ -1010,6 +1024,12 @@ extension HandsSession {
         said += ": \(image.width)×\(image.height) pixels."
         if marked > 0 { said += " \(marked) things in it carry their ref: act on one by that ref." }
         if part != nil { said += " A point (press at) is still a place in the whole picture, not in this one." }
+        if grown { said += " The part named was a thin strip, which reads badly, so more of the window around it is in the picture." }
+        // A part nearly as large as the window is no sharper than the whole picture was (said only where a smaller
+        // part would be: a small window is pictured at all the detail there is either way).
+        if part != nil, scale < min(Double(side / max(frame.width, frame.height, 1)), had) * 1.2, had > scale * 1.05 {
+            said += " This part is nearly as large as the window, so it is hardly sharper than the whole picture: for small things, name a smaller part."
+        }
         if only == nil, part == nil {
             // A point given later (press at=) is a place in this picture.
             pictures[AXKey(el: win)] = Picture(pixels: CGSize(width: image.width, height: image.height), size: frame.size, at: Date())
@@ -1017,6 +1037,12 @@ extension HandsSession {
         var out: [String: Any] = ["say": said, "pixels": [image.width, image.height], "window": place,
                                   "pixels_per_point": (scale * 1000).rounded() / 1000]
         if marks { out["marked"] = marked }
+        // The part pictured, in what the region was counted in: where a point read in this picture is in the whole one.
+        if let part, counted.width > 0, counted.height > 0 {
+            let kx = Double(counted.width / max(frame.width, 1)), ky = Double(counted.height / max(frame.height, 1))
+            func r(_ v: Double) -> Double { (v * 10).rounded() / 10 }
+            out["region"] = [r(Double(part.minX) * kx), r(Double(part.minY) * ky), r(Double(part.maxX) * kx), r(Double(part.maxY) * ky)]
+        }
         // For an agent on the deck the picture travels in the answer; nothing is written on this Mac.
         if (req["inline"] as? Bool) == true {
             guard let jpeg = ScreenImage.jpeg(image) else { throw Fail("no_effect", "Couldn't take a picture of that window.") }

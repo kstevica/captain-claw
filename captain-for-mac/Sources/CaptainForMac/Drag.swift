@@ -49,9 +49,7 @@ extension HandsSession {
                            name: "the point (\(Int(at.x)), \(Int(at.y)))", logName: "a point", scale: place.scale, scaleY: place.scaleY)
         }
         if let ref = req["ref"] as? String, ref.hasPrefix("t"), Int(ref.dropFirst()) != nil {
-            guard let entry = seenRefs[ref] else {
-                throw Fail("no_ref", "There is no \(ref). Text refs come from see (and from look, in a window that shares little).")
-            }
+            guard let entry = seenRefs[ref] else { throw noSeen(ref) }
             let t = try target(pid: entry.pid)
             guard AX.raw(entry.win, kAXRoleAttribute).0 == .success else { throw Fail("gone", "The window that had \(ref) has closed.") }
             try gate.enter(t.app, entry.win, .read)

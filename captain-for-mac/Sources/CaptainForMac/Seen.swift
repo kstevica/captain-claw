@@ -93,6 +93,14 @@ extension HandsSession {
         // The picture is taken once the reader is ready, so what is read is the window as it is now.
         guard await TextReader.shared.wait(patience) else { throw Fail("not_ready", Self.readerStarting + " Try again in a moment.") }
         let image = try await picture(of: win, t, frame: frame, maxSide: 2400)
+        // What is read here is told with its place on the picture's grid ("at [x, y]"), so a point given next is a
+        // place in this picture, when the agent was given none of the window as it is.
+        let key = AXKey(el: win)
+        if let p = pictures[key], abs(p.size.width - frame.width) <= 2, abs(p.size.height - frame.height) <= 2, Date().timeIntervalSince(p.at) <= 600 {
+            // The picture it was given still stands.
+        } else {
+            pictures[key] = Picture(pixels: CGSize(width: image.width, height: image.height), size: frame.size, at: Date())
+        }
         // Looking exactly as when it was last read, it reads the same: reading is the slow part of every step.
         let now = dots(image, frame)
         if let k = kept(of: win, dots: now, mode: mode) {
@@ -161,7 +169,7 @@ extension HandsSession {
         let parts = was == nil || changed.isEmpty ? [] : parts(toRead: changed, lines: was ?? [], in: size)
         let area = parts.reduce(0) { $0 + $1.width * $1.height }
         guard let was, !parts.isEmpty, parts.count <= 8, area <= size.width * size.height * 0.4 else {
-            take(ScreenImage.textLines(image, mode: mode), in: CGRect(origin: .zero, size: size))
+            take(ScreenImage.textLines(image, points: size, mode: mode), in: CGRect(origin: .zero, size: size))
             return texts
         }
         texts = was.filter { t in !parts.contains { $0.intersects(t.box) } }
@@ -170,7 +178,8 @@ extension HandsSession {
             let r = CGRect(x: p.minX * scale, y: p.minY * scaleY, width: p.width * scale, height: p.height * scaleY).integral
                 .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
             guard r.width >= 8, r.height >= 8, let cut = image.cropping(to: r) else { continue }
-            take(ScreenImage.textLines(cut, mode: mode), in: CGRect(x: r.minX / scale, y: r.minY / scaleY, width: r.width / scale, height: r.height / scaleY))
+            let place = CGRect(x: r.minX / scale, y: r.minY / scaleY, width: r.width / scale, height: r.height / scaleY)
+            take(ScreenImage.textLines(cut, points: place.size, mode: mode), in: place)
         }
         return texts
     }
@@ -473,7 +482,7 @@ extension HandsSession {
         // The record never holds what was read off the window (it may be what a field holds). What the click
         // changed is told from pictures of the window, before and after (PictureChange).
         byPicture.insert(AXKey(el: win))
-        return try await withEffects(t, window: win, picture: read) {
+        return try await withEffects(t, window: win, picture: read, aim: p) {
             if times == 1, let hit, ElementWalker.controls.contains(role), !ElementWalker.texty.contains(role),
                (AX.attr(hit, kAXEnabledAttribute) as? Bool) != false, ElementWalker.actionNames(hit).contains(kAXPressAction) {
                 let e = AXUIElementPerformAction(hit, kAXPressAction as CFString)
@@ -494,11 +503,18 @@ extension HandsSession {
     /// Fields of one line: a click in one only puts the caret there.
     private static let fields: Set<String> = ["AXTextField", "AXSearchField", "AXComboBox"]
 
+    /// A text ref nothing stands for: one that was given and whose text has since gone from the window says so
+    /// (the window is to be read again), one never given is no ref at all.
+    func noSeen(_ ref: String) -> Fail {
+        if let n = Int(ref.dropFirst()), n >= 1, n < nextSeen {
+            return Fail("look_again", "What \(ref) stood for is no longer in the window: it changed since that was read. See again.")
+        }
+        return Fail("no_ref", "There is no \(ref). Text refs come from see (and from look, in a window that shares little).")
+    }
+
     /// press ref=t12: the text must still be where it was read (or at the one place it is now).
     func pressSeen(_ ref: String, times: Int = 1) async throws -> [String: Any] {
-        guard let entry = seenRefs[ref] else {
-            throw Fail("no_ref", "There is no \(ref). Text refs come from see (and from look, in a window that shares little).")
-        }
+        guard let entry = seenRefs[ref] else { throw noSeen(ref) }
         let t = try target(pid: entry.pid)
         guard AX.raw(entry.win, kAXRoleAttribute).0 == .success else { throw Fail("gone", "The window that had \(ref) has closed.") }
         try gate.enter(t.app, entry.win, .read)
@@ -606,17 +622,25 @@ extension HandsSession {
         var moved = ""
         if let want = (req["expect"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !want.isEmpty, (req["exact"] as? Bool) != true {
             let w = Self.norm(want)
-            func reads(_ t: SeenText) -> Bool {
-                let n = Self.norm(t.text)
-                return n == w || n.split(separator: " ").contains(Substring(w))
-            }
+            // Where a piece says the name: the whole of it, or those words of a longer one (a tab in a row of
+            // tabs read as one line). Their own middle is what is pressed, never the middle of the row.
+            func spot(_ t: SeenText) -> CGRect? { Self.spot(of: w, in: t) }
             let here = near.flatMap { $0.text.isEmpty ? nil : $0 }
-            if here.map(reads) != true {
-                let those = rows.filter { reads($0.text) }
+            if let here, let s = spot(here) {
+                // The point is on the piece that says it, yet on other words of it (and on no drawn button, whose
+                // middle is where it is pressed).
+                if button == nil, !bare, s != here.box, !s.insetBy(dx: -3, dy: -3).contains(p) {
+                    moved = " The point given, (\(Int(at.x)), \(Int(at.y))), is on other words of “\(ElementWalker.cut(here.text, 40))”; "
+                        + "“\(ElementWalker.cut(want, 40))” is beside them, and its own words are what was clicked."
+                    p = CGPoint(x: s.midX, y: s.midY)
+                    near = SeenText(text: want, box: s)
+                }
+            } else {
+                let those = rows.compactMap { r in spot(r.text).map { (ref: r.ref, text: r.text, box: $0) } }
                 // What is at the point was read as something else: the name is looked for a key or two around.
                 // It wasn't read at all: it may be the very thing meant, so only a next-door neighbour counts.
                 let reach = here == nil ? Self.expectReach / 2 : Self.expectReach
-                let close = those.filter { hypot($0.text.box.midX - p.x, $0.text.box.midY - p.y) <= reach }
+                let close = those.filter { hypot($0.box.midX - p.x, $0.box.midY - p.y) <= reach }
                 let there = here.map { "is “\(ElementWalker.cut($0.text, 40))”" } ?? "nothing reads “\(ElementWalker.cut(want, 40))”"
                 if close.count == 1 {
                     let it = close[0].text
@@ -624,16 +648,24 @@ extension HandsSession {
                     refused = nil
                     moved = " At the point given, (\(Int(at.x)), \(Int(at.y))), \(there); “\(ElementWalker.cut(want, 40))” is right beside it (\(close[0].ref)), "
                         + "and that is what was clicked."
-                    p = CGPoint(x: it.box.midX, y: it.box.midY)
-                    near = it
-                    button = it
+                    p = CGPoint(x: close[0].box.midX, y: close[0].box.midY)
+                    let one = close[0].box == it.box ? it : SeenText(text: want, box: close[0].box)
+                    near = one
+                    button = one
                     bare = false
                 } else if !those.isEmpty {
-                    let places = those.prefix(4).map { Self.seenLine($0.ref, $0.text, in: read.frame.size) }.joined(separator: "; ")
+                    // A piece of its own is pressed by its ref; words inside a longer piece, at their own place.
+                    let inside = those.contains { $0.box != $0.text.box }
+                    let places = those.prefix(4).map { one -> String in
+                        if one.box == one.text.box { return Self.seenLine(one.ref, one.text, in: read.frame.size) }
+                        return "“\(ElementWalker.cut(want, 40))” at " + Self.onGrid(CGPoint(x: one.box.midX, y: one.box.midY), read.frame.size)
+                            + " (words of [\(one.ref)] “\(ElementWalker.cut(one.text.text, 40))”)"
+                    }.joined(separator: "; ")
+                    let how = inside ? "Press it at that point, with expect (words of a longer piece have no ref of their own)." : "Press it by that ref."
                     throw Fail("not_that", here != nil
-                               ? "At (\(Int(at.x)), \(Int(at.y))) \(there), so nothing was clicked. It is read here: \(places). Press it by that ref."
+                               ? "At (\(Int(at.x)), \(Int(at.y))) \(there), so nothing was clicked. It is read here: \(places). \(how)"
                                : "What is at (\(Int(at.x)), \(Int(at.y))) wasn't read, so it can't be told to be “\(ElementWalker.cut(want, 40))”, "
-                                 + "which is read here: \(places). Nothing was clicked. Press it by that ref; if the point is the one "
+                                 + "which is read here: \(places). Nothing was clicked. \(how) If the point is the one "
                                  + "you mean, give it without expect.")
                 } else if let here {
                     throw Fail("not_that", "At (\(Int(at.x)), \(Int(at.y))) is “\(ElementWalker.cut(here.text, 40))”, not “\(ElementWalker.cut(want, 40))”, "
