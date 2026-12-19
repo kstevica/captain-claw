@@ -459,7 +459,23 @@ extension HandsSession {
                     await HandsCLI.nap(0.02)
                 }
                 let t0 = Date()
-                while Date().timeIntervalSince(t0) < hold, !Task.isCancelled { await HandsCLI.nap(0.04) }
+                // The person's Stop, their own hand on the window, or the deck taking the request back: the keys
+                // come up now, not when their time is over.
+                var early = false
+                while Date().timeIntervalSince(t0) < hold, !Task.isCancelled {
+                    if self.dropped?() == true || self.gate.paused || (try? self.gate.general()) == nil {
+                        early = true
+                        break
+                    }
+                    await HandsCLI.nap(0.04)
+                }
+                if early {
+                    for c in down.reversed() { Synth.event(c, down: false)?.postToPid(pid) }
+                    down = []
+                    try self.gate.general()
+                    if self.dropped?() == true { throw Fail("dropped", Self.droppedSay) }
+                    throw Fail("paused", "The keys were let go after \(String(format: "%.1f", Date().timeIntervalSince(t0))) s: the person is using that window themself.")
+                }
                 let held = String(format: "%.1f", Date().timeIntervalSince(t0))
                 return Done(say: "Held \(combos.map(\.words).joined(separator: " + ")) down for \(held) s in \(t.name).", way: "keys",
                             log: typed == 0 ? "Held \(sent) down for \(held) s in \(t.name)." : "Held \(combos.count) keys down for \(held) s in \(t.name).")

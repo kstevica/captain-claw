@@ -147,6 +147,12 @@ final class Prefs: ObservableObject {
     @Published var turbo: Bool { didSet { d.set(turbo, forKey: "turbo") } }
     @Published var turboJev: Bool { didSet { d.set(turboJev, forKey: "turboJev") } }
     @Published var turboPictures: TurboPictures { didSet { d.set(turboPictures.rawValue, forKey: "turboPictures") } }
+    /// Live view (LiveView.swift): pictures of the window an agent is working go to the deck as it works.
+    @Published var liveView: Bool { didSet { d.set(liveView, forKey: "liveView") } }
+    /// …one every so many seconds (0: the next as soon as the last was taken in)…
+    @Published var liveEvery: Double { didSet { d.set(liveEvery, forKey: "liveEvery") } }
+    /// …and the deck keeps this many descriptions.
+    @Published var liveKeep: Int { didSet { d.set(liveKeep, forKey: "liveKeep") } }
 
     private init() {
         d.register(defaults: [
@@ -174,6 +180,9 @@ final class Prefs: ObservableObject {
             "turbo": false,
             "turboJev": true,
             "turboPictures": TurboPictures.off.rawValue,
+            "liveView": false,
+            "liveEvery": 1.0,
+            "liveKeep": 10,
         ])
         deckURL = d.string(forKey: "deckURL") ?? "http://localhost:25080"
         agentSlug = d.string(forKey: "agentSlug") ?? ""
@@ -199,6 +208,9 @@ final class Prefs: ObservableObject {
         turbo = d.bool(forKey: "turbo")
         turboJev = d.bool(forKey: "turboJev")
         turboPictures = TurboPictures(rawValue: d.string(forKey: "turboPictures") ?? "") ?? .off
+        liveView = d.bool(forKey: "liveView")
+        liveEvery = LiveView.paces.contains(d.double(forKey: "liveEvery")) ? d.double(forKey: "liveEvery") : 1.0
+        liveKeep = LiveView.keeps.contains(d.integer(forKey: "liveKeep")) ? d.integer(forKey: "liveKeep") : 10
     }
 
     /// What a request says about Turbo (nil: not asked for). A request in words, to an agent that may work this

@@ -37,7 +37,7 @@ import httpx  # noqa: E402
 import uvicorn  # noqa: E402
 from fastapi import FastAPI, HTTPException  # noqa: E402
 
-from captain_claw.flight_deck import agent_identity, agent_names, speaker_grants  # noqa: E402
+from captain_claw.flight_deck import agent_identity, agent_names, mac_stream, speaker_grants  # noqa: E402
 from captain_claw.flight_deck import auth as fd_auth  # noqa: E402
 from captain_claw.flight_deck import browser_clip as bc  # noqa: E402
 from captain_claw.flight_deck import browser_hands as bh  # noqa: E402
@@ -80,7 +80,7 @@ class App:
         env = {**os.environ, "CAPTAIN_FOR_MAC_TOKEN": self.token, "CAPTAIN_FOR_MAC_NO_BROWSER": "1"}
         self.proc = await asyncio.create_subprocess_exec(
             self.binary, "--hands-link", "--as-browser", "-deckURL", self.deck, "--answers", self.answers,
-            "--files", self.files,
+            "--files", self.files, "--live", "0.5",
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env)
         self.reader = asyncio.create_task(self._read())
 
@@ -221,6 +221,20 @@ async def main(binary: str) -> int:
         out["_ms"] = int((time.monotonic() - t0) * 1000)
         return out
 
+    # The live view: the app sends pictures of the window being worked by itself (--live). A stand-in describes
+    # them here, where the agent's own model would; no privacy gate in this deck.
+    described: list[int] = []
+
+    async def describe(owner: str, slug: str, data: bytes, mime: str) -> tuple[str, int]:
+        described.append(len(data))
+        return f"A window with a board, picture {len(described)}.", 0
+
+    async def not_gated(owner: str) -> bool:
+        return False
+
+    mac_stream._describe = describe
+    mac_stream._gated = not_gated
+
     # The stand-in's answers, in the order the questions come: Finder (no answer), Send (no), Send (yes).
     # The folder files pass through, and one outside it: both this check's own.
     files_dir = Path(tempfile.mkdtemp(prefix="captain-check-files-"))
@@ -306,6 +320,30 @@ async def main(binary: str) -> int:
                 check("a press on what was read clicks it, and the answer says what changed in the picture",
                       clicked.get("ok") and int(state().get("canvasRefill") or 0) == n + 1 and "“Count: 1”" in clicked.get("content", ""),
                       clicked.get("error", ""), clicked["_ms"])
+                # The live view of that window: its pictures come by themselves, over the same channel.
+                def view():
+                    return mac_stream._LIVE.get(("person", "scout"))
+
+                def of_canvas() -> bool:
+                    return bool(view() and view().window == "Captain canvas" and any(not e.same for e in view().entries))
+
+                came = await until(of_canvas, 10)
+                r = await client.post("/fd/mac-hands/agent/live", headers=agent, json={"watch": 0})
+                told = r.json() if r.status_code == 200 else {"error": r.text}
+                check("live view: pictures of the window being worked reach the deck by themselves and are described",
+                      came and bool(told.get("ok")) and "Live view of “Captain canvas”" in told.get("content", "")
+                      and "A window with a board" in told.get("content", "") and max(described or [0]) > 1000,
+                      told.get("error", "") or f"{len(described)} described")
+                await asyncio.sleep(1.0)            # the press's own change has been pictured by now
+                frames, calls = view().frames if view() else 0, len(described)
+                await asyncio.sleep(2.0)
+                check("…while nothing changes in the window, its pictures cost no description",
+                      bool(view()) and view().frames >= frames + 2 and len(described) == calls,
+                      f"{(view().frames if view() else 0) - frames} pictures, {len(described) - calls} described")
+                clicked = await act("press", {"ref": ref.group(1) if ref else "t0"})
+                again = await until(lambda: len(described) > calls, 6)
+                check("…and what a step changes there is described again", bool(clicked.get("ok")) and again,
+                      f"{len(described) - calls} described after the step")
                 await act("menu", {"app": fx, "path": "Fixture > Canvas"})
 
             # The person's rules hold through the channel.

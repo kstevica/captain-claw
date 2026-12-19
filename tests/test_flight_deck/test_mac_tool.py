@@ -672,7 +672,9 @@ def test_the_tool_is_listed_where_the_deck_needs_it_and_nowhere_a_member_reaches
     # The tool asks for what the deck carries, no more.
     assert mac_tool.ACTIONS == mac_hands.ACTIONS and mac_tool.MAX_BATCH_STEPS == mac_hands.MAX_BATCH_STEPS
     # quick never reaches a Mac as itself: Flight Deck works it as acts of the kinds above.
-    assert set(MacTool.parameters["properties"]["action"]["enum"]) == mac_tool.ACTIONS | {"status", "quick", "copied"} | mac_tool.LOCAL_ACTIONS
+    assert set(MacTool.parameters["properties"]["action"]["enum"]) == mac_tool.ACTIONS | {"status", "quick", "copied", "live"} | mac_tool.LOCAL_ACTIONS
+    # live reads what Flight Deck already holds of the window: nothing is asked of the Mac, and it is a look.
+    assert "live" not in mac_hands.ACTIONS and tool_risk.risk_for("mac", {"action": "live"}) == "read"
     # copied is made here from steps the Mac has; it presses keys and replaces the clipboard, so it is no mere read.
     assert "copied" not in mac_hands.ACTIONS and tool_risk.risk_for("mac", {"action": "copied"}) == "exec"
     assert "quick" not in mac_hands.ACTIONS and tool_risk.risk_for("mac", {"action": "quick"}) == "exec"

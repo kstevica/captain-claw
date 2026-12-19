@@ -89,7 +89,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSo
 from pydantic import BaseModel, Field
 
 from captain_claw.flight_deck import hands_link as link
-from captain_claw.flight_deck import mac_away
+from captain_claw.flight_deck import mac_away, mac_stream
 from captain_claw.flight_deck.auth import get_current_user, get_db, hash_token
 from captain_claw.flight_deck.browser_clip import one_line, token_kind
 
@@ -509,7 +509,8 @@ async def desk_ws(ws: WebSocket) -> None:
         browser_clip.note_version(conn.token_id, conn.version)
         app_note = browser_clip.mac_app_note(conn.version)
     try:
-        await conn.send({"type": "welcome", "protocol": PROTOCOL, "away": True, "app": app_note,
+        # "live": this deck takes a live view's pictures (mac_stream.py); a Mac sends none to a deck that doesn't say so.
+        await conn.send({"type": "welcome", "protocol": PROTOCOL, "away": True, "live": True, "app": app_note,
                          "user": str(user.get("display_name") or user.get("email") or "")})
         while True:
             raw = await ws.receive_text()
@@ -535,6 +536,9 @@ async def desk_ws(ws: WebSocket) -> None:
                     if not conn.away:
                         with contextlib.suppress(Exception):
                             await mac_away.dropped(conn)
+            elif kind == "frame":
+                # Live view: a picture of the window an agent is working (mac_stream.py).
+                await mac_stream.on_frame(conn, msg)
             elif kind in ("ask", "ask_over"):
                 # Away mode: the Mac's question also goes to its person, wherever they are.
                 # Nothing in it may end the Mac's connection.
@@ -670,10 +674,26 @@ async def agent_quick(body: QuickBody, request: Request) -> dict:
     return await mac_turbo.part_for(owner, slug, body.goal, app=body.app, window=body.window, origin=body.origin)
 
 
+class LiveBody(BaseModel):
+    """The live view of the window the agent is working (mac_stream.py): what its last pictures showed."""
+    watch: float = Field(0, ge=0, le=mac_stream.MAX_WATCH_S)
+
+
+@agent_router.post("/live")
+async def agent_live(body: LiveBody, request: Request) -> dict:
+    """What the last pictures of the agent's window showed, oldest first; after *watch* seconds, when asked."""
+    owner, slug = _owner_of(request)
+    return await mac_stream.told_for(owner, slug, body.watch)
+
+
 @agent_router.post("/act")
 async def agent_act(body: ActBody, request: Request) -> dict:
     """Do one thing on the person's Mac and answer with what happened."""
-    return await act_for(*_owner_of(request), body)
+    owner, slug = _owner_of(request)
+    result = await act_for(owner, slug, body)
+    if isinstance(result, dict) and mac_stream.live(owner, slug):
+        result["live"] = True             # the tool says once that the window can be followed without a shot
+    return result
 
 
 async def act_for(owner: str, slug: str, body: ActBody) -> dict:
@@ -922,6 +942,7 @@ async def agent_turn_over(request: Request) -> dict:
 async def turn_over_for(owner: str, slug: str) -> int:
     """Tell the person's Macs that *slug*'s run is over; how many heard it."""
     _PINNED.pop((owner, slug), None)
+    mac_stream.forget(owner, slug)        # what its window showed is forgotten with the run
     told = 0
     for conn in connections(owner):
         try:
