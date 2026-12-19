@@ -113,15 +113,25 @@ extension HandsSession {
         }
     }
 
+    /// Is the real pointer where it was taken to (within a few points)?
+    static func pointerIs(at pt: CGPoint) -> Bool {
+        guard let p = Synth.pointer else { return false }
+        return abs(p.x - pt.x) <= 6 && abs(p.y - pt.y) <= 6
+    }
+
     /// A real click at a point of the screen, in *t*'s window. *isTarget* says whether
     /// the thing found at that point, once the app is in front, is what was meant.
-    func pointerClick(_ t: Target, _ win: AXUIElement?, at pt: CGPoint, what d: String, times: Int = 1,
-                      isTarget: @MainActor (AXUIElement) -> Bool) async throws {
+    /// With *doing*, that is done at the point in the click's place (the wheel turned there, a pinch): the way
+    /// there is the same, and so is everything that stops it. *verb* is the word for it in what is said.
+    func pointerClick(_ t: Target, _ win: AXUIElement?, at pt: CGPoint, what d: String, times: Int = 1, verb: String = "clicked",
+                      doing: (@MainActor (CGPoint) async -> Void)? = nil, isTarget: @MainActor (AXUIElement) -> Bool) async throws {
         guard allowPointer else {
-            throw Fail("needs_pointer", "Only a click with the pointer reaches \(d), and the pointer isn't allowed here.")
+            throw Fail("needs_pointer", doing == nil ? "Only a click with the pointer reaches \(d), and the pointer isn't allowed here."
+                       : "That is done with the pointer at \(d), and the pointer isn't allowed here.")
         }
         guard onScreen(t, win) else {
-            throw Fail("needs_window", "Only a click reaches \(d) and its window isn't on screen: show the window first.")
+            throw Fail("needs_window", doing == nil ? "Only a click reaches \(d) and its window isn't on screen: show the window first."
+                       : "The window isn't on screen: show it first.")
         }
         let was = NSWorkspace.shared.frontmostApplication
         let wasFront = was?.processIdentifier == t.pid
@@ -146,7 +156,8 @@ extension HandsSession {
             return self.inTheWay(at: pt, t, win, isTarget)
         }
         func covered(_ what: String) -> Fail {
-            Fail("covered", "\(what.prefix(1).uppercased() + what.dropFirst()) is over \(d), so nothing was clicked. Pressing it again would end the same: move that out of the way, or do it with keys or the menu.")
+            Fail("covered", "\(what.prefix(1).uppercased() + what.dropFirst()) is over \(d), so nothing was \(verb). "
+                 + (doing == nil ? "Pressing it again" : "Doing it again") + " would end the same: move that out of the way, or do it with keys or the menu.")
         }
         if let what = await inWay() {
             await back()
@@ -164,14 +175,27 @@ extension HandsSession {
         // A second has passed: the person may have stopped the agent or taken the window, and the window may have changed.
         do { try gate.general() } catch let f as Fail { throw await leave(f) }
         if gate.paused {
-            throw await leave(Fail("paused", "The person is using that window themself, so \(gate.who) is paused. Nothing was clicked."))
+            throw await leave(Fail("paused", "The person is using that window themself, so \(gate.who) is paused. Nothing was \(verb)."))
         }
         let put = await Self.letThrough(at: pt)
         defer { put() }
         if let what = inTheWay(at: pt, t, win, isTarget) { throw await leave(covered(what)) }
+        // A click says where it lands; the wheel and a pinch land where the real pointer is. When the person took
+        // the pointer on the way it is somewhere else, and the wheel would turn under their hand.
+        if doing != nil, !went || !Self.pointerIs(at: pt) {
+            throw await leave(Fail("interrupted", "The person moved the mouse while \(gate.who) had it, so nothing was \(verb). Try once more when they are not using it."))
+        }
+        // …and they go with the keys held at that moment: with ⌘ or ⌥ down the wheel does another thing. The
+        // person's keys are theirs to let go: a moment is given for that, and then nothing is sent.
+        if doing != nil {
+            let free = await poll(1.5) { Synth.held.isEmpty }
+            if !free {
+                throw await leave(Fail("interrupted", "The person is holding a key (⌘, ⌃, ⌥ or ⇧), and with it held that would do another thing, so nothing was \(verb). Try once more when they are not using the keyboard."))
+            }
+        }
         // Where the person has the pointer now, when they took it on the way: it goes back there.
         let theirs = went ? home : Synth.pointer
-        Synth.click(at: pt, times: times)
+        if let doing { await doing(pt) } else { Synth.click(at: pt, times: times) }
         await HandsCLI.nap(0.05)
         put()
         if went {
@@ -693,6 +717,8 @@ extension HandsSession {
     }
 
     func scroll(_ req: [String: Any]) async throws -> [String: Any] {
+        // With a point: the wheel is turned there, as a hand on the mouse would (Wheel.swift).
+        if req["at"] != nil { return try await wheelAt(req) }
         let dir = (req["dir"] as? String)?.lowercased()
         var entry: RefTable.Entry? = nil
         if req["ref"] != nil || req["find"] != nil { entry = try targetElement(req).entry }

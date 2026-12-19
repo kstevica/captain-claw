@@ -917,8 +917,35 @@ def test_every_agent_under_a_deck_has_the_tool_and_the_computer_user_knows_it():
     assert "mac" in card["tools"] and "`mac`" in card["fleet_instructions"]
     # A long description costs every agent tokens on every call: keep it in hand.
     # (2600 at first; then drag, drop, get_file, put_file, the playbooks, quick and copied; then windows worked
-    # from their picture, and learned.)
-    assert len(MacTool.description) < 4450
+    # from their picture, and learned; then the wheel at a point, and zoom.)
+    assert len(MacTool.description) < 4560
+
+
+def test_zoom_and_the_wheel_at_a_point_are_acts_of_their_own():
+    from captain_claw.flight_deck import mac_hands
+    # A zoom with a way in or out is the app's own zoom: what it shows gets bigger or smaller.
+    assert mac_tool.mend("zoom", {"dir": "in", "at": [500, 400]}) == ("zoom", {"dir": "in", "at": [500, 400]})
+    assert mac_tool.mend("zoom", {"direction": "Out", "coordinate": [1, 2], "steps": 2}) == ("zoom", {"dir": "out", "at": [1, 2], "notches": 2})
+    assert mac_tool.mend("zoom_in", {"app": "Maps"}) == ("zoom", {"app": "Maps", "dir": "in"})
+    assert mac_tool.mend("zoom_out", {"app": "Maps", "dir": "out"}) == ("zoom", {"app": "Maps", "dir": "out"})
+    # With no way in or out it is what it was before: a closer picture of a part.
+    assert mac_tool.mend("zoom", {"region": [150, 510, 1200, 690]}) == ("shot", {"region": [150, 510, 1200, 690]})
+    assert mac_tool.mend("zoom", {"app": "Maps"})[0] == "shot"
+    # The wheel under another name, its point and its notches under theirs.
+    assert mac_tool.mend("wheel", {"point": [3, 4], "dir": "down", "clicks": 5}) == ("scroll", {"dir": "down", "at": [3, 4], "notches": 5})
+    assert mac_tool.mend("scroll", {"dir": "down", "pages": 2}) == ("scroll", {"dir": "down", "pages": 2})
+    # A point goes on the grid as a press's does, and a point read in a part is moved onto the whole picture.
+    fitted, why = mac_tool.on_grid("zoom", mac_tool.fit({"app": "Maps", "dir": "in", "at": [500, 400], "notches": 2, "how": "wheel"}))
+    assert not why and fitted == {"app": "Maps", "dir": "in", "at": [500.0, 400.0], "of": [1000.0, 1000.0], "notches": 2, "how": "wheel"}
+    fitted, why = mac_tool.on_grid("scroll", mac_tool.fit({"dir": "up", "at": [500, 500], "region": [0, 0, 500, 500], "notches": 1}))
+    assert not why and fitted["at"] == [250.0, 250.0] and fitted["of"] == [1000.0, 1000.0] and "region" not in fitted and fitted["notches"] == 1
+    steps, why = mac_tool.fit_steps([{"action": "zoom_in", "at": [10, 20]}, {"action": "wheel", "at": [10, 20], "dir": "left"}])
+    assert not why and [s["action"] for s in steps] == ["zoom", "scroll"] and steps[0]["dir"] == "in"
+    # Both are acts (counted as work done on the Mac), said in plain words on the person's pages.
+    assert "zoom" in mac_tool.ACTS and "zoom" in mac_hands.ACTS and "zoom" not in mac_tool.READS
+    assert mac_hands.act_words("zoom", {"app": "Maps"}) == ("Zooming in Maps", "Zoomed in Maps")
+    schema = MacTool.parameters["properties"]
+    assert "zoom" in schema["action"]["enum"] and {"in", "out"} <= set(schema["dir"]["enum"]) and "notches" in schema
 
 
 # ── a web page goes to the browser tool ───────────────────────────────

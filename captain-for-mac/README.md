@@ -128,6 +128,18 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   the pointer doesn't jump: it travels there in a second or so, wearing a larger pointer in Captain's colour with
   the agent's name, clicks, and travels back to where you had it. Move your mouse on the way and the real pointer
   is yours again; only the mark goes on to the target (`AgentPointer.swift`).
+- **The wheel, and zoom.** A window with no scroll bar of its own (a map, a drawing, a 3D view, a game) is
+  moved by the wheel where the pointer is. `scroll` with `at` turns the real wheel at that point, a notch at a
+  time (`dir` up, down, left or right; `notches`, 3 when none is said). `zoom` with `dir` in or out makes what the
+  window shows bigger or smaller around the point (the middle of the window when none is given): by a pinch,
+  as two fingers on a trackpad make it, or with `how` by the wheel alone or the wheel with ⌘, ⌃, ⌥ or ⇧ held.
+  Apps differ in which they listen to, and Captain doesn't try them one after another: a wheel turned where a
+  pinch was meant would scroll the page. When nothing changed in the window's picture the answer says so and
+  names the other ways. Both are done with the real pointer, like a click, so the same rules hold: the pointer
+  has to be allowed, the window has to show, and when you move your mouse on the way nothing is turned (the
+  wheel lands where the real pointer is, so it would turn under your hand). A key that goes with the wheel is
+  let go right after it, and seen to be; while you hold ⌘, ⌃, ⌥ or ⇧ yourself nothing is sent, since with
+  one of them held the wheel does another thing (`Wheel.swift`).
 - **Drag, and drop.** An agent can pick a thing up and let it go somewhere else (`drag`): a slider's knob, a card
   on a board, a file's icon, a window by its title bar — onto a thing it names, a point, or by a distance, in
   the same window or another. And it can drop files from the Mac's disk into a window (`drop`): an attachment
@@ -623,7 +635,7 @@ answer it.
   The gate is the real one: without `--on` the person's switch in Settings decides; `--on` acts as switched
   on and keeps nothing; `--allow <bundle id,…>` counts those apps as answered "Only now"; `--agent <name>`.
   Actions: `apps`, `look`, `find`, `see`, `press`, `tick`, `set_text`, `type`, `keys`, `menu`, `select`, `scroll`,
-  `show`, `open`, `wait`, `shot`, `clipboard`, `batch` (up to 10 steps; a step can carry `then`: what must
+  `zoom`, `show`, `open`, `wait`, `shot`, `clipboard`, `batch` (up to 10 steps; a step can carry `then`: what must
   be true after it). An element is named by `ref` (from look or find) or by `find` (what it's called).
 - Hands plan H3 (the channel to the deck):
   `--selftest-link` checks how a request from the deck is fitted to this Mac and how an answer is packed for
@@ -732,6 +744,9 @@ answer it.
   the app's own run with a small window on top, the same inside TLS, a certificate nobody signed refused, an
   address nobody answers at, and that the stream key is never in what the app says. Nothing is played and
   nothing leaves the Mac. Not covered by a check: the microphone, an app's real sound, and a real service.
+- The wheel and zoom: `--check-aim` checks the notches, the ways of zooming and the moves a pinch is made of;
+  `--selftest-hands` turns the real wheel and makes a pinch over the fixture's drawn window, which counts
+  what reaches it. Not covered by a check: an app of your own, since each takes a zoom its own way.
 - Captain's window: `--check-aim` also checks the height it keeps and what a drag of its lower edge makes of
   it, and the log of a run as it is copied. `--panel-picture <folder>` (debug builds) lays the window out off
   the screen at several heights, with little in it and with a lot, checks that it is still the size it was
