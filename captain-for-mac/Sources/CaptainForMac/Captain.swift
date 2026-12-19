@@ -83,6 +83,8 @@ final class Captain: ObservableObject {
     private var byVoice = false          // words of what is being written came by voice
     private(set) var runByVoice = false  // … and so did the run that is going on
     private var stopAsked = false        // the person stopped this run: they know how it ended
+    /// Added to the run when it was already ending: sent as its own message once it is over.
+    private var addedLate: [String] = []
     private let over = OverSpeech()
     private var captureSerial = 0
 
@@ -603,7 +605,9 @@ final class Captain: ObservableObject {
             if prefs.voiceAutoSend && !voice.brokeOff { send() }
         case .finished, .running:
             followUp = followUp.isEmpty ? text : followUp + " " + text
-            if prefs.voiceAutoSend && !voice.brokeOff && phase == .finished { sendFollowUp() }
+            if prefs.voiceAutoSend && !voice.brokeOff {
+                if phase == .finished { sendFollowUp() } else { addToRun() }
+            }
         case .capturing:
             saidEarly = text
         default:
@@ -706,6 +710,51 @@ final class Captain: ObservableObject {
         }
     }
 
+    /// What the person writes while the agent works goes into its turn: it reads it at its next step,
+    /// and nothing is stopped or begun again. Too late for the turn, it is sent once the run is over.
+    func addToRun() {
+        let text = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, phase == .running, let id = clipID else { return }
+        guard !stopAsked else {
+            flash("It is stopping — send that once it has.")
+            return
+        }
+        if let agent { HandsLink.shared.personAsked(slug: agent.slug, name: agent.name) }
+        dropVoice()
+        followUp = ""
+        Task {
+            do {
+                let r = try await deck.say(id, text: text)
+                guard clipID == id else { return }
+                if r.taken == "over" {
+                    if phase == .running { addedLate.append(text) } else { notRead([text], sends: true) }
+                }
+            } catch {
+                guard clipID == id else { return }
+                // Back in the box: nothing of theirs is lost to a deck that didn't take it.
+                followUp = followUp.isEmpty ? text : text + " " + followUp
+                let e = error as? DeckError
+                flash(e?.status == 404 && e?.message == "Not Found" || e?.status == 405
+                      ? "Your Flight Deck needs an update to take a message while an agent works."
+                      : error.localizedDescription)
+            }
+        }
+    }
+
+    /// What was added and never read by the agent. After a run that ended well it goes as the next
+    /// message by itself; after one that was stopped or failed, it waits in the box.
+    private func notRead(_ texts: [String], sends: Bool) {
+        let text = texts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let typed = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
+        followUp = typed.isEmpty ? text : text + "\n" + typed
+        if sends && typed.isEmpty && phase == .finished && runError == nil && folder != nil {
+            sendFollowUp()
+        } else {
+            flash("It ended before it read what you added — it is in the box.")
+        }
+    }
+
     /// Hand one of the person's recordings to an agent, and follow it in the panel like anything sent.
     func runRecording(_ rec: RecordingInfo, agent slug: String, inputs: [String: String], note: String) async throws {
         guard phase != .sending && phase != .running else {
@@ -746,6 +795,7 @@ final class Captain: ObservableObject {
         runByVoice = byVoice
         byVoice = false
         stopAsked = false
+        addedLate = []
         speaker.newRun()
         // Said aloud, what the agent does is asked for twice as often: the voice is to keep up with it.
         let pause: UInt64 = saysSteps ? 350_000_000 : 700_000_000
@@ -762,6 +812,9 @@ final class Captain: ObservableObject {
                     if r.done {
                         self.phase = .finished
                         self.ended()
+                        let left = (r.unsaid ?? []) + self.addedLate
+                        self.addedLate = []
+                        self.notRead(left, sends: r.status == "done" && !self.stopAsked)
                         return
                     }
                 } catch {

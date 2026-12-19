@@ -68,6 +68,8 @@ final class HandsLink: ObservableObject {
     var liveAlways = false
     /// What the live view is doing now, for Settings ("" when nothing goes out).
     @Published private(set) var liveWords = ""
+    /// Where the live view stands, for the panel that follows a run (nil: nothing is going out).
+    @Published private(set) var liveNow: LiveView.Progress?
 
     private var base = ""
     private var token = ""
@@ -147,6 +149,7 @@ final class HandsLink: ObservableObject {
             return (Prefs.shared.liveView || self.liveAlways) && self.store.on && self.deckLive && self.socket != nil && self.store.working != nil
         }
         live.say = { [weak self] words in if self?.liveWords != words { self?.liveWords = words } }
+        live.shows = { [weak self] now in if self?.liveNow != now { self?.liveNow = now } }
         Prefs.shared.$liveView.dropFirst().removeDuplicates()
             .sink { [weak self] _ in DispatchQueue.main.async { self?.live.poke() } }
             .store(in: &bag)

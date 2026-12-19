@@ -5987,6 +5987,9 @@ class AgentContextMixin:
         _btw_list: list[str] = getattr(self, "_btw_instructions", None) or []
         _btw_note = ""
         if _btw_list:
+            # How many of them the model has been given: one added after the last call of a turn was
+            # read by nobody, and the turn's end says so (chat_handler, "btw_unread").
+            self._btw_read = len(_btw_list)
             _btw_block = "\n".join(
                 f"- {inst}" for inst in _btw_list
             )

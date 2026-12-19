@@ -2412,9 +2412,16 @@ async def _run_agent(
         else:
             server._busy = False
             server._active_task = None
-        # Clear any /btw instructions accumulated during this task.
+        # Clear any /btw instructions accumulated during this task. One added after the model was last
+        # asked (while the final answer was being written) was read by nobody: whoever added it is told
+        # which, and sends it as its own message.
         if hasattr(agent, "_btw_instructions"):
+            _added = list(agent._btw_instructions or [])
+            _read = int(getattr(agent, "_btw_read", 0) or 0)
             agent._btw_instructions = []
+            agent._btw_read = 0  # type: ignore[attr-defined]
+            if _added:
+                send({"type": "btw_unread", "items": [str(t) for t in _added[_read:]]})
         send({
             "type": "status", "status": "ready",
             **({"turn_end": speaker_turn} if speaker_key else {}),

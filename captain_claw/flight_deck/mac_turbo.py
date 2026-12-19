@@ -105,6 +105,8 @@ MAX_FAILED = 3                # rounds in a row in which a step didn't go throug
 # reading a picture and deciding a move, which a plan made without seeing can't be: given a word game it pressed
 # the same button three times and used up the round's tries.
 BY_PICTURE_WHY = "that window is worked from its picture (a game, a canvas), where every step is the agent's own to see and decide"
+# The person added to the request while it was being worked: the full agent reads what they added.
+ADDED_WHY = "the person added to the request"
 # The person's rules said no: nothing more is tried, the answer says so.
 FINAL = mac_ledger.SAID_NO | {"not_allowed", "no_answer", "locked", "others_turn", "secret", "away_off", "asked"}
 # Nothing on the Mac can be reached: the full agent says what there is to say about it.
@@ -421,7 +423,9 @@ class _Work:
     def __init__(self, request: str, *, act: Act, think: Think, jev: AskJev | None, emit: Emit | None,
                  app: str, window: str, recent: list[str], pointing: str = "", pictures: str = "off",
                  describe: Describe | None = None, sort: bool = True, max_rounds: int = 0,
-                 max_own_s: float = 0.0, max_wall_s: float = 0.0, last_worked: bool = False, part: bool = False) -> None:
+                 max_own_s: float = 0.0, max_wall_s: float = 0.0, last_worked: bool = False, part: bool = False,
+                 added: Callable[[], bool] | None = None) -> None:
+        self.added = added                # whether the person has added to the request since
         self.request = str(request or "").strip()[:REQUEST_CHARS]
         self._act, self._think, self._jev = act, think, jev
         self.emit = emit or (lambda *a, **k: None)
@@ -806,6 +810,8 @@ class _Work:
                     return self.end("hand_over", why="it took too long")
                 if self.by_picture:
                     return self.end("hand_over", why=BY_PICTURE_WHY)
+                if self.added is not None and self.added():
+                    return self.end("hand_over", why=ADDED_WHY)
                 self.out.rounds += 1
                 planning = asyncio.create_task(self.think(self.messages))
                 try:
@@ -975,7 +981,8 @@ class _Work:
 async def work(request: str, *, act: Act, think: Think, jev: AskJev | None = None, emit: Emit | None = None,
                app: str = "", window: str = "", recent: list[str] | None = None, pointing: str = "",
                pictures: str = "off", describe: Describe | None = None, sort: bool = True, max_rounds: int = 0,
-               max_own_s: float = 0.0, max_wall_s: float = 0.0, last_worked: bool = False, part: bool = False) -> Outcome:
+               max_own_s: float = 0.0, max_wall_s: float = 0.0, last_worked: bool = False, part: bool = False,
+               added: Callable[[], bool] | None = None) -> Outcome:
     """Do *request* on the person's Mac. *app* / *window*: where the person was when they asked;
     *pointing*: what was under their pointer or selected then. *pictures*: whether Jev's checks get a
     picture of the window after the steps: "send" (the picture itself) or "describe" (what *describe*
@@ -983,11 +990,12 @@ async def work(request: str, *, act: Act, think: Think, jev: AskJev | None = Non
     *sort* off: nobody asks first whether it is a quick job (the agent that gave it said so). The limits
     left at 0 are the module's own; *max_wall_s* counts the Mac's and the person's time as well.
     *last_worked*: with no app named or given, start from the window this agent last worked (the Mac knows
-    which), not from the list of apps alone. *part*: the agent gave it in the middle of its turn (``PART``)."""
+    which), not from the list of apps alone. *part*: the agent gave it in the middle of its turn (``PART``).
+    *added*: true once the person has added to the request: it is given over before the next round."""
     return await _Work(request, act=act, think=think, jev=jev, emit=emit, app=app, window=window,
                        recent=list(recent or []), pointing=pointing, pictures=pictures, describe=describe,
                        sort=sort, max_rounds=max_rounds, max_own_s=max_own_s, max_wall_s=max_wall_s,
-                       last_worked=last_worked, part=part).run()
+                       last_worked=last_worked, part=part, added=added).run()
 
 
 def pointing_at(pointer: Any, selected: str) -> str:
@@ -1140,7 +1148,8 @@ async def _gated(owner: str) -> bool:
 async def run_clip(request: str, *, owner: str, slug: str, host: str, port: int, auth: str,
                    app: str = "", window: str = "", pointing: str = "", origin: str = "", jev: bool = True,
                    pictures: str = "off", emit: Emit | None = None,
-                   count: Callable[[int], Awaitable[None]] | None = None, part: bool = False) -> Outcome:
+                   count: Callable[[int], Awaitable[None]] | None = None, part: bool = False,
+                   added: Callable[[], bool] | None = None) -> Outcome:
     """A request from Captain for Mac, worked with that person's Mac, that agent's model and their Jev.
     *part*: it is a part of a turn the full agent is in the middle of (:func:`part_for`): the agent
     judged it quick, its turn goes on after it, and its chat is told by the call's own answer."""
@@ -1172,7 +1181,7 @@ async def run_clip(request: str, *, owner: str, slug: str, host: str, port: int,
                       "last_worked": True, "part": True} if part else {}
             out = await work(request, act=act, think=think, jev=await _jev_for(owner, slug) if jev else None,
                              pictures=pictures, describe=describe, emit=emit, app=app, window=window, pointing=pointing,
-                             recent=[] if part else recent(owner, slug), **limits)
+                             recent=[] if part else recent(owner, slug), added=added, **limits)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 — the full agent is always there to take it

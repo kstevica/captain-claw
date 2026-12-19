@@ -60,7 +60,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from captain_claw.flight_deck.auth import (
     get_current_user,
@@ -1519,6 +1519,21 @@ class _ClipRun:
     aio: Any = None
     ws: Any = None
     stop_asked: bool = False
+    # What the person adds while the run is on (:func:`clip_say`). A message waits in ``said`` until the
+    # agent's turn for this run has begun (``accepted``: before that, another message's turn may be on in
+    # the agent, and the note would land there). Passed in, it is in ``passed`` until the agent says whether
+    # a turn took it (then it is in ``told``), and in ``unread`` until the model is asked again: a note that
+    # came while the last answer was being written was taken by the turn and read by nobody. The agent says
+    # at its turn's end which ones those were ("btw_unread"); one from before it did is judged here, by the
+    # model calls that followed. What wasn't read when the run ended is ``unsaid``: the app sends it as its
+    # own message.
+    accepted: bool = False
+    said: list[str] = field(default_factory=list)
+    passed: list[str] = field(default_factory=list)
+    told: list[str] = field(default_factory=list)
+    unread: list[str] = field(default_factory=list)
+    unsaid: list[str] = field(default_factory=list)
+    said_count: int = 0
 
     def emit(self, kind: str, text: str, **extra: Any) -> None:
         text = one_line(text, 240)
@@ -1533,6 +1548,30 @@ class _ClipRun:
 
 
 _runs: dict[str, _ClipRun] = {}
+
+SAY_CHARS = 2000      # one message added to a run
+SAY_MOST = 30         # …and how many a run takes
+
+
+async def _pass_in(run: _ClipRun) -> None:
+    """What the person added goes into the agent's running turn, as the web chat's "Insert now" does:
+    the agent reads it at its next step. Only once that turn is this run's own."""
+    ws = run.ws
+    while run.said and ws is not None and run.accepted:
+        text = run.said.pop(0)
+        try:
+            await ws.send(json.dumps({"type": "btw", "content": text, "running_only": True}))
+        except Exception:  # noqa: BLE001 — the socket went: the run's end says the rest
+            run.unsaid.append(text)
+            continue
+        run.passed.append(text)
+
+
+def _not_read(run: _ClipRun) -> None:
+    """The run is over: what was added and never read by the model is the app's to send again."""
+    run.unsaid += run.passed + run.unread + run.said
+    run.passed, run.unread, run.said, run.told = [], [], [], []
+    run.accepted = False
 
 
 def _prune_runs() -> None:
@@ -1905,9 +1944,11 @@ async def _run_turbo(run: _ClipRun, turn: dict, host: str, port: int, auth: str,
 
         out = await mac_turbo.run_clip(note, owner=run.user_id, slug=slug,
                                        host=host, port=port, auth=auth, app=app, window=window, pointing=pointing, origin=SCREEN_SOURCE,
-                                       jev=jev, pictures=pictures, emit=run.emit, count=count)
+                                       jev=jev, pictures=pictures, emit=run.emit, count=count,
+                                       added=lambda: bool(run.said))
     except asyncio.CancelledError:
         run.status = "stopped"
+        _not_read(run)
         run.updated = time.monotonic()
         raise
     run.turbo = {"kind": out.kind, "why": out.why, "rounds": out.rounds, "calls": out.calls,
@@ -1915,6 +1956,7 @@ async def _run_turbo(run: _ClipRun, turn: dict, host: str, port: int, auth: str,
                  "pictures": out.pictures}
     if out.kind == "done":
         run.result, run.receipt, run.status = out.text, mac_ledger.receipt_of(out.tally), "done"
+        _not_read(run)
         run.updated = time.monotonic()
         return
     run.emit("status", f"Handing it to {run.agent.get('name')}")
@@ -1994,12 +2036,17 @@ async def _run_clip(run: _ClipRun, turn: dict, host: str, port: int, auth: str,
                 if mt == "status":
                     status = str(msg.get("status") or "")
                     if status == "thinking" and msg.get("client_msg_id") == msg_id:
-                        accepted = True
+                        accepted = run.accepted = True
+                        await _pass_in(run)
                         continue
                     if not accepted:
                         continue
                     if status == "ready":
                         break
+                    if status.startswith("Calling LLM"):
+                        # The model is asked again: what was added is in what it reads. (With a mark in
+                        # front, the same status says an answer has begun: no new call.)
+                        run.unread = []
                     if status.strip().lower() not in _QUIET_STATUSES and not (
                             status.startswith("Using ") and status.endswith("...")):
                         run.emit("status", status)
@@ -2016,6 +2063,20 @@ async def _run_clip(run: _ClipRun, turn: dict, host: str, port: int, auth: str,
                         raise RuntimeError(text)
                 elif not accepted:
                     continue
+                elif mt == "command_result" and msg.get("command") == "/btw":
+                    # The agent's word on one added message: whether a turn was on to take it.
+                    if run.passed:
+                        text = run.passed.pop(0)
+                        if msg.get("busy") is False:
+                            run.unsaid.append(text)
+                        else:
+                            run.told.append(text)
+                            run.unread.append(text)
+                elif mt == "btw_unread":
+                    # The agent's own count, at its turn's end: these were added after the model was last asked.
+                    items = [str(t) for t in (msg.get("items") or [])] if isinstance(msg.get("items"), list) else []
+                    run.unsaid += [t for t in run.told if t in items]
+                    run.unread = []
                 elif mt == "thinking":
                     if msg.get("phase") != "done":
                         run.emit("activity", str(msg.get("text") or ""), tool=str(msg.get("tool") or ""))
@@ -2048,6 +2109,7 @@ async def _run_clip(run: _ClipRun, turn: dict, host: str, port: int, auth: str,
             run.result = "\n\n".join(parts)
     finally:
         run.ws = None
+        _not_read(run)
         run.live = "" if run.status != "thinking" else run.live
         run.updated = time.monotonic()
 
@@ -2122,6 +2184,8 @@ async def clip_run(clip_id: str, since: int = 0, user: dict = Depends(get_clip_c
         out["turbo"] = run.turbo
     if run.error:
         out["error"] = run.error
+    if over and run.unsaid:
+        out["unsaid"] = run.unsaid   # added too late for the turn: the app sends them as their own message
     if _visitor(user) is not None:   # no clip folder: the page's parts are in the visitor's own files
         out["vfs"] = ""
         if over:
@@ -2152,6 +2216,32 @@ async def clip_stop(clip_id: str, user: dict = Depends(get_clip_caller)):
     elif run.aio is not None:
         run.aio.cancel()
     return {"ok": True, "status": "stopping"}
+
+
+class SayBody(BaseModel):
+    text: str = Field("", max_length=20000)
+
+
+@router.post("/runs/{clip_id}/say")
+async def clip_say(clip_id: str, body: SayBody, user: dict = Depends(get_clip_caller)):
+    """A message from the person for the run that is on: it goes into the agent's turn, which reads it at
+    its next step (nothing is stopped or started again). ``taken``: "now" (passed in), "soon" (the turn
+    hasn't begun: it goes in when it does) or "over" (the run ended or is stopping: send it on its own).
+    A message the turn never read comes back with the run's end, as ``unsaid``."""
+    _not_for_visitors(user)
+    run = _owned_run(user, clip_id)
+    text = str(body.text or "").strip()[:SAY_CHARS]
+    if not text:
+        raise HTTPException(422, "Nothing to add.")
+    if run.status not in ("starting", "thinking") or run.stop_asked:
+        return {"ok": False, "taken": "over"}
+    if run.said_count >= SAY_MOST:
+        raise HTTPException(429, "That is a lot added to one request — stop it and ask again, or wait for it to end.")
+    run.said_count += 1
+    run.said.append(text)
+    run.emit("said", text)
+    await _pass_in(run)
+    return {"ok": True, "taken": "soon" if text in run.said else "now"}
 
 
 @router.get("/runs/{clip_id}/file")

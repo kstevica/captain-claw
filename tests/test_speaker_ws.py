@@ -1614,6 +1614,44 @@ async def test_btw_during_a_member_turn_is_capped_and_cleared(server, monkeypatc
     await disconnect(ws)
 
 
+async def test_a_turns_end_says_which_added_notes_the_model_never_read(server, monkeypatch):
+    """One added while the last answer was being written is taken by the turn and read by nobody:
+    whoever added it is told, and sends it as its own message."""
+    ws = await connect(server, monkeypatch)
+    agent = server._speaker_agents[ws._speaker_key]
+    asked_again, read, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def _slow(a, content):
+        await asked_again.wait()
+        a._btw_read = len(a._btw_instructions)      # as _build_messages counts, when the model is asked again
+        read.set()
+        await release.wait()
+        return "done"
+
+    agent.complete_impl = _slow
+    tid = await chat(ws, "long task")
+    try:
+        await wait_for(lambda: agent.completed)
+        ws.feed({"type": "btw", "content": "in blue"})
+        await wait_for(lambda: len(ws.of_type("command_result")) >= 1)
+        asked_again.set()
+        await wait_for(read.is_set)
+        ws.feed({"type": "btw", "content": "and bold"})
+        await wait_for(lambda: len(ws.of_type("command_result")) >= 2)
+    finally:
+        asked_again.set()
+        release.set()
+    await settle(server, ws, tid)
+    assert [f["items"] for f in ws.of_type("btw_unread")] == [["and bold"]]
+    assert agent._btw_instructions == [] and agent._btw_read == 0
+    # A turn nothing was added to says nothing about it.
+    agent.complete_impl = None
+    tid = await chat(ws, "short one")
+    await settle(server, ws, tid)
+    assert len(ws.of_type("btw_unread")) == 1
+    await disconnect(ws)
+
+
 async def test_member_session_settings_are_capped(server, monkeypatch, sm):
     ws = await connect(server, monkeypatch)
     agent = server._speaker_agents[ws._speaker_key]

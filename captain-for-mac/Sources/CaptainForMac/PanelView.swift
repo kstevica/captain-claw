@@ -644,6 +644,7 @@ struct RunView: View {
                                 Working(events: captain.events, agent: captain.agent?.name ?? "", startedAt: captain.startedAt,
                                         lastAt: captain.lastEventAt ?? captain.startedAt, now: ctx.date)
                             }
+                            LiveRow()
                             if !captain.live.isEmpty {
                                 MarkdownView(text: captain.live, size: prefs.textSize).opacity(0.8)
                             } else if !captain.answer.isEmpty {
@@ -702,18 +703,39 @@ struct RunView: View {
                 }
             }
             .controlSize(.small)
-            if !running {
-                HStack(alignment: .bottom, spacing: 8) {
-                    TaskBox(text: $captain.followUp, placeholder: "Ask a follow-up…",
-                            onSubmit: { captain.sendFollowUp() }, minHeight: 22)
-                    Button {
-                        captain.sendFollowUp()
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill").font(.system(size: 22))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(captain.followUp.trimmingCharacters(in: .whitespaces).isEmpty ? Color.secondary : accent)
-                    .disabled(captain.followUp.trimmingCharacters(in: .whitespaces).isEmpty)
+            // While the agent works, what is written here goes into its turn; after, it is a follow-up.
+            HStack(alignment: .bottom, spacing: 8) {
+                TaskBox(text: $captain.followUp,
+                        placeholder: running ? "Add to it while \(captain.agent?.name ?? "the agent") works…" : "Ask a follow-up…",
+                        onSubmit: { running ? captain.addToRun() : captain.sendFollowUp() }, minHeight: 22)
+                Button {
+                    if running { captain.addToRun() } else { captain.sendFollowUp() }
+                } label: {
+                    Image(systemName: running ? "arrow.turn.down.right" : "arrow.up.circle.fill")
+                        .font(.system(size: running ? 16 : 22)).frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(captain.followUp.trimmingCharacters(in: .whitespaces).isEmpty ? Color.secondary : accent)
+                .disabled(captain.followUp.trimmingCharacters(in: .whitespaces).isEmpty)
+                .help(running ? "Tell the agent now: it reads this at its next step, without starting over"
+                      : "Send as the next message")
+            }
+        }
+    }
+}
+
+/// The live view, while it goes: when the last picture went, when it was described, how long that took.
+struct LiveRow: View {
+    @ObservedObject var link = HandsLink.shared
+
+    var body: some View {
+        if let p = link.liveNow {
+            TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 10))
+                        .foregroundStyle(p.off == nil ? Color.orange : Color.secondary)
+                    Text(p.words(now: ctx.date)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

@@ -7,7 +7,8 @@ import SwiftUI
 
 struct ActivityLog: Equatable {
     struct Line: Equatable, Identifiable {
-        enum Kind: Equatable { case words, step, note }
+        /// The agent's words, a step of its, a note of the deck's, and what the person added meanwhile.
+        enum Kind: Equatable { case words, step, note, said }
         let id: Int
         let kind: Kind
         var text: String
@@ -42,6 +43,10 @@ struct ActivityLog: Equatable {
         now = "Sent — waiting for \(who)"
         for (i, e) in events.enumerated() {
             let text = e.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if e.kind == "said" {
+                if !text.isEmpty { lines.append(Line(id: i, kind: .said, text: text)) }
+                continue
+            }
             let model = Self.model(text)
             if model.is {
                 now = model.writing ? "\(who) is writing" : "\(who) is thinking"
@@ -73,6 +78,27 @@ struct ActivityLog: Equatable {
 
     /// “Worked through 4 steps”, for the folded line once it is over.
     var summary: String { steps == 0 ? "No steps recorded" : "Worked through \(steps) step\(steps == 1 ? "" : "s")" }
+
+    /// What the person adds while the agent works, as the panel shows it and as the deck says what became of it.
+    static func checks() -> [(name: String, ok: Bool, note: String)] {
+        var out: [(name: String, ok: Bool, note: String)] = []
+        func add(_ name: String, _ ok: Bool, note: String = "") { out.append((name, ok, note)) }
+        func ev(_ kind: String, _ text: String, _ tool: String? = nil) -> RunEvent { RunEvent(kind: kind, text: text, tool: tool) }
+        let log = ActivityLog([ev("status", "Sent to Scout"), ev("activity", "Running: mac", "mac"), ev("said", "And make it bold"),
+                               ev("said", "Calling LLM is what I wrote"), ev("activity", "Running: mac", "mac")], agent: "Scout")
+        add("what the person added while the agent works is a line of its own, between the steps",
+            log.lines.map(\.kind) == [.note, .step, .said, .said, .step] && log.lines[2].text == "And make it bold" && log.steps == 2,
+            note: "\(log.lines.map(\.text))")
+        add("…whatever its words are, and it is never taken for what the agent is doing", log.lines[3].text == "Calling LLM is what I wrote" && log.now == "Scout is on it")
+        let back = try? JSONDecoder().decode(RunState.self, from: Data(##"{"status":"done","events":[{"kind":"said","text":"In blue"}],"next":1,"done":true,"unsaid":["In blue"]}"##.utf8))
+        let older = try? JSONDecoder().decode(RunState.self, from: Data(##"{"status":"done","events":[],"next":0,"done":true}"##.utf8))
+        add("a run's end says what was added and never read; a deck from before says nothing of it",
+            back?.unsaid == ["In blue"] && back?.events.first?.kind == "said" && older != nil && older?.unsaid == nil)
+        let now = try? JSONDecoder().decode(SayResult.self, from: Data(##"{"ok":true,"taken":"now"}"##.utf8))
+        let over = try? JSONDecoder().decode(SayResult.self, from: Data(##"{"ok":false,"taken":"over"}"##.utf8))
+        add("the deck's word on an added message is read", now?.taken == "now" && now?.ok == true && over?.taken == "over" && over?.ok == false)
+        return out
+    }
 }
 
 struct ActivityLines: View {
@@ -82,16 +108,17 @@ struct ActivityLines: View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(lines) { l in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: l.kind == .words ? "text.bubble" : l.kind == .step ? "circle.fill" : "minus")
+                    Image(systemName: l.kind == .words ? "text.bubble" : l.kind == .step ? "circle.fill"
+                          : l.kind == .said ? "arrow.turn.down.right" : "minus")
                         .font(.system(size: l.kind == .step ? 4 : 9))
                         .offset(y: l.kind == .step ? -3 : 0)
                         .frame(width: 12)
                         .foregroundStyle(.tertiary)
-                    Text(l.times > 1 ? "\(l.text) ×\(l.times)" : l.text)
+                    Text(l.kind == .said ? "You added: \(l.text)" : l.times > 1 ? "\(l.text) ×\(l.times)" : l.text)
                         .font(.callout)
                         .italic(l.kind == .words)
-                        .foregroundStyle(l.kind == .words ? .primary : .secondary)
-                        .lineLimit(l.kind == .words ? 4 : 2)
+                        .foregroundStyle(l.kind == .words || l.kind == .said ? .primary : .secondary)
+                        .lineLimit(l.kind == .words || l.kind == .said ? 4 : 2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

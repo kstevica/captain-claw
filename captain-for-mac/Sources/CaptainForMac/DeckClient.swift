@@ -126,6 +126,14 @@ struct RunState: Decodable {
     /// What was done on this Mac, counted by the deck's code and never by the agent (nil: an older deck,
     /// or a run this Mac had no part in).
     let mac: MacReceipt?
+    /// What the person added during the run and the agent never read: theirs to send as its own message.
+    var unsaid: [String]? = nil
+}
+
+/// The deck's word on a message added to a run: "now" (passed in), "soon" (when the turn begins), "over".
+struct SayResult: Decodable {
+    let ok: Bool
+    let taken: String
 }
 
 /// The line under an answer: “On your Mac: 5 actions in Numbers, each showed a change”.
@@ -330,6 +338,13 @@ final class DeckClient {
 
     func voiceInfo() async throws -> VoiceInfo {
         try json(VoiceInfo.self, try await request("GET", "/fd/clip/voice", timeout: 10))
+    }
+
+    /// A message for the run that is on: it goes into the agent's turn.
+    func say(_ id: String, text: String) async throws -> SayResult {
+        let body = try JSONSerialization.data(withJSONObject: ["text": text])
+        return try json(SayResult.self, try await request("POST", "/fd/clip/runs/\(id)/say", body: body,
+                                                          type: "application/json", timeout: 15))
     }
 
     func stop(_ id: String) async {
