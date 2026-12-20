@@ -107,7 +107,7 @@ function Happened({ lines, result, actions }: { lines: string[]; result: string;
 
 const linkCls = 'font-medium text-violet-600 transition-colors hover:text-violet-500 dark:text-violet-400 dark:hover:text-violet-300'
 
-export function AgentHome<A extends HomeAgent>({ agents, sessionInfo, booting, switching, onOpen, onGuide, empty }: {
+export function AgentHome<A extends HomeAgent>({ agents, sessionInfo, booting, switching, onOpen, onGuide, empty, phone = false }: {
   agents: A[]
   sessionInfo: Map<string, { busy: boolean; unread: boolean }>
   booting: Set<string>
@@ -118,6 +118,9 @@ export function AgentHome<A extends HomeAgent>({ agents, sessionInfo, booting, s
   onGuide?: () => void
   /** Shown instead when there is no agent at all. */
   empty: ReactNode
+  /** On a phone, full-screen from its tile: the agents and the libraries
+   *  are on the screen before it, not on the left. */
+  phone?: boolean
 }) {
   const user = useAuthStore((s) => s.user)
   const showTask = useTaskboardStore((s) => s.showTask)
@@ -327,7 +330,7 @@ export function AgentHome<A extends HomeAgent>({ agents, sessionInfo, booting, s
 
   return (
     <div className="h-full overflow-y-auto bg-zinc-950/80">
-      <div className="mx-auto w-full max-w-2xl px-6 pb-16 pt-12 wide:pt-16">
+      <div className={`mx-auto w-full max-w-2xl pb-16 ${phone ? 'px-4 pt-4' : 'px-6 pt-12 wide:pt-16'}`}>
         <header className="fd-rise">
           <p className="text-xs font-medium uppercase tracking-[0.14em] text-zinc-500">{today}</p>
           <h1 className="mt-3 text-3xl font-semibold tracking-tight text-zinc-100 wide:text-4xl">
@@ -336,7 +339,7 @@ export function AgentHome<A extends HomeAgent>({ agents, sessionInfo, booting, s
           <p className="mt-3 text-[15px] leading-relaxed text-zinc-400" aria-live="polite">{summary}</p>
 
           {shown.length === 0 && (
-            <p className="mt-6 text-sm text-zinc-500">None of your agents is on — switch one on from the list on the left to chat.</p>
+            <p className="mt-6 text-sm text-zinc-500">None of your agents is on — switch one on from {phone ? 'your Team list' : 'the list on the left'} to chat.</p>
           )}
         </header>
 
@@ -400,8 +403,8 @@ export function AgentHome<A extends HomeAgent>({ agents, sessionInfo, booting, s
 
         <footer className="mt-14 flex flex-col items-center gap-2 text-center text-xs text-zinc-500">
           <p>
-            {off > 0 && <>{off === 1 ? 'One more agent is off: switch it on' : `${off} more agents are off: switch them on`} from the list on the left. </>}
-            What they save for you lands in Library, Data and Folders, bottom left.
+            {off > 0 && <>{off === 1 ? 'One more agent is off: switch it on' : `${off} more agents are off: switch them on`} from {phone ? 'your Team list' : 'the list on the left'}. </>}
+            What they save for you lands in Library, Data and Folders{phone ? '' : ', bottom left'}.
           </p>
           {onGuide && (
             <button onClick={onGuide} className="flex items-center gap-1.5 font-medium transition-colors hover:text-violet-600 dark:hover:text-violet-400">
