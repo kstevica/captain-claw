@@ -717,6 +717,13 @@ extension HandsSession {
             throw Fail("bad_request", "at is a point in the last picture of the window: [x, y], counted in the size given with it (of), else in the picture's pixels.")
         }
         guard let pic = pictures[AXKey(el: win)] else {
+            // A picture was taken, but of another window of this app (an alert came up and took the focus, say).
+            let others = windows(t).filter { !CFEqual($0, win) && pictures[AXKey(el: $0)] != nil }.map { desc($0) }
+            if let other = others.first {
+                throw Fail("bad_request", "A point is a place in a picture of the window, and none was taken yet of \(desc(win)), where this goes "
+                    + "(it has the focus). The picture you have is of \(other): name that window (window=…) to press in it, or take a picture of "
+                    + "this one (shot), or read it (see) and press a text by its ref.")
+            }
             throw Fail("bad_request", "A point is a place in a picture of the window, and none was taken yet: take one (shot), or read the window (see) and press a text by its ref.")
         }
         guard let frame = AX.frame(win), onScreen(t, win) else { throw Fail("needs_window", "The window isn't on screen: show it first.") }

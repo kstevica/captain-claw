@@ -2389,6 +2389,97 @@ enum HandsCLI {
                 await nap(0.3)
             }
 
+            // ── Typing lands where it was meant: a shortcut from the menu, an alert, a focus that jumped ──
+            do {
+                let home = "Captain hands fixture"
+                _ = await act(["action": "show"])
+                // A ⌘ shortcut the app's menu has is chosen from the menu: no app can take it for a letter typed.
+                let bumps = int("menu")
+                var tr = await act(["action": "keys", "keys": "ctrl+alt+cmd+b"])
+                let bumped = await until { int("menu") == bumps + 1 }
+                await nap(0.3)
+                check("a shortcut the app's menu has is chosen from the menu, once, and the answer says which command",
+                      ok(tr) && bumped && int("menu") == bumps + 1 && say(tr).contains("Fixture › Bump"), tr)
+                tr = await act(["action": "keys", "keys": "cmd+shift+9"])
+                check("a shortcut no menu command has goes out as keys, as before", ok(tr) && !say(tr).contains("menu:"), tr)
+
+                // An alert of its own, with the focus and nowhere to type.
+                let nameWas = str("field")
+                let oks = int("noticeOK")
+                _ = await act(["action": "menu", "path": "Fixture > Alert"])
+                _ = await until(2) { flag("noticeOpen") }
+                await nap(0.4)
+                tr = await act(["action": "type", "text": "Vesna"])
+                check("text isn't typed into an alert that has no place for it: the answer says what it says and what answers it",
+                      !ok(tr) && code(tr) == "no_place" && say(tr).contains("“OK”") && say(tr).contains("read to its end")
+                          && str("field") == nameWas && flag("noticeOpen") && int("noticeOK") == oks, tr)
+                // A point with no window named goes to the alert, which no picture was taken of.
+                _ = await act(["action": "shot", "window": home])
+                tr = await act(["action": "press", "at": [500, 500], "of": [1000, 1000]])
+                check("a point that would go to a window with no picture says which window that is, and which one the picture is of",
+                      !ok(tr) && say(tr).contains("none was taken yet of") && say(tr).contains("Notice") && say(tr).contains("The picture you have is of")
+                          && flag("noticeOpen"), tr)
+                tr = await act(["action": "press", "find": "OK", "kind": "button"])
+                _ = await until(2) { !flag("noticeOpen") }
+                check("the alert is answered by its button", ok(tr) && int("noticeOK") == oks + 1, tr)
+
+                // A sheet with words and buttons only is no place to type either.
+                let sure = int("confirmed")
+                _ = await act(["action": "press", "window": home, "find": "Clear list"])
+                await nap(0.6)
+                tr = await act(["action": "type", "text": "Vesna"])
+                check("…nor into a sheet that has none", !ok(tr) && code(tr) == "no_place" && str("field") == nameWas && int("confirmed") == sure, tr)
+                _ = await act(["action": "press", "find": "Cancel", "kind": "button"])
+                await nap(0.6)
+
+                // The agent types in one window; an alert comes up over another; the step that answers it leaves
+                // the focus in that other window, and the next step would type there.
+                _ = await act(["action": "type", "find": "Name", "kind": "text field", "window": home, "text": "Vesna"])
+                let opened = int("second")
+                _ = await act(["action": "press", "window": home, "find": "New window"])
+                _ = await until(2) { int("second") == opened + 1 }
+                _ = await act(["action": "menu", "path": "Fixture > Alert"])
+                _ = await until(2) { flag("noticeOpen") }
+                await nap(0.4)
+                let nameThen = str("field")
+                tr = await act(["action": "batch", "steps": [
+                    ["action": "press", "find": "OK", "kind": "button"], ["action": "type", "text": "Odin"],
+                ]])
+                await nap(0.4)
+                check("a batch stops before typing when a step closed the window that had the focus and the focus fell somewhere else than where it last typed",
+                      !ok(tr) && code(tr) == "focus_moved" && !flag("noticeOpen") && str("field") == nameThen
+                          && say(tr).contains("Second window") && say(tr).contains("where you last typed"), tr,
+                      note: "the field: \(str("field").count) characters, was \(nameThen.count); after the alert, the key window: \(str("noticeKey"))")
+                _ = await act(["action": "press", "find": "Close", "kind": "button", "window": "Second window"])
+                await nap(0.4)
+
+                // …and goes on when the focus came back to where it was typing.
+                _ = await act(["action": "type", "find": "Name", "kind": "text field", "window": home, "text": "Vesna"])
+                _ = await act(["action": "menu", "path": "Fixture > Alert"])
+                _ = await until(2) { flag("noticeOpen") }
+                await nap(0.4)
+                let nameNow = str("field")
+                tr = await act(["action": "batch", "steps": [
+                    ["action": "press", "find": "OK", "kind": "button"], ["action": "type", "text": "Odin"],
+                ]])
+                let landed = await until(2) { str("field") == nameNow + "Odin" }
+                check("…and goes on when the focus came back to the window it was typing in",
+                      ok(tr) && landed && !flag("noticeOpen") && !str("noticeKey").contains("Notice"), tr,
+                      note: "the field: \(str("field").count) characters, was \(nameNow.count); after the alert, the key window: \(str("noticeKey"))")
+                if flag("noticeOpen") { _ = await act(["action": "menu", "path": "Fixture > Alert"]) }
+
+                // Text is typed a key at a time: a line takes the time its keys take, and all of it arrives in order.
+                _ = await act(["action": "set_text", "find": "Name", "kind": "text field", "window": home, "text": ""])
+                let line = String(repeating: "Vesna Odin ", count: 10)
+                let began = Date()
+                tr = await act(["action": "type", "find": "Name", "kind": "text field", "window": home, "text": line])
+                let whole = await until(2) { str("field") == line }
+                let took = Date().timeIntervalSince(began)
+                check("a line is typed a key at a time, and arrives whole and in order", ok(tr) && whole && took >= Double(line.count) * Synth.keyEvery * 0.9, tr,
+                      note: "\(line.count) characters in \(String(format: "%.2f", took)) s")
+                _ = await act(["action": "set_text", "find": "Name", "kind": "text field", "window": home, "text": ""])
+            }
+
             // ── A web page in a browser window goes to Captain for Chrome, when the deck says it is there ──
             _ = await act(["action": "show"])
             let pageURL = "http://fixture.invalid:8123/"
@@ -2469,7 +2560,7 @@ enum HandsCLI {
             let record = store.log.map(\.words).joined(separator: "\n")
             check("the record says what was done and what was refused, in words",
                   record.contains("Pressed button “Press me”") && record.contains("The person said no") && record.contains("Stopped by the person"))
-            let typed = ["Ada Lovelace", "Grace Hopper", "Katherine Johnson", "report.pdf", "Zed", "In the Dock", "hello", "not-a-real-secret", "plain words", "Mira", "Zora"]
+            let typed = ["Ada Lovelace", "Grace Hopper", "Katherine Johnson", "report.pdf", "Zed", "In the Dock", "hello", "not-a-real-secret", "plain words", "Mira", "Zora", "Vesna", "Odin"]
             let leaked = typed.filter { record.contains($0) }
             check("the record never holds what was typed", leaked.isEmpty, note: leaked.joined(separator: ", "))
             gate.release()

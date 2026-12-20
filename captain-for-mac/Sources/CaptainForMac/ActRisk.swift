@@ -35,6 +35,38 @@ extension HandsSession {
         return nil
     }
 
+    /// Typing with no field named, while the focus is on an alert, a dialog or a sheet that has no field: what
+    /// to say instead of typing. Keys there can only press its buttons, and the text meant for a field is lost.
+    /// Nil: there is somewhere to type (or it can't be told).
+    func nowhereToType(_ focused: AXUIElement) -> String? {
+        let role = AX.string(focused, kAXRoleAttribute) ?? ""
+        if ElementWalker.texty.contains(role) { return nil }
+        let win = role == "AXWindow" ? focused : windowOf(focused)
+        guard let box = dialog(around: focused) ?? win.flatMap({ (AX.attr($0, kAXModalAttribute) as? Bool) == true ? $0 : nil }) else { return nil }
+        // One that is no longer on screen isn't there to answer, whatever its app still says of the focus.
+        var pid: pid_t = 0
+        if AXUIElementGetPid(box, &pid) == .success, let frame = AX.frame(box), HandsOverlay.windowID(pid: pid, frame: frame) == nil { return nil }
+        var buttons: [String] = []
+        var queue = [box]
+        var seen = 0
+        while !queue.isEmpty {
+            // Too much in it to be sure: it is typed into, as before.
+            guard seen < 250 else { return nil }
+            let cur = queue.removeFirst()
+            seen += 1
+            let v = AX.many(cur, [kAXRoleAttribute, kAXTitleAttribute, kAXChildrenAttribute])
+            let r = (v[0] as? String) ?? ""
+            if ElementWalker.texty.contains(r) || r == "AXWebArea" { return nil }
+            if r == "AXButton", let title = v[1] as? String, !title.isEmpty { buttons.append(title) }
+            queue += AX.elements(v[2])
+        }
+        guard !buttons.isEmpty else { return nil }
+        let says = ElementWalker.cut(words(in: box), 160)
+        return "The focus is on \(desc(box)), which has no place to type" + (says.isEmpty ? "" : " (it says: “\(says)”)")
+            + ". Nothing was typed: keys there could only press its buttons. Answer it first — "
+            + buttons.prefix(4).map { "“\($0)”" }.joined(separator: ", ") + " — then type."
+    }
+
     private func words(in root: AXUIElement) -> String {
         var out: [String] = []
         var queue = [root]

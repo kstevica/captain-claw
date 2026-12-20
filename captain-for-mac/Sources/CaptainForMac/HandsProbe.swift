@@ -71,6 +71,7 @@ final class FixtureState {
         // A second window that draws what it shows, opened by a press in the first.
         "sideOpen": false, "sideLantern": 0,
         // Keys, as something that goes by the key and by how long it is down sees them.
+        "noticeOpen": false, "noticeOK": 0, "noticeKey": "",
         "keyDowns": 0, "keyUps": 0, "keyCode": -1, "keyChar": "", "keyMs": 0, "keysTogether": 0,
         // The wheel and a pinch, as a view with no scroll bar gets them: notches up (down: less), to the left, with ⌘
         // held (which this view takes and draws nothing for), and how much a pinch made things bigger, in thousandths.
@@ -203,6 +204,12 @@ final class TabStandIn: NSAccessibilityElement {
 /// Draws its own buttons and text and tells Accessibility nothing of them: only a
 /// picture shows what is here, and only a real click works it (hands plan H5).
 /// A small window's content, drawn by itself like the canvas: two words, one of which counts its presses.
+/// A window that reads as a dialog, as an app's alert does. (A window, not a panel: a panel hides itself while
+/// its app isn't the one in front, and an alert doesn't.)
+final class NoticePanel: NSWindow {
+    override func accessibilitySubrole() -> NSAccessibility.Subrole? { .dialog }
+}
+
 final class SideView: NSView {
     let state: FixtureState
     let lantern = NSRect(x: 24, y: 28, width: 120, height: 34)
@@ -482,8 +489,49 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
     var canvas: CanvasView?
     var padWindow: NSWindow?
     var sideWindow: NSWindow?
+    var notice: NSWindow?
 
     init(path: String) { state = FixtureState(path: path) }
+
+    /// An alert of its own window: words and one button, no place to type. It takes the focus; closed, the
+    /// focus goes to whichever window the app puts next.
+    @objc func menuAlert() {
+        if notice != nil { closeNotice(); return }
+        let w = NoticePanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 110), styleMask: [.titled], backing: .buffered, defer: false)
+        w.title = "Notice"
+        w.isReleasedWhenClosed = false
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 110))
+        let l = NSTextField(wrappingLabelWithString: "The list was read to its end.")
+        l.frame = NSRect(x: 16, y: 56, width: 288, height: 36)
+        v.addSubview(l)
+        let ok = NSButton(title: "OK", target: self, action: #selector(noticeOK))
+        ok.frame = NSRect(x: 220, y: 14, width: 80, height: 28)
+        ok.keyEquivalent = "\r"
+        v.addSubview(ok)
+        w.contentView = v
+        if let base = window { w.setFrameOrigin(NSPoint(x: base.frame.minX + 120, y: base.frame.midY)) }
+        w.orderFrontRegardless()
+        w.makeKey()
+        notice = w
+        state.set("noticeOpen", true)
+    }
+
+    @objc func noticeOK() {
+        state.bump("noticeOK")
+        closeNotice()
+    }
+
+    func closeNotice() {
+        let gone = notice
+        notice?.close()
+        notice = nil
+        // Which window has the focus once an alert is answered is the app's choice. This one: its second
+        // window while there is one, else its first.
+        ((second?.isVisible ?? false) ? second : window)?.makeKey()
+        state.set("noticeOpen", false)
+        // (Every window on screen then, front to back: a closed alert must not be among them again.)
+        state.set("noticeKey", "\(NSApp.keyWindow?.title ?? "none"), of: " + NSApp.orderedWindows.filter { $0.isVisible }.map(\.title).joined(separator: ", "))
+    }
 
     /// The canvas window, opened or closed.
     @objc func menuCanvas() {
@@ -664,6 +712,9 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegat
         let pad = NSMenuItem(title: "Drag pad", action: #selector(menuPad), keyEquivalent: "")
         pad.target = self
         sub.addItem(pad)
+        let alert = NSMenuItem(title: "Alert", action: #selector(menuAlert), keyEquivalent: "")
+        alert.target = self
+        sub.addItem(alert)
         fx.submenu = sub
         menu.addItem(fx)
         NSApp.mainMenu = menu

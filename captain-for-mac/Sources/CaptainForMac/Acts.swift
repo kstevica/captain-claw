@@ -176,6 +176,14 @@ final class HandsSession {
     var byPicture: Set<AXKey> = []
     /// Windows whose agent was told that keys can be held (ActKinds, keys).
     var toldHold: Set<AXKey> = []
+    /// The window that had the focus when text or keys last went to each app: where the agent has been typing.
+    var typedIn: [pid_t: AXUIElement] = [:]
+    /// An app's menu commands by their ⌘ shortcut, as last read (ActKinds, keys).
+    struct MenuCommand {
+        let el: AXUIElement
+        let path: String
+    }
+    var menuKeys: [pid_t: (bar: String, at: Date, items: [String: MenuCommand])] = [:]
     /// What each window read as when it last looked as it does (Seen): a window that hasn't changed isn't read again.
     var keptReads: [AXKey: KeptRead] = [:]
     /// What a request cost: how many times a window was read, and how long that took.
@@ -434,6 +442,42 @@ final class HandsSession {
     func minimized(_ win: AXUIElement?) -> Bool { win.flatMap { AX.attr($0, kAXMinimizedAttribute) as? Bool } ?? false }
 
     func onScreen(_ t: Target, _ win: AXUIElement?) -> Bool { !t.app.isHidden && !minimized(win) }
+
+    /// In a batch, before a step that types without saying where: did a step since text last went out close the
+    /// window that had the focus, and is the focus now somewhere the typing would go wrong? Where the agent last
+    /// typed in this app is where it means to go on; when that isn't known, any app with more than one window
+    /// left is in doubt. Nil: go on.
+    func strayFocus(_ pid: pid_t, since was: (el: AXUIElement, name: String, step: Int)) async -> String? {
+        let appEl = AXUIElementCreateApplication(pid)
+        func windows() -> [AXUIElement] { AX.elements(AX.attr(appEl, kAXWindowsAttribute)) }
+        var focus = AX.element(appEl, kAXFocusedWindowAttribute)
+        // Still there and still in focus: nothing closed.
+        if let focus, CFEqual(focus, was.el), windows().contains(where: { CFEqual($0, was.el) }) { return nil }
+        // A window on its way out keeps the focus for a moment: where the focus settles is what counts.
+        var waited = 0.0
+        while waited < 0.3, focus.map({ CFEqual($0, was.el) }) ?? true {
+            await HandsCLI.nap(0.05)
+            waited += 0.05
+            focus = AX.element(appEl, kAXFocusedWindowAttribute)
+        }
+        guard let now = focus, !CFEqual(now, was.el) else { return nil }
+        let all = windows()
+        // Gone: it no longer has the focus and is no window of the app any more. (A window that opened over one
+        // still there is where the typing was meant to go. Some apps leave a sheet or a dialog out of their
+        // list of windows while it is up, which is why the focus is asked first.)
+        guard AX.raw(was.el, kAXRoleAttribute).0 != .success || !all.contains(where: { CFEqual($0, was.el) }) else { return nil }
+        var place = desc(now)
+        if let focused = AX.element(appEl, kAXFocusedUIElementAttribute), !CFEqual(focused, now) { place += " (\(desc(focused)))" }
+        let began = "Step \(was.step) closed \(was.name), which had the focus, and the focus is now in \(place)"
+        let rest = "Nothing more was sent: the next step types without saying where, and would have typed there unseen. "
+            + "To type there, send the remaining steps again as they are; to type somewhere else, name the window (window=…) or press in it first."
+        if let last = typedIn[pid], all.contains(where: { CFEqual($0, last) }) {
+            if CFEqual(last, now) { return nil }
+            return "\(began), not in \(desc(last)) where you last typed. \(rest)"
+        }
+        guard all.filter({ !minimized($0) }).count >= 2 else { return nil }
+        return "\(began); the app has other windows too. \(rest)"
+    }
 
     /// Read a window. A window that shows the person's Flight Deck is refused: nothing of it is kept.
     func walkWindow(_ win: AXUIElement, all: Bool = false, detail: Bool = true, assign: Bool = true) throws -> ElementWalker {
@@ -1333,6 +1377,10 @@ final class HandsSession {
         }
         var results: [[String: Any]] = []
         var ok = true
+        // The window that had the focus before the steps since text last went out. When one of them closed it,
+        // where the focus went next is the app's choice, and a step that types without saying where would type
+        // there unseen.
+        var before: (el: AXUIElement, name: String, step: Int)?
         // A step that needs the person's yes is never inside a batch.
         gate.inBatch = true
         batchBefore = [:]
@@ -1352,7 +1400,25 @@ final class HandsSession {
             let own = step["app"] != nil
             if !own, let app = req["app"] { step["app"] = app }
             if !own, step["window"] == nil, let window = req["window"] { step["window"] = window }
+            let action = (step["action"] as? String) ?? ""
+            let types = action == "type" || action == "keys"
+            let pid = (step["app"] as? String).flatMap { Self.findApp($0)?.processIdentifier } ?? currentPid
+            let appEl = pid.map { AXUIElementCreateApplication($0) }
+            let had = appEl.flatMap { AX.element($0, kAXFocusedWindowAttribute) }
+            if types, step["ref"] == nil, step["find"] == nil, step["window"] == nil, let before, let pid,
+               let stray = await strayFocus(pid, since: before) {
+                results.append(["ok": false, "code": "focus_moved", "say": stray])
+                ok = false
+                break
+            }
             var r = await run(step, inBatch: true)
+            if (r["ok"] as? Bool) == true {
+                if types {
+                    before = nil
+                } else if before == nil, let had {
+                    before = (had, desc(had), results.count + 1)
+                }
+            }
             if (r["code"] as? String) == "asked" {
                 if results.isEmpty {
                     r["say"] = ((r["say"] as? String) ?? "") + " (This step is the first of a batch: send the whole batch again, unchanged.)"
