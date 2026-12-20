@@ -16,7 +16,8 @@ enum Main {
         #if !DEBUG
         let devOnly = ["--probe", "--fixture", "--hands-trial", "--survey", "--outline", "--act", "--selftest-hands", "--selftest", "--demo",
                        "--hands-link", "--selftest-link", "--selftest-record", "--selftest-voice", "--say", "--selftest-away", "--selftest-ship",
-                       "--middle", "--check-keys", "--check-own-window", "--check-change", "--check-apps", "--check-aim", "--stream-test", "--panel-picture", "--settings-picture"]
+                       "--middle", "--check-keys", "--check-own-window", "--check-change", "--check-apps", "--check-aim", "--stream-test", "--panel-picture", "--settings-picture",
+                       "--check-agent-menu"]
         if let flag = devOnly.first(where: args.contains) {
             FileHandle.standardError.write(Data("\(flag) exists only in a debug build (swift build).\n".utf8))
             exit(2)
@@ -43,6 +44,8 @@ enum Main {
         if args.contains("--check-change") { PictureChange.checkCLI(); return }
         // Pointing at the exact spot: small print read, a name's own place, a part's shape, where a click went.
         if args.contains("--check-aim") { ScreenImage.aimCheckCLI(); return }
+        // The agent list opened for a second: does opening it ask the deck, and is the open list filled again?
+        if args.contains("--check-agent-menu") { MainActor.assumeIsolated { AgentMenuController.openCheckCLI() }; return }
         // A stream sent to an address for some seconds: a made-up picture and tone, or a window of its own.
         if args.contains("--stream-test") { StreamTest.run(args); return }
         // An app found by what a person calls it, among the places apps are installed in.

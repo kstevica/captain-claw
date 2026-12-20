@@ -702,18 +702,20 @@ struct ConnectionTab: View {
             if captain.connected, let agents = captain.me?.agents, !agents.isEmpty {
                 Section {
                     Picker("Agent", selection: $prefs.agentSlug) {
-                        ForEach(agents) { a in
-                            Text(a.name + (a.running ? "" : " · \(a.status ?? "")")).tag(a.slug)
+                        ForEach(AgentList.groups(agents)) { group in
+                            Section(group.state.title) {
+                                ForEach(group.agents) { a in Text(a.name).tag(a.slug) }
+                            }
                         }
                     }
-                    SettingNote("You can also choose another one in Captain's window, for one request.")
+                    SettingNote("Read again from Flight Deck each time this page opens. You can also choose another one in Captain's window, for one request.")
                 } header: {
                     SettingHeader("Your requests go to")
                 }
             }
         }
         .formStyle(.grouped)
-        .task { if captain.connected && captain.me == nil { await captain.refreshMe() } }
+        .task { if captain.connected { await captain.refreshMe() } }
     }
 }
 

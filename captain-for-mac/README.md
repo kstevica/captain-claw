@@ -29,6 +29,9 @@ menu says so ([Updates](#updates)).
   "Send when I stop talking" a pause — or letting go of the held key once you
   said something — sends it). You can let go as soon as the ring is full and then talk. Empty = *Handle it*. One-click actions: Explain, Summarize, Draft a
   reply, Improve, Translate, What's wrong?, Make tasks, Remember, Save it.
+- **Which agent gets it** is the name at the top of the panel. Its list is read again from Flight Deck each
+  time you open it (what is known shows at once, the open list is redrawn with the answer), in three groups,
+  each by name: Active, Asleep (the deck wakes one for a request) and Turned off.
 - The agent's steps and answer show in the panel; **Copy** or **Paste into
   <app>** puts it back where you were; ask follow-ups about the same capture.
 - **Tell the agent something while it works.** The message box stays in the panel during a run: what you write

@@ -469,7 +469,11 @@ struct RunSheet: View {
                     .foregroundStyle(.secondary)
             } else {
                 Picker("Agent", selection: $slug) {
-                    ForEach(agents) { a in Text(a.name + (a.running ? "" : a.asleep ? " (asleep)" : " (stopped)")).tag(a.slug) }
+                    ForEach(AgentList.groups(agents)) { group in
+                        Section(group.state.title) {
+                            ForEach(group.agents) { a in Text(a.name).tag(a.slug) }
+                        }
+                    }
                 }
             }
             ForEach(asks) { a in
