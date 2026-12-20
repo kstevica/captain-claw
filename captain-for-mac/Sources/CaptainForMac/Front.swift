@@ -60,8 +60,18 @@ extension HandsSession {
             t.app.activate()
             _ = await poll(1.0) { NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid }
         }
-        if let win { AXUIElementPerformAction(win, kAXRaiseAction as CFString) }
+        // A window that has closed is left where its app put it: many apps only put a closed window away,
+        // and raising it would bring it back on screen.
+        if let win, !closed(t, win) { AXUIElementPerformAction(win, kAXRaiseAction as CFString) }
         await HandsCLI.nap(0.1)
         return NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid
+    }
+
+    /// No window of the app any more, and nowhere on screen. (An app can leave a window out of its list for
+    /// a moment, and a sheet is never in it: what is on screen hasn't closed.)
+    func closed(_ t: Target, _ win: AXUIElement) -> Bool {
+        if windows(t).contains(where: { CFEqual($0, win) }) { return false }
+        guard let frame = AX.frame(win) else { return true }
+        return HandsOverlay.windowID(pid: t.pid, frame: frame) == nil
     }
 }

@@ -187,31 +187,69 @@ enum Synth {
         let right = parse("right")
         add("a named key is a key, with no text of its own", right?.keyed == true && right?.text == nil && right?.code == 124)
         add("a tap lasts as long as a quick finger's press", tapFor >= 0.03 && tapFor <= 0.08)
+        add("a line of text is typed a key at a time, a quick typist's pace", perTick(1) == 1 && perTick(120) == 1 && keyEvery >= 0.005 && keyEvery <= 0.02,
+            note: "\(Int(keyEvery * 1000)) ms a key")
+        let long = 9000
+        let took = Double(long) / Double(perTick(long)) * keyEvery
+        add("a long text is sped up: it never takes longer than a few seconds", perTick(long) > 1 && took <= typingAtMost + keyEvery,
+            note: "\(long) characters, \(perTick(long)) between waits, \(String(format: "%.1f", took)) s")
         return out
     }
 
-    /// Text as key presses to one app. A line break is Return, a tab is Tab.
+    /// One character as a key press to one app. A line break is Return, a tab is Tab.
+    private static func send(_ ch: Character, to pid: pid_t) {
+        if ch == "\n" || ch == "\r\n" {
+            key(Combo(code: 36, flags: [], printable: true, words: "return", key: "return"), to: pid)
+        } else if ch == "\t" {
+            key(Combo(code: 48, flags: [], printable: true, words: "tab", key: "tab"), to: pid)
+        } else {
+            var units = Array(String(ch).utf16)
+            for down in [true, false] {
+                guard let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
+                e.flags = []      // a modifier the person holds must not turn a letter into a shortcut
+                e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+                e.setIntegerValueField(.eventSourceUserData, value: mark)
+                e.postToPid(pid)
+            }
+        }
+    }
+
+    /// A character or two as key presses, at once (a key that has no key of its own). Text goes with `typePaced`.
     static func type(_ text: String, to pid: pid_t) {
+        for ch in text { send(ch, to: pid) }
+    }
+
+    /// Text goes out as a quick typist's keys, one every few milliseconds, never all at once: what answers each
+    /// key (a list of completions, a check of the line, a field that reformats) has done so before the next
+    /// arrives, so a Return or a space isn't taken by something that was still opening. A long text is sped up
+    /// so that it never takes longer than `typingAtMost`.
+    static let keyEvery = 0.008
+    /// After a line break: the app does the most then.
+    static let lineBreath = 0.04
+    static let typingAtMost = 6.0
+
+    /// How many characters go out between two waits of `keyEvery`, for a text that long.
+    static func perTick(_ count: Int) -> Int {
+        max(1, Int((Double(count) * keyEvery / typingAtMost).rounded(.up)))
+    }
+
+    /// Text as key presses to one app, paced. *goOn* is asked between keys (a stop, the person's own hand):
+    /// when it says no, the rest isn't typed. Answers how many characters went out.
+    @MainActor
+    @discardableResult
+    static func typePaced(_ text: String, to pid: pid_t, goOn: () -> Bool = { true }) async -> Int {
+        let per = perTick(text.count)
         var n = 0
         for ch in text {
-            if ch == "\n" || ch == "\r\n" {
-                key(Combo(code: 36, flags: [], printable: true, words: "return", key: "return"), to: pid)
-            } else if ch == "\t" {
-                key(Combo(code: 48, flags: [], printable: true, words: "tab", key: "tab"), to: pid)
-            } else {
-                var units = Array(String(ch).utf16)
-                for down in [true, false] {
-                    guard let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
-                    e.flags = []      // a modifier the person holds must not turn a letter into a shortcut
-                    e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
-                    e.setIntegerValueField(.eventSourceUserData, value: mark)
-                    e.postToPid(pid)
-                }
+            if n > 0, n % per == 0 {
+                guard goOn(), !Task.isCancelled else { return n }
+                try? await Task.sleep(nanoseconds: UInt64(keyEvery * 1_000_000_000))
             }
+            send(ch, to: pid)
             n += 1
-            // An app reads its keys one run-loop turn at a time; a long text must not outrun it.
-            if n % 24 == 0 { usleep(3000) }
+            if per == 1, ch.isNewline { try? await Task.sleep(nanoseconds: UInt64(lineBreath * 1_000_000_000)) }
         }
+        return n
     }
 
     /// A real click (the pointer moves there). The caller checks what's at

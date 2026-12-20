@@ -135,6 +135,15 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   after each step. A second look at a window it already has lists only what is different. A batch of up to
   ten steps is one round: it answers once, with what the steps changed all told, and a step the next one
   depends on can say what must be true after it — the batch stops there when it isn't.
+- **What is typed lands where it was meant.** Text goes out a key at a time at a quick typist's pace, so
+  whatever answers each key (a list of completions, a line being checked) has done so before the next one. A
+  ⌘ shortcut that the app's menu offers is chosen from the menu, so no app can take it for a letter typed;
+  the answer says which command that was. Text with no field named isn't typed into an alert, a dialog or a
+  sheet that has no field: keys there could only press its buttons, so the agent is told what it says and
+  what answers it. And a batch stops before a step that types without saying where when an earlier step
+  closed the window that had the focus and the focus fell somewhere else than where the agent last typed.
+  A window that has closed is never brought to the front again: many apps only put a closed window away,
+  and raising it would show it once more.
 - **You see the window it works in.** The window an agent reads or works comes to the front, out of the Dock too
   ("Bring the window an agent works in to the front" in Settings → Hands, on until you turn it off). Coming to the
   front takes the keyboard along, so it never happens while you type or hold a mouse button: a step waits a moment

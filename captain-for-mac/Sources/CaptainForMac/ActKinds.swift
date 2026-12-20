@@ -354,8 +354,8 @@ extension HandsSession {
                         await HandsCLI.nap(0.05)
                     }
                 }
-                Synth.type(text, to: t.pid)
-                if await self.poll(0.6 + Double(text.count) * 0.004, reached) {
+                await Synth.typePaced(text, to: t.pid) { self.dropped?() != true && !self.gate.paused }
+                if await self.poll(0.6, reached) {
                     return Done(say: wrote, way: "typing", extra: ["quiet": true])
                 }
                 tried.append("typing sent to \(t.name)")
@@ -401,8 +401,17 @@ extension HandsSession {
         if let entry, !(await focusForKeys(t, entry.ax, win)) {
             throw Fail("no_focus", "\(desc(entry)) didn't take the focus, so nothing was typed.")
         }
-        guard let focused = AX.element(t.appEl, kAXFocusedUIElementAttribute) else {
+        guard var focused = AX.element(t.appEl, kAXFocusedUIElementAttribute) else {
             throw Fail("no_focus", "Nothing in \(t.name) has the focus, so there is nowhere to type. Press or focus a field first.")
+        }
+        // No field was named and an alert with no field has the focus: keys there could only press its buttons.
+        // (An alert on its way out still has the focus for a moment: it is read again before anything is refused.)
+        if entry == nil, nowhereToType(focused) != nil {
+            await HandsCLI.nap(0.25)
+            if let again = AX.element(t.appEl, kAXFocusedUIElementAttribute) { focused = again }
+            if let nowhere = nowhereToType(focused) { throw Fail("no_place", nowhere) }
+            // The window the typing goes to is the one that has the focus now, not the alert that left.
+            win = try? window(t, req)
         }
         let d = desc(focused)
         try refuseSecret(focused, d)
@@ -413,8 +422,15 @@ extension HandsSession {
         }
         return try await withEffects(t, window: win ?? windowOf(focused), target: into, reportValue: false, use: .keys) {
             let before = self.valueString(focused)
-            Synth.type(text, to: t.pid)
-            let changed = await self.poll(0.5 + Double(text.count) * 0.004) { self.valueString(focused) != before }
+            self.typedIn[t.pid] = AX.element(t.appEl, kAXFocusedWindowAttribute)
+            let sent = await Synth.typePaced(text, to: t.pid) { self.dropped?() != true && !self.gate.paused }
+            if sent < text.count {
+                // The person's Stop, their own hand on the window, or the deck taking the request back.
+                try self.gate.general()
+                if self.dropped?() == true { throw Fail("dropped", Self.droppedSay) }
+                throw Fail("paused", "Typing stopped after \(sent) of \(text.count) characters: the person is using that window themself.")
+            }
+            let changed = await self.poll(0.5) { self.valueString(focused) != before }
             return Done(say: "Typed \(text.count) characters into \(d)." + (changed ? "" : " Its text didn't change, as far as the app shows."),
                         way: "typing", unsure: !changed, extra: ["quiet": true])
         }
@@ -477,6 +493,7 @@ extension HandsSession {
         let log = typed == 0 ? "Sent \(sent) to \(t.name)." : "Sent \(combos.count) keys to \(t.name)."
         let pid = t.pid
         var out = try await withEffects(t, window: win, use: .keys) {
+            self.typedIn[pid] = AX.element(t.appEl, kAXFocusedWindowAttribute)
             if let hold {
                 // Let go whatever happens (a stop, an error): a key left down keeps acting.
                 var down: [Synth.Combo] = []
@@ -508,8 +525,12 @@ extension HandsSession {
                 return Done(say: "Held \(combos.map(\.words).joined(separator: " + ")) down for \(held) s in \(t.name).", way: "keys",
                             log: typed == 0 ? "Held \(sent) down for \(held) s in \(t.name)." : "Held \(combos.count) keys down for \(held) s in \(t.name).")
             }
+            var viaMenu: [String] = []
             for c in combos {
-                if c.keyed {
+                if let item = self.menuItem(for: c, t), self.pressMenu(item.el, pid) {
+                    // The app's own command for that shortcut: nothing can take it for a letter typed.
+                    viaMenu.append("\(c.words) is “\(item.path)”")
+                } else if c.keyed {
                     // Down, a quick finger's time, up: a press with no time in it is no press to a game.
                     Synth.event(c, down: true)?.postToPid(pid)
                     await HandsCLI.nap(Synth.tapFor)
@@ -519,7 +540,8 @@ extension HandsSession {
                 }
                 await HandsCLI.nap(0.03)
             }
-            return Done(say: "Sent \(sent) to \(t.name).", way: "keys", log: log)
+            let menus = viaMenu.isEmpty ? "" : " Chosen from the app's menu: \(viaMenu.joined(separator: ", "))."
+            return Done(say: "Sent \(sent) to \(t.name)." + menus, way: "keys", log: log)
         }
         // In a window worked from its picture (a game, a canvas) a tap often isn't what is wanted: said once.
         if hold == nil, plain, (out["by_picture"] as? Bool) == true, let win, !toldHold.contains(AXKey(el: win)), let say = out["say"] as? String {
@@ -535,6 +557,70 @@ extension HandsSession {
     static let maxHeld = 4
 
     private func menuTitle(_ el: AXUIElement) -> String { AX.string(el, kAXTitleAttribute) ?? "" }
+
+    /// A shortcut as the menu bar's items have it: which of ⇧ ⌥ ⌃ go with ⌘ (1, 2, 4), and the character.
+    static func shortcutKey(_ mods: Int, _ ch: String) -> String { "\(mods & 7)|\(ch.uppercased())" }
+
+    /// The same for a key combination, when it is ⌘ with a letter or a digit (what a menu's shortcut is).
+    static func shortcutKey(_ c: Synth.Combo) -> String? {
+        guard c.flags.contains(.maskCommand), c.key.count == 1, let ch = c.key.first, ch.isLetter || ch.isNumber else { return nil }
+        var mods = 0
+        if c.flags.contains(.maskShift) { mods |= 1 }
+        if c.flags.contains(.maskAlternate) { mods |= 2 }
+        if c.flags.contains(.maskControl) { mods |= 4 }
+        return shortcutKey(mods, c.key)
+    }
+
+    /// The commands in the app's menu bar that have a ⌘ shortcut, by shortcut. Read once for a menu bar and kept
+    /// a short while (an app can swap its whole menu bar: the names of its menus say which one this is).
+    func menuShortcuts(_ t: Target) -> [String: MenuCommand] {
+        guard let bar = AX.element(t.appEl, kAXMenuBarAttribute) else { return [:] }
+        let tops = AX.elements(AX.attr(bar, kAXChildrenAttribute))
+        let names = tops.map { menuTitle($0) }
+        let which = names.joined(separator: "|")
+        if let kept = menuKeys[t.pid], kept.bar == which, Date().timeIntervalSince(kept.at) < 20 { return kept.items }
+        var items: [String: MenuCommand] = [:]
+        var seen = 0
+        let began = Date()
+        func walk(_ menu: AXUIElement, _ path: [String], _ depth: Int) {
+            for item in AX.elements(AX.attr(menu, kAXChildrenAttribute)) {
+                guard seen < 900, Date().timeIntervalSince(began) < 0.8 else { return }
+                seen += 1
+                let v = AX.many(item, [kAXTitleAttribute, "AXMenuItemCmdChar", "AXMenuItemCmdModifiers", kAXChildrenAttribute])
+                guard let title = v[0] as? String, !title.isEmpty else { continue }
+                if let ch = v[1] as? String, ch.count == 1 {
+                    let mods = (v[2] as? Int) ?? 0
+                    // (8: no ⌘ in it; 16: with fn.)
+                    guard mods & 8 == 0, mods & 16 == 0 else { continue }
+                    let key = Self.shortcutKey(mods, ch)
+                    if items[key] == nil { items[key] = MenuCommand(el: item, path: (path + [title]).joined(separator: " › ")) }
+                } else if depth < 2, let sub = AX.elements(v[3]).first {
+                    walk(sub, path + [title], depth + 1)
+                }
+            }
+        }
+        for (top, name) in zip(tops, names) where !name.isEmpty && name != "Apple" {
+            if let menu = AX.elements(AX.attr(top, kAXChildrenAttribute)).first { walk(menu, [name], 1) }
+        }
+        menuKeys[t.pid] = (which, Date(), items)
+        return items
+    }
+
+    /// The menu command a ⌘ shortcut stands for, when the app's menu bar has one and it is on. A shortcut sent
+    /// as a key relies on the app reading the ⌘ that goes with it; one that doesn't types the letter. A command
+    /// chosen from the menu can't be mistaken. (Off, or not in the menu: the key goes out as before.)
+    func menuItem(for c: Synth.Combo, _ t: Target) -> MenuCommand? {
+        guard let key = Self.shortcutKey(c), let found = menuShortcuts(t)[key], !isOff(found.el) else { return nil }
+        return found
+    }
+
+    /// Chooses a menu command. False when the app no longer has it (the list is read anew next time).
+    func pressMenu(_ el: AXUIElement, _ pid: pid_t) -> Bool {
+        let e = AXUIElementPerformAction(el, kAXPressAction as CFString)
+        if e == .success || e == .cannotComplete { return true }
+        menuKeys[pid] = nil
+        return false
+    }
 
     private func menuShortcut(_ el: AXUIElement) -> String {
         guard let ch = AX.string(el, "AXMenuItemCmdChar"), !ch.isEmpty else { return "" }
