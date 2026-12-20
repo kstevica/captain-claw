@@ -6,7 +6,7 @@ import CoreGraphics
 // from the agent's turn, and the last few descriptions are what the agent reads to choose its next move
 // in a window that doesn't wait for it (a game).
 //
-// Off unless the person switches it on (Settings › Hands). Only the window an agent is working now is
+// Off unless the person switches it on (Settings › Live view). Only the window an agent is working now is
 // pictured, only while its run lasts, never while the person is using the window themself, the screen is
 // locked or the agent is stopped. Nothing is saved here: a picture is sent and dropped.
 //

@@ -19,6 +19,25 @@ struct GoLiveTab: View {
     var body: some View {
         Form {
             Section {
+                HStack(spacing: 10) {
+                    Image(systemName: live.state == .live ? "record.circle.fill" : "dot.radiowaves.left.and.right")
+                        .foregroundStyle(live.state == .live ? Color.red : Color.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(live.state == .off ? "The stream is off" : live.status).font(live.state == .off ? .body : .body.monospacedDigit())
+                        if live.state == .off {
+                            SettingNote(saved ? "Ready: it goes to \(prefs.streamService.label)." : "Paste your \(prefs.streamService.label) stream key below first.")
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    Button(live.state == .off ? "Go live" : "End the stream") { live.toggle() }
+                        .buttonStyle(.borderedProminent).tint(live.state == .off ? accent : .red)
+                        .disabled(live.state == .ending)
+                }
+                if let p = live.problem {
+                    SettingNote(p, tone: .red)
+                }
+            }
+            Section {
                 Picker("Service", selection: $prefs.streamService) {
                     ForEach(StreamService.allCases) { s in Text(s.label).tag(s) }
                 }
@@ -43,7 +62,11 @@ struct GoLiveTab: View {
             } header: {
                 Text("Where the stream goes")
             } footer: {
-                Text(prefs.streamService.keyHelp + (prefs.streamService.server == nil ? "" : " Leave the address empty for the usual one, or paste the one the service shows you.") + " The key is kept in your Keychain and goes to that service only. Anyone who has it can stream as you.")
+                VStack(alignment: .leading, spacing: 4) {
+                    SettingNote("Where to find the key: " + prefs.streamService.keyHelp)
+                    SettingNote((prefs.streamService.server == nil ? "" : "Leave the address empty for the usual one, or paste the one the service shows you. ")
+                                + "The key is kept in your Keychain and goes to that service only. Anyone who has it can stream as you.")
+                }
             }
             Section {
                 Picker("Size", selection: $prefs.streamSize) {
@@ -55,7 +78,13 @@ struct GoLiveTab: View {
                 Picker("Quality", selection: $prefs.streamKbps) {
                     ForEach(Stage.kbps, id: \.self) { k in Text(String(format: "%.1f Mbit/s", Double(k) / 1000)).tag(k) }
                 }
-                Toggle("Captain's window on top of it", isOn: $prefs.streamOverlay)
+            } header: {
+                Text("Picture")
+            } footer: {
+                MoreAbout("The stream shows one window: the one an agent is working, or the app Captain's window is about. It is fitted into the size without changing its shape, with bars where it doesn't fill. Nothing else on your screen is in it. Size, pictures a second and quality are taken when a stream begins.", label: "What is in the picture")
+            }
+            Section {
+                SettingToggle("Captain's window on top of it", note: "Viewers see what the agent says and does, in a corner of the stream.", isOn: $prefs.streamOverlay)
                 Picker("In the corner", selection: $prefs.streamOverlayCorner) {
                     ForEach(StageCorner.allCases) { c in Text(c.label).tag(c) }
                 }
@@ -65,29 +94,15 @@ struct GoLiveTab: View {
                 }
                 .disabled(!prefs.streamOverlay)
             } header: {
-                Text("Picture")
-            } footer: {
-                Text("The stream shows one window: the one an agent is working, or the app Captain's window is about. It is fitted into the size without changing its shape, with bars where it doesn't fill. Nothing else on your screen is in it. Size, pictures a second and quality are taken when a stream begins.")
+                Text("Captain's window")
             }
             Section {
-                Toggle("The app's sound", isOn: $prefs.streamAppSound)
-                Toggle("Captain's voice", isOn: $prefs.streamVoice)
+                SettingToggle("The app's sound", note: "What the window's app plays.", isOn: $prefs.streamAppSound)
+                SettingToggle("Captain's voice", note: "What Captain says aloud.", isOn: $prefs.streamVoice)
             } header: {
                 Text("Sound")
             } footer: {
-                Text("Your microphone has its own button in Captain's window while a stream is on. Every stream begins with it off. With speakers on, the microphone also hears the app: headphones keep that out.")
-            }
-            Section {
-                HStack {
-                    Button(live.state == .off ? "Go live" : "End the stream") { live.toggle() }
-                        .disabled(live.state == .ending)
-                    if live.state != .off {
-                        Text(live.status).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    }
-                }
-                if let p = live.problem {
-                    Text(p).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-                }
+                SettingNote("Your microphone has its own button in Captain's window while a stream is on. Every stream begins with it off. With speakers on, the microphone also hears the app: headphones keep that out.")
             }
         }
         .formStyle(.grouped)

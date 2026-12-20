@@ -246,10 +246,9 @@ struct AboutTab: View {
             } header: {
                 Text("Updates")
             } footer: {
-                Text(captain.connected
+                SettingNote(captain.connected
                      ? "Captain asks only your Flight Deck: when it starts, when it connects and a few times a day. Nothing installs itself."
                      : "Connect to your Flight Deck (Settings › Flight Deck) to see whether there is a newer version.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

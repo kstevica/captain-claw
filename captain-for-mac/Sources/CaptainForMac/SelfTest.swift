@@ -92,6 +92,7 @@ enum SelfTest {
             }
 
             if args.contains("--pair") {
+                captain.settingsTab = "deck"
                 captain.openSettings?()
                 captain.connect()
                 guard await until("pairing", 30, { captain.connected }) else { finish() }

@@ -16,7 +16,7 @@ enum Main {
         #if !DEBUG
         let devOnly = ["--probe", "--fixture", "--hands-trial", "--survey", "--outline", "--act", "--selftest-hands", "--selftest", "--demo",
                        "--hands-link", "--selftest-link", "--selftest-record", "--selftest-voice", "--say", "--selftest-away", "--selftest-ship",
-                       "--middle", "--check-keys", "--check-own-window", "--check-change", "--check-apps", "--check-aim", "--stream-test", "--panel-picture"]
+                       "--middle", "--check-keys", "--check-own-window", "--check-change", "--check-apps", "--check-aim", "--stream-test", "--panel-picture", "--settings-picture"]
         if let flag = devOnly.first(where: args.contains) {
             FileHandle.standardError.write(Data("\(flag) exists only in a debug build (swift build).\n".utf8))
             exit(2)
@@ -39,6 +39,7 @@ enum Main {
         if args.contains("--middle") { Middle.cli(args); return }
         if args.contains("--check-keys") { Keys.checkCLI(); return }
         if args.contains("--panel-picture") { PanelCheck.run(args); return }
+        if args.contains("--settings-picture") { SettingsCheck.run(args); return }
         if args.contains("--check-change") { PictureChange.checkCLI(); return }
         // Pointing at the exact spot: small print read, a name's own place, a part's shape, where a click went.
         if args.contains("--check-aim") { ScreenImage.aimCheckCLI(); return }
@@ -160,6 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if captain.connected {
             Task { await captain.refreshMe() }
         } else {
+            captain.settingsTab = "deck"
             showSettings()
         }
     }
@@ -309,11 +311,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func showSettings() {
         if settings == nil {
             let host = NSHostingController(rootView: SettingsView().environmentObject(Captain.shared).environmentObject(Prefs.shared))
+            host.sizingOptions = []          // the person sizes it; a long page scrolls
             let w = NSWindow(contentViewController: host)
             w.title = "Captain Settings"
-            w.styleMask = [.titled, .closable, .miniaturizable]
+            w.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             w.isReleasedWhenClosed = false
+            w.contentMinSize = SettingsSize.least
+            w.setContentSize(SettingsSize.usual)
             w.center()
+            w.setFrameAutosaveName("CaptainSettings")
             settings = w
         }
         NSApp.activate(ignoringOtherApps: true)
