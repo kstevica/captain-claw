@@ -2506,6 +2506,7 @@ from captain_claw.flight_deck.external_tools_routes import catalog_router as ext
 from captain_claw.flight_deck import external_tool_proposals
 from captain_claw.flight_deck.external_tools_routes import router as external_tools_router
 from captain_claw.flight_deck.agent_skills import router as agent_skills_router
+from captain_claw.flight_deck.today_agents import router as today_agents_router
 from captain_claw.flight_deck import (
     agent_exam,
     agent_exam_loop,
@@ -2709,6 +2710,8 @@ app.include_router(taskboard_backfill.router)
 # on the Taskboard (colleagues.py; the mail watcher is agent_mail.py).
 app.include_router(colleagues_routes.router)
 app.include_router(agent_skills_router)
+# Today's agents: when each was last used, its topics and what it can do.
+app.include_router(today_agents_router)
 app.include_router(agent_preset.router)
 app.include_router(agent_reset.router)
 app.include_router(agent_knowledge.router)

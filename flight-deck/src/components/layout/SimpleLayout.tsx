@@ -1829,6 +1829,25 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
     </>
   )
 
+  // With every agent off, the centre offers to switch the first one on.
+  const firstOff = agents.find((a) => a.state === 'stopped' && !a.managed && (a.kind === 'docker' || a.kind === 'process'))
+  // No chat open: Today or the Agents cards, the same agents and the same empty card.
+  const homeProps = {
+    agents, sessionInfo, booting, switching, onOpen: handleOpen, locked,
+    onStore: goSpawn,
+    onGuide: locked ? () => setGuideOpen(true) : undefined,
+    empty: (
+      <EmptyChat
+        hasAgents={agents.length > 0}
+        onSpawn={goSpawn}
+        locked={locked}
+        onGuide={locked ? () => setGuideOpen(true) : undefined}
+        startName={firstOff?.name}
+        onStart={firstOff && !switching.has(firstOff.id) ? () => handlePower(firstOff, true) : undefined}
+      />
+    ),
+  }
+
   if (isMobile) {
     return (
       <>
@@ -1858,29 +1877,11 @@ export function SimpleLayout({ locked = false, adminSwitch = false }: { locked?:
           overlayOpen={phoneOverlayOpen}
           onCloseOverlays={closePhoneOverlays}
           chatOpens={chatOpens}
+          today={<AgentHome {...homeProps} phone />}
         />
         {dialogs}
       </>
     )
-  }
-
-  // With every agent off, the centre offers to switch the first one on.
-  const firstOff = agents.find((a) => a.state === 'stopped' && !a.managed && (a.kind === 'docker' || a.kind === 'process'))
-  // No chat open: Today or the Agents cards, the same agents and the same empty card.
-  const homeProps = {
-    agents, sessionInfo, booting, switching, onOpen: handleOpen, locked,
-    onStore: goSpawn,
-    onGuide: locked ? () => setGuideOpen(true) : undefined,
-    empty: (
-      <EmptyChat
-        hasAgents={agents.length > 0}
-        onSpawn={goSpawn}
-        locked={locked}
-        onGuide={locked ? () => setGuideOpen(true) : undefined}
-        startName={firstOff?.name}
-        onStart={firstOff && !switching.has(firstOff.id) ? () => handlePower(firstOff, true) : undefined}
-      />
-    ),
   }
 
   return (
@@ -3106,7 +3107,7 @@ function FilesDataDialog({ agentId, agentName, onClose }: { agentId: string; age
 function PhoneLayout({
   agents: allAgents, family, activeAgent, activeAgentId, activeSessionName, sessionInfo, switching, booting,
   onOpen, onPower, onLeave, onSpawn, onGroup, onSettings, onInfo, nav,
-  onLibrary, onData, onFolders, menuFor, locked, adminSwitch = false, overlayOpen = false, onCloseOverlays, chatOpens = 0,
+  onLibrary, onData, onFolders, menuFor, locked, adminSwitch = false, overlayOpen = false, onCloseOverlays, chatOpens = 0, today,
 }: {
   agents: SimpleAgent[]
   /** The agent family (AgentFamily.tsx): rows under their parents, run workers in a line. */
@@ -3140,6 +3141,8 @@ function PhoneLayout({
   onCloseOverlays?: () => void
   /** Counts the chats opened (see SimpleLayout's handleOpen). */
   chatOpens?: number
+  /** The Today home (AgentHome), opened full-screen from its tile. */
+  today?: ReactNode
 }) {
   const agents = family?.listed ?? allAgents
   const wsConnected = useAgentStore((s) => s.wsConnected)
@@ -3149,6 +3152,9 @@ function PhoneLayout({
   const [filesOpen, setFilesOpen] = useState(false)
   // More, from the tiles at the top of the list.
   const [phoneMore, setPhoneMore] = useState(false)
+  // Today, from its tile: in front of the list until Back. A chat opened
+  // from it goes in front of it, and Back from that chat returns to it.
+  const [todayOpen, setTodayOpen] = useState(false)
   // Back to the list keeps the chat open; opening any chat shows it again: a
   // tap, a new agent that just came up, a library's "Agent chat" — also the
   // one left for the list, whose id stays the same (`chatOpens` still
@@ -3164,19 +3170,21 @@ function PhoneLayout({
   const showChat = !!activeAgentId && !atList
 
   // The phone's Back: a files view in front closes first (staying in the
-  // chat), then an open chat returns to the list — instead of leaving Flight
-  // Deck. One history entry stands for both; it is set again when Back has
-  // closed a files view and the chat is still there to go back from.
+  // chat), then an open chat returns to the list (or to Today, when it was
+  // opened from there), then Today returns to the list — instead of leaving
+  // Flight Deck. One history entry stands for all of them; it is set again
+  // when Back has closed one and another is still there to go back from.
   const overlay = filesOpen || overlayOpen
-  const layered = showChat || overlay
+  const showToday = todayOpen && !!today
+  const layered = showChat || overlay || showToday
   const pushed = useRef(false)
   // Our own Back is on its way (the entry given up once nothing is in front;
   // the timer stands in should no popstate come): that popstate isn't the
   // user's, and an entry needed again meanwhile waits for it — pushed before
   // that Back lands, the browser takes it away too.
   const unwinding = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const popRef = useRef({ layered, overlay, showChat, onCloseOverlays })
-  useEffect(() => { popRef.current = { layered, overlay, showChat, onCloseOverlays } })
+  const popRef = useRef({ layered, overlay, showChat, showToday, onCloseOverlays })
+  useEffect(() => { popRef.current = { layered, overlay, showChat, showToday, onCloseOverlays } })
   // Our Back has landed: whatever came to the front meanwhile gets its entry.
   const unwound = useCallback(() => {
     if (unwinding.current) clearTimeout(unwinding.current)
@@ -3208,13 +3216,21 @@ function PhoneLayout({
       if (cur.overlay) {
         setFilesOpen(false)
         cur.onCloseOverlays?.()
-        if (cur.showChat) {
+        if (cur.showChat || cur.showToday) {
           window.history.pushState({ fdPhoneChat: true }, '')
           pushed.current = true
         }
         return
       }
-      setAtList(true)
+      if (cur.showChat) {
+        setAtList(true)
+        if (cur.showToday) {
+          window.history.pushState({ fdPhoneChat: true }, '')
+          pushed.current = true
+        }
+        return
+      }
+      setTodayOpen(false)
     }
     window.addEventListener('popstate', onPop)
     return () => {
@@ -3278,9 +3294,26 @@ function PhoneLayout({
     )
   }
 
-  // The tiles at the top of the list: the nav's destinations (the list is
-  // Today and Agents), then what the agents keep and More.
+  if (showToday) {
+    return (
+      <div className="fd-shell flex h-[100dvh] flex-col overflow-hidden">
+        <header className="flex h-14 shrink-0 items-center gap-1 px-1.5">
+          <button onClick={() => setTodayOpen(false)} className={toolBtn} aria-label="Back to agents" title="Agents">
+            <ChevronLeft className="h-6 w-6" />
+          </button>
+          <h1 className="min-w-0 flex-1 truncate text-[15px] font-semibold text-[var(--fd-ink)]">Today</h1>
+          <NotificationBell />
+        </header>
+        <main className="min-h-0 flex-1 overflow-hidden pb-[env(safe-area-inset-bottom)]">{today}</main>
+      </div>
+    )
+  }
+
+  // The tiles at the top of the list: Today (the briefing, full-screen),
+  // the nav's other destinations (the list is the Agents page), then what
+  // the agents keep and More.
   const tiles: { key: string; label: string; hint: string; icon: NavEntry['icon']; count?: number; hot?: boolean; dot?: boolean; onSelect: () => void }[] = [
+    ...(today ? nav.filter((e) => e.id === 'today').map((e) => ({ ...e, onSelect: () => setTodayOpen(true) })) : []),
     ...nav.filter((e) => e.id !== 'today' && e.id !== 'agents'),
     ...(onLibrary ? [{ key: 'library', label: 'Library', hint: 'File library', icon: LibraryBig, onSelect: onLibrary }] : []),
     ...(onData ? [{ key: 'data', label: 'Data', hint: 'Data library', icon: Database, onSelect: onData }] : []),

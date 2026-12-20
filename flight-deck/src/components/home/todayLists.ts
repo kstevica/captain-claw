@@ -38,3 +38,21 @@ export function priorityTasks(working: TaskItem[], waiting: TaskItem[]): TaskIte
   const at = (t: TaskItem) => t.last_event_at ?? t.updated_at
   return out.sort((a, b) => b.urgency - a.urgency || at(b) - at(a))
 }
+
+/** How far back an agent counts as recently used: two weeks. */
+export const RECENT_USE_S = 14 * 24 * 60 * 60
+
+/** The agents in two groups by when the person last used each (*lastUsed*,
+ *  epoch seconds; null when never): `recent` within the last *windowS*,
+ *  most recently used first, and `earlier` — the rest, the ones used longest
+ *  ago last and the never used after them, by name. */
+export function groupByUse<A extends { id: string; name: string }>(
+  agents: A[], lastUsed: (a: A) => number | null | undefined, now: number, windowS = RECENT_USE_S,
+): { recent: A[]; earlier: A[] } {
+  const at = (a: A) => lastUsed(a) || 0
+  const byUse = (a: A, b: A) => at(b) - at(a) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+  const recent = agents.filter((a) => at(a) > 0 && now - at(a) <= windowS).sort(byUse)
+  const inRecent = new Set(recent.map((a) => a.id))
+  const earlier = agents.filter((a) => !inRecent.has(a.id)).sort(byUse)
+  return { recent, earlier }
+}

@@ -3091,6 +3091,58 @@ class FlightDeckDB:
             })
         return out
 
+    async def chat_digest(self, user_id: str, topics_per_agent: int = 6) -> dict[str, dict]:
+        """Per agent the user chats with here (``chat_sessions.agent_id``),
+        across its lanes: when the user last wrote to it (``last_user_at``,
+        ISO; "" when never) and the titles of its newest topic dividers,
+        newest first (``topics``: ``(title, started_at)``). A typed slash
+        command or a runtime line stored as the user's is not the user
+        writing. Each lane is read from its newest rows back, on the
+        session index."""
+        assert self._db is not None
+        from captain_claw import msg_origin
+
+        async with self._db.execute(
+            "SELECT id, agent_id FROM chat_sessions WHERE user_id = ? AND agent_id != ''",
+            (user_id,),
+        ) as cur:
+            sessions = [(str(r["id"]), str(r["agent_id"])) for r in await cur.fetchall()]
+        out: dict[str, dict] = {}
+        for session_id, agent_id in sessions:
+            entry = out.setdefault(agent_id, {"last_user_at": "", "topics": []})
+            async with self._db.execute(
+                "SELECT content, created_at FROM chat_messages"
+                " WHERE session_id = ? AND role = 'user' ORDER BY id DESC LIMIT 25",
+                (session_id,),
+            ) as cur:
+                for r in await cur.fetchall():
+                    content = str(r["content"] or "")
+                    if content.lstrip().startswith("/") or msg_origin.transcript_origin(content):
+                        continue
+                    when = str(r["created_at"] or "")
+                    if when > entry["last_user_at"]:
+                        entry["last_user_at"] = when
+                    break
+            async with self._db.execute(
+                "SELECT metadata, created_at FROM chat_messages"
+                " WHERE session_id = ? AND role = 'system' AND metadata LIKE '%\"topic\"%'"
+                " ORDER BY id DESC LIMIT ?",
+                (session_id, topics_per_agent * 2),
+            ) as cur:
+                for r in await cur.fetchall():
+                    try:
+                        meta = json.loads(r["metadata"] or "{}")
+                    except (TypeError, ValueError):
+                        continue
+                    topic = meta.get("topic") if isinstance(meta, dict) else None
+                    title = " ".join(str(topic.get("title") or "").split()) if isinstance(topic, dict) else ""
+                    if title:
+                        entry["topics"].append((title, str(r["created_at"] or "")))
+        for entry in out.values():
+            entry["topics"].sort(key=lambda t: t[1], reverse=True)
+            entry["topics"] = entry["topics"][:topics_per_agent]
+        return out
+
     async def delete_chat_message(self, session_id: str, user_id: str, row_id: int) -> bool:
         """Remove one USER row of the user's chat log — a composer echo the
         client withdrew (a "new topic:" line re-sent trimmed). Never a reply
