@@ -8,6 +8,12 @@ import CoreGraphics
 // person sees who is moving it and where it is going. After the click it
 // travels back to where the person had it.
 //
+// The agent's pointer has a place of its own. Its first move in an app starts
+// where the person has the mouse; every move after that starts where the
+// agent itself last had the pointer in that app's window (the real pointer is
+// put there first), so what the person sees is one hand going from one thing
+// to the next, not a hand that comes from their own mouse each time.
+//
 // The person's mouse wins: if they move it while the pointer travels, the
 // real pointer is left to them and only the mark goes on to the target.
 
@@ -55,6 +61,9 @@ final class AgentPointer {
 
     /// How long the way there takes: a short hop the least, across the screen the most.
     var seconds: ClosedRange<Double> = 1.0...1.6
+    /// A move that begins on its target (the agent presses the same thing again): there is no way to watch, only
+    /// the mark to be seen there for a moment.
+    var staySeconds = 0.3
     /// The way back to where the person had the pointer.
     var backSeconds = 0.4
     /// A pause on the target after the click, so the eye catches where it landed.
@@ -67,23 +76,79 @@ final class AgentPointer {
     private(set) var lastPath: [CGPoint] = []
     /// The person moved their mouse on the last way: the real pointer was left to them.
     private(set) var lastGaveWay = false
+    /// Where the last way began, when that was the agent's own last place and not the real pointer's.
+    private(set) var lastBegan: CGPoint?
     /// A button is held and something is being carried (the self-test waits for this).
     private(set) var carrying = false
+
+    // ── Where the agent left it ──
+
+    /// Where an agent last had the pointer in an app.
+    struct Spot: Equatable {
+        /// On screen, in points from the top-left of the main screen (as events give them).
+        var point: CGPoint
+        /// That app's window then: a window moved since takes the place along.
+        var window: CGRect?
+        var at: Date
+    }
+
+    /// A place left longer ago than this was an earlier piece of work: the next move starts at the real pointer.
+    static let keeps: TimeInterval = 300
+    private var spots: [String: Spot] = [:]
+
+    /// The agent did something with the pointer at *pt* in the app *pid* (its window's frame, when it has one).
+    func left(at pt: CGPoint, agent: String, pid: pid_t, window: CGRect?) {
+        spots["\(agent)|\(pid)"] = Spot(point: pt, window: window, at: Date())
+    }
+
+    /// Where this agent's next move in that app begins, or nil: then it begins where the real pointer is.
+    func start(agent: String, pid: pid_t, window: CGRect?) -> CGPoint? {
+        guard let spot = spots["\(agent)|\(pid)"] else { return nil }
+        return Self.place(of: spot, in: window, now: Date(), screens: NSScreen.screens.map { ScreenReader.topLeft($0.frame) })
+    }
+
+    func forgetSpots() { spots = [:] }
+
+    /// The place *spot* is at now: carried along with a window that moved, nil when it is too old, no longer in
+    /// the window (it shrank, or is another one), not known to be in it, or off every screen.
+    nonisolated static func place(of spot: Spot, in window: CGRect?, now: Date, screens: [CGRect]) -> CGPoint? {
+        guard now.timeIntervalSince(spot.at) <= keeps, now >= spot.at.addingTimeInterval(-1) else { return nil }
+        var p = spot.point
+        switch (spot.window, window) {
+        case let (was?, here?):
+            p = CGPoint(x: here.minX + (p.x - was.minX), y: here.minY + (p.y - was.minY))
+            guard here.contains(p) else { return nil }
+        case (nil, nil):
+            break
+        default:
+            return nil
+        }
+        return screens.contains { $0.contains(p) } ? p : nil
+    }
 
     func duration(from a: CGPoint, to b: CGPoint) -> Double {
         let far = min(1, hypot(b.x - a.x, b.y - a.y) / 1400)
         return seconds.lowerBound + (seconds.upperBound - seconds.lowerBound) * far
     }
 
-    /// The pointer travels from where it is to *pt* as *who*. *goOn* is asked along the way: false ends it.
+    /// The pointer travels to *pt* as *who*: from *start* (where this agent last had it in that app; the real
+    /// pointer is put there first), else from where it is. *goOn* is asked along the way: false ends it.
     /// True: the real pointer went along and is at *pt*. False: it didn't (the person took it, or the way was ended).
     @discardableResult
-    func travel(to pt: CGPoint, as who: String, goOn: () -> Bool = { true }) async -> Bool {
-        let from = Synth.pointer ?? pt
+    func travel(to pt: CGPoint, as who: String, from start: CGPoint? = nil, goOn: () -> Bool = { true }) async -> Bool {
+        var from = Synth.pointer ?? pt
         lastPath = []
         lastGaveWay = false
+        lastBegan = nil
+        if let start, hypot(start.x - from.x, start.y - from.y) > 3 {
+            Synth.move(to: start)
+            await HandsCLI.nap(0.03)
+            from = start
+            lastBegan = start
+        }
         show(at: from, name: who)
-        let ours = await glide(from: from, to: pt, seconds: duration(from: from, to: pt), record: true, goOn: goOn)
+        let onIt = hypot(pt.x - from.x, pt.y - from.y) < 4
+        let ours = await glide(from: from, to: pt, seconds: onIt ? staySeconds : duration(from: from, to: pt), record: true, goOn: goOn)
         lastGaveWay = !ours
         return ours
     }
@@ -130,6 +195,41 @@ final class AgentPointer {
             await HandsCLI.nap(seconds / Double(steps))
         }
         return true
+    }
+
+    /// The arithmetic of the agent's own place, checked with no pointer moved.
+    nonisolated static func checks() -> [(name: String, ok: Bool, note: String)] {
+        var out: [(name: String, ok: Bool, note: String)] = []
+        func add(_ name: String, _ ok: Bool) { out.append((name, ok, "")) }
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        let screens = [CGRect(x: 0, y: 0, width: 1440, height: 900), CGRect(x: 1440, y: 0, width: 1920, height: 1080)]
+        let win = CGRect(x: 100, y: 80, width: 800, height: 600)
+        let spot = Spot(point: CGPoint(x: 400, y: 300), window: win, at: t0)
+        let bare = Spot(point: CGPoint(x: 50, y: 60), window: nil, at: t0)
+        let soon = t0.addingTimeInterval(20)
+        func at(_ s: Spot, _ w: CGRect?, _ now: Date) -> CGPoint? { place(of: s, in: w, now: now, screens: screens) }
+        // (Each comparison on a line of its own: a long row of them takes the compiler minutes to type.)
+        let same: CGPoint? = at(spot, win, soon)
+        add("the agent's next move begins where it last had the pointer", same == CGPoint(x: 400, y: 300))
+        let moved: CGPoint? = at(spot, win.offsetBy(dx: 1500, dy: 40), soon)
+        add("a window that was moved takes that place along", moved == CGPoint(x: 1900, y: 340))
+        let shrunk: CGPoint? = at(spot, CGRect(x: 100, y: 80, width: 250, height: 600), soon)
+        add("a window made smaller than that place: the move begins at the real pointer", shrunk == nil)
+        let old: CGPoint? = at(spot, win, t0.addingTimeInterval(keeps + 1))
+        let fresh: CGPoint? = at(spot, win, t0.addingTimeInterval(keeps - 1))
+        var ok = old == nil
+        ok = ok && fresh != nil
+        add("a place left long ago is not gone back to", ok)
+        let off: CGPoint? = at(spot, win.offsetBy(dx: 5000, dy: 0), soon)
+        add("a window carried off every screen: not there", off == nil)
+        let kept: CGPoint? = at(bare, nil, soon)
+        let other: CGPoint? = at(bare, win, soon)
+        let lost: CGPoint? = at(spot, nil, soon)
+        ok = kept == CGPoint(x: 50, y: 60)
+        ok = ok && other == nil
+        ok = ok && lost == nil
+        add("a place with no window is kept as it is, and never matched to a window", ok)
+        return out
     }
 
     #if DEBUG

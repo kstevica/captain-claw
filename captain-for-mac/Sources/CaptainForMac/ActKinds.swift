@@ -166,7 +166,12 @@ extension HandsSession {
         // The pointer is seen travelling there as this agent's (AgentPointer), not jumping.
         let home = Synth.pointer
         let pointer = AgentPointer.shared
-        let went = await pointer.travel(to: pt, as: gate.who) { !self.gate.store.stopped.contains(self.gate.agent) && !self.gate.paused }
+        // …from where this agent last had it in this app, when it had it there: one hand going on, not one that
+        // comes from the person's mouse each time.
+        let frame = win.flatMap { AX.frame($0) }
+        let went = await pointer.travel(to: pt, as: gate.who, from: pointer.start(agent: gate.agent, pid: t.pid, window: frame)) {
+            !self.gate.store.stopped.contains(self.gate.agent) && !self.gate.paused
+        }
         func leave(_ fail: Fail) async -> Fail {
             await pointer.back(to: home, withPointer: went)
             await back()
@@ -196,6 +201,7 @@ extension HandsSession {
         // Where the person has the pointer now, when they took it on the way: it goes back there.
         let theirs = went ? home : Synth.pointer
         if let doing { await doing(pt) } else { Synth.click(at: pt, times: times) }
+        pointer.left(at: pt, agent: gate.agent, pid: t.pid, window: frame)
         await HandsCLI.nap(0.05)
         put()
         if went {

@@ -1323,6 +1323,8 @@ enum HandsCLI {
                 let home = Synth.pointer
                 let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier
                 n = int("pointer")
+                // A first move in the app: it begins at the person's mouse (what was pressed with the pointer above is forgotten).
+                AgentPointer.shared.forgetSpots()
                 // While it runs: is the agent's mark up, and where is the real pointer?
                 var markSeen = false
                 var seen: [CGPoint] = []
@@ -1362,10 +1364,30 @@ enum HandsCLI {
                 // A double-click: two presses of the button, the second one said to be the second.
                 n = int("pointer")
                 let doubles = int("doubles")
+                let t1 = Date()
                 r = await act(["action": "press", "find": "Pointer only", "double": true])
+                let took2 = Date().timeIntervalSince(t1)
                 let twice = await until { int("pointer") == n + 2 && int("doubles") == doubles + 1 }
                 check("a double-click is two clicks with the pointer, the second as the second", ok(r) && way(r) == "pointer" && twice, r,
                       note: "clicks \(int("pointer") - n), doubles \(int("doubles") - doubles)")
+                // The second move in an app begins where the agent last had the pointer there, not at the person's mouse
+                // (which was put back in between): the real pointer is put there, and the way is a short one.
+                let began = AgentPointer.shared.lastBegan
+                let path2 = AgentPointer.shared.lastPath
+                let near = { (a: CGPoint?, b: CGPoint?) -> Bool in a != nil && b != nil && hypot(a!.x - b!.x, a!.y - b!.y) < 12 }
+                let homeIsThere = near(home, path.last)
+                check("the agent's second move begins where its first one ended, not at the person's mouse",
+                      homeIsThere || (near(began, path.last) && near(path2.first, path.last)),
+                      note: "first ended at \(path.last.map { "\(Int($0.x)),\(Int($0.y))" } ?? "?"), second began at "
+                        + "\(began.map { "\(Int($0.x)),\(Int($0.y))" } ?? "the real pointer"), the person's mouse was at "
+                        + "\(home.map { "\(Int($0.x)),\(Int($0.y))" } ?? "?")")
+                check("a move that begins on its target is not a second of standing still",
+                      homeIsThere || AgentPointer.shared.lastGaveWay || took2 < took - 0.4,
+                      note: "the first press took \(String(format: "%.2f", took)) s, the second \(String(format: "%.2f", took2)) s")
+                await nap(0.2)
+                let after2 = Synth.pointer
+                check("…and the pointer is still put back where the person had it",
+                      AgentPointer.shared.lastGaveWay || (home != nil && after2 != nil && abs(home!.x - after2!.x) < 3 && abs(home!.y - after2!.y) < 3))
 
                 // The person's mouse wins: moved by hand on the way, the real pointer is left where they put it.
                 if let home {

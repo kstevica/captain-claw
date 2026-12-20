@@ -141,7 +141,12 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
 - **You see the pointer go.** Most of what an agent does needs no pointer. When it has to click with the real one,
   the pointer doesn't jump: it travels there in a second or so, wearing a larger pointer in Captain's colour with
   the agent's name, clicks, and travels back to where you had it. Move your mouse on the way and the real pointer
-  is yours again; only the mark goes on to the target (`AgentPointer.swift`).
+  is yours again; only the mark goes on to the target (`AgentPointer.swift`). The agent's pointer has a place of
+  its own: its first move in an app starts at your mouse, and every one after that starts where the agent last had
+  the pointer in that app's window (the real pointer is put there first, then travels), so you watch one hand going
+  from one thing to the next, and a press of the same thing again takes no second of standing still. A window
+  you moved takes that place along; after five minutes without a move, or
+  when the place is no longer in the window, the next move starts at your mouse again.
 - **The wheel, and zoom.** A window with no scroll bar of its own (a map, a drawing, a 3D view, a game) is
   moved by the wheel where the pointer is. `scroll` with `at` turns the real wheel at that point, a notch at a
   time (`dir` up, down, left or right; `notches`, 3 when none is said). `zoom` with `dir` in or out makes what the

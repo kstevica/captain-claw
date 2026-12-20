@@ -294,7 +294,8 @@ extension HandsSession {
         }
         let home = Synth.pointer
         let pointer = AgentPointer.shared
-        let went = await pointer.travel(to: a.pt, as: gate.who) { self.mayGoOn }
+        let went = await pointer.travel(to: a.pt, as: gate.who,
+                                        from: pointer.start(agent: gate.agent, pid: a.t.pid, window: a.win.flatMap { AX.frame($0) })) { self.mayGoOn }
         // When the person's hand is on the mouse the pointer is theirs: only the mark is taken away.
         func leave(_ fail: Fail) async -> Fail {
             let ours = went && fail.code != "interrupted"
@@ -317,6 +318,7 @@ extension HandsSession {
             throw await leave(broken("It was carried back to where it was and let go there; nothing was dropped."))
         }
         Synth.mouse(.leftMouseUp, at: b.pt)
+        pointer.left(at: b.pt, agent: gate.agent, pid: b.t.pid, window: b.win.flatMap { AX.frame($0) })
         await HandsCLI.nap(0.1)
         await pointer.back(to: home, withPointer: true)
         await back()
@@ -381,7 +383,8 @@ extension HandsSession {
         }
         let pointer = AgentPointer.shared
         let source = DropSource.shared
-        let went = await pointer.travel(to: start, as: gate.who) { self.mayGoOn }
+        let went = await pointer.travel(to: start, as: gate.who,
+                                        from: pointer.start(agent: gate.agent, pid: b.t.pid, window: b.win.flatMap { AX.frame($0) })) { self.mayGoOn }
         func leave(_ fail: Fail) async -> Fail {
             source.hide()
             let ours = went && fail.code != "interrupted"
@@ -408,6 +411,7 @@ extension HandsSession {
             throw await leave(carried ? Fail("covered", "Something came over \(b.name); nothing was dropped.") : broken("Nothing was dropped."))
         }
         Synth.mouse(.leftMouseUp, at: b.pt)
+        pointer.left(at: b.pt, agent: gate.agent, pid: b.t.pid, window: b.win.flatMap { AX.frame($0) })
         let took = await source.end(within: 2.0)
         source.hide()
         await pointer.back(to: home, withPointer: true)
