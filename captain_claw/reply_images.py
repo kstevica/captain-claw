@@ -169,8 +169,10 @@ def _turn_facts(agent: Any, turn_start_idx: int) -> tuple[str, set[str], bool]:
     session before any await."""
     from captain_claw import msg_origin
     from captain_claw.platform_adapter import (
+        MAC_TOOL,
         effective_turn_start_idx,
         extract_image_paths_from_tool_output,
+        given_mac_pictures,
     )
 
     session = getattr(agent, "session", None)
@@ -180,6 +182,10 @@ def _turn_facts(agent: Any, turn_start_idx: int) -> tuple[str, set[str], bool]:
     request = ""
     skip: set[str] = set()
     ran_tools = False
+    # The Mac's tool: the pictures it took for the person are shown by every surface, and once it took one, the
+    # others it took to see by aren't the picture the reply speaks of.
+    mac_own: set[str] = set()
+    mac_gave = False
     for i, msg in enumerate(session.messages[start:]):
         role = str(msg.get("role", "")).strip().lower()
         content = str(msg.get("content", "") or "")
@@ -193,6 +199,13 @@ def _turn_facts(agent: Any, turn_start_idx: int) -> tuple[str, set[str], bool]:
             tool = str(msg.get("tool_name", "")).strip().lower()
             if tool in _PICTURE_TOOLS and not content.strip().lower().startswith("error"):
                 skip.update(str(p) for p in extract_image_paths_from_tool_output(content))
+            elif tool == MAC_TOOL and not content.strip().lower().startswith("error"):
+                given = {str(p) for p in given_mac_pictures(content)}
+                skip.update(given)
+                mac_gave = mac_gave or bool(given)
+                mac_own.update(str(p) for p in extract_image_paths_from_tool_output(content))
+    if mac_gave:
+        skip.update(mac_own)
     return request, skip, ran_tools
 
 

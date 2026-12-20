@@ -174,6 +174,12 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   be taken back. Keys, sign-ins, what apps keep in the Library and system files are never passed, a file can be
   8 MB at most, and the record says which file left and which arrived. "Agents can pass files" in Settings
   turns all of it off (`Files.swift`).
+- **A screenshot, sent to you.** Ask from your phone, or any other chat, for a screenshot of a window on this
+  Mac ("open the folder and send me a screenshot") and the picture comes with the answer: in Flight Deck's
+  chat as a picture, on Telegram and WhatsApp as a photo. The pictures an agent takes to find its way are
+  not sent, only the one it takes for you. It is a picture of a window the agent may look at, taken the same
+  way and under the same rules as its other pictures, and it is kept among the agent's files. Asked from the
+  Mac itself, the panel shows no picture: the agent can put the file in the Captain folder instead.
 - **Playbooks for 86 apps.** For the apps people use most — Finder, Mail, Notes, Numbers, Keynote, the
   browsers, Word, Excel, Slack, Teams, Zoom, Notion, VS Code, and for pictures, film and music Photoshop,
   Lightroom, DaVinci Resolve, Final Cut Pro, Logic Pro, Blender and the like — Captain ships a short page of
@@ -260,6 +266,10 @@ from what each of them changed in the window, so it can be trusted where an agen
 The same count is checked before an answer goes out. When the agent says more than the count shows, the
 answer goes back to it, and it has to do the work or say plainly that it wasn't done. The count proves that
 an action ran and changed something, not that it was the right one.
+
+Pictures are counted as well: how many the agent took to see by, and which ones went to you. An answer that
+says you were sent a screenshot when none went is sent back the same way, and the line under the answer says
+"a picture of it was sent to you" when one did.
 
 ### Turbo: short requests, done in seconds
 

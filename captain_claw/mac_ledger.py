@@ -47,6 +47,27 @@ NOT_COPIED = "(nothing was copied)"
 _LINES_SHOWN = 80
 # …and the model is told its end, when its reply was held.
 _LINES_TOLD = 16
+# The line of a ``mac`` answer that names a picture taken FOR the person (shot with send=true): the chat they
+# wrote from shows or sends that file with the reply. Pictures an agent takes to see by have no such line.
+GIVEN_MARK = "For the person: "
+# Where those pictures are kept, under the agent's saved/ folder: a line that names any other place gives nothing.
+GIVEN_DIR = "screenshots"
+_PICTURE_EXT = frozenset({".jpg", ".jpeg", ".png"})
+
+
+def given_pictures(content: Any) -> list[str]:
+    """The pictures a ``mac`` answer hands the person: the paths on its :data:`GIVEN_MARK` lines, only ones in
+    ``saved/screenshots/<session>/`` (what a window says can't name another file). The files aren't looked at."""
+    found: list[str] = []
+    for line in str(content or "").splitlines():
+        if not line.startswith(GIVEN_MARK):
+            continue
+        path = line[len(GIVEN_MARK):].strip()
+        parts = path.replace("\\", "/").split("/")
+        if (len(parts) >= 4 and parts[-4] == "saved" and parts[-3] == GIVEN_DIR and ".." not in parts
+                and "." + parts[-1].rpartition(".")[2].lower() in _PICTURE_EXT and path not in found):
+            found.append(path)
+    return found
 
 
 def _one_line(text: Any, limit: int = _LINE_CHARS) -> str:
@@ -83,6 +104,8 @@ class Tally:
     said_no: bool = False     # the person (or their switch) refused or stopped one
     apps: list[str] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)   # each act, as the check reads it
+    pictures: int = 0         # pictures taken of its windows (each is a look as well)
+    given: list[str] = field(default_factory=list)   # of those, the ones handed to the person: what each shows
 
     @property
     def used(self) -> bool:
@@ -116,6 +139,7 @@ class Tally:
             return
         if not _is_act(action, args):
             self.looked += int(ok)
+            self.pictures += int(ok and action == "shot")
             if ok:
                 self._read(action, self._app(extra, args), extra.get("text"))
             return
@@ -146,6 +170,7 @@ class Tally:
             ok = bool(step.get("ok"))
             if not _is_act(action, mine):
                 self.looked += int(ok)
+                self.pictures += int(ok and action == "shot")
                 if ok:
                     self._read(action, _one_line(mine.get("app"), 60) or app, step.get("text"))
                 continue
@@ -196,6 +221,18 @@ def note(agent: Any, action: str, args: Mapping[str, Any], data: Mapping[str, An
         pass
 
 
+def picture_given(agent: Any, what: str) -> None:
+    """A picture of the Mac was kept for the person, to go to them with the reply (*what*: the app it shows)."""
+    if agent is None:
+        return
+    try:
+        if not isinstance(getattr(agent, "_mac_tally", None), Tally):
+            begin(agent)
+        agent._mac_tally.given.append(_one_line(what, 60))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def take_in(agent: Any, done: Any) -> None:
     """Acts that Flight Deck's quick way made inside this turn (the ``mac`` tool's ``quick``), counted there by
     the same tally and told with its answer: they join the turn's own, for the check and the receipt."""
@@ -232,11 +269,14 @@ NOTHING = "Nothing was done on your Mac"
 
 def receipt_text(tally: Tally) -> str:
     """The tally in words, for the person."""
+    sent = ""
+    if tally.given:
+        sent = "; a picture of it was sent to you" if len(tally.given) == 1 else f"; {len(tally.given)} pictures of it were sent to you"
     if not tally.acted:
         if tally.failed:
             tries = "an action" if tally.failed == 1 else f"{tally.failed} actions"
-            return f"{NOTHING}: {tries} didn't go through"
-        return "Only looked at your Mac, nothing was changed" if tally.looked else NOTHING
+            return f"{NOTHING}: {tries} didn't go through" + sent
+        return ("Only looked at your Mac, nothing was changed" if tally.looked else NOTHING) + sent
     text = f"On your Mac: {tally.acted} action{'s' if tally.acted != 1 else ''}"
     if tally.apps:
         text += " in " + ", ".join(tally.apps[:3]) + (f" and {len(tally.apps) - 3} more" if len(tally.apps) > 3 else "")
@@ -248,7 +288,7 @@ def receipt_text(tally: Tally) -> str:
         text += ", no change seen"
     if tally.failed:
         text += f"; {tally.failed} more didn't go through"
-    return text
+    return text + sent
 
 
 def receipt(agent: Any, *, other_calls: bool) -> dict[str, Any] | None:
@@ -264,7 +304,8 @@ def receipt(agent: Any, *, other_calls: bool) -> dict[str, Any] | None:
 def receipt_of(tally: Tally) -> dict[str, Any]:
     """The receipt as it travels to the chat and to Captain for Mac."""
     return {"text": receipt_text(tally), "looked": tally.looked, "acted": tally.acted,
-            "changed": tally.changed, "failed": tally.failed, "apps": tally.apps[:6]}
+            "changed": tally.changed, "failed": tally.failed, "apps": tally.apps[:6],
+            "pictures_given": len(tally.given)}
 
 
 # ── The check on a reply ─────────────────────────────────────────────
@@ -296,7 +337,24 @@ def record_lines(tally: Tally, others: Sequence[str] = ()) -> list[str]:
                  "was done may be one of those, and then it has its entry)"] + lines
     if tally.looked:
         lines.append(f"looked at the Mac {tally.looked} time{'s' if tally.looked != 1 else ''} (looking changes nothing)")
-    return lines + list(others)
+    return lines + picture_lines(tally) + list(others)
+
+
+# How a picture gets to the person, said wherever the record says that one didn't.
+HOW_TO_GIVE = "mac shot with send=true takes one that goes to them with the reply"
+
+
+def picture_lines(tally: Tally) -> list[str]:
+    """The record's entries for pictures (screenshots) of the Mac: the ones given to the person, each by what it
+    shows, and how many more were taken only for the agent to see by."""
+    lines = [f"picture (screenshot){f' of {what}' if what else ''} — taken and given to the person: it goes to "
+             "them with the reply" for what in tally.given]
+    own = tally.pictures - len(tally.given)
+    if own > 0:
+        lines.append(f"{own} picture{'s' if own != 1 else ''} (screenshot{'s' if own != 1 else ''}) taken of the Mac "
+                     f"for the agent to see by — the person was NOT given {'it' if own == 1 else 'them'}"
+                     + ("" if tally.given else f" ({HOW_TO_GIVE})"))
+    return lines
 
 
 def other_lines(steps: Iterable[Any]) -> list[str]:
@@ -365,6 +423,9 @@ def check_prompt(request: str, reply: str, record: Sequence[str], earlier: Seque
         "A sheet's cells are often not in what look and find show: a find that matched nothing there is no sign that "
         "they are empty. "
         "An entry that FAILED is no reason to doubt a thing that a later entry did. "
+        "A picture (screenshot) the reply says was taken has its entry when the record says one was taken; one it "
+        "says the person was sent, shown or given, or that it is in the chat, needs an entry that says it was "
+        "given to the person. "
         "What the reply says it saw, read or found in a window, and what it says was not done, needs no entry. Is there "
         "anything it says was done that has no entry in either list, or that was done fewer times than it says? The "
         "reply can be in any language.\n"
@@ -386,6 +447,8 @@ def corrective(tally: Tally, record: Sequence[str], *, can_act: bool) -> str:
                 else "no call was made to it")
         text = ("Your reply tells the person that something was done on their Mac, but the record of this turn shows "
                 f"no action there: {done}. Nothing you described happened. Writing it down does not do it. ")
+        if tally.pictures:
+            text += " ".join(line[0].upper() + line[1:] + "." for line in picture_lines(tally)) + " "
     else:
         told = list(record)
         if len(told) > _LINES_TOLD:

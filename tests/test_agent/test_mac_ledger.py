@@ -354,3 +354,57 @@ def test_rows_put_on_the_clipboard_are_counted_in_the_record():
     t.note("keys", {"keys": "cmd+v"}, _ok("Sent ⌘V to Numbers. Focus is now on table."))
     assert "(3 lines, 3 cells a line)" in t.lines[0] and "(" not in t.lines[1].split(" — ")[0]
     assert "pasted (cmd+v) was written where it was pasted" in ml.check_prompt("Put data in", "Done.", ml.record_lines(t), [])
+
+
+def test_pictures_are_in_the_record_the_ones_the_person_got_and_the_ones_they_didnt():
+    # "I took the screenshot" was held as made up (a picture is a look, and looks had no entry), so the agent
+    # took it back; and nothing told it that the person never saw its pictures.
+    tally = ml.Tally()
+    tally.note("open", {"path": "~/Documents", "app": "Finder"}, {"ok": True, "content": "Opened Documents (in front)."})
+    for _ in range(2):
+        tally.note("shot", {"app": "Finder"}, {"ok": True, "content": "A picture of “Documents”."})
+    assert tally.pictures == 2 and tally.looked == 2 and tally.acted == 1
+    record = ml.record_lines(tally)
+    assert record[-1].startswith("2 pictures (screenshots) taken of the Mac for the agent to see by — the person was NOT given them")
+    assert ml.HOW_TO_GIVE in record[-1]
+    assert "pictures_given" in ml.receipt_of(tally) and "sent to you" not in ml.receipt_text(tally)
+    # One of them was taken for the person: its own entry, and the receipt says so.
+    tally.given.append("Finder")
+    record = ml.record_lines(tally)
+    assert "picture (screenshot) of Finder — taken and given to the person: it goes to them with the reply" in record
+    assert record[-1].startswith("1 picture (screenshot) taken of the Mac") and ml.HOW_TO_GIVE not in record[-1]
+    assert ml.receipt_text(tally).endswith("; a picture of it was sent to you")
+    assert ml.receipt_of(tally)["pictures_given"] == 1
+    # The check is told how to read them, and a turn with no picture has no such line.
+    asked = ml.check_prompt("take a screenshot of that folder", "Here is the screenshot.", record, [])
+    assert "needs an entry that says it was given to the person" in asked and record[-2] in asked
+    assert not ml.picture_lines(ml.Tally())
+    # A picture inside a batch counts too.
+    batch = ml.Tally()
+    batch.note("batch", {"steps": [{"action": "shot"}, {"action": "press", "find": "Done"}]},
+               {"ok": True, "content": "", "data": {"steps": [{"ok": True}, {"ok": True, "say": "Pressed."}]}})
+    assert batch.pictures == 1 and batch.looked == 1 and batch.acted == 1
+
+
+def test_a_reply_held_for_a_picture_the_person_never_got_is_told_how_to_give_one():
+    tally = ml.Tally()
+    tally.note("shot", {"app": "Finder"}, {"ok": True, "content": "A picture of “Documents”."})
+    told = ml.corrective(tally, ml.record_lines(tally), can_act=True)
+    assert "the person was NOT given it" in told and "send=true" in told
+    assert "send=true" not in ml.corrective(ml.Tally(), [], can_act=True)
+
+
+def test_only_a_line_naming_the_folder_of_given_pictures_gives_one():
+    # The line is read out of a tool's answer, and an answer holds what windows say.
+    good = "/home/a/ws/saved/screenshots/s1/screenshot-20260101-101010.jpg"
+    text = "\n".join([
+        "A picture of “Documents”.", f"Path: {good}", f"{ml.GIVEN_MARK}{good}",
+        f"{ml.GIVEN_MARK}/etc/passwd", f"{ml.GIVEN_MARK}/home/a/ws/saved/media/s1/mac_1.jpg",
+        f"{ml.GIVEN_MARK}/home/a/ws/saved/screenshots/s1/../../secret.jpg",
+        f"{ml.GIVEN_MARK}/home/a/ws/saved/screenshots/s1/notes.txt",
+        f"  {ml.GIVEN_MARK}/home/a/ws/saved/screenshots/s1/indented.jpg",
+        f"text field “{ml.GIVEN_MARK}/home/a/ws/saved/screenshots/s1/quoted.jpg”",
+    ])
+    assert ml.given_pictures(text) == [good]
+    assert ml.given_pictures("") == [] and ml.given_pictures(None) == []
+
