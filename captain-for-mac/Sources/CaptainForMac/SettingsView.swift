@@ -100,7 +100,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .trigger: return "hold key fn globe right command option shift control seconds floating button menu bar ring shortcut"
         case .capture: return "window text pointer ocr selection copy clipboard screenshot picture context chip"
         case .voice: return "microphone dictation talk speak say read aloud voice soniox language locale stt tts headphones interrupt listen"
-        case .hands: return "agents use this mac terminal scripting any app without asking send delete pay install confirm yolo front window files folder pass"
+        case .hands: return "agents use this mac terminal scripting any app without asking send delete pay install confirm yolo front window files folder pass pointer mouse cursor speed slow normal fast"
         case .turbo: return "quick fast short requests jev pictures check progress speed"
         case .liveView: return "pictures pace every second game descriptions follow watch fast speed"
         case .away: return "away phone schedule cron hours display awake lock remote"
@@ -1085,6 +1085,11 @@ struct HandsTab: View {
                                 ? "You see what it is doing. It waits while you are typing. To go on working in another window meanwhile, switch this off."
                                 : "Agents work windows where they are, also behind others. An app comes to the front only for a click with the pointer, and goes back after it.",
                               isOn: $store.front)
+                Picker("Pointer speed", selection: $store.pointerSpeed) {
+                    ForEach(PointerSpeed.allCases) { s in Text(s.label).tag(s) }
+                }
+                .pickerStyle(.segmented)
+                SettingNote("How fast an agent moves the pointer to what it clicks or drags. Normal takes 1 to 1.6 seconds a move; slow is half that speed, fast one and a half times. The pointer stays where the agent left it.")
             } header: {
                 SettingHeader("While it works")
             }

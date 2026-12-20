@@ -6,13 +6,17 @@ import CoreGraphics
 // doesn't jump there: it travels, in a second or so, wearing a mark of its
 // own — a larger pointer in Captain's colour with the agent's name — so the
 // person sees who is moving it and where it is going. After the click it
-// travels back to where the person had it.
+// stays where the agent left it: the pointer is one, and where the agent
+// last had it is where it is.
 //
-// The agent's pointer has a place of its own. Its first move in an app starts
-// where the person has the mouse; every move after that starts where the
-// agent itself last had the pointer in that app's window (the real pointer is
-// put there first), so what the person sees is one hand going from one thing
-// to the next, not a hand that comes from their own mouse each time.
+// Its first move in an app starts where the person has the mouse. Every move
+// after that starts where the agent itself last had the pointer in that app's
+// window: that is where the pointer still is, unless the person moved the
+// mouse meanwhile, and then the real pointer is put there first. What the
+// person sees is one hand going from one thing to the next.
+//
+// How fast it travels is the person's choice (Settings › Hands): slow,
+// normal or fast.
 //
 // The person's mouse wins: if they move it while the pointer travels, the
 // real pointer is left to them and only the mark goes on to the target.
@@ -55,17 +59,40 @@ private final class PointerMarkView: NSView {
     }
 }
 
+/// How fast the agent's pointer travels. Normal is the pace it always had; slow is half that speed, fast one and
+/// a half times.
+enum PointerSpeed: String, CaseIterable, Identifiable {
+    case slow, normal, fast
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .slow: return "Slow"
+        case .normal: return "Normal"
+        case .fast: return "Fast"
+        }
+    }
+    /// The speed, as a part of the normal one: a way takes the normal time divided by this.
+    var factor: Double {
+        switch self {
+        case .slow: return 0.5
+        case .normal: return 1
+        case .fast: return 1.5
+        }
+    }
+}
+
 @MainActor
 final class AgentPointer {
     static let shared = AgentPointer()
 
-    /// How long the way there takes: a short hop the least, across the screen the most.
-    var seconds: ClosedRange<Double> = 1.0...1.6
+    /// How long the way there takes at normal speed: a short hop the least, across the screen the most.
+    nonisolated static let seconds: ClosedRange<Double> = 1.0...1.6
+    /// The speed the person chose (Settings › Hands).
+    var speed: PointerSpeed { HandsStore.shared.pointerSpeed }
     /// A move that begins on its target (the agent presses the same thing again): there is no way to watch, only
     /// the mark to be seen there for a moment.
     var staySeconds = 0.3
-    /// The way back to where the person had the pointer.
-    var backSeconds = 0.4
     /// A pause on the target after the click, so the eye catches where it landed.
     var restSeconds = 0.2
 
@@ -93,7 +120,7 @@ final class AgentPointer {
     }
 
     /// A place left longer ago than this was an earlier piece of work: the next move starts at the real pointer.
-    static let keeps: TimeInterval = 300
+    nonisolated static let keeps: TimeInterval = 300
     private var spots: [String: Spot] = [:]
 
     /// The agent did something with the pointer at *pt* in the app *pid* (its window's frame, when it has one).
@@ -127,8 +154,12 @@ final class AgentPointer {
     }
 
     func duration(from a: CGPoint, to b: CGPoint) -> Double {
+        Self.duration(from: a, to: b, at: speed)
+    }
+
+    nonisolated static func duration(from a: CGPoint, to b: CGPoint, at speed: PointerSpeed) -> Double {
         let far = min(1, hypot(b.x - a.x, b.y - a.y) / 1400)
-        return seconds.lowerBound + (seconds.upperBound - seconds.lowerBound) * far
+        return (seconds.lowerBound + (seconds.upperBound - seconds.lowerBound) * far) / speed.factor
     }
 
     /// The pointer travels to *pt* as *who*: from *start* (where this agent last had it in that app; the real
@@ -153,16 +184,17 @@ final class AgentPointer {
         return ours
     }
 
-    /// Back to *home* after the click, and the mark goes. *withPointer*: the real pointer goes along.
-    func back(to home: CGPoint?, withPointer: Bool) async {
+    /// The act is over: a moment for the eye, and the mark goes. The real pointer stays where it is — where the
+    /// agent left it, or in the person's hand when they took it on the way.
+    func done() async {
         defer { hide() }
-        guard let home, showing else { return }
+        guard showing else { return }
         await HandsCLI.nap(restSeconds)
-        guard withPointer, let from = Synth.pointer else {
-            // The person has the pointer: only the mark is taken away.
-            return
-        }
-        _ = await glide(from: from, to: home, seconds: backSeconds, record: false, goOn: { true })
+    }
+
+    /// The agent's place in that app is no longer known (it left the pointer outside the window).
+    func forget(agent: String, pid: pid_t) {
+        spots["\(agent)|\(pid)"] = nil
     }
 
     func hide() {
@@ -229,6 +261,22 @@ final class AgentPointer {
         ok = ok && other == nil
         ok = ok && lost == nil
         add("a place with no window is kept as it is, and never matched to a window", ok)
+        // The speed: normal is the pace it had, slow half of it, fast one and a half times.
+        let a = CGPoint(x: 0, y: 0)
+        let near = CGPoint(x: 10, y: 0)
+        let far = CGPoint(x: 3000, y: 0)
+        func took(_ to: CGPoint, _ s: PointerSpeed) -> Double { duration(from: a, to: to, at: s) }
+        ok = abs(took(near, .normal) - 1.0) < 0.01
+        ok = ok && abs(took(far, .normal) - 1.6) < 0.001
+        add("at normal speed a way takes what it always took: a second for a hop, 1.6 across the screen", ok)
+        ok = abs(took(far, .slow) - 3.2) < 0.001
+        ok = ok && abs(took(far, .fast) - 1.6 / 1.5) < 0.001
+        ok = ok && abs(took(near, .slow) - 2 * took(near, .normal)) < 0.001
+        add("slow is half the speed (twice the time), fast one and a half times (two thirds of the time)", ok)
+        ok = PointerSpeed(rawValue: "fast") == .fast
+        ok = ok && PointerSpeed(rawValue: "") == nil
+        ok = ok && PointerSpeed.allCases.map(\.label) == ["Slow", "Normal", "Fast"]
+        add("the three speeds are kept by name", ok)
         return out
     }
 

@@ -292,14 +292,13 @@ extension HandsSession {
             await back()
             throw Fail("covered", "\(who) is over \(b.name), so nothing can be dropped there; nothing was dragged. Put the two windows side by side first (show with side=left and side=right).")
         }
-        let home = Synth.pointer
         let pointer = AgentPointer.shared
         let went = await pointer.travel(to: a.pt, as: gate.who,
                                         from: pointer.start(agent: gate.agent, pid: a.t.pid, window: a.win.flatMap { AX.frame($0) })) { self.mayGoOn }
-        // When the person's hand is on the mouse the pointer is theirs: only the mark is taken away.
+        if went { pointer.left(at: a.pt, agent: gate.agent, pid: a.t.pid, window: a.win.flatMap { AX.frame($0) }) }
+        // The pointer stays where it is, the agent's or in the person's hand: only the mark is taken away.
         func leave(_ fail: Fail) async -> Fail {
-            let ours = went && fail.code != "interrupted"
-            await pointer.back(to: ours ? home : Synth.pointer, withPointer: ours)
+            await pointer.done()
             await back()
             return fail
         }
@@ -320,7 +319,7 @@ extension HandsSession {
         Synth.mouse(.leftMouseUp, at: b.pt)
         pointer.left(at: b.pt, agent: gate.agent, pid: b.t.pid, window: b.win.flatMap { AX.frame($0) })
         await HandsCLI.nap(0.1)
-        await pointer.back(to: home, withPointer: true)
+        await pointer.done()
         await back()
     }
 
@@ -385,10 +384,11 @@ extension HandsSession {
         let source = DropSource.shared
         let went = await pointer.travel(to: start, as: gate.who,
                                         from: pointer.start(agent: gate.agent, pid: b.t.pid, window: b.win.flatMap { AX.frame($0) })) { self.mayGoOn }
+        // The files are picked up beside the window: until they are dropped, the agent has no place in it.
+        if went { pointer.forget(agent: gate.agent, pid: b.t.pid) }
         func leave(_ fail: Fail) async -> Fail {
             source.hide()
-            let ours = went && fail.code != "interrupted"
-            await pointer.back(to: ours ? home : Synth.pointer, withPointer: ours)
+            await pointer.done()
             await back()
             return fail
         }
@@ -414,7 +414,7 @@ extension HandsSession {
         pointer.left(at: b.pt, agent: gate.agent, pid: b.t.pid, window: b.win.flatMap { AX.frame($0) })
         let took = await source.end(within: 2.0)
         source.hide()
-        await pointer.back(to: home, withPointer: true)
+        await pointer.done()
         await back()
         guard let took, !took.isEmpty else {
             throw Fail("cant", "\(b.t.name) didn't take \(what) there; nothing was dropped. A file goes where the app shows it would take one: its window's content, a list, a field made for files.")

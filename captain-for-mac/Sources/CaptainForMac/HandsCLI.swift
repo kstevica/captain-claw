@@ -1320,6 +1320,12 @@ enum HandsCLI {
 
             // ── The pointer: one real click, on the fixture's own button ──
             if !args.contains("--no-front") {
+                // The person's mouse is somewhere else than the last thing pressed (the pointer stays where an agent
+                // leaves it, and the steps above left it on the fixture).
+                if let was = Synth.pointer {
+                    Synth.move(to: CGPoint(x: was.x + (was.x > 500 ? -260 : 260), y: was.y + (was.y > 400 ? -180 : 180)))
+                    await nap(0.15)
+                }
                 let home = Synth.pointer
                 let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier
                 n = int("pointer")
@@ -1359,7 +1365,12 @@ enum HandsCLI {
                 #endif
                 await nap(0.2)
                 let now = Synth.pointer
-                check("the pointer is put back", AgentPointer.shared.lastGaveWay || (home != nil && now != nil && abs(home!.x - now!.x) < 3 && abs(home!.y - now!.y) < 3))
+                let landed = path.last
+                check("the pointer stays where the agent left it: it is not carried back to where the person had it",
+                      AgentPointer.shared.lastGaveWay || (landed != nil && now != nil && hypot(landed!.x - now!.x, landed!.y - now!.y) < 4),
+                      note: "left at \(landed.map { "\(Int($0.x)),\(Int($0.y))" } ?? "?"), is at \(now.map { "\(Int($0.x)),\(Int($0.y))" } ?? "?")")
+                // The person moves the mouse away before the agent's next move.
+                if let home { Synth.move(to: home); await nap(0.15) }
                 check("the front app is put back", NSWorkspace.shared.frontmostApplication?.processIdentifier == frontBefore)
                 // A double-click: two presses of the button, the second one said to be the second.
                 n = int("pointer")
@@ -1370,8 +1381,8 @@ enum HandsCLI {
                 let twice = await until { int("pointer") == n + 2 && int("doubles") == doubles + 1 }
                 check("a double-click is two clicks with the pointer, the second as the second", ok(r) && way(r) == "pointer" && twice, r,
                       note: "clicks \(int("pointer") - n), doubles \(int("doubles") - doubles)")
-                // The second move in an app begins where the agent last had the pointer there, not at the person's mouse
-                // (which was put back in between): the real pointer is put there, and the way is a short one.
+                // The second move in an app begins where the agent last had the pointer there, not where the person
+                // has the mouse now: the real pointer is put there, and the way is a short one.
                 let began = AgentPointer.shared.lastBegan
                 let path2 = AgentPointer.shared.lastPath
                 let near = { (a: CGPoint?, b: CGPoint?) -> Bool in a != nil && b != nil && hypot(a!.x - b!.x, a!.y - b!.y) < 12 }
@@ -1386,12 +1397,30 @@ enum HandsCLI {
                       note: "the first press took \(String(format: "%.2f", took)) s, the second \(String(format: "%.2f", took2)) s")
                 await nap(0.2)
                 let after2 = Synth.pointer
-                check("…and the pointer is still put back where the person had it",
-                      AgentPointer.shared.lastGaveWay || (home != nil && after2 != nil && abs(home!.x - after2!.x) < 3 && abs(home!.y - after2!.y) < 3))
+                check("…and the pointer stays there after it",
+                      AgentPointer.shared.lastGaveWay || near(after2, path.last))
+                // The speed is the person's: at fast, the same way from the same place takes less time.
+                if let home, !homeIsThere {
+                    let chosen = HandsStore.shared.pointerSpeed
+                    HandsStore.shared.pointerSpeed = .fast
+                    AgentPointer.shared.forgetSpots()
+                    Synth.move(to: home)
+                    await nap(0.15)
+                    let t2 = Date()
+                    r = await act(["action": "press", "find": "Pointer only"])
+                    let tookFast = Date().timeIntervalSince(t2)
+                    HandsStore.shared.pointerSpeed = chosen
+                    check("at fast speed the same way takes less time", ok(r) && (AgentPointer.shared.lastGaveWay || tookFast < took - 0.2),
+                          note: "normal \(String(format: "%.2f", took)) s, fast \(String(format: "%.2f", tookFast)) s")
+                }
 
                 // The person's mouse wins: moved by hand on the way, the real pointer is left where they put it.
                 if let home {
                     let theirs = CGPoint(x: home.x + (home.x > 500 ? -260 : 260), y: home.y + (home.y > 400 ? -180 : 180))
+                    // A whole way, from the person's mouse: the hand has time to take it.
+                    AgentPointer.shared.forgetSpots()
+                    Synth.move(to: home)
+                    await nap(0.15)
                     n = int("pointer")
                     let hand = Task { @MainActor in
                         _ = await until(2) { AgentPointer.shared.showing }
@@ -1464,17 +1493,17 @@ enum HandsCLI {
                     let padUp = await until(3) { flag("padOpen") }
                     await nap(0.6)
                     check("the drag pad opens", ok(r) && padUp, r)
-                    let home = Synth.pointer
-                    @MainActor func backHome() -> Bool {
-                        guard let home, let now = Synth.pointer else { return false }
-                        return AgentPointer.shared.lastGaveWay || (abs(home.x - now.x) < 3 && abs(home.y - now.y) < 3)
+                    // The pointer is where the thing was let go: it is not carried back.
+                    @MainActor func stayed() -> Bool {
+                        guard let end = AgentPointer.shared.lastPath.last, let now = Synth.pointer else { return false }
+                        return AgentPointer.shared.lastGaveWay || hypot(end.x - now.x, end.y - now.y) < 6
                     }
 
                     r = await act(["action": "drag", "find": "Level", "window": pad, "by": [90, 0]])
                     let slid = await until { (70...97).contains(int("level")) }
                     check("drag by a distance: a slider's knob is carried", ok(r) && way(r) == "pointer" && slid, r, note: "level \(int("level"))")
                     await nap(0.2)
-                    check("after a drag the pointer is back where it was and the mark is gone", backHome() && !AgentPointer.shared.showing)
+                    check("after a drag the pointer stays where the thing was let go and the mark is gone", stayed() && !AgentPointer.shared.showing)
                     check("a drag is seen: the pointer travels with the button held, it doesn't jump",
                           AgentPointer.shared.lastPath.count >= 30, note: "\(AgentPointer.shared.lastPath.count) places")
 
@@ -1546,7 +1575,7 @@ enum HandsCLI {
                     check("drop a file from the disk on a place in a window", ok(r) && way(r) == "pointer" && landed, r, note: "the pad has: " + str("droppedFile"))
                     check("the record of a drop doesn't name the file", !((r["log"] as? String) ?? "").contains(fileName))
                     await nap(0.2)
-                    check("after a drop the pointer is back where it was and the mark is gone", backHome() && !AgentPointer.shared.showing)
+                    check("after a drop the pointer stays where the files were let go and the mark is gone", stayed() && !AgentPointer.shared.showing)
                     n = int("fileDrops")
                     r = await act(["action": "drop", "path": file, "find": "Inbox", "window": pad])
                     await nap(0.3)
@@ -1709,7 +1738,6 @@ enum HandsCLI {
                 check("a window with an outline of its own isn't read from a picture", ok(r) && (r["seen"] as? Int) == 0)
 
                 // A press on text known only by picture: checked, clicked, and the picture read again.
-                let home5 = Synth.pointer
                 let front5 = NSWorkspace.shared.frontmostApplication?.processIdentifier
                 n = int("canvasRefill")
                 r = await act(["action": "press", "ref": refill])
@@ -1720,8 +1748,9 @@ enum HandsCLI {
                 check("the record says a text was clicked, never which", lastRecord.contains("Clicked text") && !lastRecord.contains("Refill"), note: lastRecord)
                 await nap(0.6)
                 let now5 = Synth.pointer
-                check("after it the pointer and the front app are put back",
-                      home5 != nil && now5 != nil && abs(home5!.x - now5!.x) < 3 && abs(home5!.y - now5!.y) < 3
+                let end5 = AgentPointer.shared.lastPath.last
+                check("after it the pointer stays where it clicked, and the front app is put back",
+                      (AgentPointer.shared.lastGaveWay || (end5 != nil && now5 != nil && hypot(end5!.x - now5!.x, end5!.y - now5!.y) < 4))
                           && NSWorkspace.shared.frontmostApplication?.processIdentifier == front5)
                 n = int("canvasRefill")
                 r = await cact(["action": "press", "find": "Refill"])
