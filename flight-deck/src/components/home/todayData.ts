@@ -11,9 +11,10 @@ import { priorityTasks } from './todayLists'
 // uses: the Taskboard (what needs you, what is open, what got done), the
 // proposals waiting for an Approve (/fd/autonomy/actions, as the bell reads
 // them), the open questions (/fd/asks, at once: no long wait) and the
-// scheduler's recent runs. Each source loads and fails on its own, so one
+// scheduler's recent runs, and what each agent was last used for and can do
+// (/fd/today/agents). Each source loads and fails on its own, so one
 // that is down leaves the others showing. Read again every minute and when
-// the tab comes back into view: seven light reads (priorities takes two),
+// the tab comes back into view: eight light reads (priorities takes two),
 // only while the tab is visible — kept on purpose, so what was answered
 // elsewhere doesn't linger here. The questions are also waited on (one
 // request held open, as PersonAsks holds its own): they change by the second.
@@ -42,7 +43,24 @@ export interface WaitingAction {
   payload: TaskProposal['payload'] & { task_id?: string; to_options?: { address?: string; display?: string }[] }
 }
 
+/** One agent as /fd/today/agents tells it: when the person last used it
+ *  (epoch seconds; null when never), what they talked about (newest first)
+ *  and the things it can do. Keyed by the agent's id (`proc-<slug>`…). */
+export interface AgentDigest {
+  last_used_at: number | null
+  topics: string[]
+  can: string[]
+}
+
+/** The answer: every agent's, and the deck's clock when it was read (the
+ *  times above are on it). */
+export interface AgentsDigest {
+  agents: Record<string, AgentDigest>
+  now: number
+}
+
 export interface TodayData {
+  agents: Loaded<AgentsDigest>
   needsMe: Loaded<TaskItem[]>
   open: Loaded<TaskItem[]>
   done: Loaded<TaskItem[]>
@@ -54,7 +72,7 @@ export interface TodayData {
 const empty = <T,>(): Loaded<T> => ({ data: null, error: '' })
 
 const INITIAL: TodayData = {
-  needsMe: empty(), open: empty(), done: empty(), proposals: empty(), asks: empty(), runs: empty(),
+  agents: empty(), needsMe: empty(), open: empty(), done: empty(), proposals: empty(), asks: empty(), runs: empty(),
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e)) || 'Failed'
@@ -76,6 +94,10 @@ async function waitingActions(): Promise<WaitingAction[]> {
 }
 
 const LOADERS: { [K in keyof TodayData]: () => Promise<NonNullable<TodayData[K]['data']>> } = {
+  agents: async () => {
+    const res = await api<Partial<AgentsDigest>>('/fd/today/agents')
+    return { agents: res.agents ?? {}, now: res.now ?? now() }
+  },
   needsMe: async () => (await taskboardApi.tasks({ view: 'needs_me', sort: 'urgency', limit: 20 })).items,
   // Open and not the person's move, as the Taskboard's lanes have it: what
   // the agents are working on (in progress: the "working" lane — the board

@@ -1,6 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { AlertCircle, Clock, Compass, Coffee, Moon, Sparkles } from 'lucide-react'
-import { AgentPicture } from '../agents/AgentPicture'
+import { AlertCircle, Clock, Compass, Coffee, Sparkles } from 'lucide-react'
 import { useActivityStore } from '../../stores/activityStore'
 import { useAuthStore } from '../../stores/authStore'
 import { useTaskboardStore } from '../../stores/taskboardStore'
@@ -10,12 +9,14 @@ import { taskboardApi, type TaskAction, type TaskItem } from '../../services/tas
 import type { TaskRun } from '../../services/schedulerApi'
 import { ago, countWord, isoSeconds, useToday, type WaitingAction } from '../home/todayData'
 import { Calm, Draft, List, Loading, Pill, Row, Section, Trouble, WaitingCard } from '../home/TodayParts'
+import { TodayAgents } from '../home/TodayAgents'
 import { allFailed, allSettled } from '../home/todayLists'
 
 // ── Centre: no chat open — Today ──
 //
 // The morning briefing: a greeting and one line on what needs the person,
-// the agents to talk to, then what waits for them (proposals to approve,
+// the agents to talk to (used in the last two weeks, then the rest, each with
+// what you talked about and what it can do: TodayAgents), then what waits for them (proposals to approve,
 // Taskboard tasks that are their move, open questions), today's open work,
 // and what got handled on its own (done tasks, scheduled runs) — each with
 // "See what happened". Every answer here is the same call the bell and the
@@ -322,31 +323,6 @@ export function AgentHome<A extends HomeAgent>({ agents, sessionInfo, booting, s
     )
   }
 
-  // The agents to talk to: a pill each, the way into a chat.
-  const crewPill = (a: A) => {
-    const info = sessionInfo.get(a.id)
-    const starting = (booting.has(a.id) && a.state !== 'stopped') || switching.has(a.id) || a.state === 'starting'
-    const openable = !switching.has(a.id) && ((a.reachable && !starting) || sessionInfo.has(a.id))
-    const resting = !!a.asleep && !starting && !info?.busy && !info?.unread
-    const state = starting ? 'Starting' : info?.busy ? 'Working' : info?.unread ? 'New reply' : a.asleep ? 'Asleep' : ''
-    const dot = starting || info?.busy ? 'bg-amber-500 dark:bg-amber-400 animate-pulse' : info?.unread ? 'bg-sky-500 dark:bg-sky-400' : a.asleep ? '' : 'bg-emerald-500 dark:bg-emerald-400'
-    return (
-      <li key={a.id}>
-        <button onClick={() => onOpen(a)} disabled={!openable}
-          title={openable ? (a.asleep ? `Chat with ${a.name} — it wakes when you open it` : `Chat with ${a.name}`) : `${a.name} — ${state || 'not reachable yet'}`}
-          className="group flex items-center gap-2 rounded-full border border-zinc-800 bg-zinc-900/60 py-1 pl-1 pr-3.5 text-sm text-zinc-300 transition-colors hover:border-zinc-700 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50 disabled:cursor-default disabled:opacity-60">
-          <span className="relative flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full bg-zinc-800 text-[11px] font-semibold text-zinc-400">
-            <AgentPicture agentId={a.id} name={a.name} size="sm" />
-          </span>
-          <span className="max-w-[12rem] truncate font-medium">{a.name}</span>
-          {resting
-            ? <Moon className="h-3 w-3 text-indigo-500 dark:text-indigo-400" aria-label="Asleep" />
-            : <span className={`h-1.5 w-1.5 rounded-full ${dot}`} aria-label={state || 'Ready'} />}
-        </button>
-      </li>
-    )
-  }
-
   const off = own.length - shown.length
 
   return (
@@ -359,14 +335,15 @@ export function AgentHome<A extends HomeAgent>({ agents, sessionInfo, booting, s
           </h1>
           <p className="mt-3 text-[15px] leading-relaxed text-zinc-400" aria-live="polite">{summary}</p>
 
-          {shown.length > 0 ? (
-            <ul className="mt-6 flex flex-wrap gap-2" aria-label="Start a conversation">
-              {shown.map(crewPill)}
-            </ul>
-          ) : (
+          {shown.length === 0 && (
             <p className="mt-6 text-sm text-zinc-500">None of your agents is on — switch one on from the list on the left to chat.</p>
           )}
         </header>
+
+        {shown.length > 0 && (
+          <TodayAgents agents={shown} digest={data.agents} sessionInfo={sessionInfo}
+            booting={booting} switching={switching} onOpen={onOpen} />
+        )}
 
         <Section title="Waiting for you" count={waiting.length} delay={40}
           hint={waiting.length ? 'A yes or no from you and Captain takes it from there.' : undefined}>
