@@ -29,6 +29,9 @@ menu says so ([Updates](#updates)).
   "Send when I stop talking" a pause — or letting go of the held key once you
   said something — sends it). You can let go as soon as the ring is full and then talk. Empty = *Handle it*. One-click actions: Explain, Summarize, Draft a
   reply, Improve, Translate, What's wrong?, Make tasks, Remember, Save it.
+- **Which agent gets it** is the name at the top of the panel. Its list is read again from Flight Deck each
+  time you open it (what is known shows at once, the open list is redrawn with the answer), in three groups,
+  each by name: Active, Asleep (the deck wakes one for a request) and Turned off.
 - The agent's steps and answer show in the panel; **Copy** or **Paste into
   <app>** puts it back where you were; ask follow-ups about the same capture.
 - **Tell the agent something while it works.** The message box stays in the panel during a run: what you write
@@ -140,8 +143,15 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
   a click with the pointer (`Front.swift`).
 - **You see the pointer go.** Most of what an agent does needs no pointer. When it has to click with the real one,
   the pointer doesn't jump: it travels there in a second or so, wearing a larger pointer in Captain's colour with
-  the agent's name, clicks, and travels back to where you had it. Move your mouse on the way and the real pointer
-  is yours again; only the mark goes on to the target (`AgentPointer.swift`).
+  the agent's name, clicks, and stays there: it is not carried back to where you had it. Move your mouse on the
+  way and the real pointer is yours again; only the mark goes on to the target (`AgentPointer.swift`). The agent's
+  first move in an app starts at your mouse, and every one after that starts where the agent last had the pointer
+  in that app's window — where the pointer still is, unless you moved the mouse meanwhile, and then it is put
+  there first — so you watch one hand going from one thing to the next. A press of the same thing again takes no
+  second of standing still. A window you moved takes that place along; after five minutes without a move, or
+  when the place is no longer in the window, the next move starts at your mouse again. How fast the pointer
+  travels is yours to choose in Settings › Hands › Pointer speed: normal (1 to 1.6 seconds a move), slow (half
+  that speed) or fast (one and a half times).
 - **The wheel, and zoom.** A window with no scroll bar of its own (a map, a drawing, a 3D view, a game) is
   moved by the wheel where the pointer is. `scroll` with `at` turns the real wheel at that point, a notch at a
   time (`dir` up, down, left or right; `notches`, 3 when none is said). `zoom` with `dir` in or out makes what the

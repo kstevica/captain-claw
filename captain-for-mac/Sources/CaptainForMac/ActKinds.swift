@@ -164,11 +164,17 @@ extension HandsSession {
             throw covered(what)
         }
         // The pointer is seen travelling there as this agent's (AgentPointer), not jumping.
-        let home = Synth.pointer
         let pointer = AgentPointer.shared
-        let went = await pointer.travel(to: pt, as: gate.who) { !self.gate.store.stopped.contains(self.gate.agent) && !self.gate.paused }
+        // …from where this agent last had it in this app, when it had it there: one hand going on, not one that
+        // comes from the person's mouse each time.
+        let frame = win.flatMap { AX.frame($0) }
+        let went = await pointer.travel(to: pt, as: gate.who, from: pointer.start(agent: gate.agent, pid: t.pid, window: frame)) {
+            !self.gate.store.stopped.contains(self.gate.agent) && !self.gate.paused
+        }
+        // It stays where it went, whatever comes of the act: that is the agent's place in this app now.
+        if went { pointer.left(at: pt, agent: gate.agent, pid: t.pid, window: frame) }
         func leave(_ fail: Fail) async -> Fail {
-            await pointer.back(to: home, withPointer: went)
+            await pointer.done()
             await back()
             return fail
         }
@@ -193,17 +199,15 @@ extension HandsSession {
                 throw await leave(Fail("interrupted", "The person is holding a key (⌘, ⌃, ⌥ or ⇧), and with it held that would do another thing, so nothing was \(verb). Try once more when they are not using the keyboard."))
             }
         }
-        // Where the person has the pointer now, when they took it on the way: it goes back there.
-        let theirs = went ? home : Synth.pointer
+        // Where the person has the pointer now, when they took it on the way: a click sent to another place takes
+        // the pointer there, and it is put back in their hand.
+        let theirs = went ? nil : Synth.pointer
         if let doing { await doing(pt) } else { Synth.click(at: pt, times: times) }
+        pointer.left(at: pt, agent: gate.agent, pid: t.pid, window: frame)
         await HandsCLI.nap(0.05)
         put()
-        if went {
-            await pointer.back(to: home, withPointer: true)
-        } else {
-            if let theirs { CGWarpMouseCursorPosition(theirs) }
-            await pointer.back(to: theirs, withPointer: false)
-        }
+        if let theirs { CGWarpMouseCursorPosition(theirs) }
+        await pointer.done()
         await back()
     }
 

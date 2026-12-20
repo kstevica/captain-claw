@@ -405,7 +405,8 @@ extension ScreenImage {
 
     static func aimCheckCLI() {
         let all = aimChecks() + HandsSession.twoPlacesChecks() + Synth.keyChecks() + LiveView.checks() + ActivityLog.checks()
-            + RTMP.checks() + StageMixer.checks() + Stage.checks() + GoLive.checks() + PanelSize.checks() + Wheel.checks() + SettingsPage.checks() + SettingsText.checks()
+            + RTMP.checks() + StageMixer.checks() + Stage.checks() + GoLive.checks() + PanelSize.checks() + Wheel.checks() + SettingsPage.checks() + SettingsText.checks() + AgentPointer.checks()
+            + AgentList.checks() + MainActor.assumeIsolated { AgentMenuController.checks() }
         let failed = all.filter { !$0.ok }
         let report: [String: Any] = ["ok": failed.isEmpty, "passed": all.count - failed.count,
                                      "failed": failed.map { ["check": $0.name, "note": $0.note] },

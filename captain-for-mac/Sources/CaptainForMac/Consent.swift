@@ -49,6 +49,8 @@ final class HandsStore: ObservableObject {
     @Published var noAsk: Bool { didSet { d?.set(noAsk, forKey: "handsNoAsk") } }
     /// The window an agent works in comes to the front (Front.swift). On unless the person turns it off.
     @Published var front: Bool { didSet { d?.set(front, forKey: "handsFront") } }
+    /// How fast an agent's pointer travels (AgentPointer.swift). Normal unless the person chooses another.
+    @Published var pointerSpeed: PointerSpeed { didSet { d?.set(pointerSpeed.rawValue, forKey: "handsPointerSpeed") } }
     /// Files pass between this Mac and an agent (Files.swift). On unless the person turns it off.
     @Published var files: Bool { didSet { d?.set(files, forKey: "handsFiles") } }
     /// The folder files from agents are saved in; what is in it an agent takes without a question.
@@ -81,6 +83,7 @@ final class HandsStore: ObservableObject {
         anyApp = defaults?.bool(forKey: "handsAnyApp") ?? false
         noAsk = defaults?.bool(forKey: "handsNoAsk") ?? false
         front = (defaults?.object(forKey: "handsFront") as? Bool) ?? true
+        pointerSpeed = PointerSpeed(rawValue: defaults?.string(forKey: "handsPointerSpeed") ?? "") ?? .normal
         files = (defaults?.object(forKey: "handsFiles") as? Bool) ?? true
         filesFolder = defaults?.string(forKey: "handsFilesFolder") ?? HandsStore.usualFilesFolder
         answers = (defaults?.dictionary(forKey: "handsAnswers") as? [String: [String: String]]) ?? [:]

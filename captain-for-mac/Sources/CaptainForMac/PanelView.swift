@@ -149,42 +149,6 @@ struct Header: View {
     }
 }
 
-struct AgentMenu: View {
-    @EnvironmentObject var captain: Captain
-    @EnvironmentObject var prefs: Prefs
-
-    var body: some View {
-        Menu {
-            if let agents = captain.me?.agents, !agents.isEmpty {
-                ForEach(agents) { a in
-                    Button {
-                        prefs.agentSlug = a.slug
-                        captain.objectWillChange.send()
-                    } label: {
-                        Text(a.name + (a.running ? "" : a.asleep ? " · asleep" : " · \(a.status ?? "off")"))
-                    }
-                }
-            } else if captain.loadingMe {
-                Text("Loading your agents…")
-            } else {
-                Text(captain.meError ?? "No agents")
-                Button("Try again") { Task { await captain.refreshMe() } }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(captain.agent?.running == true ? Color.green : Color.secondary.opacity(0.6))
-                    .frame(width: 7, height: 7)
-                Text(captain.agent?.name ?? (captain.loadingMe ? "Loading…" : "Pick an agent"))
-                    .lineLimit(1)
-            }
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("Which agent gets it")
-    }
-}
-
 // ── Compose ──────────────────────────────────────────────────────────
 
 struct ComposeView: View {
