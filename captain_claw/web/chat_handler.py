@@ -301,7 +301,10 @@ _CARD_PAGE_EXT = frozenset({".html", ".htm", ".svg"})
 def _carded_this_turn(messages: list[dict], base: Path | None) -> set[str]:
     """Resolved paths of the files the turn's tool outputs already showed in
     the web chat (relative ones are read against the agent's runtime base)."""
-    from captain_claw.platform_adapter import extract_image_paths_from_tool_output
+    from captain_claw.platform_adapter import (
+        extract_image_paths_from_tool_output,
+        given_mac_pictures,
+    )
 
     raw: list[str] = []
     for msg in messages:
@@ -313,6 +316,8 @@ def _carded_this_turn(messages: list[dict], base: Path | None) -> set[str]:
             continue
         if tool in _CARDED_IMAGE_TOOLS:
             raw.extend(str(p) for p in extract_image_paths_from_tool_output(content))
+        elif tool == "mac":      # a picture of their Mac taken for the person (shot with send=true)
+            raw.extend(str(p) for p in given_mac_pictures(content))
         if tool == "write":
             m = _WRITTEN_PAGE_RE.search(content)
             if m:

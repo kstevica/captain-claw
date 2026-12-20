@@ -545,6 +545,51 @@ async def test_a_picture_is_kept_as_the_agents_file(deck, agent_of, tmp_path):  
         assert mac.acts[3]["args"] == {"max_side": mac_tool.SHOT_SIDE}
 
 
+async def test_a_picture_taken_for_the_person_is_kept_for_the_chat_they_wrote_from(deck, agent_of, tmp_path):  # noqa: F811
+    # Asked from a phone for a screenshot of the Mac, an agent took pictures only it could see, and the person
+    # got words. shot with send=true keeps the picture where every chat picks up the turn's pictures from.
+    from captain_claw import mac_ledger
+    from captain_claw.platform_adapter import given_mac_pictures
+
+    jpeg = b"\xff\xd8\xff\xe0" + b"picture" * 10
+    shot = {"ok": True, "content": "A picture of “Shopping”: 800×600 pixels.", "image": base64.b64encode(jpeg).decode(),
+            "image_type": "image/jpeg", "data": {"pixels": [800, 600], "in_app": "Notes"}}
+    async with FakeMac(deck["ws"], await deck["pat"](), answer=lambda a: shot) as mac:
+        kw = _kwargs(tmp_path, _look_inline=True)
+        got = await MacTool().execute(action="shot", app="Notes", send=True, **kw)
+        assert got.success and len(got.images) == 1                     # the agent sees it as well
+        files = list((tmp_path / "saved" / mac_ledger.GIVEN_DIR / "s-1").glob("screenshot-*.jpg"))
+        assert len(files) == 1 and files[0].read_bytes() == jpeg
+        assert not list((tmp_path / "saved" / "media").glob("**/*.jpg"))
+        assert f"{mac_ledger.GIVEN_MARK}{files[0]}" in got.content.splitlines() and mac_tool.GIVEN_NOTE in got.content
+        assert given_mac_pictures(got.content) == [files[0].resolve()]
+        # Taken larger than a picture the agent only reads, and never swapped for a live view's words.
+        assert mac.acts[0]["args"] == {"app": "Notes", "max_side": mac_tool.SEND_SIDE}
+        tally = mac_ledger.of(kw["_agent"])
+        assert tally.pictures == 1 and tally.given == ["Notes"] and tally.acted == 0
+        # A second one in the same second has its own file; a size the agent names is kept.
+        again = await MacTool().execute(action="screenshot", share="yes", max_side=1200, **kw)
+        assert len(given_mac_pictures(again.content)) == 1 and given_mac_pictures(again.content) != [files[0].resolve()]
+        assert mac.acts[1]["args"] == {"max_side": 1200}
+        # A picture the agent takes to see by is its own: no line, the old folder.
+        own = await MacTool().execute(action="shot", app="Notes", **kw)
+        assert mac_ledger.GIVEN_MARK not in own.content and given_mac_pictures(own.content) == []
+        assert len(list((tmp_path / "saved" / "media" / "s-1").glob("mac_*.jpg"))) == 1
+        assert mac_ledger.of(kw["_agent"]).pictures == 3 and len(mac_ledger.of(kw["_agent"]).given) == 2
+        # Asked for at the Mac itself, where a reply shows no picture: the agent is told so.
+        at_mac = {**kw, "_agent": types.SimpleNamespace(_turn_source=(mac_ledger.MAC_SOURCE, "Captain for Mac"))}
+        there = await MacTool().execute(action="shot", send=True, **at_mac)
+        assert mac_tool.GIVEN_AT_MAC in there.content and mac_tool.GIVEN_NOTE not in there.content
+
+
+def test_send_is_read_from_the_words_a_model_writes_for_it():
+    assert mac_tool.mend("screenshot", {"to_user": True}) == ("shot", {"send": True})
+    assert mac_tool.mend("shot", {"send": False, "share": True}) == ("shot", {"send": False, "share": True})
+    assert mac_tool.mend("press", {"share": True}) == ("press", {"share": True})      # only a picture is sent
+    assert all(mac_tool.wants_sent(v) for v in (True, 1, "true", "Yes", "1"))
+    assert not any(mac_tool.wants_sent(v) for v in (False, None, 0, "", "false", "no", [], {}))
+
+
 async def test_text_read_off_a_picture_and_a_point_in_it(deck, agent_of, tmp_path):  # noqa: F811
     def answer(act):
         if act["action"] == "see":
@@ -918,7 +963,8 @@ def test_every_agent_under_a_deck_has_the_tool_and_the_computer_user_knows_it():
     # A long description costs every agent tokens on every call: keep it in hand.
     # (2600 at first; then drag, drop, get_file, put_file, the playbooks, quick and copied; then windows worked
     # from their picture, and learned; then the wheel at a point, and zoom.)
-    assert len(MacTool.description) < 4560
+    # …and a picture taken for the person (shot send=true).
+    assert len(MacTool.description) < 4700
 
 
 def test_zoom_and_the_wheel_at_a_point_are_acts_of_their_own():

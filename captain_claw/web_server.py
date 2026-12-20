@@ -1009,9 +1009,10 @@ class WebServer:
                     "role": "rephrase",
                     "content": str(output or ""),
                 })
-            if normalized in ("image_gen", "image_manipulation", "visualize", "termux", "browser") and output and not str(output).strip().lower().startswith("error"):
-                from captain_claw.platform_adapter import extract_image_paths_from_tool_output
-                for img_path in extract_image_paths_from_tool_output(str(output)):
+            if normalized in ("image_gen", "image_manipulation", "visualize", "termux", "browser", "mac") and output:
+                from captain_claw.platform_adapter import tool_picture_paths
+                # mac: only a picture of their Mac taken for the person (shot with send=true).
+                for img_path in tool_picture_paths(normalized, str(output), self._CHAT_PICTURE_TOOLS):
                     send({"type": "chat_message", "role": "image", "content": str(img_path)})
             if normalized == "visualize" and output and not str(output).strip().lower().startswith("error"):
                 import re as _re
@@ -1145,6 +1146,8 @@ class WebServer:
         self._broadcast({"type": "response_stream", "text": text,
                          "label": str(getattr(self.agent, "_stream_label", "") or "")})
 
+    # Tools whose Path: lines are pictures the web chat shows as the turn runs.
+    _CHAT_PICTURE_TOOLS: tuple[str, ...] = ("image_gen", "image_manipulation", "visualize", "termux", "browser")
     _THINKING_SILENT_TOOLS: set[str] = {
         "llm_trace", "pipeline_trace", "memory_select", "memory_semantic_select",
         "memory_deep_select", "compaction", "guard_input", "guard_output", "guard_web", "guard_exec",
@@ -1170,9 +1173,10 @@ class WebServer:
                 "role": "rephrase",
                 "content": str(output or ""),
             })
-        if normalized in ("image_gen", "image_manipulation", "visualize", "termux", "browser") and output and not str(output).strip().lower().startswith("error"):
-            from captain_claw.platform_adapter import extract_image_paths_from_tool_output
-            for img_path in extract_image_paths_from_tool_output(str(output)):
+        if normalized in ("image_gen", "image_manipulation", "visualize", "termux", "browser", "mac") and output:
+            from captain_claw.platform_adapter import tool_picture_paths
+            # mac: only a picture of their Mac taken for the person (shot with send=true).
+            for img_path in tool_picture_paths(normalized, str(output), self._CHAT_PICTURE_TOOLS):
                 self._broadcast({
                     "type": "chat_message",
                     "role": "image",

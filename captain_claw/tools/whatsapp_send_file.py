@@ -356,6 +356,7 @@ async def collect_turn_media(
         effective_turn_start_idx,
         extract_audio_paths_from_tool_output,
         extract_image_paths_from_tool_output,
+        given_mac_pictures,
     )
 
     session = getattr(agent, "session", None)
@@ -372,6 +373,8 @@ async def collect_turn_media(
             continue
         if tool in _DELIVERED_IMAGE_TOOLS:
             found.extend(extract_image_paths_from_tool_output(content))
+        elif tool == "mac":      # a picture of their Mac taken for the person (shot with send=true)
+            found.extend(given_mac_pictures(content))
         elif tool in _DELIVERED_AUDIO_TOOLS:
             found.extend(extract_audio_paths_from_tool_output(content))
     # Only deliverables: inside this agent's saved/ area, made this turn.

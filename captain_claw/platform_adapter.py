@@ -168,6 +168,37 @@ def extract_image_paths_from_tool_output(content: str) -> list[Path]:
 
 # Tools whose Path: lines are pictures made this turn (browser: screenshots).
 _PICTURE_MAKERS = ("image_gen", "image_manipulation", "visualize", "termux", "browser", "payments")
+# The tool that works the person's Mac. Its pictures are the agent's own eyes, many a turn, and stay with it —
+# all but the ones it took for the person (shot with send=true), which its answer names on a line of their own.
+MAC_TOOL = "mac"
+
+
+def given_mac_pictures(content: str) -> list[Path]:
+    """The pictures of the person's Mac that a ``mac`` answer hands them: files that exist, in the folder such
+    pictures are kept in (:func:`captain_claw.mac_ledger.given_pictures`)."""
+    from captain_claw.mac_ledger import given_pictures
+
+    paths: list[Path] = []
+    for raw in given_pictures(content):
+        try:
+            resolved = Path(raw).expanduser().resolve()
+        except Exception:
+            continue
+        if resolved.is_file() and resolved.suffix.lower() in _IMAGE_EXTENSIONS and resolved not in paths:
+            paths.append(resolved)
+    return paths
+
+
+def tool_picture_paths(tool_name: str, content: str, makers: tuple[str, ...] | frozenset[str]) -> list[Path]:
+    """The pictures one tool answer made for the person: the ``Path:`` lines of a picture-making tool (*makers*),
+    the given pictures of the Mac's tool, nothing from an answer that is an error."""
+    tool = str(tool_name or "").strip().lower()
+    text = str(content or "")
+    if text.strip().lower().startswith("error"):
+        return []
+    if tool == MAC_TOOL:
+        return given_mac_pictures(text)
+    return extract_image_paths_from_tool_output(text) if tool in makers else []
 
 
 def collect_turn_generated_image_paths(
@@ -176,6 +207,7 @@ def collect_turn_generated_image_paths(
 ) -> list[Path]:
     """Pictures the current turn made for the user: what image_gen,
     image_manipulation, visualize, termux and browser screenshots reported,
+    the pictures of their Mac taken for them (mac shot with send=true),
     plus pictures the session wrote this turn that the reply names. Only
     deliverables — a ``Path:`` line in a web page or its vision description
     can't send a local file (:mod:`turn_deliverables`)."""
@@ -186,11 +218,13 @@ def collect_turn_generated_image_paths(
     for msg in session.messages[max(0, int(turn_start_idx)):]:
         if str(msg.get("role", "")).strip().lower() != "tool":
             continue
-        if str(msg.get("tool_name", "")).strip().lower() not in _PICTURE_MAKERS:
+        tool = str(msg.get("tool_name", "")).strip().lower()
+        if tool not in _PICTURE_MAKERS and tool != MAC_TOOL:
             continue
         if str(msg.get("content", "")).strip().lower().startswith("error:"):
             continue
-        for path in extract_image_paths_from_tool_output(str(msg.get("content", ""))):
+        for path in (given_mac_pictures(str(msg.get("content", ""))) if tool == MAC_TOOL
+                     else extract_image_paths_from_tool_output(str(msg.get("content", "")))):
             key = str(path)
             if key in seen:
                 continue
