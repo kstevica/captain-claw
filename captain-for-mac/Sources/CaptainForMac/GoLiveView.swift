@@ -23,7 +23,7 @@ struct GoLiveTab: View {
                     Image(systemName: live.state == .live ? "record.circle.fill" : "dot.radiowaves.left.and.right")
                         .foregroundStyle(live.state == .live ? Color.red : Color.secondary)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(live.state == .off ? "The stream is off" : live.status).font(live.state == .off ? .body : .body.monospacedDigit())
+                        Text(live.state == .off ? "The stream is off" : live.status).monospacedDigit()
                         if live.state == .off {
                             SettingNote(saved ? "Ready: it goes to \(prefs.streamService.label)." : "Paste your \(prefs.streamService.label) stream key below first.")
                         }
@@ -60,7 +60,7 @@ struct GoLiveTab: View {
                     }
                 }
             } header: {
-                Text("Where the stream goes")
+                SettingHeader("Where the stream goes")
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     SettingNote("Where to find the key: " + prefs.streamService.keyHelp)
@@ -79,7 +79,7 @@ struct GoLiveTab: View {
                     ForEach(Stage.kbps, id: \.self) { k in Text(String(format: "%.1f Mbit/s", Double(k) / 1000)).tag(k) }
                 }
             } header: {
-                Text("Picture")
+                SettingHeader("Picture")
             } footer: {
                 MoreAbout("The stream shows one window: the one an agent is working, or the app Captain's window is about. It is fitted into the size without changing its shape, with bars where it doesn't fill. Nothing else on your screen is in it. Size, pictures a second and quality are taken when a stream begins.", label: "What is in the picture")
             }
@@ -94,13 +94,13 @@ struct GoLiveTab: View {
                 }
                 .disabled(!prefs.streamOverlay)
             } header: {
-                Text("Captain's window")
+                SettingHeader("Captain's window")
             }
             Section {
                 SettingToggle("The app's sound", note: "What the window's app plays.", isOn: $prefs.streamAppSound)
                 SettingToggle("Captain's voice", note: "What Captain says aloud.", isOn: $prefs.streamVoice)
             } header: {
-                Text("Sound")
+                SettingHeader("Sound")
             } footer: {
                 SettingNote("Your microphone has its own button in Captain's window while a stream is on. Every stream begins with it off. With speakers on, the microphone also hears the app: headphones keep that out.")
             }

@@ -78,7 +78,9 @@ agents on this Mac, more), with a search above them that finds a page by what is
 "turbo", "login"). **Overview** comes first: it says in a line each how things stand (connected or not, what
 macOS allows, the trigger, voice, whether agents can use this Mac, turbo, live view, away mode, the stream)
 and has a button to the page that changes it. Every switch says in a line what it does; the long explanation
-of a section is folded under "How this works". The window can be made larger.
+of a section is folded under "How this works". The window can be made larger, and **General → Text size**
+(Small, Medium, Large, Larger) sets the size of the text in Settings as well as in Captain's window; the
+value shown in a drop-down stays at the system's size.
 
 `CaptainForMac --settings-picture <folder>` (debug build) lays every page out off the screen and writes a
 picture of each, without changing what you set.

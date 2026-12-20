@@ -206,18 +206,20 @@ struct AboutTab: View {
 
     var body: some View {
         Form {
-            Section("This copy") {
+            Section {
                 LabeledContent("Version", value: AppInfo.versionLine)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(signature.words)
                     if signature.kind == .developerID, !signature.team.isEmpty {
                         Text("Team \(signature.team). You can check it yourself: in Terminal, codesign -dv --verbose=2 on the app shows the same name.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .settingsFont(.note).foregroundStyle(.secondary)
                     }
                     if !signature.hardened, signature.kind != .none {
-                        Text("The hardened runtime is off in this build.").font(.caption).foregroundStyle(.orange)
+                        Text("The hardened runtime is off in this build.").settingsFont(.note).foregroundStyle(.orange)
                     }
                 }
+            } header: {
+                SettingHeader("This copy")
             }
             Section {
                 Text(updates.line)
@@ -234,17 +236,17 @@ struct AboutTab: View {
                     Text("It comes from your Flight Deck. Unzip it, quit Captain, put the new app in Applications in place of this one, and open it."
                          + (updates.servedNotarized ? "" : " That copy isn't notarized: if macOS won't open it, press Open Anyway in System Settings › Privacy & Security.")
                          + (signature.keepsPermissions ? "" : " macOS will ask for the permissions again."))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .settingsFont(.note).foregroundStyle(.secondary)
                 }
                 HStack {
                     Button(updates.checking ? "Checking…" : "Check now") { Task { await captain.checkForUpdate() } }
                         .disabled(updates.checking || !captain.connected)
                     if let at = updates.checkedAt {
-                        Text("Checked \(at.formatted(date: .omitted, time: .shortened)).").font(.caption).foregroundStyle(.secondary)
+                        Text("Checked \(at.formatted(date: .omitted, time: .shortened)).").settingsFont(.note).foregroundStyle(.secondary)
                     }
                 }
             } header: {
-                Text("Updates")
+                SettingHeader("Updates")
             } footer: {
                 SettingNote(captain.connected
                      ? "Captain asks only your Flight Deck: when it starts, when it connects and a few times a day. Nothing installs itself."
