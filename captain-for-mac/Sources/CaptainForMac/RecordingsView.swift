@@ -369,8 +369,7 @@ struct RecordingsTab: View {
                     }
                 }
             } footer: {
-                Text("Noted: presses, ticks, what a field reads when you leave it, pop-up choices, menu commands, shortcuts — each by the name of the thing, not its place. Never noted: your keystrokes, anything typed into a password field, anything in a password manager, System Settings or the system's own prompts. A recording gives an agent no more than it has: when it runs, every step still asks what this Mac asks (the app, and a yes before what can't be taken back).")
-                    .font(.caption).foregroundStyle(.secondary)
+                MoreAbout("Noted: presses, ticks, what a field reads when you leave it, pop-up choices, menu commands, shortcuts — each by the name of the thing, not its place. Never noted: your keystrokes, anything typed into a password field, anything in a password manager, System Settings or the system's own prompts. A recording gives an agent no more than it has: when it runs, every step still asks what this Mac asks (the app, and a yes before what can't be taken back).", label: "What is noted, and what never is")
             }
             Section("Your recordings") {
                 if !captain.connected {

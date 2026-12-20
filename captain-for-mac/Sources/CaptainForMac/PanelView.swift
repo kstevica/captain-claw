@@ -109,7 +109,7 @@ struct Header: View {
             if captain.connected {
                 AgentMenu()
             } else {
-                Button("Connect…") { captain.openSettings?() }
+                Button("Connect…") { captain.settingsTab = "deck"; captain.openSettings?() }
                     .buttonStyle(.borderless)
                     .foregroundStyle(accent)
             }

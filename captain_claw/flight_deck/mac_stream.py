@@ -2,7 +2,7 @@
 
 An agent that works a window from its picture (a game, a canvas) sees it only when it asks: a shot, a
 model's turn to read it, a step, and the screen has long moved on. With live view switched on at the Mac
-(Captain for Mac › Settings › Hands), the app sends a picture of the worked window every so often while
+(Captain for Mac › Settings › Live view), the app sends a picture of the worked window every so often while
 an agent's run is working there, over the socket the Mac already holds (``mac_hands.desk_ws``):
 
     {"type": "frame", "seq", "agent": slug, "app", "window", "every", "keep",

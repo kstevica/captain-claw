@@ -374,7 +374,7 @@ final class HandsGate {
         }
         // A locked Mac shows its windows to nobody, and the person isn't there to see what is done.
         if let remote, !store.away {
-            throw Fail("away_off", "This task came from \(remote), not from the Mac, and away mode is off there. Nothing on the Mac is read or worked for it. The person turns it on at the Mac: Captain for Mac › Settings › Hands › Away mode.")
+            throw Fail("away_off", "This task came from \(remote), not from the Mac, and away mode is off there. Nothing on the Mac is read or worked for it. The person turns it on at the Mac: Captain for Mac › Settings › Away mode.")
         }
         if ScreenLock.locked {
             throw Fail("locked", "This Mac's screen is locked. Nothing on it is read or worked until the person unlocks it. Tell them, and go on with what doesn't need the Mac.")

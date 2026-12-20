@@ -19,24 +19,533 @@ enum Permissions {
     }
 }
 
+// ── The pages ────────────────────────────────────────────────────────
+//
+// Settings is a list of pages down the side and one page beside it. A page says in a line what it is for;
+// every switch says in a line what it does; the long explanation of a section is folded away under "How
+// this works". The first page, Overview, says how things stand and leads to the page that changes each.
+
+enum SettingsPage: String, CaseIterable, Identifiable {
+    case overview, deck, permissions, general, trigger, capture, voice, hands, turbo, liveView, away, record, recordings, live, about
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .overview: return "Overview"
+        case .deck: return "Flight Deck"
+        case .permissions: return "Permissions"
+        case .general: return "General"
+        case .trigger: return "Trigger"
+        case .capture: return "What it reads"
+        case .voice: return "Voice"
+        case .hands: return "Hands"
+        case .turbo: return "Turbo"
+        case .liveView: return "Live view"
+        case .away: return "Away mode"
+        case .record: return "Apps and record"
+        case .recordings: return "Recordings"
+        case .live: return "Go live"
+        case .about: return "About"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .overview: return "square.grid.2x2"
+        case .deck: return "antenna.radiowaves.left.and.right"
+        case .permissions: return "lock.shield"
+        case .general: return "gearshape"
+        case .trigger: return "keyboard"
+        case .capture: return "text.viewfinder"
+        case .voice: return "mic"
+        case .hands: return "hand.point.up.left"
+        case .turbo: return "bolt"
+        case .liveView: return "eye"
+        case .away: return "figure.walk"
+        case .record: return "list.bullet.rectangle"
+        case .recordings: return "record.circle"
+        case .live: return "dot.radiowaves.left.and.right"
+        case .about: return "info.circle"
+        }
+    }
+
+    /// What the page is for, in a line under its title.
+    var summary: String {
+        switch self {
+        case .overview: return "How things stand, and where to change each."
+        case .deck: return "The Flight Deck this Mac talks to, and the agent your requests go to."
+        case .permissions: return "What macOS lets Captain do."
+        case .general: return "Text size, and opening Captain when you log in."
+        case .trigger: return "How you open Captain: a held key, or a button."
+        case .capture: return "What Captain takes from the screen along with your request."
+        case .voice: return "Saying a task, hearing how it went, and which speech recognition listens."
+        case .hands: return "Whether your agents may read and work the apps on this Mac, and what they may do without asking."
+        case .turbo: return "Short requests done in seconds."
+        case .liveView: return "For windows that don't wait, like a game: the agent follows the window as it changes."
+        case .away: return "Whether a task from your phone or a schedule may use this Mac."
+        case .record: return "The apps you answered Always or Never for, and what agents did here lately."
+        case .recordings: return "Show a thing once in your apps; an agent does it again."
+        case .live: return "Send the window an agent is working to a streaming service."
+        case .about: return "This copy of Captain, and its updates."
+        }
+    }
+
+    /// What is on the page, for the search: the words a person would look for.
+    var words: String {
+        switch self {
+        case .overview: return "status ready set up summary"
+        case .deck: return "connect connection disconnect address server pair pairing code token agent send to"
+        case .permissions: return "accessibility screen recording microphone speech recognition allow privacy restart tcc"
+        case .general: return "text size font small large look appearance login start open at login launch"
+        case .trigger: return "hold key fn globe right command option shift control seconds floating button menu bar ring shortcut"
+        case .capture: return "window text pointer ocr selection copy clipboard screenshot picture context chip"
+        case .voice: return "microphone dictation talk speak say read aloud voice soniox language locale stt tts headphones interrupt listen"
+        case .hands: return "agents use this mac terminal scripting any app without asking send delete pay install confirm yolo front window files folder pass"
+        case .turbo: return "quick fast short requests jev pictures check progress speed"
+        case .liveView: return "pictures pace every second game descriptions follow watch fast speed"
+        case .away: return "away phone schedule cron hours display awake lock remote"
+        case .record: return "always never forget answers apps log recent history record stopped"
+        case .recordings: return "record recording replay steps show once macro"
+        case .live: return "stream twitch youtube facebook rtmp rtmps stream key address size 720p 1080p quality bitrate overlay corner sound microphone broadcast"
+        case .about: return "version update download signature signed notarized developer id build"
+        }
+    }
+
+    struct Group: Identifiable {
+        let name: String
+        let pages: [SettingsPage]
+        var id: String { name + (pages.first?.rawValue ?? "") }
+    }
+
+    static let groups: [Group] = [
+        Group(name: "", pages: [.overview]),
+        Group(name: "Set up", pages: [.deck, .permissions, .general]),
+        Group(name: "Asking Captain", pages: [.trigger, .capture, .voice]),
+        Group(name: "Agents on this Mac", pages: [.hands, .turbo, .liveView, .away, .record]),
+        Group(name: "More", pages: [.recordings, .live, .about]),
+    ]
+
+    /// The page a name stands for: the names other parts of the app open Settings at.
+    static func named(_ tag: String) -> SettingsPage { SettingsPage(rawValue: tag) ?? .overview }
+
+    /// The pages a search finds, the ones named by it first: every word typed has to be in the page's title,
+    /// its line or its words.
+    static func found(_ query: String) -> [SettingsPage] {
+        let wanted = query.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        let order = groups.flatMap(\.pages)
+        guard !wanted.isEmpty else { return order }
+        func hay(_ p: SettingsPage) -> String { (p.title + " " + p.summary + " " + p.words).lowercased() }
+        let hits = order.filter { p in wanted.allSatisfy { hay(p).contains($0) } }
+        let byTitle = hits.filter { p in wanted.allSatisfy { p.title.lowercased().contains($0) } }
+        return byTitle + hits.filter { !byTitle.contains($0) }
+    }
+
+    static func checks() -> [(name: String, ok: Bool, note: String)] {
+        var out: [(name: String, ok: Bool, note: String)] = []
+        func add(_ name: String, _ ok: Bool, note: String = "") { out.append((name, ok, note)) }
+        let listed = groups.flatMap(\.pages)
+        add("every page of Settings is in the list once", listed.count == allCases.count && Set(listed) == Set(allCases), note: "\(listed.count)")
+        let old = ["deck", "trigger", "capture", "voice", "permissions", "hands", "recordings", "live", "about"]
+        add("the names the app opens Settings at are still pages", old.allSatisfy { SettingsPage(rawValue: $0) != nil } && named("nothing") == .overview)
+        // The names other texts send a person to ("Settings › Hands").
+        let said = ["Flight Deck", "Trigger", "What it reads", "Voice", "Permissions", "Hands", "Turbo", "Live view", "Away mode", "Recordings", "Go live", "About"]
+        add("…and the pages other texts name are called that", said.allSatisfy { name in allCases.contains { $0.title == name } })
+        add("a search finds a page by what is on it", found("turbo").first == .turbo && found("stream key").first == .live
+            && found("accessibility").first == .permissions && found("game").first == .liveView && found("facebook") == [.live] && found("login") == [.general])
+        add("…the page named by it first", found("voice").first == .voice && found("hands").first == .hands)
+        add("…every word typed has to be there, and nothing typed is every page", found("stream turbo").isEmpty && found("  ") == listed && found("zzz").isEmpty)
+        add("every page says what it is for", allCases.allSatisfy { !$0.summary.isEmpty && !$0.icon.isEmpty })
+        return out
+    }
+}
+
+enum SettingsSize {
+    static let usual = NSSize(width: 860, height: 640)
+    static let least = NSSize(width: 760, height: 480)
+    static let side: CGFloat = 216
+}
+
 struct SettingsView: View {
     @EnvironmentObject var captain: Captain
     @EnvironmentObject var prefs: Prefs
+    @ObservedObject private var hands = HandsStore.shared
+    @State private var query = ""
+
+    private var page: SettingsPage { SettingsPage.named(captain.settingsTab) }
 
     var body: some View {
-        TabView(selection: $captain.settingsTab) {
-            ConnectionTab().tabItem { Label("Flight Deck", systemImage: "antenna.radiowaves.left.and.right") }.tag("deck")
-            TriggerTab().tabItem { Label("Trigger", systemImage: "keyboard") }.tag("trigger")
-            CaptureTab().tabItem { Label("What it reads", systemImage: "text.viewfinder") }.tag("capture")
-            VoiceTab().tabItem { Label("Voice", systemImage: "mic") }.tag("voice")
-            PermissionsTab().tabItem { Label("Permissions", systemImage: "lock.shield") }.tag("permissions")
-            HandsTab().tabItem { Label("Hands", systemImage: "hand.point.up.left") }.tag("hands")
-            RecordingsTab().tabItem { Label("Recordings", systemImage: "record.circle") }.tag("recordings")
-            GoLiveTab().tabItem { Label("Go live", systemImage: "dot.radiowaves.left.and.right") }.tag("live")
-            AboutTab().tabItem { Label("About", systemImage: "info.circle") }.tag("about")
+        HStack(spacing: 0) {
+            sidebar.frame(width: SettingsSize.side)
+            Divider()
+            VStack(alignment: .leading, spacing: 0) {
+                PageHeader(page: page)
+                Divider()
+                content(page).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
-        .padding(18)
-        .frame(width: 660, height: 470)
+        .frame(minWidth: SettingsSize.least.width, idealWidth: SettingsSize.usual.width,
+               minHeight: SettingsSize.least.height, idealHeight: SettingsSize.usual.height)
+    }
+
+    @ViewBuilder private func content(_ page: SettingsPage) -> some View {
+        switch page {
+        case .overview: OverviewPage()
+        case .deck: ConnectionTab()
+        case .permissions: PermissionsTab()
+        case .general: GeneralPage()
+        case .trigger: TriggerTab()
+        case .capture: CaptureTab()
+        case .voice: VoiceTab()
+        case .hands: HandsTab()
+        case .turbo: TurboPage()
+        case .liveView: LiveViewPage()
+        case .away: AwayPage()
+        case .record: HandsRecordPage()
+        case .recordings: RecordingsTab()
+        case .live: GoLiveTab()
+        case .about: AboutTab()
+        }
+    }
+
+    /// Does the page want the person's eye (something not set up, or not allowed)?
+    private func wantsEye(_ p: SettingsPage) -> Bool {
+        switch p {
+        case .deck: return !captain.connected
+        case .permissions: return !ScreenReader.trusted || !ScreenImage.allowed
+        default: return false
+        }
+    }
+
+    private var sidebar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search settings", text: $query)
+                    .textFieldStyle(.plain)
+                    .onSubmit {
+                        if let first = SettingsPage.found(query).first, !query.trimmingCharacters(in: .whitespaces).isEmpty {
+                            captain.settingsTab = first.rawValue
+                        }
+                    }
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                        .accessibilityLabel("Clear the search")
+                }
+            }
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.07)))
+            .padding(10)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                        ForEach(SettingsPage.groups) { group in
+                            if !group.name.isEmpty {
+                                Text(group.name.uppercased())
+                                    .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                                    .padding(.top, 12).padding(.leading, 8).padding(.bottom, 2)
+                            }
+                            ForEach(group.pages) { row($0) }
+                        }
+                    } else {
+                        let hits = SettingsPage.found(query)
+                        if hits.isEmpty {
+                            Text("Nothing in Settings is called that.")
+                                .font(.callout).foregroundStyle(.secondary).padding(8)
+                        }
+                        ForEach(hits) { row($0, line: true) }
+                    }
+                }
+                .padding(.horizontal, 8).padding(.bottom, 10)
+            }
+        }
+        .background(Color.primary.opacity(0.035))
+    }
+
+    private func row(_ p: SettingsPage, line: Bool = false) -> some View {
+        let chosen = p == page
+        return Button {
+            captain.settingsTab = p.rawValue
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: p.icon).frame(width: 18).foregroundStyle(chosen ? accent : Color.secondary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(p.title).fontWeight(chosen ? .semibold : .regular)
+                    if line {
+                        Text(p.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 4)
+                if wantsEye(p) {
+                    Circle().fill(Color.orange).frame(width: 7, height: 7).accessibilityLabel("Needs you")
+                }
+            }
+            .padding(.vertical, 5).padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 6).fill(chosen ? accent.opacity(0.16) : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+
+/// A page's name and what it is for.
+struct PageHeader: View {
+    let page: SettingsPage
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: page.icon)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(RoundedRectangle(cornerRadius: 8).fill(accent))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(page.title).font(.title2.weight(.semibold))
+                Text(page.summary).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20).padding(.vertical, 14)
+    }
+}
+
+/// A switch, and under it a line that says what it does.
+struct SettingToggle: View {
+    let title: String
+    var note: String? = nil
+    @Binding var isOn: Bool
+
+    init(_ title: String, note: String? = nil, isOn: Binding<Bool>) {
+        self.title = title
+        self.note = note
+        self._isOn = isOn
+    }
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if let note {
+                    Text(note).font(.caption).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
+/// A line under a control: what it does, in small print.
+struct SettingNote: View {
+    let text: String
+    var tone: Color = .secondary
+
+    init(_ text: String, tone: Color = .secondary) {
+        self.text = text
+        self.tone = tone
+    }
+
+    var body: some View {
+        Text(text).font(.caption).foregroundStyle(tone)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The long explanation of a section, folded away until it is asked for.
+struct MoreAbout: View {
+    /// Every explanation begins open (the picture check looks at them all).
+    static var beginOpen = false
+
+    let text: String
+    var label = "How this works"
+    @State private var open = MoreAbout.beginOpen
+
+    init(_ text: String, label: String = "How this works") {
+        self.text = text
+        self.label = label
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Button {
+                open.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption2.weight(.semibold))
+                    Text(label).font(.caption)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(accent)
+            if open {
+                Text(text).font(.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// ── Overview ─────────────────────────────────────────────────────────
+
+struct OverviewPage: View {
+    @EnvironmentObject var captain: Captain
+    @EnvironmentObject var prefs: Prefs
+    @ObservedObject private var store = HandsStore.shared
+    @ObservedObject private var link = HandsLink.shared
+    @ObservedObject private var live = GoLive.shared
+    @State private var tick = 0
+    private let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+
+    enum Mark { case good, attention, off }
+
+    private var missing: [String] {
+        var out: [String] = []
+        if !ScreenReader.trusted { out.append("Accessibility") }
+        if !ScreenImage.allowed { out.append("Screen Recording") }
+        if !VoiceInput.micAllowed { out.append("Microphone") }
+        if !VoiceInput.speechAllowed { out.append("Speech Recognition") }
+        return out
+    }
+
+    private var deckLine: String {
+        guard captain.connected else { return "Not connected. Captain needs your Flight Deck to send anything." }
+        guard let me = captain.me else { return "Connected." }
+        return "Connected as \(me.user.name.isEmpty ? me.user.email : me.user.name) to \(me.deck.name)."
+    }
+
+    private var agentLine: String {
+        guard let agents = captain.me?.agents, !agents.isEmpty else { return "No agent yet." }
+        let name = agents.first { $0.slug == prefs.agentSlug }?.name ?? agents[0].name
+        return "Your requests go to \(name)."
+    }
+
+    private var permissionLine: String {
+        let m = missing
+        if m.isEmpty { return "All four are allowed." }
+        return "Not allowed yet: " + m.joined(separator: ", ") + "."
+    }
+
+    private var handsLine: String {
+        guard store.on else { return "Off. No agent reads or works anything on this Mac." }
+        var words = ["On"]
+        words.append(store.anyApp ? "any app without asking" : "asks you app by app")
+        if store.noAsk { words.append("no question before steps that can't be taken back") }
+        return words.joined(separator: " · ") + "."
+    }
+
+    private var turboLine: String {
+        prefs.turbo ? "On. Short requests are done the quick way" + (prefs.turboJev ? ", checked with Jev." : ".") : "Off."
+    }
+
+    private var liveViewLine: String {
+        guard prefs.liveView else { return "Off." }
+        let pace = prefs.liveEvery
+        return "On. A picture " + (pace <= 0 ? "as fast as they are described" : pace == 1 ? "every second" : "every \(pace.formatted()) s")
+            + " while an agent works a window."
+    }
+
+    private var awayLine: String {
+        guard store.away else { return "Off. A task from your phone or a schedule doesn't touch this Mac." }
+        if let until = store.awayUntil, until < Date.distantFuture {
+            return "On until \(until.formatted(date: .omitted, time: .shortened))."
+        }
+        return "On until you turn it off."
+    }
+
+    private var triggerLine: String {
+        var words: [String] = []
+        if prefs.holdKey != .off { words.append("Hold \(prefs.holdKey.label) for \(String(format: "%.1f", prefs.holdSeconds)) s") }
+        if prefs.floatingButton { words.append("the floating button") }
+        words.append("the icon in the menu bar")
+        return words.joined(separator: " · ") + "."
+    }
+
+    private var voiceLine: String {
+        "Listens: \(prefs.voiceMode.label) · Speaks: \(prefs.speakMode.label)"
+    }
+
+    private var liveLine: String {
+        live.state == .off ? "Off. Goes to \(prefs.streamService.label) when you start it." : live.status
+    }
+
+    var body: some View {
+        Form {
+            Section("Ready to use") {
+                line(.deck, deckLine, captain.connected ? .good : .attention, button: captain.connected ? "Open" : "Connect…")
+                if captain.connected {
+                    line(.deck, agentLine, .good, title: "Agent", icon: "person.crop.circle", button: "Change")
+                }
+                line(.permissions, permissionLine,
+                     missing.isEmpty ? .good : (!ScreenReader.trusted || !ScreenImage.allowed ? .attention : .off),
+                     button: missing.isEmpty ? "Open" : "Review")
+            }
+            .id(tick)
+            Section("Asking Captain") {
+                line(.trigger, triggerLine, .good)
+                line(.voice, voiceLine, prefs.voiceMode == .off && prefs.speakMode == .never ? .off : .good)
+            }
+            Section("Agents on this Mac") {
+                line(.hands, handsLine, !store.on ? .off : (store.noAsk ? .attention : .good))
+                if store.on {
+                    line(.turbo, turboLine, prefs.turbo ? .good : .off)
+                    line(.liveView, liveViewLine, prefs.liveView ? .good : .off)
+                    line(.away, awayLine, store.away ? .attention : .off)
+                }
+            }
+            Section("More") {
+                line(.live, liveLine, live.state == .off ? .off : .attention)
+                line(.about, AppInfo.versionLine, .good, title: "This copy", icon: "info.circle")
+            }
+        }
+        .formStyle(.grouped)
+        .onReceive(timer) { _ in tick += 1 }
+        .task { if captain.connected && captain.me == nil { await captain.refreshMe() } }
+    }
+
+    private func line(_ page: SettingsPage, _ words: String, _ mark: Mark, title: String? = nil, icon: String? = nil,
+                      button: String = "Open") -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: icon ?? page.icon).frame(width: 22).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title ?? page.title)
+                Text(words).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: mark == .good ? "checkmark.circle.fill" : mark == .attention ? "exclamationmark.circle.fill" : "circle")
+                .foregroundStyle(mark == .good ? Color.green : mark == .attention ? Color.orange : Color.secondary.opacity(0.6))
+                .accessibilityLabel(mark == .good ? "Fine" : mark == .attention ? "Have a look" : "Off")
+            Button(button) { captain.settingsTab = page.rawValue }
+                .controlSize(.small)
+        }
+    }
+}
+
+struct GeneralPage: View {
+    @EnvironmentObject var prefs: Prefs
+
+    var body: some View {
+        Form {
+            Section("Look") {
+                Picker("Text size in Captain's window", selection: $prefs.textSize) {
+                    Text("Small").tag(12.0)
+                    Text("Medium").tag(13.0)
+                    Text("Large").tag(15.0)
+                    Text("Larger").tag(17.0)
+                }
+            }
+            Section("Starting") {
+                LaunchAtLogin()
+            }
+        }
+        .formStyle(.grouped)
     }
 }
 
@@ -99,26 +608,17 @@ struct ConnectionTab: View {
             } header: {
                 Text("Your Flight Deck")
             } footer: {
-                Text("Captain asks the deck for a connection; you approve it there, signed in. The app gets a token of its own — remove it any time in Flight Deck → Connections → Browser.")
-                    .font(.caption).foregroundStyle(.secondary)
+                SettingNote("Captain asks the deck for a connection; you approve it there, signed in. The app gets a token of its own — remove it any time in Flight Deck → Connections → Browser.")
             }
             if captain.connected, let agents = captain.me?.agents, !agents.isEmpty {
-                Section("Send to") {
+                Section("Your requests go to") {
                     Picker("Agent", selection: $prefs.agentSlug) {
                         ForEach(agents) { a in
                             Text(a.name + (a.running ? "" : " · \(a.status ?? "")")).tag(a.slug)
                         }
                     }
+                    SettingNote("You can also choose another one in Captain's window, for one request.")
                 }
-            }
-            Section("Look") {
-                Picker("Text size", selection: $prefs.textSize) {
-                    Text("Small").tag(12.0)
-                    Text("Medium").tag(13.0)
-                    Text("Large").tag(15.0)
-                    Text("Larger").tag(17.0)
-                }
-                LaunchAtLogin()
             }
         }
         .formStyle(.grouped)
@@ -132,7 +632,7 @@ struct LaunchAtLogin: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            Toggle("Open Captain when I log in", isOn: Binding(get: { on }, set: { want in
+            SettingToggle("Open Captain when I log in", note: "It waits in the menu bar until you call it.", isOn: Binding(get: { on }, set: { want in
                 do {
                     if want { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
                     on = want
@@ -165,21 +665,22 @@ struct TriggerTab: View {
             } header: {
                 Text("Hold a key")
             } footer: {
-                Text(prefs.holdKey == .fn
-                     ? "Hold fn alone; a ring by the pointer fills, then Captain opens. Any other key cancels it, so fn shortcuts keep working. If the 🌐 key also opens emoji or dictation, set System Settings → Keyboard → “Press 🌐 key to” → Do Nothing."
-                     : "Hold the key alone; a ring by the pointer fills, then Captain opens. Any other key cancels it.")
-                    .font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    SettingNote("Hold the key alone: a ring by the pointer fills, then Captain opens. Any other key cancels it.")
+                    if prefs.holdKey == .fn {
+                        MoreAbout("Shortcuts with fn keep working, since any other key cancels the hold. If the 🌐 key also opens emoji or dictation, set System Settings → Keyboard → “Press 🌐 key to” → Do Nothing.", label: "If fn does something else too")
+                    }
+                }
             }
             Section {
-                Toggle("Show a floating Captain button", isOn: $prefs.floatingButton)
-                Text("Click it — or the Captain icon in the menu bar — to ask about what's on screen. Drag it anywhere.")
-                    .font(.caption).foregroundStyle(.secondary)
+                SettingToggle("Show a floating Captain button",
+                              note: "Click it, or the Captain icon in the menu bar, to ask about what's on screen. Drag it anywhere.",
+                              isOn: $prefs.floatingButton)
             } header: {
                 Text("Or click a button")
             }
             Section {
-                Text("While Captain is open, keep holding the key and talk: letting go ends it (set Voice → Listen when Captain opens).")
-                    .font(.caption).foregroundStyle(.secondary)
+                SettingNote("While Captain is open, keep holding the key and talk: letting go ends it (set Voice → Listen when Captain opens).")
             } header: {
                 Text("Hold to talk")
             }
@@ -194,19 +695,18 @@ struct CaptureTab: View {
     var body: some View {
         Form {
             Section {
-                Toggle("The window's text", isOn: $prefs.includeScreenText)
-                Toggle("What's under the pointer", isOn: $prefs.includePointer)
-                Toggle("Read the screen image when an app doesn't share its text (OCR)", isOn: $prefs.ocrFallback)
+                SettingToggle("The window's text", note: "What the front window says, as far as the app shares it.", isOn: $prefs.includeScreenText)
+                SettingToggle("What's under the pointer", note: "The thing you point at when you call Captain.", isOn: $prefs.includePointer)
+                SettingToggle("Read the picture when an app doesn't share its text",
+                              note: "Text is read off a picture of the window (OCR). Needs Screen Recording.", isOn: $prefs.ocrFallback)
             } header: {
                 Text("Read")
             } footer: {
-                Text("The selection always goes first — it's what you mean; the rest is context. Each piece shows as a chip you can switch off before sending.")
-                    .font(.caption).foregroundStyle(.secondary)
+                SettingNote("The selection always goes first — it's what you mean; the rest is context. Each piece shows as a chip you can switch off before sending.")
             }
             Section {
-                Toggle("Copy the selection when the app doesn't share it", isOn: $prefs.copyFallback)
-                Text("Presses ⌘C for you and puts your clipboard back as it was.")
-                    .font(.caption).foregroundStyle(.secondary)
+                SettingToggle("Copy the selection when the app doesn't share it",
+                              note: "Presses ⌘C for you and puts your clipboard back as it was.", isOn: $prefs.copyFallback)
             } header: {
                 Text("Selection")
             }
@@ -214,8 +714,7 @@ struct CaptureTab: View {
                 Picker("Screenshot", selection: $prefs.screenshotMode) {
                     ForEach(ScreenshotMode.allCases) { m in Text(m.label).tag(m) }
                 }
-                Text("The agent sees the picture too. Needs Screen Recording (Permissions).")
-                    .font(.caption).foregroundStyle(.secondary)
+                SettingNote("The agent sees the picture too. Needs Screen Recording (Permissions).")
             } header: {
                 Text("Screenshot")
             }
@@ -255,19 +754,18 @@ struct VoiceTab: View {
                 Picker("Microphone", selection: $prefs.voiceMode) {
                     ForEach(VoiceMode.allCases) { m in Text(m.label).tag(m) }
                 }
-                Toggle("Send when I stop talking", isOn: $prefs.voiceAutoSend)
+                SettingToggle("Send when I stop talking", note: "Otherwise your words wait in the task box for you to send.", isOn: $prefs.voiceAutoSend)
                     .disabled(prefs.voiceMode == .off)
             } header: {
                 Text("Say the task")
             } footer: {
-                Text("Hold the key until the ring is full, then talk: let go right away, or keep holding while you talk. Your words go into the task box as you speak; a pause ends it, and so does letting go after you said something. With “Send when I stop talking”, that also sends it.")
-                    .font(.caption).foregroundStyle(.secondary)
+                MoreAbout("Hold the key until the ring is full, then talk: let go right away, or keep holding while you talk. Your words go into the task box as you speak; a pause ends it, and so does letting go after you said something. With “Send when I stop talking”, that also sends it.")
             }
             Section {
                 Picker("Speak", selection: $prefs.speakMode) {
                     ForEach(SpeakMode.allCases) { m in Text(m.label).tag(m) }
                 }
-                Toggle("Also say what the agent is doing", isOn: $prefs.speakSteps)
+                SettingToggle("Also say what the agent is doing", note: "Its short notes while it works, not only how it ended.", isOn: $prefs.speakSteps)
                     .disabled(prefs.speakMode == .never)
                 Picker("Voice", selection: $prefs.speakWith) {
                     ForEach(SpeakWith.allCases) { w in Text(w.label).tag(w) }
@@ -280,7 +778,7 @@ struct VoiceTab: View {
                     }
                     .disabled(prefs.speakMode == .never)
                 }
-                Toggle("Stop talking when I speak (with headphones)", isOn: $prefs.speakInterrupt)
+                SettingToggle("Stop talking when I speak", note: "With headphones on. Through speakers Captain would hear itself, so there it stays off.", isOn: $prefs.speakInterrupt)
                     .disabled(prefs.speakMode == .never || prefs.voiceMode == .off)
                 HStack {
                     Button(speaker.speaking ? "Stop" : "Try it") {
@@ -297,8 +795,10 @@ struct VoiceTab: View {
             } header: {
                 Text("Hear how it went")
             } footer: {
-                Text("When a task ends or waits for your answer on the Mac, Captain says one short sentence, two at most; the whole answer stays in the panel. With “Also say what the agent is doing”, you hear its short notes while it works. Esc stops the voice, for the rest of that task's notes too. With “Stop talking when I speak” and headphones on, the microphone listens while Captain tells how a task ended (when your dictation language is the answer's), and what you say then is put in the message box for you to send; through speakers it would hear Captain itself, so there it stays off: hold the key or click the mic to speak up. A question on the Mac is answered with a click, never by voice. \(deckNote)")
-                    .font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    SettingNote("One short sentence when a task ends or waits for you, two at most; the whole answer stays in Captain's window. Esc stops the voice. " + deckNote)
+                    MoreAbout("With “Also say what the agent is doing”, you hear its short notes while it works. Esc stops the voice, for the rest of that task's notes too. With “Stop talking when I speak” and headphones on, the microphone listens while Captain tells how a task ended (when your dictation language is the answer's), and what you say then is put in the message box for you to send; through speakers it would hear Captain itself, so there it stays off: hold the key or click the mic to speak up. A question on the Mac is answered with a click, never by voice.")
+                }
             }
             Section("Speech to text") {
                 Picker("Speech to text", selection: $prefs.hearWith) {
@@ -312,8 +812,7 @@ struct VoiceTab: View {
                 }
                 Toggle(prefs.hearWith == .deck ? "If this Mac has to listen instead: no audio leaves it" : "Only on this Mac (no audio leaves it)",
                        isOn: $prefs.onDeviceSpeech)
-                Text(earNote)
-                    .font(.caption).foregroundStyle(.secondary)
+                SettingNote(earNote)
             }
         }
         .formStyle(.grouped)
@@ -337,17 +836,15 @@ struct PermissionsTab: View {
                     ask: { AVCaptureDevice.requestAccess(for: .audio) { _ in } }, pane: .microphone)
                 row("Speech Recognition", "Turning what you say into text on this Mac (with Soniox: only when it can't listen).", VoiceInput.speechAllowed,
                     ask: { SFSpeechRecognizer.requestAuthorization { _ in } }, pane: .speech)
-            } header: {
-                Text("What macOS lets Captain do")
             } footer: {
-                Text("Screen Recording takes effect after Captain restarts. "
-                     + (AppSignature.current.keepsPermissions
-                        ? "An update keeps what you allowed."
-                        : "This build isn't signed with a Developer ID, so a new build of the app asks again."))
-                    .font(.caption).foregroundStyle(.secondary)
+                SettingNote("“Allow…” asks macOS and opens the right page of System Settings; switch Captain on there. "
+                            + (AppSignature.current.keepsPermissions
+                               ? "An update keeps what you allowed."
+                               : "This build isn't signed with a Developer ID, so a new build of the app asks again."))
             }
             .id(tick)
             Section {
+                SettingNote("Screen Recording takes effect after Captain restarts.")
                 Button("Restart Captain") {
                     let path = Bundle.main.bundlePath
                     let task = Process()
@@ -385,21 +882,7 @@ struct PermissionsTab: View {
 
 struct HandsTab: View {
     @ObservedObject private var store = HandsStore.shared
-    @ObservedObject private var prefs = Prefs.shared
     @ObservedObject private var link = HandsLink.shared
-
-    private struct Row: Identifiable {
-        let agent: String
-        let app: String
-        let answer: String
-        var id: String { agent + "\n" + app }
-    }
-
-    private var rows: [Row] {
-        store.answers.keys.sorted().flatMap { agent in
-            (store.answers[agent] ?? [:]).keys.sorted().map { Row(agent: agent, app: $0, answer: store.answers[agent]?[$0] ?? "") }
-        }
-    }
 
     private var linkColor: Color {
         switch link.state {
@@ -433,133 +916,15 @@ struct HandsTab: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Agents can use this Mac", isOn: $store.on)
-                Toggle("Terminal and scripting apps too", isOn: $store.terminals)
-                    .disabled(!store.on)
-                Toggle("Any app, without asking for each", isOn: $store.anyApp)
-                    .disabled(!store.on)
-                if store.on, store.anyApp {
-                    Text("Your agents use any app without the “let it use this app?” question. Still asked, each time: anything that can't be taken back (unless you switch that off below). Still asked, app by app: apps that run commands, and any task that didn't start at this Mac (away mode). An app you answered Never for stays never.")
-                        .font(.caption).foregroundStyle(.orange)
-                }
-                Toggle("Don't ask before steps that can't be taken back", isOn: Binding(get: { store.noAsk }, set: { want in
-                    if want {
-                        // Said twice: this is the switch that takes the last question away.
-                        let alert = NSAlert()
-                        alert.alertStyle = .critical
-                        alert.messageText = "Let your agents send, delete, pay and install without asking?"
-                        alert.informativeText = "With this on, an agent presses anything in the apps it may use — Send, Delete, Buy, Install, OK in a warning — without asking you first. What it did without asking is written in the record below. You can stop an agent with Esc twice.\n\nStill asked: a task that didn't start at this Mac (away mode), and opening a file that runs. Password managers, System Settings and the system's own prompts stay off limits."
-                        alert.addButton(withTitle: "Keep asking")
-                        alert.addButton(withTitle: "Don't ask")
-                        guard alert.runModal() == .alertSecondButtonReturn else { return }
-                    }
-                    store.noAsk = want
-                }))
-                    .disabled(!store.on)
-                if store.on, store.noAsk {
-                    Text("Your agents send, delete, pay and install without asking you first. Still asked: a task that didn't start at this Mac (away mode), opening a file that runs, and taking a file from outside the folder for files. The record below says what went without a question.")
-                        .font(.caption).foregroundStyle(.red)
-                }
-                Toggle("Bring the window an agent works in to the front", isOn: $store.front)
-                    .disabled(!store.on)
-                Text(store.front
-                     ? "You see what an agent is doing: the window it reads or works comes in front of your others, out of the Dock too. It waits while you are typing. To go on working in another window meanwhile, switch this off."
-                     : "Agents work windows where they are, also behind others. An app comes to the front only for a click with the pointer, and goes back after it.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Toggle("Agents can pass files", isOn: $store.files)
-                    .disabled(!store.on)
-                if store.on, store.files {
-                    HStack(spacing: 8) {
-                        Text((store.filesURL.path as NSString).abbreviatingWithTildeInPath)
-                            .font(.callout).lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Button("Choose…") { chooseFilesFolder() }
-                        Button("Show") {
-                            try? FileManager.default.createDirectory(at: store.filesURL, withIntermediateDirectories: true)
-                            NSWorkspace.shared.open(store.filesURL)
-                        }
-                    }
-                    Text("Files your agents send to this Mac are saved in this folder, and an agent may take what is in it without asking. For a file anywhere else you are asked each time, also when other questions are switched off. Keys, sign-ins and what apps keep in the Library are never passed. A file can be 8 MB at most.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                SettingToggle("Agents can use this Mac",
+                              note: "Your own agents read and work the apps here: click, type, open. Off: none of them can, and this Mac isn't on your Flight Deck's list.",
+                              isOn: $store.on)
                 HStack(spacing: 6) {
                     Circle().fill(linkColor).frame(width: 8, height: 8)
                     Text(link.state.words).font(.callout).foregroundStyle(.secondary)
                 }
             } footer: {
-                Text("Off: no agent reads or works anything here, and this Mac isn't on your Flight Deck's list for agents. On: your own agents can, app by app — the first time one wants an app, this Mac asks you (unless you let them use any app without asking). Anything that can't be taken back (send, delete, pay, install…) needs your yes each time, unless you switch that question off. Password managers, System Settings, the system's own prompts, Captain's windows and your Flight Deck are never theirs. Esc twice stops an agent.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section {
-                Toggle("Turbo: do short requests the quick way", isOn: $prefs.turbo)
-                    .disabled(!store.on)
-                Toggle("Check progress with Jev", isOn: $prefs.turboJev)
-                    .disabled(!store.on || !prefs.turbo)
-                Picker("Pictures for Jev", selection: $prefs.turboPictures) {
-                    ForEach(TurboPictures.allCases) { Text($0.label).tag($0) }
-                }
-                .disabled(!store.on || !prefs.turbo || !prefs.turboJev)
-                if store.on, prefs.turbo, prefs.turboJev, prefs.turboPictures != .off {
-                    Text(prefs.turboPictures == .send
-                         ? "After the steps, a picture of the window they were done in goes to Jev (TypeSafe's service, outside your Flight Deck) with the check. A picture shows everything in the window, also what you didn't ask about. Jev's reading of pictures is still a preview. Needs Screen Recording allowed for Captain."
-                         : "After the steps, your agent's model looks at a picture of the window and Jev gets its description, never the picture. A few seconds slower. The agent needs a model that sees pictures, and Captain needs Screen Recording allowed.")
-                        .font(.caption).foregroundStyle(.orange)
-                }
-            } header: {
-                Text("Turbo")
-            } footer: {
-                Text("On: what you ask in a few words (“click Sheet3”, “fill this in and save”) is done in seconds. Your agent's model plans the steps from the window alone, without its long conversation, and its closing sentence is checked against what really ran. Anything bigger (writing, files, the web, a judgement) goes to the agent as before, and so does everything while your privacy gate is on. The questions this Mac asks you stay the same, and Esc twice still stops it. Jev is told your request and what the steps answered, and says whether it is done and on track; it needs a Jev key in your Flight Deck. Without one, your agent's model does that check.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section {
-                Toggle("Live view: send pictures of the window an agent is working", isOn: $prefs.liveView)
-                    .disabled(!store.on)
-                Picker("A picture", selection: $prefs.liveEvery) {
-                    ForEach(LiveView.paces, id: \.self) { pace in
-                        Text(pace <= 0 ? "As fast as they are described" : pace == 1 ? "Every second" : "Every \(pace.formatted()) s").tag(pace)
-                    }
-                }
-                .disabled(!store.on || !prefs.liveView)
-                Picker("The agent goes by the last", selection: $prefs.liveKeep) {
-                    ForEach(LiveView.keeps, id: \.self) { Text("\($0) pictures").tag($0) }
-                }
-                .disabled(!store.on || !prefs.liveView)
-                if store.on, prefs.liveView {
-                    Text(!link.deckLive && link.state.isConnected ? "Your Flight Deck doesn't take a live view yet: it needs an update."
-                         : link.liveWords.isEmpty ? "Nothing is going out now: pictures go only while an agent is working a window here." : link.liveWords)
-                        .font(.caption).foregroundStyle(link.liveWords.hasPrefix("Sending") ? .orange : .secondary)
-                }
-            } header: {
-                Text("Live view")
-            } footer: {
-                Text("For windows that don't wait, like a game. While an agent's run is working a window here, a picture of that window goes to your Flight Deck every so often. Your agent's model describes each one, apart from the agent's turn, and the agent chooses its next move from the last few descriptions instead of asking for a picture and waiting. Every picture is a call to the agent's model, so a faster pace costs more; a picture in which nothing changed costs nothing. Only the window being worked is pictured, never while you use it yourself, and no picture is kept. Needs Screen Recording allowed for Captain and a model that sees pictures; off while your privacy gate is on.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section {
-                Toggle("Away mode", isOn: Binding(get: { store.away }, set: { store.setAway($0) }))
-                    .disabled(!store.on)
-                Picker("Stays on for", selection: $store.awayHours) {
-                    Text("1 hour").tag(1.0)
-                    Text("4 hours").tag(4.0)
-                    Text("8 hours").tag(8.0)
-                    Text("24 hours").tag(24.0)
-                    Text("Until I turn it off").tag(0.0)
-                }
-                .disabled(!store.on || store.away)
-                Toggle("Keep the display awake while it is on", isOn: $store.awayKeepAwake)
-                    .disabled(!store.on)
-                if case .connected = link.state, !link.deckAway {
-                    Text("Your Flight Deck is older and doesn't know away mode yet: until it is updated, questions stay on this Mac and a task from your phone isn't told apart from one you start here.")
-                        .font(.callout).foregroundStyle(.orange)
-                }
-                if store.away, let until = store.awayUntil, until < Date.distantFuture {
-                    Text("On until \(until.formatted(date: .omitted, time: .shortened)).").font(.callout).foregroundStyle(.secondary)
-                }
-            } header: {
-                Text("When you're not at the Mac")
-            } footer: {
-                Text("Off: a task you send from your phone, or one that runs on a schedule, doesn't touch this Mac, and questions are asked only here. On: such a task can use this Mac, and each question also goes to your phone through Flight Deck — from there you can say “Only now” or “Not now” for an app, and “Allow this once” or “Don't” for something that can't be taken back. “Always” and “Never” are still said here. Apps that run commands are never used for a task that didn't start at the Mac. It can only be turned on here, and turns itself off after the time you chose. A locked Mac can't be worked: keeping the display awake keeps it from locking by itself — and leaves it open to anyone who walks up to it.")
-                    .font(.caption).foregroundStyle(.secondary)
+                MoreAbout("Off: no agent reads or works anything here, and this Mac isn't on your Flight Deck's list for agents. On: your own agents can, app by app — the first time one wants an app, this Mac asks you (unless you let them use any app without asking). Anything that can't be taken back (send, delete, pay, install…) needs your yes each time, unless you switch that question off. Password managers, System Settings, the system's own prompts, Captain's windows and your Flight Deck are never theirs. Esc twice stops an agent.")
             }
             if let w = store.working {
                 Section("Now") {
@@ -582,7 +947,236 @@ struct HandsTab: View {
                     }
                 }
             }
-            Section("Your answers") {
+            Section {
+                SettingToggle("Any app, without asking for each",
+                              note: "Off: the first time an agent wants an app, this Mac asks you.", isOn: $store.anyApp)
+                if store.on, store.anyApp {
+                    SettingNote("Your agents use any app without the “let it use this app?” question. Still asked, each time: anything that can't be taken back (unless you switch that off below). Still asked, app by app: apps that run commands, and any task that didn't start at this Mac (away mode). An app you answered Never for stays never.", tone: .orange)
+                }
+                SettingToggle("Terminal and scripting apps too",
+                              note: "Apps that run commands. They are asked for app by app, whatever the switch above says.", isOn: $store.terminals)
+            } header: {
+                Text("Which apps")
+            }
+            .disabled(!store.on)
+            Section {
+                SettingToggle("Don't ask before steps that can't be taken back",
+                              note: "Send, delete, pay, install. Off: each of those needs your yes.",
+                              isOn: Binding(get: { store.noAsk }, set: { want in
+                    if want {
+                        // Said twice: this is the switch that takes the last question away.
+                        let alert = NSAlert()
+                        alert.alertStyle = .critical
+                        alert.messageText = "Let your agents send, delete, pay and install without asking?"
+                        alert.informativeText = "With this on, an agent presses anything in the apps it may use — Send, Delete, Buy, Install, OK in a warning — without asking you first. What it did without asking is written in the record (Settings › Apps and record). You can stop an agent with Esc twice.\n\nStill asked: a task that didn't start at this Mac (away mode), and opening a file that runs. Password managers, System Settings and the system's own prompts stay off limits."
+                        alert.addButton(withTitle: "Keep asking")
+                        alert.addButton(withTitle: "Don't ask")
+                        guard alert.runModal() == .alertSecondButtonReturn else { return }
+                    }
+                    store.noAsk = want
+                }))
+                if store.on, store.noAsk {
+                    SettingNote("Your agents send, delete, pay and install without asking you first. Still asked: a task that didn't start at this Mac (away mode), opening a file that runs, and taking a file from outside the folder for files. The record says what went without a question.", tone: .red)
+                }
+            } header: {
+                Text("Questions")
+            }
+            .disabled(!store.on)
+            Section {
+                SettingToggle("Bring the window an agent works in to the front",
+                              note: store.front
+                                ? "You see what it is doing. It waits while you are typing. To go on working in another window meanwhile, switch this off."
+                                : "Agents work windows where they are, also behind others. An app comes to the front only for a click with the pointer, and goes back after it.",
+                              isOn: $store.front)
+            } header: {
+                Text("While it works")
+            }
+            .disabled(!store.on)
+            Section {
+                SettingToggle("Agents can pass files",
+                              note: "An agent sends a file to this Mac, or takes one from the folder below.", isOn: $store.files)
+                if store.on, store.files {
+                    HStack(spacing: 8) {
+                        Text((store.filesURL.path as NSString).abbreviatingWithTildeInPath)
+                            .font(.callout).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button("Choose…") { chooseFilesFolder() }
+                        Button("Show") {
+                            try? FileManager.default.createDirectory(at: store.filesURL, withIntermediateDirectories: true)
+                            NSWorkspace.shared.open(store.filesURL)
+                        }
+                    }
+                }
+            } header: {
+                Text("Files")
+            } footer: {
+                if store.on, store.files {
+                    MoreAbout("Files your agents send to this Mac are saved in this folder, and an agent may take what is in it without asking. For a file anywhere else you are asked each time, also when other questions are switched off. Keys, sign-ins and what apps keep in the Library are never passed. A file can be 8 MB at most.", label: "What can be passed")
+                }
+            }
+            .disabled(!store.on)
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// Turbo: short requests done the quick way.
+struct TurboPage: View {
+    @ObservedObject private var store = HandsStore.shared
+    @ObservedObject private var prefs = Prefs.shared
+
+    var body: some View {
+        Form {
+            if !store.on {
+                Section {
+                    HandsOffNote()
+                }
+            }
+            Section {
+                SettingToggle("Do short requests the quick way",
+                              note: "What you ask in a few words (“click Sheet3”, “fill this in and save”) is done in seconds. Anything bigger goes to the agent as before.",
+                              isOn: $prefs.turbo)
+                SettingToggle("Check progress with Jev",
+                              note: "Jev says whether the request is done and on track. Needs a Jev key in your Flight Deck; without one your agent's model checks.",
+                              isOn: $prefs.turboJev)
+                    .disabled(!prefs.turbo)
+                Picker("Pictures for Jev", selection: $prefs.turboPictures) {
+                    ForEach(TurboPictures.allCases) { Text($0.label).tag($0) }
+                }
+                .disabled(!prefs.turbo || !prefs.turboJev)
+                if store.on, prefs.turbo, prefs.turboJev, prefs.turboPictures != .off {
+                    SettingNote(prefs.turboPictures == .send
+                         ? "After the steps, a picture of the window they were done in goes to Jev (TypeSafe's service, outside your Flight Deck) with the check. A picture shows everything in the window, also what you didn't ask about. Jev's reading of pictures is still a preview. Needs Screen Recording allowed for Captain."
+                         : "After the steps, your agent's model looks at a picture of the window and Jev gets its description, never the picture. A few seconds slower. The agent needs a model that sees pictures, and Captain needs Screen Recording allowed.",
+                         tone: .orange)
+                }
+            } footer: {
+                MoreAbout("On: what you ask in a few words (“click Sheet3”, “fill this in and save”) is done in seconds. Your agent's model plans the steps from the window alone, without its long conversation, and its closing sentence is checked against what really ran. Anything bigger (writing, files, the web, a judgement) goes to the agent as before, and so does everything while your privacy gate is on. The questions this Mac asks you stay the same, and Esc twice still stops it. Jev is told your request and what the steps answered, and says whether it is done and on track; it needs a Jev key in your Flight Deck. Without one, your agent's model does that check.")
+            }
+            .disabled(!store.on)
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// The live view: pictures of the window an agent is working, for windows that don't wait.
+struct LiveViewPage: View {
+    @ObservedObject private var store = HandsStore.shared
+    @ObservedObject private var prefs = Prefs.shared
+    @ObservedObject private var link = HandsLink.shared
+
+    var body: some View {
+        Form {
+            if !store.on {
+                Section {
+                    HandsOffNote()
+                }
+            }
+            Section {
+                SettingToggle("Send pictures of the window an agent is working",
+                              note: "For windows that don't wait, like a game. The agent chooses its next move from descriptions of the last few pictures.",
+                              isOn: $prefs.liveView)
+                Picker("A picture", selection: $prefs.liveEvery) {
+                    ForEach(LiveView.paces, id: \.self) { pace in
+                        Text(pace <= 0 ? "As fast as they are described" : pace == 1 ? "Every second" : "Every \(pace.formatted()) s").tag(pace)
+                    }
+                }
+                .disabled(!prefs.liveView)
+                Picker("The agent goes by the last", selection: $prefs.liveKeep) {
+                    ForEach(LiveView.keeps, id: \.self) { Text("\($0) pictures").tag($0) }
+                }
+                .disabled(!prefs.liveView)
+                if store.on, prefs.liveView {
+                    SettingNote(!link.deckLive && link.state.isConnected ? "Your Flight Deck doesn't take a live view yet: it needs an update."
+                                : link.liveWords.isEmpty ? "Nothing is going out now: pictures go only while an agent is working a window here." : link.liveWords,
+                                tone: link.liveWords.hasPrefix("Sending") ? .orange : .secondary)
+                }
+            } footer: {
+                MoreAbout("For windows that don't wait, like a game. While an agent's run is working a window here, a picture of that window goes to your Flight Deck every so often. Your agent's model describes each one, apart from the agent's turn, and the agent chooses its next move from the last few descriptions instead of asking for a picture and waiting. Every picture is a call to the agent's model, so a faster pace costs more; a picture in which nothing changed costs nothing. Only the window being worked is pictured, never while you use it yourself, and no picture is kept. Needs Screen Recording allowed for Captain and a model that sees pictures; off while your privacy gate is on.", label: "How this works, and what it costs")
+            }
+            .disabled(!store.on)
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// Said at the top of a page whose switches do nothing while agents can't use this Mac.
+struct HandsOffNote: View {
+    @EnvironmentObject var captain: Captain
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "hand.raised").foregroundStyle(.orange)
+            Text("Agents can't use this Mac now, so nothing on this page does anything yet.")
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button("Open Hands") { captain.settingsTab = SettingsPage.hands.rawValue }
+        }
+    }
+}
+
+struct AwayPage: View {
+    @ObservedObject private var store = HandsStore.shared
+    @ObservedObject private var link = HandsLink.shared
+
+    var body: some View {
+        Form {
+            if !store.on {
+                Section {
+                    HandsOffNote()
+                }
+            }
+            Section {
+                SettingToggle("Away mode",
+                              note: "On: a task you send from your phone, or one on a schedule, can use this Mac, and its questions also go to your phone.",
+                              isOn: Binding(get: { store.away }, set: { store.setAway($0) }))
+                Picker("Stays on for", selection: $store.awayHours) {
+                    Text("1 hour").tag(1.0)
+                    Text("4 hours").tag(4.0)
+                    Text("8 hours").tag(8.0)
+                    Text("24 hours").tag(24.0)
+                    Text("Until I turn it off").tag(0.0)
+                }
+                .disabled(store.away)
+                SettingToggle("Keep the display awake while it is on",
+                              note: "A locked Mac can't be worked. This keeps it from locking by itself, and leaves it open to anyone who walks up to it.",
+                              isOn: $store.awayKeepAwake)
+                if case .connected = link.state, !link.deckAway {
+                    Text("Your Flight Deck is older and doesn't know away mode yet: until it is updated, questions stay on this Mac and a task from your phone isn't told apart from one you start here.")
+                        .font(.callout).foregroundStyle(.orange)
+                }
+                if store.away, let until = store.awayUntil, until < Date.distantFuture {
+                    Text("On until \(until.formatted(date: .omitted, time: .shortened)).").font(.callout).foregroundStyle(.secondary)
+                }
+            } footer: {
+                MoreAbout("Off: a task you send from your phone, or one that runs on a schedule, doesn't touch this Mac, and questions are asked only here. On: such a task can use this Mac, and each question also goes to your phone through Flight Deck — from there you can say “Only now” or “Not now” for an app, and “Allow this once” or “Don't” for something that can't be taken back. “Always” and “Never” are still said here. Apps that run commands are never used for a task that didn't start at the Mac. It can only be turned on here, and turns itself off after the time you chose. A locked Mac can't be worked: keeping the display awake keeps it from locking by itself — and leaves it open to anyone who walks up to it.")
+            }
+            .disabled(!store.on)
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// What you answered for each app, and what agents did here lately.
+struct HandsRecordPage: View {
+    @ObservedObject private var store = HandsStore.shared
+
+    private struct Row: Identifiable {
+        let agent: String
+        let app: String
+        let answer: String
+        var id: String { agent + "\n" + app }
+    }
+
+    private var rows: [Row] {
+        store.answers.keys.sorted().flatMap { agent in
+            (store.answers[agent] ?? [:]).keys.sorted().map { Row(agent: agent, app: $0, answer: store.answers[agent]?[$0] ?? "") }
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section {
                 if rows.isEmpty {
                     Text("No agent has asked for an app yet.").foregroundStyle(.secondary)
                 }
@@ -598,16 +1192,21 @@ struct HandsTab: View {
                         Button("Forget") { store.set(row.agent, row.app, name: "", nil) }
                     }
                 }
+            } header: {
+                Text("Your answers")
+            } footer: {
+                SettingNote("“Forget” takes an answer back: the next time that agent wants the app, this Mac asks you again.")
             }
-            if !store.log.isEmpty {
-                Section("Recent") {
-                    ForEach(store.log.suffix(12).reversed()) { line in
-                        HStack(alignment: .top) {
-                            Text(line.at, style: .time).font(.caption).foregroundStyle(.secondary)
-                            Text((line.agent.isEmpty ? "" : store.label(line.agent) + ": ") + line.words)
-                                .font(.caption)
-                                .foregroundStyle(line.refused ? Color.orange : Color.primary)
-                        }
+            Section("Recent") {
+                if store.log.isEmpty {
+                    Text("Nothing yet.").foregroundStyle(.secondary)
+                }
+                ForEach(store.log.suffix(12).reversed()) { line in
+                    HStack(alignment: .top) {
+                        Text(line.at, style: .time).font(.caption).foregroundStyle(.secondary)
+                        Text((line.agent.isEmpty ? "" : store.label(line.agent) + ": ") + line.words)
+                            .font(.caption)
+                            .foregroundStyle(line.refused ? Color.orange : Color.primary)
                     }
                 }
             }

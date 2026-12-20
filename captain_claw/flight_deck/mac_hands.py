@@ -148,7 +148,7 @@ OLD_MAC_FILES = (
 AWAY_OFF = (
     "This turn came from {}, not from a chat the person is having at their computer, and away mode is off on "
     "their Mac: nothing there is read or worked for it. Only the person turns it on, at the Mac (Captain for "
-    "Mac › Settings › Hands › Away mode). Tell them, and go on with what doesn't need the Mac."
+    "Mac › Settings › Away mode). Tell them, and go on with what doesn't need the Mac."
 )
 AWAY_UNKNOWN = (
     "This turn came from {}, not from a chat the person is having at their computer. Their Mac is used for such "

@@ -1209,7 +1209,7 @@ async def run_clip(request: str, *, owner: str, slug: str, host: str, port: int,
 
 _WANTS: dict[str, dict[str, Any] | None] = {}
 
-TURBO_OFF = ("The quick way is not switched on for this person (Captain for Mac → Settings → Hands → Turbo). "
+TURBO_OFF = ("The quick way is not switched on for this person (Captain for Mac → Settings → Turbo). "
              "Do the steps yourself with the other actions, and don't ask for it again in this turn.")
 GATE_ON = ("The quick way isn't used while this person's privacy gate is on. Do the steps yourself with the other "
            "actions, and don't ask for it again in this turn.")

@@ -343,9 +343,11 @@ struct StreamTarget: Equatable {
     var port: UInt16
     var app: String
     var key: String
+    /// The address names its port, though it is the usual one: the service is told the address as it gives it.
+    var portWritten = false
 
     /// The address without the key, as the service is told it.
-    var address: String { "\(tls ? "rtmps" : "rtmp")://\(host)\((tls ? 443 : 1935) == port ? "" : ":\(port)")/\(app)" }
+    var address: String { "\(tls ? "rtmps" : "rtmp")://\(host)\((tls ? 443 : 1935) == port && !portWritten ? "" : ":\(port)")/\(app)" }
 
     /// *server* as a service gives it ("rtmps://host/app") and the stream *key*. A key that was left empty is
     /// taken from the end of the address, where some services put it.
@@ -366,7 +368,7 @@ struct StreamTarget: Equatable {
             path += "?" + q
         }
         guard !path.isEmpty, !key.isEmpty, let port = UInt16(exactly: c.port ?? (tls ? 443 : 1935)) else { return nil }
-        return StreamTarget(tls: tls, host: host, port: port, app: path, key: key)
+        return StreamTarget(tls: tls, host: host, port: port, app: path, key: key, portWritten: c.port != nil)
     }
 
     /// Is *host* this Mac itself?
@@ -671,7 +673,7 @@ extension RTMP {
         add("…an address and a key are taken apart", a == StreamTarget(tls: true, host: "ingest.example.com", port: 443, app: "app", key: "abc_123")
             && a?.address == "rtmps://ingest.example.com/app")
         let b = StreamTarget.parse(server: " rtmp://127.0.0.1:1936/live/room/secret ", key: "")
-        add("…a key left empty is taken from the end of the address", b == StreamTarget(tls: false, host: "127.0.0.1", port: 1936, app: "live/room", key: "secret")
+        add("…a key left empty is taken from the end of the address", b == StreamTarget(tls: false, host: "127.0.0.1", port: 1936, app: "live/room", key: "secret", portWritten: true)
             && b?.local == true && b?.address == "rtmp://127.0.0.1:1936/live/room")
         add("…what isn't a stream's address is refused",
             StreamTarget.parse(server: "https://example.com/app", key: "k") == nil && StreamTarget.parse(server: "rtmp://example.com", key: "k") == nil

@@ -17,13 +17,14 @@ import ScreenCaptureKit
 // so Captain doesn't pretend to be one: it sends the stream itself.
 
 enum StreamService: String, CaseIterable, Identifiable {
-    case twitch, youtube, custom
+    case twitch, youtube, facebook, custom
     var id: String { rawValue }
 
     var label: String {
         switch self {
         case .twitch: return "Twitch"
         case .youtube: return "YouTube"
+        case .facebook: return "Facebook"
         case .custom: return "Another service"
         }
     }
@@ -34,6 +35,7 @@ enum StreamService: String, CaseIterable, Identifiable {
         switch self {
         case .twitch: return "rtmps://live.twitch.tv/app"
         case .youtube: return "rtmps://a.rtmps.youtube.com/live2"
+        case .facebook: return "rtmps://live-api-s.facebook.com:443/rtmp/"
         case .custom: return nil
         }
     }
@@ -42,6 +44,7 @@ enum StreamService: String, CaseIterable, Identifiable {
         switch self {
         case .twitch: return "Twitch → Creator Dashboard → Settings → Stream → Primary Stream key."
         case .youtube: return "YouTube Studio → Go live → Stream → Stream key."
+        case .facebook: return "Facebook → Live video → Streaming software → Stream key. Choose “Go live” there too: Facebook shows the stream only once you do."
         case .custom: return "The service's stream settings give an address (rtmp:// or rtmps://) and a stream key."
         }
     }
@@ -537,6 +540,12 @@ final class GoLive: ObservableObject {
         add("…and with no stream on it goes nowhere", m.waiting(.voice) == 0)
         add("…the services' own addresses are ones a stream can go to",
             StreamService.allCases.compactMap(\.server).allSatisfy { StreamTarget.parse(server: $0, key: "k")?.tls == true })
+        let fb = StreamService.facebook.server.flatMap { StreamTarget.parse(server: $0, key: "FB-1-0-Ab") }
+        add("…an address that names its port and ends in a slash is read whole, the key apart",
+            fb?.host == "live-api-s.facebook.com" && fb?.port == 443 && fb?.app == "rtmp" && fb?.key == "FB-1-0-Ab"
+                && fb?.address == "rtmps://live-api-s.facebook.com:443/rtmp", note: "\(String(describing: fb))")
+        add("…and every service keeps its key under a name of its own",
+            Set(StreamService.allCases.map(\.keyAccount)).count == StreamService.allCases.count)
         return out
     }
 }

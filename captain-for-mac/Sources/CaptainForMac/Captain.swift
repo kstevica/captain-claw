@@ -58,7 +58,7 @@ final class Captain: ObservableObject {
     /// The run in the panel is a recording an agent is doing again (its name), not something sent from the screen.
     @Published var recordingName: String?
     /// The Settings tab to show ("recordings": the menu's Recordings… opens there).
-    @Published var settingsTab = "deck"
+    @Published var settingsTab = "overview"
 
     // Pairing
     @Published var pairing: PairStart?
@@ -640,6 +640,7 @@ final class Captain: ObservableObject {
         }
         guard connected else {
             error = "Connect Captain to your Flight Deck first."
+            settingsTab = "deck"
             openSettings?()
             return
         }

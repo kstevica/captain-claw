@@ -71,6 +71,18 @@ menu says so ([Updates](#updates)).
   (`vfs:screen-clips/<day>-<app>-<title>/`: screen.md, selection.md,
   screenshot.png, clip.json) and into the agent's own chat, as your words.
 
+## Settings
+
+Menu-bar icon → **Settings…**. The pages are listed down the side, in four groups (set up, asking Captain,
+agents on this Mac, more), with a search above them that finds a page by what is on it ("stream key",
+"turbo", "login"). **Overview** comes first: it says in a line each how things stand (connected or not, what
+macOS allows, the trigger, voice, whether agents can use this Mac, turbo, live view, away mode, the stream)
+and has a button to the page that changes it. Every switch says in a line what it does; the long explanation
+of a section is folded under "How this works". The window can be made larger.
+
+`CaptainForMac --settings-picture <folder>` (debug build) lays every page out off the screen and writes a
+picture of each, without changing what you set.
+
 ## Agents working this Mac
 
 Off until you switch it on: **Settings → Hands → Agents can use this Mac**. With it on, the app keeps a
@@ -191,7 +203,7 @@ agents can ask it to look at a window, find a control and work it. The Mac decid
 - **Stop:** Esc twice, the label on the window, the menu-bar icon, the held key, or Flight Deck
   (Connections → Browser). A stopped agent stays stopped until you let it again here: Captain's window says so while one is stopped, with **Let it again** beside it, and the menu-bar menu has it too.
 - **A locked screen:** nothing is read or worked until you unlock it.
-- **Away mode** (Settings → Hands, off until you turn it on at the Mac; it turns itself off after the
+- **Away mode** (Settings → Away mode, off until you turn it on at the Mac; it turns itself off after the
   time you chose, and goes off with the main switch). Off: only a chat you are having at a computer —
   Flight Deck's pages, the browser extension, this app — reaches this Mac. A task you send from Telegram,
   WhatsApp or the phone app, one that runs on a schedule or in a flow, and one an agent got from another
@@ -249,7 +261,7 @@ an action ran and changed something, not that it was the right one.
 
 ### Turbo: short requests, done in seconds
 
-Settings → Hands → **Turbo** (off by default). With it on, what you ask in a few words ("click Sheet3", "fill
+Settings → **Turbo** (off by default). With it on, what you ask in a few words ("click Sheet3", "fill
 this in and save") isn't given to the agent as a whole turn. Flight Deck looks at the window once, asks the
 agent's own model for a short plan (the window, your request and nothing of its long conversation), runs the
 steps in one go and checks the result. A typical request takes two to four seconds.
@@ -320,7 +332,7 @@ steps in one go and checks the result. A typical request takes two to four secon
   no press to anything that reads the keyboard once a frame. `keys` with `hold` (seconds, up to 10) puts up to
   four keys down together and keeps them down, for what happens only while a key is down; they are let go
   whatever happens to the step. In a window worked from its picture the answer to the first tapped keys says so.
-- **Live view, for a window that doesn't wait.** Off unless switched on (Settings › Hands › Live view). While an
+- **Live view, for a window that doesn't wait.** Off unless switched on (Settings › Live view). While an
   agent's run is working a window, a picture of that window (960 a side at most) goes to Flight Deck over the
   socket the Mac already holds: one every 0.5, 1, 2 or 5 s, or the next as soon as the last was taken in. The
   agent's own model describes each one in a side call, up to three at once, apart from the agent's turn; the
@@ -435,9 +447,10 @@ are ones the agent takes over, and a row's `quick` counts the parts it gave back
 
 ## Going live: an agent's work as a stream
 
-Captain can send the window an agent is working to Twitch, YouTube or any service that takes RTMP, so people
+Captain can send the window an agent is working to Twitch, YouTube, Facebook or any service that takes RTMP, so people
 can watch an agent work or play. Set it up in Settings › Go live, then start it from the menu-bar menu, the
-"…" menu of Captain's window or that tab.
+"…" menu of Captain's window or that page. For Facebook, paste the stream key from Live video → Streaming
+software, and press "Go live" there as well: Facebook shows a stream only once you do.
 
 - **Picture.** One window: the one an agent is working, and it stays on that one between the agent's steps;
   before an agent has worked one, the app Captain's window is about. The person picking another app in
