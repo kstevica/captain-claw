@@ -96,7 +96,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .overview: return "status ready set up summary"
         case .deck: return "connect connection disconnect address server pair pairing code token agent send to"
         case .permissions: return "accessibility screen recording microphone speech recognition allow privacy restart tcc"
-        case .general: return "text size font small large look appearance login start open at login launch"
+        case .general: return "text size font small large larger bigger read look appearance login start open at login launch"
         case .trigger: return "hold key fn globe right command option shift control seconds floating button menu bar ring shortcut"
         case .capture: return "window text pointer ocr selection copy clipboard screenshot picture context chip"
         case .voice: return "microphone dictation talk speak say read aloud voice soniox language locale stt tts headphones interrupt listen"
@@ -155,14 +155,77 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         add("…the page named by it first", found("voice").first == .voice && found("hands").first == .hands)
         add("…every word typed has to be there, and nothing typed is every page", found("stream turbo").isEmpty && found("  ") == listed && found("zzz").isEmpty)
         add("every page says what it is for", allCases.allSatisfy { !$0.summary.isEmpty && !$0.icon.isEmpty })
+        add("…and a search for larger text finds where it is set", found("bigger text") == [.general] && found("font").first == .general)
         return out
     }
 }
 
 enum SettingsSize {
-    static let usual = NSSize(width: 860, height: 640)
+    static let usual = NSSize(width: 900, height: 680)
     static let least = NSSize(width: 760, height: 480)
-    static let side: CGFloat = 216
+    /// The list of pages is as wide as its longest name needs at the text's size.
+    static func side(base: Double) -> CGFloat { max(216, CGFloat(base) * 17) }
+}
+
+/// The sizes of text in Settings. They follow the person's text size (General › Text size), and read a
+/// little larger than Captain's window does: a page of settings is read, not glanced at.
+enum SettingsText {
+    enum Role: CaseIterable { case title, header, body, callout, note, group }
+
+    static func size(_ role: Role, base: Double) -> CGFloat {
+        let b = CGFloat(min(18, max(11, base)))
+        switch role {
+        case .title: return b + 8
+        case .header: return b + 2.5
+        case .body: return b + 1.5
+        case .callout: return b + 1
+        case .note: return b
+        case .group: return b - 1.5
+        }
+    }
+
+    static func font(_ role: Role, base: Double) -> Font {
+        switch role {
+        case .title, .header, .group: return .system(size: size(role, base: base), weight: .semibold)
+        default: return .system(size: size(role, base: base))
+        }
+    }
+
+    static func checks() -> [(name: String, ok: Bool, note: String)] {
+        var out: [(name: String, ok: Bool, note: String)] = []
+        func add(_ name: String, _ ok: Bool, note: String = "") { out.append((name, ok, note)) }
+        let sizes = [12.0, 13.0, 15.0, 17.0]
+        add("no text in Settings is smaller than 11 points, at any text size",
+            sizes.allSatisfy { base in Role.allCases.allSatisfy { size($0, base: base) >= (($0 == .group) ? 10.5 : 11) } })
+        add("…a note under a switch is as large as the text size chosen", sizes.allSatisfy { size(.note, base: $0) == CGFloat($0) })
+        add("…a larger text size makes every kind of text larger",
+            Role.allCases.allSatisfy { r in zip(sizes, sizes.dropFirst()).allSatisfy { size(r, base: $0) < size(r, base: $1) } })
+        add("…and a size outside what can be chosen is brought back in", size(.body, base: 40) == size(.body, base: 18) && size(.body, base: 2) == size(.body, base: 11))
+        add("…the list of pages widens with it", side(13) < side(17) && side(12) >= 216)
+        return out
+    }
+
+    private static func side(_ base: Double) -> CGFloat { SettingsSize.side(base: base) }
+}
+
+private struct SettingsTextBase: EnvironmentKey { static let defaultValue: Double = 13 }
+
+extension EnvironmentValues {
+    var settingsTextBase: Double {
+        get { self[SettingsTextBase.self] }
+        set { self[SettingsTextBase.self] = newValue }
+    }
+}
+
+private struct SettingsFont: ViewModifier {
+    @Environment(\.settingsTextBase) private var base
+    let role: SettingsText.Role
+    func body(content: Content) -> some View { content.font(SettingsText.font(role, base: base)) }
+}
+
+extension View {
+    /// Text of one kind in Settings, at the person's text size.
+    func settingsFont(_ role: SettingsText.Role) -> some View { modifier(SettingsFont(role: role)) }
 }
 
 struct SettingsView: View {
@@ -175,7 +238,7 @@ struct SettingsView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            sidebar.frame(width: SettingsSize.side)
+            sidebar.frame(width: SettingsSize.side(base: prefs.textSize))
             Divider()
             VStack(alignment: .leading, spacing: 0) {
                 PageHeader(page: page)
@@ -185,6 +248,9 @@ struct SettingsView: View {
         }
         .frame(minWidth: SettingsSize.least.width, idealWidth: SettingsSize.usual.width,
                minHeight: SettingsSize.least.height, idealHeight: SettingsSize.usual.height)
+        .environment(\.settingsTextBase, prefs.textSize)
+        .font(SettingsText.font(.body, base: prefs.textSize))
+        .controlSize(prefs.textSize >= 15 ? .large : .regular)
     }
 
     @ViewBuilder private func content(_ page: SettingsPage) -> some View {
@@ -242,7 +308,7 @@ struct SettingsView: View {
                         ForEach(SettingsPage.groups) { group in
                             if !group.name.isEmpty {
                                 Text(group.name.uppercased())
-                                    .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                                    .settingsFont(.group).foregroundStyle(.secondary)
                                     .padding(.top, 12).padding(.leading, 8).padding(.bottom, 2)
                             }
                             ForEach(group.pages) { row($0) }
@@ -251,7 +317,7 @@ struct SettingsView: View {
                         let hits = SettingsPage.found(query)
                         if hits.isEmpty {
                             Text("Nothing in Settings is called that.")
-                                .font(.callout).foregroundStyle(.secondary).padding(8)
+                                .settingsFont(.callout).foregroundStyle(.secondary).padding(8)
                         }
                         ForEach(hits) { row($0, line: true) }
                     }
@@ -272,7 +338,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(p.title).fontWeight(chosen ? .semibold : .regular)
                     if line {
-                        Text(p.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        Text(p.summary).settingsFont(.note).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
                 Spacer(minLength: 4)
@@ -302,8 +368,8 @@ struct PageHeader: View {
                 .frame(width: 34, height: 34)
                 .background(RoundedRectangle(cornerRadius: 8).fill(accent))
             VStack(alignment: .leading, spacing: 2) {
-                Text(page.title).font(.title2.weight(.semibold))
-                Text(page.summary).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(page.title).settingsFont(.title)
+                Text(page.summary).settingsFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
@@ -328,11 +394,22 @@ struct SettingToggle: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                 if let note {
-                    Text(note).font(.caption).foregroundStyle(.secondary)
+                    Text(note).settingsFont(.note).foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
+    }
+}
+
+/// A section's name.
+struct SettingHeader: View {
+    let title: String
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(title).settingsFont(.header).foregroundStyle(.primary)
     }
 }
 
@@ -347,7 +424,7 @@ struct SettingNote: View {
     }
 
     var body: some View {
-        Text(text).font(.caption).foregroundStyle(tone)
+        Text(text).settingsFont(.note).foregroundStyle(tone)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -374,15 +451,15 @@ struct MoreAbout: View {
                 open.toggle()
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption2.weight(.semibold))
-                    Text(label).font(.caption)
+                    Image(systemName: open ? "chevron.down" : "chevron.right").settingsFont(.group)
+                    Text(label).settingsFont(.note)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundStyle(accent)
             if open {
-                Text(text).font(.caption).foregroundStyle(.secondary)
+                Text(text).settingsFont(.note).foregroundStyle(.secondary)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -478,7 +555,7 @@ struct OverviewPage: View {
 
     var body: some View {
         Form {
-            Section("Ready to use") {
+            Section {
                 line(.deck, deckLine, captain.connected ? .good : .attention, button: captain.connected ? "Open" : "Connect…")
                 if captain.connected {
                     line(.deck, agentLine, .good, title: "Agent", icon: "person.crop.circle", button: "Change")
@@ -486,23 +563,31 @@ struct OverviewPage: View {
                 line(.permissions, permissionLine,
                      missing.isEmpty ? .good : (!ScreenReader.trusted || !ScreenImage.allowed ? .attention : .off),
                      button: missing.isEmpty ? "Open" : "Review")
+            } header: {
+                SettingHeader("Ready to use")
             }
             .id(tick)
-            Section("Asking Captain") {
+            Section {
                 line(.trigger, triggerLine, .good)
                 line(.voice, voiceLine, prefs.voiceMode == .off && prefs.speakMode == .never ? .off : .good)
+            } header: {
+                SettingHeader("Asking Captain")
             }
-            Section("Agents on this Mac") {
+            Section {
                 line(.hands, handsLine, !store.on ? .off : (store.noAsk ? .attention : .good))
                 if store.on {
                     line(.turbo, turboLine, prefs.turbo ? .good : .off)
                     line(.liveView, liveViewLine, prefs.liveView ? .good : .off)
                     line(.away, awayLine, store.away ? .attention : .off)
                 }
+            } header: {
+                SettingHeader("Agents on this Mac")
             }
-            Section("More") {
+            Section {
                 line(.live, liveLine, live.state == .off ? .off : .attention)
                 line(.about, AppInfo.versionLine, .good, title: "This copy", icon: "info.circle")
+            } header: {
+                SettingHeader("More")
             }
         }
         .formStyle(.grouped)
@@ -516,14 +601,13 @@ struct OverviewPage: View {
             Image(systemName: icon ?? page.icon).frame(width: 22).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title ?? page.title)
-                Text(words).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(words).settingsFont(.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             Image(systemName: mark == .good ? "checkmark.circle.fill" : mark == .attention ? "exclamationmark.circle.fill" : "circle")
                 .foregroundStyle(mark == .good ? Color.green : mark == .attention ? Color.orange : Color.secondary.opacity(0.6))
                 .accessibilityLabel(mark == .good ? "Fine" : mark == .attention ? "Have a look" : "Off")
             Button(button) { captain.settingsTab = page.rawValue }
-                .controlSize(.small)
         }
     }
 }
@@ -533,16 +617,21 @@ struct GeneralPage: View {
 
     var body: some View {
         Form {
-            Section("Look") {
-                Picker("Text size in Captain's window", selection: $prefs.textSize) {
+            Section {
+                Picker("Text size", selection: $prefs.textSize) {
                     Text("Small").tag(12.0)
                     Text("Medium").tag(13.0)
                     Text("Large").tag(15.0)
                     Text("Larger").tag(17.0)
                 }
+                SettingNote("For Captain's window and for these settings.")
+            } header: {
+                SettingHeader("Look")
             }
-            Section("Starting") {
+            Section {
                 LaunchAtLogin()
+            } header: {
+                SettingHeader("Starting")
             }
         }
         .formStyle(.grouped)
@@ -565,7 +654,7 @@ struct ConnectionTab: View {
                             if let me = captain.me {
                                 Text("Connected as \(me.user.name.isEmpty ? me.user.email : me.user.name) to \(me.deck.name)")
                                 Text("\(me.agents.count) agent\(me.agents.count == 1 ? "" : "s") · captures go to \(me.screen?.folder ?? "screen-clips")")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .settingsFont(.note).foregroundStyle(.secondary)
                             } else if let err = captain.meError {
                                 Text(err).foregroundStyle(.orange)
                             } else {
@@ -603,21 +692,23 @@ struct ConnectionTab: View {
                     }
                 }
                 if !captain.pairState.isEmpty && captain.pairing == nil {
-                    Text(captain.pairState).font(.caption).foregroundStyle(.orange)
+                    Text(captain.pairState).settingsFont(.note).foregroundStyle(.orange)
                 }
             } header: {
-                Text("Your Flight Deck")
+                SettingHeader("Your Flight Deck")
             } footer: {
                 SettingNote("Captain asks the deck for a connection; you approve it there, signed in. The app gets a token of its own — remove it any time in Flight Deck → Connections → Browser.")
             }
             if captain.connected, let agents = captain.me?.agents, !agents.isEmpty {
-                Section("Your requests go to") {
+                Section {
                     Picker("Agent", selection: $prefs.agentSlug) {
                         ForEach(agents) { a in
                             Text(a.name + (a.running ? "" : " · \(a.status ?? "")")).tag(a.slug)
                         }
                     }
                     SettingNote("You can also choose another one in Captain's window, for one request.")
+                } header: {
+                    SettingHeader("Your requests go to")
                 }
             }
         }
@@ -641,7 +732,7 @@ struct LaunchAtLogin: View {
                     problem = error.localizedDescription
                 }
             }))
-            if let problem { Text(problem).font(.caption).foregroundStyle(.orange) }
+            if let problem { Text(problem).settingsFont(.note).foregroundStyle(.orange) }
         }
     }
 }
@@ -663,7 +754,7 @@ struct TriggerTab: View {
                     }
                 }
             } header: {
-                Text("Hold a key")
+                SettingHeader("Hold a key")
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
                     SettingNote("Hold the key alone: a ring by the pointer fills, then Captain opens. Any other key cancels it.")
@@ -677,12 +768,12 @@ struct TriggerTab: View {
                               note: "Click it, or the Captain icon in the menu bar, to ask about what's on screen. Drag it anywhere.",
                               isOn: $prefs.floatingButton)
             } header: {
-                Text("Or click a button")
+                SettingHeader("Or click a button")
             }
             Section {
                 SettingNote("While Captain is open, keep holding the key and talk: letting go ends it (set Voice → Listen when Captain opens).")
             } header: {
-                Text("Hold to talk")
+                SettingHeader("Hold to talk")
             }
         }
         .formStyle(.grouped)
@@ -700,7 +791,7 @@ struct CaptureTab: View {
                 SettingToggle("Read the picture when an app doesn't share its text",
                               note: "Text is read off a picture of the window (OCR). Needs Screen Recording.", isOn: $prefs.ocrFallback)
             } header: {
-                Text("Read")
+                SettingHeader("Read")
             } footer: {
                 SettingNote("The selection always goes first — it's what you mean; the rest is context. Each piece shows as a chip you can switch off before sending.")
             }
@@ -708,7 +799,7 @@ struct CaptureTab: View {
                 SettingToggle("Copy the selection when the app doesn't share it",
                               note: "Presses ⌘C for you and puts your clipboard back as it was.", isOn: $prefs.copyFallback)
             } header: {
-                Text("Selection")
+                SettingHeader("Selection")
             }
             Section {
                 Picker("Screenshot", selection: $prefs.screenshotMode) {
@@ -716,7 +807,7 @@ struct CaptureTab: View {
                 }
                 SettingNote("The agent sees the picture too. Needs Screen Recording (Permissions).")
             } header: {
-                Text("Screenshot")
+                SettingHeader("Screenshot")
             }
         }
         .formStyle(.grouped)
@@ -757,7 +848,7 @@ struct VoiceTab: View {
                 SettingToggle("Send when I stop talking", note: "Otherwise your words wait in the task box for you to send.", isOn: $prefs.voiceAutoSend)
                     .disabled(prefs.voiceMode == .off)
             } header: {
-                Text("Say the task")
+                SettingHeader("Say the task")
             } footer: {
                 MoreAbout("Hold the key until the ring is full, then talk: let go right away, or keep holding while you talk. Your words go into the task box as you speak; a pause ends it, and so does letting go after you said something. With “Send when I stop talking”, that also sends it.")
             }
@@ -786,21 +877,21 @@ struct VoiceTab: View {
                     }
                     if speaker.speaking || !speaker.through.isEmpty {
                         Text(speaker.through == "deck" ? "Flight Deck's voice" : (speaker.through == "mac" ? "This Mac's voice" : "…"))
-                            .font(.caption).foregroundStyle(.secondary)
+                            .settingsFont(.note).foregroundStyle(.secondary)
                     }
                 }
                 if let problem = speaker.problem {
-                    Text(problem).font(.caption).foregroundStyle(.orange)
+                    Text(problem).settingsFont(.note).foregroundStyle(.orange)
                 }
             } header: {
-                Text("Hear how it went")
+                SettingHeader("Hear how it went")
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
                     SettingNote("One short sentence when a task ends or waits for you, two at most; the whole answer stays in Captain's window. Esc stops the voice. " + deckNote)
                     MoreAbout("With “Also say what the agent is doing”, you hear its short notes while it works. Esc stops the voice, for the rest of that task's notes too. With “Stop talking when I speak” and headphones on, the microphone listens while Captain tells how a task ended (when your dictation language is the answer's), and what you say then is put in the message box for you to send; through speakers it would hear Captain itself, so there it stays off: hold the key or click the mic to speak up. A question on the Mac is answered with a click, never by voice.")
                 }
             }
-            Section("Speech to text") {
+            Section {
                 Picker("Speech to text", selection: $prefs.hearWith) {
                     ForEach(HearWith.allCases) { h in Text(h.label).tag(h) }
                 }
@@ -813,6 +904,8 @@ struct VoiceTab: View {
                 Toggle(prefs.hearWith == .deck ? "If this Mac has to listen instead: no audio leaves it" : "Only on this Mac (no audio leaves it)",
                        isOn: $prefs.onDeviceSpeech)
                 SettingNote(earNote)
+            } header: {
+                SettingHeader("Speech to text")
             }
         }
         .formStyle(.grouped)
@@ -865,7 +958,7 @@ struct PermissionsTab: View {
                 .foregroundStyle(ok ? .green : .orange)
             VStack(alignment: .leading, spacing: 2) {
                 Text(name)
-                Text(why).font(.caption).foregroundStyle(.secondary)
+                Text(why).settingsFont(.note).foregroundStyle(.secondary)
             }
             Spacer()
             if !ok {
@@ -921,23 +1014,25 @@ struct HandsTab: View {
                               isOn: $store.on)
                 HStack(spacing: 6) {
                     Circle().fill(linkColor).frame(width: 8, height: 8)
-                    Text(link.state.words).font(.callout).foregroundStyle(.secondary)
+                    Text(link.state.words).settingsFont(.callout).foregroundStyle(.secondary)
                 }
             } footer: {
                 MoreAbout("Off: no agent reads or works anything here, and this Mac isn't on your Flight Deck's list for agents. On: your own agents can, app by app — the first time one wants an app, this Mac asks you (unless you let them use any app without asking). Anything that can't be taken back (send, delete, pay, install…) needs your yes each time, unless you switch that question off. Password managers, System Settings, the system's own prompts, Captain's windows and your Flight Deck are never theirs. Esc twice stops an agent.")
             }
             if let w = store.working {
-                Section("Now") {
+                Section {
                     HStack {
                         Text("\(store.label(w.agent)) \(w.paused ? "is paused in" : "is working in") \(w.app)")
                         Spacer()
                         if w.paused { Button("Go on") { HandsLink.shared.goOn(w.agent) } }
                         Button("Stop") { store.stop(w.agent) }
                     }
+                } header: {
+                    SettingHeader("Now")
                 }
             }
             if !store.stopped.isEmpty {
-                Section("Stopped") {
+                Section {
                     ForEach(store.stopped, id: \.self) { agent in
                         HStack {
                             Text(store.label(agent))
@@ -945,6 +1040,8 @@ struct HandsTab: View {
                             Button("Let it again") { store.letAgain(agent) }
                         }
                     }
+                } header: {
+                    SettingHeader("Stopped")
                 }
             }
             Section {
@@ -956,7 +1053,7 @@ struct HandsTab: View {
                 SettingToggle("Terminal and scripting apps too",
                               note: "Apps that run commands. They are asked for app by app, whatever the switch above says.", isOn: $store.terminals)
             } header: {
-                Text("Which apps")
+                SettingHeader("Which apps")
             }
             .disabled(!store.on)
             Section {
@@ -979,7 +1076,7 @@ struct HandsTab: View {
                     SettingNote("Your agents send, delete, pay and install without asking you first. Still asked: a task that didn't start at this Mac (away mode), opening a file that runs, and taking a file from outside the folder for files. The record says what went without a question.", tone: .red)
                 }
             } header: {
-                Text("Questions")
+                SettingHeader("Questions")
             }
             .disabled(!store.on)
             Section {
@@ -989,7 +1086,7 @@ struct HandsTab: View {
                                 : "Agents work windows where they are, also behind others. An app comes to the front only for a click with the pointer, and goes back after it.",
                               isOn: $store.front)
             } header: {
-                Text("While it works")
+                SettingHeader("While it works")
             }
             .disabled(!store.on)
             Section {
@@ -998,7 +1095,7 @@ struct HandsTab: View {
                 if store.on, store.files {
                     HStack(spacing: 8) {
                         Text((store.filesURL.path as NSString).abbreviatingWithTildeInPath)
-                            .font(.callout).lineLimit(1).truncationMode(.middle)
+                            .settingsFont(.callout).lineLimit(1).truncationMode(.middle)
                         Spacer()
                         Button("Choose…") { chooseFilesFolder() }
                         Button("Show") {
@@ -1008,7 +1105,7 @@ struct HandsTab: View {
                     }
                 }
             } header: {
-                Text("Files")
+                SettingHeader("Files")
             } footer: {
                 if store.on, store.files {
                     MoreAbout("Files your agents send to this Mac are saved in this folder, and an agent may take what is in it without asking. For a file anywhere else you are asked each time, also when other questions are switched off. Keys, sign-ins and what apps keep in the Library are never passed. A file can be 8 MB at most.", label: "What can be passed")
@@ -1143,10 +1240,10 @@ struct AwayPage: View {
                               isOn: $store.awayKeepAwake)
                 if case .connected = link.state, !link.deckAway {
                     Text("Your Flight Deck is older and doesn't know away mode yet: until it is updated, questions stay on this Mac and a task from your phone isn't told apart from one you start here.")
-                        .font(.callout).foregroundStyle(.orange)
+                        .settingsFont(.callout).foregroundStyle(.orange)
                 }
                 if store.away, let until = store.awayUntil, until < Date.distantFuture {
-                    Text("On until \(until.formatted(date: .omitted, time: .shortened)).").font(.callout).foregroundStyle(.secondary)
+                    Text("On until \(until.formatted(date: .omitted, time: .shortened)).").settingsFont(.callout).foregroundStyle(.secondary)
                 }
             } footer: {
                 MoreAbout("Off: a task you send from your phone, or one that runs on a schedule, doesn't touch this Mac, and questions are asked only here. On: such a task can use this Mac, and each question also goes to your phone through Flight Deck — from there you can say “Only now” or “Not now” for an app, and “Allow this once” or “Don't” for something that can't be taken back. “Always” and “Never” are still said here. Apps that run commands are never used for a task that didn't start at the Mac. It can only be turned on here, and turns itself off after the time you chose. A locked Mac can't be worked: keeping the display awake keeps it from locking by itself — and leaves it open to anyone who walks up to it.")
@@ -1184,7 +1281,7 @@ struct HandsRecordPage: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(store.names[row.app] ?? row.app)
-                            Text(store.label(row.agent)).font(.caption).foregroundStyle(.secondary)
+                            Text(store.label(row.agent)).settingsFont(.note).foregroundStyle(.secondary)
                         }
                         Spacer()
                         Text(row.answer == "always" ? "Always" : "Never")
@@ -1193,22 +1290,24 @@ struct HandsRecordPage: View {
                     }
                 }
             } header: {
-                Text("Your answers")
+                SettingHeader("Your answers")
             } footer: {
                 SettingNote("“Forget” takes an answer back: the next time that agent wants the app, this Mac asks you again.")
             }
-            Section("Recent") {
+            Section {
                 if store.log.isEmpty {
                     Text("Nothing yet.").foregroundStyle(.secondary)
                 }
                 ForEach(store.log.suffix(12).reversed()) { line in
                     HStack(alignment: .top) {
-                        Text(line.at, style: .time).font(.caption).foregroundStyle(.secondary)
+                        Text(line.at, style: .time).settingsFont(.note).foregroundStyle(.secondary)
                         Text((line.agent.isEmpty ? "" : store.label(line.agent) + ": ") + line.words)
-                            .font(.caption)
+                            .settingsFont(.note)
                             .foregroundStyle(line.refused ? Color.orange : Color.primary)
                     }
                 }
+            } header: {
+                SettingHeader("Recent")
             }
         }
         .formStyle(.grouped)

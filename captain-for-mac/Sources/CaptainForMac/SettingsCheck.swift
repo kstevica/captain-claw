@@ -78,7 +78,18 @@ enum SettingsCheck {
             picture("live-\(s.rawValue)", .live, SettingsSize.usual)
         }
         Prefs.shared.streamService = service
-        check("the switches turned for the pictures are as they were", store.on == was && Prefs.shared.streamService == service)
+        // Every text size that can be chosen, on the pages with the most on them.
+        let size = Prefs.shared.textSize
+        for s in [12.0, 13.0, 15.0, 17.0] {
+            Prefs.shared.textSize = s
+            for page in [SettingsPage.overview, .hands, .voice, .live, .general] {
+                picture("\(page.rawValue)-text\(Int(s))", page, SettingsSize.usual)
+            }
+        }
+        picture("overview-text17-least", .overview, SettingsSize.least)
+        Prefs.shared.textSize = size
+        check("the switches turned for the pictures are as they were",
+              store.on == was && Prefs.shared.streamService == service && Prefs.shared.textSize == size)
 
         let report: [String: Any] = ["ok": failed.isEmpty, "passed": passed, "failed": failed, "folder": folder.path]
         let data = (try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])) ?? Data()

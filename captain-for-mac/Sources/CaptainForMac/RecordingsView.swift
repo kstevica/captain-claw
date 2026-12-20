@@ -358,10 +358,10 @@ struct RecordingsTab: View {
             Section {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Show it once, an agent does it again").font(.headline)
+                        Text("Show it once, an agent does it again").settingsFont(.header)
                         Text(rec.on ? "Recording now — press Stop in the strip at the top of the screen."
                              : "Press Record, do the thing in your apps, press Stop. You look the steps over before anything is saved.")
-                            .font(.callout).foregroundStyle(.secondary)
+                            .settingsFont(.callout).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button(rec.on ? "Stop" : "Record") {
@@ -371,7 +371,7 @@ struct RecordingsTab: View {
             } footer: {
                 MoreAbout("Noted: presses, ticks, what a field reads when you leave it, pop-up choices, menu commands, shortcuts — each by the name of the thing, not its place. Never noted: your keystrokes, anything typed into a password field, anything in a password manager, System Settings or the system's own prompts. A recording gives an agent no more than it has: when it runs, every step still asks what this Mac asks (the app, and a yes before what can't be taken back).", label: "What is noted, and what never is")
             }
-            Section("Your recordings") {
+            Section {
                 if !captain.connected {
                     Text("Connect Captain to your Flight Deck to keep and run recordings.").foregroundStyle(.secondary)
                 } else if loading && items.isEmpty {
@@ -383,14 +383,16 @@ struct RecordingsTab: View {
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(r.name)
-                            Text(detail(r)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            Text(detail(r)).settingsFont(.note).foregroundStyle(.secondary).lineLimit(2)
                         }
                         Spacer()
                         Button("Run…") { running = r }
                         Button("Delete") { removing = r }
                     }
                 }
-                if let error { Text(error).font(.callout).foregroundStyle(.red) }
+                if let error { Text(error).settingsFont(.callout).foregroundStyle(.red) }
+            } header: {
+                SettingHeader("Your recordings")
             }
         }
         .formStyle(.grouped)
