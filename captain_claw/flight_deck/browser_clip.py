@@ -1895,6 +1895,12 @@ async def clip_send(request: Request, user: dict = Depends(get_clip_caller)):
     if is_screen:
         from captain_claw.flight_deck import mac_hands
 
+        try:   # the computer the person asked from: an agent that names none works that one first
+            row = await get_db().get_pat_by_hash(hash_token(_bearer(request)))
+            if row and token_kind(row.get("name")) == "desktop":
+                mac_hands.heard_from(user_id, str(row["id"]))
+        except Exception:
+            log.debug("screen clip: its computer not noted", exc_info=True)
         # A Mac that lends its hands: the agent may go to another app than the one captured, and start one.
         if mac_hands.connected_token_ids(user_id):
             turn["context_notes"] = [*turn["context_notes"], mac_hands.OTHER_APP_NOTE]

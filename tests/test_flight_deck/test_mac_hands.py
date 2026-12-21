@@ -67,6 +67,7 @@ async def deck(tmp_path: Path, monkeypatch):
         monkeypatch.setattr(mod, "_ACTS", {})
         monkeypatch.setattr(mod, "_RECENT", {})
     monkeypatch.setattr(mh, "_PINNED", {})
+    monkeypatch.setattr(mh, "_HEARD", {})
     speaker_grants._reset_for_tests()
 
     # Which agent is calling: X-Agent-Auth "<owner>:<slug>" (the real check resolves FD's records).
@@ -621,6 +622,91 @@ async def test_an_agents_run_stays_on_one_mac(deck):
     # Its Mac gone mid-run: the request goes to one that is there.
     async with FakeMac(deck["ws"], await deck["pat"](name="Desktop · Third")) as third:
         assert (await _act(c, "look", {}))["ok"] and len(third.acts) == 1
+
+
+async def _on(c, on, action="look", args=None, slug="scout"):
+    r = await c.post("/fd/mac-hands/agent/act", headers=_agent("alice", slug),
+                     json={"action": action, "args": {"app": "Notes"} if args is None else args, "wait": 5, "on": on})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_an_agent_names_the_computer_and_its_run_stays_there(deck):
+    """D3: with a Mac and a PC connected, the agent names one; apps says which there are."""
+    c = deck["client"]
+    pc_hello = {"machine": "Desk PC", "os": "windows", "version": "0.1.0"}
+    async with FakeMac(deck["ws"], await deck["pat"](name="Desktop · Studio Mac")) as mac, \
+            FakeMac(deck["ws"], await deck["pat"](name="Desktop · Desk PC"), hello=pc_hello) as pc:
+        apps = await _act(c, "apps", {})
+        listed = {m["name"]: m for m in apps["machines"]}
+        assert set(listed) == {"Studio Mac", "Desk PC"} and listed["Desk PC"]["os"] == "windows"
+        assert sum(1 for m in apps["machines"] if m.get("this")) == 1
+        # A part of its name will do; the answer says it came from a PC, and the run stays there.
+        got = await _on(c, "desk")
+        assert got["ok"] and got["mac"] == "Desk PC" and got["os"] == "windows" and len(pc.acts) == 1
+        before = len(mac.acts)
+        for _ in range(2):
+            assert (await _act(c, "press", {"ref": "e1"}))["mac"] == "Desk PC"
+        assert len(mac.acts) == before and len(pc.acts) == 3
+        # A Mac's answer says nothing of its OS, as it never did.
+        got = await _on(c, "Studio Mac")
+        assert got["mac"] == "Studio Mac" and "os" not in got
+        assert (await _act(c, "press", {"ref": "e1"}))["mac"] == "Studio Mac"
+        # A name that fits none, or both: refused, with the names there are.
+        for wrong in ("Kitchen", "s"):
+            refused = await _on(c, wrong)
+            assert refused["code"] == "no_such_machine" and "“Desk PC” (Windows PC)" in refused["error"]
+            assert "“Studio Mac” (Mac)" in refused["error"]
+    # One computer alone: apps says nothing of machines.
+    async with FakeMac(deck["ws"], await deck["pat"](name="Desktop · Studio Mac")):
+        assert "machines" not in await _act(c, "apps", {}, slug="ledger")
+
+
+async def test_with_no_name_the_computer_the_person_asked_from_is_worked(deck):
+    """D3: the one heard from last — the computer the person last asked an agent from — unless the run is on another."""
+    c = deck["client"]
+    pc_hello = {"machine": "Desk PC", "os": "windows"}
+    async with FakeMac(deck["ws"], await deck["pat"](name="Desktop · Studio Mac")) as mac, \
+            FakeMac(deck["ws"], await deck["pat"](name="Desktop · Desk PC"), hello=pc_hello) as pc:
+        ids = {conn.mac: conn.token_id for conn in mh.connections("alice")}
+        mh.heard_from("alice", ids["Desk PC"])
+        assert (await _act(c, "look", {}))["mac"] == "Desk PC"
+        # The person asks from the Mac now: the run stays on the PC till it is over.
+        mh.heard_from("alice", ids["Studio Mac"])
+        assert (await _act(c, "look", {}))["mac"] == "Desk PC"
+        await c.post("/fd/mac-hands/agent/turn-over", headers=_agent())
+        assert (await _act(c, "look", {}))["mac"] == "Studio Mac"
+        # A locked screen is passed over, whoever was heard from.
+        await c.post("/fd/mac-hands/agent/turn-over", headers=_agent())
+        await mac.send({"type": "state", "working": None, "locked": True})
+        await _until(lambda: any(cn.locked for cn in mh.connections("alice")))
+        assert (await _act(c, "look", {}))["mac"] == "Desk PC"
+        assert len(pc.acts) == 3 and len(mac.acts) == 1
+
+
+async def test_a_pc_is_spoken_of_as_a_pc(deck):
+    """D2: what is refused about a PC is said of a PC and Captain for Windows, never of a Mac."""
+    c = deck["client"]
+    raw = await deck["pat"](name="Desktop · Desk PC")
+    async with FakeMac(deck["ws"], raw, hello={"machine": "Desk PC", "os": "windows"}) as pc:
+        no_files = await _act(c, "get_file", {"path": "plan.pdf"})
+        assert no_files["code"] == "old_mac" and no_files["error"] == mh.PC_FILES
+        away = await c.post("/fd/mac-hands/agent/act", headers=_agent(),
+                            json={"action": "look", "args": {}, "wait": 5, "origin": "telegram"})
+        assert away.json()["code"] == "away_off" and away.json()["error"] == mh.AWAY_PC.format("Telegram")
+        assert away.json()["os"] == "windows"
+        await c.post("/fd/mac-hands/stop", headers=deck["jwt"], json={"agent": "scout"})
+        stopped = await _act(c, "look", {})
+        assert stopped["code"] == "stopped" and stopped["error"] == mh.STOPPED_PC
+        assert pc.acts == []
+    # Gone: the person is told of the PC they set up.
+    gone = await _act(c, "look", {})
+    assert gone["code"] == "no_mac" and gone["error"] == mh.NO_PC
+    for words in (mh.PC_FILES, mh.AWAY_PC, mh.STOPPED_PC, mh.NO_PC, mh.OTHERS_TURN_PC):
+        assert "Mac" not in words
+    # A Mac set up beside it: neither is named alone.
+    await deck["pat"](name="Desktop · Studio Mac")
+    assert (await _act(c, "look", {}))["error"] == mh.NO_MACHINE
 
 
 # ── a web page goes to Captain for Chrome ─────────────────────────────

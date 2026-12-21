@@ -4,11 +4,14 @@ The Windows counterpart of Captain for Mac (`../captain-for-mac/`): ask about wh
 your own agents. The plan is `../docs/captain-windows-plan.md`. Every rule in `../captain-for-mac/README.md` holds
 here unless the plan says otherwise.
 
-**Where it stands: W1, the ask.** The tray app asks about what's on screen: hold Right Ctrl (or click the tray
-icon), and Captain's window opens with the front window's text, your selection and what's under the pointer, as
-chips. Type a task or pick an action. The run is followed to its answer, which you can copy or paste back. The
-results are in `../docs/captain-windows-w1.md`, and W0's measurements in `../docs/captain-windows-w0.md`. Hands
-(agents working the PC) come in W2.
+**Where it stands: W2, hands and the rules.** The tray app asks about what's on screen: hold Right Ctrl (or click
+the tray icon), and Captain's window opens with the front window's text, your selection and what's under the
+pointer, as chips. Type a task or pick an action. The run is followed to its answer, which you can copy or paste
+back. With "Agents can use this PC" on (tray menu, or Settings › Hands), your own agents work the PC's windows
+through UI Automation, under the Mac's rules: you are asked per app, and before anything that can't be taken back.
+Your own click or key pauses them, and Esc twice or Stop stops them. A frame and a label mark the window they
+work. The results are in `../docs/captain-windows-w2.md` and `../docs/captain-windows-w1.md`, and W0's
+measurements in `../docs/captain-windows-w0.md`. Pictures, drag and drop and files come in W3.
 
 ## Building
 
@@ -20,9 +23,9 @@ dotnet build CaptainForWindows.sln -c Debug
 
 | Project | What it is |
 |---|---|
-| `src/Captain.Core` | What doesn't touch Windows, unit-tested: Flight Deck's client, the ask's meta and parts, screen.md, the hold key's timing, the run log, markdown, settings |
-| `src/Captain.Windows` | The Windows layer: UI Automation (its COM interface, through the `Interop.UIAutomationClient` type library), the screen reader, the hold key's hook, the front window, input, OCR, Credential Manager |
-| `src/Captain.Fixture` | Test windows that write down what happened to them: `--kind forms` (classic Win32 controls and a real Win32 menu bar), `--kind wpf`, and `--kind closed` (an app that doesn't share its text) |
+| `src/Captain.Core` | What doesn't touch Windows, unit-tested: Flight Deck's client, the ask's meta and parts, screen.md, the hold key's timing, the run log, markdown, settings; and in `Hands/`, the rules: the gate, the never list, what can't be taken back, key names, the person's answers |
+| `src/Captain.Windows` | The Windows layer: UI Automation (its COM interface, through the `Interop.UIAutomationClient` type library), the screen reader, the hold key's hook, the front window, input, OCR, Credential Manager; and in `Hands/`, the socket to the deck, the outline and the acts |
+| `src/Captain.Fixture` | Test windows that write down what happened to them: `--kind forms` (classic Win32 controls and a real Win32 menu bar), `--kind wpf`, `--kind closed` (an app that doesn't share its text) and `--kind hands` (the hands self-test's two windows) |
 | `src/CaptainForWindows` | The app: tray, panel, settings (WPF), and the tools below |
 | `tests/Captain.Core.Tests` | xUnit tests for `Captain.Core` (`dotnet test tests/Captain.Core.Tests`) |
 
@@ -70,6 +73,31 @@ set PYTHONUTF8=1
 ```
 
 While it runs, windows open, come to the front and close: don't type into the PC meanwhile.
+
+## The hands' tools and checks
+
+```
+CaptainForWindows --selftest-hands [--out <dir>]
+CaptainForWindows --hands-link -deckURL <address> [--answers yes,no,none…] [--ask-app]
+```
+
+- `--selftest-hands` works its own fixture through every act and rule, with a store that keeps nothing and a
+  stand-in answering the questions. It prints a line per check, then JSON. `--out` keeps pictures of the label
+  and the question card. Your front window is kept in front, except in the checks that need keys.
+- `--hands-link` is the app's test mode for the deck's checks: the real socket and the real gate, its own fixture,
+  the stand-in's answers in order. It needs `CAPTAIN_FOR_WINDOWS_TOKEN`, prints its state as JSON lines, and reads
+  `on`, `off`, `let` and `quit` on its input.
+
+`checks/channel_check.py` is the socket end to end: the deck's hands routes with a database, data and home of
+their own, the app in `--hands-link` mode, and the gate's refusals. `checks/agent_run.py` is one real agent working
+the fixture through a private deck. It needs a model (see its header). The task goes as a screen ask from the PC,
+a turn at the computer; `E2E_VIA=api` sends it over the deck's API instead, which is refused until away mode
+(W5). `E2E_CONNECT_ONLY=1` checks the deck and the connection alone.
+
+```
+set PYTHONUTF8=1
+..\.venv\Scripts\python.exe checks\channel_check.py
+```
 
 ## The probe (W0), as the Mac app's hands plan H0
 

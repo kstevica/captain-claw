@@ -11,6 +11,9 @@
 //                                     one whole ask, driven from inside: prints JSON, keeps pictures of the panel
 //   --outline <target>, --survey <apps.json> [--launch], --hands-trial [--kinds forms,wpf,web], --ocr-trial
 //                                     the W0 probe (docs/captain-windows-w0.md)
+//   --hands-link -deckURL <address> [--answers once,yes,none] [--off] [--ask-app]
+//                                     the hands' channel against a deck, on the fixture (HandsCli.cs)
+//   --selftest-hands                  every act and rule, on the fixture (HandsCli.cs)
 //   --about                           version
 // <target>: a program's name (notepad), pid:<n> or hwnd:<n>.
 
@@ -51,7 +54,7 @@ static class Program
         Console.OutputEncoding = System.Text.Encoding.UTF8;
     }
 
-    static readonly string[] Tools = { "--outline", "--survey", "--hands-trial", "--ocr-trial", "--about", "--read", "--select-text", "--close-tab", "--history-has", "--selftest", "--help" };
+    static readonly string[] Tools = { "--outline", "--survey", "--hands-trial", "--ocr-trial", "--about", "--read", "--select-text", "--close-tab", "--history-has", "--selftest", "--hands-link", "--selftest-hands", "--help" };
 
     [STAThread]
     static int Main(string[] args)
@@ -60,6 +63,8 @@ static class Program
         Console_();
         try
         {
+            if (args.Contains("--hands-link")) return HandsCli.Link(args);
+            if (args.Contains("--selftest-hands")) return HandsCli.Selftest(args);
             if (args.Contains("--selftest")) return SelfTest.Run(args);
             if (args.Contains("--read")) return Debug.Read(args);
             if (args.Contains("--select-text")) return Debug.SelectText(args);
@@ -80,7 +85,7 @@ static class Program
             Print(new Dictionary<string, object> { ["error"] = e.Message });
             return 1;
         }
-        Console.WriteLine("Captain for Windows. Run it without flags for the tray app. Tools: --read, --select-text, --close-tab, --history-has, --selftest, " +
+        Console.WriteLine("Captain for Windows. Run it without flags for the tray app. Tools: --read, --select-text, --close-tab, --history-has, --selftest, --hands-link, --selftest-hands, " +
                           "--outline, --survey, --hands-trial, --ocr-trial, --about (see Program.cs).");
         return 2;
     }

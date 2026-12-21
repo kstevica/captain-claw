@@ -91,6 +91,69 @@ async def test_a_look_and_an_act_go_to_the_mac_and_come_back_in_words(deck, agen
         assert not any(k.startswith("_") for act in mac.acts for k in act["args"])
 
 
+PC_HELLO = {"machine": "Desk PC", "os": "windows", "version": "0.1.0"}
+
+
+async def test_a_pcs_first_answer_says_it_is_a_pc_and_how_its_keys_are_named(deck, agent_of, tmp_path):  # noqa: F811
+    """D2: the description speaks of a Mac; the first answer of a run from a PC says it is one, with ctrl for cmd.
+    copied presses the PC's own keys once its OS is known."""
+    cells = "a\tb\n"
+
+    def answer(act):
+        if act["action"] == "batch":
+            said = [{"ok": True, "say": "Put 20 characters on the clipboard."}, {"ok": True, "say": "Sent ctrl+c to Grid."},
+                    {"ok": True, "say": "The clipboard holds 4 characters.", "text": cells}]
+            return {"ok": True, "content": "All 3 steps done.", "data": {"done": 3, "in_app": "Grid", "steps": said}}
+        return {"ok": True, "content": f"did {act['action']}"}
+
+    note = mac_tool.MACHINE_NOTES["windows"].format(name="Desk PC")
+    assert "ctrl+c" in note and "Windows PC" in note and "cmd is taken as ctrl" in note
+    async with FakeMac(deck["ws"], await deck["pat"](name="Desktop · Desk PC"), hello=PC_HELLO, answer=answer) as pc:
+        kw = _kwargs(tmp_path)
+        # Not known yet: cmd+c, which Captain for Windows takes as ctrl+c.
+        assert mac_tool.machine_os(kw) == ""
+        got = await MacTool().execute(action="copied", app="Grid", **kw)
+        assert got.success and got.content.endswith(note) and pc.acts[0]["args"]["steps"][1]["keys"] == "cmd+c"
+        got = await MacTool().execute(action="copied", app="Grid", **kw)
+        assert note not in got.content and pc.acts[1]["args"]["steps"][1]["keys"] == "ctrl+c"
+        got = await MacTool().execute(action="look", app="Grid", **kw)
+        assert got.success and note not in got.content
+        # The next run is told again.
+        mac_tool.turn_over(kw["_agent"])
+        assert mac_tool.machine_os(kw) == ""
+        got = await MacTool().execute(action="look", app="Grid", **kw)
+        assert got.content.endswith(note)
+        # status speaks of a PC.
+        status = await MacTool().execute(action="status", **kw)
+        assert "The person's PC “Desk PC” lends its hands (Captain for Windows 0.1.0)." in status.content
+        assert "Mac" not in status.content
+
+
+async def test_an_agent_names_which_computer_it_works(deck, agent_of, tmp_path):  # noqa: F811
+    """D3: machine= picks one of the person's computers; apps lists them; a Mac after a PC is named too."""
+    async with FakeMac(deck["ws"], await deck["pat"](), hello={"mac": "Studio Mac"}) as mac, \
+            FakeMac(deck["ws"], await deck["pat"](name="Desktop · Desk PC"), hello=PC_HELLO) as pc:
+        kw = _kwargs(tmp_path)
+        got = await MacTool().execute(action="look", app="Notes", machine="desk", **kw)
+        assert got.success and len(pc.acts) == 1 and "Desk PC" in got.content and "Windows PC" in got.content
+        got = await MacTool().execute(action="apps", **kw)
+        assert len(pc.acts) == 2 and "more than one computer connected" in got.content
+        assert "“Desk PC” (Windows PC, working now)" in got.content and "“Studio Mac” (Mac)" in got.content
+        # The Mac after the PC in the same run: its first answer says it is a Mac, and how its keys are named.
+        got = await MacTool().execute(action="look", app="Notes", machine="Studio Mac", **kw)
+        assert len(mac.acts) == 1 and got.content.endswith(mac_tool.MACHINE_NOTES["mac"].format(name="Studio Mac"))
+        assert mac_tool.machine_os(kw) == "mac" and mac_tool.machine_os({**kw, "machine": "desk"}) == ""
+        got = await MacTool().execute(action="look", app="Notes", machine="Kitchen", **kw)
+        assert not got.success and "None of the person's computers connected now is called “Kitchen”" in got.error
+        assert got.error.endswith("Use one of those names, or leave machine out.")
+        # A turn that didn't start at the computer: what to do next is said of the PC.
+        kw_away = _kwargs(tmp_path, _agent=types.SimpleNamespace(_turn_source=("telegram", "Telegram")))
+        got = await MacTool().execute(action="look", app="Notes", machine="desk", **kw_away)
+        assert not got.success and "Don't try the PC again in this run." in got.error and "Mac" not in got.error
+        # machine travels to the deck beside the request, never to the computer itself.
+        assert all("machine" not in a["args"] and "on" not in a["args"] for a in mac.acts + pc.acts)
+
+
 NAME_BOX = " [e266] combo box “name box” = “A1”\n [e269] text area “Formula Bar. A,1” (focused)"
 
 

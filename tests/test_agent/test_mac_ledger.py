@@ -53,6 +53,16 @@ def test_reads_are_not_acts_and_a_change_is_what_the_mac_says_changed():
     assert ml.receipt_text(t) == "On your Mac: 2 actions in Numbers, 1 showed a change; 1 more didn't go through"
 
 
+def test_a_pcs_receipt_speaks_of_the_pc():
+    """Captain for Windows' answers say os "windows": the person is told what was done on their PC."""
+    t = ml.Tally()
+    t.note("look", {"app": "Captain.Fixture"}, {**_ok("Captain.Fixture — window", in_app="Captain.Fixture"), "os": "windows"})
+    assert ml.receipt_text(t) == "Only looked at your PC, nothing was changed"
+    t.note("press", {"find": "Insert Sheet"}, {**PRESSED, "os": "windows"})
+    assert ml.receipt_text(t).startswith("On your PC: 1 action") and "Mac" not in ml.receipt_text(t)
+    assert ml.receipt_text(ml.Tally(pc=True)) == "Nothing was done on your PC"
+
+
 def test_a_batch_counts_step_by_step():
     t = ml.Tally()
     steps = [{"action": "menu", "path": "Insert > Sheet"}, {"action": "wait", "text": "Sheet2"},

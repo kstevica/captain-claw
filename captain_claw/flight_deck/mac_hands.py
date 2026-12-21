@@ -159,6 +159,34 @@ OTHERS_TURN = (
     "The person's Mac is only for their own agent's own work, and you are answering someone else right now. "
     "It can't be used in this turn."
 )
+# The same for a PC (Captain for Windows): never a word about a Mac to an agent working a PC.
+NO_PC = (
+    "The person's PC isn't connected for agents. Captain for Windows has to be running there, connected to this "
+    "Flight Deck, with “Agents can use this PC” switched on in its Settings › Hands — only the person can do "
+    "that, at the PC. Tell them, and go on without the PC until they say it's on."
+)
+NO_MACHINE = (
+    "None of the person's computers is connected for agents. Captain for Mac or Captain for Windows has to be "
+    "running there, connected to this Flight Deck, with agents let use it in its Settings › Hands — only the "
+    "person can do that, at that computer. Tell them, and go on without it until they say it's on."
+)
+STOPPED_PC = (
+    "The person stopped you on their PC. Only they can let you work there again (“Let stopped agents work "
+    "again”, in Captain for Windows' menu or Settings › Hands): ask them to, and don't try again until they say so."
+)
+PC_FILES = (
+    "Captain for Windows on the person's PC can't pass files yet. Tell them, and go on without the file."
+)
+AWAY_PC = (
+    "This turn came from {}, not from a chat the person is having at their computer. Captain for Windows works "
+    "only for a chat the person is having at the PC: nothing there is read or worked for this turn. Tell them, "
+    "and go on with what doesn't need the PC."
+)
+OTHERS_TURN_PC = (
+    "The person's PC is only for their own agent's own work, and you are answering someone else right now. "
+    "It can't be used in this turn."
+)
+NO_SUCH_MACHINE = "None of the person's computers connected now is called “{}”. They are: {}. Name one of them."
 MEMBER_REFUSED = "Not available during a shared-agent member's or a visitor's turn"
 
 _now = link.now
@@ -187,6 +215,15 @@ class _Conn:
     async def send(self, msg: dict) -> None:
         async with self.send_lock:
             await self.ws.send_text(json.dumps(msg, ensure_ascii=False))
+
+    @property
+    def pc(self) -> bool:
+        return self.os == "windows"
+
+    @property
+    def word(self) -> str:
+        """The machine in a sentence: "Mac" or "PC"."""
+        return "PC" if self.pc else "Mac"
 
     def view(self) -> dict:
         return {"mac": self.mac, "os": self.os, "version": self.version, "connected_s": int(_now() - self.connected_at),
@@ -304,12 +341,18 @@ _FAILED_WORDS = {
     "use_browser": "Stopped at a web page, which goes to Captain for Chrome.",
     "unknown_page": "Refused: the page couldn't be told.",
     "others_turn": "Refused: the agent was answering someone else.",
+    # Said by Captain for Windows.
+    "needs_front": "It needs the window in front, and bringing windows to the front isn't allowed.",
+    "focus_moved": "The keyboard went to another window before it was done.",
+    "interrupted": "The person used the computer, so it stopped.", "gone": "The window had closed.",
+    "no_window": "There was no window to work.", "secret": "Refused: that is a password field.",
+    "admin": "Refused: that app runs as administrator.",
 }
 
 
-def _error_said(result: dict | None) -> str:
+def _error_said(result: dict | None, conn: _Conn | None = None) -> str:
     if result is None:
-        return "No answer from the Mac."
+        return f"No answer from the {conn.word if conn else 'Mac'}."
     if result.get("timeout"):
         return "It didn't finish in time."
     return _FAILED_WORDS.get(str(result.get("code") or ""), "It didn't work.")
@@ -325,7 +368,7 @@ def finish(act: _Act, result: dict | None) -> None:
            "at": datetime.now(UTC).isoformat(), "took_s": round(_now() - act.started, 1), "ok": ok,
            "mac": act.conn.mac}
     if not ok:
-        row["error"] = says or _error_said(result)
+        row["error"] = says or _error_said(result, act.conn)
         if isinstance(answered.get("code"), str):
             row["code"] = answered["code"][:40]
     link.keep_recent(_RECENT, act.user_id, row, RECENT_KEEP)
@@ -359,11 +402,54 @@ def connections(user_id: str) -> list[_Conn]:
 _PINNED: dict[tuple[str, str], str] = {}
 
 
+# The person → the computer (its token's id) they last asked an agent from (browser_clip's screen ask). An agent
+# that names no computer works the one its run is on, else this one when its screen isn't locked.
+_HEARD: dict[str, str] = {}
+
+
+def heard_from(user_id: str, token_id: str) -> None:
+    """The person asked an agent something from this computer of theirs."""
+    if user_id and token_id:
+        _HEARD[str(user_id)] = str(token_id)
+
+
 def _for_agent(owner: str, slug: str) -> list[_Conn]:
-    """The person's Macs in the order this agent tries them: the one its run is on,
-    then one whose screen isn't locked."""
+    """The person's Macs and PCs in the order this agent tries them: the one its run is on,
+    then one whose screen isn't locked, the one the person asked from last first."""
     pinned = _PINNED.get((str(owner), str(slug)))
-    return sorted(connections(owner), key=lambda c: (c.token_id != pinned, bool(c.locked)))
+    heard = _HEARD.get(str(owner))
+    return sorted(connections(owner), key=lambda c: (c.token_id != pinned, bool(c.locked), c.token_id != heard))
+
+
+def named(owner: str, name: str) -> tuple[_Conn | None, str]:
+    """The person's connected computer called *name* (its whole name, else a part of it that fits one
+    only), or why there is none."""
+    conns = connections(owner)
+    want = " ".join(str(name or "").split()).casefold()
+    whole = [c for c in conns if c.mac.casefold() == want]
+    part = whole or [c for c in conns if want and want in c.mac.casefold()]
+    if len(part) == 1:
+        return part[0], ""
+    if not conns:
+        return None, ""
+    return None, NO_SUCH_MACHINE.format(one_line(name, 80), machines_said(conns))
+
+
+def machines_said(conns: list[_Conn]) -> str:
+    return ", ".join(f"“{c.mac}” ({'Windows PC' if c.pc else 'Mac'})" for c in conns)
+
+
+def machines(owner: str, slug: str) -> list[dict]:
+    """The person's connected computers as an agent is told them, the one it works first."""
+    order = _for_agent(owner, slug)
+    return [{"name": c.mac, "os": c.os, **({"locked": True} if c.locked else {}),
+             **({"this": True} if i == 0 else {})} for i, c in enumerate(order)]
+
+
+def _pcs_only(owner: str) -> bool:
+    """Every computer the person has connected is a PC (none: not known, so a Mac's words)."""
+    conns = connections(owner)
+    return bool(conns) and all(c.pc for c in conns)
 
 
 # With a request from a Mac that lends its hands. The capture is of the app that was in front when the person
@@ -628,6 +714,9 @@ class ActBody(BaseModel):
     # Said by the tool for a plain shot of the whole window: what a live view of it last saw may stand in
     # for the picture, when that is fresh (mac_stream.instead_of_shot).
     or_live: bool = False
+    # The agent's own word: which of the person's computers, by its name (``apps`` says them). The run stays
+    # on it after. None named: the one the run is on, else the one the person asked from last.
+    on: str = Field("", max_length=80)
 
 
 async def _set_up(owner: str) -> bool:
@@ -636,6 +725,20 @@ async def _set_up(owner: str) -> bool:
     except Exception:
         return True
     return any(token_kind(r.get("name")) == "desktop" for r in rows)
+
+
+async def _none_connected(owner: str) -> str:
+    """Why no computer of the person's answers, in the words of the ones they set up."""
+    try:
+        rows = [r for r in await get_db().list_pats(owner) if token_kind(r.get("name")) == "desktop"]
+    except Exception:
+        return NO_MAC
+    if not rows:
+        return NOT_SET_UP
+    from captain_claw.flight_deck import browser_clip
+
+    kinds = {browser_clip.token_os(str(r.get("id") or "")) for r in rows}
+    return NO_PC if kinds == {"windows"} else NO_MACHINE if "windows" in kinds else NO_MAC
 
 
 @agent_router.get("/status")
@@ -650,7 +753,7 @@ async def agent_status(request: Request) -> dict:
 def _refusal(action: str, args: dict) -> str:
     """Why this request never goes to a Mac ("" when it may)."""
     if action not in ACTIONS:
-        return (f"“{action}” isn't something to ask of a Mac. What can be asked: "
+        return (f"“{action}” isn't something to ask of a Mac or a PC. What can be asked: "
                 + ", ".join(sorted(ACTIONS)) + ".")
     if action == "batch":
         steps = args.get("steps")
@@ -715,7 +818,8 @@ async def act_for(owner: str, slug: str, body: ActBody) -> dict:
     """One request of *slug*'s to its owner's Mac, under every rule here and there. *owner* and
     *slug* are Flight Deck's own word (the caller's record, or the person's own signed-in request)."""
     if _others_turn(owner, slug):
-        return {"ok": False, "refused": True, "code": "others_turn", "error": OTHERS_TURN}
+        return {"ok": False, "refused": True, "code": "others_turn",
+                "error": OTHERS_TURN_PC if _pcs_only(owner) else OTHERS_TURN}
     why = _refusal(body.action, body.args)
     if not why and body.action == "put_file" and body.file is None:
         why = "put_file needs the file it is to save."
@@ -728,7 +832,13 @@ async def act_for(owner: str, slug: str, body: ActBody) -> dict:
     if size > MAX_ARGS_BYTES:
         raise HTTPException(413, "The arguments are too large.")
     conn = None
-    for cand in _for_agent(owner, slug):
+    cands = _for_agent(owner, slug)
+    if body.on.strip():
+        chosen, why = named(owner, body.on)
+        if why:
+            return {"ok": False, "refused": True, "code": "no_such_machine", "error": why}
+        cands = [chosen] if chosen is not None else []
+    for cand in cands:
         if await _still_valid(cand):
             conn = cand
             _PINNED[(owner, slug)] = cand.token_id
@@ -736,19 +846,20 @@ async def act_for(owner: str, slug: str, body: ActBody) -> dict:
         cand.closed = True
         await link.close(cand.ws, 4401, "Disconnected.")
     if conn is None:
-        return {"ok": False, "no_mac": True, "code": "no_mac",
-                "error": NO_MAC if await _set_up(owner) else NOT_SET_UP}
+        return {"ok": False, "no_mac": True, "code": "no_mac", "error": await _none_connected(owner)}
+    pc = {"os": conn.os} if conn.pc else {}        # a PC's answers say so, its refusals here too
     if slug in conn.stopped:
-        return {"ok": False, "stopped": True, "code": "stopped", "error": STOPPED}
+        return {"ok": False, "stopped": True, "code": "stopped", "error": STOPPED_PC if conn.pc else STOPPED, **pc}
     came_from = mac_away.remote_word(body.origin)
     if came_from and not conn.away:
-        return {"ok": False, "refused": True, "code": "away_off",
-                "error": (AWAY_OFF if conn.knows_away else AWAY_UNKNOWN).format(came_from)}
+        words = AWAY_PC if conn.pc and not conn.knows_away else AWAY_OFF if conn.knows_away else AWAY_UNKNOWN
+        return {"ok": False, "refused": True, "code": "away_off", "error": words.format(came_from), **pc}
     if body.action in FILE_ACTS and not conn.knows_files:
         # Not sent at all: an app that never heard of files would be handed one it can't take.
-        return {"ok": False, "refused": True, "code": "old_mac", "error": OLD_MAC_FILES}
+        return {"ok": False, "refused": True, "code": "old_mac", "error": PC_FILES if conn.pc else OLD_MAC_FILES, **pc}
     if sum(1 for a in _ACTS.values() if a.conn is conn) >= MAX_ACTS_PER_CONN:
-        return {"ok": False, "code": "busy", "error": "The Mac is busy with other requests; try again in a moment."}
+        return {"ok": False, "code": "busy",
+                "error": f"The {conn.word} is busy with other requests; try again in a moment.", **pc}
     from captain_claw.flight_deck.agent_names import display_name
 
     name = await display_name(slug, owner) or slug or "Agent"
@@ -786,6 +897,10 @@ async def act_for(owner: str, slug: str, body: ActBody) -> dict:
                 "error": "That window went to another page while it was being asked about. Look at it again."}
     out = {k: v for k, v in answered.items() if k != "says"}
     out["mac"] = conn.mac
+    if conn.pc:
+        out["os"] = conn.os                 # none said: a Mac's, as it always was
+    if body.action == "apps" and len(connections(owner)) > 1:
+        out["machines"] = machines(owner, slug)
     return out
 
 
@@ -1034,5 +1149,6 @@ async def mac_stop(body: StopBody, user: dict = Depends(get_current_user)) -> di
         # Its requests in flight get their answer now, not when they time out.
         for act in list(_ACTS.values()):
             if act.conn is conn and (not body.agent or act.slug == body.agent) and not act.future.done():
-                act.future.set_result({"ok": False, "stopped": True, "code": "stopped", "error": STOPPED})
+                act.future.set_result({"ok": False, "stopped": True, "code": "stopped",
+                                       "error": STOPPED_PC if conn.pc else STOPPED})
     return {"ok": True, "macs": told}
