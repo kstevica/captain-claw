@@ -1483,6 +1483,53 @@ async def test_what_an_agent_confirmed_about_an_app_is_kept_and_comes_back(deck,
         assert [a["action"] for a in mac.acts[asked:]] == ["look", "look", "press"]
 
 
+async def test_a_pc_gets_the_pcs_playbooks_and_its_own_notes(deck, agent_of, tmp_path, notes):  # noqa: F811
+    """D4 and D5: a PC's answer carries the playbook of the program it came from, never a Mac's; what was worked
+    out on a PC is kept as a PC's, and comes back on a PC only."""
+    def answer(act):
+        return {"ok": True, "content": f"did {act['action']}", "data": {"in_app": "Word", "in_exe": "winword.exe"}}
+
+    async with FakeMac(deck["ws"], await deck["pat"](name="Desktop · Desk PC"), hello=PC_HELLO, answer=answer) as pc:
+        kw = _kwargs(tmp_path)
+        # Before any answer the computer isn't known here: both are given, each saying which it is.
+        got = await MacTool().execute(action="playbook", app="slack", **kw)
+        assert "Playbook for Slack (" in got.content and "Playbook for Slack on a Windows PC (" in got.content
+        got = await MacTool().execute(action="playbook", **kw)
+        assert "For a Windows PC's apps: " in got.content and "Keynote" in got.content and not pc.acts
+        # The PC's answer: the PC's playbook for that program, by its program file.
+        got = await MacTool().execute(action="look", **kw)
+        assert got.content.count("Playbook for Microsoft Word on a Windows PC (") == 1 and "not read off this PC" in got.content
+        assert "Playbook for Microsoft Word (" not in got.content and "ctrl+alt+1" in got.content
+        got = await MacTool().execute(action="look", **kw)
+        assert "Playbook" not in got.content
+        # Known now: only the PC's are listed.
+        got = await MacTool().execute(action="playbook", **kw)
+        assert "Notepad" in got.content and "Keynote" not in got.content
+        got = await MacTool().execute(action="playbook", app="excel", **kw)
+        assert got.content.startswith("Playbook for Microsoft Excel on a Windows PC (") and "cmd+" not in got.content
+
+        # A note about the app, kept as the PC's.
+        await MacTool().execute(action="press", find="Heading 1", **kw)
+        got = await MacTool().execute(action="learned", app="Word", text="Styles are applied from the Home tab's gallery.", **kw)
+        assert got.success and "Kept about Word" in got.content
+        rows = await notes.list_tagged("pc-app-word")
+        assert len(rows) == 1 and rows[0]["content"] == "Word (on Windows): Styles are applied from the Home tab's gallery."
+        assert await notes.list_tagged("mac-app-word") == [] and await notes.list_tagged("pc-app") == rows
+        # One kept on a Mac about an app of that name stays the Mac's.
+        await notes.add(content="Word (on the Mac): The ribbon hides behind the menu bar.", category="workflow",
+                        tags="mac-app,mac-app-word")
+        later = _kwargs(tmp_path)
+        got = await MacTool().execute(action="look", **later)
+        assert "Styles are applied" in got.content and "menu bar" not in got.content
+        got = await MacTool().execute(action="learned", app="Word", **later)
+        assert "Styles are applied" in got.content and "menu bar" not in got.content
+        # Before any answer of a run, reading them gives both, each saying where it was kept.
+        got = await MacTool().execute(action="learned", app="Word", **_kwargs(tmp_path))
+        assert "(on Windows)" in got.content and "(on the Mac)" in got.content
+        got = await MacTool().execute(action="learned", app="Word", text="x", **_kwargs(tmp_path))
+        assert not got.success and "nothing has been done on the person's computer" in got.error
+
+
 async def test_a_step_that_works_after_steps_that_changed_nothing_asks_once_to_keep_it(deck, agent_of, tmp_path, notes):  # noqa: F811
     said = iter([False, False, True, False, False, True])
 

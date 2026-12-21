@@ -25,7 +25,7 @@ public static class InputWatch
     [StructLayout(LayoutKind.Sequential)] struct MOUSE { public Native.POINT pt; public uint data, flags, time; public IntPtr extra; }
 
     const int WH_KEYBOARD_LL = 13, WH_MOUSE_LL = 14;
-    const int WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104, WM_LBUTTONDOWN = 0x201, WM_LBUTTONUP = 0x202, WM_RBUTTONDOWN = 0x204,
+    const int WM_MOUSEMOVE = 0x200, WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104, WM_LBUTTONDOWN = 0x201, WM_LBUTTONUP = 0x202, WM_RBUTTONDOWN = 0x204,
         WM_MBUTTONDOWN = 0x207, WM_MOUSEWHEEL = 0x20A, WM_MOUSEHWHEEL = 0x20E, WM_QUIT = 0x12;
 
     public enum Kind { Key, Click, Scroll }
@@ -40,6 +40,8 @@ public static class InputWatch
     static long _lastRealClick = long.MinValue / 2;
     static Native.POINT _lastRealClickAt;
     static volatile bool _ownButton;
+    static volatile bool _ownTouch;
+    static long _lastRealMove = long.MinValue / 2;
 
     /// Esc twice: every agent working here is stopped (the store stops them).
     public static event Action? EscTwice;
@@ -51,6 +53,12 @@ public static class InputWatch
 
     /// A click of Captain's own is under way (its button down isn't the person's).
     public static bool OwnButtonDown => _ownButton;
+
+    /// When the person last moved the mouse by hand (Environment.TickCount64): a drag of Captain's gives way to it.
+    public static long LastRealMove => Interlocked.Read(ref _lastRealMove);
+
+    /// A pinch of Captain's own is under way: the mouse events Windows makes of its touches aren't the person's.
+    public static void OwnTouch(bool on) => _ownTouch = on;
 
     /// The person's last real left click: when, and where. A question of Captain's is answered only by one.
     public static (long At, int X, int Y) LastRealClick
@@ -121,10 +129,19 @@ public static class InputWatch
         if (code >= 0)
         {
             var msg = (int)w;
+            if (msg == WM_MOUSEMOVE)
+            {
+                var mv = Marshal.PtrToStructure<MOUSE>(l);
+                // A move by hand: not Captain's own, not injected by anything.
+                if (mv.extra != Native.OwnInputTag && (mv.flags & 1) == 0) Interlocked.Exchange(ref _lastRealMove, Environment.TickCount64);
+                return CallNextHookEx(IntPtr.Zero, code, w, l);
+            }
             if (msg is WM_LBUTTONDOWN or WM_RBUTTONDOWN or WM_MBUTTONDOWN or WM_MOUSEWHEEL or WM_MOUSEHWHEEL)
             {
                 var m = Marshal.PtrToStructure<MOUSE>(l);
-                if (m.extra != Native.OwnInputTag)
+                // Windows makes mouse events of touches, marked as such: during Captain's own pinch they are its own.
+                var fromTouch = ((long)m.extra & 0xFFFFFF00) == 0xFF515700;
+                if (m.extra != Native.OwnInputTag && !(_ownTouch && fromTouch))
                 {
                     if (msg == WM_LBUTTONDOWN && (m.flags & 1) == 0) lock (Lock) { _lastRealClick = Environment.TickCount64; _lastRealClickAt = m.pt; }
                     Handle(msg is WM_MOUSEWHEEL or WM_MOUSEHWHEEL ? Kind.Scroll : Kind.Click, false, false, m.pt);

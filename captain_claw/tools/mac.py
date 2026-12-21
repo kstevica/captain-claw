@@ -208,6 +208,8 @@ GIVEN_NOTE = ("The person gets this picture with your reply, in the chat they wr
 # …and when the request came from the Mac itself, where the reply is a few lines in Captain's panel.
 GIVEN_AT_MAC = ("The request came from the Mac itself, where a reply shows no picture: it is among your files "
                 "(put_file puts it in the Mac's Captain folder).")
+GIVEN_AT_PC = ("The request came from the PC itself, where a reply shows no picture: it is among your files "
+               "(put_file puts it in the PC's Captain folder).")
 
 
 def wants_sent(value: Any) -> bool:
@@ -286,7 +288,8 @@ def note_used(kwargs: dict[str, Any]) -> None:
 MACHINE_NOTES = {
     "windows": ("(You are working “{name}”, the person's Windows PC (Captain for Windows). Keys are named as on "
                 "Windows: ctrl+c, ctrl+v, ctrl+s, ctrl+z, ctrl+shift+s, alt, alt+f4, enter, esc, delete, f2. cmd is "
-                "taken as ctrl, and the answer names the key it pressed. The Windows key is never pressed.)"),
+                "taken as ctrl, and the answer names the key it pressed. The Windows key is never pressed. Paths are "
+                "Windows paths (~\\Documents\\plan.docx, D:\\Work); put_file saves in the PC's Captain folder.)"),
     "mac": ("(You are working “{name}”, the person's Mac (Captain for Mac). Keys are named as on a Mac: cmd+c, "
             "cmd+v, cmd+s, cmd+z, cmd+shift+s, option, ctrl, return, esc.)"),
 }
@@ -325,7 +328,8 @@ def _machine_once(kwargs: dict[str, Any], name: str, os_name: str) -> tuple[bool
 
 
 def _playbook_once(kwargs: dict[str, Any], slug: str) -> bool:
-    """True the first time in this run that the agent gets the playbook *slug* (and notes that it has it)."""
+    """True the first time in this run that the agent gets the playbook *slug* (its ``key``: a Mac's and a PC's
+    playbook for one app are two) and notes that it has it."""
     agent = kwargs.get("_agent")
     if agent is None:
         return False
@@ -659,7 +663,7 @@ def _copied_steps(step: dict[str, Any], app: str, os_name: str = "") -> list[dic
     where = {k: step[k] for k in ("app", "window") if step.get(k) not in (None, "")}
     steps = [{"action": "clipboard", "text": mac_ledger.NOT_COPIED}, {"action": "keys", "keys": copy_keys(os_name), **where},
              {"action": "clipboard"}]
-    book = mac_playbooks.for_app(name=str(step.get("app") or app or ""))
+    book = mac_playbooks.for_app(name=str(step.get("app") or app or ""), os_name=os_name)
     if book is not None and book.after_copied:
         steps.append({"action": "keys", "keys": book.after_copied, **where})
     return steps
@@ -928,7 +932,10 @@ def think_for_picture(agent: Any, said: str, *, flagged: bool = False, app: str 
 # goes into it, that the button on the right ends the round. An agent that found it out in one request found it out
 # again in the next, try by try. What it confirmed is kept among its insights, tagged with the app, and comes back
 # with its first answer from that app in a later run. Only how the app works is kept: never a task's own answer.
+# A note carries the computer's OS beside the app ("Slack (on Windows): …"), and is tagged by it: what was worked
+# out on a PC (its keys, its menus) comes back on a PC, a Mac's on a Mac.
 LEARNED_TAG = "mac-app"
+LEARNED_PC_TAG = "pc-app"
 LEARNED_CHARS = 600
 LEARNED_MAX = 12            # notes kept about one app; past that, one is replaced
 LEARNED_HEAD = ("What you worked out about {app} before (your own notes, from earlier runs; when one proves wrong, "
@@ -941,6 +948,18 @@ def app_slug(app: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", str(app or "").strip().lower()).strip("-")[:60]
 
 
+def learned_tag(app: str, os_name: str) -> str:
+    """The tag of the notes about *app* on that computer ("" when the app's name has no letters or digits)."""
+    slug = app_slug(app)
+    if not slug:
+        return ""
+    return f"{LEARNED_PC_TAG if os_name == 'windows' else LEARNED_TAG}-{slug}"
+
+
+def _on(os_name: str) -> str:
+    return "on Windows" if os_name == "windows" else "on the Mac"
+
+
 def _insights(kwargs: dict[str, Any]) -> tuple[Any, Any, str | None]:
     """The insights store this agent keeps its notes in, who reads there, and whose a new note is."""
     from captain_claw import learning_scope
@@ -951,14 +970,23 @@ def _insights(kwargs: dict[str, Any]) -> tuple[Any, Any, str | None]:
     return insights_tool._resolve_manager(session_id), learning_scope.scope_for(agent), learning_scope.creator_for(agent)
 
 
-async def learned_about(kwargs: dict[str, Any], app: str) -> list[dict[str, Any]]:
-    """What this agent kept about *app*, newest first. Never raises."""
-    slug = app_slug(app)
-    if not slug:
+async def learned_about(kwargs: dict[str, Any], app: str, os_name: str | None = None) -> list[dict[str, Any]]:
+    """What this agent kept about *app* on that computer ("mac" / "windows"; None: the run's, and both when
+    no computer has answered yet), newest first. Never raises."""
+    if os_name is None:
+        os_name = machine_os(kwargs)
+    systems = [mac_playbooks.os_of(os_name)] if os_name else ["mac", "windows"]
+    tags = [t for t in (learned_tag(app, one) for one in systems) if t]
+    if not tags:
         return []
     try:
         mgr, scope, _ = _insights(kwargs)
-        return await mgr.list_tagged(f"{LEARNED_TAG}-{slug}", limit=LEARNED_MAX, scope=scope)
+        rows: list[dict[str, Any]] = []
+        for tag in tags:
+            rows += await mgr.list_tagged(tag, limit=LEARNED_MAX, scope=scope)
+        if len(tags) > 1:
+            rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+        return rows
     except Exception:
         return []
 
@@ -1059,7 +1087,7 @@ class MacHands:
         if data.get("handed"):
             return self._handed(data)
         result = self._with_machine(self._with_playbook(await self._shape(action, data), data), data)
-        result = self._nudged(await self._with_learned(result, in_app), extra, in_app)
+        result = self._nudged(await self._with_learned(result, in_app, str(data.get("os") or "mac")), extra, in_app)
         if live and result.success:
             result = self._live_hint(result)
         if last_shot is not None and result.success:
@@ -1135,19 +1163,27 @@ class MacHands:
             + ("" if no else f"\nWhat went through is done: never do it again. {SEE_FIRST} {STAY_THERE}")))
 
     def _playbook(self) -> ToolResult:
-        """The notes on one app, or which apps have them. Nothing is asked of the Mac."""
+        """The notes on one app, or which apps have them. Nothing is asked of the computer. Before any answer from
+        one, which it is isn't known here: then a Mac's and a PC's are both given, each saying which it is."""
         asked = str(self.kwargs.get("app") or "").strip()
+        known = machine_os(self.kwargs)
+        systems = [mac_playbooks.os_of(known)] if known else ["mac", "windows"]
         if not asked:
+            if len(systems) == 1:
+                listed = "There are playbooks for: " + ", ".join(mac_playbooks.names(systems[0]))
+            else:
+                listed = ("There are playbooks for a Mac's apps: " + ", ".join(mac_playbooks.names("mac"))
+                          + ".\nFor a Windows PC's apps: " + ", ".join(mac_playbooks.names("windows")))
             return ToolResult(success=True, content=(
-                "There are playbooks for: " + ", ".join(mac_playbooks.names())
-                + ".\nplaybook with app='…' gives one. An app that isn't here is worked the same way: look, then act."))
-        book = mac_playbooks.asked_for(asked)
-        if book is None:
+                listed + ".\nplaybook with app='…' gives one. An app that isn't here is worked the same way: look, then act."))
+        books = [b for b in (mac_playbooks.asked_for(asked, one) for one in systems) if b is not None]
+        if not books:
             return ToolResult(success=True, content=(
                 f"There is no playbook for “{asked}”. Work it as any app: look at its window, then act on what is there. "
                 "(playbook with no app lists the apps that have one.)"))
-        _playbook_once(self.kwargs, book.slug)
-        return ToolResult(success=True, content=book.note())
+        for book in books:
+            _playbook_once(self.kwargs, book.key)
+        return ToolResult(success=True, content="\n\n".join(book.note() for book in books))
 
     def _with_machine(self, result: ToolResult, data: dict[str, Any]) -> ToolResult:
         """The first answer of a run from a PC (or from a Mac after another computer) says which it is and how
@@ -1173,12 +1209,14 @@ class MacHands:
         return result
 
     def _with_playbook(self, result: ToolResult, data: dict[str, Any]) -> ToolResult:
-        """The first answer of a run that comes from an app with a playbook carries it."""
+        """The first answer of a run that comes from an app with a playbook carries it: a PC's (known by its
+        program file) from a PC, a Mac's from a Mac."""
         if not result.success:
             return result
         extra = data.get("data") if isinstance(data.get("data"), dict) else {}
-        book = mac_playbooks.for_app(bundle=str(extra.get("in_bundle") or ""), name=str(extra.get("in_app") or ""))
-        if book is None or not _playbook_once(self.kwargs, book.slug):
+        book = mac_playbooks.for_app(bundle=str(extra.get("in_bundle") or ""), name=str(extra.get("in_app") or ""),
+                                     exe=str(extra.get("in_exe") or ""), os_name=str(data.get("os") or "mac"))
+        if book is None or not _playbook_once(self.kwargs, book.key):
             return result
         result.content = (result.content or "") + "\n\n" + book.note()
         return result
@@ -1189,8 +1227,9 @@ class MacHands:
         text = " ".join(str(self.kwargs.get("text") or "").split())
         if not app:
             return ToolResult(success=False, error="learned needs app: the app the note is about, as apps shows it.")
-        slug = app_slug(app)
-        have = await learned_about(self.kwargs, app)
+        known = machine_os(self.kwargs)
+        os_name = mac_playbooks.os_of(known)
+        have = await learned_about(self.kwargs, app, known or None)
         if not text:
             if not have:
                 return ToolResult(success=True, content=f"Nothing is kept about {app} yet.")
@@ -1200,8 +1239,13 @@ class MacHands:
         agent = self.kwargs.get("_agent")
         tally = mac_ledger.of(agent) if agent is not None else None
         if tally is None or not tally.acted:
+            where = "the PC" if known == "windows" else "the Mac" if known else "the person's computer"
             return ToolResult(success=False, error=(
-                "Not kept: nothing has been done on the Mac in this run. Keep what you saw work here, after it worked."))
+                f"Not kept: nothing has been done on {where} in this run. Keep what you saw work there, after it worked."))
+        if not app_slug(app):
+            return ToolResult(success=False, error="learned needs app: the app the note is about, as apps shows it.")
+        if not known:
+            have = await learned_about(self.kwargs, app, os_name)      # the notes of the computer it is kept for
         if len(text) > LEARNED_CHARS:
             return ToolResult(success=False, error=(
                 f"Not kept: {len(text)} characters. A note is how the app works in a line or two (up to "
@@ -1210,7 +1254,7 @@ class MacHands:
             mgr, _scope, creator = _insights(self.kwargs)
             if creator is None:
                 return ToolResult(success=False, error="Not kept: this conversation can't be told apart.")
-            content = f"{app} (on the Mac): {text}"
+            content = f"{app} ({_on(os_name)}): {text}"
             old = str(self.kwargs.get("replaces") or "").strip().strip("[]")
             if old:
                 if old not in {str(row.get("id")) for row in have}:
@@ -1225,7 +1269,7 @@ class MacHands:
             made = await mgr.add(
                 content=content, category="workflow", importance=7, source_tool="mac",
                 source_session=str(self.kwargs.get("_session_id", "") or "").strip() or None,
-                tags=f"{LEARNED_TAG},{LEARNED_TAG}-{slug}", creator=creator)
+                tags=f"{LEARNED_PC_TAG if os_name == 'windows' else LEARNED_TAG},{learned_tag(app, os_name)}", creator=creator)
         except Exception as exc:
             return ToolResult(success=False, error=f"Not kept ({type(exc).__name__}).")
         if not made:
@@ -1233,11 +1277,12 @@ class MacHands:
         return ToolResult(success=True, content=(
             f"Kept about {app} (note {made}): it comes with your first answer from {app} in a later run."))
 
-    async def _with_learned(self, result: ToolResult, app: str) -> ToolResult:
-        """The first answer of a run from an app carries what the agent kept about it."""
-        if not result.success or not app or not _once(self.kwargs, "_mac_learned_seen", app_slug(app)):
+    async def _with_learned(self, result: ToolResult, app: str, os_name: str = "mac") -> ToolResult:
+        """The first answer of a run from an app carries what the agent kept about it on that computer."""
+        os_name = mac_playbooks.os_of(os_name)
+        if not result.success or not app or not _once(self.kwargs, "_mac_learned_seen", learned_tag(app, os_name)):
             return result
-        have = await learned_about(self.kwargs, app)
+        have = await learned_about(self.kwargs, app, os_name)
         if have:
             result.content = (result.content or "") + "\n\n" + LEARNED_HEAD.format(app=app) + "\n" + "\n".join(
                 f"- [{row.get('id')}] {row.get('content')}" for row in have)
@@ -1505,7 +1550,8 @@ class MacHands:
                     # Its own line, read by every chat that shows or sends the turn's pictures (mac_ledger).
                     agent = self.kwargs.get("_agent")
                     content += (f"{mac_ledger.GIVEN_MARK}{path}\n"
-                                + (GIVEN_AT_MAC if mac_ledger.from_the_mac(agent) else GIVEN_NOTE) + "\n")
+                                + ((GIVEN_AT_PC if machine_os(self.kwargs) == "windows" else GIVEN_AT_MAC)
+                                   if mac_ledger.from_the_mac(agent) else GIVEN_NOTE) + "\n")
                     mac_ledger.picture_given(agent, str(extra.get("in_app") or self.kwargs.get("app") or ""))
                 if look:
                     content += "The picture is attached below — look at it directly." + (f" Answer from it: {ask}" if ask else "")

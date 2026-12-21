@@ -157,3 +157,119 @@ def test_a_file_that_is_no_playbook_is_left_out(tmp_path, monkeypatch):
         assert pb.for_app(name="goody") is books[0]
     finally:
         pb.every.cache_clear()
+
+
+# ── A Windows PC's apps (instructions/windows_playbooks/, D4) ─────────
+
+WIN = ROOT / "captain-for-windows" / "src" / "Captain.Core" / "Hands"
+
+
+def _cs_set(source: str, name: str) -> set[str]:
+    """The strings in ``HashSet<string> <name> = new(…) { … };``."""
+    at = source.index(f" {name} = new(")
+    return set(re.findall(r'"([^"]+)"', source[source.index("{", at):source.index("};", at)]))
+
+
+def test_there_is_a_playbook_for_each_pc_app_and_each_reads_well():
+    books = pb.every("windows")
+    assert len(books) == len(list(pb.WINDOWS_DIR.glob("*.md"))) >= 20
+    for book in books:
+        assert book.os == "windows" and book.key == f"windows/{book.slug}"
+        assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", book.slug), book.slug
+        assert book.name and book.exes, book.slug
+        assert all(re.fullmatch(r"[a-z0-9._-]+\.exe", e) for e in book.exes), book.slug
+        assert all("!" in b for b in book.bundles), book.slug           # a Store app's id: package!app
+        assert 300 <= len(book.text) <= pb.MAX_CHARS, (book.slug, len(book.text))
+        assert "ignore" not in book.text.lower() and "password is" not in book.text.lower()
+        # A PC's notes speak of a PC: never of a Mac, its keys or its folders.
+        assert not re.search(r"\b(Mac|Finder|cmd|option|return)\b", book.text), book.slug
+        note = book.note()
+        assert note.startswith(f"Playbook for {book.name} on a Windows PC (") and "not read off this PC" in note
+    assert {"microsoft-word", "microsoft-excel", "outlook-new", "outlook-classic", "microsoft-teams", "file-explorer",
+            "microsoft-edge", "google-chrome", "notepad", "vs-code", "slack", "photos", "paint"} <= {b.slug for b in books}
+    # A Mac's playbooks are as they were.
+    assert all(b.os == "mac" and b.key == b.slug and not b.exes for b in pb.every())
+
+
+def test_no_two_pc_playbooks_claim_one_app():
+    seen: dict[str, str] = {}
+    for book in pb.every("windows"):
+        for key in [*book.exes, *book.bundles, pb._norm(book.name), *(pb._norm(a) for a in book.aliases)]:
+            assert key not in seen, f"{key}: {seen.get(key)} and {book.slug}"
+            seen[key] = book.slug
+
+
+def test_no_pc_playbook_is_written_for_an_app_that_is_never_worked():
+    never_list = (WIN / "NeverList.cs").read_text(encoding="utf-8")
+    never = {e.lower() for name in ("Passwords", "System", "Captain", "Terminals") for e in _cs_set(never_list, name)}
+    assert {"systemsettings.exe", "cmd.exe", "1password.exe"} <= never           # the lists were read
+    for book in pb.every("windows"):
+        assert not never & set(book.exes), book.slug
+
+
+def test_a_pc_chat_app_says_that_enter_sends():
+    chats = {e.lower() for e in _cs_set((WIN / "Risk.cs").read_text(encoding="utf-8"), "ChatApps")}
+    found = 0
+    for book in pb.every("windows"):
+        if chats & set(book.exes):
+            found += 1
+            assert "SENDS" in book.text and "shift+enter" in book.text, book.slug
+    assert found >= 5
+
+
+def test_every_shortcut_in_a_pc_playbook_is_one_the_pc_reads():
+    combo = (WIN / "KeyCombo.cs").read_text(encoding="utf-8")
+    at = combo.index("Named = new(")
+    named = {k.lower() for k in re.findall(r'\["([a-z]+)"\]', combo[at:combo.index("};", at)])}
+    assert {"return", "enter", "esc", "pagedown", "delete"} <= named
+    shortcut = re.compile(r"(?<![\w+])(?:ctrl|alt|shift)(?:\+[^\s·,;:)(…“”\"']+)+")
+    total = 0
+    for book in pb.every("windows"):
+        for found in shortcut.findall(book.text):
+            keys = found.split("+")
+            key = keys[-1]
+            if len(key) > 1 and key.endswith("."):          # the end of a sentence
+                key = key[:-1]
+            assert all(m in {"ctrl", "alt", "shift"} for m in keys[:-1]), (book.slug, found)
+            assert len(key) == 1 or key in named or re.fullmatch(r"f([1-9]|1[0-9]|2[0-4])", key), (book.slug, found)
+            # What the PC refuses: switching windows by keys.
+            assert found not in ("alt+tab", "alt+esc", "ctrl+esc"), (book.slug, found)
+            total += 1
+        # The Windows key is never pressed, and a Mac's modifiers would be taken for others.
+        assert not re.search(r"\b(win|windows|cmd|command|option|opt|control)\+", book.text, re.I), book.slug
+    assert total > 150
+
+
+def test_a_pc_app_is_found_by_its_program_file_its_id_or_its_name():
+    word = pb.for_app(exe="WINWORD.EXE", os_name="windows")
+    assert word.name == "Microsoft Word" and word.os == "windows"
+    assert pb.for_app(exe=r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE", os_name="windows") is word
+    assert pb.for_app(exe="winword", os_name="windows") is word
+    # The program file wins over the name, and the two Outlooks are two apps.
+    assert pb.for_app(exe="olk.exe", name="Outlook (classic)", os_name="windows").slug == "outlook-new"
+    assert pb.for_app(exe="outlook.exe", os_name="windows").slug == "outlook-classic"
+    assert pb.for_app(exe="ms-teams.exe", os_name="windows").slug == pb.for_app(exe="Teams.exe", os_name="windows").slug
+    assert pb.for_app(bundle="Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", os_name="windows").slug == "notepad"
+    # A Store app's window can belong to its frame's program: its name finds it.
+    assert pb.for_app(exe="applicationframehost.exe", name="Calculator", os_name="windows").slug == "calculator"
+    assert pb.asked_for("excel", "windows").exes == ("excel.exe",) and pb.asked_for("outlook", "windows") is None
+    # One computer's playbooks are never given for the other's apps.
+    assert pb.for_app(exe="winword.exe") is None and pb.for_app(name="Slack").os == "mac"
+    assert pb.for_app(name="Slack", os_name="windows").key == "windows/slack" != pb.for_app(name="Slack").key
+    assert pb.for_app(exe="unknown.exe", name="Some App", os_name="windows") is None
+    assert pb.for_app(name="Excel", os_name="windows").after_copied == "escape"
+    assert pb.for_app(name="Excel", os_name="windows").cell_box == "name box"
+
+
+def test_a_pc_file_that_is_no_playbook_is_left_out(tmp_path, monkeypatch):
+    (tmp_path / "good.md").write_text("---\nname: Good App\nexe: Good.exe, other\napp_id: Good.App_1!App\n---\nNotes.\n")
+    (tmp_path / "no-name.md").write_text("---\nexe: x.exe\n---\nNotes.\n")
+    monkeypatch.setattr(pb, "WINDOWS_DIR", tmp_path)
+    pb.every.cache_clear()
+    try:
+        books = pb.every("windows")
+        assert [b.slug for b in books] == ["good"]
+        assert books[0].exes == ("good.exe", "other.exe") and books[0].bundles == ("good.app_1!app",)
+        assert pb.for_app(exe="OTHER.EXE", os_name="windows") is books[0]
+    finally:
+        pb.every.cache_clear()

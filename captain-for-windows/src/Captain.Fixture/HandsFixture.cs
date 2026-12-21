@@ -19,6 +19,8 @@ sealed class HandsFixture : Window
     readonly StackPanel _right;
     readonly TextBlock _count;
     Window? _sheet;
+    CanvasWindow? _canvas;
+    DragPadWindow? _pad;
 
     public HandsFixture(State state, int x, int y)
     {
@@ -37,6 +39,10 @@ sealed class HandsFixture : Window
             ("selectedRow", -1), ("popup", "One"), ("menu", 0), ("pointer", 0), ("doubles", 0), ("secretEdits", 0),
             ("sheetSaved", ""), ("later", false), ("second", 0), ("thanks", 0), ("rowButton", 0), ("sent", 0), ("deleted", 0),
             ("confirmed", 0), ("allowed", false), ("messages", 0), ("message", ""),
+            ("canvasOpen", false), ("canvasRefill", 0), ("canvasDeleted", 0), ("canvasIcon", 0), ("canvasGear", 0), ("canvasShuffles", 0),
+            ("canvasBin", 0), ("canvasKeep", 0), ("canvasToss", 0), ("canvasHold", 0), ("wheelY", 0), ("wheelX", 0), ("wheelCtrl", 0),
+            ("wheels", 0), ("pinches", 0), ("pinchMilli", 0), ("pinchEnds", 0),
+            ("padOpen", false), ("level", 0), ("drops", 0), ("dropped", ""), ("fileDrops", 0), ("droppedFile", ""),
         }) state.Quiet(k, v);
 
         // The menu: Bump, Delete Everything (a command that can't be taken back, with a shortcut), Float.
@@ -53,6 +59,38 @@ sealed class HandsFixture : Window
         var flt = new MenuItem { Header = "_Float" };
         flt.Click += (_, _) => Topmost = !Topmost;
         top.Items.Add(flt);
+        // The windows for pictures and the pointer (HandsCanvas.cs), opened and closed.
+        var canvas = new MenuItem { Header = "_Canvas" };
+        canvas.Click += (_, _) =>
+        {
+            if (_canvas != null)
+            {
+                _canvas.Close();
+                return;
+            }
+            _canvas = new CanvasWindow(_state, Left + Width + 8, Top);
+            _canvas.Closed += (_, _) => { _canvas = null; _state.Set("canvasOpen", false); };
+            _canvas.Show();
+            _state.Set("canvasOpen", true);
+        };
+        top.Items.Add(canvas);
+        var shuffle = new MenuItem { Header = "_Shuffle" };
+        shuffle.Click += (_, _) => _canvas?.Board.Shuffle();
+        top.Items.Add(shuffle);
+        var pad = new MenuItem { Header = "Drag _pad" };
+        pad.Click += (_, _) =>
+        {
+            if (_pad != null)
+            {
+                _pad.Close();
+                return;
+            }
+            _pad = new DragPadWindow(_state, Left + Width + 8, Top + 340);
+            _pad.Closed += (_, _) => { _pad = null; _state.Set("padOpen", false); };
+            _pad.Show();
+            _state.Set("padOpen", true);
+        };
+        top.Items.Add(pad);
         menu.Items.Add(top);
         DockPanel.SetDock(menu, Dock.Top);
 

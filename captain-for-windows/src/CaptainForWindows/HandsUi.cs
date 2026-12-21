@@ -313,6 +313,12 @@ sealed class AgentPointer
         return done.Task;
     }
 
+    /// Put the pointer at *p* at once (it goes along with a drag), if it is out.
+    public void At(Native.POINT p) => _d.BeginInvoke(() =>
+    {
+        if (_w is { IsVisible: true }) Place(p);
+    });
+
     void Place(Native.POINT p)
     {
         _at = p;

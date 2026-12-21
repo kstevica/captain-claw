@@ -33,6 +33,9 @@ public static class Input
     const uint INPUT_MOUSE = 0, INPUT_KEYBOARD = 1;
     const uint KEYEVENTF_EXTENDEDKEY = 0x1, KEYEVENTF_KEYUP = 0x2, KEYEVENTF_UNICODE = 0x4;
     const uint MOUSEEVENTF_LEFTDOWN = 0x2, MOUSEEVENTF_LEFTUP = 0x4, MOUSEEVENTF_WHEEL = 0x800, MOUSEEVENTF_HWHEEL = 0x1000;
+    const uint MOUSEEVENTF_MOVE = 0x1, MOUSEEVENTF_ABSOLUTE = 0x8000, MOUSEEVENTF_VIRTUALDESK = 0x4000;
+
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
 
     public const ushort VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, VK_LWIN = 0x5B, VK_RETURN = 0x0D, VK_TAB = 0x09;
 
@@ -158,6 +161,35 @@ public static class Input
         Send(new List<INPUT> { new() { type = INPUT_MOUSE, u = new InputUnion { mi = new MOUSEINPUT {
             mouseData = unchecked((uint)(notches * 120)), dwFlags = sideways ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL, dwExtraInfo = Mark } } } });
     }
+
+    /// The pointer moved to a point of the screen (pixels), as a mouse moves it: what is under it sees it come, and
+    /// with the button held, a drag goes on.
+    public static void MoveTo(int x, int y)
+    {
+        int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = Math.Max(1, GetSystemMetrics(78)), vh = Math.Max(1, GetSystemMetrics(79));
+        // Rounded up: Windows rounds the way back down, so the pointer lands on the very pixel.
+        var nx = (int)Math.Ceiling((x - vx) * 65536.0 / vw);
+        var ny = (int)Math.Ceiling((y - vy) * 65536.0 / vh);
+        Send(new List<INPUT> { new() { type = INPUT_MOUSE, u = new InputUnion { mi = new MOUSEINPUT {
+            dx = nx, dy = ny, dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, dwExtraInfo = Mark } } } });
+    }
+
+    /// The left button down (or up) where the pointer is.
+    public static void Button(bool down) =>
+        Send(new List<INPUT> { new() { type = INPUT_MOUSE, u = new InputUnion { mi = new MOUSEINPUT {
+            dwFlags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP, dwExtraInfo = Mark } } } });
+
+    /// Keys held with the wheel (Ctrl for a zoom), down or let go.
+    public static void HoldMods(Mods mods, bool down)
+    {
+        var keys = ModKeys(mods).ToList();
+        if (!down) keys.Reverse();
+        Send(keys.Select(k => Key(k, !down)).ToList());
+    }
+
+    /// Is a key that changes what a click or the wheel does (Ctrl, Alt, Shift, the Windows key) held down by hand?
+    public static bool ModsHeld() =>
+        new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }.Any(vk => (Native.GetAsyncKeyState(vk) & 0x8000) != 0);
 
     /// Is the person typing, or holding a mouse button, right now? Typed within this time counts as typing.
     public const double TypingFor = 1.2;

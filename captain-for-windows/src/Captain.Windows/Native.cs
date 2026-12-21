@@ -134,6 +134,7 @@ public static partial class Native
     }
 
     [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
 
     /// Lets go of a key the person still holds, as far as the front app can tell (it sees the key go up).

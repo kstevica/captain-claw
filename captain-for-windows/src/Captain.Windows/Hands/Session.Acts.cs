@@ -30,9 +30,17 @@ public sealed partial class Session
     async Task<JsonObject> Press(JsonObject req)
     {
         var times = J.B(req, "double") == true ? 2 : 1;
-        if (req["at"] != null)
-            throw new Fail("bad_request", "A point (at) is a place in a picture of the window, and Captain for Windows doesn't take pictures of windows yet: press by ref or find.");
-        var (_, e) = TargetElement(req);
+        // A text read off a picture, a point in a picture: pressed by picture.
+        if (J.S(req, "ref") is { } tr && IsSeenRef(tr)) return await PressSeen(tr, times);
+        if (req["at"] != null) return await PressAt(req);
+        RefTable.Entry e;
+        try { (_, e) = TargetElement(req); }
+        catch (Fail f) when (f.Code == "not_found" && f.Say.StartsWith("Nothing in") && J.S(req, "find") is { Length: > 0 })
+        {
+            // The outline has no such thing: a picture of the window may read it.
+            if (await PressText(req) is { } byText) return byText;
+            throw;
+        }
         var t = AppOf(e.Pid);
         var win = e.Window;
         var d = Desc(e);
@@ -171,11 +179,14 @@ public sealed partial class Session
     }
 
     /// A real click at a point of the screen, in *t*'s window *win*. *isTarget* says whether the thing found at that
-    /// point, once the window is in front, is what was meant.
-    async Task ClickAt(RunningApp t, IntPtr win, Native.POINT pt, string d, int times, Func<UIA.IUIAutomationElement, bool> isTarget)
+    /// point, once the window is in front, is what was meant. *doing*: something else done with the pointer there
+    /// instead of the click (the wheel, a pinch); *verb* is the word for it in what is said.
+    async Task ClickAt(RunningApp t, IntPtr win, Native.POINT pt, string d, int times, Func<UIA.IUIAutomationElement, bool> isTarget,
+        string verb = "clicked", Func<Native.POINT, Task>? doing = null)
     {
+        var notDone = doing == null ? $"{d} wasn't clicked" : $"nothing was {verb}";
         if (!await WaitForThePerson())
-            throw new Fail("interrupted", $"The person is typing or holding a mouse button, so the pointer wasn't taken and {d} wasn't clicked. Try once more when they are not using it.");
+            throw new Fail("interrupted", $"The person is typing or holding a mouse button, so the pointer wasn't taken and {notDone}. Try once more when they are not using it.");
         var was = Native.GetForegroundWindow();
         var wasFront = InFront(win);
         if (!wasFront)
@@ -183,7 +194,7 @@ public sealed partial class Session
             Native.TakeFront(win);
             await Poll(1.5, () => InFront(win));
         }
-        if (!InFront(win)) throw new Fail("needs_front", $"A click reaches only the window in front, and “{Title(win)}” couldn't be brought there, so {d} wasn't clicked.");
+        if (!InFront(win)) throw new Fail("needs_front", $"{(doing == null ? "A click reaches" : "The pointer works")} only the window in front, and “{Title(win)}” couldn't be brought there, so {notDone}.");
         await Task.Delay(150);
         async Task Back()
         {
@@ -209,7 +220,7 @@ public sealed partial class Session
             return null;
         }
         Fail Covered(string what) => new("covered",
-            $"{char.ToUpperInvariant(what[0])}{what[1..]} is over {d}, so nothing was clicked. Pressing it again would end the same: move that out of the way, or do it with keys or the menu.");
+            $"{char.ToUpperInvariant(what[0])}{what[1..]} is over {d}, so nothing was {verb}. {(doing == null ? "Pressing it again" : "Doing it again")} would end the same: move that out of the way, or do it with keys or the menu.");
         if (InWay() is { } first)
         {
             await Back();
@@ -224,20 +235,34 @@ public sealed partial class Session
         {
             PointerDone?.Invoke();
             await Back();
-            throw new Fail("paused", $"The person is using that window themself, so {Gate.Who} is paused. Nothing was clicked.");
+            throw new Fail("paused", $"The person is using that window themself, so {Gate.Who} is paused. Nothing was {verb}.");
         }
         if (!InFront(win) || InWay() is { } now)
         {
             PointerDone?.Invoke();
             await Back();
-            throw InFront(win) ? Covered(InWay() ?? "something") : new Fail("interrupted", $"“{Title(win)}” left the front on the way, so {d} wasn't clicked.");
+            throw InFront(win) ? Covered(InWay() ?? "something") : new Fail("interrupted", $"“{Title(win)}” left the front on the way, so {notDone}.");
+        }
+        // A key held by hand would go with the click or the wheel and make it another thing (Shift+click, Ctrl+wheel).
+        if (Input.ModsHeld())
+        {
+            PointerDone?.Invoke();
+            await Back();
+            throw new Fail("interrupted", $"The person is holding a key (Ctrl, Alt, Shift or the Windows key), and with it held that would do another thing, so nothing was {verb}. Try once more when they are not using the keyboard.");
         }
         Native.GetCursorPos(out var theirs);
         InputWatch.OwnClick(true);
         try
         {
             Native.SetCursorPos(pt.X, pt.Y);
-            Input.Click(times);
+            if (doing != null)
+            {
+                // The window has to see the pointer come before the wheel or a pinch: a move, as a mouse makes it.
+                Input.MoveTo(pt.X, pt.Y);
+                await Task.Delay(60);
+                await doing(pt);
+            }
+            else Input.Click(times);
             await Task.Delay(60);
         }
         finally
@@ -1010,7 +1035,8 @@ public sealed partial class Session
 
     async Task<JsonObject> Scroll(JsonObject req)
     {
-        if (req["at"] != null) throw new Fail("bad_request", "A point (at) is a place in a picture of the window, which Captain for Windows doesn't take yet: scroll by ref, find or dir.");
+        // A point: the wheel, turned there (for what has no scroll bar to ask: a canvas, a map).
+        if (req["at"] != null) return await WheelAt(req);
         var dir = J.S(req, "dir")?.ToLowerInvariant();
         RefTable.Entry? e = null;
         if (req["ref"] != null || req["find"] != null) e = TargetElement(req).Entry;

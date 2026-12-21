@@ -99,6 +99,7 @@ sealed class TrayApp
             _frames.Watch(s.Gate);
             s.Travel = pointer.Travel;
             s.PointerDone = pointer.Done;
+            s.PointerAt = pointer.At;
         };
         // The person's own input is watched only while agents can use this PC.
         InputWatch.Enable(_hands.On);

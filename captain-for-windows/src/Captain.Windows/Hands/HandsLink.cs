@@ -183,11 +183,13 @@ public sealed class HandsLink : IDisposable
             _lastHeard = DateTime.Now;
         }
         _lastLocked = Lock.IsLocked();
-        // No "away" and no "files": this app has neither yet, and the deck refuses what needs them before sending it.
+        // No "away": this app hasn't that yet, and the deck refuses what needs it before sending it. "files": this app
+        // can pass files (whether it does is the person's switch, asked here).
         Send(new JsonObject
         {
             ["type"] = "hello", ["token"] = _token, ["machine"] = Machine, ["os"] = "windows", ["version"] = Version,
             ["protocol"] = Protocol, ["stopped"] = J.Arr(Store.Stopped), ["working"] = WorkingJson(Store.Working), ["locked"] = _lastLocked,
+            ["files"] = true,
         });
         var why = "the connection closed";
         try
@@ -416,6 +418,20 @@ public sealed class HandsLink : IDisposable
         }
     }
 
+    /// A request from the deck, fitted to this PC: a picture travels in the answer (no file is written here, and no
+    /// path of the agent's choosing is used).
+    public static void Fit(JsonObject req)
+    {
+        if (J.S(req, "action") == "shot")
+        {
+            req.Remove("path");
+            req["inline"] = true;
+        }
+        if (req["steps"] is JsonArray steps)
+            foreach (var step in steps)
+                if (step is JsonObject o) Fit(o);
+    }
+
     void Act(JsonObject msg)
     {
         var id = J.S(msg, "id");
@@ -431,6 +447,14 @@ public sealed class HandsLink : IDisposable
         if (agent != null && J.S(agent, "name") is { Length: > 0 } name) Store.NameAgent(slug, name);
         var req = msg["args"] is JsonObject args ? (JsonObject)args.DeepClone() : new JsonObject();
         req["action"] = action;
+        Fit(req);
+        // A file rides beside the agent's arguments, never in them.
+        req.Remove("_file");
+        if (action == "put_file" && msg["file"] is JsonObject file)
+        {
+            req["_file"] = J.S(file, "data");
+            req["name"] = J.S(file, "name");
+        }
         var wait = J.D(msg, "wait") ?? 50;
         // Where the task came from when it didn't start at the PC: the deck's to say, never the agent's.
         var from = J.S(msg, "from") is { Length: > 0 } f ? (f.Length > 60 ? f[..60] : f) : null;
