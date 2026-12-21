@@ -11,9 +11,9 @@
 //                                     one whole ask, driven from inside: prints JSON, keeps pictures of the panel
 //   --outline <target>, --survey <apps.json> [--launch], --hands-trial [--kinds forms,wpf,web], --ocr-trial
 //                                     the W0 probe (docs/captain-windows-w0.md)
-//   --hands-link -deckURL <address> [--answers once,yes,none] [--off] [--ask-app] [--files <folder>]
+//   --hands-link -deckURL <address> [--answers once,yes,none] [--off] [--ask-app] [--files <folder>] [--canvas] [--live <s>]
 //                                     the hands' channel against a deck, on the fixture (HandsCli.cs)
-//   --selftest-hands                  every act and rule, on the fixture (HandsCli.cs)
+//   --selftest-hands [--only <parts>] every act and rule, on the fixture (HandsCli.cs)
 //   --about                           version
 // <target>: a program's name (notepad), pid:<n> or hwnd:<n>.
 

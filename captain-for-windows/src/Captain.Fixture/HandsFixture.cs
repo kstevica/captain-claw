@@ -1,6 +1,8 @@
 // The hands fixture: the Mac's "Captain hands fixture" window for Windows. Plain controls on the left; on the right
 // what the rules need (a button that sends, a list that is cleared after a confirm, a secret field, a dialog, a
-// second window, a thing that turns up later). Everything that happens to it is counted in the state file.
+// second window, a thing that turns up later, things the app makes anew). Below them a part made with WinForms (the
+// Mac's SwiftUI part: another toolkit inside the same window) and a page (WebView2, the Mac's web view). Everything
+// that happens to it is counted in the state file.
 
 using System.Windows;
 using System.Windows.Automation;
@@ -18,11 +20,39 @@ sealed class HandsFixture : Window
     readonly State _state;
     readonly StackPanel _right;
     readonly TextBlock _count;
+    readonly StackPanel _replaceable = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
     Window? _sheet;
     CanvasWindow? _canvas;
     DragPadWindow? _pad;
+    Window? _second;
+    StackPanel? _secondBody;
 
-    public HandsFixture(State state, int x, int y)
+    /// The page inside the window: it says what happened to it in its title and, through WebView2, to this window.
+    const string Page = """
+        <!doctype html><meta charset="utf-8"><title>FX {}</title>
+        <body style="font:14px system-ui;margin:10px">
+        <button id="b" onclick="bump('press')">Web press</button>
+        <label><input type="checkbox" id="c" onchange="put('tick', this.checked)">Web tick</label>
+        <a href="#" id="l" onclick="bump('link'); return false">Web link</a><br><br>
+        <input id="i" aria-label="Web input" oninput="put('input', this.value)" style="width:300px"><br><br>
+        <textarea id="t" aria-label="Web area" oninput="put('area', this.value)" style="width:300px;height:40px"></textarea>
+        <script>
+        const s = {press: 0, tick: false, link: 0, input: '', inputNow: '', area: '', areaNow: ''};
+        function out() {
+          document.title = 'FX ' + JSON.stringify(s);
+          try { chrome.webview.postMessage(JSON.stringify(s)); } catch (e) {}
+        }
+        function bump(k) { s[k]++; out(); }
+        function put(k, v) { s[k] = v; out(); }
+        setInterval(() => {
+          const i = document.getElementById('i').value, t = document.getElementById('t').value;
+          if (i !== s.inputNow || t !== s.areaNow) { s.inputNow = i; s.areaNow = t; out(); }
+        }, 80);
+        out();
+        </script>
+        """;
+
+    public HandsFixture(State state, int x, int y, bool openCanvas = false)
     {
         _state = state;
         Title = "Captain hands fixture";
@@ -31,7 +61,7 @@ sealed class HandsFixture : Window
         Left = x;
         Top = y;
         Width = 760;
-        Height = 640;
+        Height = 800;
 
         foreach (var (k, v) in new (string, object)[]
         {
@@ -43,6 +73,8 @@ sealed class HandsFixture : Window
             ("canvasBin", 0), ("canvasKeep", 0), ("canvasToss", 0), ("canvasHold", 0), ("wheelY", 0), ("wheelX", 0), ("wheelCtrl", 0),
             ("wheels", 0), ("pinches", 0), ("pinchMilli", 0), ("pinchEnds", 0),
             ("padOpen", false), ("level", 0), ("drops", 0), ("dropped", ""), ("fileDrops", 0), ("droppedFile", ""),
+            ("fresh", 0), ("twins", 0), ("rebuilds", 0), ("notes", 0),
+            ("formsButton", 0), ("formsToggle", false), ("formsField", ""), ("web", "{}"), ("webReady", false),
         }) state.Quiet(k, v);
 
         // The menu: Bump, Delete Everything (a command that can't be taken back, with a shortcut), Float.
@@ -61,18 +93,7 @@ sealed class HandsFixture : Window
         top.Items.Add(flt);
         // The windows for pictures and the pointer (HandsCanvas.cs), opened and closed.
         var canvas = new MenuItem { Header = "_Canvas" };
-        canvas.Click += (_, _) =>
-        {
-            if (_canvas != null)
-            {
-                _canvas.Close();
-                return;
-            }
-            _canvas = new CanvasWindow(_state, Left + Width + 8, Top);
-            _canvas.Closed += (_, _) => { _canvas = null; _state.Set("canvasOpen", false); };
-            _canvas.Show();
-            _state.Set("canvasOpen", true);
-        };
+        canvas.Click += (_, _) => ToggleCanvas();
         top.Items.Add(canvas);
         var shuffle = new MenuItem { Header = "_Shuffle" };
         shuffle.Click += (_, _) => _canvas?.Board.Shuffle();
@@ -161,7 +182,9 @@ sealed class HandsFixture : Window
         _right.Children.Add(secret);
 
         _right.Children.Add(Row(Button("Open sheet", "sheet-open", OpenSheet), Button("Later", "later", Later)));
-        _right.Children.Add(Row(Button("New window", "new-window", NewWindow)));
+        _right.Children.Add(Row(Button("New window", "new-window", NewWindow), Button("Rebuild", "rebuild", Rebuild)));
+        BuildReplaceable();
+        _right.Children.Add(_replaceable);
         _right.Children.Add(Row(Button("Send", "send", () => _state.Bump("sent")), Button("Clear list", "clear", OpenConfirm)));
 
         var allow = new CheckBox { Content = "Allow tracking", Margin = new Thickness(0, 0, 0, 8) };
@@ -185,9 +208,54 @@ sealed class HandsFixture : Window
         var columns = new StackPanel { Orientation = Orientation.Horizontal };
         columns.Children.Add(left);
         columns.Children.Add(_right);
+
+        // ── Below: another toolkit inside this window (WinForms), and a page ──
+        var forms = new System.Windows.Forms.FlowLayoutPanel { WrapContents = false, Padding = new System.Windows.Forms.Padding(0) };
+        var formsPress = new System.Windows.Forms.Button { Text = "Forms press", AutoSize = true };
+        formsPress.Click += (_, _) => _state.Bump("formsButton");
+        var formsToggle = new System.Windows.Forms.CheckBox { Text = "Forms toggle", AutoSize = true, Margin = new System.Windows.Forms.Padding(12, 6, 0, 0) };
+        formsToggle.CheckedChanged += (_, _) => _state.Set("formsToggle", formsToggle.Checked);
+        var formsField = new System.Windows.Forms.TextBox { Width = 220, AccessibleName = "Forms field", Margin = new System.Windows.Forms.Padding(12, 4, 0, 0) };
+        formsField.TextChanged += (_, _) => _state.Set("formsField", formsField.Text);
+        forms.Controls.AddRange(new System.Windows.Forms.Control[] { formsPress, formsToggle, formsField });
+        var formsHost = new System.Windows.Forms.Integration.WindowsFormsHost { Child = forms, Height = 36, Margin = new Thickness(12, 0, 12, 8) };
+
+        var web = new Microsoft.Web.WebView2.Wpf.WebView2
+        {
+            Height = 150, Margin = new Thickness(12, 0, 12, 12),
+            // Its own folder in the temp folder, one for every run: never a browser profile of the person's.
+            CreationProperties = new Microsoft.Web.WebView2.Wpf.CoreWebView2CreationProperties
+            {
+                UserDataFolder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "captain-fixture-web"),
+            },
+        };
+        web.CoreWebView2InitializationCompleted += (_, e) =>
+        {
+            if (!e.IsSuccess)
+            {
+                _state.Set("webError", e.InitializationException?.Message ?? "WebView2 didn't start");
+                return;
+            }
+            web.CoreWebView2.WebMessageReceived += (_, m) =>
+            {
+                try { _state.Set("web", m.TryGetWebMessageAsString()); } catch (ArgumentException) { }
+            };
+            web.CoreWebView2.NavigationCompleted += (_, _) => _state.Set("webReady", true);
+            web.NavigateToString(Page);
+        };
+        web.Loaded += async (_, _) =>
+        {
+            try { await web.EnsureCoreWebView2Async(); }
+            catch (Exception e) { _state.Set("webError", e.Message); }
+        };
+
+        var body = new StackPanel();
+        body.Children.Add(columns);
+        body.Children.Add(formsHost);
+        body.Children.Add(web);
         var dock = new DockPanel();
         dock.Children.Add(menu);
-        dock.Children.Add(columns);
+        dock.Children.Add(body);
         Content = dock;
 
         Activated += (_, _) => _state.Set("active", true);
@@ -196,12 +264,45 @@ sealed class HandsFixture : Window
         {
             _state.Set("pid", Environment.ProcessId);
             _state.Set("hwnd", (long)new WindowInteropHelper(this).Handle);
+            if (openCanvas) ToggleCanvas();
             _state.Set("ready", true);
         };
         // Never left behind when the one that opened it has gone.
         var quit = new DispatcherTimer { Interval = TimeSpan.FromMinutes(15) };
         quit.Tick += (_, _) => Application.Current.Shutdown();
         quit.Start();
+    }
+
+    /// The drawn window (HandsCanvas.cs), opened or closed.
+    void ToggleCanvas()
+    {
+        if (_canvas != null)
+        {
+            _canvas.Close();
+            return;
+        }
+        _canvas = new CanvasWindow(_state, Left + Width + 8, Top);
+        _canvas.Closed += (_, _) => { _canvas = null; _state.Set("canvasOpen", false); };
+        _canvas.Show();
+        _state.Set("canvasOpen", true);
+    }
+
+    /// Three buttons the app throws away and makes again (Rebuild): one of a kind, and two alike.
+    void BuildReplaceable()
+    {
+        _replaceable.Children.Clear();
+        foreach (var (title, key) in new[] { ("Fresh", "fresh"), ("Twin", "twins"), ("Twin", "twins") })
+        {
+            var b = new Button { Content = title, Width = 84, Height = 28, Margin = new Thickness(0, 0, 8, 0) };
+            b.Click += (_, _) => _state.Bump(key);
+            _replaceable.Children.Add(b);
+        }
+    }
+
+    void Rebuild()
+    {
+        BuildReplaceable();
+        _state.Bump("rebuilds");
     }
 
     static StackPanel Row(params UIElement[] items)
@@ -288,15 +389,41 @@ sealed class HandsFixture : Window
 
     void NewWindow()
     {
-        var w = new Window { Title = "Second window", Width = 320, Height = 140, Left = Left - 340, Top = Top + 40, ShowActivated = false };
+        var w = new Window { Title = "Second window", Width = 340, Height = 180, Left = Left - 360, Top = Top + 40, ShowActivated = false };
         var body = new StackPanel { Margin = new Thickness(14) };
         body.Children.Add(new TextBlock { Text = "A second window", Margin = new Thickness(0, 0, 0, 10) });
-        var thanks = new Button { Content = "Thanks", Width = 90, HorizontalAlignment = HorizontalAlignment.Left };
+        var thanks = new Button { Content = "Thanks", Width = 90 };
         thanks.Click += (_, _) => _state.Bump("thanks");
-        body.Children.Add(thanks);
+        // A thing that turns up a moment later (Note later), with no word from the app that anything changed.
+        var note = new Button { Content = "Note later", Width = 90, Margin = new Thickness(8, 0, 0, 0) };
+        note.Click += (_, _) => NoteLater();
+        var close = new Button { Content = "Close", Width = 70, Margin = new Thickness(8, 0, 0, 0) };
+        close.Click += (_, _) => w.Close();
+        body.Children.Add(Row(thanks, note, close));
         w.Content = body;
+        w.Closed += (_, _) =>
+        {
+            if (_second != w) return;
+            _second = null;
+            _secondBody = null;
+        };
         w.Show();
+        _second = w;
+        _secondBody = body;
         _state.Bump("second");
+    }
+
+    void NoteLater()
+    {
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            if (_secondBody == null) return;
+            _secondBody.Children.Add(new TextBlock { Text = "Note added" });
+            _state.Bump("notes");
+        };
+        t.Start();
     }
 
     /// Looks like a button and says it is one, but takes no press: only a real click works it.

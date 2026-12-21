@@ -22,6 +22,28 @@ public sealed class Prefs
     public double TextSize { get; set; } = 13;
     public string AgentSlug { get; set; } = "";
     public double PanelHeight { get; set; } = 560;
+    /// Turbo: a short request is done the quick way by Flight Deck (mac_turbo.py), checked with Jev or not, and with a
+    /// picture of the window for Jev's check (off | send | describe).
+    public bool Turbo { get; set; }
+    public bool TurboJev { get; set; } = true;
+    public string TurboPictures { get; set; } = "off";
+    /// Live view (LiveFrames.cs): pictures of the window an agent is working go to the deck as it works.
+    public bool LiveView { get; set; }
+    public double LiveEvery { get; set; } = 1;
+    public int LiveKeep { get; set; } = 10;
+
+    public static readonly (string Id, string Label)[] TurboPictureWays =
+    {
+        ("off", "Off"), ("send", "Send a picture of the window"), ("describe", "Describe it first"),
+    };
+
+    /// What a request says about Turbo (null: not asked for). A request in words, to an agent that may work this PC,
+    /// is then done the quick way by Flight Deck; one that isn't a quick job goes to the agent as before. A picture is
+    /// only ever asked for together with Jev's check: nothing else would look at it.
+    public Dictionary<string, object?>? TurboMeta(bool hands) => TurboMetaOf(Turbo, TurboJev, TurboPictures, hands);
+
+    public static Dictionary<string, object?>? TurboMetaOf(bool on, bool jev, string pictures, bool hands) =>
+        !on || !hands ? null : new() { ["jev"] = jev, ["pictures"] = jev && TurboPictureWays.Any(w => w.Id == pictures) ? pictures : "off" };
 
     public static readonly (string Id, string Label, string Short, int Vk)[] Keys =
     {
@@ -89,6 +111,9 @@ public sealed class Prefs
         if (Shots.All(s => s.Id != Screenshot)) Screenshot = "off";
         if (TextSizes.All(t => t.Size != TextSize)) TextSize = 13;
         PanelHeight = ClampHeight(PanelHeight);
+        if (TurboPictureWays.All(w => w.Id != TurboPictures)) TurboPictures = "off";
+        LiveEvery = LiveFrames.FixPace(LiveEvery);
+        LiveKeep = LiveFrames.FixKeep(LiveKeep);
         DeckUrl = CleanDeckUrl(DeckUrl) ?? DefaultDeck;
     }
 }

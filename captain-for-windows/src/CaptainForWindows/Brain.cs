@@ -37,7 +37,11 @@ sealed class Brain
     public void SavePrefs()
     {
         try { Prefs.Save(Home.PrefsPath); } catch { }
+        PrefsSaved?.Invoke();
     }
+
+    /// A setting changed (the live view starts or stops with it).
+    public event Action? PrefsSaved;
 
     // ── Who and what to send to ──
 
@@ -287,7 +291,7 @@ sealed class Brain
         var note = Typed.Trim();
         var act = action ?? "auto";
         var chips = new Chips(UseScreen, UseSelection, UsePointer, UseShot);
-        var meta = Ask.Meta(cap, chips, Agent!.slug, act, note, Label);
+        var meta = Ask.Meta(cap, chips, Agent!.slug, act, note, Label, turbo: Prefs.TurboMeta(HandsOn()));
         var parts = Ask.Parts(cap, chips);
         var label = Actions.FirstOrDefault(a => a.id == act)?.label;
         Error = null;
@@ -312,12 +316,17 @@ sealed class Brain
     /// What went with the last send (the self-test shows it).
     public Dictionary<string, object?>? LastSent;
 
+    /// Whether agents can use this PC (Turbo travels with a request only then), and where the live view stands: the
+    /// tray app's to say.
+    public Func<bool> HandsOn = () => false;
+    public Func<LiveFrames.Progress?> LiveNow = () => null;
+
     public async Task SendFollowUp()
     {
         var note = FollowUp.Trim();
         if (note.Length == 0 || Folder == null || Agent == null || Phase != Phase.Finished || Run == null) return;
         var cap = Capture ?? new ScreenCapture();
-        var meta = Ask.FollowUp(Agent.slug, note, Label, Folder, cap.AppName, cap.WindowTitle);
+        var meta = Ask.FollowUp(Agent.slug, note, Label, Folder, cap.AppName, cap.WindowTitle, turbo: Prefs.TurboMeta(HandsOn()));
         History.Add(new Exchange(Run.Asked, Run.Answer.Length == 0 ? Run.Error ?? "" : Run.Answer, Run.Answer.Length == 0, Run.Receipt));
         FollowUp = "";
         Phase = Phase.Sending;

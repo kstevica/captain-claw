@@ -51,7 +51,7 @@ sealed class Panel : Window
 
     string _sig = "";
     bool _allLines, _showSteps;
-    TextBlock? _status, _elapsed;
+    TextBlock? _status, _elapsed, _live;
     readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromSeconds(1) };
 
     public Panel(Brain b)
@@ -532,6 +532,10 @@ sealed class Panel : Window
                 line.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Children = { Theme.Spinner(12), new Border { Width = 6 }, _status } });
                 _log.Children.Add(line);
                 _statusNow = run.StopAsked ? "Stopping" : log.Now;
+                // Live view: which picture went and how long ago, and when it was described.
+                _live = Theme.T("", Size - 2, Theme.Sub);
+                _live.Margin = new Thickness(0, 0, 0, 6);
+                _log.Children.Add(_live);
                 Tick();
                 if (run.Live.Length > 0)
                 {
@@ -611,6 +615,12 @@ sealed class Panel : Window
         var t = DateTimeOffset.Now - run.StartedAt;
         _status.Text = _statusNow + "…" + (t.TotalSeconds >= 8 ? RunLog.Time(t) : "");
         _elapsed.Text = RunLog.Time(t);
+        if (_live != null)
+        {
+            var live = _b.LiveNow()?.Words(DateTime.Now) ?? "";
+            _live.Text = live;
+            _live.Visibility = live.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     /// The window's picture as it is drawn now (the self-test keeps them).

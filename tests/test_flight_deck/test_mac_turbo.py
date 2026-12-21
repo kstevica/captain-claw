@@ -993,6 +993,29 @@ def test_a_part_with_no_app_named_starts_from_the_window_last_worked():
     assert [a for a, _ in rig.asked] == ["apps"]
 
 
+def test_a_pc_known_beforehand_is_spoken_of_as_a_pc_from_the_first_line():
+    """W4: Captain for Windows sends Turbo requests too. The deck knows the computer from its hello, so the status
+    line, Jev's first question and the picture's description say PC from the start."""
+    rig = Rig([plan(PRESS, finish=True, say="Done.")], [did()], jev=[QUICK, {"done": 0.9, "true": 0.9}])
+    assert rig.run(os_name="windows").kind == "done"
+    assert rig.said[0] == "Looking at your PC" and rig.prompts[0][0]["content"] == mt.system_for("windows")
+    sort = rig.questions[0][1]["job"]
+    assert "their Windows PC" in sort["instructions"] and "their Windows PC" in sort["options"]["quick"]
+    assert "Mac" not in json.dumps(sort) and "their Mac" in mt.SORT["job"]["instructions"]   # the Mac's are as they were
+    assert "on a Windows PC" in mt.describe_for("windows") and "Mac" not in mt.describe_for("windows")
+    assert mt.describe_for("mac") == mt.DESCRIBE and mt.describe_for("") == mt.DESCRIBE
+    rig = Rig([plan(PRESS, finish=True, say="Done.")], [did()])
+    rig.run()
+    assert rig.said[0] == "Looking at your Mac"
+
+
+async def test_turbo_off_names_the_app_the_person_has(monkeypatch):
+    monkeypatch.setattr(mt, "_WANTS", {})
+    monkeypatch.setattr(mac_hands, "_pcs_only", lambda owner: owner == "pc-person")
+    assert "Captain for Windows → Settings → Turbo" in (await mt.part_for("pc-person", "scout", "Press Sheet3"))["error"]
+    assert "Captain for Mac → Settings → Turbo" in (await mt.part_for("alice", "scout", "Press Sheet3"))["error"]
+
+
 async def test_the_quick_way_is_the_persons_switch(monkeypatch):
     async def never(*a, **kw):
         raise AssertionError("reached")

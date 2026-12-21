@@ -293,6 +293,14 @@ Results: `captain-windows-w3.md`.
 **Done when** `bench.py` runs its twenty tasks on Windows, and its numbers sit beside the Mac's in the W0 results
 note.
 
+**Status:** built. `checks/bench.py` ran the twenty tasks with a real agent on a local model, and all 20 were done
+(one in a second try: its agent went away before its first step). The numbers are in the W0 note, beside a column
+for the Mac's, which aren't in this repository yet. The bench found two gaps in what a look reads, and both were
+fixed: a page inside an app (WebView2) wasn't read, and a long list's rows were estimated. `--selftest-hands` passes
+276 of 276, and `channel_check.py` 42 of 42, the live view through the deck among them. Turbo wasn't tried with
+Jev (no key on this PC), and the live view only with a stand-in for the model.
+Results: `captain-windows-w4.md`.
+
 ### W5: voice, recordings, away mode (Mac H7a–H7d)
 - Voice through the deck's Soniox, with Windows' own voice as the fallback. Esc and speaking stop it.
 - Recordings, with requirement 3 checked.

@@ -4,7 +4,7 @@ The Windows counterpart of Captain for Mac (`../captain-for-mac/`): ask about wh
 your own agents. The plan is `../docs/captain-windows-plan.md`. Every rule in `../captain-for-mac/README.md` holds
 here unless the plan says otherwise.
 
-**Where it stands: W3, pictures, drag and drop, files.** The tray app asks about what's on screen: hold Right Ctrl (or click
+**Where it stands: W4, speed.** The tray app asks about what's on screen: hold Right Ctrl (or click
 the tray icon), and Captain's window opens with the front window's text, your selection and what's under the
 pointer, as chips. Type a task or pick an action. The run is followed to its answer, which you can copy or paste
 back. With "Agents can use this PC" on (tray menu, or Settings › Hands), your own agents work the PC's windows
@@ -12,8 +12,12 @@ through UI Automation, under the Mac's rules: you are asked per app, and before 
 Your own click or key pauses them, and Esc twice or Stop stops them. A frame and a label mark the window they
 work. A window that shares little (a canvas, a game) is read from a picture of it and worked by point. Agents
 drag and drop, zoom, and pass files through one folder (`Downloads\Captain`), never a key, AppData or the user
-folder as a whole. The results are in `../docs/captain-windows-w3.md`, `../docs/captain-windows-w2.md` and
-`../docs/captain-windows-w1.md`, and W0's measurements in `../docs/captain-windows-w0.md`.
+folder as a whole. A window that has said nothing since it was read isn't read again for a few seconds, and every
+answer says what it cost. With Turbo on (Settings › Turbo), a short ask is worked the quick way; with Live view on
+(Settings › Live view), the window an agent works is sent as pictures that its model describes as they come. The
+results are in `../docs/captain-windows-w4.md`, `../docs/captain-windows-w3.md`, `../docs/captain-windows-w2.md` and
+`../docs/captain-windows-w1.md`, and W0's measurements, with the bench beside the Mac's, in
+`../docs/captain-windows-w0.md`.
 
 ## Building
 
@@ -79,24 +83,29 @@ While it runs, windows open, come to the front and close: don't type into the PC
 ## The hands' tools and checks
 
 ```
-CaptainForWindows --selftest-hands [--only canvas,pad,files,link] [--out <dir>]
-CaptainForWindows --hands-link -deckURL <address> [--answers yes,no,none…] [--ask-app] [--files <folder>]
+CaptainForWindows --selftest-hands [--only page,speed,live,canvas,pad,files,link] [--out <dir>]
+CaptainForWindows --hands-link -deckURL <address> [--answers yes,no,none…] [--ask-app] [--files <folder>] [--canvas] [--live <s>]
 ```
 
 - `--selftest-hands` works its own fixture through every act and rule, with a store that keeps nothing and a
   stand-in answering the questions. It prints a line per check, then JSON. `--out` keeps pictures of the label,
   the question card and the canvas. Your front window is kept in front, except in the checks that need keys or the
-  pointer. `--only` runs W3's sections alone: the canvas (pictures), the drag pad, files, and the link. Pictures
-  are taken of the fixture's own windows only, and files go through a folder of the checks' own.
+  pointer. `--only` runs sections alone: W4's page (a WebView2 page inside the window), speed (readings used
+  again, `cost`) and live view, and W3's canvas (pictures), drag pad, files and link. Pictures are taken of the
+  fixture's own windows only, and files go through a folder of the checks' own.
 - `--hands-link` is the app's test mode for the deck's checks: the real socket and the real gate, its own fixture,
-  the stand-in's answers in order, and a files folder of its own (`--files`, else a new one in the temp folder). It needs `CAPTAIN_FOR_WINDOWS_TOKEN`, prints its state as JSON lines, and reads
-  `on`, `off`, `let` and `quit` on its input.
+  the stand-in's answers in order, and a files folder of its own (`--files`, else a new one in the temp folder).
+  `--canvas` opens the canvas with the fixture, and `--live` switches the live view on at that pace (seconds; 0: as
+  fast as they are described). It needs `CAPTAIN_FOR_WINDOWS_TOKEN`, prints its state as JSON lines (with what the
+  answers cost, all told), and reads `on`, `off`, `let` and `quit` on its input.
 
 `checks/channel_check.py` is the socket end to end: the deck's hands routes with a database, data and home of
 their own, the app in `--hands-link` mode, and the gate's refusals. `checks/agent_run.py` is one real agent working
 the fixture through a private deck. It needs a model (see its header). The task goes as a screen ask from the PC,
 a turn at the computer; `E2E_VIA=api` sends it over the deck's API instead, which is refused until away mode
-(W5). `E2E_CONNECT_ONLY=1` checks the deck and the connection alone.
+(W5). `E2E_CONNECT_ONLY=1` checks the deck and the connection alone. `checks/bench.py` is the Mac's benchmark on
+this PC: its twenty tasks, each asked from the PC to a new agent, done or not by the fixture's own record (see its
+header).
 
 ```
 set PYTHONUTF8=1

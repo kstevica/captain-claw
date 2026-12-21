@@ -73,6 +73,35 @@ async def test_the_deck_says_it_takes_a_live_view_and_tells_the_agent_when_there
         assert got["ok"] is False and got["code"] == "no_live" and "Settings" in got["error"] and "shot" in got["error"]
 
 
+async def test_a_pc_gets_the_words_of_a_pc(deck, stream):
+    """Captain for Windows sends the same frames (W4): the agent is told where it is switched on there, and the
+    model is asked about a window on a Windows PC."""
+    c = deck["client"]
+    assert "Captain for Mac" in (await _live(c))["error"]              # nothing connected: a Mac's words
+    raw = await deck["pat"](name="Desktop · Captain for Windows on Desk PC")
+    async with FakeMac(deck["ws"], raw, hello={"machine": "Desk PC", "os": "windows", "version": "0.1.0"}) as pc:
+        assert pc.welcome["live"] is True
+        said = (await _live(c))["error"]
+        assert "Captain for Windows › Settings › Live view" in said and "Mac" not in said
+        await _working(pc)
+        await pc.send(_frame(1))
+        await _until(lambda: any(m["seq"] == 1 for m in _oks(pc)))
+        assert ms._LIVE[("alice", "scout")].os == "windows" and (await _live(c))["ok"]
+    assert "a Windows PC" in ms.describe_for("windows") and "Mac" not in ms.describe_for("windows")
+    assert "a Mac" in ms.describe_for("mac") and "{where}" not in ms.describe_for("mac")
+
+
+async def test_a_mac_is_told_of_captain_for_mac(deck, stream):
+    c = deck["client"]
+    async with FakeMac(deck["ws"], await deck["pat"]()) as mac:
+        said = (await _live(c))["error"]
+        assert "Captain for Mac › Settings › Hands › Live view" in said and "at the Mac" in said
+        await _working(mac)
+        await mac.send(_frame(1))
+        await _until(lambda: any(m["seq"] == 1 for m in _oks(mac)))
+        assert ms._LIVE[("alice", "scout")].os == "mac"
+
+
 async def test_pictures_are_described_and_kept_in_order_for_the_agent(deck, stream):
     c = deck["client"]
     async with FakeMac(deck["ws"], await deck["pat"]()) as mac:

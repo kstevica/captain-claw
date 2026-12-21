@@ -159,6 +159,13 @@ public sealed class Outline
         }
         if (e.Kind == Item.Kinds.Text)
         {
+            // A window of its own that says it is text yet holds things: a host (WPF's WebView2 sits in a Win32
+            // "Static", and the page is under it). What it holds is read; it adds no line of its own.
+            if (e.Hwnd != IntPtr.Zero && e.Hwnd != _window && kids.Count > 0)
+            {
+                foreach (var k in kids) Visit(k, Read(k, depth, inWeb, path), depth, inWeb, path, null);
+                return;
+            }
             if (owner != null)
             {
                 if (owner.Label.Length == 0 && e.Label.Length > 0) { owner.Label = e.Label; owner.LabelFrom = "contents"; }
@@ -206,14 +213,18 @@ public sealed class Outline
             {
                 var on = kids.Count(k => !Uia.Bool(k, Uia.Prop.IsOffscreen));
                 if (kids.Count >= 20) e.Note = $"{kids.Count} rows, {on} on screen";
-                // A list that draws only the rows on screen: how many there are, from how much of it shows.
+                // A list that draws only the rows on screen: how many there are, counted through the list itself, else
+                // from how much of it shows.
                 try
                 {
                     if (on > 0 && e.Ui.GetCurrentPropertyValue(30058 /* VerticallyScrollable */) is true
                         && e.Ui.GetCurrentPropertyValue(30056 /* VerticalViewSize */) is double view && view is > 0 and < 100)
                     {
                         var all = (int)Math.Round(on * 100 / view);
-                        if (all > kids.Count) e.Note = $"about {all} rows, {on} on screen (the others are drawn as they are scrolled to)";
+                        if (all > kids.Count)
+                            e.Note = RowsOf(e.Ui) is { } n && n > kids.Count
+                                ? $"{n} rows, {on} on screen (the others are drawn as they are scrolled to)"
+                                : $"about {all} rows, {on} on screen (the others are drawn as they are scrolled to)";
                     }
                 }
                 catch { }
@@ -223,6 +234,25 @@ public sealed class Outline
             childPath = (path.Length > 0 ? path + " › " : "") + e.Word + (e.Label.Length > 0 ? " “" + OutlineText.Cut(e.Label, 40) + "”" : "");
         }
         foreach (var k in kids) Visit(k, Read(k, childDepth, inWeb, childPath), childDepth, inWeb, childPath, owner);
+    }
+
+    /// How many rows a list holds, drawn or not, through its item container (null: it has none, or more than can be
+    /// counted at once). Each step is a call into the app, so it stops at a cap and after a moment.
+    static int? RowsOf(UIA.IUIAutomationElement list, int cap = 3000)
+    {
+        try
+        {
+            if (list.GetCurrentPattern(10019 /* ItemContainer */) is not UIA.IUIAutomationItemContainerPattern ic) return null;
+            var until = DateTime.Now.AddMilliseconds(300);
+            UIA.IUIAutomationElement? at = null;
+            for (var n = 0; n < cap && DateTime.Now < until; n++)
+            {
+                at = ic.FindItemByProperty(at!, 0 /* any item */, null!);
+                if (at == null) return n;
+            }
+        }
+        catch { }
+        return null;
     }
 
     static string RuntimeIdOf(UIA.IUIAutomationElement el)

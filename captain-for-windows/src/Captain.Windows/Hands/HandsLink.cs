@@ -7,6 +7,9 @@
 // self-test does, and there is no message that switches the PC on, answers for an app, says yes to a step, or lets a
 // stopped agent again. The deck can ask for less ("stop", "cancel", "turn_over"), never for more.
 //
+// Live view (LiveView.cs) goes over the same socket: pictures of the window an agent works ("frame"), each answered by
+// the deck ("frame_ok"), only to a deck whose welcome says it takes them.
+//
 // Off (the switch, no deck, no token): no socket at all.
 
 using System.Net.WebSockets;
@@ -37,6 +40,19 @@ public sealed class HandsLink : IDisposable
 
     public string Words { get; private set; } = "Off. No agent can reach this PC.";
     public bool Connected { get; private set; }
+    /// The deck said it takes a live view's pictures.
+    public bool DeckLive { get; private set; }
+    /// What the requests answered so far cost, all told: window readings made and used again (each answer's
+    /// `cost`, which the deck doesn't pass on). Test mode prints it for the bench.
+    public (int Walks, int WalkMs, int Reused) Spent { get { lock (_lock) return _spent; } }
+    (int Walks, int WalkMs, int Reused) _spent;
+
+    /// Live view: pictures of the window an agent is working, while the person has it on (LiveOn, LivePace,
+    /// LiveKeep: their choices, the host's to say).
+    public readonly LiveView Live = new();
+    public Func<bool> LiveOn = () => false;
+    public Func<double> LivePace = () => 1;
+    public Func<int> LiveKeep = () => 10;
     bool _denied;
     bool _waiting;
     public event Action? Changed;
@@ -64,8 +80,22 @@ public sealed class HandsLink : IDisposable
         Store = store;
         MakeAsker = makeAsker;
         store.OnChanged += _ => Reconnect();
-        store.StoppedChanged += list => Send(new JsonObject { ["type"] = "stopped", ["agents"] = J.Arr(list) });
-        store.WorkingChanged += _ => SendState();
+        store.StoppedChanged += list =>
+        {
+            Send(new JsonObject { ["type"] = "stopped", ["agents"] = J.Arr(list) });
+            Live.Poke();
+        };
+        store.WorkingChanged += _ =>
+        {
+            SendState();
+            Live.Poke();
+        };
+        Live.Want = LiveTarget;
+        Live.Send = SendNow;
+        Live.Wanted = () => Store.On && Connected && DeckLive && LiveOn();
+        Live.Pace = () => LivePace();
+        Live.Keep = () => LiveKeep();
+        Changed += Live.Poke;
         store.AgentStopped += slug =>
         {
             Session? s;
@@ -87,6 +117,7 @@ public sealed class HandsLink : IDisposable
 
     public void Dispose()
     {
+        Live.Dispose();
         _beat.Dispose();
         _watch.Dispose();
         lock (_lock)
@@ -239,6 +270,7 @@ public sealed class HandsLink : IDisposable
                 s.Gate.Once.UnionWith(PreAllowed);
             }
             s.TurnOver();
+            Live.RunOver(slug);
             lock (_lock) _lastAsked.Remove(slug);
         }
     }
@@ -288,11 +320,14 @@ public sealed class HandsLink : IDisposable
 
     void SendState() => Send(new JsonObject { ["type"] = "state", ["working"] = WorkingJson(Store.Working), ["locked"] = Lock.IsLocked() });
 
-    void Send(JsonObject message)
+    void Send(JsonObject message) => SendNow(message);
+
+    /// The message goes out; false when there is no connection to send it on.
+    bool SendNow(JsonObject message)
     {
         ClientWebSocket? ws;
         lock (_lock) ws = _ws;
-        if (ws == null) return;
+        if (ws == null) return false;
         var bytes = Encoding.UTF8.GetBytes(message.ToJsonString());
         _ = Task.Run(async () =>
         {
@@ -301,6 +336,22 @@ public sealed class HandsLink : IDisposable
             catch { }
             finally { _sendLock.Release(); }
         });
+        return true;
+    }
+
+    /// The window to picture for the live view: the one an agent is working now, while it works and nobody else
+    /// does (not paused by the person's own hand, not stopped, the screen not locked).
+    LiveView.Target? LiveTarget()
+    {
+        if (Lock.IsLocked()) return null;
+        var stopped = Store.Stopped;
+        foreach (var g in Gates)
+        {
+            var win = g.WorkingWindow;
+            if (win == IntPtr.Zero || g.Paused || stopped.Contains(g.Agent) || !Native.IsWindow(win)) continue;
+            return new LiveView.Target(g.Agent, win, g.WorkingName);
+        }
+        return null;
     }
 
     // ── What the deck says ──
@@ -314,8 +365,12 @@ public sealed class HandsLink : IDisposable
         {
             case "welcome":
                 _retries = 0;
+                DeckLive = J.B(msg, "live") == true;
                 var who = J.S(msg, "user") ?? "";
                 SetState("Connected to Flight Deck" + (who.Length == 0 ? "." : $" as {who}."), true);
+                break;
+            case "frame_ok":
+                Live.Heard(msg);
                 break;
             case "denied":
                 // The token was removed on the deck: no retry until the PC is connected again.
@@ -415,6 +470,7 @@ public sealed class HandsLink : IDisposable
         {
             s.Gate.Asker.Cancel();
             s.Gate.Release();
+            s.Dispose();
         }
     }
 
@@ -485,6 +541,9 @@ public sealed class HandsLink : IDisposable
                     bool gone;
                     lock (_lock)
                     {
+                        if (outObj["cost"] is JsonObject cost)
+                            _spent = (_spent.Walks + (J.I(cost, "walks") ?? 0), _spent.WalkMs + (J.I(cost, "walk_ms") ?? 0),
+                                      _spent.Reused + (J.I(cost, "reused") ?? 0));
                         if (_current.GetValueOrDefault(slug) == id) _current.Remove(slug);
                         _lastAsked[slug] = DateTime.Now;
                         gone = _dropped.Contains(id);

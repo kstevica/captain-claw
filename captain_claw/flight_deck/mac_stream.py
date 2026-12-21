@@ -1,9 +1,11 @@
-"""Live view: pictures of the window an agent works on a Mac, described as they come.
+"""Live view: pictures of the window an agent works on a Mac or a Windows PC, described as they come.
 
 An agent that works a window from its picture (a game, a canvas) sees it only when it asks: a shot, a
-model's turn to read it, a step, and the screen has long moved on. With live view switched on at the Mac
-(Captain for Mac › Settings › Live view), the app sends a picture of the worked window every so often while
-an agent's run is working there, over the socket the Mac already holds (``mac_hands.desk_ws``):
+model's turn to read it, a step, and the screen has long moved on. With live view switched on at the computer
+(Captain for Mac › Settings › Live view; Captain for Windows › Settings › Live view), the app sends a picture of
+the worked window every so often while an agent's run is working there, over the socket it already holds
+(``mac_hands.desk_ws``). Both apps send the same messages, and the words the agent and the model get name the
+computer it is (``_Live.os``):
 
     {"type": "frame", "seq", "agent": slug, "app", "window", "every", "keep",
      "image": base64, "image_type"}            a picture
@@ -58,7 +60,7 @@ NOT_OLD_S = 8.0
 SHOTS_FOR_S = 120.0
 AGAIN_S = 45.0                # "ask once more": a shot this soon after a stand-in is taken
 DESCRIBE = (
-    "This is one picture from a live view of one window on a Mac, taken as it is right now. Say what it shows: "
+    "This is one picture from a live view of one window on {where}, taken as it is right now. Say what it shows: "
     "what is in it and where (left, right, top, bottom, middle), which way anything is facing or moving if that "
     "can be told, any message, dialog or menu that is open, and the visible text that matters, quoted. Name a "
     "game, an app, a place or a person only where the picture itself has the name written in it; never guess "
@@ -72,9 +74,25 @@ OFF_WHY = {
     "failed": "its pictures couldn't be described",
 }
 NOT_LIVE = (
-    "There is no live view of a window right now. It is switched on at the Mac (Captain for Mac › Settings › "
-    "Hands › Live view) and runs while you work a window there: do a step in the window first (a look or a shot "
-    "is one), then ask again. Until then a shot shows the window.")
+    "There is no live view of a window right now. It is switched on at the {at} ({where}) and runs while you "
+    "work a window there: do a step in the window first (a look or a shot is one), then ask again. Until then a "
+    "shot shows the window.")
+_SWITCH = {"mac": ("Mac", "Captain for Mac › Settings › Hands › Live view"),
+           "windows": ("PC", "Captain for Windows › Settings › Live view")}
+
+
+def describe_for(os_name: str) -> str:
+    """What the model is asked about one picture, naming the computer it is from."""
+    return DESCRIBE.format(where="a Windows PC" if os_name == "windows" else "a Mac")
+
+
+def not_live(owner: str) -> str:
+    """There is no live view: where the person switches it on (a PC's words when every computer they have
+    connected is one)."""
+    from captain_claw.flight_deck import mac_hands
+
+    at, where = _SWITCH["windows" if mac_hands._pcs_only(str(owner)) else "mac"]
+    return NOT_LIVE.format(at=at, where=where)
 
 Describe = Callable[[str, str, bytes, str], Awaitable[tuple[str, int]]]
 
@@ -105,6 +123,7 @@ class _Live:
     owner: str
     slug: str
     mac: str = ""
+    os: str = "mac"           # the computer's, from its hello: the words the model is asked in
     app: str = ""
     window: str = ""
     every: float = 1.0
@@ -208,7 +227,8 @@ async def _describe(owner: str, slug: str, data: bytes, mime: str) -> tuple[str,
     host, port = mac_turbo._agent_at(owner, slug)
     if not port:
         raise LookupError("no_agent")
-    messages = [{"role": "user", "content": DESCRIBE,
+    got = _LIVE.get((str(owner), str(slug)))
+    messages = [{"role": "user", "content": describe_for(got.os if got is not None else "mac"),
                  "images": [{"data": base64.b64encode(data).decode("ascii"), "mime": mime, "label": "the window"}]}]
     text, used, answer = await mac_turbo._borrow(host, port, browser_clip._agent_auth(port), messages, DESCRIBE_TOKENS)
     seen = (answer.get("pictures") or {}).get("seen") if isinstance(answer.get("pictures"), dict) else ""
@@ -222,8 +242,8 @@ async def _describe(owner: str, slug: str, data: bytes, mime: str) -> tuple[str,
 
 
 async def on_frame(conn: Any, msg: dict, *, describe: Describe | None = None) -> None:
-    """One picture from the Mac (or the word that nothing changed). Never raises: nothing in a frame may end
-    the Mac's connection."""
+    """One picture from the Mac or PC (or the word that nothing changed). Never raises: nothing in a frame may
+    end its connection."""
     try:
         seq = int(msg.get("seq") or 0)
     except (TypeError, ValueError):
@@ -244,7 +264,8 @@ async def on_frame(conn: Any, msg: dict, *, describe: Describe | None = None) ->
     key = (owner, slug)
     got = _LIVE.get(key)
     if got is None or got.mac != conn.token_id:
-        got = _LIVE[key] = _Live(owner=owner, slug=slug, mac=conn.token_id)
+        got = _LIVE[key] = _Live(owner=owner, slug=slug, mac=conn.token_id,
+                                 os="windows" if getattr(conn, "os", "") == "windows" else "mac")
     if got.off:
         await answer(False, off=got.off)
         return
@@ -379,7 +400,7 @@ def told(owner: str, slug: str) -> dict[str, Any]:
     """The live view of *slug*'s window, as it is told to the agent."""
     got = _LIVE.get((str(owner), str(slug)))
     if got is None:
-        return {"ok": False, "code": "no_live", "error": NOT_LIVE}
+        return {"ok": False, "code": "no_live", "error": not_live(owner)}
     if got.off:
         return {"ok": False, "code": "no_live",
                 "error": f"The live view is off for this run: {OFF_WHY.get(got.off, got.off)}. A shot shows the window."}

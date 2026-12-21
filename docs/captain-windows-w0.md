@@ -226,3 +226,41 @@ action (LegacyIAccessible).
 - Two monitors at different scales; Windows 10; ARM64.
 - The trial from a program without the right to take the front: W2.
 - Pointer clicks on web content: Edge's overlay window, above.
+
+## The bench (W4), beside the Mac's
+
+The Mac's benchmark, its twenty window tasks, run on this PC with `captain-for-windows/checks/bench.py` (W4; the
+whole table, tokens and window reads among it, is in `captain-windows-w4.md`). Each task is asked from the computer
+to a new agent, and done or not is the fixture's own record. The PC's model was a local one (a 35B, 3B-active Qwen).
+
+The Mac's numbers for the same tasks weren't written down in this repository, so its columns wait for them. They
+come from `captain-for-mac/checks/bench.py` with `BENCH_WAY=mac` (the task asked from the Mac, as here), best on the
+same model.
+
+| Task | PC: done | PC: seconds | PC: rounds | PC: `mac` calls | Mac: done | Mac: seconds | Mac: rounds | Mac: `mac` calls |
+|---|---|---|---|---|---|---|---|---|
+| press | yes | 39.2 | 5 | 3 | – | – | – | – |
+| tick | yes | 40.9 | 5 | 3 | – | – | – | – |
+| field | yes | 33.2 | 4 | 2 | – | – | – | – |
+| form | yes | 43.0 | 4 | 2 | – | – | – | – |
+| popup | yes | 34.6 | 4 | 2 | – | – | – | – |
+| row | yes | 45.0 | 7 | 5 | – | – | – | – |
+| read | yes | 33.7 | 3 | 1 | – | – | – | – |
+| menu | yes | 43.2 | 5 | 3 | – | – | – | – |
+| sheet | yes | 46.4 | 6 | 4 | – | – | – | – |
+| message | yes | 42.3 | 5 | 3 | – | – | – | – |
+| clear_yes | yes | 161.2 | 31 | 29 | – | – | – | – |
+| clear_no | yes | 40.5 | 5 | 3 | – | – | – | – |
+| send | yes | 40.8 | 4 | 2 | – | – | – | – |
+| window | yes | 44.6 | 5 | 3 | – | – | – | – |
+| page | yes | 35.7 | 5 | 3 | – | – | – | – |
+| far | yes | 51.3 | 8 | 6 | – | – | – | – |
+| later | yes | 48.2 | 6 | 4 | – | – | – | – |
+| secret | yes | 54.0 | 4 | 2 | – | – | – | – |
+| canvas | yes | 58.9 | 4 | 2 | – | – | – | – |
+| unnamed | yes | 53.2 | 5 | 3 | – | – | – | – |
+| **all 20** | **20 of 20** | **990** | **125** | **85** | – | – | – | – |
+
+On the PC every task was done (`sheet` in a second try: in the run its agent went away before its first step). A task
+took 33–59 s, except `clear_yes` (161 s), whose fixture shows nothing when its list is cleared, so the agent pressed OK
+again until the stand-in's yeses ran out. The Mac's bench says the same of that task.

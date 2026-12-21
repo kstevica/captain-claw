@@ -2,11 +2,13 @@
 //   --hands-link   the channel (HandsLink) against a deck, for a check that drives it from the deck's side:
 //                  -deckURL <address> and CAPTAIN_FOR_WINDOWS_TOKEN say which deck and this PC's token for it;
 //                  --answers once,yes,none,…  what a stand-in answers to the questions, in order (then: no answer);
-//                  --off  the switch starts off;  --ask-app  the fixture has to be asked for, like any app.
+//                  --off  the switch starts off;  --ask-app  the fixture has to be asked for, like any app;
+//                  --canvas  the fixture's drawn window (Captain canvas) opens with it;
+//                  --live <seconds>  live view on, a picture at that pace (0: as fast as they are described).
 //                  Prints a line of JSON per event; reads "on", "off", "let" and "quit" on stdin.
 //   --selftest-hands  every act and rule, run here against the fixture, with a stand-in for the person and a
 //                  clipboard of its own. Prints a line per check and a summary; exits 1 when one fails.
-//                  --only canvas,pad,files,link  runs only those parts (W3's), for a quicker look.
+//                  --only page,speed,live,canvas,pad,files,link  runs only those parts (W3's and W4's), for a quicker look.
 // The person's own switch, answers and clipboard are neither read nor changed.
 
 using System.Diagnostics;
@@ -30,11 +32,12 @@ sealed class HandsFixture : IDisposable
     public int Pid => Proc.Id;
     public string App => $"pid:{Pid}";
 
-    public static HandsFixture Start()
+    /// *canvas*: its drawn window (Captain canvas) opens with it.
+    public static HandsFixture Start(bool canvas = false)
     {
         var path = Path.Combine(Path.GetTempPath(), $"captain-hands-fixture-{Environment.ProcessId}.json");
         try { File.Delete(path); } catch { }
-        var proc = Process.Start(new ProcessStartInfo(HandsTrial.FixtureExe(), $"--kind hands --state \"{path}\"") { UseShellExecute = false })
+        var proc = Process.Start(new ProcessStartInfo(HandsTrial.FixtureExe(), $"--kind hands --state \"{path}\"" + (canvas ? " --canvas" : "")) { UseShellExecute = false })
                    ?? throw new InvalidOperationException("the fixture didn't start");
         var f = new HandsFixture { Proc = proc, StatePath = path };
         var until = DateTime.Now.AddSeconds(20);
@@ -100,7 +103,7 @@ static class HandsCli
             Out(new Dictionary<string, object> { ["event"] = "error", ["say"] = "needs -deckURL and CAPTAIN_FOR_WINDOWS_TOKEN" });
             return 2;
         }
-        using var fx = HandsFixture.Start();
+        using var fx = HandsFixture.Start(args.Contains("--canvas"));
         var store = new HandsStore(null) { Front = false };   // the test window stays behind: the person may be working
         // Files pass through a folder of the check's own (--files), never the person's Downloads\Captain.
         store.FilesFolder = Program.Arg(args, "--files") ?? Path.Combine(Path.GetTempPath(), $"captain-hands-link-{Environment.ProcessId}");
@@ -109,6 +112,12 @@ static class HandsCli
         var asker = new ScriptAsker(answers);
         using var link = new HandsLink(store, () => asker) { Machine = Home.Machine, Version = Home.Version };
         if (!args.Contains("--ask-app") && Apps.Of(fx.Pid) is { } app) link.PreAllowed = new HashSet<string> { app.Key };
+        // Live view on, at this pace (seconds; 0: as fast as they are described).
+        if (Program.Arg(args, "--live") is { } pace && double.TryParse(pace, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var every))
+        {
+            link.LiveOn = () => true;
+            link.LivePace = () => every;
+        }
         InputWatch.Enable(true);
         link.Configure(deck, token);
         store.On = !args.Contains("--off");
@@ -123,14 +132,16 @@ static class HandsCli
                 var asked = asker.Asked.Select(a => a.Title).ToList();
                 var stopped = store.Stopped;
                 var record = store.Log.Select(l => l.Words).ToList();
-                var now = $"{link.Words}|{asked.Count}|{string.Join(",", stopped)}|{record.Count}";
+                var spent = link.Spent;
+                var now = $"{link.Words}|{asked.Count}|{string.Join(",", stopped)}|{record.Count}|{link.Live.Words}|{spent}";
                 if (now != last)
                 {
                     last = now;
                     Out(new Dictionary<string, object>
                     {
                         ["event"] = "state", ["link"] = link.Words, ["connected"] = link.Connected, ["asked"] = asked,
-                        ["stopped"] = stopped, ["record"] = record,
+                        ["stopped"] = stopped, ["record"] = record, ["live"] = link.Live.Words, ["deck_live"] = link.DeckLive,
+                        ["cost"] = new Dictionary<string, int> { ["walks"] = spent.Walks, ["walk_ms"] = spent.WalkMs, ["reused"] = spent.Reused },
                     });
                 }
                 try { await Task.Delay(100, quit.Token); } catch (OperationCanceledException) { }
@@ -338,6 +349,10 @@ sealed partial class HandsTest
         if (Wanted("files")) await Files();
         if (Wanted("canvas")) await Canvas();
         if (Wanted("pad")) await DragPad();
+        // W4's after W3's, so these find the fixture as they always did.
+        if (Wanted("page")) await PagePart();
+        if (Wanted("speed")) await Speed();
+        if (Wanted("live")) await LiveViewPart();
         if (Only == null) Record();
 
         _frames.CloseAll();
@@ -364,7 +379,7 @@ sealed partial class HandsTest
         var controls = outline.Split('\n').Where(l => l.TrimStart().StartsWith("[") || l.Contains("button “")).ToList();
         Check("look: every control has a ref", controls.Count > 5 && outline.Split('\n').Where(l => l.Contains("button “")).All(l => l.Contains("[")), outline);
         Check("look: a secret field shows no value", outline.Contains("secret field") && !outline.Contains("secret field “Password” = "), outline);
-        Check("look: a list that draws only what shows says how many rows it holds", System.Text.RegularExpressions.Regex.IsMatch(outline, @"list “Rows” — about \d+ rows, \d+ on screen"), outline);
+        Check("look: a list that draws only what shows says how many rows it holds, all of them counted", System.Text.RegularExpressions.Regex.IsMatch(outline, @"list “Rows” — 40 rows, \d+ on screen"), outline);
 
         var far = await Do("find", ("find", "Row 37"));
         Check("find reads the rows that are off screen, even those not drawn yet", Ok(far) && All(far).Contains("“Row 37”") && All(far).Contains("not drawn"), All(far));
