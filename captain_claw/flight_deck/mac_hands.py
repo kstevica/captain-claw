@@ -170,8 +170,9 @@ class _Conn:
     user_id: str
     token_id: str
     token_hash: str
-    mac: str
+    mac: str                            # the machine's name (a Mac's, or a PC's)
     version: str
+    os: str = "mac"                     # mac | windows: what the app there said in its hello
     connected_at: float = field(default_factory=_now)
     last_seen: float = field(default_factory=_now)
     stopped: tuple[str, ...] = ()       # agents the person stopped at the Mac
@@ -188,7 +189,7 @@ class _Conn:
             await self.ws.send_text(json.dumps(msg, ensure_ascii=False))
 
     def view(self) -> dict:
-        return {"mac": self.mac, "version": self.version, "connected_s": int(_now() - self.connected_at),
+        return {"mac": self.mac, "os": self.os, "version": self.version, "connected_s": int(_now() - self.connected_at),
                 "token_id": self.token_id, "locked": self.locked, "away": self.away}
 
 
@@ -480,8 +481,9 @@ def _clean_result(msg: dict) -> dict:
 
 @router.websocket("/ws")
 async def desk_ws(ws: WebSocket) -> None:
-    """One Mac lending itself to the person's agents. The first message says
-    who it is: ``{"type": "hello", "token", "mac", "version", "stopped"}``."""
+    """One Mac (or PC) lending itself to the person's agents. The first message says
+    who it is: ``{"type": "hello", "token", "machine", "os", "version", "stopped"}``. An older Mac app
+    says ``mac`` for its name and no ``os``."""
     first = await link.read_hello(ws, HELLO_WAIT_S)
     if first is None:
         return
@@ -494,7 +496,8 @@ async def desk_ws(ws: WebSocket) -> None:
     named = str(row.get("name") or "")
     conn = _Conn(ws=ws, user_id=str(user["id"]), token_id=str(row["id"]),
                  token_hash=str(row.get("token_hash") or ""),
-                 mac=one_line(first.get("mac") or (named[len(prefix):] if named.startswith(prefix) else "") or "Mac", 80),
+                 mac=one_line(first.get("machine") or first.get("mac")
+                              or (named[len(prefix):] if named.startswith(prefix) else "") or "Mac", 80),
                  version=one_line(first.get("version"), 20))
     conn.stopped = link.stopped_list(first.get("stopped"))
     conn.working = _working(first.get("working"))
@@ -508,8 +511,10 @@ async def desk_ws(ws: WebSocket) -> None:
     with contextlib.suppress(Exception):   # the app's version: kept for Connections, answered with the deck's
         from captain_claw.flight_deck import browser_clip
 
+        browser_clip.note_os(conn.token_id, first.get("os"))
+        conn.os = browser_clip.token_os(conn.token_id)
         browser_clip.note_version(conn.token_id, conn.version)
-        app_note = browser_clip.mac_app_note(conn.version)
+        app_note = browser_clip.mac_app_note(conn.version) if conn.os == "mac" else {}
     try:
         # "live": this deck takes a live view's pictures (mac_stream.py); a Mac sends none to a deck that doesn't say so.
         await conn.send({"type": "welcome", "protocol": PROTOCOL, "away": True, "live": True, "app": app_note,
@@ -976,7 +981,7 @@ async def mac_activity(user: dict = Depends(get_current_user), recent: int | Non
     switch is off there) or ``not_set_up``."""
     uid = str(user["id"])
     live = connections(uid)
-    macs = [{"id": c.token_id, "name": c.mac, "version": c.version, "connected_s": int(_now() - c.connected_at),
+    macs = [{"id": c.token_id, "name": c.mac, "os": c.os, "version": c.version, "connected_s": int(_now() - c.connected_at),
              "stopped": list(c.stopped), "working": c.working, "locked": c.locked, "away": c.away} for c in live]
     state = "connected" if live else "offline" if await _set_up(uid) else "not_set_up"
     keep = RECENT_KEEP if recent is None else max(0, min(int(recent), RECENT_KEEP))

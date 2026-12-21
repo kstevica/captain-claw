@@ -1,13 +1,20 @@
-// Captain for Windows. W0 (measuring before building), as the Mac app's hands plan H0:
-//   --outline <target>                prints a window as an agent would read it, then its counts
-//   --survey <apps.json> [--launch]   reads each app's front window and counts (numbers only, never text)
-//   --hands-trial [--kinds forms,wpf,web] [--no-front]
-//                                     opens fixture windows of its own and tries each way of acting on them:
-//                                     behind other windows, minimized, in front
-//   --ocr-trial                       how well Windows' OCR reads small text and drawn keys
+// Captain for Windows. Without flags: the tray app (TrayApp). With one, a tool that prints to the console:
+//   --read [<target>] [--title <words>] [--delay <s>] [--doc] [--shot window|screen] [--png <file>]
+//                                     reads the front window (or <target>'s) as an ask would, prints what it got
+//   --select-text <target> --text <words> [--title <words>]
+//                                     selects those words in the window's document (for the checks)
+//   --close-tab <target> --tab <name> [--title <words>]
+//                                     closes the one tab of that name (the checks' own file in Notepad)
+//   --history-has <text>              whether the clipboard's history holds that text (yes or no, never its items)
+//   --selftest "<task>" [--front <target>] [--title <words>] [--point-center] [--action <id>]
+//              [--followup "<question>"] [--paste [--keep-clipboard]] [--pair] [--out <dir>]
+//                                     one whole ask, driven from inside: prints JSON, keeps pictures of the panel
+//   --outline <target>, --survey <apps.json> [--launch], --hands-trial [--kinds forms,wpf,web], --ocr-trial
+//                                     the W0 probe (docs/captain-windows-w0.md)
 //   --about                           version
-// <target>: a program's name (notepad), pid:<n> or hwnd:<n>; --title <words> picks among its windows.
+// <target>: a program's name (notepad), pid:<n> or hwnd:<n>.
 
+using System.Runtime.InteropServices;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 
@@ -27,21 +34,44 @@ static class Program
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    public static void Print(object o) => Console.WriteLine(JsonSerializer.Serialize(o, Json));
+    public static void Print(object o)
+    {
+        Console.WriteLine(JsonSerializer.Serialize(o, Json));
+        Console.Out.Flush();
+    }
+
+    [DllImport("kernel32.dll")] static extern bool AttachConsole(int pid);
+    [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int which);
+
+    /// A window app has no console: print to the one it was started from (unless its output goes elsewhere).
+    static void Console_()
+    {
+        var h = GetStdHandle(-11);
+        if (h == IntPtr.Zero || h == new IntPtr(-1)) AttachConsole(-1);
+        Console.OutputEncoding = System.Text.Encoding.UTF8;
+    }
+
+    static readonly string[] Tools = { "--outline", "--survey", "--hands-trial", "--ocr-trial", "--about", "--read", "--select-text", "--close-tab", "--history-has", "--selftest", "--help" };
 
     [STAThread]
     static int Main(string[] args)
     {
-        Console.OutputEncoding = System.Text.Encoding.UTF8;
+        if (!args.Any(a => Tools.Contains(a))) return TrayApp.Run();
+        Console_();
         try
         {
+            if (args.Contains("--selftest")) return SelfTest.Run(args);
+            if (args.Contains("--read")) return Debug.Read(args);
+            if (args.Contains("--select-text")) return Debug.SelectText(args);
+            if (args.Contains("--close-tab")) return Debug.CloseTab(args);
+            if (args.Contains("--history-has")) return Debug.HistoryHas(args);
             if (args.Contains("--outline")) return Probe.Outline(args);
             if (args.Contains("--survey")) return Survey.Run(args);
             if (args.Contains("--hands-trial")) return HandsTrial.Run(args);
             if (args.Contains("--ocr-trial")) return OcrTrial.Run(args);
             if (args.Contains("--about"))
             {
-                Console.WriteLine($"Captain for Windows {typeof(Program).Assembly.GetName().Version} (W0: the probe only)");
+                Console.WriteLine($"Captain for Windows {Home.Version}");
                 return 0;
             }
         }
@@ -50,8 +80,8 @@ static class Program
             Print(new Dictionary<string, object> { ["error"] = e.Message });
             return 1;
         }
-        Console.WriteLine("Captain for Windows: W0 probe. Flags: --outline <target>, --survey <apps.json> [--launch], " +
-                          "--hands-trial [--kinds forms,wpf,web], --ocr-trial, --about");
+        Console.WriteLine("Captain for Windows. Run it without flags for the tray app. Tools: --read, --select-text, --close-tab, --history-has, --selftest, " +
+                          "--outline, --survey, --hands-trial, --ocr-trial, --about (see Program.cs).");
         return 2;
     }
 }

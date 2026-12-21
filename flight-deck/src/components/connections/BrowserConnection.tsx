@@ -304,7 +304,7 @@ export default function BrowserConnection({ active = true, onStatus }: { active?
                     <div className="text-sm text-zinc-200 truncate">{b.name}</div>
                     <div className="text-[11px] text-zinc-500">
                       Connected {when(b.created_at)} · last used {when(b.last_used_at)}
-                      {b.version ? ` · ${b.kind === 'desktop' ? 'Captain for Mac' : 'extension'} ${b.version}` : ''}
+                      {b.version ? ` · ${b.kind !== 'desktop' ? 'extension' : b.os === 'windows' ? 'Captain for Windows' : 'Captain for Mac'} ${b.version}` : ''}
                     </div>
                     {b.kind === 'desktop' && <MacHandsLine id={b.id} hands={hands} onStop={(agent) => stopAgent(b.id, agent)} />}
                     {b.kind === 'desktop' && b.version_state === 'update' && (

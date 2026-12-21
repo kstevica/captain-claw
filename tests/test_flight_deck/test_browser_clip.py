@@ -936,6 +936,68 @@ async def test_a_mac_pairs_as_a_desktop_app_and_is_listed_beside_browsers(deck):
     assert [b["kind"] for b in (await c.get("/fd/browsers", headers=jwt)).json()["browsers"]] == ["browser"]
 
 
+def test_a_desktop_app_says_its_os_and_its_turns_come_from_it():
+    assert bc.desktop_os(" Windows ") == "windows" and bc.desktop_os("mac") == "mac"
+    assert bc.desktop_os("linux") == "" and bc.desktop_os(None) == ""
+    assert bc.screen_source({"os": "windows"}) == "browser:windows"
+    # An app that doesn't say is Captain for Mac, as before Captain for Windows came.
+    assert bc.screen_source({}) == "browser:mac" and bc.screen_source({"os": "plan9"}) == "browser:mac"
+
+
+@pytest.mark.asyncio
+async def test_a_pc_pairs_as_captain_for_windows_and_is_listed_as_one(deck):
+    c, jwt = deck["client"], deck["jwt"]
+    start = (await c.post("/fd/clip/pair", json={"browser": "Captain for Windows on Desk PC", "kind": "desktop",
+                                                  "os": "windows"})).json()
+    info = (await c.get(f"/fd/browsers/pair?code={start['code']}", headers=jwt)).json()
+    assert info["kind"] == "desktop" and info["os"] == "windows"
+    await c.post("/fd/browsers/pair", json={"code": start["code"]}, headers=jwt)
+    got = (await c.get(f"/fd/clip/pair/{start['pair_id']}")).json()
+    pc = {"Authorization": f"Bearer {got['token']}"}
+    # A Mac that says nothing of its OS, as Captain for Mac does.
+    start = (await c.post("/fd/clip/pair", json={"browser": "Captain for Mac on Studio", "kind": "desktop"})).json()
+    assert (await c.get(f"/fd/browsers/pair?code={start['code']}", headers=jwt)).json()["os"] == ""
+    await c.post("/fd/browsers/pair", json={"code": start["code"]}, headers=jwt)
+    # A browser never has an OS of this kind.
+    start = (await c.post("/fd/clip/pair", json={"browser": "Chrome", "os": "windows"})).json()
+    assert (await c.get(f"/fd/browsers/pair?code={start['code']}", headers=jwt)).json()["os"] == ""
+
+    rows = {b["name"]: b for b in (await c.get("/fd/browsers", headers=jwt)).json()["browsers"]}
+    assert rows["Captain for Windows on Desk PC"]["os"] == "windows"
+    assert rows["Captain for Mac on Studio"]["os"] == "mac"
+
+    # Asking who it is: its version is kept, and it hears nothing about the Mac app (nor an extension's).
+    me = (await c.get("/fd/clip/me?v=0.1.0&os=windows", headers=pc)).json()
+    assert "mac_app" not in me and me["extension"]["yours"] == "" and me["screen"]["folder"] == "screen-clips"
+    row = (await c.get("/fd/browsers", headers=jwt)).json()["browsers"]
+    row = next(b for b in row if b["name"] == "Captain for Windows on Desk PC")
+    assert row["version"] == "0.1.0" and row["version_state"] == "" and row["os"] == "windows"
+    # Saying its version again keeps what it said of its OS.
+    await c.get("/fd/clip/me?v=0.1.1", headers=pc)
+    assert bc.seen_versions()[row["id"]]["os"] == "windows" and bc.seen_versions()[row["id"]]["version"] == "0.1.1"
+
+
+@pytest.mark.asyncio
+async def test_a_screen_clip_from_captain_for_windows_is_a_windows_turn(deck):
+    c = deck["client"]
+    pat = {"Authorization": f"Bearer {await _pair(c, deck['jwt'])}"}
+    meta = {"kind": "screen", "os": "windows", "agent": "scout", "action": "auto", "note": "",
+            "browser": "Captain for Windows on Desk PC", "captured_at": "2026-12-21T10:00:00Z",
+            "screen": {"app": "Notepad", "bundle": "Notepad.exe", "window": "notes.txt - Notepad", "url": "",
+                       "text_from": "accessibility"}}
+    res = await c.post("/fd/clip/send", headers=pat, files=_form(
+        meta, screen=[("screen.md", b"# notes.txt\n")], selection=[("selection.md", b"the third line")]))
+    assert res.status_code == 200, res.text
+    sent = res.json()
+    record = json.loads((deck["screens"] / sent["folder"] / "clip.json").read_text())
+    assert record["os"] == "windows" and record["bundle"] == "Notepad.exe"
+    await _until_done(c, pat, sent["clip_id"])
+    frame = deck["agent"].frames[0]
+    assert frame["source"] == "browser:windows" and frame["source_label"] == "Captain for Windows on Desk PC"
+    assert "read through UI Automation" in frame["attachment_notes"][0]
+    assert frame["file_paths"][1].endswith("/selection.md")
+
+
 @pytest.mark.asyncio
 async def test_a_screen_clip_goes_to_screen_clips_and_the_agents_chat(deck):
     c = deck["client"]

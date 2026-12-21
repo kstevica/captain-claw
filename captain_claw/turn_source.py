@@ -55,6 +55,7 @@ KIND_LABELS: dict[str, str] = {
     "app:android": "Captain app (Android)",
     "app:browser": "Captain app (browser)",
     "browser:mac": "Captain for Mac",
+    "browser:windows": "Captain for Windows",
     "public:agent": "A visitor's AI agent",
 }
 
@@ -62,7 +63,7 @@ KIND_LABELS: dict[str, str] = {
 # not among them — its effort is the chat box's picker.
 SETTINGS_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Messaging", ("whatsapp", "telegram", "messenger", "discord")),
-    ("Apps and devices", ("app", "browser", "browser:mac", "glasses", "device:sticks3", "device:stopwatch", "device:papercolor",
+    ("Apps and devices", ("app", "browser", "browser:mac", "browser:windows", "glasses", "device:sticks3", "device:stopwatch", "device:papercolor",
                           "device:epaper154", "device:epaper154_touch")),
     ("Automated", ("scheduled", "flow", "agent", "autonomy", "taskboard", "line", "api", "link")),
     ("Other people", ("member", "public")),
@@ -71,12 +72,12 @@ SETTINGS_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 # The level a source's turns run at while the agent's settings say nothing that covers them (no level for the
 # source, none for its channel, no default). Work in the windows of a person's Mac is many short steps, each one
 # waited for by someone watching: a model left to its own level thought for minutes of a four-minute turn there.
-BUILT_IN_EFFORT: dict[str, str] = {"browser:mac": "low"}
+BUILT_IN_EFFORT: dict[str, str] = {"browser:mac": "low", "browser:windows": "low"}
 # The most one call of such a turn thinks, in characters, while it runs at that level: past it the call is
 # stopped and asked again with thinking off (thinking_watch). A step in a window is small. A model that wrote
 # 9,000 to 16,000 characters over one, eight times in a turn, spent four of its seven minutes on them, and the
 # three it was stopped on answered well without.
-BUILT_IN_THINKING: dict[str, int] = {"browser:mac": 6_000}
+BUILT_IN_THINKING: dict[str, int] = {"browser:mac": 6_000, "browser:windows": 6_000}
 
 # A turn's automation kind (mail_authority.AUTOMATION_KINDS) → its source.
 _AUTOMATION_SOURCES = {

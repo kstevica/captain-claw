@@ -49,6 +49,8 @@ export interface ConnectedBrowser {
   version?: string
   /** Against this deck's copy: 'update' = the deck has a newer one, 'ahead' = the browser's (or Mac's) is newer. */
   version_state?: '' | 'same' | 'update' | 'ahead'
+  /** A desktop app's OS: Captain for Mac or Captain for Windows. */
+  os?: '' | 'mac' | 'windows'
 }
 
 export interface PairInfo {
