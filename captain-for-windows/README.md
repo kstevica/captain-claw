@@ -4,7 +4,7 @@ The Windows counterpart of Captain for Mac (`../captain-for-mac/`): ask about wh
 your own agents. The plan is `../docs/captain-windows-plan.md`. Every rule in `../captain-for-mac/README.md` holds
 here unless the plan says otherwise.
 
-**Where it stands: W5, voice, recordings and away mode.** The tray app asks about what's on screen: hold Right Ctrl (or click
+**Where it stands: W6, going live and shipping.** The tray app asks about what's on screen: hold Right Ctrl (or click
 the tray icon), and Captain's window opens with the front window's text, your selection and what's under the
 pointer, as chips. Type a task or pick an action. The run is followed to its answer, which you can copy or paste
 back. With "Agents can use this PC" on (tray menu, or Settings › Hands), your own agents work the PC's windows
@@ -19,7 +19,10 @@ can be said (Flight Deck turns it into text; Captain has no recognizer of its ow
 the deck's voice or Windows' own; Esc or speaking stops it. "Record what I do" notes a process once, by the names of
 what was done (never a keystroke, never a password), and an agent does it again from Settings › Recordings. With
 away mode on (Settings › Away mode), a task from the phone or a schedule can use the PC, and its questions go to the
-phone too. The results are in `../docs/captain-windows-w5.md`, `../docs/captain-windows-w4.md`,
+phone too. Go live (tray menu) streams the window an agent works, with Captain's panel in a corner and the app's
+own sound, to Twitch, YouTube, Facebook or an address of your own. Settings › General says which version this is,
+who signed it, and whether your Flight Deck has a newer one; nothing installs itself. The results are in
+`../docs/captain-windows-w6.md`, `../docs/captain-windows-w5.md`, `../docs/captain-windows-w4.md`,
 `../docs/captain-windows-w3.md`, `../docs/captain-windows-w2.md` and `../docs/captain-windows-w1.md`, and W0's
 measurements, with the bench beside the Mac's, in `../docs/captain-windows-w0.md`.
 
@@ -39,6 +42,8 @@ dotnet build CaptainForWindows.sln -c Debug
 | `src/CaptainForWindows` | The app: tray, panel, settings (WPF), and the tools below |
 | `tests/Captain.Core.Tests` | xUnit tests for `Captain.Core` (`dotnet test tests/Captain.Core.Tests`) |
 
+A release, the one file people get, comes from `build.ps1` (see [Going live and shipping](#going-live-and-shipping-w6)).
+
 Both executables declare per-monitor DPI awareness (v2) in their manifests, so UI Automation's rectangles, window
 rectangles and pointer positions are all in the same physical pixels (requirement 7).
 
@@ -53,6 +58,7 @@ the token is in Credential Manager (`Captain for Windows/<deck address>`). For r
 | `CAPTAIN_FOR_WINDOWS_DECK` | The Flight Deck address for this run only |
 | `CAPTAIN_FOR_WINDOWS_TOKEN` | A token to use as it is (Credential Manager isn't read) |
 | `CAPTAIN_FOR_WINDOWS_NO_BROWSER` | Pairing opens no browser, and its token isn't written to Credential Manager |
+| `CAPTAIN_FOR_WINDOWS_VERSION_AS` | A development build says it is this version (`checks/ship_check.py`); a release ignores it |
 
 ## The ask's tools and check
 
@@ -150,6 +156,39 @@ fixture; it needs a model (see its header).
 set PYTHONUTF8=1
 ..\.venv\Scripts\python.exe checks\voice_check.py
 ..\.venv\Scripts\python.exe checks\away_check.py
+```
+
+## Going live and shipping (W6)
+
+```
+powershell -ExecutionPolicy Bypass -File build.ps1 [-Version 0.1.0] [-CertThumbprint <sha1> | -Pfx <file.pfx>] [-TimestampUrl <url>]
+powershell -ExecutionPolicy Bypass -File checks\release_check.ps1 [-Release] [-Exe <path to Captain for Windows.exe>]
+CaptainForWindows --about
+CaptainForWindows --selftest-ship [--signed <a signed copy of the exe>] [--verbose]
+CaptainForWindows --stream-test <rtmp address on this PC> [--key k] [--seconds n] [--size WxH] [--window] [--app] [--trust-local]
+```
+
+- `build.ps1` makes `out\Captain for Windows.exe` (one self-contained file), `out\Captain-for-Windows.zip` (what
+  a deck hands out), `out\Captain-for-Windows.json` (version, build, who signed it, the zip's sha256) and a
+  versioned zip with its `.sha256` for a GitHub release (`win-v<version>`, a prerelease). Unsigned, a build is for
+  the PC it was made on: SmartScreen warns anywhere else. Sign with a code-signing certificate from your store or
+  token (`-CertThumbprint`) or a `.pfx` (`-Pfx`, its password in `CAPTAIN_SIGN_PASSWORD`). The self-contained
+  build downloads .NET's runtime packs from NuGet the first time.
+- `release_check.ps1` reads a build and says whether it is what it says it is and fit to hand out; `-Release` also
+  wants a certificate Windows trusts and a timestamp. SmartScreen can't be asked from here: open the zip on a PC
+  that has never seen it (Windows Sandbox will do).
+- A release build has none of the development flags (they exit 2); `--about` works in any build.
+- `--stream-test` streams a made-up picture and tone, a window of its own (`--window`), or runs a stream the way the
+  app does (`--app`), to a server on this PC only, and prints a report that never holds the key.
+
+`checks/stream_check.py` starts ffmpeg (from `CAPTAIN_FFMPEG_DIR` or PATH) as a streaming server on this PC and
+checks what arrives. `checks/ship_check.py` is the update note end to end: a deck with a stand-in build, and the app
+calling itself older, the same and newer.
+
+```
+set PYTHONUTF8=1
+..\.venv\Scripts\python.exe checks\stream_check.py
+..\.venv\Scripts\python.exe checks\ship_check.py
 ```
 
 ## The probe (W0), as the Mac app's hands plan H0

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AlertCircle, Check, Copy, Download, Globe, Hand, Loader2, Lock, Monitor, Square, Trash2 } from 'lucide-react'
 import {
-  EXTENSION_ZIP, MAC_APP_ZIP, listConnections, macActivity, removeBrowser, stopOnMac,
+  EXTENSION_ZIP, MAC_APP_ZIP, WIN_APP_ZIP, listConnections, macActivity, removeBrowser, stopOnMac,
   type ConnectedBrowser, type MacActivity,
 } from '../../services/browserClip'
 import BrowserRecordings from './BrowserRecordings'
 
 // Connections → Browser: Captain for Chrome — how to put it in Chrome — and
-// Captain for Mac (the same for any app on a Mac), with the browsers and Macs
+// Captain for Mac (the same for any app on a Mac) and Captain for Windows (the same on a PC), with the browsers, Macs and PCs
 // connected to this account (each holds a token of its own).
 
 export interface BrowsersStatus {
@@ -104,6 +104,9 @@ export default function BrowserConnection({ active = true, onStatus }: { active?
   const [extVersion, setExtVersion] = useState('')
   const [macVersion, setMacVersion] = useState('')
   const [macNotarized, setMacNotarized] = useState(false)
+  const [winApp, setWinApp] = useState(false)
+  const [winVersion, setWinVersion] = useState('')
+  const [winSigned, setWinSigned] = useState('')
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
   const [removing, setRemoving] = useState('')
@@ -112,12 +115,15 @@ export default function BrowserConnection({ active = true, onStatus }: { active?
 
   const load = useCallback(async () => {
     try {
-      const { browsers: list, macApp: hasMac, extensionVersion, macAppVersion, macAppNotarized } = await listConnections()
+      const { browsers: list, macApp: hasMac, extensionVersion, macAppVersion, macAppNotarized, winApp: hasWin, winAppVersion, winAppSigned } = await listConnections()
       setBrowsers(list)
       setMacApp(hasMac)
       setExtVersion(extensionVersion)
       setMacVersion(macAppVersion)
       setMacNotarized(macAppNotarized)
+      setWinApp(hasWin)
+      setWinVersion(winAppVersion)
+      setWinSigned(winAppSigned)
       setError('')
       onStatus?.({ connected: list.length })
       // What a connected Mac does for the agents (a deck from before this has no such page).
@@ -287,8 +293,48 @@ export default function BrowserConnection({ active = true, onStatus }: { active?
           </ol>
         </section>
 
+        <section className="space-y-2 rounded-md border border-zinc-800 bg-zinc-950/40 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <Monitor className="h-4 w-4 text-zinc-300" />
+            <h4 className="text-sm font-semibold text-zinc-100">Captain for Windows</h4>
+            <span className="text-[10px] uppercase tracking-wider text-zinc-500">the same on a PC</span>
+          </div>
+          <p className="text-xs text-zinc-400">
+            An app by the clock: hold its key for a moment (or click its icon) and it reads what's on screen — the app's text through
+            UI Automation, your selection first, what's under the pointer, a screenshot if you turn it on — and sends it, with what you
+            type or say, to one of your agents. Agents can work the PC's apps while you lend it, and it can go live to Twitch, YouTube,
+            Facebook or an address of your own.
+          </p>
+          <ol className="space-y-1.5 text-sm text-zinc-300 list-decimal pl-5">
+            <li>
+              {winApp ? (
+                <>
+                  <a
+                    href={WIN_APP_ZIP}
+                    download
+                    className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-700"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Download Captain for Windows{winVersion ? ` ${winVersion}` : ''}
+                  </a>
+                  <span className="text-zinc-500"> — unzip it anywhere you like and open <b>Captain for Windows.exe</b>; nothing is installed.{' '}
+                    {winSigned
+                      ? <>It is signed by {winSigned}.</>
+                      : <>This copy isn't signed with a certificate Windows trusts: SmartScreen may warn before it opens — choose <b>More info</b> → <b>Run anyway</b> only if it came from this deck.</>}
+                  </span>
+                </>
+              ) : (
+                <span className="text-zinc-400">
+                  This deck has no build of it yet — on a PC, run{' '}
+                  <code className="rounded bg-zinc-800 px-1 py-0.5 text-xs">captain-for-windows/build.ps1</code> in the Captain checkout.
+                </span>
+              )}
+            </li>
+            <li>Open it, type this deck's address in its Settings, press <b>Connect</b> and approve the code here.</li>
+          </ol>
+        </section>
+
         <section className="space-y-2">
-          <h4 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">Connected browsers and Macs</h4>
+          <h4 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">Connected browsers, Macs and PCs</h4>
           {browsers === null ? (
             <div className="flex items-center gap-2 text-xs text-zinc-500"><Loader2 className="h-3.5 w-3.5 animate-spin" />Loading…</div>
           ) : browsers.length === 0 ? (
@@ -307,14 +353,26 @@ export default function BrowserConnection({ active = true, onStatus }: { active?
                       {b.version ? ` · ${b.kind !== 'desktop' ? 'extension' : b.os === 'windows' ? 'Captain for Windows' : 'Captain for Mac'} ${b.version}` : ''}
                     </div>
                     {b.kind === 'desktop' && <MacHandsLine id={b.id} hands={hands} onStop={(agent) => stopAgent(b.id, agent)} />}
-                    {b.kind === 'desktop' && b.version_state === 'update' && (
+                    {b.kind === 'desktop' && b.os === 'windows' && b.version_state === 'update' && (
+                      <div className="mt-0.5 text-[11px] text-amber-600 dark:text-amber-400">
+                        Version {winVersion} is ready —{' '}
+                        <a href={WIN_APP_ZIP} download className="underline hover:no-underline">download it</a>, quit Captain on that PC,
+                        unzip the new one in place of the old one and open it. The app says so too, in its menu.
+                      </div>
+                    )}
+                    {b.kind === 'desktop' && b.os === 'windows' && b.version_state === 'ahead' && (
+                      <div className="mt-0.5 text-[11px] text-amber-600 dark:text-amber-400">
+                        Newer than this Flight Deck's copy ({winVersion}) — some things may not work until Flight Deck is updated.
+                      </div>
+                    )}
+                    {b.kind === 'desktop' && b.os !== 'windows' && b.version_state === 'update' && (
                       <div className="mt-0.5 text-[11px] text-amber-600 dark:text-amber-400">
                         Version {macVersion} is ready —{' '}
                         <a href={MAC_APP_ZIP} download className="underline hover:no-underline">download it</a>, quit Captain on that Mac,
                         put the new app in Applications in place of the old one and open it. The app says so too, in its menu.
                       </div>
                     )}
-                    {b.kind === 'desktop' && b.version_state === 'ahead' && (
+                    {b.kind === 'desktop' && b.os !== 'windows' && b.version_state === 'ahead' && (
                       <div className="mt-0.5 text-[11px] text-amber-600 dark:text-amber-400">
                         Newer than this Flight Deck's copy ({macVersion}) — some things may not work until Flight Deck is updated.
                       </div>

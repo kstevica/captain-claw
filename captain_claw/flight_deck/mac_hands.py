@@ -607,7 +607,8 @@ async def desk_ws(ws: WebSocket) -> None:
         browser_clip.note_os(conn.token_id, first.get("os"))
         conn.os = browser_clip.token_os(conn.token_id)
         browser_clip.note_version(conn.token_id, conn.version)
-        app_note = browser_clip.mac_app_note(conn.version) if conn.os == "mac" else {}
+        app_note = (browser_clip.mac_app_note(conn.version) if conn.os == "mac"
+                    else browser_clip.win_app_note(conn.version) if conn.os == "windows" else {})
     try:
         # "live": this deck takes a live view's pictures (mac_stream.py); a Mac sends none to a deck that doesn't say so.
         await conn.send({"type": "welcome", "protocol": PROTOCOL, "away": True, "live": True, "app": app_note,

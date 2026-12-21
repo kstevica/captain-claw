@@ -327,6 +327,16 @@ phone, and recording real apps by hand. Results: `captain-windows-w5.md`.
 **Done when** `stream_check.py` passes, a signed build installs on a clean PC without SmartScreen stopping it, and
 the deck offers its own build.
 
+**Status:** built, two of the three shown, and the release built for real. `stream_check.py` passes 15 of 15 against a streaming server on the PC
+(made-up picture and tone, a window, the app's own run with its panel in the corner, RTMPS, and the key never said).
+The deck offers its own build: `ship_check.py` passes 12 of 12 (the version in Connections, the offer, Later, a newer
+copy than the deck's, a development build offered nothing, the download being the deck's zip). `--selftest-ship`
+passes 17 of 17, 19 with a test-signed copy. `build.ps1` makes one self-contained 83 MB exe that passes
+`release_check.ps1`, runs unzipped into an empty folder, and opens as the tray app; a test-signed copy is read as
+untrusted and turned away by `-Release`. The deck's front end type-checks and its bundle was rebuilt. Not shown:
+SmartScreen on a clean PC (it needs the owner's certificate), and the deck's new card on a running deck. Results:
+`captain-windows-w6.md`.
+
 ---
 
 ## Testing

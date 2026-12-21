@@ -182,7 +182,7 @@ public static class WindowPicture
         return outBmp;
     }
 
-    static IDirect3DDevice Device()
+    internal static IDirect3DDevice Device()
     {
         lock (Lock)
         {
@@ -211,7 +211,7 @@ public static class WindowPicture
         }
     }
 
-    static GraphicsCaptureItem ItemFor(IntPtr hwnd)
+    internal static GraphicsCaptureItem ItemFor(IntPtr hwnd)
     {
         var factory = WinRT.ActivationFactory.Get("Windows.Graphics.Capture.GraphicsCaptureItem");
         var interop = factory.AsInterface<IGraphicsCaptureItemInterop>();

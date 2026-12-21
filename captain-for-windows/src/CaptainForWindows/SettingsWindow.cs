@@ -1,12 +1,13 @@
 // Captain Settings: Flight Deck (address, pairing, the agent), Trigger (the held key), What it reads, Voice
 // (SettingsVoice.cs), Hands (SettingsHands.cs), Turbo and Live view (SettingsSpeed.cs), Away mode (SettingsAway.cs),
-// Recordings (SettingsRecordings.cs), General.
+// Recordings (SettingsRecordings.cs), Go live (GoLiveUi.cs), General.
 // Port of the ask side of SettingsView.swift, in its words.
 
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using Captain.Core;
+using Captain.Windows;
 
 namespace CaptainForWindows;
 
@@ -20,6 +21,9 @@ sealed partial class SettingsWindow : Window
     readonly ComboBox _agents = new() { MinWidth = 220, HorizontalAlignment = HorizontalAlignment.Left };
     readonly DispatcherTimer _addressWait = new() { Interval = TimeSpan.FromMilliseconds(600) };
     bool _filling;
+    // General › About: this copy, who signed it, and the deck's word on the version it hands out.
+    readonly StackPanel _about = new();
+    AppSignature? _signed;
     public event Action? KeyChanged;
     public event Action? LooksChanged;
 
@@ -62,6 +66,7 @@ sealed partial class SettingsWindow : Window
             _tabs.Items.Add(Page("Away mode", "away", AwayPage(hands)));
             if (record != null) _tabs.Items.Add(Page("Recordings", "recordings", RecordingsPage(hands, record)));
         }
+        if (b.Live != null) _tabs.Items.Add(Page("Go live", "golive", GoLivePage(b.Live)));
         _tabs.Items.Add(Page("General", "general", GeneralPage()));
 
         // The recordings are asked of the deck when their page is shown.
@@ -282,10 +287,40 @@ sealed partial class SettingsWindow : Window
                 Note("For Captain's window and for these settings."),
                 login,
                 Head("About"),
-                Note($"Captain for Windows {Home.Version}. It shows up in Flight Deck as “{_b.Label}”."),
+                _about,
             },
         };
     }
+
+    void RenderAbout()
+    {
+        _signed ??= Signatures.Mine();
+        _about.Children.Clear();
+        var build = Home.Build.Length > 0 ? $" (build {Home.Build})" : "";
+        _about.Children.Add(Note($"Captain for Windows {Home.Version}{build}. It shows up in Flight Deck as “{_b.Label}”."));
+        _about.Children.Add(Note(_signed.Words));
+        var up = _b.Updates();
+        if (up == null || !_b.Connected) return;
+        var line = up.Line;
+        if (line.Length > 0) _about.Children.Add(Note(line));
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
+        if (up.State == UpdateState.Update && up.CanDownload && Updates.DownloadUrl(_b.Deck.Base) is { } url)
+        {
+            row.Children.Add(Theme.Btn($"Download {up.Served}", () => Brain.OpenUrl(url), "Primary"));
+            if (up.Later != up.Served)
+                row.Children.Add(Spaced(Theme.Btn("Later", () =>
+                {
+                    up.Later = up.Served;
+                    _b.Prefs.UpdateLater = up.Served;
+                    _b.SavePrefs();
+                    RenderAbout();
+                })));
+        }
+        row.Children.Add(Spaced(Theme.Btn("Check now", async () => { await _b.RefreshMe(); RenderAbout(); })));
+        _about.Children.Add(row);
+    }
+
+    static FrameworkElement Spaced(FrameworkElement e) { e.Margin = new Thickness(8, 0, 0, 0); return e; }
 
     void Render()
     {
@@ -296,34 +331,51 @@ sealed partial class SettingsWindow : Window
             : b.Me == null ? "Connected." : $"Connected as {(b.Me.user.name.Length > 0 ? b.Me.user.name : b.Me.user.email)} to {b.Me.deck.name}. " +
               (b.Agent != null ? $"Your requests go to {b.Agent.name}." : "No agent yet.");
         RenderDeck();
+        RenderAbout();
     }
 }
 
-/// "Open Captain when I sign in": the per-user Run key.
+/// "Open Captain when I sign in": the per-user Run key (StartAtSignIn says what goes in it). On for this copy only:
+/// a value left by a copy somewhere else shows as off, and turning it on points it here.
 static class Startup
 {
-    const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run", Name = "Captain for Windows";
+    static string Exe => Environment.ProcessPath ?? "";
+
+    static string? Value()
+    {
+        try
+        {
+            using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(StartAtSignIn.RunKey);
+            return k?.GetValue(StartAtSignIn.ValueName) as string;
+        }
+        catch { return null; }
+    }
 
     public static bool Enabled
     {
-        get
-        {
-            try
-            {
-                using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Key);
-                return k?.GetValue(Name) is string;
-            }
-            catch { return false; }
-        }
+        get => StartAtSignIn.IsThis(Value(), Exe);
         set
         {
             try
             {
-                using var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(Key);
-                if (value) k.SetValue(Name, $"\"{Environment.ProcessPath}\"");
-                else k.DeleteValue(Name, false);
+                using var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(StartAtSignIn.RunKey);
+                if (value) k.SetValue(StartAtSignIn.ValueName, StartAtSignIn.ValueFor(Exe));
+                else k.DeleteValue(StartAtSignIn.ValueName, false);
             }
             catch { }
         }
+    }
+
+    /// A release unzipped somewhere new, where the old copy is gone: the person's choice follows it here. A value for a
+    /// copy that is still there is left alone (it may be the one the person uses), and a development build never
+    /// writes it.
+    public static void Follow()
+    {
+        if (Home.Debug || Exe.Length == 0) return;
+        var v = Value();
+        if (v == null || StartAtSignIn.IsThis(v, Exe)) return;
+        var was = v.Trim().Trim('"');
+        if (!was.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || File.Exists(was)) return;
+        Enabled = true;
     }
 }

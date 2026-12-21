@@ -260,11 +260,15 @@ async def test_an_agents_request_runs_on_its_owners_mac_and_comes_back(deck):
     assert mh._ACTS == {}
 
 
-async def test_a_pc_says_its_machine_and_os_in_its_hello(deck):
+async def test_a_pc_says_its_machine_and_os_in_its_hello(deck, monkeypatch):
     c = deck["client"]
+    # A deck that hands out no Captain for Windows: the PC hears that, and nothing of the Mac's app.
+    monkeypatch.setattr(bc, "win_app_zip", lambda: None)
+    monkeypatch.delenv("FD_WIN_APP_URL", raising=False)
     raw = await deck["pat"](name="Desktop · Captain for Windows on Desk PC")
     async with FakeMac(deck["ws"], raw, hello={"machine": "Desk PC", "os": "windows", "version": "0.1.0"}) as pc:
-        assert pc.welcome["type"] == "welcome" and pc.welcome["app"] == {}
+        assert pc.welcome["type"] == "welcome"
+        assert pc.welcome["app"] == {"version": "", "yours": "0.1.0", "state": "", "signed": "", "download": False, "own": False}
         status = (await c.get("/fd/mac-hands/agent/status", headers=_agent())).json()
         assert status["macs"][0]["mac"] == "Desk PC" and status["macs"][0]["os"] == "windows"
         assert (await c.get("/fd/mac-hands/activity", headers=deck["jwt"])).json()["macs"][0]["os"] == "windows"

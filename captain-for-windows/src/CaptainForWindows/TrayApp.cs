@@ -25,7 +25,7 @@ sealed class TrayApp
     HandsLink? _link;
     Frames? _frames;
     (string Base, string? Token) _linkedTo = ("", null);
-    Forms.ToolStripMenuItem? _lend, _stop, _goOn, _letAll, _away, _record;
+    Forms.ToolStripMenuItem? _lend, _stop, _goOn, _letAll, _away, _record, _goLive, _update;
     // Recordings: the person shows a process once (Settings › Recordings).
     RecordUi? _rec;
 
@@ -49,6 +49,8 @@ sealed class TrayApp
 
     void Start(EventWaitHandle wake)
     {
+        // A release unzipped somewhere new: "open at sign-in" follows it when the old copy is gone.
+        Startup.Follow();
         _b.ShowPanel = (pt, keyboard) => Panel().Open(pt, keyboard);
         _b.FocusPanel = () => Panel().TakeKeyboard();
         _b.HidePanel = () => _panel?.Hide();
@@ -67,15 +69,30 @@ sealed class TrayApp
         _away = new Forms.ToolStripMenuItem("Away mode…", null, (_, _) => OpenSettings("away"));
         _record = new Forms.ToolStripMenuItem("Record what I do", null, (_, _) => { if (_rec?.On == true) _rec.Stop(); else _rec?.Start(); });
         var recordings = new Forms.ToolStripMenuItem("Recordings…", null, (_, _) => OpenSettings("recordings"));
+        // Going live: started here, or set up in Settings first when where it goes isn't set yet.
+        _b.Live = new GoLive { Prefs = () => _b.Prefs, Picked = () => _b.StagePlace, Panel = () => _panel is { IsVisible: true } p ? p.Handle : IntPtr.Zero };
+        _goLive = new Forms.ToolStripMenuItem("Go live", null, (_, _) =>
+        {
+            var live = _b.Live!;
+            if (live.On) live.Stop();
+            else if (GoLive.Destination(_b.Prefs).Target == null) OpenSettings("golive");
+            else live.Start();
+        });
         menu.Items.AddRange(new Forms.ToolStripItem[]
         {
-            _lend, _stop, _goOn, _letAll, _away, new Forms.ToolStripSeparator(), _record, recordings, new Forms.ToolStripSeparator(),
+            _lend, _stop, _goOn, _letAll, _away, new Forms.ToolStripSeparator(), _record, recordings, _goLive, new Forms.ToolStripSeparator(),
         });
+        // A newer version from the deck: the deck's own download, on the address the person connected to.
+        _update = new Forms.ToolStripMenuItem("Update", null, (_, _) =>
+        {
+            if (Updates.DownloadUrl(_b.Deck.Base) is { } url) Brain.OpenUrl(url);
+        }) { Visible = false };
+        menu.Items.Add(_update);
         menu.Items.Add("Open Flight Deck", null, (_, _) => Brain.OpenUrl(_b.Deck.Base));
         menu.Items.Add("Settings…", null, (_, _) => OpenSettings(""));
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("Quit Captain", null, (_, _) => Quit());
-        menu.Opening += (_, _) => { Hint(); HandsItems(); };
+        menu.Opening += (_, _) => { Hint(); HandsItems(); GoLiveItem(); UpdateItem(); };
         _icon.ContextMenuStrip = menu;
         _icon.MouseClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) _b.Trigger(false); };
         Hint();
@@ -108,6 +125,11 @@ sealed class TrayApp
         _frames = new Frames(d);
         var pointer = new AgentPointer(d);
         _link = new HandsLink(_hands, () => new AskWindow(d)) { Machine = Home.Machine, Version = Home.Version };
+        if (_b.Live != null) _b.Live.Working = _link.WorkingPlace;
+        // What the deck says about the app it hands out: from the link's welcome and from "who am I".
+        _link.Updates.Later = _b.Prefs.UpdateLater;
+        _b.Updates = () => _link?.Updates;
+        _link.UpdatesChanged += () => d.BeginInvoke(_b.Notify);
         // Turbo goes with a request only while agents can use this PC; the live view follows the person's choices.
         _b.HandsOn = () => _hands.On;
         _link.LiveOn = () => _b.Prefs.LiveView;
@@ -163,6 +185,27 @@ sealed class TrayApp
             var n = _rec.Shown;
             _record.Text = _rec.On ? $"Stop recording ({n} step{(n == 1 ? "" : "s")})" : "Record what I do";
         }
+    }
+
+    void UpdateItem()
+    {
+        if (_update == null) return;
+        var up = _link?.Updates;
+        _update.Visible = up is { Offer: true } && _b.Connected;
+        if (_update.Visible) _update.Text = $"Update to {up!.Served}…";
+    }
+
+    void GoLiveItem()
+    {
+        if (_goLive == null || _b.Live is not { } live) return;
+        _goLive.Text = live.State switch
+        {
+            GoLive.States.Live => "End the stream",
+            GoLive.States.Starting => "End the stream (connecting…)",
+            GoLive.States.Ending => "Ending the stream…",
+            _ => "Go live",
+        };
+        _goLive.Enabled = live.State != GoLive.States.Ending;
     }
 
     void Hint()
